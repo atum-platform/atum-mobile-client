@@ -8,6 +8,8 @@ public struct AtumTurnMarkers: Equatable, Sendable {
     public var progress: ChatProgress?
     public var company: CompanyTurnMarker?
     public var outcome: ChatTurnStatus?
+    /// The original notice's Work consent prompt. The caller admits its sender and room.
+    public private(set) var workConsentPrompt: WorkConsentPrompt?
 
     public init(interim: Bool = false, progress: ChatProgress? = nil, company: CompanyTurnMarker? = nil,
                 outcome: ChatTurnStatus? = nil) {
@@ -53,6 +55,8 @@ public struct AtumTurnMarkers: Equatable, Sendable {
                 && shown["io.atum.progress"] == nil && shown["io.atum.result"] == nil,
             outcome: outcome
         )
+        let originalNotice = originalJSON == nil ? outer : originalContent
+        markers.workConsentPrompt = originalNotice.flatMap(WorkConsentPrompt.parse(content:))
         guard let raw = shown["io.atum.progress"] as? [String: Any] else { return markers }
         var progress = Self.progress(raw, presentation: shown["io.atum.presentation"])
         if raw["profile"] as? String == "atum.agent-turns/1.3", raw["scope"] as? String == "owner_private",
@@ -125,12 +129,12 @@ public struct AtumTurnMarkers: Equatable, Sendable {
         return next
     }
 
-    private static func object(_ json: String?) -> [String: Any]? {
+    static func object(_ json: String?) -> [String: Any]? {
         guard let json else { return nil }
         return (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
     }
 
-    private static func content(_ object: [String: Any]) -> [String: Any]? {
+    static func content(_ object: [String: Any]) -> [String: Any]? {
         guard let content = object["content"] else { return object }
         return content as? [String: Any]
     }
@@ -170,7 +174,8 @@ func jsonBool(_ value: Any?) -> Bool? {
     return number.boolValue
 }
 
-func jsonInteger(_ value: Any?) -> Int? {
+func jsonInteger(_ value: Any?, requireIntegerToken: Bool = false) -> Int? {
     guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    if requireIntegerToken, ["d", "f"].contains(String(cString: number.objCType)) { return nil }
     return Int(exactly: number.doubleValue)
 }

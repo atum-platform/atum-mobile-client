@@ -1754,6 +1754,47 @@ public struct AgentsRead: Sendable {
         guard record.provider == plan, record.state == .off else { throw NativeDomainClientFailure.invalidResponse }
     }
 
+    /// The signed-in owner's account-wide Work consent.
+    public func readWorkAccountConsent(
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> WorkAccountConsentRecord {
+        try await workAccountConsent(WorkAccountConsentReadRequest(), isCurrent: isCurrent)
+    }
+
+    /// Allow Work across the account and optionally resume one paused plan.
+    public func setWorkAccountConsent(
+        alsoWhenScheduled: Bool, resumePlan: WorkAccountConsentRecord.Plan? = nil,
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> WorkAccountConsentRecord {
+        let record = try await workAccountConsent(WorkAccountConsentSetRequest(
+            alsoWhenScheduled: alsoWhenScheduled, resumePlan: resumePlan?.workRelayID
+        ), isCurrent: isCurrent)
+        guard record.state == .on, record.alsoWhenScheduled == alsoWhenScheduled,
+              resumePlan.map({ !record.pausedPlans.contains($0) }) ?? true else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return record
+    }
+
+    /// Turn off account-wide Work consent and return the server's off record.
+    public func revokeWorkAccountConsent(
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> WorkAccountConsentRecord {
+        let record = try await workAccountConsent(WorkAccountConsentRevokeRequest(), isCurrent: isCurrent)
+        guard record.state == .off else { throw NativeDomainClientFailure.invalidResponse }
+        return record
+    }
+
+    private func workAccountConsent(
+        _ request: some Encodable, isCurrent: NativeDispatchGate
+    ) async throws -> WorkAccountConsentRecord {
+        let answer = try await phoneDeviceServices(request: JSONEncoder().encode(request), isCurrent: isCurrent)
+        guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return try decode(WorkAccountConsentRecord.self, data: answer)
+    }
+
     /// A single compare-and-swap. The picker owns the eligibility and retry
     /// decision and can withdraw it even while authorization is pending.
     public func setWorkSelection(
@@ -2588,6 +2629,13 @@ public struct AgentsRead: Sendable {
         !value.isEmpty && value.utf8.count <= 8_192 && !value.unicodeScalars.contains {
             CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
         }
+    }
+}
+
+public extension PhoneRegistryError {
+    /// Shell's structured refusal for a consent-gated Work selection write.
+    var isWorkConsentRequired: Bool {
+        error == .forbidden && details?.reason == "work_consent_required"
     }
 }
 

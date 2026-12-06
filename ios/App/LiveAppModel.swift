@@ -2812,7 +2812,10 @@ final class LiveAppModel {
                                                      work: work, selectionIsCurrent: selectionIsCurrent)
             },
             faceKey: .init(accountID: accountID, roomID: roomID, principal: agent.principal.rawValue),
-            isCurrent: current
+            isCurrent: current,
+            // REQ-WORK-CONSENT-UX-01: the private assistant chat's consent card
+            // and fallback-line Allow; never a company or Chief of Staff room.
+            workConsent: admitsWorkConsent(roomID: roomID) ? workConsentActions() : nil
         )
     }
 
@@ -3591,6 +3594,91 @@ final class LiveAppModel {
                 } catch {
                     return false
                 }
+            },
+            readAccountConsent: { [weak self] in
+                guard let client, current() else { return nil }
+                let record = try? await client.readWorkAccountConsent(isCurrent: current)
+                guard current() else { return nil }
+                return self?.noteWorkAccountConsent(record, generation: generation)
+            },
+            setAccountConsent: { [weak self] alsoWhenScheduled, resumePlan in
+                guard let client, current() else { return nil }
+                let record = try? await client.setWorkAccountConsent(alsoWhenScheduled: alsoWhenScheduled,
+                                                                     resumePlan: resumePlan, isCurrent: current)
+                guard current() else { return nil }
+                return self?.noteWorkAccountConsent(record, generation: generation)
+            },
+            revokeAccountConsent: { [weak self] in
+                guard let client, current() else { return nil }
+                let record = try? await client.revokeWorkAccountConsent(isCurrent: current)
+                guard current() else { return nil }
+                return self?.noteWorkAccountConsent(record, generation: generation)
+            }
+        )
+    }
+
+    // MARK: Work account consent (REQ-WORK-CONSENT-UX-01)
+
+    /// This account scope's last Work consent record (from any read, Allow or
+    /// switch change) and the consent notices answered or dismissed in this
+    /// session. Both end with the account scope.
+    private struct WorkConsentSession {
+        var generation: UInt64
+        var record: WorkAccountConsentRecord?
+        var resolved: Set<String> = []
+    }
+
+    private var workConsentSession = WorkConsentSession(generation: 0)
+
+    private func currentWorkConsentSession(_ generation: UInt64) -> WorkConsentSession {
+        guard generation == accountScopeGeneration else { return WorkConsentSession(generation: generation) }
+        return workConsentSession.generation == generation ? workConsentSession
+            : WorkConsentSession(generation: generation)
+    }
+
+    /// Keeps a server record for this scope and hands it back (nil stays nil:
+    /// a failure never replaces the last record).
+    private func noteWorkAccountConsent(_ record: WorkAccountConsentRecord?,
+                                        generation: UInt64) -> WorkAccountConsentRecord? {
+        guard let record, generation == accountScopeGeneration else { return record }
+        var session = currentWorkConsentSession(generation)
+        session.record = record
+        workConsentSession = session
+        return record
+    }
+
+    /// The chat's consent card and the fallback line's Allow, bound to this
+    /// account and client. Allow always also covers scheduled routines
+    /// (blueprint §2.3 Flow 2).
+    func workConsentActions() -> WorkConsentActions? {
+        guard let client = domainClient else { return nil }
+        let generation = accountScopeGeneration
+        let current: @MainActor () -> Bool = { [weak self] in
+            self?.accountScopeGeneration == generation && self?.domainClient === client
+        }
+        return WorkConsentActions(
+            read: { [weak self] in
+                guard current() else { return nil }
+                let record = try? await client.readWorkAccountConsent(isCurrent: current)
+                guard current() else { return nil }
+                return self?.noteWorkAccountConsent(record, generation: generation)
+            },
+            allow: { [weak self] resumePlan in
+                guard current() else { return nil }
+                let record = try? await client.setWorkAccountConsent(alsoWhenScheduled: true, resumePlan: resumePlan,
+                                                                     isCurrent: current)
+                guard current() else { return nil }
+                return self?.noteWorkAccountConsent(record, generation: generation)
+            },
+            known: { [weak self] in self?.currentWorkConsentSession(generation).record },
+            isResolved: { [weak self] eventID in
+                self?.currentWorkConsentSession(generation).resolved.contains(eventID) == true
+            },
+            resolve: { [weak self] eventID in
+                guard let self, current() else { return }
+                var session = self.currentWorkConsentSession(generation)
+                session.resolved.insert(eventID)
+                self.workConsentSession = session
             }
         )
     }
@@ -6677,6 +6765,20 @@ final class LiveAppModel {
         }
         if let json = CompanyNotesSelf.pointerJSON(roomID: roomID) {
             try? await matrix.writeGlobalAccountData(eventType: eventType, content: json)
+        }
+    }
+
+    /// REQ-WORK-CONSENT-UX-01: Work consent actions belong to a personal
+    /// room only: none of the rooms without personal exits
+    /// (`offersPersonalExits`: the Chief of Staff and notes rooms), and no
+    /// company room, conversation or quarantined room. A room the directory
+    /// has not classified yet keeps them; `ChatScreen` gates on the room's
+    /// own context (`RoomContext.admitsWorkConsent`) too.
+    func admitsWorkConsent(roomID: String) -> Bool {
+        guard offersPersonalExits(roomID: roomID) else { return false }
+        switch companyWorkspace.roomClassification(roomID) {
+        case .personal, .unknown: return true
+        case .company, .conversation, .quarantined, .privateCos, .notesSelf: return false
         }
     }
 

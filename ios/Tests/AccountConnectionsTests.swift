@@ -478,6 +478,162 @@ final class AccountConnectionsTests: XCTestCase {
     }
 }
 
+@MainActor final class WorkAccountConsentTests: XCTestCase {
+    private let off = #"{"state":"off","alsoWhenScheduled":false,"revision":0,"pausedPlans":[]}"#
+    private let granted = #"{"state":"on","alsoWhenScheduled":false,"revision":1,"grantedAt":0,"pausedPlans":[]}"#
+    private let revoked = #"{"state":"off","alsoWhenScheduled":false,"revision":2,"grantedAt":0,"revokedAt":1,"pausedPlans":[]}"#
+
+    func testReadsNeverGrantedAndExplicitlyRevokedStates() async throws {
+        let client = client(replies: [off, revoked])
+        let missing = try await client.readWorkAccountConsent()
+        XCTAssertEqual(missing.state, .off)
+        XCTAssertEqual(missing.revision, 0)
+        XCTAssertNil(missing.grantedAt)
+        XCTAssertNil(missing.revokedAt)
+        XCTAssertFalse(missing.alsoWhenScheduled)
+        XCTAssertEqual(missing.pausedPlans, [])
+        try assertRequest(["operation": "work_account_consent_read"])
+
+        let record = try await client.revokeWorkAccountConsent()
+        XCTAssertEqual(record.state, .off)
+        XCTAssertEqual(record.revision, 2)
+        XCTAssertEqual(record.grantedAt, 0)
+        XCTAssertEqual(record.revokedAt, 1)
+        try assertRequest(["operation": "work_account_consent_revoke"])
+    }
+
+    func testSetOmitsNilAndResumesEachPlanUsingItsWorkRelayID() async throws {
+        let planIDs = ["codex", "claude", "antigravity", "opencode-go"]
+        let plans = WorkAccountConsentRecord.Plan.allCases
+        XCTAssertEqual(plans.map(\.workRelayID), planIDs)
+        XCTAssertEqual(planIDs.compactMap(WorkAccountConsentRecord.Plan.init(workRelayID:)), plans)
+        let scheduled = granted.replacingOccurrences(of: "false", with: "true")
+        let client = client(replies: [granted] + plans.map { _ in scheduled })
+        let interactive = try await client.setWorkAccountConsent(alsoWhenScheduled: false)
+        XCTAssertEqual(interactive.state, .on)
+        XCTAssertFalse(interactive.alsoWhenScheduled)
+        try assertRequest(["operation": "work_account_consent_set", "alsoWhenScheduled": false])
+        for (plan, id) in zip(plans, planIDs) {
+            let record = try await client.setWorkAccountConsent(alsoWhenScheduled: true, resumePlan: plan)
+            XCTAssertTrue(record.alsoWhenScheduled)
+            XCTAssertEqual(record.pausedPlans, [])
+            try assertRequest(["operation": "work_account_consent_set", "alsoWhenScheduled": true,
+                               "resumePlan": id])
+        }
+    }
+
+    func testReadsFourPausedPlansAndSafeIntegerBoundaries() async throws {
+        let maximum = NativeAPI.maximumInteger
+        let body = """
+        {"state":"on","alsoWhenScheduled":true,"revision":\(maximum),"grantedAt":\(maximum),
+         "pausedPlans":["codex","claude","antigravity","opencode-go"]}
+        """
+        let record = try await client(replies: [body]).readWorkAccountConsent()
+        XCTAssertEqual(record.state, .on)
+        XCTAssertTrue(record.alsoWhenScheduled)
+        XCTAssertEqual(record.revision, maximum)
+        XCTAssertEqual(record.grantedAt, maximum)
+        XCTAssertEqual(record.pausedPlans, WorkAccountConsentRecord.Plan.allCases)
+    }
+
+    func testRejectsInvalidRecordShapesAndInvariants() async {
+        let invalid = [
+            off.replacingOccurrences(of: #""off""#, with: #""pending""#),
+            off.replacingOccurrences(of: "false", with: "true"),
+            off.replacingOccurrences(of: "[]", with: #"["claude"]"#),
+            off.replacingOccurrences(of: "false", with: #""false""#),
+            granted.replacingOccurrences(of: #""revision":1"#, with: #""revision":0"#),
+            granted.replacingOccurrences(of: #""revision":1"#, with: #""revision":-1"#),
+            granted.replacingOccurrences(of: #""revision":1"#, with: #""revision":true"#),
+            granted.replacingOccurrences(of: #""revision":1"#, with: #""revision":1.5"#),
+            granted.replacingOccurrences(of: #""revision":1"#, with: #""revision":9007199254740992"#),
+            granted.replacingOccurrences(of: #","grantedAt":0"#, with: ""),
+            granted.replacingOccurrences(of: #""grantedAt":0"#, with: #""grantedAt":null"#),
+            granted.replacingOccurrences(of: #""grantedAt":0"#, with: #""grantedAt":-1"#),
+            granted.replacingOccurrences(of: #""grantedAt":0"#, with: #""grantedAt":9007199254740992"#),
+            granted.replacingOccurrences(of: #""grantedAt":0"#, with: #""grantedAt":0,"revokedAt":1"#),
+            revoked.replacingOccurrences(of: #""revokedAt":1"#, with: #""revokedAt":-1"#),
+            revoked.replacingOccurrences(of: #""revokedAt":1"#, with: #""revokedAt":9007199254740992"#),
+            revoked.replacingOccurrences(of: #""revokedAt":1"#, with: #""revokedAt":null"#),
+            granted.replacingOccurrences(of: "[]", with: #"["claude","claude"]"#),
+            granted.replacingOccurrences(of: "[]", with: #"["codex","claude","antigravity","opencode-go","codex"]"#),
+            granted.replacingOccurrences(of: "[]", with: #"["claude-plan"]"#),
+            granted.replacingOccurrences(of: "[]", with: #"["openai-codex"]"#),
+            granted.replacingOccurrences(of: "[]", with: #"["opencode_go"]"#),
+            granted.replacingOccurrences(of: #","pausedPlans":[]"#, with: ""),
+            granted.replacingOccurrences(of: #""pausedPlans":[]"#, with: #""pausedPlans":[],"extra":true"#),
+            off + String(repeating: " ", count: AccountConnectionsContract.maximumResponseBytes - off.utf8.count + 1),
+        ]
+        let client = client(replies: invalid)
+        for index in invalid.indices {
+            await assertInvalidResponse("invalid record \(index)") { try await client.readWorkAccountConsent() }
+        }
+    }
+
+    func testRejectsWriteRepliesThatDoNotAcknowledgeTheRequestedChange() async {
+        let paused = granted.replacingOccurrences(of: "[]", with: #"["claude"]"#)
+        let client = client(replies: [off, granted, paused, granted])
+        await assertInvalidResponse("set returned off") { try await client.setWorkAccountConsent(alsoWhenScheduled: false) }
+        await assertInvalidResponse("scheduled flag did not match") {
+            try await client.setWorkAccountConsent(alsoWhenScheduled: true)
+        }
+        await assertInvalidResponse("resumed plan was still paused") {
+            try await client.setWorkAccountConsent(alsoWhenScheduled: false, resumePlan: .claude)
+        }
+        await assertInvalidResponse("revoke returned on") { try await client.revokeWorkAccountConsent() }
+    }
+
+    func testWorkSelectionPreservesStructuredConsentRefusalsAndConflict() async throws {
+        let client = NativeDomainClient(testAuthorization: { _ in "owner-fixture" },
+                                        protocolClasses: [AccountConnectionsProtocol.self])
+        let agent = try NativeID("11111111-1111-4111-8111-11111111abcd")
+        let selection = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5"))
+        AccountConnectionsProtocol.reset(answers: [
+            (403, Data(#"{"error":"matrix_403","details":{"reason":"work_consent_required"}}"#.utf8)),
+            (403, Data(#"{"error":"matrix_403","details":{"reason":"future_reason"}}"#.utf8)),
+            (409, Data(#"{"error":"matrix_409"}"#.utf8)),
+        ])
+        for expected in [true, false] {
+            do {
+                _ = try await client.setWorkSelection(agentPrincipal: agent, selection: selection,
+                                                      expectedRevision: 0, isCurrent: { true })
+                XCTFail("expected a registry refusal")
+            } catch let error as PhoneRegistryError {
+                XCTAssertEqual(error.error, .forbidden)
+                XCTAssertEqual(error.isWorkConsentRequired, expected)
+            }
+        }
+        let conflict = try await client.setWorkSelection(agentPrincipal: agent, selection: selection,
+                                                        expectedRevision: 0, isCurrent: { true })
+        XCTAssertEqual(conflict, .conflict)
+    }
+
+    private func client(replies: [String]) -> NativeDomainClient {
+        AccountConnectionsProtocol.reset(answers: replies.map { (200, Data($0.utf8)) })
+        return NativeDomainClient(testAuthorization: { _ in "owner-fixture" },
+                                  protocolClasses: [AccountConnectionsProtocol.self])
+    }
+
+    private func assertRequest(_ expected: [String: Any]) throws {
+        let request = try XCTUnwrap(AccountConnectionsProtocol.seen)
+        XCTAssertEqual(request.method, "POST")
+        XCTAssertEqual(request.path, "/api/matrix/v1/device-services")
+        XCTAssertEqual(request.authorization, "Bearer owner-fixture")
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(request.body))
+        XCTAssertEqual(body as? NSDictionary, expected as NSDictionary)
+    }
+
+    private func assertInvalidResponse(_ description: String,
+                                       operation: () async throws -> WorkAccountConsentRecord) async {
+        do {
+            _ = try await operation()
+            XCTFail(description)
+        } catch {
+            XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse, description)
+        }
+    }
+}
+
 @MainActor private final class PollProbe {
     var refreshes: [Bool] = []
     var failures = 0
