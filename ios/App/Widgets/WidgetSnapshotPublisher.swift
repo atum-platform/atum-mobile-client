@@ -79,7 +79,6 @@ final class WidgetSnapshotPublisher {
     private struct Publication {
         let id = UUID()
         let ticket: WidgetWriteTicket
-        let deadline: ContinuousClock.Instant
         let draft: Draft
     }
 
@@ -144,8 +143,7 @@ final class WidgetSnapshotPublisher {
         cancelPublication()
         let generation = WidgetSnapshot.generation(for: accountGeneration)
         guard let ticket = try? store.ticket(for: generation, observedAt: observedAt) else { return nil }
-        let publication = Publication(ticket: ticket, deadline: deadline,
-                                      draft: Self.draft(from: home, generation: generation))
+        let publication = Publication(ticket: ticket, draft: Self.draft(from: home, generation: generation))
         pending = publication
         let task = Task { [weak self, scheduler, id = publication.id] in
             do {
@@ -154,16 +152,16 @@ final class WidgetSnapshotPublisher {
             } catch { return }
             guard let self, self.pending?.id == id else { return }
             self.debounceTask = nil
-            await self.startDuePublication()?.value
+            await self.startPendingPublication()?.value
         }
         debounceTask = task
         return task
     }
 
-    /// Claim due work synchronously so the scene owner can keep it alive in the background.
+    /// Flush pending work immediately so the scene owner can keep it alive in the background.
     @discardableResult
     func sceneEnteredBackground() -> Task<Void, Never>? {
-        startDuePublication() ?? renderTask
+        startPendingPublication() ?? renderTask
     }
 
     static func draft(from home: HomePresentation, generation: String) -> Draft {
@@ -172,11 +170,12 @@ final class WidgetSnapshotPublisher {
         var seenRoomIDs = Set<String>()
         for row in home.rows {
             guard let kind = snapshotKind(row.kind), row.canOpen,
+                  !home.hiddenUpgradePredecessors.contains(row.roomID),
                   row.roomID.first == "!", row.roomID.utf8.count > 1,
                   seenRoomIDs.insert(row.roomID).inserted else { continue }
             let chat = WidgetSnapshot.Identity.Chat(
                 id: WidgetSnapshot.roomKey(generation: generation, roomID: row.roomID),
-                roomID: row.roomID, kind: kind, name: row.name,
+                roomID: row.roomID, kind: kind, name: boundedChatName(row.name),
                 latestEventAt: row.latestEventAt, isAtum: kind == .atum)
             let face = Face(kind: row.kind.avatarKind, name: row.name,
                             source: row.avatarSource, mark: row.mark)
@@ -185,6 +184,12 @@ final class WidgetSnapshotPublisher {
             if rows.count == WidgetSnapshot.maximumChats { break }
         }
         return Draft(appIconCount: total, rows: rows)
+    }
+
+    private static func boundedChatName(_ name: String) -> String {
+        // Match AtumNativeAPI's internal WidgetSnapshot.boundedName before comparing snapshots.
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        return String(name.trimmingCharacters(in: whitespace).prefix(64)).trimmingCharacters(in: whitespace)
     }
 
     private static func snapshotKind(_ kind: HomeRow.Kind) -> WidgetSnapshot.Kind? {
@@ -214,8 +219,8 @@ final class WidgetSnapshotPublisher {
         renderTask = nil
     }
 
-    private func startDuePublication() -> Task<Void, Never>? {
-        guard let pending, scheduler.now >= pending.deadline else { return nil }
+    private func startPendingPublication() -> Task<Void, Never>? {
+        guard let pending else { return nil }
         self.pending = nil
         debounceTask?.cancel()
         debounceTask = nil

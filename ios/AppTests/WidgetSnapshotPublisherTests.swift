@@ -50,6 +50,24 @@ final class WidgetSnapshotPublisherTests: XCTestCase {
         XCTAssertEqual(fixture.store.readIdentity()?.chats.map(\.name), ["First"])
     }
 
+    func testUpgradePredecessorIsOmittedFromTheWidgetRoster() async throws {
+        let fixture = try Fixture()
+        var home = HomePresentation(state: .ready, rows: [
+            HomeRow(id: "old-row", roomID: "!old", kind: .group, name: "Old room",
+                    badgeInput: .init(notifications: 3)),
+            HomeRow(id: "!new", kind: .group, name: "Replacement", badgeInput: .init(notifications: 1))
+        ])
+        home.hiddenUpgradePredecessors = ["!old"]
+        try await fixture.publish(home)
+
+        let snapshot = try XCTUnwrap(fixture.store.readSnapshot())
+        let replacementKey = WidgetSnapshot.roomKey(generation: fixture.generation, roomID: "!new")
+        XCTAssertEqual(snapshot.identity?.chats.map(\.roomID), ["!new"])
+        XCTAssertEqual(Set(snapshot.counts.marks.keys), [replacementKey])
+        XCTAssertEqual(snapshot.counts.appIconCount, 4)
+        XCTAssertEqual(fixture.renderer.rendered, ["Replacement"])
+    }
+
     func testPreviewNeverAppearsInSnapshotFilesOrFaceInput() async throws {
         let fixture = try Fixture()
         let sentinel = "PRIVATE_WIDGET_TEST_PREVIEW"
@@ -106,13 +124,25 @@ final class WidgetSnapshotPublisherTests: XCTestCase {
 
     func testDebounceRestartsAndCommitsWithLatestObservationTime() async throws {
         let fixture = try Fixture()
+        let sleeping = XCTestExpectation(description: "First observation is sleeping")
+        fixture.scheduler.onSleep = { sleeping.fulfill() }
         let first = try XCTUnwrap(fixture.observe(home("First")))
+        let sleepResult = await XCTWaiter.fulfillment(of: [sleeping], timeout: 1)
+        XCTAssertEqual(sleepResult, .completed)
+        fixture.scheduler.onSleep = nil
+
         fixture.elapse(.seconds(1))
         let replacementObservedAt = fixture.clock.now
         let replacement = try XCTUnwrap(fixture.observe(home("Latest")))
+        let cancelled = XCTestExpectation(description: "First observation ends before its deadline")
+        let completion = Task {
+            await first.value
+            cancelled.fulfill()
+        }
+        let cancelResult = await XCTWaiter.fulfillment(of: [cancelled], timeout: 1)
+        XCTAssertEqual(cancelResult, .completed)
         fixture.elapse(.seconds(1))
-        await first.value
-        await fixture.publisher.sceneEnteredBackground()?.value
+        await completion.value
         XCTAssertNil(fixture.store.readCounts())
 
         fixture.clock.now += 3_600
@@ -125,23 +155,44 @@ final class WidgetSnapshotPublisherTests: XCTestCase {
         XCTAssertEqual(fixture.reloader.kinds, Self.bothKinds)
     }
 
-    func testBackgroundClaimsOnlyDueWorkWithItsOriginalTicket() async throws {
+    func testBackgroundFlushesMidDebounceWithItsOriginalTicket() async throws {
         let fixture = try Fixture()
+        fixture.renderer.pauseNext = true
         let observedAt = fixture.clock.now
-        let task = try XCTUnwrap(fixture.observe(home("Due")))
-        fixture.elapse(.milliseconds(1_999), wake: false)
-        XCTAssertNil(fixture.publisher.sceneEnteredBackground())
+        let task = try XCTUnwrap(fixture.observe(home("Pending")))
+        fixture.elapse(.seconds(1))
         XCTAssertNil(fixture.store.readCounts())
         XCTAssertTrue(fixture.renderer.rendered.isEmpty)
 
-        fixture.elapse(.milliseconds(1), wake: false)
-        await fixture.publisher.sceneEnteredBackground()?.value
-        fixture.scheduler.wakeDue()
+        let flush = try XCTUnwrap(fixture.publisher.sceneEnteredBackground())
+        await fixture.renderer.waitForPause()
+        let running = fixture.publisher.sceneEnteredBackground()
+        fixture.renderer.resume()
+        XCTAssertEqual(running, flush)
+        await flush.value
         await task.value
-        XCTAssertNil(fixture.publisher.sceneEnteredBackground())
 
-        XCTAssertEqual(fixture.store.readCounts()?.observedAt, observedAt)
-        XCTAssertEqual(fixture.renderer.rendered, ["Due"])
+        let counts = try XCTUnwrap(fixture.store.readCounts())
+        XCTAssertEqual(counts.observedAt, observedAt)
+        XCTAssertEqual(counts.writtenAt, fixture.clock.now)
+        XCTAssertEqual(fixture.renderer.rendered, ["Pending"])
+        XCTAssertEqual(fixture.reloader.kinds, Self.bothKinds)
+    }
+
+    func testBackgroundWhileIdleDoesNotWriteOrRefreshAnObservation() async throws {
+        let fixture = try Fixture()
+        XCTAssertNil(fixture.publisher.sceneEnteredBackground())
+        XCTAssertNil(fixture.store.readSnapshot())
+
+        try await fixture.publish(home("Published"))
+        let counts = try XCTUnwrap(fixture.store.readCounts())
+        let identity = try XCTUnwrap(fixture.store.readIdentity())
+        fixture.elapse(.seconds(5))
+
+        XCTAssertNil(fixture.publisher.sceneEnteredBackground())
+        XCTAssertEqual(fixture.store.readCounts(), counts)
+        XCTAssertEqual(fixture.store.readIdentity(), identity)
+        XCTAssertEqual(fixture.renderer.rendered, ["Published"])
         XCTAssertEqual(fixture.reloader.kinds, Self.bothKinds)
     }
 
@@ -168,6 +219,29 @@ final class WidgetSnapshotPublisherTests: XCTestCase {
         await duplicate.value
         XCTAssertEqual(fixture.store.readCounts(), counts)
         XCTAssertEqual(fixture.reloader.kinds, Self.bothKinds + Self.bothKinds)
+    }
+
+    func testIdenticalSnapshotWithBoundedNamesPreservesWriteTime() async throws {
+        let fixture = try Fixture()
+        fixture.renderer.result = try facePNG()
+        let longName = String(repeating: "👩🏽‍💻", count: 63)
+        let home = HomePresentation(state: .ready, rows: [
+            HomeRow(id: "!trimmed", kind: .person, name: " \n Alice \t"),
+            HomeRow(id: "!long", kind: .person, name: "\(longName) more")
+        ])
+        try await fixture.publish(home)
+        let snapshot = try XCTUnwrap(fixture.store.readSnapshot())
+        XCTAssertEqual(snapshot.identity?.chats.map(\.name), ["Alice", longName])
+
+        fixture.clock.now = try XCTUnwrap(snapshot.counts.observedAt)
+        let duplicate = try XCTUnwrap(fixture.observe(home))
+        fixture.scheduler.advance(.seconds(2))
+        fixture.clock.now = snapshot.counts.writtenAt + 10
+        await duplicate.value
+
+        XCTAssertEqual(fixture.store.readCounts(), snapshot.counts)
+        XCTAssertEqual(fixture.store.readIdentity(), snapshot.identity)
+        XCTAssertEqual(fixture.reloader.kinds, Self.bothKinds)
     }
 
     func testCommitsCachedFacesAndPrunesUnusedFacesWithTheSnapshot() async throws {
@@ -373,10 +447,10 @@ private final class Fixture {
         await task.value
     }
 
-    func elapse(_ duration: Duration, wake: Bool = true) {
+    func elapse(_ duration: Duration) {
         let parts = duration.components
         clock.now += Double(parts.seconds) + Double(parts.attoseconds) / 1e18
-        scheduler.advance(duration, wake: wake)
+        scheduler.advance(duration)
     }
 }
 
@@ -388,23 +462,32 @@ private final class ManualClock: WidgetPublicationClock {
 @MainActor
 private final class ManualScheduler: WidgetPublicationScheduler {
     private(set) var now = ContinuousClock().now
-    private var sleepers: [(ContinuousClock.Instant, CheckedContinuation<Void, Never>)] = []
+    var onSleep: (() -> Void)?
+    private var sleepers: [UUID: (deadline: ContinuousClock.Instant, continuation: CheckedContinuation<Void, Error>)] = [:]
 
     func sleep(until deadline: ContinuousClock.Instant) async throws {
-        if now < deadline {
-            await withCheckedContinuation { sleepers.append((deadline, $0)) }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            guard now < deadline else { return }
+            try await withCheckedThrowingContinuation {
+                sleepers[id] = (deadline, $0)
+                onSleep?()
+            }
+            try Task.checkCancellation()
+        } onCancel: {
+            Task { @MainActor in
+                sleepers.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError())
+            }
         }
     }
 
-    func advance(_ duration: Duration, wake: Bool = true) {
+    func advance(_ duration: Duration) {
         now = now.advanced(by: duration)
-        if wake { wakeDue() }
-    }
-
-    func wakeDue() {
-        let ready = sleepers.filter { $0.0 <= now }
-        sleepers.removeAll { $0.0 <= now }
-        for (_, continuation) in ready { continuation.resume() }
+        let ready = sleepers.filter { $0.value.deadline <= now }
+        for id in ready.keys {
+            sleepers.removeValue(forKey: id)?.continuation.resume()
+        }
     }
 }
 
