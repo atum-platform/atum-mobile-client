@@ -20,7 +20,7 @@ final class CaptureReconcileTests: XCTestCase {
             },
             decrypt: { id in
                 XCTAssertNotEqual(id, "$wrongSender")
-                return Data((id == "$old" ? marker.replacingOccurrences(of: ":7", with: ":6") : marker).utf8)
+                return .message(Data((id == "$old" ? marker.replacingOccurrences(of: ":7", with: ":6") : marker).utf8))
             })
         XCTAssertEqual(result, .found("$expected"))
         XCTAssertEqual(tokens, [nil, "page-2"])
@@ -30,8 +30,12 @@ final class CaptureReconcileTests: XCTestCase {
         let match = CaptureReconcile.Match.capture(CaptureContractFixture.id)
         let unresolved = try await CaptureReconcile.scan(sender: sender, match: match, boundary: "$anchor",
             read: { _ in .init(chunk: [self.entry("$unknown"), self.entry("$anchor")], end: nil) },
-            decrypt: { _ in nil })
+            decrypt: { _ in try .init(json: #"{"type":"m.room.encrypted","content":{}}"#) })
         XCTAssertEqual(unresolved, .incomplete)
+        let missingEvent = try await CaptureReconcile.scan(sender: sender, match: match, boundary: "$anchor",
+            read: { _ in .init(chunk: [self.entry("$missing"), self.entry("$anchor")], end: nil) },
+            decrypt: { _ in nil })
+        XCTAssertEqual(missingEvent, .incomplete)
         let missing = try await CaptureReconcile.scan(sender: sender, match: match, boundary: "$anchor",
             read: { _ in .init(chunk: [], end: nil) }, decrypt: { _ in nil })
         XCTAssertEqual(missing, .incomplete)

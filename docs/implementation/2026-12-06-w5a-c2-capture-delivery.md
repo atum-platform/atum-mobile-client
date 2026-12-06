@@ -29,3 +29,10 @@ C2 is based on foundation commit `1c3d76efc27f8ababc98f65b4375a345bc825d8a`, on 
 | `git diff --check 1c3d76ef HEAD` and `bash scripts/pre-push-public 1c3d76ef HEAD` | Passed. |
 
 Hosted iOS compilation with the pinned Rust SDK, the actual NSE decrypted payload, and end-to-end delivery against P5 remain assembly checks.
+
+## Neon r1 follow-up
+
+- The queue manifest's `lastError` holds `mediaTooLarge` after a local size refusal or HTTP 413 and `roomChanged` after the canonical room changes. Both automatic delivery and retry scheduling skip those manifests, including after relaunch. The manifest, original recording, and prepared media stay available for C3 export or recovery. At `72677892` C3 projects only `.unrecoverable` items, so assembly needs to map both manifest tokens into its held list.
+- The upload limit still comes from the Matrix SDK. Ciphertext upload uses Matrix's authenticated media endpoint with the existing no-redirect transport so a proxy's non-JSON HTTP 413 keeps its status. The pinned SDK's Swift error carries a Matrix error kind when present and exposes non-JSON responses as a generic error without a typed status.
+- Room proof tolerates unrelated state field types and still requires valid capture, encryption, join and membership evidence. Reconciliation can prove absence across decrypted non-message events, including events folded into other timeline items. Missing or still-encrypted events remain unresolved. Receipt posting still prunes expired sidecars when another receipt fails, preserving the status cursor and returning the posting failure. R2 supports the catalog's `{month}` and `{file}` tokens and the legacy `{path}` template.
+- `swift test --package-path ios` passed 2,698 of 2,698 tests. The standalone Swift 6 XCTest harness passed 28 of 28 tests, including 21 C2 app tests, 5 existing composer tests, and 2 NSE tests. Both Swift parse modes accepted all 14 changed Swift files relative to `1c3d76ef`. Design lint recorded zero new findings relative to that base.

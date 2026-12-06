@@ -251,12 +251,12 @@ final class CaptureIntakeClient {
         !value.isEmpty && value.utf8.count <= 16_384 && value.utf8.allSatisfy { (33...126).contains($0) }
     }
 
-    static func perform(_ request: URLRequest) async throws -> (Data, Int) {
+    static func perform(_ request: URLRequest, resourceTimeout: TimeInterval = 15) async throws -> (Data, Int) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        configuration.timeoutIntervalForResource = 15
+        configuration.timeoutIntervalForResource = resourceTimeout
         let session = URLSession(configuration: configuration, delegate: CaptureNoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let (bytes, response) = try await session.bytes(for: request)

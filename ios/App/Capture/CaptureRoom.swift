@@ -146,8 +146,9 @@ extension LiveMatrixSession {
         let (data, status) = try await authenticatedHomeserverRequest(
             path: "/_matrix/client/v3/createRoom", method: "POST", body: JSONSerialization.data(withJSONObject: body)
         )
+        guard status == 200 else { throw CaptureRoomFailure.unavailable }
         let room = try JSONDecoder().decode(Created.self, from: data).room_id
-        guard status == 200, CaptureRoom.isRoomID(room) else { throw CaptureRoomFailure.unavailable }
+        guard CaptureRoom.isRoomID(room) else { throw CaptureRoomFailure.unavailable }
         return room
     }
 
@@ -158,6 +159,27 @@ extension LiveMatrixSession {
         guard try CaptureRoomProof.isValid(data, owner: runtime.client.userId()),
               room.membership() == .joined, room.activeMembersCount() == 1 else { throw CaptureRoomFailure.notPrivate }
         return true
+    }
+
+    /// Build requests only for the authenticated Matrix session's HTTPS homeserver.
+    func captureHomeserverRequest(path: String, query: [URLQueryItem] = [], timeout: TimeInterval = 10) throws -> URLRequest {
+        try Task.checkCancellation()
+        try runtime.requireCurrent()
+        let session = try runtime.client.session()
+        guard var url = URLComponents(string: session.homeserverUrl), url.scheme == "https",
+              url.host?.isEmpty == false, url.user == nil, url.password == nil, url.fragment == nil, url.query == nil
+        else { throw CaptureRoomFailure.unavailable }
+        let base = url.percentEncodedPath.hasSuffix("/") ? String(url.percentEncodedPath.dropLast()) : url.percentEncodedPath
+        url.percentEncodedPath = base + path
+        if !query.isEmpty {
+            url.queryItems = query
+            url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        guard let target = url.url else { throw CaptureRoomFailure.unavailable }
+        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
+        return request
     }
 }
 
@@ -173,6 +195,16 @@ enum CaptureRoomProof {
         let join_rule: String?
         let membership: String?
         let v: Int?
+
+        private enum CodingKeys: String, CodingKey { case algorithm, join_rule, membership, v }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            algorithm = try? fields.decode(String.self, forKey: .algorithm)
+            join_rule = try? fields.decode(String.self, forKey: .join_rule)
+            membership = try? fields.decode(String.self, forKey: .membership)
+            v = try? fields.decode(Int.self, forKey: .v)
+        }
     }
 
     static func isValid(_ data: Data, owner: String) throws -> Bool {
@@ -186,6 +218,7 @@ enum CaptureRoomProof {
             && state("m.room.encryption")?.algorithm == "m.megolm.v1.aes-sha2"
             && state("m.room.join_rules")?.join_rule == "invite"
             && joined.map(\.state_key) == [owner]
+            && members.allSatisfy { $0.content.membership != nil }
             && !members.contains { ["invite", "knock"].contains($0.content.membership ?? "") }
             && !events.contains { $0.type == "m.room.third_party_invite" }
     }

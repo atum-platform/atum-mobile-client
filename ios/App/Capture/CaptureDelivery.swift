@@ -76,6 +76,10 @@ final class CaptureDelivery {
         case admission, mediaTooLarge, invalidUpload, roomChanged
     }
 
+    private enum Hold: String {
+        case mediaTooLarge, roomChanged
+    }
+
     struct Operations {
         let ensureRoom: @MainActor () async throws -> String
         let upload: @MainActor (Data, String) async throws -> String
@@ -141,8 +145,8 @@ final class CaptureDelivery {
                 guard UInt64(bytes.count) <= limit else { throw Failure.mediaTooLarge }
                 try matrix.runtime.requireCurrent()
                 guard isCurrent() else { throw Failure.admission }
-                let url = try await client.uploadMedia(mimeType: "application/octet-stream", data: bytes,
-                                                       progressWatcher: nil)
+                let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 60)
+                let url = try await Self.uploadMedia(bytes, request: request)
                 guard Self.isLocalMedia(url, userID: owner.account.userID) else { throw Failure.invalidUpload }
                 return url
             },
@@ -195,20 +199,20 @@ final class CaptureDelivery {
         guard !delivering, consentVersion == 1 else { return }
         delivering = true
         defer { delivering = false }
-        for item in try ownedItems() where [.queued, .uploading, .sent].contains(item.state) {
+        for item in try ownedItems() where Self.isRetryable(item) {
             try requireCurrent()
             do {
                 try await deliver(item, locale: locale, syncObservedAt: syncObservedAt)
             } catch {
                 try requireCurrent()
-                try deferAttempt(item, error: error)
+                try recordFailure(item, error: error)
             }
         }
     }
 
     func nextDeliveryRetry() throws -> Date? {
         try requireCurrent()
-        return try ownedItems().filter { [.queued, .uploading, .sent].contains($0.state) }
+        return try ownedItems().filter(Self.isRetryable)
             .compactMap { item -> Date? in
                 let progress = try readProgress(progressURL(item))
                 guard progress.send.state != .unconfirmed else { return nil }
@@ -252,8 +256,9 @@ final class CaptureDelivery {
                 if firstFailure == nil { firstFailure = error }
             }
         }
+        do { try statusStore.pruneExpired() }
+        catch { if firstFailure == nil { firstFailure = error } }
         if let firstFailure { throw firstFailure }
-        try statusStore.pruneExpired()
     }
 
     private func deliver(_ item: CaptureQueue.Item, locale: String, syncObservedAt: Date?) async throws {
@@ -314,7 +319,9 @@ final class CaptureDelivery {
                                     media: .init(mxc: url, descriptor: prepared.descriptor), durationMs: metadata.duration,
                                     recordedAt: marker.recorded_at, tz: marker.tz, source: marker.source,
                                     locale: locale, routingConsent: 1)
-        let job = try await operations.intake(request)
+        let job: CaptureJob
+        do { job = try await operations.intake(request) }
+        catch let error as CaptureIntakeClient.Failure where error.status == 413 { throw Failure.mediaTooLarge }
         try requireCurrent()
         try statusStore.persist(job)
         try queue.updateDelivery(id: item.id, owner: item.owner) {
@@ -379,12 +386,23 @@ final class CaptureDelivery {
         guard isCurrent() else { throw Failure.admission }
     }
 
-    private func deferAttempt(_ item: CaptureQueue.Item, error: any Error) throws {
+    private nonisolated static func isRetryable(_ item: CaptureQueue.Item) -> Bool {
+        [.queued, .uploading, .sent].contains(item.state) && item.lastError.flatMap(Hold.init(rawValue:)) == nil
+    }
+
+    private func recordFailure(_ item: CaptureQueue.Item, error: any Error) throws {
+        let hold: Hold?
+        switch error {
+        case Failure.mediaTooLarge: hold = .mediaTooLarge
+        case Failure.roomChanged: hold = .roomChanged
+        default: hold = nil
+        }
         let current = try queue.updateDelivery(id: item.id, owner: item.owner) {
             $0.attempts += 1
-            $0.lastError = error is CaptureIntakeClient.Failure ? "intakeRefused" : "deliveryFailed"
+            $0.lastError = hold?.rawValue ?? (error is CaptureIntakeClient.Failure ? "intakeRefused" : "deliveryFailed")
         }
-        if current.state == .intakeAccepted { return }
+        // The manifest is the durable hold. A stale journal date cannot make it eligible.
+        if hold != nil || current.state == .intakeAccepted { return }
         let delays: [TimeInterval] = [5, 30, 120, 600]
         let file = try progressURL(item)
         var progress = try readProgress(file)
@@ -429,6 +447,23 @@ final class CaptureDelivery {
         guard data.count <= 16 * 1024 * 1024, let note = OutgoingVoiceNote(bytes: data, metadata: metadata, filename: filename)
         else { throw Failure.mediaTooLarge }
         return note
+    }
+
+    // The SDK's Swift error omits a typed HTTP status for non-Matrix responses,
+    // including a reverse proxy's 413. Keep the response status at this boundary.
+    static func uploadMedia(_ bytes: Data, request: URLRequest,
+                            transport: @MainActor (URLRequest) async throws -> (Data, Int) = {
+                                try await CaptureIntakeClient.perform($0, resourceTimeout: 300)
+                            }) async throws -> String {
+        struct Uploaded: Decodable { let content_uri: String }
+        var request = request
+        request.httpMethod = "POST"
+        request.httpBody = bytes
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let (data, status) = try await transport(request)
+        if status == 413 { throw Failure.mediaTooLarge }
+        guard status == 200 else { throw Failure.invalidUpload }
+        return try JSONDecoder().decode(Uploaded.self, from: data).content_uri
     }
 
     private static func isLocalMedia(_ value: String, userID: String) -> Bool {

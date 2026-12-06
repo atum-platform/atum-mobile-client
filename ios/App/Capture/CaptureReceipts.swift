@@ -104,6 +104,22 @@ struct CaptureEventSend: Codable, Equatable, Sendable {
 enum CaptureReconcile {
     enum Result: Equatable, Sendable { case found(String), absent, incomplete }
 
+    enum DecryptedEvent {
+        case message(Data), nonMessage
+
+        init?(json: String) throws {
+            guard let event = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                  let type = event["type"] as? String, !type.isEmpty, type != "m.room.encrypted"
+            else { return nil }
+            if type == "m.room.message" {
+                guard let content = event["content"] as? [String: Any] else { return nil }
+                self = .message(try JSONSerialization.data(withJSONObject: content))
+            } else {
+                self = .nonMessage
+            }
+        }
+    }
+
     enum Match: Equatable, Sendable {
         case capture(UUID)
         case receipt(UUID, revision: Int64)
@@ -151,7 +167,7 @@ enum CaptureReconcile {
     @MainActor
     static func scan(sender: String, match: Match, boundary: String?,
                      read: @MainActor (String?) async throws -> Page,
-                     decrypt: @MainActor (String) async throws -> Data?) async throws -> Result {
+                     decrypt: @MainActor (String) async throws -> DecryptedEvent?) async throws -> Result {
         var token: String?
         var visited = Set<String>()
         var unresolved = false
@@ -161,11 +177,12 @@ enum CaptureReconcile {
             for entry in page.chunk {
                 if entry.event_id == boundary { return unresolved ? .incomplete : .absent }
                 guard entry.sender == sender, entry.type == "m.room.encrypted" else { continue }
-                guard let content = try await decrypt(entry.event_id) else {
-                    unresolved = true
-                    continue
+                switch try await decrypt(entry.event_id) {
+                case .message(let content):
+                    if try match.matches(content) { return .found(entry.event_id) }
+                case .nonMessage: break
+                case nil: unresolved = true
                 }
-                if try match.matches(content) { return .found(entry.event_id) }
             }
             token = page.end
             if let token, !visited.insert(token).inserted { return .incomplete }
@@ -176,21 +193,9 @@ enum CaptureReconcile {
 
 extension LiveMatrixSession {
     func captureHistory(roomID: String, from: String?, limit: Int = 50) async throws -> CaptureReconcile.Page {
-        try Task.checkCancellation()
-        try runtime.requireCurrent()
-        let session = try runtime.client.session()
-        guard var url = URLComponents(string: session.homeserverUrl), url.scheme == "https",
-              url.host?.isEmpty == false, url.user == nil, url.password == nil, url.fragment == nil, url.query == nil
-        else { throw CaptureRoomFailure.unavailable }
-        let base = url.percentEncodedPath.hasSuffix("/") ? String(url.percentEncodedPath.dropLast()) : url.percentEncodedPath
-        url.percentEncodedPath = base + (try captureRoomPath(roomID)) + "/messages"
-        url.queryItems = [URLQueryItem(name: "dir", value: "b"), URLQueryItem(name: "limit", value: String(limit))]
-        if let from { url.queryItems?.append(URLQueryItem(name: "from", value: from)) }
-        url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        guard let target = url.url else { throw CaptureRoomFailure.unavailable }
-        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        request.httpShouldHandleCookies = false
-        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
+        var query = [URLQueryItem(name: "dir", value: "b"), URLQueryItem(name: "limit", value: String(limit))]
+        if let from { query.append(URLQueryItem(name: "from", value: from)) }
+        let request = try captureHomeserverRequest(path: captureRoomPath(roomID) + "/messages", query: query)
         let (data, status) = try await CaptureIntakeClient.perform(request)
         try runtime.requireCurrent()
         guard status == 200 else { throw CaptureRoomFailure.unavailable }
@@ -208,15 +213,21 @@ extension LiveMatrixSession {
                                          threadMode: .automatic(hideThreadedEvents: false))
             configuration.trackReadReceipts = .disabled
             configuration.filter = .all
-            let timeline = try await room.timelineWithConfiguration(configuration: configuration)
-            let event = try await timeline.getEventTimelineItemByEventId(eventId: id)
-            guard event.isRemote, event.sender == sender else { return nil }
-            for json in [event.lazyProvider.debugInfo().originalJson, event.lazyProvider.latestJson()].compactMap({ $0 }) {
-                guard let decoded = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-                      decoded["type"] as? String == "m.room.message", let content = decoded["content"] else { continue }
-                return try JSONSerialization.data(withJSONObject: content)
+            if let timeline = try? await room.timelineWithConfiguration(configuration: configuration),
+               let event = try? await timeline.getEventTimelineItemByEventId(eventId: id) {
+                guard event.isRemote, event.sender == sender else { return nil }
+                for json in [event.lazyProvider.debugInfo().originalJson, event.lazyProvider.latestJson()].compactMap({ $0 }) {
+                    if let decrypted = try? CaptureReconcile.DecryptedEvent(json: json) { return decrypted }
+                }
             }
-            return nil
+            // Reactions and redactions can be folded into other timeline items.
+            try Task.checkCancellation()
+            guard let event = try? await room.loadOrFetchEvent(eventId: id),
+                  event.eventId() == id, event.senderId() == sender, let content = try? event.content() else { return nil }
+            switch content {
+            case .messageLike(.roomEncrypted), .messageLike(.roomMessage): return nil
+            default: return .nonMessage
+            }
         })
     }
 }
@@ -362,7 +373,17 @@ extension CaptureStatusStore.Receipt {
         case "R10": copy = ("receipt.stopped", "Stopped {agent}.")
         default: copy = ("receipt.failed", "Couldn't file this recording. It's still here.")
         }
-        return bundle.localizedString(forKey: copy.0, value: copy.1, table: "CaptureLocalizable")
+        var template = bundle.localizedString(forKey: copy.0, value: copy.1, table: "CaptureLocalizable")
+        if code == "R2" {
+            let components = content.path?.split(separator: "/", maxSplits: 2) ?? []
+            if components.count == 3, components[0] == "Voice notes" {
+                template = template.replacingOccurrences(of: "{month}", with: components[1])
+                    .replacingOccurrences(of: "{file}", with: components[2])
+            } else {
+                template = template.replacingOccurrences(of: "Voice notes/{month}/{file}", with: "{path}")
+            }
+        }
+        return template
             .replacingOccurrences(of: "{title}", with: title ?? "")
             .replacingOccurrences(of: "{path}", with: content.path ?? "")
             .replacingOccurrences(of: "{agent}", with: agentName ?? mentionedAgent ?? "")
