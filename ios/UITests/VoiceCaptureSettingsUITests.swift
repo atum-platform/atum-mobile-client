@@ -51,6 +51,38 @@ class VoiceCaptureUITestCase: AtumUITestCase {
         return target.exists && target.isHittable
     }
 
+    /// `reveal`, then short held drags until all of `target` is inside the
+    /// list. At AX3 a tall row is hittable while most of it is still off
+    /// screen, so `reveal` alone does not bring it fully into view.
+    @MainActor @discardableResult
+    func revealFully(_ target: XCUIElement, in app: XCUIApplication) -> Bool {
+        guard reveal(target, in: app) else { return false }
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<8 {
+            let inner = target.frame
+            let outer = list.frame
+            let step = outer.height * 0.35
+            let distance: CGFloat
+            if inner.minY < outer.minY {
+                distance = min(outer.minY - inner.minY + 16, step)
+            } else if inner.maxY > outer.maxY {
+                distance = -min(inner.maxY - outer.maxY + 16, step)
+            } else {
+                return true
+            }
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        return target.frame.minY >= list.frame.minY && target.frame.maxY <= list.frame.maxY
+    }
+
+    /// XCUITest frames carry floating-point error from the conversion to
+    /// screen coordinates: a 44 pt control at a fractional y reads
+    /// 43.99999999999994. A thousandth of a point is far below one pixel, so a
+    /// control that is really shorter than 44 pt still fails.
+    static let frameRounding: CGFloat = 0.001
+
     @MainActor
     func openPage(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let row = element(app, "account.settings.voiceCapture")
@@ -153,10 +185,14 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
     @MainActor
     func testLiveActivitiesOffShowsItsCard() {
         let app = launchCapture("la-off", page: true)
+        XCTAssertTrue(element(app, "capture.settings").waitForExistence(timeout: 10))
+        // The card is the section after setup: below the fold of the lazy list.
         let card = element(app, "capture.liveActivities.off")
-        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(reveal(card, in: app))
         XCTAssertTrue(card.label.hasPrefix("Live Activities are off for Atum"))
-        element(app, "capture.liveActivities.openSettings").tap()
+        let openSettings = element(app, "capture.liveActivities.openSettings")
+        XCTAssertTrue(reveal(openSettings, in: app))
+        openSettings.tap()
         XCTAssertEqual(probe(app, "openedSettings"), "1")
     }
 
@@ -282,7 +318,7 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertEqual(text.label, "Queued for Raymond")
         let stop = element(app, "capture.command.stop")
         XCTAssertEqual(stop.label, "Stop")
-        XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(stop.frame.height, 44 - Self.frameRounding)
         stop.tap()
         XCTAssertTrue(waitForAbsence(stop))
         XCTAssertEqual(text.label, "Cancelled · saved to Inbox")
@@ -362,11 +398,11 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertLessThanOrEqual(page.frame.width, 320 + Self.framePoints)
         for id in ["capture.command.stop", "capture.setup.button", "capture.rules.queued", "capture.privacy"] {
             let target = element(app, id)
-            XCTAssertTrue(reveal(target, in: app), id)
+            XCTAssertTrue(revealFully(target, in: app), id)
             assertFullyInside(target, page)
             if id == "capture.command.stop" {
-                XCTAssertGreaterThanOrEqual(target.frame.height, 44, "hit target")
-                XCTAssertGreaterThanOrEqual(target.frame.width, 44, "hit target")
+                XCTAssertGreaterThanOrEqual(target.frame.height, 44 - Self.frameRounding, "hit target")
+                XCTAssertGreaterThanOrEqual(target.frame.width, 44 - Self.frameRounding, "hit target")
             }
         }
         keepScreenshot("c3-320-ax3", of: app)

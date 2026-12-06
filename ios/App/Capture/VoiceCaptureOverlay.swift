@@ -51,25 +51,39 @@ struct VoiceCaptureOverlay: View {
     private var isRecording: Bool { if case .recording = phase { true } else { false } }
 
     var body: some View {
-        Button(action: { if isRecording { stop() } }) {
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(VoiceCaptureOverlayPress())
-        .background(atum.color(.cell, scheme: scheme).opacity(0.96).ignoresSafeArea())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint(isRecording ? copy.overlayInstruction : "")
-        .accessibilityAddTraits(isRecording ? .isButton : [])
-        .accessibilityAction { if isRecording { stop() } }
-        .accessibilityIdentifier("capture.overlay")
-        .task(id: phase) {
-            guard case .finished = phase else { return }
-            try? await Task.sleep(for: Self.finishedHold)
-            guard !Task.isCancelled else { return }
-            onFinished()
-        }
+        // Not a SwiftUI `Button`: a Button keeps `.isButton` in every phase
+        // (adding `[]` never removes it) and its label's texts stay visible
+        // to accessibility under `.ignore`. One plain element carries the
+        // button trait only while there is something to stop. The tap belongs
+        // to the backdrop, which fills the safe areas too, so a touch under
+        // the status bar or by the home indicator still stops: the whole
+        // screen is the control (§3.4). The words and the mic hold no
+        // controls, so touches on them fall through to the backdrop.
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+            .background {
+                atum.color(.cell, scheme: scheme).opacity(0.96)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: stopIfRecording)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityHint(isRecording ? copy.overlayInstruction : "")
+            .accessibilityAddTraits(isRecording ? .isButton : [])
+            .accessibilityAction { stopIfRecording() }
+            .accessibilityIdentifier("capture.overlay")
+            .task(id: phase) {
+                guard case .finished = phase else { return }
+                try? await Task.sleep(for: Self.finishedHold)
+                guard !Task.isCancelled else { return }
+                onFinished()
+            }
+    }
+
+    private func stopIfRecording() {
+        if isRecording { stop() }
     }
 
     private var content: some View {
@@ -195,9 +209,4 @@ private struct VoiceCaptureOverlayPulse: View {
             expanded = true
         }
     }
-}
-
-/// The whole-screen button gives no pressed highlight: the stop is the feedback.
-private struct VoiceCaptureOverlayPress: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label }
 }

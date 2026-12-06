@@ -100,3 +100,32 @@ r2 sits on `72677892` with C2 r2 (`948d3da3`) merged in. The two lanes share no 
 - Hosted UI execution of both new UI test classes, after the coordinator regenerates the project. XCUITest cannot drive VoiceOver. The activate test proves that the overlay is a single hittable button whose activation stops the capture, and the overlay also declares an explicit `accessibilityAction`.
 - The live `Operations` binding and the AppRoot cover (I1), and placing the Notifications row (coordinator or CA).
 - CA's K0 import. Afterwards, `CapturePendingCopy` can be deleted once the export carries every key.
+
+## Hosted UI r1 fixes (PR #152 @ `a58ad5e2`)
+
+The first hosted simulator run of the assembled branch failed 8 Wave 5a UI tests. Each cause below was read from that run's step logs and xcresult hierarchy, not guessed. No assertion was removed or loosened beyond floating-point rounding.
+
+| Test | Root cause | Fix |
+| --- | --- | --- |
+| `VoiceCaptureOverlayUITests.testOverlayIsOneAccessibleButton` | `.accessibilityElement(children: .ignore)` on a SwiftUI `Button` wrapped the Button in a new element. The Button itself stayed in the hierarchy, carrying the joined child ids and its three static texts, so `capture.overlay.timer` existed. | The overlay is no longer a `Button`. It is one plain element: `.ignore`, the label and hint, `.isButton` only while recording, and an explicit `accessibilityAction`. |
+| `testAccessibilityActivateStops` | The inner `Button` keeps `.isButton`, and `accessibilityAddTraits([])` cannot remove it, so the cover was still a button after the stop. | Same change. The button trait now exists only while recording. |
+| `testOverlayAt320PointsAndAX3` | The cover's accessibility frame spans the full screen (the backdrop ignores the safe areas). Only the inner Button inside the safe area took touches, so a tap at 5 % height (42 pt, under the status bar) did nothing. | The tap gesture sits on the safe-area-ignoring backdrop. The non-interactive words and mic pass touches through to it, so the whole screen stops the capture, as §3.4 says. |
+| `VoiceCaptureSettingsUITests.testLiveActivitiesOffShowsItsCard` | The card is the section after the four setup steps, below the fold of a lazy `List`, and the test never scrolled to it. | The test waits for the page, then reveals the card and its Open Settings button before reading and tapping them, like the other page tests. |
+| `testQueuedStopCancels` | The 44 pt Stop button's XCUITest frame height reads `43.99999999999994` (floating-point error from converting to screen coordinates). | `VoiceCaptureUITestCase.frameRounding` (0.001 pt, far below one pixel) is the only tolerance. A control that is really shorter than 44 pt still fails. |
+| `testFitsA320PointColumnAtAX3` | At AX3, `capture.setup.button` (the Action Button step row) is 751 pt tall. `reveal` stops as soon as the row is hittable, which left it at y = −236. | `revealFully` follows `reveal` with short, held drags until the whole element is inside the list, then the same `assertFullyInside` runs. |
+
+The `WidgetRoutingUITests` fixes are recorded in `2026-12-06-w5a-i1-app-integration.md`.
+
+Pre-existing failures in the same run, not caused by Wave 5a (the branch does not touch Home, the roster, Desk or Bell code, and both tests passed on `main`'s latest hosted run, 47588062114):
+
+- `HomeShellUITests.testRosterAccessibilityAudit` failed the contrast audit on a roster timestamp, "7:37", on the scripted `ScriptedHomeHost`. That host does not use `AppRoot`, so AppRoot's new `.safeAreaInset` is not on this screen. The text is the scripted clock time, so the audited glyphs change with each run.
+- `AgentDeskBellUITests.testDeskAndBellInEnglishAndVietnameseLightAndDark` failed in its third of four passes (vi-light), after en-light and en-dark passed the same steps. The desk sheet was gone when More's routines were expected. This is a scroll/sheet timing flake in a 285-second test.
+
+If either repeats on the next hosted run, quarantine it with a tracking entry as `ui-tests.yml` requires.
+
+| Check | Result |
+| --- | --- |
+| `xcrun swiftc -parse`, default and `-swift-version 6` | All 3 changed Swift files parse. |
+| Scratch `swiftc -typecheck -swift-version 6`, iOS 26 simulator SDK | The three UI test files (with a thin `AtumUITestCase` and `ScriptedScenarios` stub) and a stub of the overlay's modifier chain report 0 errors. |
+| `python3 scripts/design_lint.py`, `python3 -m unittest tests/test_ios_project_sources.py`, `git diff --check`, `bash scripts/pre-push-public origin/main HEAD` | All passed. |
+| Hosted simulator | Not run in this lane (no `xcodebuild`, no push). The coordinator's next hosted run is the evidence. |
