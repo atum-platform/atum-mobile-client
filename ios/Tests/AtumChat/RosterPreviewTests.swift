@@ -430,6 +430,80 @@ final class RosterPreviewTests: XCTestCase {
         XCTAssertTrue(nextSession.needsBackfill)
         XCTAssertNotNil(policy.resolve(roomID: room, joined: true, window: .init(candidates: [message("$old")])).entry)
     }
+
+    func testFirstRunGreetingSeedIsHiddenInRosterPreviewsAndWalksBackToPreviousMessage() {
+        let seedBody = "io.atum.first-run.greeting/1 vi Nguyễn Minh"
+        let ownSeed = Candidate(
+            preview: .init(text: seedBody, content: .text(seedBody),
+                           senderID: "@me:example.test", isOwn: true, timestamp: 20),
+            originalJSON: #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"io.atum.first-run.greeting/1 vi Nguyễn Minh"}}"#,
+            backingEventIDs: ["$seed"]
+        )
+        let nativeSeed = RosterPreview.NativeSummary(
+            candidate: Candidate(preview: ownSeed.preview, originalJSON: nil, backingEventIDs: []),
+            requiresRawValidation: true
+        )
+
+        // Seed as the sole event at room start -> confirmed empty preview (never leaks raw seed).
+        var emptyPolicy = RosterPreview()
+        let empty = emptyPolicy.resolve(roomID: room, joined: true,
+                                        window: .init(candidates: [ownSeed], reachesStart: true),
+                                        native: nativeSeed)
+        XCTAssertNil(empty.entry)
+        XCTAssertEqual(empty.preview.content, .none)
+        XCTAssertEqual(empty.state, .confirmedEmpty)
+        XCTAssertFalse(empty.needsBackfill)
+        XCTAssertFalse(empty.latestWasDeliveryNotice)
+
+        // SDK summary is the seed before the timeline loads -> unresolved, never displays raw seed.
+        var unverifiedPolicy = RosterPreview()
+        let unverified = unverifiedPolicy.resolve(roomID: room, joined: true,
+                                                  window: .init(), native: nativeSeed)
+        XCTAssertNil(unverified.entry)
+        XCTAssertEqual(unverified.preview.content, .none)
+        XCTAssertEqual(unverified.state, .unresolved)
+        XCTAssertTrue(unverified.needsBackfill)
+
+        // Seed after a real message -> walks back to the real message.
+        let previous = message("$real", "How can I help?", time: 10)
+        let walkedBack = unverifiedPolicy.resolve(roomID: room, joined: true,
+                                                  window: .init(candidates: [previous, ownSeed]),
+                                                  native: nativeSeed)
+        XCTAssertEqual(walkedBack.entry, previous.entry)
+        XCTAssertFalse(walkedBack.needsBackfill)
+
+        // Edited own seed whose originalJSON was the seed stays hidden.
+        let editedSeed = Candidate(
+            preview: .init(text: "Edited", content: .text("Edited"),
+                           senderID: "@me:example.test", isOwn: true, timestamp: 25),
+            originalJSON: #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"io.atum.first-run.greeting/1 en"}}"#,
+            backingEventIDs: ["$seed", "$edit"]
+        )
+        var editedPolicy = RosterPreview()
+        XCTAssertEqual(
+            editedPolicy.resolve(roomID: room, joined: true,
+                                 window: .init(candidates: [previous, editedSeed])).entry,
+            previous.entry
+        )
+
+        // Startup restore rejects a non-displayable greeting seed.
+        var startupPolicy = RosterPreview()
+        startupPolicy.restoreStartupEntry(ownSeed.entry, for: room)
+        XCTAssertNil(startupPolicy.retainedEntry(for: room))
+
+        // Another person's text matching the pattern is NOT stripped.
+        let peerSeed = Candidate(
+            preview: .init(text: seedBody, content: .text(seedBody),
+                           senderID: "@other:example.test", isOwn: false, timestamp: 30),
+            originalJSON: nil, backingEventIDs: ["$peer"]
+        )
+        var peerPolicy = RosterPreview()
+        XCTAssertEqual(
+            peerPolicy.resolve(roomID: room, joined: true,
+                               window: .init(candidates: [previous, peerSeed])).entry,
+            peerSeed.entry
+        )
+    }
 }
 
 final class RosterPreviewBackfillTests: XCTestCase {

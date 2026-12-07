@@ -397,6 +397,9 @@ final class LiveMatrixSession {
     /// failed (offline mode, §2.8). `SessionLifecycle` already wakes every
     /// send queue then; the app uses it to resume an open chat's paging.
     var onSyncRecovered: (() -> Void)?
+    /// Called on the main actor whenever `isSyncHealthy` transitions between
+    /// healthy online sync and offline/degraded/recovering state.
+    var onSyncHealthChanged: ((Bool) -> Void)?
     /// Called on the main actor on each return from the background (B30:
     /// agents, apps, Store and wallet refresh then).
     var onForegroundReturn: (() -> Void)?
@@ -452,6 +455,7 @@ final class LiveMatrixSession {
     private var latestRoomPublication: UInt64 = 0
     private var roomListMaximum: UInt32?
     private var roomListIsSyncing = false
+    private var lastReportedSyncHealthy = false
     private var publishedRoomIDs: Set<String>?
     private var confirmedRosterExits = Set<String>()
     private var rosterDisplaySuspended = false
@@ -477,6 +481,7 @@ final class LiveMatrixSession {
         for row in cachedRoster {
             guard row.kind != .invitation, let roomID = row.previewRoomKey, roomID.hasPrefix("!") else { continue }
             cachedRosterRoomIDs.insert(roomID)
+            guard !row.hasOwnFirstRunGreetingSeedPreview(accountID: runtime.ticket.session.userID) else { continue }
             if let identity = row.previewIdentity {
                 rosterPreviews.restoreCachedIdentity(identity, for: roomID)
             } else if row.hasSemanticPreview, row.latestEventAt != nil {
@@ -499,6 +504,12 @@ final class LiveMatrixSession {
     /// room. Offline still counts: the timeline shows the SDK's cache and
     /// sends wait in its queue (B9).
     var isReady: Bool { syncService != nil && roomList != nil }
+
+    /// True only while sync is actively running without a transport or session
+    /// error and the room list is synced (not offline, degraded, or recovering).
+    var isSyncHealthy: Bool {
+        isReady && error == nil && lifecycle?.syncState == .running && roomListIsSyncing
+    }
 
     /// A joined room of this session, for a chat to open its own timeline.
     func room(id roomID: String) throws -> Room {
@@ -2113,6 +2124,7 @@ final class LiveMatrixSession {
         publishedRoomIDs = nil
         roomListMaximum = nil
         roomListIsSyncing = false
+        lastReportedSyncHealthy = false
         roomRosterProvenance = .awaitingCache
         isLoadingRooms = true
         hasCompletedInitialSync = false
@@ -2129,6 +2141,7 @@ final class LiveMatrixSession {
         publishedRoomIDs = nil
         roomListMaximum = nil
         roomListIsSyncing = false
+        lastReportedSyncHealthy = false
         roomRosterProvenance = .awaitingCache
         hasCompletedInitialSync = false
         rosterIgnoredUsers = nil
@@ -2415,6 +2428,14 @@ final class LiveMatrixSession {
             roomListIsSyncing = false
             if roomRosterProvenance == .synced { roomRosterProvenance = .sdkCache }
         }
+        notifySyncHealthIfChanged()
+    }
+
+    private func notifySyncHealthIfChanged() {
+        let healthy = isSyncHealthy
+        guard healthy != lastReportedSyncHealthy else { return }
+        lastReportedSyncHealthy = healthy
+        onSyncHealthChanged?(healthy)
     }
 
     private func refreshRoomRosterProvenance(notifyIfNewlySynced: Bool = false) {
@@ -2468,6 +2489,7 @@ final class LiveMatrixSession {
             case .idle:
                 break
             }
+            notifySyncHealthIfChanged()
         } catch {
             isLoadingRooms = false
             markSessionInvalid()

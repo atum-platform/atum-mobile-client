@@ -397,4 +397,91 @@ final class ChatListSnapshotTests: XCTestCase {
         XCTAssertTrue(RowPreview.suppressesPreview(body: en, isOwn: false, isNotice: true))
         XCTAssertFalse(RowPreview.suppressesPreview(body: en, isOwn: false))
     }
+
+    func testDiskSnapshotLoadScrubsOwnFirstRunGreetingSeedAndAllowsConfirmedEmpty() throws {
+        let accountID = "@owner:atum.test"
+        let seedBody = "io.atum.first-run.greeting/1 en Minh"
+        let seedIdentity = RosterPreview.Identity(senderID: accountID, backingEventIDs: ["$seed"], timestamp: 1_800_000)
+
+        var ownSeedRoom = row("!assistant:atum.test", kind: .assistant)
+        ownSeedRoom.preview = RowPreview.Display(prefix: .currentUser, value: .text(seedBody), sendState: .sent)
+        ownSeedRoom.latestEventAt = Date(timeIntervalSince1970: 1_800)
+        ownSeedRoom.previewState = .resolved
+        ownSeedRoom.previewIdentity = seedIdentity
+
+        var ownIdentityOnlySeedRoom = row("!assistant2:atum.test", kind: .assistant)
+        ownIdentityOnlySeedRoom.preview = RowPreview.Display(prefix: .none,
+                                                             value: .text("io.atum.first-run.greeting/1 vi"),
+                                                             sendState: .sent)
+        ownIdentityOnlySeedRoom.latestEventAt = Date(timeIntervalSince1970: 1_900)
+        ownIdentityOnlySeedRoom.previewState = .resolved
+        ownIdentityOnlySeedRoom.previewIdentity = seedIdentity
+
+        var peerSeedRoom = row("!peer:atum.test", kind: .person)
+        peerSeedRoom.preview = RowPreview.Display(prefix: .none, value: .text(seedBody), sendState: .sent)
+        peerSeedRoom.latestEventAt = Date(timeIntervalSince1970: 2_000)
+        peerSeedRoom.previewState = .resolved
+        peerSeedRoom.previewIdentity = RosterPreview.Identity(senderID: "@peer:atum.test",
+                                                              backingEventIDs: ["$peer"], timestamp: 2_000_000)
+
+        var normalOwnRoom = row("!normal:atum.test", kind: .assistant)
+        normalOwnRoom.preview = RowPreview.Display(prefix: .currentUser, value: .text("Hello"), sendState: .sent)
+        normalOwnRoom.latestEventAt = Date(timeIntervalSince1970: 2_100)
+        normalOwnRoom.previewState = .resolved
+        normalOwnRoom.previewIdentity = RosterPreview.Identity(senderID: accountID,
+                                                               backingEventIDs: ["$normal"], timestamp: 2_100_000)
+
+        // Write a raw v1.0.x snapshot directly to disk (bypassing save() scrubbing)
+        // to simulate an upgrade from a prior app release.
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        let raw = ChatListSnapshot(accountID: accountID, savedAt: Date(timeIntervalSince1970: 2_200),
+                                   rooms: [ownSeedRoom, ownIdentityOnlySeedRoom, peerSeedRoom, normalOwnRoom])
+        try FileManager.default.createDirectory(at: store.fileURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try encoder.encode(raw).write(to: store.fileURL, options: .atomic)
+
+        let loaded = try XCTUnwrap(store.load(accountID: accountID, now: Date(timeIntervalSince1970: 2_300)))
+        XCTAssertEqual(loaded.rooms.count, 4)
+
+        for scrubbed in [loaded.rooms[0], loaded.rooms[1]] {
+            XCTAssertEqual(scrubbed.preview, RowPreview.Display(prefix: .none, value: .empty, sendState: .sent))
+            XCTAssertNil(scrubbed.latestEventAt)
+            XCTAssertNil(scrubbed.previewIdentity)
+            XCTAssertEqual(scrubbed.previewState, .unresolved)
+        }
+        // Peer text matching the pattern and normal own messages survive untouched.
+        XCTAssertEqual(loaded.rooms[2], peerSeedRoom)
+        XCTAssertEqual(loaded.rooms[3], normalOwnRoom)
+
+        // Direct merge/restoringPreviews also refuse to leak an unscrubbed cached own seed.
+        var unresolvedLive = row("!assistant:atum.test", kind: .assistant)
+        unresolvedLive.discardPreview()
+        unresolvedLive.previewState = .unresolved
+        for authoritative in [false, true] {
+            let merged = ChatListSnapshot.merged(cached: [ownSeedRoom], live: [unresolvedLive],
+                                                 liveIsAuthoritative: authoritative)
+            XCTAssertEqual(merged.first?.preview.value, .empty)
+            XCTAssertNil(merged.first?.latestEventAt)
+            XCTAssertNil(merged.first?.previewIdentity)
+        }
+
+        // Restoring the scrubbed snapshot into RosterPreview does not install a stale
+        // identity, so reaching room creation resolves to .confirmedEmpty.
+        var policy = RosterPreview()
+        if let restoredIdentity = loaded.rooms[0].previewIdentity {
+            policy.restoreCachedIdentity(restoredIdentity, for: "!assistant:atum.test")
+        }
+        let ownSeedCandidate = RowPreview.LatestEvent.Candidate(
+            preview: .init(text: seedBody, content: .text(seedBody),
+                           senderID: accountID, isOwn: true, timestamp: 1_800_000),
+            originalJSON: #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"io.atum.first-run.greeting/1 en Minh"}}"#,
+            backingEventIDs: ["$seed"]
+        )
+        let resolved = policy.resolve(roomID: "!assistant:atum.test", joined: true,
+                                      window: .init(candidates: [ownSeedCandidate], reachesStart: true))
+        XCTAssertNil(resolved.entry)
+        XCTAssertEqual(resolved.state, .confirmedEmpty)
+        XCTAssertFalse(resolved.needsBackfill)
+    }
 }

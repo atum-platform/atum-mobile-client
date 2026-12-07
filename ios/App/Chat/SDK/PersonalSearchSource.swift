@@ -25,6 +25,7 @@ extension LiveMatrixSession {
                 }
             },
             ignoredUsers: { try await self.searchIgnoredUsers() },
+            ownUserID: runtime.ticket.session.userID,
             endpoint: { try self.companySearchEndpoint() })
     }
 
@@ -62,7 +63,9 @@ extension LiveMatrixSession {
               let event = try? await room.loadOrFetchEvent(eventId: target.eventID),
               eligibleRoom() != nil, event.eventId() == target.eventID, event.senderId() == hit.senderID,
               case let .messageLike(content)? = try? event.content(),
-              case let .roomMessage(messageType, _) = content, case .text = messageType,
+              case let .roomMessage(messageType, _) = content, case let .text(text) = messageType,
+              !WorkProtocolFilter.isHiddenFirstRunGreetingSeed(body: text.body,
+                                                               isOwn: event.senderId() == runtime.ticket.session.userID),
               event.threadRootEventId() == target.threadRootID,
               let ignored = try? await searchIgnoredUsers(), !ignored.contains(hit.senderID),
               eligibleRoom() != nil else { return nil }

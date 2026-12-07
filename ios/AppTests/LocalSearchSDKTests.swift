@@ -28,6 +28,29 @@ final class LocalSearchSDKTests: XCTestCase {
         XCTAssertTrue(LocalSearchSource.admitted(snapshots, rooms: [:], ignored: [], query: "Private").isEmpty)
     }
 
+    func testResultsExcludeOwnFirstRunGreetingSeedsButKeepPeerText() {
+        func textKind(_ body: String) -> MsgLikeKind {
+            .message(content: MessageContent(
+                msgType: .text(content: TextMessageContent(body: body, formatted: nil)),
+                body: body, isEdited: false, mentions: nil))
+        }
+        func result(id: String, sender: String, body: String) -> SearchServiceResult {
+            let content = MsgLikeContent(kind: textKind(body), inReplyTo: nil, threadRoot: nil, threadSummary: nil)
+            return .message(roomId: "!joined:test", result: MessageSearchResult(
+                eventId: id, sender: sender, senderProfile: .unavailable,
+                content: .msgLike(content: content), timestamp: 1))
+        }
+        let snapshots = [
+            result(id: "$own-en", sender: "@me:test", body: "io.atum.first-run.greeting/1 en Minh"),
+            result(id: "$own-vi", sender: "@me:test", body: "io.atum.first-run.greeting/1 vi Nguyễn Minh"),
+            result(id: "$peer-seed", sender: "@peer:test", body: "io.atum.first-run.greeting/1 en Minh"),
+            result(id: "$own-ordinary", sender: "@me:test", body: "Hello Minh"),
+        ]
+        let admitted = LocalSearchSource.admitted(snapshots, rooms: ["!joined:test": nil],
+                                                  ignored: [], ownUserID: "@me:test", query: "Minh")
+        XCTAssertEqual(admitted.map(\.id.eventID), ["$peer-seed", "$own-ordinary"])
+    }
+
     /// Exercise the linked producer's builder, query, pagination, result
     /// subscription and backfill handle with a synthetic offline session.
     func testPinnedSearchBinaryWithEmptyStore() async throws {

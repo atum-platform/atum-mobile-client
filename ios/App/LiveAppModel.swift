@@ -2611,7 +2611,8 @@ final class LiveAppModel {
               let current = context,
               let matrix = liveMatrix,
               FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
-                                              completedInitialSync: matrix.hasCompletedInitialSync),
+                                              completedInitialSync: matrix.hasCompletedInitialSync,
+                                              syncHealthy: matrix.isSyncHealthy),
               let owner = firstRunMarkerCoordinator,
               owner.isCurrent,
               let agent = firstRunAgent(roomID: roomID),
@@ -2645,14 +2646,19 @@ final class LiveAppModel {
                                            matrix: LiveMatrixSession) -> FirstRunMarkerCoordinator {
         if let existing = firstRunMarkerCoordinator, existing.isCurrent { return existing }
         let owner = FirstRunMarkerCoordinator(io: .init(
-            read: {
+            readV2: {
                 try await current.runtime.client.accountData(
-                    eventType: FirstRunMarkerRecord.eventType
+                    eventType: FirstRunMarkerRecord.v2EventType
                 )
             },
-            write: { payload in
+            readLegacyV1: {
+                try await current.runtime.client.accountData(
+                    eventType: FirstRunMarkerRecord.legacyV1EventType
+                )
+            },
+            writeV2: { payload in
                 try await current.runtime.client.setAccountData(
-                    eventType: FirstRunMarkerRecord.eventType,
+                    eventType: FirstRunMarkerRecord.v2EventType,
                     content: payload
                 )
             },
@@ -2661,7 +2667,8 @@ final class LiveAppModel {
                       self.context?.runtime === current.runtime,
                       self.liveMatrix === matrix,
                       FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
-                                                      completedInitialSync: matrix.hasCompletedInitialSync) else {
+                                                      completedInitialSync: matrix.hasCompletedInitialSync,
+                                                      syncHealthy: matrix.isSyncHealthy) else {
                     return false
                 }
                 return true
@@ -2675,15 +2682,24 @@ final class LiveAppModel {
         return owner
     }
 
-    /// Reads the account-wide marker on product/foreground refresh. A failure
-    /// leaves it unknown (never an offer); an existing answer is latched.
+    /// Reads the account-wide marker on product/foreground refresh, chat entry,
+    /// and sync recovery. A failure or offline sync state leaves an unseen
+    /// account unknown (never an offer); an existing answer stays latched.
     private func refreshFirstRunMarker() async {
-        guard case .signedIn = stage, let current = context, let matrix = liveMatrix,
-              FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
-                                              completedInitialSync: matrix.hasCompletedInitialSync) else {
+        guard case .signedIn = stage, let current = context, let matrix = liveMatrix else {
             firstRunMarkerCoordinator?.reset()
             firstRunMarkerCoordinator = nil
             firstRunMarker = .unknown
+            return
+        }
+        guard FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
+                                              completedInitialSync: matrix.hasCompletedInitialSync,
+                                              syncHealthy: matrix.isSyncHealthy) else {
+            if firstRunMarker != .answered {
+                firstRunMarkerCoordinator?.reset()
+                firstRunMarkerCoordinator = nil
+                firstRunMarker = .unknown
+            }
             return
         }
         let owner = firstRunMarkerCoordinator(for: current, matrix: matrix)
@@ -6068,7 +6084,7 @@ final class LiveAppModel {
         conversationMembers = cachedRoom?.memberProfiles ?? []
         attachConversation()
         if !isRestore { rememberOpenedPersonalChat(roomID, store: lastChat) }
-        if firstRunMarker == .unknown {
+        if firstRunMarker != .answered {
             Task { @MainActor [weak self] in await self?.refreshFirstRunMarker() }
         }
         let ownUserID = info.context.ownUserID
@@ -7154,6 +7170,18 @@ final class LiveAppModel {
                 await self?.refreshFirstRunMarker()
                 await self?.refreshFounderChat()
                 await self?.reconcileAIProviderConsent()
+            }
+        }
+        matrix.onSyncHealthChanged = { [weak self, weak matrix] healthy in
+            guard let self, let matrix, self.liveMatrix === matrix else { return }
+            if !healthy {
+                if self.firstRunMarker != .answered {
+                    self.firstRunMarkerCoordinator?.reset()
+                    self.firstRunMarkerCoordinator = nil
+                    self.firstRunMarker = .unknown
+                }
+            } else {
+                Task { @MainActor [weak self] in await self?.refreshFirstRunMarker() }
             }
         }
         matrix.onSyncRecovered = { [weak self, weak matrix] in

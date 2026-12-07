@@ -170,7 +170,8 @@ public struct RosterPreview: Equatable, Sendable {
     }
 
     public mutating func restoreStartupEntry(_ entry: Entry, for roomID: String) {
-        guard retained[roomID] == nil, emptyStates[roomID] == nil, !entry.isLocalEcho, !isIgnored(entry),
+        guard retained[roomID] == nil, emptyStates[roomID] == nil, !entry.isLocalEcho,
+              entry.preview.isDisplayable, !isIgnored(entry),
               entry.backingEventIDs.isDisjoint(with: redactions[roomID] ?? []) else { return }
         retained[roomID] = entry
         // Prefer the persisted identity when the summary lacks event IDs.
