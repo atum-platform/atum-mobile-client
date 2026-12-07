@@ -112,6 +112,10 @@ struct CompanyBoardPage: View {
             .frame(maxHeight: .infinity)
             .accessibilityIdentifier("company.board.unavailable")
         }
+        // Contain children so TeamSpaceScreen's `.accessibilityIdentifier("teamSpace.screen")`
+        // names this page container rather than overwriting `company.board.toolbar` and
+        // `company.board.unavailable` on its direct children.
+        .accessibilityElement(children: .contain)
     }
 
     /// Desktop's board header: the Board · List switch, then Mine. Stacks
