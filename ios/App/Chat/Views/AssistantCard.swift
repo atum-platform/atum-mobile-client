@@ -121,6 +121,8 @@ struct AssistantCard: View {
     @State private var modelFaceSettled = false
     @State private var modelDestinationReadState = PhoneModelPickerReadState.unavailable
     @State private var modelFaceReadLifetime = ModelPickerLifetime()
+    @State private var retryInterestToken: UUID?
+    @State private var retryInterestPrincipal: NativeID?
     @State private var modelPresented = false
     @State private var destinationsPresented = false
     @State private var routinesPresented = false
@@ -383,6 +385,7 @@ struct AssistantCard: View {
                 if modelPresented { modelPresented = false }
                 if destinationsPresented { destinationsPresented = false }
                 modelFaceReadLifetime.retire()
+                releaseRetryInterest()
                 if modelDestinations?.bootstrapStore == nil {
                     modelWork?.retire()
                 }
@@ -398,6 +401,7 @@ struct AssistantCard: View {
         }
         .onDisappear {
             modelFaceReadLifetime.retire()
+            releaseRetryInterest()
             if modelDestinations?.bootstrapStore == nil {
                 modelWork?.retire()
             }
@@ -1190,6 +1194,21 @@ struct AssistantCard: View {
         return store.entry(for: principal)
     }
 
+    private func ensureRetryInterest(store: LiveModelBootstrapStore, principal: NativeID) {
+        if retryInterestPrincipal == principal, retryInterestToken != nil { return }
+        releaseRetryInterest()
+        retryInterestToken = store.acquireRetryInterest(for: principal)
+        retryInterestPrincipal = principal
+    }
+
+    private func releaseRetryInterest() {
+        if let token = retryInterestToken, let principal = retryInterestPrincipal {
+            modelDestinations?.bootstrapStore?.releaseRetryInterest(token, for: principal)
+        }
+        retryInterestToken = nil
+        retryInterestPrincipal = nil
+    }
+
     /// The same face as the composer chip (`PhoneModelPickerProjection.shownChip`):
     /// never a default or a guess while the reads are in flight.
     private var modelShown: PhoneModelPickerProjection.ChipShown? {
@@ -1388,6 +1407,7 @@ struct AssistantCard: View {
               !Task.isCancelled, let token = modelFaceReadLifetime.beginLoad() else { return }
         defer { modelFaceReadLifetime.endLoad(token) }
         if let store = modelDestinations.bootstrapStore, let principal = modelDestinations.agentPrincipal {
+            ensureRetryInterest(store: store, principal: principal)
             if let cached = store.entry(for: principal) {
                 if let cachedOffer = cached.offer, cachedOffer.revision >= modelSnapshot?.revision ?? .min {
                     ModelNameMemory.remember(cachedOffer, for: modelFaceKey)

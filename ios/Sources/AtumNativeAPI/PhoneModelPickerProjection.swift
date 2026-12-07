@@ -139,12 +139,13 @@ public enum PhoneModelPickerProjection {
                 $0.models.map { listed in listed.contains(model.choice.model) } ?? true
             }
             let machineState = state.planMachineStates[model.choice.plan]
-            let machinesConfirmed = machineState == nil || machineState == .ready
+            let machinesVisible = machineState == nil || machineState == .ready
+            let machinesConfirmed = machinesVisible && !state.degradedMachinePlans.contains(model.choice.plan)
             let macsOff = machinesConfirmed && !machines.isEmpty && machines.allSatisfy { !$0.online }
-            let canSelect = state.eligibilityState == .ready && !macsOff
+            let canSelect = state.eligibilityState == .ready && !state.isEligibilityDegraded && !macsOff
             return WorkRow(id: model.choice, displayName: name,
                            selected: current?.matchesModel(model.choice) == true, selectable: canSelect,
-                           machines: machinesConfirmed ? machines : [])
+                           machines: machinesVisible ? machines : [])
         }
         if let saved = state.snapshot?.selection, SubscriptionModelListing.isListed(saved.model, plan: saved.plan),
            !rows.contains(where: { $0.id.matchesModel(saved) }),
@@ -197,14 +198,14 @@ public enum PhoneModelPickerProjection {
     /// Display-only SWR variant of `cloudSelectionConfirmed` for the composer chip
     /// and assistant card (never used for writes): when a verified nil Work snapshot
     /// was already read and a background refresh is merely loading or transiently
-    /// failed, keep showing the valid cloud model instead of blanking or flashing error.
+    /// failed/stale, keep showing the valid cloud model instead of blanking or flashing error.
     public static func cloudFaceConfirmedForDisplay(work: PhoneModelPickerWorkSelectionState?,
                                                     expectsWork: Bool) -> Bool {
         guard expectsWork else { return true }
         if cloudSelectionConfirmed(work: work, expectsWork: true) { return true }
         guard let work, let snapshot = work.snapshot, snapshot.selection == nil else { return false }
         if case .saving = work.saveState { return false }
-        return work.readState == .loading || work.readState == .failed
+        return work.readState == .loading || work.readState == .failed || work.isSelectionStale
     }
 
     /// True ONLY when the composer chip has no cached, remembered, or active model

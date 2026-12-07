@@ -768,9 +768,8 @@ private struct ComposerModelChoiceButton: View {
     @State private var workGraceOver = false
     /// The chip warning's words are open in their popover.
     @State private var showsWarning = false
-    /// In-memory SWR fallback of the last verified chip face for this room so a
-    /// transient refresh failure never drops a valid active model into an error state.
-    @State private var lastVerifiedShown: PhoneModelPickerProjection.ChipShown?
+    @State private var retryInterestToken: UUID?
+    @State private var retryInterestPrincipal: NativeID?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -830,12 +829,6 @@ private struct ComposerModelChoiceButton: View {
         return face
     }
 
-    private var effectiveLastVerifiedShown: PhoneModelPickerProjection.ChipShown? {
-        guard let face = lastVerifiedShown else { return nil }
-        if case .work = face, !aiConsentAllowed { return nil }
-        return face
-    }
-
     private func isColdReadFailed(shown: PhoneModelPickerProjection.ChipShown?) -> Bool {
         let workState = effectiveWork?.value?.readState ?? bootstrapEntry?.workSelectionState
         let workHasSnapshot = effectiveWork?.value?.snapshot != nil || bootstrapEntry?.workSelection != nil
@@ -854,7 +847,7 @@ private struct ComposerModelChoiceButton: View {
         // Durable SWR chip face (provider mark + model name + reasoning effort)
         // renders immediately on frame 0 (< 50 ms) with 0 s startup hold.
         // True first-ever cold launch (no cached face) is capped at 4 s.
-        let cachedFace = rememberedFace ?? effectiveLastVerifiedShown
+        let cachedFace = rememberedFace
         let known = self.shown
         let held = holdsChip(hasCachedFace: cachedFace != nil) && known == nil
         let shown = held ? nil : known
@@ -950,7 +943,7 @@ private struct ComposerModelChoiceButton: View {
         .task(id: workHoldKey) {
             workReadLanded = WorkStartupReads.shared.hasLanded(workHoldKey) || bootstrapEntry?.isSettled == true
             workGraceOver = false
-            guard !workReadLanded, rememberedFace == nil, effectiveLastVerifiedShown == nil else { return }
+            guard !workReadLanded, rememberedFace == nil else { return }
             try? await Task.sleep(for: WorkStartupHold.grace)
             if !Task.isCancelled { workGraceOver = true }
         }
@@ -982,7 +975,6 @@ private struct ComposerModelChoiceButton: View {
         }
         .onChange(of: shown, initial: true) { _, next in
             if let next, aiConsentAllowed, destinations?.isCurrent() ?? actions?.isCurrent() ?? false {
-                lastVerifiedShown = next
                 let effort = PhoneModelPickerProjection.chipEffort(next, offer: effectiveOffer)
                 let machines: [WorkPlanMachine]? = if case let .work(face) = next {
                     effectiveWork?.value?.planMachines[face.plan]
@@ -1008,14 +1000,20 @@ private struct ComposerModelChoiceButton: View {
             if entry.workSelection?.selection != nil { picked = nil }
         }
         .onChange(of: workHoldKey) { _, _ in
+            releaseRetryInterest()
+            readLifetime.retire()
             snapshot = nil
             destination = nil
             destinationReadState = .unavailable
             picked = nil
             readsSettled = false
-            lastVerifiedShown = nil
             work = nil
             if isVisible { Task { await read() } }
+        }
+        .onChange(of: isVisible) { _, visible in
+            if !visible {
+                releaseRetryInterest()
+            }
         }
         .task { if isVisible { await read() } }
         .onModelPickerRefresh(isVisible: isVisible && !presented) { await read() }
@@ -1023,14 +1021,17 @@ private struct ComposerModelChoiceButton: View {
             if !allowed {
                 presented = false
                 readLifetime.retire()
-                if case .work = lastVerifiedShown { lastVerifiedShown = nil }
+                releaseRetryInterest()
                 if destinations?.bootstrapStore == nil {
                     work?.retire()
                 }
                 work = nil
             }
         }
-        .onDisappear { readLifetime.retire() }
+        .onDisappear {
+            readLifetime.retire()
+            releaseRetryInterest()
+        }
     }
 
     /// Desktop `chipWarning` (`model-picker.tsx` :2842-2872): the danger
@@ -1068,6 +1069,7 @@ private struct ComposerModelChoiceButton: View {
         if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
            let destinations {
             guard destinations.isCurrent() else { return }
+            ensureRetryInterest(store: store, principal: principal)
             if let cached = store.entry(for: principal) {
                 if let cachedOffer = cached.offer { adopt(offer: cachedOffer) }
                 if let cachedDest = cached.destination { adopt(destination: cachedDest) }
@@ -1235,8 +1237,23 @@ private struct ComposerModelChoiceButton: View {
         return PhoneModelPickerProjection.shownChip(
             settled: effectiveReadsSettled && cloudConfirmed, picked: picked != nil && cloudConfirmed,
             work: workFace, cloud: face,
-            remembered: rememberedFace ?? effectiveLastVerifiedShown,
+            remembered: rememberedFace,
             destinationIsRemembered: effectiveDestination != nil && effectiveDestinationReadState == .unavailable)
+    }
+
+    private func ensureRetryInterest(store: LiveModelBootstrapStore, principal: NativeID) {
+        if retryInterestPrincipal == principal, retryInterestToken != nil { return }
+        releaseRetryInterest()
+        retryInterestToken = store.acquireRetryInterest(for: principal)
+        retryInterestPrincipal = principal
+    }
+
+    private func releaseRetryInterest() {
+        if let token = retryInterestToken, let principal = retryInterestPrincipal {
+            destinations?.bootstrapStore?.releaseRetryInterest(token, for: principal)
+        }
+        retryInterestToken = nil
+        retryInterestPrincipal = nil
     }
 
     /// Desktop `relayChip` `greyed`: the answering Work plan's settled read

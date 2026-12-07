@@ -94,6 +94,14 @@ public struct PhoneModelPickerDestinationRead: Sendable {
 
     public mutating func begin() { state = .loading }
 
+    /// Retains a cached destination snapshot for SWR display without marking it
+    /// ready or authoritative for writes.
+    public mutating func retainCached(_ value: ManagedModelDestinationSnapshot) {
+        if value.revision >= snapshot?.revision ?? .min {
+            snapshot = value
+        }
+    }
+
     public mutating func settle(_ result: PhoneModelPickerReadResult<ManagedModelDestinationSnapshot>) {
         state = result.state
         if case let .value(value) = result { snapshot = value }
@@ -258,7 +266,8 @@ public final class PhoneModelPickerAccount {
 
     public func reload(_ reads: PhoneSubscriptionAccountReads,
                        within budget: PhoneModelPickerRead = .init(),
-                       preserveVerifiedOnFailure: Bool = false) async {
+                       preserveVerifiedOnFailure: Bool = false,
+                       retainDataOnFailure: Bool = false) async {
         guard reads.isCurrent(), !Task.isCancelled else { return }
         readGeneration += 1
         let mine = readGeneration
@@ -282,6 +291,7 @@ public final class PhoneModelPickerAccount {
                                          source: .chatGPT,
                                          priorData: prior?.chatGPT, priorState: prior?.chatGPTState,
                                          preserveVerifiedOnFailure: preserveVerifiedOnFailure,
+                                         retainDataOnFailure: retainDataOnFailure,
                                          data: \.chatGPT, state: \.chatGPTState) {
             $0.state == .enabled
         }
@@ -289,6 +299,7 @@ public final class PhoneModelPickerAccount {
                                             source: .openCodeGo,
                                             priorData: prior?.openCodeGo, priorState: prior?.openCodeGoState,
                                             preserveVerifiedOnFailure: preserveVerifiedOnFailure,
+                                            retainDataOnFailure: retainDataOnFailure,
                                             data: \.openCodeGo, state: \.openCodeGoState) {
             $0.state == .connected && !$0.models.isEmpty
         }
@@ -297,6 +308,7 @@ public final class PhoneModelPickerAccount {
         }, source: .accountConnections,
            priorData: prior?.accountConnections, priorState: prior?.accountConnectionsState,
            preserveVerifiedOnFailure: preserveVerifiedOnFailure,
+           retainDataOnFailure: retainDataOnFailure,
            data: \.accountConnections, state: \.accountConnectionsState) { _ in true }
         _ = await (chatGPT, openCodeGo, registry)
         if mine == readGeneration, Task.isCancelled || !current() { retire(keepingSettled: true) }
@@ -309,6 +321,7 @@ public final class PhoneModelPickerAccount {
         priorData: Value?,
         priorState: PhoneModelPickerReadState?,
         preserveVerifiedOnFailure: Bool,
+        retainDataOnFailure: Bool,
         data: WritableKeyPath<PhoneSubscriptionAccount, Value?>,
         state: WritableKeyPath<PhoneSubscriptionAccount, PhoneModelPickerReadState>,
         isAvailable: (Value) -> Bool
@@ -331,7 +344,7 @@ public final class PhoneModelPickerAccount {
                 next[keyPath: data] = priorData
                 next[keyPath: state] = .ready
             } else {
-                next[keyPath: data] = nil
+                next[keyPath: data] = retainDataOnFailure ? priorData : nil
                 next[keyPath: state] = .failed
             }
         }
