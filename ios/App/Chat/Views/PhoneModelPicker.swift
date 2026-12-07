@@ -244,8 +244,7 @@ struct PhoneConversationModelPicker: View {
         let cachedEntry = principal.flatMap { store?.entry(for: $0) }
         let hydratedOffer = initialSnapshot ?? cachedEntry?.offer
         let hydratedDestination = initialDestination ?? cachedEntry?.destination
-        let hydratedDestReady = principal.map { store?.isAgentFresh($0) == true } == true
-            && cachedEntry?.destinationState == .ready && hydratedDestination != nil
+        let hydratedDestReady = cachedEntry?.destinationState == .ready && hydratedDestination != nil
         _snapshot = State(initialValue: hydratedOffer)
         if hydratedDestReady {
             _destinationRead = State(initialValue: PhoneModelPickerDestinationRead(
@@ -345,11 +344,25 @@ struct PhoneConversationModelPicker: View {
         destinationRead.readySnapshot?.choice(for: cloudDestination)?.source.isSubscription == true
     }
 
+    private var bootstrapEntry: LiveModelBootstrapStore.AgentEntry? {
+        guard let store = destinations?.bootstrapStore,
+              let principal = destinations?.agentPrincipal else { return nil }
+        return store.entry(for: principal)
+    }
+
     var body: some View {
         // One stable container: its disappearance is the picker closing, not
         // the list giving way to the training card.
         ZStack { content }
             .task { await load() }
+            .onChange(of: bootstrapEntry) { _, entry in
+                guard let entry, destinations?.isCurrent() == true else { return }
+                adoptBootstrapEntry(entry)
+                if entry.hasVerifiedModelData {
+                    unavailable = false
+                    loadFailed = false
+                }
+            }
             .onModelPickerRefresh { await loadWork() }
             .onDisappear(perform: retire)
     }
@@ -453,7 +466,7 @@ struct PhoneConversationModelPicker: View {
             if !force, let cached = store.entry(for: principal) {
                 adoptBootstrapEntry(cached)
             }
-            let entry = await store.bootstrap(for: principal, force: force, budget: budget)
+            var entry = await store.bootstrap(for: principal, force: force, budget: budget)
             guard lifetime.isCurrentLoad(token) else { return }
             guard destinations.isCurrent() else {
                 destinationRead = PhoneModelPickerDestinationRead(canRead: false)
@@ -466,7 +479,23 @@ struct PhoneConversationModelPicker: View {
                 work = store.sharedWorkSelection(for: principal)
             }
             adoptBootstrapEntry(entry)
-            if entry.offer != nil || entry.destination != nil { return }
+            if entry.hasVerifiedModelData { return }
+            if !force, store.isRetrying(principal) {
+                await store.waitForPendingRetry(for: principal)
+                guard lifetime.isCurrentLoad(token) else { return }
+                guard destinations.isCurrent() else {
+                    destinationRead = PhoneModelPickerDestinationRead(canRead: false)
+                    snapshot = nil
+                    pickedAtum = nil
+                    unavailable = true
+                    return
+                }
+                if let healed = store.entry(for: principal) {
+                    entry = healed
+                    adoptBootstrapEntry(healed)
+                    if healed.hasVerifiedModelData { return }
+                }
+            }
             unavailable = Task.isCancelled || entry.offerState == .unavailable || entry.destinationState == .unavailable
             loadFailed = !unavailable
             return
@@ -916,6 +945,12 @@ struct PhoneModelDestinationsPicker: View {
         let model: String
     }
 
+    private var bootstrapEntry: LiveModelBootstrapStore.AgentEntry? {
+        guard let store = actions.bootstrapStore,
+              let principal = actions.agentPrincipal else { return nil }
+        return store.entry(for: principal)
+    }
+
     var body: some View {
         // One stable container: its disappearance is the picker closing, not
         // the list giving way to the training card.
@@ -923,6 +958,10 @@ struct PhoneModelDestinationsPicker: View {
             .onDisappear(perform: retire)
             .phoneScreenName(design.text("desktop.atum.settings.model"))
             .task { await load() }
+            .onChange(of: bootstrapEntry) { _, entry in
+                guard let entry, actions.isCurrent() else { return }
+                adoptDestinationsEntry(entry)
+            }
             .onModelPickerRefresh { await loadWork() }
     }
 
@@ -986,25 +1025,22 @@ struct PhoneModelDestinationsPicker: View {
                 work = store.sharedWorkSelection(for: principal)
             }
             if !force, let cached = store.entry(for: principal) {
-                if let dest = cached.destination { snapshot = dest }
-                if let cachedOffer = cached.offer { offer = .value(cachedOffer) }
-                if cached.destinationState == .ready && store.isAgentFresh(principal) {
-                    destinationReadState = .ready
-                }
+                adoptDestinationsEntry(cached)
             }
-            let entry = await store.bootstrap(for: principal, force: force, budget: budget)
+            var entry = await store.bootstrap(for: principal, force: force, budget: budget)
             guard lifetime.isCurrentLoad(token) else { return }
             if actions.isCurrent() {
-                if let dest = entry.destination { snapshot = dest }
-                destinationReadState = entry.destinationState
-                if let loadedOffer = entry.offer {
-                    ModelNameMemory.remember(loadedOffer, for: actions.faceKey)
-                    offer = .value(loadedOffer)
-                } else if entry.offerState == .failed {
-                    offer = .failed
-                } else if entry.offerState == .unavailable {
-                    offer = .unavailable
+                if !entry.hasVerifiedModelData, !force, store.isRetrying(principal) {
+                    await store.waitForPendingRetry(for: principal)
+                    guard lifetime.isCurrentLoad(token) else { return }
+                    guard actions.isCurrent() else {
+                        destinationReadState = .unavailable
+                        snapshot = nil
+                        return
+                    }
+                    if let healed = store.entry(for: principal) { entry = healed }
                 }
+                adoptDestinationsEntry(entry)
             } else {
                 destinationReadState = .unavailable
                 snapshot = nil
@@ -1028,6 +1064,19 @@ struct PhoneModelDestinationsPicker: View {
             }
         }
         _ = await (accountLoad, offerLoad, workLoad)
+    }
+
+    @MainActor private func adoptDestinationsEntry(_ entry: LiveModelBootstrapStore.AgentEntry) {
+        if let dest = entry.destination { snapshot = dest }
+        destinationReadState = entry.destinationState
+        if let loadedOffer = entry.offer {
+            ModelNameMemory.remember(loadedOffer, for: actions.faceKey)
+            offer = .value(loadedOffer)
+        } else if entry.offerState == .failed {
+            offer = .failed
+        } else if entry.offerState == .unavailable {
+            offer = .unavailable
+        }
     }
 
     private func loadWork(within budget: PhoneModelPickerRead = PhoneModelPickerRead()) async {

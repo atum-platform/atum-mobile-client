@@ -46,6 +46,10 @@ public struct PhoneSubscriptionAccount: Equatable, Sendable {
             ? .ready : .unavailable
         accountConnectionsState = accountConnections == nil ? .unavailable : .ready
     }
+
+    public var hasAnyFailure: Bool {
+        chatGPTState == .failed || openCodeGoState == .failed || accountConnectionsState == .failed
+    }
 }
 
 public enum PhoneModelPickerReadState: Equatable, Sendable {
@@ -241,6 +245,10 @@ public final class PhoneModelPickerAccount {
         guard let published, isCurrentScope?() == true else { return nil }
         return published
     }
+    /// Sources whose most recent SWR refresh failed transiently while a verified
+    /// snapshot was preserved, or that failed on cold start.
+    public private(set) var degradedSources: Set<PhoneModelPickerStatus.Source> = []
+    public var hasDegradedSources: Bool { !degradedSources.isEmpty }
     private var published: PhoneSubscriptionAccount?
     @ObservationIgnored private var isCurrentScope: (@MainActor () -> Bool)?
     @ObservationIgnored private var readGeneration = 0
@@ -248,30 +256,48 @@ public final class PhoneModelPickerAccount {
 
     public init() {}
 
-    public func reload(_ reads: PhoneSubscriptionAccountReads, within budget: PhoneModelPickerRead = .init()) async {
+    public func reload(_ reads: PhoneSubscriptionAccountReads,
+                       within budget: PhoneModelPickerRead = .init(),
+                       preserveVerifiedOnFailure: Bool = false) async {
         guard reads.isCurrent(), !Task.isCancelled else { return }
         readGeneration += 1
         let mine = readGeneration
         let registryMine = registryGeneration
-        var loading = value ?? PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil)
-        loading.chatGPTState = .loading
-        loading.openCodeGoState = .loading
-        loading.accountConnectionsState = .loading
+        let prior = value
+        var loading = prior ?? PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil)
+        if !preserveVerifiedOnFailure || prior?.chatGPTState != .ready {
+            loading.chatGPTState = .loading
+        }
+        if !preserveVerifiedOnFailure || prior?.openCodeGoState != .ready {
+            loading.openCodeGoState = .loading
+        }
+        if !preserveVerifiedOnFailure || prior?.accountConnectionsState != .ready {
+            loading.accountConnectionsState = .loading
+        }
         isCurrentScope = reads.isCurrent
         published = loading
 
         let current: @MainActor () -> Bool = { mine == self.readGeneration && reads.isCurrent() }
         async let chatGPT: Void = settle(reads.chatGPT, within: budget, isCurrent: current,
+                                         source: .chatGPT,
+                                         priorData: prior?.chatGPT, priorState: prior?.chatGPTState,
+                                         preserveVerifiedOnFailure: preserveVerifiedOnFailure,
                                          data: \.chatGPT, state: \.chatGPTState) {
             $0.state == .enabled
         }
         async let openCodeGo: Void = settle(reads.openCodeGo, within: budget, isCurrent: current,
+                                            source: .openCodeGo,
+                                            priorData: prior?.openCodeGo, priorState: prior?.openCodeGoState,
+                                            preserveVerifiedOnFailure: preserveVerifiedOnFailure,
                                             data: \.openCodeGo, state: \.openCodeGoState) {
             $0.state == .connected && !$0.models.isEmpty
         }
         async let registry: Void = settle(reads.accountConnections, within: budget, isCurrent: {
             current() && registryMine == self.registryGeneration
-        }, data: \.accountConnections, state: \.accountConnectionsState) { _ in true }
+        }, source: .accountConnections,
+           priorData: prior?.accountConnections, priorState: prior?.accountConnectionsState,
+           preserveVerifiedOnFailure: preserveVerifiedOnFailure,
+           data: \.accountConnections, state: \.accountConnectionsState) { _ in true }
         _ = await (chatGPT, openCodeGo, registry)
         if mine == readGeneration, Task.isCancelled || !current() { retire(keepingSettled: true) }
     }
@@ -279,6 +305,10 @@ public final class PhoneModelPickerAccount {
     private func settle<Value: Sendable>(
         _ read: @escaping @MainActor () async throws -> Value?, within budget: PhoneModelPickerRead,
         isCurrent: @escaping @MainActor () -> Bool,
+        source: PhoneModelPickerStatus.Source,
+        priorData: Value?,
+        priorState: PhoneModelPickerReadState?,
+        preserveVerifiedOnFailure: Bool,
         data: WritableKeyPath<PhoneSubscriptionAccount, Value?>,
         state: WritableKeyPath<PhoneSubscriptionAccount, PhoneModelPickerReadState>,
         isAvailable: (Value) -> Bool
@@ -294,9 +324,16 @@ public final class PhoneModelPickerAccount {
         case let .success(answer)?:
             next[keyPath: data] = answer
             next[keyPath: state] = answer.map(isAvailable) == true ? .ready : .unavailable
+            degradedSources.remove(source)
         case .failure?, nil:
-            next[keyPath: data] = nil
-            next[keyPath: state] = .failed
+            degradedSources.insert(source)
+            if preserveVerifiedOnFailure, priorState == .ready, priorData != nil {
+                next[keyPath: data] = priorData
+                next[keyPath: state] = .ready
+            } else {
+                next[keyPath: data] = nil
+                next[keyPath: state] = .failed
+            }
         }
         published = next
     }
@@ -306,6 +343,7 @@ public final class PhoneModelPickerAccount {
         registryGeneration += 1
         next.accountConnections = registry
         next.accountConnectionsState = .ready
+        degradedSources.remove(.accountConnections)
         published = next
     }
 
@@ -317,6 +355,7 @@ public final class PhoneModelPickerAccount {
         readGeneration += 1
         registryGeneration += 1
         isCurrentScope = isCurrent
+        degradedSources.removeAll()
         published = snapshot
     }
 
@@ -325,6 +364,7 @@ public final class PhoneModelPickerAccount {
         registryGeneration += 1
         guard keepingSettled, var next = value else {
             isCurrentScope = nil
+            degradedSources.removeAll()
             published = nil
             return
         }

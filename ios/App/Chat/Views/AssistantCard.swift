@@ -1184,20 +1184,32 @@ struct AssistantCard: View {
         }
     }
 
+    private var modelBootstrapEntry: LiveModelBootstrapStore.AgentEntry? {
+        guard let store = modelDestinations?.bootstrapStore,
+              let principal = modelDestinations?.agentPrincipal else { return nil }
+        return store.entry(for: principal)
+    }
+
     /// The same face as the composer chip (`PhoneModelPickerProjection.shownChip`):
     /// never a default or a guess while the reads are in flight.
     private var modelShown: PhoneModelPickerProjection.ChipShown? {
+        let entry = modelBootstrapEntry
+        let effectiveOffer = entry?.offer ?? modelSnapshot
+        let effectiveDestination = entry?.destination ?? modelDestination
+        let effectiveDestState = entry?.destinationState ?? modelDestinationReadState
         let work = effectiveModelWork?.value
         let answeringWork = currentAIConsentAllowed ? PhoneModelPickerProjection.answeringWork(work) : nil
         let workFace = PhoneModelPickerProjection.workFace(answeringWork,
                                                            reported: effectiveModelAccount.value?.workPlanHandoffs ?? [],
                                                            state: work)
-        let cloud = PhoneModelPickerProjection.chip(pick: nil, destination: modelDestination,
-                                                    offer: modelSnapshot, account: effectiveModelAccount.value,
+        let cloud = PhoneModelPickerProjection.chip(pick: nil, destination: effectiveDestination,
+                                                    offer: effectiveOffer, account: effectiveModelAccount.value,
                                                     names: ModelNameMemory.names(for: modelFaceKey))
-        let settled = modelFaceSettled && modelDestinationReadState != .loading && modelDestinationReadState != .failed
-            && PhoneModelPickerProjection.cloudSelectionConfirmed(work: work,
-                                                                  expectsWork: modelDestinations?.makeWorkSelection != nil)
+        let baseSettled = (entry?.isSettled ?? modelFaceSettled)
+        let settled = baseSettled && effectiveDestState != .loading && effectiveDestState != .failed
+            && PhoneModelPickerProjection.cloudFaceConfirmedForDisplay(
+                work: work, expectsWork: modelDestinations?.makeWorkSelection != nil
+            )
         let remembered: PhoneModelPickerProjection.ChipShown? = {
             guard let face = ModelNameMemory.face(for: modelFaceKey) else { return nil }
             if case .work = face, !currentAIConsentAllowed { return nil }
@@ -1205,8 +1217,8 @@ struct AssistantCard: View {
         }()
         return PhoneModelPickerProjection.shownChip(settled: settled, picked: false, work: workFace,
                                                     cloud: cloud, remembered: remembered,
-                                                    destinationIsRemembered: modelDestination != nil
-                                                        && modelDestinationReadState == .unavailable)
+                                                    destinationIsRemembered: effectiveDestination != nil
+                                                        && effectiveDestState == .unavailable)
     }
 
     private var modelValue: String? { modelShown?.name }

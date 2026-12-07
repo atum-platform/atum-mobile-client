@@ -6645,6 +6645,8 @@ final class LiveAppModel {
         isRefreshingDomainOnForeground = true
         defer { isRefreshingDomainOnForeground = false }
         await refreshDomainReads()
+        let activePrincipal = conversation.flatMap { agentForRoom($0.roomID)?.principal }
+        await modelBootstrapStore.recoverOnReconnect(activeAgentPrincipals: activePrincipal.map { [$0] } ?? [])
         for agent in agentsRead.value?.agents ?? [] where assistantProjections.didRequestPlace(for: agent) {
             if let binding = assistantProjectionBinding(for: agent) { refreshAssistantPlace(binding) }
         }
@@ -7129,11 +7131,16 @@ final class LiveAppModel {
         matrix.onSyncRecovered = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
             self.conversation?.resumeAfterReconnect()
+            let activePrincipal = self.conversation.flatMap { self.agentForRoom($0.roomID)?.principal }
             Task { @MainActor [weak self] in
                 await self?.refreshFirstRunMarker()
                 await self?.refreshFounderChat()
                 // REL-B2: another device may have answered while offline.
                 await self?.reconcileAIProviderConsent()
+                // REQ-MOBILE-RELAY-10X-FULL-01: silently heal stale/degraded model picker state on reconnect.
+                await self?.modelBootstrapStore.recoverOnReconnect(
+                    activeAgentPrincipals: activePrincipal.map { [$0] } ?? []
+                )
             }
         }
         matrix.onForegroundReturn = { [weak self, weak matrix] in
