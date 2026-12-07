@@ -73,6 +73,27 @@ final class HomeChatsWave2StateTests: XCTestCase {
         XCTAssertFalse(restored.isLowPriority)
     }
 
+    func testPreviewRestorationKeepsSendingRowsAndDoesNotAppendCachedAssistants() {
+        var sending = rows[1]
+        sending.preview = .init(prefix: .currentUser, value: .text("Sending"), sendState: .sending)
+        let live = ChatListSnapshot.restoringPreviews(in: [sending]) {
+            XCTFail("A sending preview does not need the disk snapshot")
+            return []
+        }
+        XCTAssertEqual(live, [sending])
+
+        var cached = rows[0].snapshotRow
+        cached.preview = .init(prefix: .none, value: .text("Previous answer"), sendState: .sent)
+        let cachedAssistant = HomeRow(id: "!other", kind: .assistant, name: "Other").snapshotRow
+        var unresolved = rows[0]
+        unresolved.previewState = .unresolved
+        let restored = ChatListSnapshot.restoringPreviews(in: [sending, unresolved]) { [cached, cachedAssistant] }
+        XCTAssertEqual(restored.map(\.id), [sending.id, unresolved.id])
+        XCTAssertEqual(restored.first, sending)
+        XCTAssertEqual(restored.last?.preview, cached.preview)
+        XCTAssertEqual(restored.last?.previewState, .resolved)
+    }
+
     func testSuppressedNoticeBorrowsItsPreviewAndTime() {
         var notice = rows[3]
         notice.latestWasDeliveryNotice = true

@@ -47,27 +47,57 @@ public enum PhoneModelPickerProjection {
     }
 
     /// Desktop `workRelayPickerView` (`relay-view.ts`): `unavailable` when the
-    /// plans are not published (`agentPlans` `null`, here a failed read, or
-    /// the read's own `unavailable`), `connect` when the plan is not connected
-    /// (the read's `connect`, or the plan absent from it), nil when it can be
-    /// picked or while the read has not settled (`planReadReason` speaks then).
+    /// plans are not published (`agentPlans` `null`, here a cold failed read with
+    /// no prior verified eligibility, or the read's own `unavailable`), `connect`
+    /// when the plan is not connected (the read's `connect`, or the plan absent
+    /// from it), nil when it can be picked or while the read has not settled
+    /// (`planReadReason` speaks then).
+    ///
+    /// SWR reliability rule (`REQ-MOBILE-RELAY-10X-FULL-01`): when a background
+    /// refresh fails transiently over a previously verified `planEligibility`
+    /// snapshot (`isEligibilityStale`), evaluate the verified snapshot instead
+    /// of collapsing a working selectable plan into `.unavailable`.
     public static func workRelayGreyed(_ plan: AccountPlan,
                                        state: PhoneModelPickerWorkSelectionState?) -> WorkRelayGreyed? {
         guard let state else { return nil }
         switch state.eligibilityState {
         case .failed:
-            return .unavailable
+            guard let cached = state.planEligibility else { return .unavailable }
+            return evaluatedRelayGreyed(plan, in: cached)
         case .ready:
             guard let read = state.planEligibility else { return .unavailable }
-            guard let row = read.plans.first(where: { $0.plan == plan.rawValue }) else { return .connect }
-            switch row.status {
-            case .selectable: return nil
-            case .connect: return .connect
-            case .unavailable: return .unavailable
-            }
+            return evaluatedRelayGreyed(plan, in: read)
         case .loading, .unavailable:
             return nil
         }
+    }
+
+    private static func evaluatedRelayGreyed(_ plan: AccountPlan,
+                                             in read: WorkPlanEligibilitySnapshot) -> WorkRelayGreyed? {
+        guard let row = read.plans.first(where: { $0.plan == plan.rawValue }) else { return .connect }
+        switch row.status {
+        case .selectable: return nil
+        case .connect: return .connect
+        case .unavailable: return .unavailable
+        }
+    }
+
+    /// Composer-chip counterpart of `workRelayGreyed`: never flashes a danger
+    /// warning glyph over a valid cached/active Work model during a transient
+    /// eligibility refresh failure (including cold-launch SWR hydration before
+    /// the first live eligibility read succeeds). Genuine server `.ready`
+    /// responses (`.connect` / `.unavailable`) and turn fallbacks still warn.
+    public static func chipWorkRelayGreyed(_ plan: AccountPlan,
+                                           state: PhoneModelPickerWorkSelectionState?,
+                                           hasCachedModel: Bool = false) -> WorkRelayGreyed? {
+        guard let state else { return nil }
+        if state.eligibilityState == .failed {
+            if let cached = state.planEligibility {
+                return evaluatedRelayGreyed(plan, in: cached)
+            }
+            return hasCachedModel ? nil : .unavailable
+        }
+        return workRelayGreyed(plan, state: state)
     }
 
     /// `workRelayGreyed` for every plan this read greys.
@@ -109,12 +139,13 @@ public enum PhoneModelPickerProjection {
                 $0.models.map { listed in listed.contains(model.choice.model) } ?? true
             }
             let machineState = state.planMachineStates[model.choice.plan]
-            let machinesConfirmed = machineState == nil || machineState == .ready
+            let machinesVisible = machineState == nil || machineState == .ready
+            let machinesConfirmed = machinesVisible && !state.degradedMachinePlans.contains(model.choice.plan)
             let macsOff = machinesConfirmed && !machines.isEmpty && machines.allSatisfy { !$0.online }
-            let canSelect = state.eligibilityState == .ready && !macsOff
+            let canSelect = state.eligibilityState == .ready && !state.isEligibilityDegraded && !macsOff
             return WorkRow(id: model.choice, displayName: name,
                            selected: current?.matchesModel(model.choice) == true, selectable: canSelect,
-                           machines: machinesConfirmed ? machines : [])
+                           machines: machinesVisible ? machines : [])
         }
         if let saved = state.snapshot?.selection, SubscriptionModelListing.isListed(saved.model, plan: saved.plan),
            !rows.contains(where: { $0.id.matchesModel(saved) }),
@@ -162,6 +193,38 @@ public enum PhoneModelPickerProjection {
         guard let work, let snapshot = work.readySnapshot else { return false }
         if case .saving = work.saveState { return false }
         return snapshot.selection == nil
+    }
+
+    /// Display-only SWR variant of `cloudSelectionConfirmed` for the composer chip
+    /// and assistant card (never used for writes): when a verified nil Work snapshot
+    /// was already read and a background refresh is merely loading or transiently
+    /// failed/stale, keep showing the valid cloud model instead of blanking or flashing error.
+    public static func cloudFaceConfirmedForDisplay(work: PhoneModelPickerWorkSelectionState?,
+                                                    expectsWork: Bool) -> Bool {
+        guard expectsWork else { return true }
+        if cloudSelectionConfirmed(work: work, expectsWork: true) { return true }
+        guard let work, let snapshot = work.snapshot, snapshot.selection == nil else { return false }
+        if case .saving = work.saveState { return false }
+        return work.readState == .loading || work.readState == .failed || work.isSelectionStale
+    }
+
+    /// True ONLY when the composer chip has no cached, remembered, or active model
+    /// at all, no bounded silent retry is still in flight, and a cold read settled
+    /// as failed. Never flashes an error indicator over a valid cached/active model.
+    public static func shouldShowChipColdError(
+        shown: ChipShown?,
+        destinationReadState: PhoneModelPickerReadState,
+        workReadState: PhoneModelPickerReadState?,
+        workHasSnapshot: Bool,
+        expectsWork: Bool,
+        aiConsentAllowed: Bool,
+        retryingSilently: Bool
+    ) -> Bool {
+        guard shown == nil, !retryingSilently else { return false }
+        if destinationReadState == .loading { return false }
+        if expectsWork, aiConsentAllowed, workReadState == .loading { return false }
+        let coldWorkFailed = expectsWork && aiConsentAllowed && workReadState == .failed && !workHasSnapshot
+        return destinationReadState == .failed || coldWorkFailed
     }
 
     /// While a Work model answers, no cloud row is Current (desktop

@@ -99,6 +99,23 @@ final class HomeChatsSearchPolicyTests: XCTestCase {
                 isPinned: pinned, canOpen: canOpen)
     }
 
+    /// REQ-AGENT-GRAY-DOT-REMOVE-01: an agent row with only routine activity
+    /// is read (no dot, regular name, not in Unread); a person keeps its dot.
+    func testAgentRowRoutineActivityDrawsNoQuietDotAndIsNotUnread() {
+        let quiet = Badge.Input(hasUnreadActivity: true)
+        let agent = HomeRow(id: "!luna", kind: .assistant, name: "Luna", badgeInput: quiet)
+        let atum = HomeRow(id: "!atum", kind: .atum, name: "Atum", badgeInput: quiet)
+        let person = HomeRow(id: "!lan", kind: .person, name: "Lan", badgeInput: quiet)
+        XCTAssertEqual(agent.badge, .none)
+        XCTAssertEqual(atum.badge, .none)
+        XCTAssertEqual(person.badge, .quietDot)
+        XCTAssertEqual(HomeChatsSearchPolicy.quickFiltered([agent, atum, person], by: .unread).map(\.id), ["!lan"])
+        XCTAssertEqual(HomeRow(id: "!m", kind: .assistant, name: "M",
+                               badgeInput: .init(notifications: 2, hasUnreadActivity: true)).badge, .count(2))
+        XCTAssertEqual(HomeRow(id: "!u", kind: .assistant, name: "U",
+                               badgeInput: .init(isMarkedUnread: true)).badge, .dot)
+    }
+
     func testQuickChipsFilterUnreadAndFavouritesInRosterOrderAssistantsFirst() {
         let rows = [unreadRow("!lan", pinned: true), unreadRow("!read", notifications: 0),
                     unreadRow("!luna", .assistant), unreadRow("!fav", notifications: 0, pinned: true),

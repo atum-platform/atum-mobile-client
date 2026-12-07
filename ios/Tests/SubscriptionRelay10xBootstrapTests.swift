@@ -1934,6 +1934,1445 @@ import XCTest
         )
     }
 
+    // MARK: 8. Mobile Relay 10x Full Reliability & SWR Regressions (REQ-MOBILE-RELAY-10X-FULL-01)
+
+    func testMobileRelay10x_TransientOfferDestinationWorkAndAccountFailuresNeverFlashErrorOverValidCachedModel() async throws {
+        let suite = "MobileRelay10x.SWR.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = AgentModelBootstrapCache(defaults: defaults)
+        var clock = ContinuousClock.now
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: cache,
+            now: { clock },
+            retryPolicy: .disabled
+        )
+
+        let offer = try makeOffer(agent: agentA, revision: 5)
+        let destination = try makeDestination(agent: agentA, revision: 5)
+        let claudeChoice = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5", effort: .high))
+        let workSnap = WorkModelSelectionSnapshot(revision: 9, selection: claudeChoice, efforts: [.low, .medium, .high])
+        let eligible = try decodeEligibility([
+            ("claude", "selectable", [("claude-opus-5-5", "Claude Opus 5.5")]),
+        ])
+        let mini = WorkPlanMachine(id: macMiniID, plan: .claude, name: "Mac mini", online: true,
+                                   models: ["claude-opus-5-5"])
+        let enabledRelay = try NativeAPI.decode(ChatGPTRelayStatus.self, from: JSONSerialization.data(withJSONObject: [
+            "profile": "atum.chatgpt-relay/1", "revision": 3, "state": "enabled",
+            "deviceServiceId": macAirID.rawValue, "selectedAt": 1_765_000_000,
+            "models": [[
+                "id": "gpt-6.1", "displayName": "GPT-6.1", "efforts": ["low", "medium", "high"],
+                "defaultEffort": "medium", "contextBudget": 200_000, "outputBudget": 32_000,
+            ]],
+        ]))
+        let connectedGo = try NativeAPI.decode(ProviderConnectionsStatus.self, from: JSONSerialization.data(withJSONObject: [
+            "profile": "atum.provider-connections/1", "revision": 2,
+            "connections": [[
+                "provider": "opencode_go", "state": "connected", "revision": 2,
+                "models": [[
+                    "id": "glm-5.2", "displayName": "GLM 5.2", "efforts": ["high"],
+                    "defaultEffort": "high", "contextBudget": 200_000, "outputBudget": 32_000,
+                ]],
+                "modelPolicy": "subscription", "connectedAt": 1_765_000_000, "keyVersion": 1,
+            ]],
+        ]))
+        let registry = AccountConnections(connections: [])
+
+        var failAll = false
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in failAll ? .failed : .value(offer) },
+            readDestination: { _ in failAll ? .failed : .value(destination) },
+            readWorkSelection: { _, _ in
+                if failAll { throw TransientNetworkError() }
+                return workSnap
+            },
+            readWorkEligibility: { _, _ in
+                if failAll { throw TransientNetworkError() }
+                return eligible
+            },
+            readWorkMachines: { _, _ in
+                if failAll { throw TransientNetworkError() }
+                return [mini]
+            },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(
+                    chatGPT: { if failAll { throw TransientNetworkError() }; return enabledRelay },
+                    openCodeGo: { if failAll { throw TransientNetworkError() }; return connectedGo },
+                    accountConnections: { if failAll { throw TransientNetworkError() }; return registry }
+                )
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        let initial = await store.bootstrap(for: agentA)
+        XCTAssertEqual(initial.offerState, .ready)
+        XCTAssertEqual(initial.destinationState, .ready)
+        XCTAssertEqual(initial.workSelectionState, .ready)
+        XCTAssertEqual(initial.planEligibilityState, .ready)
+        XCTAssertEqual(store.accountState.value?.chatGPTState, .ready)
+        XCTAssertEqual(store.accountState.value?.openCodeGoState, .ready)
+        XCTAssertEqual(store.accountState.value?.accountConnectionsState, .ready)
+        XCTAssertTrue(store.isAgentFresh(agentA))
+        XCTAssertTrue(store.isAccountFresh())
+
+        // Expire TTL and fail EVERY backend endpoint transiently (simulating transient hiccup while texting works).
+        clock = clock.advanced(by: .seconds(35))
+        failAll = true
+        let degraded = await store.bootstrap(for: agentA)
+
+        // All verified snapshots & ready states MUST be preserved (zero error flash on chip or picker!).
+        XCTAssertEqual(degraded.offer, offer)
+        XCTAssertEqual(degraded.offerState, .ready)
+        XCTAssertEqual(degraded.destination, destination)
+        XCTAssertEqual(degraded.destinationState, .ready)
+        XCTAssertEqual(degraded.workSelection, workSnap)
+        XCTAssertEqual(degraded.workSelectionState, .ready)
+        XCTAssertEqual(degraded.planEligibility, eligible)
+        XCTAssertEqual(degraded.planEligibilityState, .ready)
+        XCTAssertEqual(degraded.planMachines[.claude], [mini])
+        XCTAssertEqual(degraded.planMachineStates[.claude], .ready)
+        XCTAssertTrue(degraded.isStale)
+        XCTAssertTrue(degraded.needsRevalidation)
+        XCTAssertFalse(store.isAgentFresh(agentA))
+        XCTAssertEqual(degraded.degradedDomains, [.offer, .destination, .workSelection, .planEligibility, .planMachines(.claude)])
+
+        // Verified subscription account data MUST NOT be wiped or flipped to .failed on transient refresh failure.
+        XCTAssertEqual(store.accountState.value?.chatGPT, enabledRelay)
+        XCTAssertEqual(store.accountState.value?.chatGPTState, .ready)
+        XCTAssertEqual(store.accountState.value?.openCodeGo, connectedGo)
+        XCTAssertEqual(store.accountState.value?.openCodeGoState, .ready)
+        XCTAssertEqual(store.accountState.value?.accountConnections, registry)
+        XCTAssertEqual(store.accountState.value?.accountConnectionsState, .ready)
+        XCTAssertTrue(store.accountState.hasDegradedSources)
+        XCTAssertFalse(store.isAccountFresh(), "degraded account must not masquerade as fresh")
+
+        // Chip warning & cold error MUST stay nil/false over the valid active model!
+        let picker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
+        let workFace = try XCTUnwrap(PhoneModelPickerProjection.workFace(claudeChoice, reported: [], state: picker.value))
+        let shown: PhoneModelPickerProjection.ChipShown = .work(workFace)
+        XCTAssertNil(PhoneModelPickerProjection.chipWorkRelayGreyed(.claude, state: picker.value, hasCachedModel: true))
+        XCTAssertNil(PhoneModelPickerProjection.chipWarning(
+            shown,
+            greyed: PhoneModelPickerProjection.chipWorkRelayGreyed(.claude, state: picker.value, hasCachedModel: true),
+            lastFallback: nil,
+            names: ManagedModelNames(offer: degraded.offer)
+        ))
+        XCTAssertFalse(PhoneModelPickerProjection.shouldShowChipColdError(
+            shown: shown,
+            destinationReadState: degraded.destinationState,
+            workReadState: degraded.workSelectionState,
+            workHasSnapshot: degraded.workSelection != nil,
+            expectsWork: true,
+            aiConsentAllowed: true,
+            retryingSilently: false
+        ))
+
+        // Direct PhoneModelPickerWorkSelection transient eligibility failure over verified eligibility
+        // MUST NOT flash .unavailable warning on the chip either.
+        var failDirectElig = false
+        let directPicker = PhoneModelPickerWorkSelection(agentPrincipal: agentA, calls: WorkSelectionCalls(
+            read: { _, _ in workSnap },
+            readEligibility: { _, _ in
+                if failDirectElig { throw TransientNetworkError() }
+                return eligible
+            },
+            write: { _, _, _, _ in .conflict }
+        ), isCurrent: { true })
+        await directPicker.reload()
+        failDirectElig = true
+        await directPicker.reload()
+        XCTAssertEqual(directPicker.value?.eligibilityState, .failed)
+        XCTAssertEqual(directPicker.value?.isEligibilityStale, true)
+        XCTAssertNil(PhoneModelPickerProjection.workRelayGreyed(.claude, state: directPicker.value),
+                     "stale verified selectable eligibility must not grey out a working plan")
+        XCTAssertNil(PhoneModelPickerProjection.chipWorkRelayGreyed(.claude, state: directPicker.value, hasCachedModel: true))
+
+        // Cold-launch durable SWR cache face + transient eligibility failure (planEligibility == nil)
+        // MUST NOT flash a danger warning glyph on the chip either.
+        let coldFailPicker = PhoneModelPickerWorkSelection(agentPrincipal: agentA, calls: WorkSelectionCalls(
+            read: { _, _ in throw TransientNetworkError() },
+            readEligibility: { _, _ in throw TransientNetworkError() },
+            write: { _, _, _, _ in .conflict }
+        ), isCurrent: { true })
+        await coldFailPicker.reload()
+        XCTAssertNil(PhoneModelPickerProjection.chipWorkRelayGreyed(.claude, state: coldFailPicker.value, hasCachedModel: true),
+                     "durable cached Work chip face must not flash danger glyph on cold eligibility blip")
+        XCTAssertEqual(PhoneModelPickerProjection.chipWorkRelayGreyed(.claude, state: coldFailPicker.value, hasCachedModel: false),
+                       .unavailable, "without any cached model, cold eligibility failure remains honest")
+
+        // Display-only cloud confirmation keeps cloud model visible during transient work refresh failures,
+        // while strict write confirmation (`cloudSelectionConfirmed`) still fails closed.
+        var failDirectWork = false
+        let cloudPicker = PhoneModelPickerWorkSelection(agentPrincipal: agentA, calls: WorkSelectionCalls(
+            read: { _, _ in
+                if failDirectWork { throw TransientNetworkError() }
+                return WorkModelSelectionSnapshot(revision: 4, selection: nil)
+            },
+            readEligibility: { _, _ in eligible },
+            write: { _, _, _, _ in .conflict }
+        ), isCurrent: { true })
+        await cloudPicker.reload()
+        failDirectWork = true
+        await cloudPicker.reload()
+        XCTAssertEqual(cloudPicker.value?.readState, .failed)
+        XCTAssertFalse(PhoneModelPickerProjection.cloudSelectionConfirmed(work: cloudPicker.value, expectsWork: true))
+        XCTAssertTrue(PhoneModelPickerProjection.cloudFaceConfirmedForDisplay(work: cloudPicker.value, expectsWork: true))
+    }
+
+    func testMobileRelay10x_PartialReadResiliencePreservesHealthyPortionAndNeverCollapsesPicker() async throws {
+        let suite = "MobileRelay10x.Partial.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var clock = ContinuousClock.now
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .disabled
+        )
+
+        let offerV1 = try makeOffer(agent: agentA, revision: 1)
+        let destV1 = try makeDestination(agent: agentA, revision: 1)
+        let destV2 = try makeDestination(agent: agentA, revision: 2)
+        let codexChoice = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6.1"))
+        let workV1 = WorkModelSelectionSnapshot(revision: 1, selection: nil)
+        let workV2 = WorkModelSelectionSnapshot(revision: 2, selection: codexChoice)
+        let eligible = try decodeEligibility([
+            ("codex", "selectable", [("gpt-6.1", "GPT-6.1")]),
+            ("claude", "selectable", [("claude-opus-5-5", "Claude Opus 5.5")]),
+        ])
+        let air = WorkPlanMachine(id: macAirID, plan: .codex, name: "MacBook Air", online: true, models: nil)
+        let mini = WorkPlanMachine(id: macMiniID, plan: .claude, name: "Mac mini", online: true, models: nil)
+
+        let phase = OSAllocatedUnfairLock(initialState: 1)
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in phase.withLock { $0 } == 1 ? .value(offerV1) : .failed },
+            readDestination: { _ in phase.withLock { $0 } == 1 ? .value(destV1) : .value(destV2) },
+            readWorkSelection: { _, _ in phase.withLock { $0 } == 1 ? workV1 : workV2 },
+            readWorkEligibility: { _, _ in eligible },
+            readWorkMachines: { plan, _ in
+                if phase.withLock({ $0 }) == 2 && plan == .claude { throw TransientNetworkError() }
+                return plan == .codex ? [air] : [mini]
+            },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        _ = await store.bootstrap(for: agentA)
+
+        // Phase 2: offer & claude machines fail transiently while destination, workSelection, and codex succeed.
+        clock = clock.advanced(by: .seconds(35))
+        phase.withLock { $0 = 2 }
+        let partial = await store.bootstrap(for: agentA)
+
+        // Healthy updates land immediately!
+        XCTAssertEqual(partial.destination, destV2)
+        XCTAssertEqual(partial.destinationState, .ready)
+        XCTAssertEqual(partial.workSelection, workV2)
+        XCTAssertEqual(partial.workSelectionState, .ready)
+        XCTAssertEqual(partial.planMachines[.codex], [air])
+        XCTAssertEqual(partial.planMachineStates[.codex], .ready)
+
+        // Failed portions preserve verified snapshots cleanly without erroring out the picker.
+        XCTAssertEqual(partial.offer, offerV1)
+        XCTAssertEqual(partial.offerState, .ready)
+        XCTAssertEqual(partial.planMachines[.claude], [mini])
+        XCTAssertEqual(partial.planMachineStates[.claude], .ready)
+        XCTAssertEqual(partial.degradedDomains, [.offer, .planMachines(.claude)])
+        XCTAssertTrue(partial.hasVerifiedModelData)
+    }
+
+    func testMobileRelay10x_SilentExponentialBackoffRetryRecoversOnceBackendSucceeds() async throws {
+        // 1. Verify RetryPolicy exponential backoff + bounded jitter math.
+        let policy = LiveModelBootstrapStore.RetryPolicy(
+            maxAttempts: 3, baseDelay: .milliseconds(100), maxDelay: .milliseconds(350), jitterFactor: 0.25
+        )
+        XCTAssertEqual(policy.delay(forAttempt: 1, randomUnit: 0.5), .milliseconds(100))
+        XCTAssertEqual(policy.delay(forAttempt: 2, randomUnit: 0.5), .milliseconds(200))
+        XCTAssertEqual(policy.delay(forAttempt: 3, randomUnit: 0.5), .milliseconds(350), "clamped to maxDelay")
+        XCTAssertEqual(policy.delay(forAttempt: 1, randomUnit: 0.0), .milliseconds(75), "lower jitter bound -25%")
+        XCTAssertEqual(policy.delay(forAttempt: 1, randomUnit: 1.0), .milliseconds(125), "upper jitter bound +25%")
+
+        // 2. Verify silent background retry recovers on attempt #2 without flashing cold error.
+        let suite = "MobileRelay10x.RetryRecover.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let offer = try makeOffer(agent: agentA, revision: 12)
+        let destination = try makeDestination(agent: agentA, revision: 12)
+        let eligible = try decodeEligibility([("codex", "selectable", [("gpt-6.1", "GPT-6.1")])])
+        let workSnap = WorkModelSelectionSnapshot(revision: 12, selection: nil)
+
+        var offerAttempts = 0
+        var recordedDelays: [Duration] = []
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            retryPolicy: policy,
+            sleep: { delay in
+                recordedDelays.append(delay)
+                await Task.yield()
+            },
+            randomUnit: { 0.5 }
+        )
+
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in
+                offerAttempts += 1
+                // Fail initial attempt (1) and first retry (2), succeed on second retry (3).
+                return offerAttempts >= 3 ? .value(offer) : .failed
+            },
+            readDestination: { _ in offerAttempts >= 3 ? .value(destination) : .failed },
+            readWorkSelection: { _, _ in
+                if offerAttempts < 3 { throw TransientNetworkError() }
+                return workSnap
+            },
+            readWorkEligibility: { _, _ in
+                if offerAttempts < 3 { throw TransientNetworkError() }
+                return eligible
+            },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        let initial = await store.bootstrap(for: agentA)
+        XCTAssertEqual(initial.offerState, .failed)
+        XCTAssertTrue(store.isRetrying(agentA), "bounded silent retry must be scheduled after transient failure")
+        XCTAssertFalse(PhoneModelPickerProjection.shouldShowChipColdError(
+            shown: nil,
+            destinationReadState: initial.destinationState,
+            workReadState: initial.workSelectionState,
+            workHasSnapshot: false,
+            expectsWork: true,
+            aiConsentAllowed: true,
+            retryingSilently: store.isRetrying(agentA)
+        ), "cold chip must wait quietly during bounded silent retries instead of flashing error immediately")
+
+        await store.waitForPendingRetry(for: agentA)
+
+        XCTAssertFalse(store.isRetrying(agentA))
+        XCTAssertEqual(recordedDelays, [.milliseconds(100), .milliseconds(200)],
+                       "exponential backoff delays must double across attempts and stop once healed")
+        XCTAssertEqual(offerAttempts, 3)
+        let healed = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertEqual(healed.offer, offer)
+        XCTAssertEqual(healed.offerState, .ready)
+        XCTAssertEqual(healed.destination, destination)
+        XCTAssertEqual(healed.destinationState, .ready)
+        XCTAssertEqual(healed.workSelection, workSnap)
+        XCTAssertEqual(healed.workSelectionState, .ready)
+        XCTAssertFalse(healed.needsRevalidation)
+        XCTAssertTrue(store.isAgentFresh(agentA))
+    }
+
+    func testMobileRelay10x_ColdFailureWithEmptyCacheReportsHonestErrorAfterRetryExhaustion() async throws {
+        let suite = "MobileRelay10x.ColdFail.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var attempts = 0
+        var delays: [Duration] = []
+        let policy = LiveModelBootstrapStore.RetryPolicy(
+            maxAttempts: 2, baseDelay: .milliseconds(50), maxDelay: .milliseconds(200), jitterFactor: 0
+        )
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            retryPolicy: policy,
+            sleep: { delay in
+                delays.append(delay)
+                await Task.yield()
+            },
+            randomUnit: { 0.5 }
+        )
+
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in attempts += 1; return .failed },
+            readDestination: { _ in .failed },
+            readWorkSelection: { _, _ in throw TransientNetworkError() },
+            readWorkEligibility: { _, _ in throw TransientNetworkError() },
+            readWorkMachines: { _, _ in throw TransientNetworkError() },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        _ = await store.bootstrap(for: agentA)
+        await store.waitForPendingRetry(for: agentA)
+
+        // Bounded: 1 initial attempt + 2 silent retries = 3 total.
+        XCTAssertEqual(attempts, 3)
+        XCTAssertEqual(delays, [.milliseconds(50), .milliseconds(100)])
+        XCTAssertFalse(store.isRetrying(agentA))
+
+        let entry = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertNil(entry.offer)
+        XCTAssertNil(entry.destination)
+        XCTAssertNil(entry.workSelection)
+        XCTAssertEqual(entry.offerState, .failed)
+        XCTAssertEqual(entry.destinationState, .failed)
+        XCTAssertEqual(entry.workSelectionState, .failed)
+        XCTAssertEqual(entry.planEligibilityState, .failed)
+        XCTAssertFalse(entry.hasVerifiedModelData)
+        XCTAssertTrue(PhoneModelPickerProjection.shouldShowChipColdError(
+            shown: nil,
+            destinationReadState: entry.destinationState,
+            workReadState: entry.workSelectionState,
+            workHasSnapshot: false,
+            expectsWork: true,
+            aiConsentAllowed: true,
+            retryingSilently: store.isRetrying(agentA)
+        ), "cold failure with empty cache must report honest error after retries exhaust")
+    }
+
+    func testMobileRelay10x_FailedExplicitUserSaveStillSurfacesHonestError() async throws {
+        let suite = "MobileRelay10x.ExplicitSaveFail.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            retryPolicy: .disabled
+        )
+
+        let codex = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6.1"))
+        let claude = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5"))
+        let eligible = try decodeEligibility([
+            ("codex", "selectable", [("gpt-6.1", "GPT-6.1")]),
+            ("claude", "selectable", [("claude-opus-5-5", "Claude Opus 5.5")]),
+        ])
+
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in .unavailable },
+            readDestination: { _ in .unavailable },
+            readWorkSelection: { _, _ in WorkModelSelectionSnapshot(revision: 4, selection: codex) },
+            readWorkEligibility: { _, _ in eligible },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in throw TransientNetworkError() },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        _ = await store.bootstrap(for: agentA)
+        let picker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
+        XCTAssertEqual(picker.value?.readySnapshot?.selection, codex)
+
+        // Explicit user save fails -> MUST surface honest `.failed(.other)` saveState, never silently lie.
+        await picker.save(claude)
+        XCTAssertEqual(picker.value?.saveState, .failed(.other),
+                       "explicit user save failure must remain honest and actionable")
+        XCTAssertEqual(picker.value?.snapshot?.selection, codex,
+                       "failed user save must keep the last verified model instead of pretending the new pick landed")
+    }
+
+    func testMobileRelay10x_ReconnectAndForegroundRecoveryHealsDegradedStateAndCancelsBackoffSleep() async throws {
+        let suite = "MobileRelay10x.Reconnect.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let offerV1 = try makeOffer(agent: agentA, revision: 1)
+        let offerV2 = try makeOffer(agent: agentA, revision: 2)
+        let destV1 = try makeDestination(agent: agentA, revision: 1)
+        let destV2 = try makeDestination(agent: agentA, revision: 2)
+        let workV1 = WorkModelSelectionSnapshot(revision: 1, selection: nil)
+        let workV2 = WorkModelSelectionSnapshot(revision: 2, selection: try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6.1")))
+        let eligible = try decodeEligibility([("codex", "selectable", [("gpt-6.1", "GPT-6.1")])])
+        let registry = AccountConnections(connections: [])
+
+        var clock = ContinuousClock.now
+        var sleepCancelled = false
+        var sleepEntered = false
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .init(maxAttempts: 3, baseDelay: .seconds(10), maxDelay: .seconds(30), jitterFactor: 0),
+            sleep: { _ in
+                sleepEntered = true
+                try await withTaskCancellationHandler {
+                    try await Task.sleep(for: .seconds(30))
+                } onCancel: {
+                    Task { @MainActor in sleepCancelled = true }
+                }
+            }
+        )
+
+        var backendMode = 1 // 1 = v1 ok, 2 = transient outage, 3 = recovered v2
+        var recoveredReads = 0
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in
+                if backendMode == 2 { return .failed }
+                if backendMode == 3 { recoveredReads += 1; return .value(offerV2) }
+                return .value(offerV1)
+            },
+            readDestination: { _ in
+                if backendMode == 2 { return .failed }
+                return backendMode == 3 ? .value(destV2) : .value(destV1)
+            },
+            readWorkSelection: { _, _ in
+                if backendMode == 2 { throw TransientNetworkError() }
+                return backendMode == 3 ? workV2 : workV1
+            },
+            readWorkEligibility: { _, _ in
+                if backendMode == 2 { throw TransientNetworkError() }
+                return eligible
+            },
+            readWorkMachines: { _, _ in
+                if backendMode == 2 { throw TransientNetworkError() }
+                return []
+            },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(
+                    chatGPT: { if backendMode == 2 { throw TransientNetworkError() }; return nil },
+                    openCodeGo: { if backendMode == 2 { throw TransientNetworkError() }; return nil },
+                    accountConnections: { if backendMode == 2 { throw TransientNetworkError() }; return registry }
+                )
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        _ = await store.bootstrap(for: agentA)
+
+        // Expire TTL and fail transiently -> entry stays healthy-looking (SWR) while silent retry sleeps.
+        clock = clock.advanced(by: .seconds(35))
+        backendMode = 2
+        let degraded = await store.bootstrap(for: agentA)
+        XCTAssertEqual(degraded.offer, offerV1)
+        XCTAssertEqual(degraded.offerState, .ready)
+        XCTAssertTrue(degraded.needsRevalidation)
+        for _ in 0..<50 where !sleepEntered { await Task.yield() }
+        XCTAssertTrue(sleepEntered, "silent retry should be waiting in backoff sleep")
+
+        // Network/foreground recovers -> single-flight `recoverOnReconnect` cancels backoff sleep and heals immediately!
+        backendMode = 3
+        let target = agentA
+        async let r1: Void = store.recoverOnReconnect(activeAgentPrincipals: [target])
+        async let r2: Void = store.recoverOnReconnect(activeAgentPrincipals: [target])
+        _ = await (r1, r2)
+        for _ in 0..<20 where !sleepCancelled { await Task.yield() }
+
+        XCTAssertTrue(sleepCancelled, "reconnect recovery must cancel delayed backoff sleep immediately")
+        XCTAssertEqual(recoveredReads, 1, "concurrent reconnect recoveries must coalesce single-flight")
+        let healed = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertEqual(healed.offer, offerV2)
+        XCTAssertEqual(healed.destination, destV2)
+        XCTAssertEqual(healed.workSelection, workV2)
+        XCTAssertFalse(healed.needsRevalidation)
+        XCTAssertTrue(store.isAgentFresh(agentA))
+        XCTAssertTrue(store.isAccountFresh())
+        XCTAssertFalse(store.accountState.hasDegradedSources)
+    }
+
+    func testMobileRelay10x_SignOutAccountSwitchAndConsentRevocationCancelPendingRetriesAndClearCache() async throws {
+        let suite = "MobileRelay10x.Fencing.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = AgentModelBootstrapCache(defaults: defaults)
+
+        let aliceChoice = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5", effort: .high))
+        let aliceWorkFace = PhoneModelPickerProjection.WorkFace(selection: aliceChoice, name: "Claude Opus 5.5")
+        let cloudFace = PhoneModelPickerProjection.ChipFace(
+            name: "GPT-6 Luna", source: .atum, model: ManagedModelLineup.defaultAlias, effort: .medium
+        )
+
+        var sleepContinuations: [CheckedContinuation<Void, any Error>] = []
+        var aliceReadCalls = 0
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: cache,
+            retryPolicy: .init(maxAttempts: 3, baseDelay: .seconds(5), maxDelay: .seconds(10), jitterFactor: 0),
+            sleep: { _ in
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { cont in
+                        sleepContinuations.append(cont)
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        while !sleepContinuations.isEmpty {
+                            sleepContinuations.removeFirst().resume(throwing: CancellationError())
+                        }
+                    }
+                }
+            }
+        )
+
+        let failingAliceTransport = ModelBootstrapTransport(
+            readOffer: { _ in aliceReadCalls += 1; return .failed },
+            readDestination: { _ in .failed },
+            readWorkSelection: { _, _ in throw TransientNetworkError() },
+            readWorkEligibility: { _, _ in throw TransientNetworkError() },
+            readWorkMachines: { _, _ in throw TransientNetworkError() },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        // 1. Sign-out cancels pending retry & clears durable cache.
+        cache.remember(.work(aliceWorkFace), effort: .high, selectionRevision: 5,
+                       accountID: "@alice:atum.test", principal: agentA.rawValue)
+        store.bind(accountID: "@alice:atum.test", transport: failingAliceTransport, allowsWorkReads: { true }, isCurrent: { true })
+        _ = await store.bootstrap(for: agentA)
+        for _ in 0..<50 where sleepContinuations.isEmpty { await Task.yield() }
+        XCTAssertTrue(store.isRetrying(agentA))
+        let readsBeforeSignOut = aliceReadCalls
+
+        store.reset(clearDurableCache: true, accountID: "@alice:atum.test")
+        await Task.yield()
+        XCTAssertFalse(store.isRetrying(agentA))
+        XCTAssertNil(cache.snapshot(accountID: "@alice:atum.test", principal: agentA.rawValue))
+        XCTAssertEqual(aliceReadCalls, readsBeforeSignOut, "sign-out must prevent cancelled retry from firing reads")
+
+        // 2. Account switch cancels Alice's pending retry & purges Alice's durable cache.
+        cache.remember(.work(aliceWorkFace), effort: .high, selectionRevision: 6,
+                       accountID: "@alice:atum.test", principal: agentA.rawValue)
+        store.bind(accountID: "@alice:atum.test", transport: failingAliceTransport, allowsWorkReads: { true }, isCurrent: { true })
+        _ = await store.bootstrap(for: agentA)
+        for _ in 0..<50 where sleepContinuations.isEmpty { await Task.yield() }
+        XCTAssertTrue(store.isRetrying(agentA))
+        let readsBeforeSwitch = aliceReadCalls
+
+        let bobOffer = try makeOffer(agent: agentA, revision: 20)
+        let bobTransport = ModelBootstrapTransport(
+            readOffer: { _ in .value(bobOffer) },
+            readDestination: { _ in .unavailable },
+            readWorkSelection: { _, _ in WorkModelSelectionSnapshot(revision: 20, selection: nil) },
+            readWorkEligibility: { _, _ in try self.decodeEligibility([]) },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+        store.bind(accountID: "@bob:atum.test", transport: bobTransport, allowsWorkReads: { true }, isCurrent: { true })
+        await Task.yield()
+        XCTAssertFalse(store.isRetrying(agentA))
+        XCTAssertNil(cache.snapshot(accountID: "@alice:atum.test", principal: agentA.rawValue))
+        XCTAssertEqual(aliceReadCalls, readsBeforeSwitch, "account switch must prevent Alice's retry from firing")
+
+        // 3. AI consent revocation cancels pending retry, retires Work pickers, & clears durable .work face (keeping .cloud).
+        var consentAllowed = true
+        cache.remember(.work(aliceWorkFace), effort: .high, selectionRevision: 7,
+                       accountID: "@bob:atum.test", principal: agentA.rawValue)
+        cache.remember(.cloud(cloudFace), effort: .medium, selectionRevision: 7,
+                       accountID: "@bob:atum.test", principal: agentB.rawValue)
+        store.bind(accountID: "@bob:atum.test", transport: failingAliceTransport,
+                   allowsWorkReads: { consentAllowed }, isCurrent: { true })
+        let picker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
+        _ = await store.bootstrap(for: agentA)
+        for _ in 0..<50 where sleepContinuations.isEmpty { await Task.yield() }
+        XCTAssertTrue(store.isRetrying(agentA))
+        let readsBeforeRevoke = aliceReadCalls
+
+        consentAllowed = false
+        store.revokeWorkAccess()
+        store.clearDurableWorkFaces()
+        await Task.yield()
+        XCTAssertFalse(store.isRetrying(agentA))
+        XCTAssertNil(picker.value, "consent revocation must retire shared Work picker")
+        XCTAssertNil(store.durableChipFace(for: agentA))
+        XCTAssertNil(cache.snapshot(accountID: "@bob:atum.test", principal: agentA.rawValue))
+        XCTAssertNotNil(cache.snapshot(accountID: "@bob:atum.test", principal: agentB.rawValue),
+                        "clearing Work faces must preserve cloud faces")
+        XCTAssertEqual(aliceReadCalls, readsBeforeRevoke, "consent revocation must cancel pending retry immediately")
+    }
+
+    // MARK: 6. Sol r1 Round 2 P1 Regressions (#1-#3)
+
+    func testSolR1P1_1_FailedForcedRetryAndPassiveRefreshKeepDisplayVisibleWhileRefusingWriteConfirmation() async throws {
+        let suite = "MobileRelay10x.SolR1P1_1.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var clock = ContinuousClock.now
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .disabled
+        )
+
+        let offer = try makeOffer(agent: agentA, revision: 6)
+        let destination = try makeDestination(agent: agentA, revision: 6)
+        // Cached `nil` Work selection (cloud answering) — the exact trap where stale `.ready`
+        // previously fooled `cloudSelectionConfirmed` into returning `true`!
+        let nilWorkSnap = WorkModelSelectionSnapshot(revision: 6, selection: nil)
+        let eligible = try decodeEligibility([
+            ("codex", "selectable", [("gpt-6.1", "GPT-6.1")]),
+        ])
+        let air = WorkPlanMachine(id: macAirID, plan: .codex, name: "MacBook Air", online: true, models: ["gpt-6.1"])
+        let codexChoice = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6.1"))
+
+        var failAll = false
+        var writeCalls = 0
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in failAll ? .failed : .value(offer) },
+            readDestination: { _ in failAll ? .failed : .value(destination) },
+            readWorkSelection: { _, _ in
+                if failAll { throw TransientNetworkError() }
+                return nilWorkSnap
+            },
+            readWorkEligibility: { _, _ in
+                if failAll { throw TransientNetworkError() }
+                return eligible
+            },
+            readWorkMachines: { _, _ in
+                if failAll { throw TransientNetworkError() }
+                return [air]
+            },
+            writeWorkSelection: { _, _, _, _ in
+                writeCalls += 1
+                return .conflict
+            },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        let initial = await store.bootstrap(for: agentA)
+        let picker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
+        XCTAssertTrue(initial.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(initial.isWorkSelectionAuthoritativeForWrite)
+        XCTAssertTrue(initial.isPlanEligibilityAuthoritativeForWrite)
+        XCTAssertTrue(PhoneModelPickerProjection.cloudSelectionConfirmed(work: picker.value, expectsWork: true))
+
+        // 1. Passive refresh failure (`force: false`) after TTL expiry:
+        //    - Cached data stays visible for SWR display (no chip error flash).
+        //    - Write authority fails closed (`cloudSelectionConfirmed == false`,
+        //      `isDestinationAuthoritativeForWrite == false`, `picker.value?.readySnapshot == nil`,
+        //      `picker.value?.eligibility == .unknown`, work rows non-selectable).
+        clock = clock.advanced(by: .seconds(35))
+        failAll = true
+        let passiveDegraded = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(passiveDegraded.offer, offer)
+        XCTAssertEqual(passiveDegraded.destination, destination)
+        XCTAssertEqual(passiveDegraded.workSelection, nilWorkSnap)
+        XCTAssertEqual(passiveDegraded.destinationState, .ready, "passive SWR preserves chip display state")
+        XCTAssertFalse(passiveDegraded.isDestinationAuthoritativeForWrite,
+                       "degraded cached destination must not be authoritative for writes")
+        XCTAssertFalse(passiveDegraded.isWorkSelectionAuthoritativeForWrite)
+        XCTAssertFalse(passiveDegraded.isPlanEligibilityAuthoritativeForWrite)
+        XCTAssertEqual(picker.value?.isSelectionStale, true)
+        XCTAssertNil(picker.value?.readySnapshot, "stale Work selection must not expose readySnapshot")
+        XCTAssertFalse(PhoneModelPickerProjection.cloudSelectionConfirmed(work: picker.value, expectsWork: true),
+                       "cached nil Work selection must NOT confirm cloud writes after failed refresh")
+        XCTAssertTrue(PhoneModelPickerProjection.cloudFaceConfirmedForDisplay(work: picker.value, expectsWork: true),
+                      "display-only SWR chip keeps cloud model visible without flashing error")
+        XCTAssertEqual(picker.value?.eligibility, .unknown)
+        XCTAssertTrue(picker.rows.allSatisfy { !$0.selectable }, "degraded Work rows remain read-only")
+        await picker.save(codexChoice)
+        XCTAssertEqual(writeCalls, 0, "must never dispatch write against degraded eligibility")
+
+        // 2. Explicit Retry failure (`force: true`):
+        //    - Cached data stays preserved for display (no blank screen).
+        //    - Explicit failure state surfaces (`.failed`), AND all write gates fail closed!
+        let forcedFailed = await store.bootstrap(for: agentA, force: true)
+        XCTAssertEqual(forcedFailed.offer, offer, "cached offer stays visible for SWR display")
+        XCTAssertEqual(forcedFailed.destination, destination, "cached destination stays visible for SWR display")
+        XCTAssertEqual(forcedFailed.workSelection, nilWorkSnap, "cached Work snapshot stays visible")
+        XCTAssertEqual(forcedFailed.destinationState, .failed,
+                       "failed force: true retry must not leave stale destination labeled .ready")
+        XCTAssertEqual(forcedFailed.workSelectionState, .failed,
+                       "failed force: true retry must not leave stale Work selection labeled .ready")
+        XCTAssertEqual(forcedFailed.planEligibilityState, .failed)
+        XCTAssertFalse(forcedFailed.isDestinationAuthoritativeForWrite)
+        XCTAssertFalse(forcedFailed.isWorkSelectionAuthoritativeForWrite)
+        XCTAssertEqual(picker.value?.readState, .failed)
+        XCTAssertEqual(picker.value?.isSelectionStale, true)
+        XCTAssertNil(picker.value?.readySnapshot)
+        XCTAssertFalse(PhoneModelPickerProjection.cloudSelectionConfirmed(work: picker.value, expectsWork: true),
+                       "failed force: true retry must refuse write confirmation even for cached nil Work selection")
+        XCTAssertTrue(PhoneModelPickerProjection.cloudFaceConfirmedForDisplay(work: picker.value, expectsWork: true))
+        let cloudDest = try ManagedModelDestinationID("cloud")
+        let readOnlyRows = PhoneModelPickerProjection.conversation(
+            offer: forcedFailed.offer, destination: forcedFailed.destination,
+            destinationID: cloudDest, destinationReady: forcedFailed.isDestinationAuthoritativeForWrite
+        )
+        XCTAssertFalse(readOnlyRows.isEmpty, "cached lineup stays visible on failed retry")
+        XCTAssertTrue(readOnlyRows.allSatisfy { !$0.selectable && !$0.selected },
+                      "stale destination after failed retry must render read-only and unchecked")
+
+        // 3. Subsequent fresh Retry (`force: true`) succeeds -> write authority cleanly restored!
+        failAll = false
+        let healed = await store.bootstrap(for: agentA, force: true)
+        XCTAssertTrue(healed.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(healed.isWorkSelectionAuthoritativeForWrite)
+        XCTAssertTrue(healed.isPlanEligibilityAuthoritativeForWrite)
+        XCTAssertEqual(picker.value?.isSelectionStale, false)
+        XCTAssertEqual(picker.value?.readySnapshot, nilWorkSnap)
+        XCTAssertTrue(PhoneModelPickerProjection.cloudSelectionConfirmed(work: picker.value, expectsWork: true))
+    }
+
+    func testSolR1P1_2_ColdPartialFailureWithNilWorkAndEmptyEligibilitySurfacesFailureNotInfiniteProgress() async throws {
+        let suite = "MobileRelay10x.SolR1P1_2.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var attempts = 0
+        let policy = LiveModelBootstrapStore.RetryPolicy(
+            maxAttempts: 2, baseDelay: .milliseconds(25), maxDelay: .milliseconds(100), jitterFactor: 0
+        )
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            retryPolicy: policy,
+            sleep: { _ in await Task.yield() },
+            randomUnit: { 0.5 }
+        )
+
+        let emptyEligibility = try decodeEligibility([
+            ("codex", "connect", []),
+            ("claude", "unavailable", []),
+        ])
+        let nilWorkSnap = WorkModelSelectionSnapshot(revision: 1, selection: nil)
+
+        // Cold start: offer + destination fail, Work returns `nil` selection, eligibility has 0 selectable rows.
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in attempts += 1; return .failed },
+            readDestination: { _ in .failed },
+            readWorkSelection: { _, _ in nilWorkSnap },
+            readWorkEligibility: { _, _ in emptyEligibility },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        let initial = await store.bootstrap(for: agentA)
+
+        // MUST NOT treat `nil` Work selection + empty eligibility as renderable picker content!
+        XCTAssertEqual(initial.workSelection, nilWorkSnap)
+        XCTAssertEqual(initial.planEligibility, emptyEligibility)
+        XCTAssertFalse(initial.hasRenderableModelContent,
+                       "nil Work selection + empty eligibility yields 0 picker rows and is NOT renderable content")
+        XCTAssertFalse(initial.hasVerifiedModelData,
+                       "hasVerifiedModelData must not mask empty cold partial failure as usable content")
+        XCTAssertTrue(store.isRetrying(agentA), "bounded silent retry runs for failed offer/destination")
+
+        // Wait for bounded retries to exhaust (1 initial + 2 retries = 3).
+        await store.waitForPendingRetry(for: agentA)
+        XCTAssertEqual(attempts, 3)
+        XCTAssertFalse(store.isRetrying(agentA))
+
+        let exhausted = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertEqual(exhausted.offerState, .failed)
+        XCTAssertEqual(exhausted.destinationState, .failed)
+        XCTAssertFalse(exhausted.hasRenderableModelContent,
+                       "after retry exhaustion with 0 renderable rows, picker must transition to Retry failure state")
+        XCTAssertFalse(exhausted.hasVerifiedModelData)
+        let picker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
+        XCTAssertTrue(picker.rows.isEmpty, "0 work rows to render")
+
+        // Contrast: once an actual selectable Work model lands, `hasRenderableModelContent` becomes true.
+        let selectableEligibility = try decodeEligibility([
+            ("codex", "selectable", [("gpt-6.1", "GPT-6.1")]),
+        ])
+        store.applyBootstrap(ModelBootstrapBatchResponse(agents: [
+            AgentModelBootstrapRecord(
+                agentPrincipal: agentA,
+                planEligibility: selectableEligibility,
+                planEligibilityState: .ready
+            ),
+        ]))
+        let withWorkRow = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertTrue(withWorkRow.hasRenderableModelContent)
+        XCTAssertFalse(picker.rows.isEmpty)
+    }
+
+    func testSolR1P1_3_PresentationTeardownCancelsRetriesAndCancelledDeferNeverClearsReplacementTask() async throws {
+        let suite = "MobileRelay10x.SolR1P1_3.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Part A: Presentation / room teardown via `acquireRetryInterest` / `releaseRetryInterest`
+        // cancels active retries immediately and prevents late-finishing reads from spawning orphans.
+        var sleepCount = 0
+        var sleepContinuations: [CheckedContinuation<Void, any Error>] = []
+        var readCalls = 0
+        let storeA = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            retryPolicy: .init(maxAttempts: 3, baseDelay: .seconds(5), maxDelay: .seconds(10), jitterFactor: 0),
+            sleep: { _ in
+                sleepCount += 1
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { cont in
+                        sleepContinuations.append(cont)
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        while !sleepContinuations.isEmpty {
+                            sleepContinuations.removeFirst().resume(throwing: CancellationError())
+                        }
+                    }
+                }
+            }
+        )
+
+        var holdOfferRead = false
+        var releaseOfferRead: CheckedContinuation<Void, Never>?
+        let failingTransport = ModelBootstrapTransport(
+            readOffer: { _ in
+                readCalls += 1
+                if holdOfferRead {
+                    await withCheckedContinuation { releaseOfferRead = $0 }
+                }
+                return .failed
+            },
+            readDestination: { _ in .failed },
+            readWorkSelection: { _, _ in throw TransientNetworkError() },
+            readWorkEligibility: { _, _ in throw TransientNetworkError() },
+            readWorkMachines: { _, _ in throw TransientNetworkError() },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        storeA.bind(accountID: "@minh:atum.test", transport: failingTransport, allowsWorkReads: { true }, isCurrent: { true })
+
+        // Two co-owners (e.g. Composer + Picker sheet): releasing only the picker keeps retry alive
+        // while Composer is still mounted; releasing Composer cancels the retry immediately.
+        let composerLease = storeA.acquireRetryInterest(for: agentA)
+        let pickerLease = storeA.acquireRetryInterest(for: agentA)
+        _ = await storeA.bootstrap(for: agentA)
+        for _ in 0..<50 where sleepCount == 0 { await Task.yield() }
+        XCTAssertTrue(storeA.isRetrying(agentA))
+
+        storeA.releaseRetryInterest(pickerLease, for: agentA)
+        XCTAssertTrue(storeA.isRetrying(agentA), "retry stays active while composer still holds a lease")
+
+        let readsBeforeComposerLeave = readCalls
+        storeA.releaseRetryInterest(composerLease, for: agentA)
+        await Task.yield()
+        XCTAssertFalse(storeA.isRetrying(agentA), "releasing last presentation lease must cancel pending retry immediately")
+        XCTAssertEqual(readCalls, readsBeforeComposerLeave)
+
+        // Teardown DURING an in-flight failing bootstrap must NOT schedule an orphaned retry when it finishes!
+        let sheetLease = storeA.acquireRetryInterest(for: agentA)
+        holdOfferRead = true
+        let inFlightTask = Task { await storeA.bootstrap(for: agentA, force: true) }
+        while releaseOfferRead == nil { await Task.yield() }
+        storeA.releaseRetryInterest(sheetLease, for: agentA)
+        holdOfferRead = false
+        releaseOfferRead?.resume()
+        _ = await inFlightTask.value
+        XCTAssertFalse(storeA.isRetrying(agentA),
+                       "bootstrap finishing after presentation teardown must not schedule an orphaned retry")
+
+        // Part B: Cancelled retry task's `defer` MUST NOT clear a replacement retry task's handle
+        // or `retryingAgents` entry within the SAME account generation!
+        var sleep1Entered = false
+        var sleep1Cancelled = false
+        var releaseSleep1Exit: CheckedContinuation<Void, Never>?
+        var releaseSleep2: CheckedContinuation<Void, any Error>?
+        var sleepIndex = 0
+        var shouldHeal = false
+        let offer = try makeOffer(agent: agentA, revision: 9)
+        let destination = try makeDestination(agent: agentA, revision: 9)
+        let workSnap = WorkModelSelectionSnapshot(revision: 9, selection: nil)
+        let eligible = try decodeEligibility([("codex", "selectable", [("gpt-6.1", "GPT-6.1")])])
+
+        let storeB = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            retryPolicy: .init(maxAttempts: 2, baseDelay: .milliseconds(50), maxDelay: .milliseconds(100), jitterFactor: 0),
+            sleep: { _ in
+                sleepIndex += 1
+                let idx = sleepIndex
+                if idx == 1 {
+                    // Task 1: observe cancellation, then DELIBERATELY delay exit so Task 2 is already
+                    // installed in `agentRetryTasks[agentA]` before Task 1's `defer` runs!
+                    sleep1Entered = true
+                    await withTaskCancellationHandler {
+                        await withCheckedContinuation { cont in
+                            releaseSleep1Exit = cont
+                        }
+                    } onCancel: {
+                        Task { @MainActor in sleep1Cancelled = true }
+                    }
+                    throw CancellationError()
+                } else {
+                    try await withCheckedThrowingContinuation { cont in
+                        releaseSleep2 = cont
+                    }
+                }
+            }
+        )
+
+        let raceTransport = ModelBootstrapTransport(
+            readOffer: { _ in shouldHeal ? .value(offer) : .failed },
+            readDestination: { _ in shouldHeal ? .value(destination) : .failed },
+            readWorkSelection: { _, _ in
+                if !shouldHeal { throw TransientNetworkError() }
+                return workSnap
+            },
+            readWorkEligibility: { _, _ in
+                if !shouldHeal { throw TransientNetworkError() }
+                return eligible
+            },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        storeB.bind(accountID: "@minh:atum.test", transport: raceTransport, allowsWorkReads: { true }, isCurrent: { true })
+
+        // 1. Initial failure schedules Retry Task 1 (blocks in sleep #1).
+        _ = await storeB.bootstrap(for: agentA)
+        for _ in 0..<50 where !sleep1Entered { await Task.yield() }
+        XCTAssertTrue(storeB.isRetrying(agentA))
+
+        // 2. Forced retry fails in the SAME generation -> cancels Task 1 (still paused before its `defer`)
+        //    and installs Replacement Retry Task 2!
+        _ = await storeB.bootstrap(for: agentA, force: true)
+        for _ in 0..<50 where !sleep1Cancelled || releaseSleep2 == nil { await Task.yield() }
+        XCTAssertTrue(sleep1Cancelled)
+        XCTAssertNotNil(releaseSleep2, "replacement retry task #2 must be running")
+        XCTAssertTrue(storeB.isRetrying(agentA))
+
+        // 3. Now let cancelled Task 1 exit and execute its `defer`!
+        releaseSleep1Exit?.resume()
+        releaseSleep1Exit = nil
+        for _ in 0..<20 { await Task.yield() }
+
+        // Task 2's handle & `retryingAgents` membership MUST remain intact!
+        XCTAssertTrue(storeB.isRetrying(agentA),
+                      "cancelled Task 1's defer must NEVER clear replacement Task 2's retrying state")
+
+        // 4. Backend recovers -> resume Task 2 and confirm `waitForPendingRetry` awaits Task 2 cleanly to heal!
+        shouldHeal = true
+        let waitTask = Task { await storeB.waitForPendingRetry(for: agentA) }
+        releaseSleep2?.resume()
+        releaseSleep2 = nil
+        await waitTask.value
+
+        XCTAssertFalse(storeB.isRetrying(agentA))
+        XCTAssertEqual(storeB.entry(for: agentA)?.offer, offer)
+        XCTAssertTrue(storeB.isAgentFresh(agentA))
+    }
+
+    // MARK: 7. Sol r2 Round 3 Residual P1 Regressions (#1-#2)
+
+    func testSolR2P1_1_OfferFailureWhileDestinationSucceedsKeepsCachedRowsReadOnlyAndRefusesWrites() async throws {
+        let suite = "MobileRelay10x.SolR2P1_1.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var clock = ContinuousClock.now
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .disabled
+        )
+
+        let offerV1 = try makeOffer(agent: agentA, revision: 6)
+        let offerV2 = try makeOffer(agent: agentA, revision: 9)
+        let destV1 = try makeDestination(agent: agentA, revision: 6)
+        let destV2 = try makeDestination(agent: agentA, revision: 7)
+        let destV3 = try makeDestination(agent: agentA, revision: 8)
+        let destV4 = try makeDestination(agent: agentA, revision: 9)
+        let nilWorkSnap = WorkModelSelectionSnapshot(revision: 6, selection: nil)
+        let emptyEligibility = try decodeEligibility([])
+        let cloudDest = try ManagedModelDestinationID("cloud")
+
+        var offerMode = 1 // 1 = offerV1, 0 = fail, 2 = offerV2
+        var currentDest = destV1
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in
+                switch offerMode {
+                case 1: return .value(offerV1)
+                case 2: return .value(offerV2)
+                default: return .failed
+                }
+            },
+            readDestination: { _ in .value(currentDest) },
+            readWorkSelection: { _, _ in nilWorkSnap },
+            readWorkEligibility: { _, _ in emptyEligibility },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+
+        // Baseline: both offer & destination fresh -> Atum writes authorized in both pickers.
+        let initial = await store.bootstrap(for: agentA)
+        XCTAssertTrue(initial.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(initial.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(initial.isAtumWritable)
+        XCTAssertEqual(initial.authoritativeOffer, offerV1)
+        XCTAssertEqual(initial.authoritativeCloudEligibleAliases, Set(ManagedModelLineup.servedAliases))
+
+        // 1. Passive refresh (`force: false`) after TTL expiry: destination succeeds (rev 7), offer FAILS.
+        clock = clock.advanced(by: .seconds(35))
+        offerMode = 0
+        currentDest = destV2
+        let passivePartial = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(passivePartial.offer, offerV1, "cached offer stays preserved for SWR display")
+        XCTAssertEqual(passivePartial.destination, destV2)
+        XCTAssertTrue(passivePartial.isDestinationAuthoritativeForWrite)
+        XCTAssertFalse(passivePartial.isOfferAuthoritativeForWrite,
+                       "stale cached offer must not remain write-authoritative after failed refresh")
+        XCTAssertNil(passivePartial.authoritativeOffer)
+        XCTAssertFalse(passivePartial.isAtumWritable,
+                       "conversation picker must require fresh offer authority alongside destination")
+        XCTAssertTrue(passivePartial.authoritativeCloudEligibleAliases.isEmpty,
+                      "card picker must not adopt stale offer eligibility when offer refresh fails")
+
+        let passiveConvRows = PhoneModelPickerProjection.conversation(
+            offer: passivePartial.offer, destination: passivePartial.destination,
+            destinationID: cloudDest, destinationReady: passivePartial.isAtumWritable,
+            names: ManagedModelNames(offer: passivePartial.offer)
+        )
+        XCTAssertFalse(passiveConvRows.isEmpty, "cached Atum rows remain visible for SWR display")
+        XCTAssertTrue(passiveConvRows.allSatisfy { !$0.selectable && !$0.selected },
+                      "cached Atum rows stay read-only while offer is degraded")
+
+        let passiveCardRows = PhoneModelPickerProjection.destination(
+            destV2, destination: cloudDest,
+            cloudEligibleAliases: passivePartial.authoritativeCloudEligibleAliases,
+            destinationReady: passivePartial.isDestinationAuthoritativeForWrite,
+            names: ManagedModelNames(offer: passivePartial.offer)
+        )
+        XCTAssertFalse(passiveCardRows.isEmpty, "card picker keeps cached offer names visible")
+        XCTAssertTrue(passiveCardRows.allSatisfy { !$0.selectable },
+                      "card picker refuses Atum writes when offer is degraded even though destination succeeded")
+
+        // 2. Explicit Retry (`force: true`): destination succeeds (rev 8), offer FAILS.
+        currentDest = destV3
+        let forcedPartial = await store.bootstrap(for: agentA, force: true)
+        XCTAssertEqual(forcedPartial.offer, offerV1, "cached offer stays visible on failed Retry")
+        XCTAssertEqual(forcedPartial.offerState, .failed)
+        XCTAssertTrue(forcedPartial.degradedDomains.contains(.offer))
+        XCTAssertEqual(forcedPartial.destination, destV3)
+        XCTAssertEqual(forcedPartial.destinationState, .ready)
+        XCTAssertTrue(forcedPartial.isDestinationAuthoritativeForWrite)
+        XCTAssertFalse(forcedPartial.isOfferAuthoritativeForWrite)
+        XCTAssertNil(forcedPartial.authoritativeOffer)
+        XCTAssertFalse(forcedPartial.isAtumWritable)
+        XCTAssertTrue(forcedPartial.authoritativeCloudEligibleAliases.isEmpty)
+
+        let forcedConvRows = PhoneModelPickerProjection.conversation(
+            offer: forcedPartial.offer, destination: forcedPartial.destination,
+            destinationID: cloudDest, destinationReady: forcedPartial.isAtumWritable,
+            names: ManagedModelNames(offer: forcedPartial.offer)
+        )
+        XCTAssertFalse(forcedConvRows.isEmpty)
+        XCTAssertTrue(forcedConvRows.contains { $0.displayName == "GPT-6 Luna" })
+        XCTAssertTrue(forcedConvRows.allSatisfy { !$0.selectable && !$0.selected })
+
+        let forcedCardRows = PhoneModelPickerProjection.destination(
+            destV3, destination: cloudDest,
+            cloudEligibleAliases: forcedPartial.authoritativeCloudEligibleAliases,
+            destinationReady: forcedPartial.isDestinationAuthoritativeForWrite,
+            names: ManagedModelNames(offer: forcedPartial.offer)
+        )
+        XCTAssertTrue(forcedCardRows.contains { $0.displayName == "GPT-6 Luna" })
+        XCTAssertTrue(forcedCardRows.allSatisfy { !$0.selectable })
+        XCTAssertFalse(PhoneModelPickerProjection.canSelectAtumModel(
+            ManagedModelLineup.hardAlias, snapshot: destV3, destination: cloudDest,
+            cloudEligibleAliases: forcedPartial.authoritativeCloudEligibleAliases,
+            names: ManagedModelNames(offer: forcedPartial.offer)
+        ))
+
+        // 3. Subsequent fresh Retry (`force: true`) succeeds for BOTH offer (rev 9) & destination (rev 9).
+        offerMode = 2
+        currentDest = destV4
+        let healed = await store.bootstrap(for: agentA, force: true)
+        XCTAssertTrue(healed.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(healed.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(healed.isAtumWritable)
+        XCTAssertEqual(healed.authoritativeOffer, offerV2)
+        XCTAssertEqual(healed.authoritativeCloudEligibleAliases, Set(ManagedModelLineup.servedAliases))
+        XCTAssertTrue(PhoneModelPickerProjection.canSelectAtumModel(
+            ManagedModelLineup.hardAlias, snapshot: destV4, destination: cloudDest,
+            cloudEligibleAliases: healed.authoritativeCloudEligibleAliases,
+            names: ManagedModelNames(offer: healed.offer)
+        ))
+    }
+
+    func testSolR3P1_UnavailableRetryKeepsCachedOfferAndDestinationReadOnly() async throws {
+        let suite = "MobileRelay10x.SolR3P1.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var clock = ContinuousClock.now
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .disabled
+        )
+
+        let offerV1 = try makeOffer(agent: agentA, revision: 6)
+        let offerV2 = try makeOffer(agent: agentA, revision: 10)
+        let destV1 = try makeDestination(agent: agentA, revision: 6)
+        let destV2 = try makeDestination(agent: agentA, revision: 7)
+        let destV3 = try makeDestination(agent: agentA, revision: 8)
+        let destV4 = try makeDestination(agent: agentA, revision: 9)
+        let nilWorkSnap = WorkModelSelectionSnapshot(revision: 6, selection: nil)
+        let emptyEligibility = try decodeEligibility([])
+        let cloudDest = try ManagedModelDestinationID("cloud")
+
+        var offerOutcome: PhoneModelPickerReadResult<ManagedModelSnapshot> = .value(offerV1)
+        var destOutcome: PhoneModelPickerReadResult<ManagedModelDestinationSnapshot> = .value(destV1)
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in offerOutcome },
+            readDestination: { _ in destOutcome },
+            readWorkSelection: { _, _ in nilWorkSnap },
+            readWorkEligibility: { _, _ in emptyEligibility },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+
+        // Baseline: fresh offer & destination -> Atum writes authorized.
+        let initial = await store.bootstrap(for: agentA)
+        XCTAssertTrue(initial.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(initial.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(initial.isAtumWritable)
+
+        // 1. Passive refresh fails offer while destination succeeds -> cached offer stays read-only.
+        clock = clock.advanced(by: .seconds(35))
+        offerOutcome = .failed
+        destOutcome = .value(destV2)
+        let failedOffer = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(failedOffer.offer, offerV1)
+        XCTAssertTrue(failedOffer.degradedDomains.contains(.offer))
+        XCTAssertFalse(failedOffer.isOfferAuthoritativeForWrite)
+        XCTAssertFalse(failedOffer.isAtumWritable)
+
+        // 2. Next silent retry returns `.unavailable` for offer while destination refreshes ->
+        //    must NOT clear `.offer` degradation while retaining the stale cached offer.
+        clock = clock.advanced(by: .seconds(35))
+        offerOutcome = .unavailable
+        destOutcome = .value(destV3)
+        let unavailableOfferRetry = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(unavailableOfferRetry.offer, offerV1, "cached offer remains visible for SWR display")
+        XCTAssertEqual(unavailableOfferRetry.destination, destV3)
+        XCTAssertTrue(unavailableOfferRetry.degradedDomains.contains(.offer),
+                      "unavailable retry must not clear offer degradation while stale cached offer is retained")
+        XCTAssertFalse(unavailableOfferRetry.isOfferAuthoritativeForWrite)
+        XCTAssertNil(unavailableOfferRetry.authoritativeOffer)
+        XCTAssertFalse(unavailableOfferRetry.isAtumWritable)
+        XCTAssertTrue(unavailableOfferRetry.authoritativeCloudEligibleAliases.isEmpty)
+
+        // 3. Symmetric check: destination returns `.unavailable` while offer succeeds ->
+        //    retained cached destination stays degraded and read-only.
+        clock = clock.advanced(by: .seconds(35))
+        offerOutcome = .value(offerV2)
+        destOutcome = .unavailable
+        let unavailableDestRetry = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(unavailableDestRetry.offer, offerV2)
+        XCTAssertEqual(unavailableDestRetry.destination, destV3)
+        XCTAssertTrue(unavailableDestRetry.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(unavailableDestRetry.degradedDomains.contains(.destination),
+                      "unavailable retry must keep cached destination degraded until a fresh value lands")
+        XCTAssertFalse(unavailableDestRetry.isDestinationAuthoritativeForWrite)
+        XCTAssertFalse(unavailableDestRetry.isAtumWritable)
+
+        // 4. Fresh `.value` for both offer and destination restores full write authority.
+        clock = clock.advanced(by: .seconds(35))
+        offerOutcome = .value(offerV2)
+        destOutcome = .value(destV4)
+        let healed = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(healed.offer, offerV2)
+        XCTAssertEqual(healed.destination, destV4)
+        XCTAssertTrue(healed.degradedDomains.isEmpty)
+        XCTAssertTrue(healed.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(healed.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(healed.isAtumWritable)
+        XCTAssertTrue(PhoneModelPickerProjection.canSelectAtumModel(
+            ManagedModelLineup.hardAlias, snapshot: destV4, destination: cloudDest,
+            cloudEligibleAliases: healed.authoritativeCloudEligibleAliases,
+            names: ManagedModelNames(offer: healed.offer)
+        ))
+
+        // 5. Cold `.unavailable` (when nothing was cached) still resolves to `.unavailable` without spurious degradation.
+        offerOutcome = .unavailable
+        destOutcome = .unavailable
+        let coldUnavailable = await store.bootstrap(for: agentB, force: false)
+        XCTAssertNil(coldUnavailable.offer)
+        XCTAssertNil(coldUnavailable.destination)
+        XCTAssertEqual(coldUnavailable.offerState, .unavailable)
+        XCTAssertEqual(coldUnavailable.destinationState, .unavailable)
+        XCTAssertTrue(coldUnavailable.degradedDomains.isEmpty)
+    }
+
+    func testSolR2P1_2_ForcedRetryWithZeroRowsSettlesFailedAndObservedEntryChangesOnRetryExhaustion() async throws {
+        let suite = "MobileRelay10x.SolR2P1_2.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var sleepContinuations: [CheckedContinuation<Void, any Error>] = []
+        var shouldHeal = false
+        let healedOffer = try makeOffer(agent: agentA, revision: 12)
+        let healedDest = try makeDestination(agent: agentA, revision: 12)
+        let healedWork = WorkModelSelectionSnapshot(revision: 12, selection: nil)
+        let emptyEligibility = try decodeEligibility([])
+
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            retryPolicy: .init(maxAttempts: 2, baseDelay: .milliseconds(25), maxDelay: .milliseconds(50), jitterFactor: 0),
+            sleep: { _ in
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { cont in
+                        sleepContinuations.append(cont)
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        while !sleepContinuations.isEmpty {
+                            sleepContinuations.removeFirst().resume(throwing: CancellationError())
+                        }
+                    }
+                }
+            },
+            randomUnit: { 0.5 }
+        )
+
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in shouldHeal ? .value(healedOffer) : .failed },
+            readDestination: { _ in shouldHeal ? .value(healedDest) : .failed },
+            readWorkSelection: { _, _ in
+                if !shouldHeal { throw TransientNetworkError() }
+                return healedWork
+            },
+            readWorkEligibility: { _, _ in
+                if !shouldHeal { throw TransientNetworkError() }
+                return emptyEligibility
+            },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+
+        func drainScheduledRetries() async {
+            while store.isRetrying(agentA) {
+                if !sleepContinuations.isEmpty {
+                    sleepContinuations.removeFirst().resume()
+                }
+                await Task.yield()
+            }
+        }
+
+        // 1. Initial cold load fails with zero rows -> silent retry starts (`isRetrying == true`).
+        let coldEntry = await store.bootstrap(for: agentA, force: false)
+        for _ in 0..<50 where sleepContinuations.isEmpty { await Task.yield() }
+        XCTAssertFalse(coldEntry.hasRenderableModelContent)
+        XCTAssertTrue(coldEntry.isRetrying)
+        XCTAssertGreaterThan(coldEntry.retryRevision, 0)
+        XCTAssertEqual(
+            coldEntry.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: true),
+            .loading,
+            "initial cold load waits in .loading during bounded silent retry"
+        )
+
+        // Exhaust initial silent retries -> observed `AgentEntry` MUST change and settle to `.failed`.
+        await drainScheduledRetries()
+        await store.waitForPendingRetry(for: agentA)
+        let afterInitialExhaust = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertNotEqual(afterInitialExhaust, coldEntry,
+                          "retry exhaustion must mutate observed AgentEntry so .onChange(of: entry) always fires")
+        XCTAssertFalse(afterInitialExhaust.isRetrying)
+        XCTAssertGreaterThan(afterInitialExhaust.retryRevision, coldEntry.retryRevision)
+        XCTAssertEqual(
+            afterInitialExhaust.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: true),
+            .failed
+        )
+
+        // 2. Explicit forced Retry (`force: true`) fails repeatedly with zero rows:
+        //    - Card picker MUST settle directly to `.failed` (NEVER put explicit failed Retry back into `.loading`!).
+        //    - When background retries later exhaust on repeated identical failures, observed `AgentEntry` STILL changes.
+        let forced1 = await store.bootstrap(for: agentA, force: true)
+        for _ in 0..<50 where sleepContinuations.isEmpty { await Task.yield() }
+        XCTAssertFalse(forced1.hasRenderableModelContent)
+        XCTAssertEqual(forced1.destinationState, .failed)
+        XCTAssertTrue(forced1.isRetrying)
+        XCTAssertGreaterThan(forced1.retryRevision, afterInitialExhaust.retryRevision)
+        XCTAssertEqual(
+            forced1.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: false),
+            .failed,
+            "explicit forced Retry failing with zero rows must settle immediately to .failed, never spin"
+        )
+
+        await drainScheduledRetries()
+        await store.waitForPendingRetry(for: agentA)
+        let afterForced1Exhaust = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertNotEqual(afterForced1Exhaust, forced1,
+                          "exhaustion after repeated identical forced failures must still mutate observed AgentEntry")
+        XCTAssertFalse(afterForced1Exhaust.isRetrying)
+        XCTAssertGreaterThan(afterForced1Exhaust.retryRevision, forced1.retryRevision)
+        XCTAssertEqual(
+            afterForced1Exhaust.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: false),
+            .failed
+        )
+        XCTAssertEqual(
+            afterForced1Exhaust.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: true),
+            .failed
+        )
+
+        // 3. Second repeated explicit forced Retry (`force: true`) also failing identically -> still `.failed`, never hangs.
+        let forced2 = await store.bootstrap(for: agentA, force: true)
+        for _ in 0..<50 where sleepContinuations.isEmpty { await Task.yield() }
+        XCTAssertTrue(forced2.isRetrying)
+        XCTAssertGreaterThan(forced2.retryRevision, afterForced1Exhaust.retryRevision)
+        XCTAssertEqual(
+            forced2.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: false),
+            .failed
+        )
+        await drainScheduledRetries()
+        await store.waitForPendingRetry(for: agentA)
+        let afterForced2Exhaust = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertNotEqual(afterForced2Exhaust, forced2)
+        XCTAssertFalse(afterForced2Exhaust.isRetrying)
+        XCTAssertEqual(
+            afterForced2Exhaust.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: true),
+            .failed
+        )
+
+        // 4. Subsequent Retry once backend recovers -> cleanly settles to `.ready` with renderable content.
+        shouldHeal = true
+        let healed = await store.bootstrap(for: agentA, force: true)
+        XCTAssertTrue(healed.hasRenderableModelContent)
+        XCTAssertFalse(healed.isRetrying)
+        XCTAssertEqual(
+            healed.cardDestinationReadState(hasRenderableContent: true, allowSilentRetryLoading: false),
+            .ready
+        )
+    }
+
     // MARK: Fixtures
 
     private func makeBootstrapTestClient(_ replies: [BootstrapURLProtocolStub.Reply]) -> NativeDomainClient {
