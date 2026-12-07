@@ -746,6 +746,24 @@ final class LiveMatrixSession {
         return roomID
     }
 
+    /// Authoritative homeserver read of global account data via the pinned SDK's
+    /// `Room.fetchGlobalAccountDataRaw` bridge (or authenticated homeserver GET
+    /// when no joined room exists yet). Never falls back to stale local cache.
+    func fetchFreshGlobalAccountData(eventType: String, preferredRoomID: String? = nil) async throws -> String? {
+        try runtime.requireCurrent()
+        if let preferredRoomID, let targetRoom = try runtime.client.getRoom(roomId: preferredRoomID) {
+            let raw = try await targetRoom.fetchGlobalAccountDataRaw(eventType: eventType)
+            try runtime.requireCurrent()
+            return raw
+        }
+        if let anchor = rooms.first {
+            let raw = try await room(id: anchor.roomID).fetchGlobalAccountDataRaw(eventType: eventType)
+            try runtime.requireCurrent()
+            return raw
+        }
+        return try await serverGlobalAccountData(eventType: eventType)
+    }
+
     private func reusableDirectRoom(with target: NativeMatrixUser, encrypted: Bool) async throws -> String? {
         // m.direct is a candidate index, never membership authority.
         let raw: String?
@@ -3348,7 +3366,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             let preview = RowPreview.LatestEvent(
                 text: text(from: content), content: previewContent(from: content),
                 senderID: sender, senderName: senderName(from: profile, userID: sender),
-                isOwn: own, isNotice: isNotice(content), sendState: state, timestamp: UInt64(timestamp))
+                isOwn: own, isNotice: isNotice(content), isTextMessage: isTextMessage(content),
+                sendState: state, timestamp: UInt64(timestamp))
             return .init(candidate: .init(preview: preview, originalJSON: nil,
                                           backingEventIDs: [], isLocalEcho: local),
                          requiresRawValidation: requiresRawValidation)
@@ -3413,6 +3432,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 preview: .init(text: text(from: event.content), content: content,
                     senderID: event.sender, senderName: senderName(from: event.senderProfile, userID: event.sender),
                     isOwn: event.isOwn, isNotice: isNotice(event.content),
+                    isTextMessage: isTextMessage(event.content),
                     sendState: sendState, timestamp: UInt64(event.timestamp)),
                 originalJSON: originalJSON,
                 backingEventIDs: RosterPreview.backingEventIDs(originalID: rosterEventID(event),
@@ -3438,6 +3458,13 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         guard case let .msgLike(messageLike) = content,
               case let .message(message) = messageLike.kind,
               case .notice = message.msgType else { return false }
+        return true
+    }
+
+    nonisolated private static func isTextMessage(_ content: TimelineItemContent) -> Bool {
+        guard case let .msgLike(messageLike) = content,
+              case let .message(message) = messageLike.kind,
+              case .text = message.msgType else { return false }
         return true
     }
 

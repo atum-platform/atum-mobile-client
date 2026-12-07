@@ -127,12 +127,14 @@ public enum RowPreview {
         public let senderName: String?
         public let isOwn: Bool
         public let isNotice: Bool
+        public let isTextMessage: Bool
         public let sendState: SendState
         public let timestamp: UInt64?
 
         public init(text: String? = nil, content: Content = .none,
                     senderID: String? = nil, senderName: String? = nil,
                     isOwn: Bool = false, isNotice: Bool = false,
+                    isTextMessage: Bool = true,
                     sendState: SendState = .sent, timestamp: UInt64? = nil) {
             self.text = text
             self.content = content
@@ -140,12 +142,13 @@ public enum RowPreview {
             self.senderName = senderName
             self.isOwn = isOwn
             self.isNotice = isNotice
+            self.isTextMessage = isTextMessage
             self.sendState = sendState
             self.timestamp = timestamp
         }
 
         var isHiddenFirstRunGreetingSeed: Bool {
-            guard isOwn, !isNotice, case let .text(body) = content else { return false }
+            guard isOwn, !isNotice, isTextMessage, case let .text(body) = content else { return false }
             return WorkProtocolFilter.isFirstRunGreetingSeed(body)
         }
 

@@ -618,4 +618,23 @@ final class RosterPreviewBackfillTests: XCTestCase {
         XCTAssertNotEqual(current, old)
         XCTAssertTrue(backfill.beginPage(current))
     }
+
+    func testOwnEmoteMatchingSeedSyntaxRemainsDisplayableWhileTextSeedIsHidden() {
+        let seedBody = "io.atum.first-run.greeting/1 en Minh"
+        let emote = RowPreview.LatestEvent(text: seedBody, content: .text(seedBody),
+                                           senderID: "@owner:example.test", isOwn: true,
+                                           isNotice: false, isTextMessage: false, timestamp: 10)
+        let textSeed = RowPreview.LatestEvent(text: seedBody, content: .text(seedBody),
+                                              senderID: "@owner:example.test", isOwn: true,
+                                              isNotice: false, isTextMessage: true, timestamp: 11)
+        let emoteCandidate = RowPreview.LatestEvent.Candidate(preview: emote, originalJSON: nil,
+                                                              backingEventIDs: ["$emote"])
+        let textCandidate = RowPreview.LatestEvent.Candidate(preview: textSeed, originalJSON: nil,
+                                                             backingEventIDs: ["$seed"])
+        var policy = RosterPreview()
+        let result = policy.resolve(roomID: "!room:example.test", joined: true,
+                                    window: .init(candidates: [emoteCandidate, textCandidate]))
+        XCTAssertEqual(result.entry, emoteCandidate.entry)
+        XCTAssertEqual(result.preview.content, .text(seedBody))
+    }
 }
