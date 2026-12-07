@@ -684,6 +684,9 @@ enum LiveRosterRows {
     struct Input {
         /// `/agents`, every status; only active agents are listed.
         var agents: [AgentsResponse.Agent]
+        var retiredAgentUsers = Set<String>()
+        var retiredAgentRoomIDs = Set<String>()
+        var departedAssistantIDs = Set<String>()
         /// Positive platform bindings, before any personal bot/agent choice.
         var privateCosBindings = CompanyPrivateCosBindings()
         /// Company notes rooms proven by their create content (`CompanyNotesSelf`): plain rows
@@ -774,7 +777,7 @@ enum LiveRosterRows {
         // Every agent, not only an active one, is an agent sender for the
         // invitation guard below: a retired agent's lingering task-room invite
         // must not turn into a person row.
-        let agentSenders = Set(input.agents.compactMap { $0.matrixUser?.rawValue })
+        let agentSenders = Set(input.agents.compactMap { $0.matrixUser?.rawValue }).union(input.retiredAgentUsers)
         // Agent task rooms and the desktop's notes-to-self rooms are never Chats
         // rows (the notes room has only its owner, so the SDK calls it "Empty Room").
         let rooms = input.rooms.filter {
@@ -828,6 +831,9 @@ enum LiveRosterRows {
         }
         var classified = [(room: LiveMatrixRoomRow, agentRoom: AgentRoom?)]()
         for room in rooms {
+            if (input.retiredAgentRoomIDs.contains(room.roomID) && (!room.membersCurrent || room.memberCount <= 2))
+                || (room.memberCount <= 2 && room.memberUserIDs.count == 1
+                    && input.retiredAgentUsers.contains(room.memberUserIDs[0])) { continue }
             // A Founder race loser that could not be safely left is hidden by
             // the same account-scoped ledger as other phone-hidden rooms. A
             // newer message reveals it again; trust is never inferred from
@@ -851,7 +857,8 @@ enum LiveRosterRows {
             }
             let candidateIDs = MobileAgentRoomPolicy.candidateUserIDs(memberCount: room.memberCount,
                                                                       heroes: room.memberUserIDs,
-                                                                      latestSenderID: room.latestSenderID)
+                                                                      latestSenderID: room.membersConfirmed || room.latestIsOwn
+                                                                          ? nil : room.latestSenderID)
             let agent = candidateIDs.lazy.compactMap { agentByMatrixUser[$0] }.first
             let app = agent == nil
                 ? candidateIDs.lazy.compactMap { appByMatrixUser[$0] }.first
@@ -957,7 +964,8 @@ enum LiveRosterRows {
                                  isBotRoom: agentRoom.isBotRoom, locale: input.locale))
         }
 
-        for agent in agents where !consumedAgentIDs.contains(agent.value.id) {
+        for agent in agents where !consumedAgentIDs.contains(agent.value.id)
+            && !input.departedAssistantIDs.contains(agent.value.id.rawValue) {
             let groupKey = "agent:" + agent.value.id.rawValue
             // A duplicate plain room is an invariant failure, not a room still
             // on its way: it keeps the agent's title and gets no spinner.

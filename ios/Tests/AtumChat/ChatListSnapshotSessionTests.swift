@@ -26,7 +26,9 @@ final class ChatListSnapshotSessionTests: XCTestCase {
         let installation = UUID()
         let session = ChatListSnapshotSession(store: store)
         let first = session.begin(accountID: "account-a", installationID: installation)
-        let row = ChatListSnapshot.Room(id: "room-a", roomID: "room-a", kind: .person, name: "A")
+        let row = ChatListSnapshot.Room(id: "!agent:example.test", roomID: "!agent:example.test",
+                                        kind: .assistant, name: "A",
+                                        preview: .init(prefix: .none, value: .text("Private"), sendState: .sent))
         try session.save([row], for: first)
         session.retire()
 
@@ -36,6 +38,26 @@ final class ChatListSnapshotSessionTests: XCTestCase {
         try session.save([], for: second)
         XCTAssertThrowsError(try session.save([row], for: first))
         XCTAssertEqual(session.load(second)?.rooms, [])
+    }
+
+    @MainActor
+    func testAccountSwitchAndRevocationFenceTheSameCachedAssistant() async throws {
+        let store = makeStore()
+        defer { removeStore(store) }
+        let session = ChatListSnapshotSession(store: store)
+        let row = ChatListSnapshot.Room(id: "!a:example.test", roomID: "!a:example.test", kind: .assistant,
+                                       name: "A", preview: .init(prefix: .none, value: .text("A only"), sendState: .sent))
+        let first = session.begin(accountID: "a", installationID: UUID())
+        try session.save([row], for: first)
+        let second = session.begin(accountID: "b", installationID: UUID())
+        XCTAssertNil(session.load(second))
+        XCTAssertThrowsError(try session.save([row], for: first))
+
+        try session.save([row], for: second)
+        session.retire() // Authorization withdrawn.
+        let restored = session.begin(accountID: second.accountID, installationID: second.installationID)
+        XCTAssertNil(session.load(restored))
+        XCTAssertThrowsError(try session.save([row], for: second))
     }
 
     @MainActor

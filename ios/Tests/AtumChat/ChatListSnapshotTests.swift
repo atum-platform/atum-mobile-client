@@ -139,6 +139,62 @@ final class ChatListSnapshotTests: XCTestCase {
                                                liveIsAuthoritative: true), [])
     }
 
+    func testFirstLiveWindowKeepsHydratedAgentConversationsAndTheirPreviews() {
+        var assistant = row("!agent:atum.test", kind: .assistant, preview: "Last answer")
+        assistant.assistantID = "agent-a"
+        var waiting = row("agent:agent-a", kind: .assistant, preview: "Getting ready")
+        waiting.assistantID = assistant.assistantID
+        waiting.canOpen = false
+        waiting.isWaitingForRoom = true
+
+        var unclassified = row(assistant.roomID, unread: 3)
+        unclassified.discardPreview() // The mapping has no preview state yet either.
+        for authoritative in [false, true] {
+            XCTAssertEqual(ChatListSnapshot.merged(cached: [assistant], live: [],
+                                                   liveIsAuthoritative: authoritative), [assistant])
+            let merged = ChatListSnapshot.merged(cached: [assistant], live: [waiting, unclassified],
+                                                liveIsAuthoritative: authoritative)
+            XCTAssertEqual(merged.map(\.roomID), [assistant.roomID])
+            XCTAssertEqual(merged.first?.kind, .assistant)
+            XCTAssertEqual(merged.first?.preview, assistant.preview)
+            XCTAssertEqual(merged.first?.unreadCount, 3)
+            XCTAssertTrue(merged.first?.canOpen == true)
+        }
+    }
+
+    func testConfirmedReplacementAndRemovalCannotReviveAnOldAssistantPreview() {
+        var old = row("!old:atum.test", kind: .assistant, preview: "Old room")
+        old.assistantID = "agent-a"
+        var successor = row("!new:atum.test", kind: .assistant)
+        successor.assistantID = old.assistantID
+        successor.discardPreview()
+        successor.previewState = .unresolved
+        XCTAssertTrue(RoomUpgradeRules.links(old: old.roomID, replacement: successor.roomID, predecessor: old.roomID))
+        let hidden = RoomUpgradeRules.hiddenPredecessors(verifiedLinks: [old.roomID: successor.roomID])
+        let eligibleCache = [old].filter { !hidden.contains($0.roomID) }
+        for authoritative in [false, true] {
+            let merged = ChatListSnapshot.merged(cached: [old], live: [successor],
+                                                liveIsAuthoritative: authoritative)
+            XCTAssertEqual(merged, [successor])
+            XCTAssertEqual(ChatListSnapshot.merged(cached: eligibleCache, live: [successor],
+                                                   liveIsAuthoritative: authoritative), [successor])
+            let eligible = merged.filter { $0.roomID != successor.roomID } // Confirmed leave.
+            XCTAssertTrue(ChatListSnapshot.merged(cached: eligible, live: [],
+                                                  liveIsAuthoritative: authoritative).isEmpty)
+        }
+    }
+
+    func testEmptyLocalEchoSnapshotKeepsRemotePreviewUnlessInvalidated() {
+        let previous = row("!agent:atum.test", kind: .assistant, preview: "Remote answer")
+        var live = previous
+        live.discardPreview()
+        live.previewState = .resolved
+        XCTAssertEqual(ChatListSnapshot.authoritative(cached: [previous], live: [live]).first?.preview,
+                       previous.preview)
+        live.previewState = .invalidated
+        XCTAssertEqual(ChatListSnapshot.authoritative(cached: [previous], live: [live]), [live])
+    }
+
     func testLiveStandInDoesNotInheritThePreviousPreviewTime() {
         let cached = row("founder", preview: "Last real answer", founder: true)
         var live = row("founder", preview: "Atum founder", founder: true)

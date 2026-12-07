@@ -49,6 +49,37 @@ final class LivePlatformRosterCompatibilityTests: XCTestCase {
         XCTAssertEqual(response.agents.count, 7, "an irreparably unknown row is discarded by itself")
     }
 
+    func testAssistantRosterRetainsPartialMetadataAndHonorsServerRetirement() throws {
+        let rows = try XCTUnwrap(fixture()["agents"] as? [[String: Any]])
+        let original = try decodedAgents(rows).agents
+        let first = try XCTUnwrap(original.first)
+        let second = try XCTUnwrap(original.dropFirst().first)
+        var roster = MobileAssistantRoster()
+        roster.apply(original)
+        roster.apply([])
+        XCTAssertEqual(roster.agents, original)
+        var partial = rows[0]
+        partial["matrixUser"] = NSNull()
+        roster.apply(try decodedAgents([partial]).agents)
+        XCTAssertEqual(roster.agents, original)
+        partial["retired_agents"] = [["id": second.id.rawValue, "principal": second.principal.rawValue,
+                                       "status": "retired"]]
+        roster.apply(try decodedAgents([partial]).agents)
+        XCTAssertFalse(roster.agents.contains { $0.id == second.id })
+        XCTAssertTrue(roster.retiredIDs.contains(second.id))
+        XCTAssertTrue(roster.retiredMatrixUsers.contains(try XCTUnwrap(second.matrixUser).rawValue))
+
+        // An older in-flight response cannot revive the retired assistant.
+        roster.apply(original)
+        XCTAssertFalse(roster.agents.contains { $0.id == second.id })
+        roster.retire(first)
+        XCTAssertFalse(roster.agents.contains { $0.id == first.id })
+        roster = MobileAssistantRoster() // Account boundary or authorization withdrawal.
+        XCTAssertTrue(roster.agents.isEmpty)
+        XCTAssertTrue(roster.retiredIDs.isEmpty)
+        XCTAssertTrue(roster.retiredMatrixUsers.isEmpty)
+    }
+
     func testCurrentSubscriptionSnapshotsDecodeWithoutDroppingKnownChoices() throws {
         let values = try XCTUnwrap(fixture()["modelDestinations"] as? [[String: Any]])
         let snapshots = try values.map {

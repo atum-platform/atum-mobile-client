@@ -1,6 +1,58 @@
 import AtumChat
 import Foundation
 
+/// Display metadata for one signed-in roster. A list omission, unknown
+/// status, or missing Matrix binding may be temporary. Retirement is
+/// positive evidence, including the server's nested retired-agent records.
+/// The live /agents response remains the authority for assistant actions.
+public struct MobileAssistantRoster {
+    public private(set) var agents: [AgentsResponse.Agent] = []
+    public private(set) var retiredIDs = Set<NativeID>()
+    public private(set) var retiredPrincipals = Set<NativeID>()
+    public private(set) var retiredMatrixUsers = Set<String>()
+
+    public init() {}
+
+    public mutating func apply(_ response: [AgentsResponse.Agent]) {
+        for agent in response {
+            for retired in agent.retiredAgents ?? [] {
+                retiredIDs.insert(retired.id)
+                retiredPrincipals.insert(retired.principal)
+            }
+            if agent.status == .retired { retire(agent) }
+        }
+        // Retain the Matrix address after retirement for suppressing the
+        // old one-to-one room even if the retirement record has no address.
+        for agent in agents where isRetired(agent) {
+            if let user = agent.matrixUser { retiredMatrixUsers.insert(user.rawValue) }
+        }
+        let previous = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<NativeID>()
+        agents = (response + agents).compactMap { agent in
+            guard !isRetired(agent), seen.insert(agent.id).inserted else { return nil }
+            if let old = previous[agent.id], old.principal == agent.principal,
+               agent.status == .unknown || (agent.matrixUser == nil && old.matrixUser != nil) {
+                return old
+            }
+            return agent
+        }
+    }
+
+    public mutating func retire(_ agent: AgentsResponse.Agent) {
+        retiredIDs.insert(agent.id)
+        retiredPrincipals.insert(agent.principal)
+        if let user = agent.matrixUser { retiredMatrixUsers.insert(user.rawValue) }
+        if let known = agents.first(where: { $0.id == agent.id })?.matrixUser {
+            retiredMatrixUsers.insert(known.rawValue)
+        }
+        agents.removeAll { $0.id == agent.id }
+    }
+
+    public func isRetired(_ agent: AgentsResponse.Agent) -> Bool {
+        retiredIDs.contains(agent.id) || retiredPrincipals.contains(agent.principal)
+    }
+}
+
 /// One joined room with a given agent or app bot, as this phone sees it.
 /// `encrypted` comes from the SDK's room info; nil means the SDK has not
 /// learned the room's encryption state yet.

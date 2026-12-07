@@ -86,6 +86,9 @@ struct HomeRow: Identifiable, Equatable {
     var previewState: RosterPreview.State?
     var previewIdentity: RosterPreview.Identity?
     var localPreviewFallbackState: RosterPreview.State?
+    var assistantID: String?
+    var assistantPrincipal: String?
+    var assistantMatrixUserID: String?
     /// A one-to-one chat's other member (never a room ID) and their bare,
     /// directory-verified handle. Live only, like `memberCount`.
     var partnerUserID: String?
@@ -224,6 +227,9 @@ struct HomeRow: Identifiable, Equatable {
         previewRoomID = row.previewRoomID
         previewState = row.previewState
         previewIdentity = row.previewIdentity
+        assistantID = row.assistantID
+        assistantPrincipal = row.assistantPrincipal
+        assistantMatrixUserID = row.assistantMatrixUserID
     }
 
     /// The exact state a cold launch paints. Only already-displayable fields
@@ -265,8 +271,10 @@ struct HomeRow: Identifiable, Equatable {
             isMarkedUnread: badgeInput.isMarkedUnread,
             isPinned: isPinned, isMuted: isMuted, canOpen: canOpen,
             isWaitingForRoom: isWaitingForRoom,
-            awaitsStart: awaitsStart, isFounder: isFounder
+            awaitsStart: awaitsStart, isFounder: isFounder,
+            assistantPrincipal: assistantPrincipal, assistantMatrixUserID: assistantMatrixUserID
         )
+        snapshot.assistantID = assistantID
         if let localPreviewFallbackState {
             snapshot.discardPreview()
             snapshot.previewState = localPreviewFallbackState
@@ -330,12 +338,37 @@ struct HomeRow: Identifiable, Equatable {
             awaitsStart: room.awaitsStart, isFounder: room.isFounder
         )
         previewRoomID = room.previewRoomID
+        assistantID = room.assistant?.id
         previewState = room.previewState
         previewIdentity = room.previewIdentity
         localPreviewFallbackState = room.localPreviewFallbackState
         isLowPriority = room.isLowPriority
     }
 
+}
+
+extension ChatListSnapshot {
+    /// Keep live-only Home fields on current rows while applying the same
+    /// assistant retention policy as the saved projection.
+    static func restoringPreviews(in live: [HomeRow], cachedRows: () -> [Room]) -> [HomeRow] {
+        let cached = cachedRows()
+        let displayed = authoritative(cached: cached, live: live.map(\.snapshotRow))
+        let liveByID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return displayed.map { saved in
+            guard var row = liveByID[saved.id], row.kind == HomeRow(snapshot: saved).kind else {
+                return HomeRow(snapshot: saved)
+            }
+            // A local echo is visible but deliberately absent from the
+            // durable snapshot. Let its live rendering stand.
+            if row.localPreviewFallbackState == nil {
+                row.preview = saved.preview
+                row.latestEventAt = saved.latestEventAt
+                row.previewState = saved.previewState
+                row.previewIdentity = saved.previewIdentity
+            }
+            return row
+        }
+    }
 }
 
 struct HomePresentation: Equatable {
