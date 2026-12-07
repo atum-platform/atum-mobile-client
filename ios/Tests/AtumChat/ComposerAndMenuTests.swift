@@ -125,22 +125,34 @@ final class ComposerRulesTests: XCTestCase {
 
     // MARK: The controls row (2026-10-24)
 
-    func testEveryChatKindHasAPlusExceptAnAppWithoutAnActionAndWhileEditing() {
-        for kind in [RoomKind.person, .group, .assistant] {
-            XCTAssertTrue(ComposerRules.showsAddButton(kind: kind, isEditing: false, hasAppComposerActions: false),
-                          "\(kind)")
-            XCTAssertFalse(ComposerRules.showsAddButton(kind: kind, isEditing: true, hasAppComposerActions: false),
-                           "editing hides + in \(kind)")
-        }
-        XCTAssertTrue(ComposerRules.showsAddButton(kind: .appBot, isEditing: false, hasAppComposerActions: true))
-        XCTAssertFalse(ComposerRules.showsAddButton(kind: .appBot, isEditing: false, hasAppComposerActions: false))
-        XCTAssertFalse(ComposerRules.showsAddButton(kind: .appBot, isEditing: true, hasAppComposerActions: true))
+    /// REQ-COMPOSER-UNIFIED-PLUS-01: every chat kind has the `+` "more
+    /// functions" button, app bots with or without composer actions alike;
+    /// only editing hides it.
+    func testEveryChatKindHasAPlusUnlessEditing() {
+        XCTAssertTrue(ComposerRules.showsAddButton(isEditing: false))
+        XCTAssertFalse(ComposerRules.showsAddButton(isEditing: true), "editing hides +")
     }
 
-    func testOnlyAppBotsKeepTheirMenuFreeOfFileEntries() {
+    /// REQ-COMPOSER-UNIFIED-PLUS-01: the `+` menu offers Photos and Files in
+    /// every chat kind, people, groups, assistants and app bots.
+    func testEveryChatKindsPlusMenuOffersPhotosAndFiles() {
         for kind in RoomKind.allCases {
-            XCTAssertEqual(ComposerRules.addMenuOffersFiles(kind: kind), kind != .appBot, "\(kind)")
+            XCTAssertTrue(ComposerRules.addMenuOffersFiles(kind: kind), "\(kind)")
         }
+    }
+
+    /// REQ-COMPOSER-UNIFIED-PLUS-01: an app chat whose app places no route in
+    /// the composer (Skinexa) still gets the `+`, its menu still offers
+    /// Photos and Files, and a drop or a paste of media is accepted.
+    func testAnAppChatWithoutComposerActionsKeepsThePlusAndTakesMedia() {
+        XCTAssertTrue(ComposerRules.showsAddButton(isEditing: false))
+        XCTAssertTrue(ComposerRules.addMenuOffersFiles(kind: .appBot))
+        let closed = MediaAttachmentIntakePolicy.attachmentsClosed(
+            kind: .appBot, hasClosedReason: false, isReadOnly: false, isComposerHidden: false)
+        XCTAssertFalse(closed)
+        XCTAssertTrue(MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
+            attachmentsClosed: closed, isEditing: false, aiConsentBlocked: false,
+            isCovered: false, isVoiceNoteLedgeShown: false))
     }
 
     func testTheMicIsInEveryRowUnlessEditing() {

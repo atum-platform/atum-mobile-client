@@ -13,21 +13,20 @@ public enum ComposerRules {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// The `+` at the leading edge of the controls row. Every chat kind has
-    /// one except while a message is being edited; an app bot has it only when
-    /// its app places at least one route in the composer (desktop
-    /// `useAppBotComposerActions`; apps are not known to accept files).
-    public static func showsAddButton(kind: RoomKind, isEditing: Bool, hasAppComposerActions: Bool) -> Bool {
-        guard !isEditing else { return false }
-        switch kind {
-        case .person, .group, .assistant: return true
-        case .appBot: return hasAppComposerActions
-        }
-    }
+    /// The `+` "more functions" button at the leading edge of the controls
+    /// row (REQ-COMPOSER-UNIFIED-PLUS-01). Every chat kind has one, people,
+    /// groups, assistants and app bots alike, whether or not an app places
+    /// routes in the composer; it is hidden only while a message is being
+    /// edited. What the menu lists varies by chat (`AttachMenuContent`); that
+    /// the button exists does not.
+    public static func showsAddButton(isEditing: Bool) -> Bool { !isEditing }
 
-    /// Whether the `+` menu offers Photo Library and Choose File: every kind
-    /// that has a `+` except an app bot, whose menu is its app's actions.
-    public static func addMenuOffersFiles(kind: RoomKind) -> Bool { kind != .appBot }
+    /// Whether the `+` menu offers Photo Library and Choose File: every chat
+    /// kind, app bots included (an app's own actions are listed above them).
+    /// The same answer opens drop and paste intake
+    /// (`MediaAttachmentIntakePolicy.attachmentsClosed`). A room may still
+    /// close attachments for its own reason (company DMs, read-only rooms).
+    public static func addMenuOffersFiles(kind _: RoomKind) -> Bool { true }
 
     /// The mic sits in the controls row of every chat except while editing.
     public static func showsMicButton(isEditing: Bool) -> Bool { !isEditing }
