@@ -2971,6 +2971,296 @@ import XCTest
         XCTAssertTrue(storeB.isAgentFresh(agentA))
     }
 
+    // MARK: 7. Sol r2 Round 3 Residual P1 Regressions (#1-#2)
+
+    func testSolR2P1_1_OfferFailureWhileDestinationSucceedsKeepsCachedRowsReadOnlyAndRefusesWrites() async throws {
+        let suite = "MobileRelay10x.SolR2P1_1.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var clock = ContinuousClock.now
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .disabled
+        )
+
+        let offerV1 = try makeOffer(agent: agentA, revision: 6)
+        let offerV2 = try makeOffer(agent: agentA, revision: 9)
+        let destV1 = try makeDestination(agent: agentA, revision: 6)
+        let destV2 = try makeDestination(agent: agentA, revision: 7)
+        let destV3 = try makeDestination(agent: agentA, revision: 8)
+        let destV4 = try makeDestination(agent: agentA, revision: 9)
+        let nilWorkSnap = WorkModelSelectionSnapshot(revision: 6, selection: nil)
+        let emptyEligibility = try decodeEligibility([])
+        let cloudDest = try ManagedModelDestinationID("cloud")
+
+        var offerMode = 1 // 1 = offerV1, 0 = fail, 2 = offerV2
+        var currentDest = destV1
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in
+                switch offerMode {
+                case 1: return .value(offerV1)
+                case 2: return .value(offerV2)
+                default: return .failed
+                }
+            },
+            readDestination: { _ in .value(currentDest) },
+            readWorkSelection: { _, _ in nilWorkSnap },
+            readWorkEligibility: { _, _ in emptyEligibility },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+
+        // Baseline: both offer & destination fresh -> Atum writes authorized in both pickers.
+        let initial = await store.bootstrap(for: agentA)
+        XCTAssertTrue(initial.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(initial.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(initial.isAtumWritable)
+        XCTAssertEqual(initial.authoritativeOffer, offerV1)
+        XCTAssertEqual(initial.authoritativeCloudEligibleAliases, Set(ManagedModelLineup.servedAliases))
+
+        // 1. Passive refresh (`force: false`) after TTL expiry: destination succeeds (rev 7), offer FAILS.
+        clock = clock.advanced(by: .seconds(35))
+        offerMode = 0
+        currentDest = destV2
+        let passivePartial = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(passivePartial.offer, offerV1, "cached offer stays preserved for SWR display")
+        XCTAssertEqual(passivePartial.destination, destV2)
+        XCTAssertTrue(passivePartial.isDestinationAuthoritativeForWrite)
+        XCTAssertFalse(passivePartial.isOfferAuthoritativeForWrite,
+                       "stale cached offer must not remain write-authoritative after failed refresh")
+        XCTAssertNil(passivePartial.authoritativeOffer)
+        XCTAssertFalse(passivePartial.isAtumWritable,
+                       "conversation picker must require fresh offer authority alongside destination")
+        XCTAssertTrue(passivePartial.authoritativeCloudEligibleAliases.isEmpty,
+                      "card picker must not adopt stale offer eligibility when offer refresh fails")
+
+        let passiveConvRows = PhoneModelPickerProjection.conversation(
+            offer: passivePartial.offer, destination: passivePartial.destination,
+            destinationID: cloudDest, destinationReady: passivePartial.isAtumWritable,
+            names: ManagedModelNames(offer: passivePartial.offer)
+        )
+        XCTAssertFalse(passiveConvRows.isEmpty, "cached Atum rows remain visible for SWR display")
+        XCTAssertTrue(passiveConvRows.allSatisfy { !$0.selectable && !$0.selected },
+                      "cached Atum rows stay read-only while offer is degraded")
+
+        let passiveCardRows = PhoneModelPickerProjection.destination(
+            destV2, destination: cloudDest,
+            cloudEligibleAliases: passivePartial.authoritativeCloudEligibleAliases,
+            destinationReady: passivePartial.isDestinationAuthoritativeForWrite,
+            names: ManagedModelNames(offer: passivePartial.offer)
+        )
+        XCTAssertFalse(passiveCardRows.isEmpty, "card picker keeps cached offer names visible")
+        XCTAssertTrue(passiveCardRows.allSatisfy { !$0.selectable },
+                      "card picker refuses Atum writes when offer is degraded even though destination succeeded")
+
+        // 2. Explicit Retry (`force: true`): destination succeeds (rev 8), offer FAILS.
+        currentDest = destV3
+        let forcedPartial = await store.bootstrap(for: agentA, force: true)
+        XCTAssertEqual(forcedPartial.offer, offerV1, "cached offer stays visible on failed Retry")
+        XCTAssertEqual(forcedPartial.offerState, .failed)
+        XCTAssertTrue(forcedPartial.degradedDomains.contains(.offer))
+        XCTAssertEqual(forcedPartial.destination, destV3)
+        XCTAssertEqual(forcedPartial.destinationState, .ready)
+        XCTAssertTrue(forcedPartial.isDestinationAuthoritativeForWrite)
+        XCTAssertFalse(forcedPartial.isOfferAuthoritativeForWrite)
+        XCTAssertNil(forcedPartial.authoritativeOffer)
+        XCTAssertFalse(forcedPartial.isAtumWritable)
+        XCTAssertTrue(forcedPartial.authoritativeCloudEligibleAliases.isEmpty)
+
+        let forcedConvRows = PhoneModelPickerProjection.conversation(
+            offer: forcedPartial.offer, destination: forcedPartial.destination,
+            destinationID: cloudDest, destinationReady: forcedPartial.isAtumWritable,
+            names: ManagedModelNames(offer: forcedPartial.offer)
+        )
+        XCTAssertFalse(forcedConvRows.isEmpty)
+        XCTAssertTrue(forcedConvRows.contains { $0.displayName == "GPT-6 Luna" })
+        XCTAssertTrue(forcedConvRows.allSatisfy { !$0.selectable && !$0.selected })
+
+        let forcedCardRows = PhoneModelPickerProjection.destination(
+            destV3, destination: cloudDest,
+            cloudEligibleAliases: forcedPartial.authoritativeCloudEligibleAliases,
+            destinationReady: forcedPartial.isDestinationAuthoritativeForWrite,
+            names: ManagedModelNames(offer: forcedPartial.offer)
+        )
+        XCTAssertTrue(forcedCardRows.contains { $0.displayName == "GPT-6 Luna" })
+        XCTAssertTrue(forcedCardRows.allSatisfy { !$0.selectable })
+        XCTAssertFalse(PhoneModelPickerProjection.canSelectAtumModel(
+            ManagedModelLineup.hardAlias, snapshot: destV3, destination: cloudDest,
+            cloudEligibleAliases: forcedPartial.authoritativeCloudEligibleAliases,
+            names: ManagedModelNames(offer: forcedPartial.offer)
+        ))
+
+        // 3. Subsequent fresh Retry (`force: true`) succeeds for BOTH offer (rev 9) & destination (rev 9).
+        offerMode = 2
+        currentDest = destV4
+        let healed = await store.bootstrap(for: agentA, force: true)
+        XCTAssertTrue(healed.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(healed.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(healed.isAtumWritable)
+        XCTAssertEqual(healed.authoritativeOffer, offerV2)
+        XCTAssertEqual(healed.authoritativeCloudEligibleAliases, Set(ManagedModelLineup.servedAliases))
+        XCTAssertTrue(PhoneModelPickerProjection.canSelectAtumModel(
+            ManagedModelLineup.hardAlias, snapshot: destV4, destination: cloudDest,
+            cloudEligibleAliases: healed.authoritativeCloudEligibleAliases,
+            names: ManagedModelNames(offer: healed.offer)
+        ))
+    }
+
+    func testSolR2P1_2_ForcedRetryWithZeroRowsSettlesFailedAndObservedEntryChangesOnRetryExhaustion() async throws {
+        let suite = "MobileRelay10x.SolR2P1_2.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var sleepContinuations: [CheckedContinuation<Void, any Error>] = []
+        var shouldHeal = false
+        let healedOffer = try makeOffer(agent: agentA, revision: 12)
+        let healedDest = try makeDestination(agent: agentA, revision: 12)
+        let healedWork = WorkModelSelectionSnapshot(revision: 12, selection: nil)
+        let emptyEligibility = try decodeEligibility([])
+
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            retryPolicy: .init(maxAttempts: 2, baseDelay: .milliseconds(25), maxDelay: .milliseconds(50), jitterFactor: 0),
+            sleep: { _ in
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { cont in
+                        sleepContinuations.append(cont)
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        while !sleepContinuations.isEmpty {
+                            sleepContinuations.removeFirst().resume(throwing: CancellationError())
+                        }
+                    }
+                }
+            },
+            randomUnit: { 0.5 }
+        )
+
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in shouldHeal ? .value(healedOffer) : .failed },
+            readDestination: { _ in shouldHeal ? .value(healedDest) : .failed },
+            readWorkSelection: { _, _ in
+                if !shouldHeal { throw TransientNetworkError() }
+                return healedWork
+            },
+            readWorkEligibility: { _, _ in
+                if !shouldHeal { throw TransientNetworkError() }
+                return emptyEligibility
+            },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+
+        func drainScheduledRetries() async {
+            while store.isRetrying(agentA) {
+                if !sleepContinuations.isEmpty {
+                    sleepContinuations.removeFirst().resume()
+                }
+                await Task.yield()
+            }
+        }
+
+        // 1. Initial cold load fails with zero rows -> silent retry starts (`isRetrying == true`).
+        let coldEntry = await store.bootstrap(for: agentA, force: false)
+        for _ in 0..<50 where sleepContinuations.isEmpty { await Task.yield() }
+        XCTAssertFalse(coldEntry.hasRenderableModelContent)
+        XCTAssertTrue(coldEntry.isRetrying)
+        XCTAssertGreaterThan(coldEntry.retryRevision, 0)
+        XCTAssertEqual(
+            coldEntry.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: true),
+            .loading,
+            "initial cold load waits in .loading during bounded silent retry"
+        )
+
+        // Exhaust initial silent retries -> observed `AgentEntry` MUST change and settle to `.failed`.
+        await drainScheduledRetries()
+        await store.waitForPendingRetry(for: agentA)
+        let afterInitialExhaust = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertNotEqual(afterInitialExhaust, coldEntry,
+                          "retry exhaustion must mutate observed AgentEntry so .onChange(of: entry) always fires")
+        XCTAssertFalse(afterInitialExhaust.isRetrying)
+        XCTAssertGreaterThan(afterInitialExhaust.retryRevision, coldEntry.retryRevision)
+        XCTAssertEqual(
+            afterInitialExhaust.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: true),
+            .failed
+        )
+
+        // 2. Explicit forced Retry (`force: true`) fails repeatedly with zero rows:
+        //    - Card picker MUST settle directly to `.failed` (NEVER put explicit failed Retry back into `.loading`!).
+        //    - When background retries later exhaust on repeated identical failures, observed `AgentEntry` STILL changes.
+        let forced1 = await store.bootstrap(for: agentA, force: true)
+        for _ in 0..<50 where sleepContinuations.isEmpty { await Task.yield() }
+        XCTAssertFalse(forced1.hasRenderableModelContent)
+        XCTAssertEqual(forced1.destinationState, .failed)
+        XCTAssertTrue(forced1.isRetrying)
+        XCTAssertGreaterThan(forced1.retryRevision, afterInitialExhaust.retryRevision)
+        XCTAssertEqual(
+            forced1.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: false),
+            .failed,
+            "explicit forced Retry failing with zero rows must settle immediately to .failed, never spin"
+        )
+
+        await drainScheduledRetries()
+        await store.waitForPendingRetry(for: agentA)
+        let afterForced1Exhaust = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertNotEqual(afterForced1Exhaust, forced1,
+                          "exhaustion after repeated identical forced failures must still mutate observed AgentEntry")
+        XCTAssertFalse(afterForced1Exhaust.isRetrying)
+        XCTAssertGreaterThan(afterForced1Exhaust.retryRevision, forced1.retryRevision)
+        XCTAssertEqual(
+            afterForced1Exhaust.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: false),
+            .failed
+        )
+        XCTAssertEqual(
+            afterForced1Exhaust.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: true),
+            .failed
+        )
+
+        // 3. Second repeated explicit forced Retry (`force: true`) also failing identically -> still `.failed`, never hangs.
+        let forced2 = await store.bootstrap(for: agentA, force: true)
+        for _ in 0..<50 where sleepContinuations.isEmpty { await Task.yield() }
+        XCTAssertTrue(forced2.isRetrying)
+        XCTAssertGreaterThan(forced2.retryRevision, afterForced1Exhaust.retryRevision)
+        XCTAssertEqual(
+            forced2.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: false),
+            .failed
+        )
+        await drainScheduledRetries()
+        await store.waitForPendingRetry(for: agentA)
+        let afterForced2Exhaust = try XCTUnwrap(store.entry(for: agentA))
+        XCTAssertNotEqual(afterForced2Exhaust, forced2)
+        XCTAssertFalse(afterForced2Exhaust.isRetrying)
+        XCTAssertEqual(
+            afterForced2Exhaust.cardDestinationReadState(hasRenderableContent: false, allowSilentRetryLoading: true),
+            .failed
+        )
+
+        // 4. Subsequent Retry once backend recovers -> cleanly settles to `.ready` with renderable content.
+        shouldHeal = true
+        let healed = await store.bootstrap(for: agentA, force: true)
+        XCTAssertTrue(healed.hasRenderableModelContent)
+        XCTAssertFalse(healed.isRetrying)
+        XCTAssertEqual(
+            healed.cardDestinationReadState(hasRenderableContent: true, allowSilentRetryLoading: false),
+            .ready
+        )
+    }
+
     // MARK: Fixtures
 
     private func makeBootstrapTestClient(_ replies: [BootstrapURLProtocolStub.Reply]) -> NativeDomainClient {

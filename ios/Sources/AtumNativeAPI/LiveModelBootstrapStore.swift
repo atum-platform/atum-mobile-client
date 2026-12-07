@@ -231,6 +231,15 @@ public final class LiveModelBootstrapStore {
         public fileprivate(set) var degradedDomains: Set<Domain> = []
         public fileprivate(set) var loadedAt: ContinuousClock.Instant?
         public fileprivate(set) var epoch: UInt64 = 0
+        /// True while `LiveModelBootstrapStore` is running a bounded silent
+        /// backoff retry loop for this agent. Stored on `AgentEntry` alongside
+        /// `retryRevision` so `@Observable` and SwiftUI `.onChange(of: entry)`
+        /// are always notified when retries start, cancel, or exhaust — even
+        /// across repeated identical failures.
+        public fileprivate(set) var isRetrying: Bool = false
+        /// Monotonic revision bumped whenever silent retry state transitions
+        /// (start, cancel, or exhaustion).
+        public fileprivate(set) var retryRevision: UInt64 = 0
 
         public init() {}
 
@@ -265,6 +274,59 @@ public final class LiveModelBootstrapStore {
 
         public var isDestinationAuthoritativeForWrite: Bool {
             destinationState == .ready && destination != nil && !degradedDomains.contains(.destination)
+        }
+
+        /// Fresh, non-degraded 1.1 offer snapshot eligible to authorize Atum
+        /// writes and cloud eligibility; `nil` whenever `offer` is stale,
+        /// degraded, loading, or failed (even while `offer` remains populated
+        /// for read-only SWR display).
+        public var authoritativeOffer: ManagedModelSnapshot? {
+            isOfferAuthoritativeForWrite ? offer : nil
+        }
+
+        /// Cloud-eligible Atum aliases backed by fresh, non-degraded offer AND
+        /// destination authority. Empty whenever either domain lacks fresh
+        /// write authority so cached offer rows stay visible read-only without
+        /// enabling Atum saves.
+        public var authoritativeCloudEligibleAliases: Set<String> {
+            guard isDestinationAuthoritativeForWrite, let offer = authoritativeOffer else { return [] }
+            return Set(offer.models.lazy.filter { $0.eligibility == .ready }.map(\.alias))
+        }
+
+        /// Whether an offer-backed Atum conversation write may proceed against
+        /// this entry: requires both fresh destination authority (or confirmed
+        /// `.unavailable` with no retained destination) AND fresh offer
+        /// authority (or confirmed `.unavailable` with no retained offer).
+        public var isAtumWritable: Bool {
+            let destinationOK = isDestinationAuthoritativeForWrite
+                || (destinationState == .unavailable && destination == nil && !degradedDomains.contains(.destination))
+            let offerOK = isOfferAuthoritativeForWrite
+                || (offerState == .unavailable && offer == nil && !degradedDomains.contains(.offer))
+            return destinationOK && offerOK
+        }
+
+        /// Resolves the card destination picker's read state from this entry:
+        /// - When `allowSilentRetryLoading` is `true` (initial/passive load)
+        ///   and there are zero renderable rows while a bounded silent retry is
+        ///   active, stays `.loading` until retries heal or exhaust.
+        /// - When `allowSilentRetryLoading` is `false` (explicit forced Retry
+        ///   failed with zero rows), settles directly to `.failed` rather than
+        ///   leaving a spinner up during background retries.
+        public func cardDestinationReadState(hasRenderableContent: Bool,
+                                             allowSilentRetryLoading: Bool) -> PhoneModelPickerReadState {
+            if !hasRenderableContent, allowSilentRetryLoading, isRetrying {
+                return .loading
+            }
+            if degradedDomains.contains(.destination) || destinationState == .failed {
+                return .failed
+            }
+            if !hasRenderableContent, hasAnyFailure {
+                return .failed
+            }
+            if !hasRenderableContent, !allowSilentRetryLoading, destinationState == .loading, isRetrying {
+                return .failed
+            }
+            return destinationState
         }
 
         public var isWorkSelectionAuthoritativeForWrite: Bool {
@@ -910,7 +972,7 @@ public final class LiveModelBootstrapStore {
                         if !fromSilentRetry, resolved.needsRevalidation {
                             self.scheduleAgentRetry(for: agentPrincipal)
                         }
-                        return resolved
+                        return self.entries[agentPrincipal] ?? resolved
                     case .notModified:
                         self.bootstrapEndpointUnsupported = false
                         guard let existingEntry = self.entries[agentPrincipal] else { break }
@@ -1093,7 +1155,7 @@ public final class LiveModelBootstrapStore {
                     self.scheduleAccountRetry()
                 }
             }
-            return merged
+            return self.entries[agentPrincipal] ?? merged
         }
         inFlightAgentTasks[agentPrincipal] = TrackedTask(id: taskID, task: task)
         return await task.value
@@ -1584,12 +1646,26 @@ public final class LiveModelBootstrapStore {
         retryTaskBag.withLock { _ = $0.removeValue(forKey: id) }
     }
 
+    private func setAgentRetrying(_ retrying: Bool, for agentPrincipal: NativeID) {
+        if retrying {
+            retryingAgents.insert(agentPrincipal)
+        } else {
+            retryingAgents.remove(agentPrincipal)
+        }
+        guard var entry = entries[agentPrincipal] else { return }
+        if entry.isRetrying != retrying {
+            entry.isRetrying = retrying
+            entry.retryRevision &+= 1
+            entries[agentPrincipal] = entry
+        }
+    }
+
     private func cancelAgentRetryTask(for agentPrincipal: NativeID) {
         if let tracked = agentRetryTasks.removeValue(forKey: agentPrincipal) {
             unregisterRetryTask(tracked.id)
             tracked.task.cancel()
         }
-        retryingAgents.remove(agentPrincipal)
+        setAgentRetrying(false, for: agentPrincipal)
     }
 
     private func cancelAccountRetryTask() {
@@ -1603,7 +1679,15 @@ public final class LiveModelBootstrapStore {
     private func cancelAllRetryTasks() {
         for tracked in agentRetryTasks.values { tracked.task.cancel() }
         agentRetryTasks.removeAll()
+        let previouslyRetrying = retryingAgents
         retryingAgents.removeAll()
+        for principal in previouslyRetrying {
+            if var entry = entries[principal], entry.isRetrying {
+                entry.isRetrying = false
+                entry.retryRevision &+= 1
+                entries[principal] = entry
+            }
+        }
         accountRetryTask?.task.cancel()
         accountRetryTask = nil
         let orphaned = retryTaskBag.withLock { bag -> [Task<Void, Never>] in
@@ -1624,7 +1708,7 @@ public final class LiveModelBootstrapStore {
         }
         let generation = scopeGeneration
         let startWorkGeneration = workGeneration
-        retryingAgents.insert(agentPrincipal)
+        setAgentRetrying(true, for: agentPrincipal)
         let taskID = UUID()
         let task = Task<Void, Never> { @MainActor [weak self] in
             defer {
@@ -1633,7 +1717,7 @@ public final class LiveModelBootstrapStore {
                     if self.scopeGeneration == generation,
                        self.agentRetryTasks[agentPrincipal]?.id == taskID {
                         self.agentRetryTasks[agentPrincipal] = nil
-                        self.retryingAgents.remove(agentPrincipal)
+                        self.setAgentRetrying(false, for: agentPrincipal)
                     }
                 }
             }
