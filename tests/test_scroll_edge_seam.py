@@ -75,6 +75,23 @@ class ScrollEdgeSeamTests(unittest.TestCase):
                 missing.append(str(path.relative_to(ROOT)))
         self.assertEqual(missing, [], "a UIKit scroll view the SwiftUI modifier does not reach")
 
+    def test_root_header_veil_is_the_ground_and_never_a_ledge(self):
+        """UI-HEADERS-GLASS: the root header's separation is a translucent veil of the
+        page's own ground (invisible at rest), reached through the one shared insets
+        modifier, with no divider, no material band, and no touch or VoiceOver target."""
+        text = (APP / "Shell/RootTabs.swift").read_text()
+        insets = text[text.index("func phoneRootHeaderInsets"):]
+        self.assertIn(".phoneRootHeaderSurface()", insets[:insets.index("\n    }")])
+        start = text.index("struct PhoneRootHeaderSurface")
+        veil = text[start:text.index("\n}\n", start)]
+        self.assertIn("atum.color(.ground, scheme: scheme)", veil)
+        self.assertIn("accessibilityReduceTransparency", veil)
+        self.assertIn(".allowsHitTesting(false)", veil)
+        self.assertIn(".accessibilityHidden(true)", veil)
+        code = "\n".join(line.split("//", 1)[0] for line in veil.splitlines())
+        for ledge in ("Divider(", "Material", ".bar", "frame(height: 1", ".hard"):
+            self.assertNotIn(ledge, code, f"the header veil must not draw {ledge}")
+
 
 if __name__ == "__main__":
     unittest.main()
