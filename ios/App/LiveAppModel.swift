@@ -6656,9 +6656,21 @@ final class LiveAppModel {
     /// The model and the session's lifecycle both ask on a return; one runs.
     private func refreshDomainOnForeground() async {
         guard case .signedIn = stage, !isRefreshingProduct, !isRefreshingDomainOnForeground else { return }
+        let startingMatrix = liveMatrix
+        let startingEpoch = startingMatrix?.sessionEpoch
+        let startingUserID = context?.runtime.ticket.session.userID
         isRefreshingDomainOnForeground = true
         defer { isRefreshingDomainOnForeground = false }
         await refreshDomainReads()
+        if case .signedIn = stage,
+           let startingMatrix, liveMatrix === startingMatrix,
+           startingMatrix.sessionEpoch == startingEpoch,
+           let startingUserID,
+           context?.runtime.ticket.session.userID == startingUserID,
+           modelBootstrapStore.accountID == startingUserID {
+            let activePrincipal = conversation.flatMap { agentForRoom($0.roomID)?.principal }
+            await modelBootstrapStore.recoverOnReconnect(activeAgentPrincipals: activePrincipal.map { [$0] } ?? [])
+        }
         for agent in agentsRead.value?.agents ?? [] where assistantProjections.didRequestPlace(for: agent) {
             if let binding = assistantProjectionBinding(for: agent) { refreshAssistantPlace(binding) }
         }
@@ -7147,11 +7159,26 @@ final class LiveAppModel {
         matrix.onSyncRecovered = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
             self.conversation?.resumeAfterReconnect()
-            Task { @MainActor [weak self] in
+            let startingEpoch = matrix.sessionEpoch
+            let startingUserID = self.context?.runtime.ticket.session.userID
+            Task { @MainActor [weak self, weak matrix] in
                 await self?.refreshFirstRunMarker()
                 await self?.refreshFounderChat()
                 // REL-B2: another device may have answered while offline.
                 await self?.reconcileAIProviderConsent()
+                // REQ-MOBILE-RELAY-10X-FULL-01: recheck live Matrix session, account identity,
+                // and active room AFTER awaits before recovering stale/degraded model state.
+                guard let self, let matrix,
+                      self.liveMatrix === matrix,
+                      matrix.sessionEpoch == startingEpoch,
+                      case .signedIn = self.stage,
+                      let startingUserID,
+                      self.context?.runtime.ticket.session.userID == startingUserID,
+                      self.modelBootstrapStore.accountID == startingUserID else { return }
+                let activePrincipal = self.conversation.flatMap { self.agentForRoom($0.roomID)?.principal }
+                await self.modelBootstrapStore.recoverOnReconnect(
+                    activeAgentPrincipals: activePrincipal.map { [$0] } ?? []
+                )
             }
         }
         matrix.onForegroundReturn = { [weak self, weak matrix] in
