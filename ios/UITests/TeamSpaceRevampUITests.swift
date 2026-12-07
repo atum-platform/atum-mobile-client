@@ -3,8 +3,9 @@ import XCTest
 
 /// W4-E7: the Team Space revamp (desktop #114) on the real `TeamSpaceScreen` with
 /// scripted data, in English and Vietnamese, light and dark: a failed channel open
-/// says so under its row and Try again opens it; the Board page has Board · List and
-/// Mine; the header box offers "Search “…”", which shows the company's messages and
+/// says so under its row and Try again opens it; Chat · Board is a tab strip under
+/// the root row and the Board page's toolbar has Board · List and Mine
+/// (UI-TEAMSPACE-REVAMP); the header box offers "Search “…”", which shows the company's messages and
 /// opens one, and says "No matches" when it filters everything out.
 final class TeamSpaceRevampUITests: TranscriptUITestCase {
     private struct Words {
@@ -48,40 +49,60 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
         return app
     }
 
-    /// P6: Chat · Board, Board · List and Mine are the bar's view menu. The
-    /// menu's rows follow Dynamic Type and keep 44 pt targets at AX sizes.
+    /// A page tab under the root row, by identifier, else by its name in the strip.
+    @MainActor
+    private func pageTab(_ app: XCUIApplication, _ tab: String, name: String) -> XCUIElement {
+        let byID = app.buttons.matching(identifier: "company.page." + tab).firstMatch
+        if byID.waitForExistence(timeout: 3) { return byID }
+        return element(app, "company.pages").buttons[name]
+    }
+
+    /// A Board toolbar control (Board · List, or Mine, a button-style toggle that
+    /// XCUITest may report as a switch), by identifier, else by name.
+    @MainActor
+    private func boardControl(_ app: XCUIApplication, id: String, name: String) -> XCUIElement {
+        let byID = app.buttons.matching(identifier: id).firstMatch
+        if byID.waitForExistence(timeout: 3) { return byID }
+        let switchByID = app.switches.matching(identifier: id).firstMatch
+        if switchByID.exists { return switchByID }
+        return app.switches[name].exists ? app.switches[name] : app.buttons[name]
+    }
+
+    /// A tab, a segment or a button-style toggle is chosen or on.
+    @MainActor
+    private func isOn(_ control: XCUIElement) -> Bool {
+        control.isSelected || (control.value as? String) == "1"
+    }
+
+    /// UI-TEAMSPACE-REVAMP: the page tabs and the Board toolbar keep 44 pt
+    /// targets at AX sizes (their text stops growing at AX2; the Large Content
+    /// Viewer shows a tab beyond it).
     @MainActor
     func testBoardControlsHave44PointTargetsAtAccessibilityTextSize() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPhone list")
         let app = launch(language: "vi", dark: false, contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
         let expected = try XCTUnwrap(words["vi"])
-        let page = companyViewMenuItem(app, id: "company.page.board", name: expected.board)
-        XCTAssertTrue(page.waitForExistence(timeout: 5), boundedHierarchy(app))
-        page.tap()
-        XCTAssertTrue(waitFor(3) { (self.companyViewMenu(app).value as? String)?.hasPrefix(expected.board) == true },
-                      boundedHierarchy(app))
-        let list = companyViewMenuItem(app, id: "company.board.view.list", name: expected.list)
+        let chat = pageTab(app, "chat", name: expected.chat)
+        let board = pageTab(app, "board", name: expected.board)
+        XCTAssertTrue(board.waitForExistence(timeout: 5), boundedHierarchy(app))
+        checkTarget(chat, app)
+        checkTarget(board, app)
+        board.tap()
+        XCTAssertTrue(waitFor(3) { self.isOn(board) }, boundedHierarchy(app))
+        let list = boardControl(app, id: "company.board.view.list", name: expected.list)
         XCTAssertTrue(list.waitForExistence(timeout: 5), boundedHierarchy(app))
-        let mine = app.switches[expected.mine].exists ? app.switches[expected.mine] : app.buttons[expected.mine]
+        let mine = boardControl(app, id: "company.board.mine", name: expected.mine)
         XCTAssertTrue(mine.waitForExistence(timeout: 5), boundedHierarchy(app))
-        // At AX XXXL the menu is taller than the screen and scrolls; Mine,
-        // its last row, starts below the fold (the P6 locked run's recording).
-        checkMenuTarget(list, app)
-        // The menu's own list: the last (topmost) one under the List row.
-        let menuList = app.collectionViews.allElementsBoundByIndex.last {
-            $0.frame.contains(CGPoint(x: list.frame.midX, y: list.frame.midY))
-        }
-        for _ in 0..<4 where !mine.isHittable { menuList?.swipeUp(velocity: .slow) }
-        checkMenuTarget(mine, app)
-        keepScreenshot("p6-team-space-view-menu-ax", of: app)
+        checkTarget(list, app)
+        checkTarget(mine, app)
+        keepScreenshot("ui-teamspace-revamp-board-toolbar-ax", of: app)
         mine.tap()
-        XCTAssertTrue(waitFor(3) { (self.companyViewMenu(app).value as? String)?.hasSuffix(expected.mine) == true },
-                      "Mine did not turn on: \(boundedHierarchy(app))")
+        XCTAssertTrue(waitFor(3) { self.isOn(mine) }, "Mine did not turn on: \(boundedHierarchy(app))")
     }
 
-    /// A view-menu row at AX XXXL: on screen, hittable, at least 44 pt tall.
+    /// A tab or toolbar control at AX XXXL: on screen, hittable, at least 44 pt tall.
     @MainActor
-    private func checkMenuTarget(_ control: XCUIElement, _ app: XCUIApplication) {
+    private func checkTarget(_ control: XCUIElement, _ app: XCUIApplication) {
         XCTAssertTrue(control.isHittable, "\(control.label): \(boundedHierarchy(app))")
         XCTAssertGreaterThanOrEqual(control.frame.height, 44, control.label)
         XCTAssertTrue(app.frame.contains(control.frame), control.label)
@@ -142,44 +163,53 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
         app.swipeDown(velocity: .fast)
     }
 
-    /// Board · List and Mine over the board's unavailable state, chosen in the
-    /// bar's view menu (P6). The menu button's value says the choice.
+    /// Chat · Board as tabs under the root row; Board · List and Mine on the
+    /// Board page's toolbar, over the board's unavailable state (desktop
+    /// `company-space-tabs.tsx` and the `company-board.tsx` header).
     @MainActor
     private func checkBoardViews(_ app: XCUIApplication, expected: Words, tag: String) {
-        let menu = companyViewMenu(app)
-        let value = { menu.value as? String ?? "" }
-        XCTAssertTrue(menu.waitForExistence(timeout: 3), boundedHierarchy(app))
-        XCTAssertEqual(value(), expected.chat)
+        let tabs = element(app, "company.pages")
+        XCTAssertTrue(tabs.waitForExistence(timeout: 3), boundedHierarchy(app))
         let header = element(app, "phone.rootHeader")
-        XCTAssertEqual(menu.frame.midY, header.frame.midY,
-                       accuracy: header.frame.height / 2, "the view menu is on the root header row")
-        let boardPage = companyViewMenuItem(app, id: "company.page.board", name: expected.board)
-        XCTAssertTrue(boardPage.waitForExistence(timeout: 3), boundedHierarchy(app))
-        keepScreenshot("p6-view-menu-chat-\(tag)", of: app)
+        XCTAssertGreaterThanOrEqual(tabs.frame.minY, header.frame.maxY - 1, "the tabs sit under the root row")
+        let chat = pageTab(app, "chat", name: expected.chat)
+        let boardPage = pageTab(app, "board", name: expected.board)
+        XCTAssertTrue(isOn(chat), "Chat is the first page")
+        XCTAssertFalse(isOn(boardPage))
+        XCTAssertFalse(app.buttons.matching(identifier: "company.board.view.list").firstMatch.exists,
+                       "Board views stay on the Board page")
+        keepScreenshot("ui-teamspace-revamp-chat-\(tag)", of: app)
         boardPage.tap()
-        XCTAssertTrue(waitFor(3) { value() == expected.board }, "Board not chosen: \(value())")
+        XCTAssertTrue(waitFor(3) { self.isOn(boardPage) && !self.isOn(chat) }, "Board not chosen")
         // The board's own unavailable state (the phone has no board read).
         XCTAssertTrue(app.staticTexts[expected.boardUnavailable].waitForExistence(timeout: 3), boundedHierarchy(app))
 
-        let list = companyViewMenuItem(app, id: "company.board.view.list", name: expected.list)
+        let toolbar = element(app, "company.board.toolbar")
+        XCTAssertTrue(toolbar.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertGreaterThanOrEqual(toolbar.frame.minY, tabs.frame.maxY - 1, "the toolbar is under the tabs")
+        let boardView = boardControl(app, id: "company.board.view.board", name: expected.board)
+        let list = boardControl(app, id: "company.board.view.list", name: expected.list)
         XCTAssertTrue(list.waitForExistence(timeout: 3), boundedHierarchy(app))
-        keepScreenshot("p6-view-menu-board-\(tag)", of: app)
+        XCTAssertTrue(isOn(boardView), "Board is the first board view")
+        keepScreenshot("ui-teamspace-revamp-board-\(tag)", of: app)
         list.tap()
-        XCTAssertTrue(waitFor(3) { value() == expected.board + ", " + expected.list }, "List not chosen: \(value())")
-        let mine = companyViewMenuItem(app, id: "company.board.mine", name: expected.mine)
+        XCTAssertTrue(waitFor(3) { self.isOn(list) && !self.isOn(boardView) }, "List not chosen")
+        let mine = boardControl(app, id: "company.board.mine", name: expected.mine)
         XCTAssertTrue(mine.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertFalse(isOn(mine))
         mine.tap()
-        XCTAssertTrue(waitFor(3) { value() == [expected.board, expected.list, expected.mine].joined(separator: ", ") },
-                      "Mine did not turn on: \(value())")
+        XCTAssertTrue(waitFor(3) { self.isOn(mine) }, "Mine did not turn on")
         keepScreenshot("w4-e7-board-list-mine-\(tag)", of: app)
 
-        companyViewMenuItem(app, id: "company.page.chat", name: expected.chat).tap()
+        chat.tap()
         XCTAssertTrue(element(app, "company.channel.general").waitForExistence(timeout: 3))
         // The page keeps its choices for the session.
-        companyViewMenuItem(app, id: "company.page.board", name: expected.board).tap()
-        XCTAssertTrue(waitFor(3) { value() == [expected.board, expected.list, expected.mine].joined(separator: ", ") },
-                      "Board · List and Mine were not kept: \(value())")
-        companyViewMenuItem(app, id: "company.page.chat", name: expected.chat).tap()
+        boardPage.tap()
+        XCTAssertTrue(waitFor(3) {
+            self.isOn(self.boardControl(app, id: "company.board.view.list", name: expected.list))
+                && self.isOn(self.boardControl(app, id: "company.board.mine", name: expected.mine))
+        }, "Board · List and Mine were not kept")
+        chat.tap()
         XCTAssertTrue(element(app, "company.channel.general").waitForExistence(timeout: 3))
     }
 

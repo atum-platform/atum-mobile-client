@@ -30,9 +30,11 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
     }
 
     /// SMALL1 (coordinator decision, 1 Dec 2026): the Team Space root uses
-    /// HDR1's one root row. The company switcher, the search field, the page
-    /// menu, Activity and "…" share one row, with no navigation bar and no
-    /// search drawer under it. Focus swaps the switcher and menus for Cancel;
+    /// HDR1's one root row, with no navigation bar and no search drawer under
+    /// it. UI-TEAMSPACE-REVAMP (owner, 7 Dec 2026): the row holds only the
+    /// company switcher, the search field and "…" (no bell, no sliders view
+    /// menu); Chat · Board is a tab strip under the row and Activity is the
+    /// Chat page's first row. Focus swaps the switcher and menu for Cancel;
     /// Return ends editing. A pushed channel keeps the system bar and Back.
     @MainActor
     func testTeamSpaceRootHasOneHeaderRowAndPushedScreensKeepBack() {
@@ -40,20 +42,39 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
         let header = element(app, "phone.rootHeader")
         XCTAssertTrue(header.waitForExistence(timeout: 5), boundedHierarchy(app))
         let field = element(app, "company.search")
-        let pieces = [companyTitle(app, "Anka"), field, companyViewMenu(app),
-                      app.buttons.matching(identifier: "company.activity.open").firstMatch,
+        let pieces = [companyTitle(app, "Anka"), field,
                       app.buttons.matching(identifier: "company.menu").firstMatch]
         for piece in pieces {
             XCTAssertTrue(piece.waitForExistence(timeout: 3), boundedHierarchy(app))
             XCTAssertEqual(piece.frame.midY, field.frame.midY, accuracy: 6,
                            "\(piece.identifier) is not on the search field's row")
         }
+        // Four glass circles crowded the field; the bell and the sliders are gone from the row.
+        XCTAssertEqual(header.buttons.matching(identifier: "company.activity.open").count, 0,
+                       "Activity left the header row")
+        XCTAssertEqual(header.buttons.matching(identifier: "company.pages").count, 0,
+                       "the page menu left the header row")
+        // The pages are a tab strip under the row (desktop `company-space-tabs.tsx`).
+        let tabs = element(app, "company.pages")
+        XCTAssertTrue(tabs.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertGreaterThanOrEqual(tabs.frame.minY, header.frame.maxY - 1, "the tabs sit under the row")
+        let chatTab = app.buttons.matching(identifier: "company.page.chat").firstMatch
+        XCTAssertTrue(chatTab.exists, boundedHierarchy(app))
+        XCTAssertTrue(chatTab.isSelected, "Chat is the open page")
+        XCTAssertTrue(app.buttons.matching(identifier: "company.page.board").firstMatch.exists)
+        // Activity leads the Chat page's quick-access rows, above Channels.
+        let activity = app.buttons.matching(identifier: "company.activity.open").firstMatch
+        XCTAssertTrue(activity.waitForExistence(timeout: 3), boundedHierarchy(app))
+        let channels = element(app, "company.section")
+        if channels.exists {
+            XCTAssertLessThan(activity.frame.maxY, channels.frame.minY + 1, "Activity sits above Channels")
+        }
         XCTAssertFalse(app.navigationBars.buttons.matching(identifier: "company.switcher").firstMatch.exists,
                        "the switcher left the navigation bar")
         XCTAssertEqual(app.searchFields.count, 0, "no search drawer under the row")
         keepScreenshot("small1-team-space-header", of: app)
 
-        // Focus: Cancel replaces the switcher and the menus, as on Home.
+        // Focus: Cancel replaces the switcher and the menu, as on Home.
         let focused = NSPredicate(format: "hasKeyboardFocus == true")
         field.tap()
         let cancel = element(app, "company.search.cancel")

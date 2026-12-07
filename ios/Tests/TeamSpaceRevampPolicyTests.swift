@@ -232,4 +232,24 @@ final class TeamSpaceRevampPolicyTests: XCTestCase {
         state.finish(pending, result: .failed)
         XCTAssertEqual(state.failedRoom(companyID: "anka"), launch.roomID)
     }
+
+    // MARK: Chat home quick access (UI-TEAMSPACE-REVAMP)
+
+    func testActivityLeadsTheQuickAccessRowsWheneverACompanyIsOpen() {
+        // The header bell is gone: Activity is always the first row, with nothing else yet.
+        XCTAssertEqual(TeamSpaceQuickAccess.entries(companyOpen: true, threads: 0, threadsAvailable: true, saved: 0),
+                       [.activity])
+        XCTAssertEqual(TeamSpaceQuickAccess.entries(companyOpen: false, threads: 3, threadsAvailable: true, saved: 2),
+                       [], "no company, no quick access")
+    }
+
+    func testThreadsThenSavedFollowActivityOnceThereIsSomethingToOpen() {
+        XCTAssertEqual(TeamSpaceQuickAccess.entries(companyOpen: true, threads: 2, threadsAvailable: true, saved: 1),
+                       [.activity, .threads, .saved])
+        XCTAssertEqual(TeamSpaceQuickAccess.entries(companyOpen: true, threads: 0, threadsAvailable: true, saved: 1),
+                       [.activity, .saved])
+        // Threads needs its actions (TS-6b); without them the row stays undrawn.
+        XCTAssertEqual(TeamSpaceQuickAccess.entries(companyOpen: true, threads: 4, threadsAvailable: false, saved: 0),
+                       [.activity])
+    }
 }
