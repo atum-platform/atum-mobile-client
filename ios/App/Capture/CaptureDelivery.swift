@@ -118,6 +118,9 @@ final class CaptureDelivery {
     private var delivering = false
     private var polling = false
     private var postingReceipts = false
+    private var statusPollSuspended = false
+    private var statusPollBackoffUntil: Date?
+    private var statusPollFailureCount = 0
 
     private(set) var lastIntakeAt: Date?
 
@@ -187,6 +190,13 @@ final class CaptureDelivery {
     func recordDecision(_ job: CaptureJob) throws {
         try requireCurrent()
         try statusStore.persist(job)
+        resumeStatusPolling()
+    }
+
+    func resumeStatusPolling() {
+        statusPollSuspended = false
+        statusPollBackoffUntil = nil
+        statusPollFailureCount = 0
     }
 
     func deleteStatusHistory() throws {
@@ -223,22 +233,58 @@ final class CaptureDelivery {
     /// A foreground/BG batch may contain jobs from other phones. Preserve all
     /// jobs for status UI, and the store creates pending receipts only for ours.
     func pollStatus() async throws {
-        guard !polling else { return }
+        guard !polling, !statusPollSuspended else { return }
+        if let until = statusPollBackoffUntil, now() < until { return }
         polling = true
         defer { polling = false }
-        while true {
-            try requireCurrent()
-            let jobs = try await operations.status(statusStore.cursor)
-            try requireCurrent()
-            try statusStore.persistPage(jobs)
-            if jobs.count < 50 { return }
+        do {
+            while true {
+                try requireCurrent()
+                let jobs = try await operations.status(statusStore.cursor)
+                try requireCurrent()
+                try statusStore.persistPage(jobs)
+                resumeStatusPolling()
+                if jobs.count < 50 { return }
+            }
+        } catch {
+            if Self.isStatusPollRefusal(error) {
+                statusPollSuspended = true
+                statusPollBackoffUntil = nil
+                statusPollFailureCount = 0
+            } else if !(error is CancellationError) && !(error is NativeDispatchBlocked) {
+                statusPollFailureCount = min(statusPollFailureCount + 1, 6)
+                let delay = min(TimeInterval(120), TimeInterval(1 << statusPollFailureCount) * 2)
+                statusPollBackoffUntil = now().addingTimeInterval(delay)
+            }
+            throw error
         }
     }
 
     func nextStatusPollDelay() throws -> TimeInterval? {
-        if try jobs().contains(where: { $0.command?.state == .queued }) { return 2 }
-        if let lastIntakeAt, now().timeIntervalSince(lastIntakeAt) < 120 { return 10 }
-        return nil
+        guard !statusPollSuspended else { return nil }
+        let base: TimeInterval?
+        if try jobs().contains(where: { $0.command?.state == .queued }) {
+            base = 2
+        } else if let lastIntakeAt, now().timeIntervalSince(lastIntakeAt) < 120 {
+            base = 10
+        } else {
+            base = nil
+        }
+        guard let base else { return nil }
+        if let until = statusPollBackoffUntil {
+            return max(base, max(0, until.timeIntervalSince(now())))
+        }
+        return base
+    }
+
+    private static func isStatusPollRefusal(_ error: any Error) -> Bool {
+        if let failure = error as? CaptureIntakeClient.Failure {
+            return failure.status == 401 || failure.status == 403 || failure.status == 404
+        }
+        if case .authenticationRefused? = error as? NativeDomainClientFailure {
+            return true
+        }
+        return false
     }
 
     func postReceipts(syncObservedAt: Date?, body: @MainActor (CaptureStatusStore.Receipt) -> String = { $0.localizedBody() }) async throws {
@@ -331,6 +377,7 @@ final class CaptureDelivery {
         do { try FileManager.default.removeItem(at: file) }
         catch CocoaError.fileNoSuchFile {}
         lastIntakeAt = now()
+        resumeStatusPolling()
     }
 
     private func post(_ snapshot: CaptureStatusStore.Record, syncObservedAt: Date?,

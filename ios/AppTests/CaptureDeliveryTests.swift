@@ -354,4 +354,94 @@ final class CaptureDeliveryTests: XCTestCase {
         XCTAssertNil(object["authenticated"])
         XCTAssertEqual(object["startDeviceId"] as? String, "FIXTUREDEVICE")
     }
+
+    func testStatusPollRefusalPreservesQueuedCommandAndSuspendsPollingUntilResumed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        var date = start
+        var statusCalls = 0
+        var nextStatusResult: Result<[CaptureJob], any Error> = .success([])
+        let queuedJob = CaptureJob(
+            jobId: "job-queued-1",
+            captureId: CaptureContractFixture.id.uuidString.lowercased(),
+            roomId: roomID,
+            eventId: "$captureEvent",
+            postingDeviceId: owner.deviceID,
+            deviceBound: true,
+            statusRevision: 7,
+            state: .command,
+            receipt: nil,
+            command: .init(state: .queued, agentUserId: "@agent:test", dispatchAfter: nil,
+                           roomId: roomID, eventId: nil, reason: nil),
+            reason: nil,
+            transcript: nil,
+            transcriptSha256: nil,
+            candidateAgentUserIds: nil,
+            expiresAt: nil
+        )
+        let operations = CaptureDelivery.Operations(
+            ensureRoom: { self.roomID },
+            upload: { _, _ in "mxc://matrix.example/unused" },
+            latestEvent: { _ in nil },
+            sendCapture: { _, _, _, _, _, _ in "$unused" },
+            sendReceipt: { _, _, _ in "$unused" },
+            reconcile: { _, _, _ in .absent },
+            intake: { _ in queuedJob },
+            status: { _ in
+                statusCalls += 1
+                return try nextStatusResult.get()
+            }
+        )
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, operations: operations,
+                                       isCurrent: { true }, now: { date })
+        try delivery.recordDecision(queuedJob)
+        XCTAssertEqual(try delivery.nextStatusPollDelay(), 2)
+
+        // Flag-off 404 preserves the queued command and suspends polling.
+        nextStatusResult = .failure(CaptureIntakeClient.Failure(status: 404, code: nil))
+        do {
+            try await delivery.pollStatus()
+            XCTFail("Expected 404 refusal")
+        } catch let error as CaptureIntakeClient.Failure {
+            XCTAssertEqual(error.status, 404)
+        }
+        XCTAssertEqual(statusCalls, 1)
+        XCTAssertEqual(try delivery.jobs().first?.command?.state, .queued)
+        XCTAssertNil(try delivery.nextStatusPollDelay())
+        try await delivery.pollStatus()
+        XCTAssertEqual(statusCalls, 1)
+
+        // Resuming restores polling; 403 refusal suspends again while keeping the queued command.
+        delivery.resumeStatusPolling()
+        XCTAssertEqual(try delivery.nextStatusPollDelay(), 2)
+        nextStatusResult = .failure(CaptureIntakeClient.Failure(status: 403, code: "forbidden"))
+        do {
+            try await delivery.pollStatus()
+            XCTFail("Expected 403 refusal")
+        } catch let error as CaptureIntakeClient.Failure {
+            XCTAssertEqual(error.status, 403)
+        }
+        XCTAssertEqual(statusCalls, 2)
+        XCTAssertEqual(try delivery.jobs().first?.command?.state, .queued)
+        XCTAssertNil(try delivery.nextStatusPollDelay())
+
+        // Transient failure backs off and resets cleanly on the next successful poll.
+        delivery.resumeStatusPolling()
+        nextStatusResult = .failure(URLError(.timedOut))
+        do {
+            try await delivery.pollStatus()
+            XCTFail("Expected timeout")
+        } catch is URLError {}
+        XCTAssertEqual(statusCalls, 3)
+        XCTAssertEqual(try delivery.nextStatusPollDelay(), 4)
+        try await delivery.pollStatus()
+        XCTAssertEqual(statusCalls, 3)
+
+        date += 4
+        nextStatusResult = .success([])
+        try await delivery.pollStatus()
+        XCTAssertEqual(statusCalls, 4)
+        XCTAssertEqual(try delivery.nextStatusPollDelay(), 2)
+    }
 }

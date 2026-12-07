@@ -279,6 +279,27 @@ final class WidgetSnapshotPublisherTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path), ["current"])
     }
 
+    func testAuthorizationWithdrawalPurgesSnapshotAndSameAccountResumesAfterRebind() async throws {
+        let fixture = try Fixture()
+        fixture.renderer.result = try facePNG()
+        try await fixture.publish(home("Revoked chat"))
+        let pending = try XCTUnwrap(fixture.observe(home("Pending after revoke")))
+        fixture.reloader.kinds.removeAll()
+
+        try fixture.publisher.setAccountGeneration(nil)
+        fixture.elapse(.seconds(2))
+        await pending.value
+        XCTAssertNil(fixture.store.readSnapshot())
+        XCTAssertNil(fixture.store.readCounts())
+        XCTAssertNil(fixture.store.readIdentity())
+        XCTAssertEqual(fixture.reloader.kinds, Self.bothKinds)
+        XCTAssertNil(fixture.observe(home("Blocked while withdrawn")))
+
+        try fixture.publisher.setAccountGeneration(fixture.account)
+        try await fixture.publish(home("Restored chat"))
+        XCTAssertEqual(fixture.store.readIdentity()?.chats.map(\.name), ["Restored chat"])
+    }
+
     func testRenderReturningAfterSignOutCannotWriteIntoANewAccount() async throws {
         let fixture = try Fixture()
         fixture.renderer.result = try facePNG()

@@ -6545,12 +6545,18 @@ final class LiveAppModel {
         replayPendingOIDCRevocations()
         scheduleArchivedSDKExchangeRecovery()
         isSceneActive = true
-        wakeCaptureWork()
         shareIntake.setForeground(true)
         activeAgentScreen?.resume()
         startSessionKeepAlive()
         if returningFromBackground {
             returningFromBackground = false
+            if let session = captureSession, session.isCurrent() {
+                session.delivery.resumeStatusPolling()
+                if session.roomUnavailable {
+                    session.roomUnavailable = false
+                    session.checkedRegistration = false
+                }
+            }
             if let clients, let metadata { replayDomainQuarantine(clients: clients, metadata: metadata) }
             // B30: agents, apps, store and wallet refresh on every return
             // (the session's lifecycle asks too; one refresh runs).
@@ -6558,6 +6564,7 @@ final class LiveAppModel {
             // The network may be back: an open chat stops backing off.
             conversation?.resumeAfterReconnect()
         }
+        wakeCaptureWork()
         retryLaunchOnForeground()
     }
 
@@ -10071,8 +10078,10 @@ final class LiveAppModel {
               nativeDisplay.finishRoster(result, request: request) else { return nil }
         switch result {
         case .success(let response):
-            if rosterAccessWithdrawn { liveMatrix?.resumeRosterDisplay() }
+            let resumingWithdrawnRoster = rosterAccessWithdrawn
+            if resumingWithdrawnRoster { liveMatrix?.resumeRosterDisplay() }
             rosterAccessWithdrawn = false
+            if resumingWithdrawnRoster { syncWidgetPublisherAuthorization() }
             if chatListSnapshotScope == nil { activateDisplayScopes(current) }
             assistantRoster.apply(response.agents)
             for row in savedChatList ?? [] where row.isAssistantConversation && snapshotAssistantRetired(row) {
@@ -10288,8 +10297,19 @@ final class LiveAppModel {
                     await self?.avatarThumbnail(uri: uri, pixelSide: side)
                 }))
             if let shareAccount { bindWidgetPublisher(shareAccount.generation) }
+            else if rosterAccessWithdrawn { syncWidgetPublisherAuthorization() }
         } catch {
             Self.captureLog.error("Widget snapshot storage is unavailable")
+        }
+    }
+
+    private func syncWidgetPublisherAuthorization() {
+        if rosterAccessWithdrawn {
+            widgetRouter.cancelWidgetAction(reason: .signedOut)
+            do { try widgetPublisher?.setAccountGeneration(nil) }
+            catch { Self.captureLog.error("Widget snapshot withdrawal cleanup failed") }
+        } else if let shareAccount {
+            bindWidgetPublisher(shareAccount.generation)
         }
     }
 
@@ -10297,6 +10317,11 @@ final class LiveAppModel {
         if generation == nil {
             widgetRouter.cancelWidgetAction(reason: .signedOut)
             LiveCaptureRuntime.scheduleDelivery(at: nil)
+        } else if rosterAccessWithdrawn {
+            widgetRouter.cancelWidgetAction(reason: .signedOut)
+            do { try widgetPublisher?.setAccountGeneration(nil) }
+            catch { Self.captureLog.error("Widget snapshot withdrawal cleanup failed") }
+            return
         }
         do { try widgetPublisher?.setAccountGeneration(generation) }
         catch { Self.captureLog.error("Widget snapshot account binding failed") }
@@ -10410,6 +10435,7 @@ final class LiveAppModel {
                     guard session.isCurrent() else { throw CancellationError() }
                     self.bindCaptureRegistration(roomID, owner: owner)
                     session.roomUnavailable = false
+                    session.delivery.resumeStatusPolling()
                     self.wakeCaptureWork()
                 } catch let error as CaptureIntakeClient.Failure where error.status == 404 {
                     if session.isCurrent() { session.roomUnavailable = true }
@@ -10421,6 +10447,7 @@ final class LiveAppModel {
                     throw CancellationError()
                 }
                 let outcome = try await session.intake.cancel(captureID: id)
+                session.delivery.resumeStatusPolling()
                 self.wakeCaptureWork()
                 return outcome
             },
@@ -10443,8 +10470,15 @@ final class LiveAppModel {
                 UserDefaults.standard.set(saved, forKey: Self.captureAliasesKey(userID: userID))
             },
             retryNow: { [weak self] in
-                guard self?.currentCaptureOwner == owner else { return }
-                _ = await self?.wakeCaptureWork()?.value
+                guard let self, self.currentCaptureOwner == owner else { return }
+                if let session = self.captureSession, session.isCurrent() {
+                    session.delivery.resumeStatusPolling()
+                    if session.roomUnavailable {
+                        session.roomUnavailable = false
+                        session.checkedRegistration = false
+                    }
+                }
+                _ = await self.wakeCaptureWork()?.value
             },
             deleteHeld: { [weak self] id in
                 guard let self, self.currentCaptureOwner == owner, let queue = self.captureQueue,
@@ -10696,6 +10730,7 @@ final class LiveAppModel {
     private func withdrawRosterDisplay() {
         rosterAccessWithdrawn = true
         clearChatListSnapshot()
+        syncWidgetPublisherAuthorization()
         nativeDisplay.finishRoster(.failure(.denied), request: nativeDisplay.begin(.roster))
         assistantProjections.reconcileAssistants([])
         assistantRoster = MobileAssistantRoster()
