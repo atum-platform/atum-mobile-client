@@ -84,14 +84,21 @@ final class ChatMediaComposerState {
         beginSelection()
         let batch = MediaAttachmentIntakePolicy.planBatch(incomingCount: candidates.count, existingCount: items.count)
         if batch.refusal != nil { showTooMany() }
-        let jobs = candidates.prefix(batch.admittedCount).compactMap { provider, identifier, hint in
+        let jobs = candidates.prefix(batch.admittedCount).compactMap {
+            provider, identifier, hint -> (String, NSItemProvider, String, StagedChatAttachment.Hint, InitialItemProviderLoad)? in
             let name = provider.suggestedName ?? UTType(identifier)?.localizedDescription ?? ""
-            return reserve(hint, name: name).map { ($0, provider, identifier, hint) }
+            guard let id = reserve(hint, name: name) else { return nil }
+            // SwiftUI DropDelegate.performDrop requires each NSItemProvider's
+            // initial request to start synchronously before performDrop returns.
+            let initial = ItemProviderAttachment.startInitialLoad(
+                provider, identifier: identifier, uploadLimit: uploadLimit
+            )
+            return (id, provider, identifier, hint, initial)
         }
         if !jobs.isEmpty {
             Task {
-                for (id, provider, identifier, hint) in jobs {
-                    await importItemProvider(provider, id: id, identifier: identifier, hint: hint)
+                for (id, provider, identifier, hint, initial) in jobs {
+                    await importItemProvider(provider, id: id, identifier: identifier, hint: hint, initial: initial)
                 }
             }
         }
@@ -99,11 +106,21 @@ final class ChatMediaComposerState {
     }
 
     private func importItemProvider(_ provider: NSItemProvider, id: String, identifier: String,
-                                    hint: StagedChatAttachment.Hint) async {
-        guard items.contains(where: { $0.id == id }) else { return }
+                                    hint: StagedChatAttachment.Hint, initial: InitialItemProviderLoad) async {
         do {
-            let input = try await ItemProviderAttachment.load(provider, identifier: identifier, hint: hint,
-                                                              uploadLimit: uploadLimit)
+            let initialResult = try await initial.value()
+            guard items.contains(where: { $0.id == id }) else {
+                initialResult?.removeTemporaryFile()
+                return
+            }
+            let input: ItemProviderAttachment
+            if let initialResult {
+                input = initialResult
+            } else {
+                input = try await ItemProviderAttachment.finishFallbackLoad(
+                    provider, identifier: identifier, hint: hint, uploadLimit: uploadLimit
+                )
+            }
             defer { input.removeTemporaryFile() }
             guard let index = items.firstIndex(where: { $0.id == id }) else { return }
             switch input {
@@ -117,6 +134,7 @@ final class ChatMediaComposerState {
                 await finishFile(id: id, data: data, filename: name, type: type)
             }
         } catch {
+            guard items.contains(where: { $0.id == id }) else { return }
             fail(id: id, failure: (error as? AttachmentPreparationFailure) ?? .unreadable)
         }
     }
@@ -215,34 +233,95 @@ final class ChatMediaComposerState {
     }
 }
 
+private final class InitialItemProviderLoad: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<ItemProviderAttachment?, any Error>?
+    private var continuation: CheckedContinuation<ItemProviderAttachment?, any Error>?
+
+    init(start: (@escaping @Sendable (Result<ItemProviderAttachment?, any Error>) -> Void) -> Void) {
+        start { [weak self] outcome in
+            self?.complete(with: outcome)
+        }
+    }
+
+    private func complete(with outcome: Result<ItemProviderAttachment?, any Error>) {
+        let (waiter, isDuplicate): (CheckedContinuation<ItemProviderAttachment?, any Error>?, Bool) = lock.withLock {
+            guard result == nil else { return (nil, true) }
+            result = outcome
+            let pending = continuation
+            continuation = nil
+            return (pending, false)
+        }
+        if isDuplicate {
+            if case let .success(attachment?) = outcome { attachment.removeTemporaryFile() }
+            return
+        }
+        waiter?.resume(with: outcome)
+    }
+
+    func value() async throws -> ItemProviderAttachment? {
+        try await withCheckedThrowingContinuation { continuation in
+            let existing: Result<ItemProviderAttachment?, any Error>? = lock.withLock {
+                if let result { return result }
+                self.continuation = continuation
+                return nil
+            }
+            if let existing {
+                continuation.resume(with: existing)
+            }
+        }
+    }
+}
+
 private enum ItemProviderAttachment: Sendable {
     case photo(Data, String?, UTType?)
     case file(URL, String, UTType?)
     case fileData(Data, String?, UTType?)
 
+    /// Starts the provider's primary load synchronously on the caller's turn so
+    /// cross-app `DropDelegate.performDrop(info:)` grants stay live.
     @MainActor
-    static func load(_ provider: NSItemProvider, identifier: String, hint: StagedChatAttachment.Hint,
-                     uploadLimit: UInt64) async throws -> Self {
+    static func startInitialLoad(_ provider: NSItemProvider, identifier: String,
+                                 uploadLimit: UInt64) -> InitialItemProviderLoad {
         let name = provider.suggestedName
         let type = UTType(identifier)
         if type?.conforms(to: .fileURL) == true {
-            guard let file = try await loadFileURL(provider, identifier: identifier, name: name,
-                                                   declaredType: nil, uploadLimit: uploadLimit) else {
-                throw AttachmentPreparationFailure.unreadable
+            return InitialItemProviderLoad { finish in
+                provider.loadItem(forTypeIdentifier: identifier, options: nil) { @Sendable item, error in
+                    finish(Result {
+                        let url = item as? URL ?? (item as? Data).flatMap {
+                            try? NSURL.object(withItemProviderData: $0, typeIdentifier: identifier) as URL
+                        }
+                        guard error == nil, let url else { return nil }
+                        return try copyReadableContents(of: url, name: name, declaredType: nil,
+                                                        uploadLimit: uploadLimit)
+                    })
+                }
             }
-            return file
         }
 
         // A concrete representation lets FileProvider materialize a local copy.
-        let file: Self? = try await withCheckedThrowingContinuation { continuation in
+        return InitialItemProviderLoad { finish in
             _ = provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, error in
-                continuation.resume(with: Result {
+                finish(Result {
                     guard error == nil, let url else { return nil }
-                    return try copyReadableContents(of: url, name: name, declaredType: type, uploadLimit: uploadLimit)
+                    return try copyReadableContents(of: url, name: name, declaredType: type,
+                                                    uploadLimit: uploadLimit)
                 })
             }
         }
-        if let file { return file }
+    }
+
+    @MainActor
+    static func finishFallbackLoad(_ provider: NSItemProvider, identifier: String,
+                                   hint: StagedChatAttachment.Hint,
+                                   uploadLimit: UInt64) async throws -> Self {
+        let name = provider.suggestedName
+        let type = UTType(identifier)
+        if type?.conforms(to: .fileURL) == true {
+            throw AttachmentPreparationFailure.unreadable
+        }
+
         if let urlIdentifier = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .fileURL) == true }),
            let file = try await loadFileURL(provider, identifier: urlIdentifier, name: name,
                                             declaredType: type, uploadLimit: uploadLimit) {
