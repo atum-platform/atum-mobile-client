@@ -1,0 +1,2450 @@
+{
+  "$defs": {
+    "ActiveJob": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "jobId": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Jobid",
+          "type": "string"
+        },
+        "captureId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Captureid",
+          "type": "string"
+        },
+        "eventId": {
+          "maxLength": 1024,
+          "pattern": "^\\$[!-~]+$",
+          "title": "Eventid",
+          "type": "string"
+        },
+        "postingDeviceId": {
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f]{1,255}$",
+          "title": "Postingdeviceid",
+          "type": "string"
+        },
+        "deviceBound": {
+          "title": "Devicebound",
+          "type": "boolean"
+        },
+        "statusRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Statusrevision",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "received",
+            "transcribing",
+            "routing",
+            "delivering"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "roomId",
+        "jobId",
+        "captureId",
+        "eventId",
+        "postingDeviceId",
+        "deviceBound",
+        "statusRevision",
+        "state"
+      ],
+      "title": "ActiveJob",
+      "type": "object"
+    },
+    "AdvanceResponse": {
+      "discriminator": {
+        "mapping": {
+          "delivering": "#/$defs/AgentFallbackQueued",
+          "failed": "#/$defs/MediaMismatchAcknowledged",
+          "transcribing": "#/$defs/LeaseRenewed"
+        },
+        "propertyName": "state"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/LeaseRenewed"
+        },
+        {
+          "$ref": "#/$defs/MediaMismatchAcknowledged"
+        },
+        {
+          "$ref": "#/$defs/AgentFallbackQueued"
+        }
+      ],
+      "title": "AdvanceResponse"
+    },
+    "AgentFallbackQueued": {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "const": "delivering",
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "AgentFallbackQueued",
+      "type": "object"
+    },
+    "AgentUnavailable": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "agent_unavailable",
+          "title": "Action",
+          "type": "string"
+        },
+        "occurrenceAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Occurrenceat",
+          "type": "integer"
+        },
+        "agentUserId": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agentuserid",
+          "type": "string"
+        },
+        "skipReason": {
+          "enum": [
+            "missed",
+            "stopped",
+            "revoked",
+            "access_ended",
+            "unfunded",
+            "daily_cap"
+          ],
+          "title": "Skipreason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "occurrenceAt",
+        "agentUserId",
+        "skipReason"
+      ],
+      "title": "AgentUnavailable",
+      "type": "object"
+    },
+    "AgentUnavailableReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "code": {
+          "const": "R5",
+          "title": "Code",
+          "type": "string"
+        },
+        "route": {
+          "const": "inbox",
+          "title": "Route",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^Brain/0\\. Inbox/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+          "title": "Path",
+          "type": "string"
+        },
+        "agentUserId": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agentuserid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "code",
+        "route",
+        "path",
+        "agentUserId"
+      ],
+      "title": "AgentUnavailableReceipt",
+      "type": "object"
+    },
+    "Attachment": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/AttachmentKey"
+        },
+        "iv": {
+          "pattern": "^[A-Za-z0-9+/]{21}[AQgw]$",
+          "title": "Iv",
+          "type": "string"
+        },
+        "mxc": {
+          "maxLength": 1024,
+          "pattern": "^mxc://(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?/[A-Za-z0-9_-]+$",
+          "title": "Mxc",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "bytes": {
+          "maximum": 16777216,
+          "minimum": 1,
+          "title": "Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "iv",
+        "mxc",
+        "sha256",
+        "bytes"
+      ],
+      "title": "Attachment",
+      "type": "object"
+    },
+    "AttachmentKey": {
+      "additionalProperties": false,
+      "properties": {
+        "kty": {
+          "const": "oct",
+          "title": "Kty",
+          "type": "string"
+        },
+        "alg": {
+          "const": "A256CTR",
+          "title": "Alg",
+          "type": "string"
+        },
+        "k": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "title": "K",
+          "type": "string"
+        },
+        "key_ops": {
+          "const": [
+            "encrypt",
+            "decrypt"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Key Ops",
+          "type": "array"
+        },
+        "ext": {
+          "const": true,
+          "title": "Ext",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kty",
+        "alg",
+        "k",
+        "key_ops",
+        "ext"
+      ],
+      "title": "AttachmentKey",
+      "type": "object"
+    },
+    "BrokerResult": {
+      "additionalProperties": false,
+      "properties": {
+        "result": {
+          "enum": [
+            "created",
+            "already_written"
+          ],
+          "title": "Result",
+          "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "pattern": "^Brain/0\\. Inbox/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+              "type": "string"
+            },
+            {
+              "pattern": "^Voice notes/[0-9]{4}-(?:0[1-9]|1[0-2])/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+              "type": "string"
+            }
+          ],
+          "title": "Path"
+        }
+      },
+      "required": [
+        "result",
+        "path"
+      ],
+      "title": "BrokerResult",
+      "type": "object"
+    },
+    "BrokerWrite": {
+      "additionalProperties": false,
+      "properties": {
+        "owner": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Owner",
+          "type": "string"
+        },
+        "captureId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Captureid",
+          "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "pattern": "^Brain/0\\. Inbox/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+              "type": "string"
+            },
+            {
+              "pattern": "^Voice notes/[0-9]{4}-(?:0[1-9]|1[0-2])/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+              "type": "string"
+            }
+          ],
+          "title": "Path"
+        },
+        "contentSha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Contentsha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "captureId",
+        "path",
+        "contentSha256"
+      ],
+      "title": "BrokerWrite",
+      "type": "object"
+    },
+    "CancelledReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "code": {
+          "const": "R9",
+          "title": "Code",
+          "type": "string"
+        },
+        "route": {
+          "const": "inbox",
+          "title": "Route",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^Brain/0\\. Inbox/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+          "title": "Path",
+          "type": "string"
+        },
+        "agentUserId": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agentuserid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "code",
+        "route",
+        "path",
+        "agentUserId"
+      ],
+      "title": "CancelledReceipt",
+      "type": "object"
+    },
+    "CaptureDecision": {
+      "discriminator": {
+        "mapping": {
+          "inbox": "#/$defs/InboxDecision",
+          "send": "#/$defs/SendDecision"
+        },
+        "propertyName": "action"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/InboxDecision"
+        },
+        {
+          "$ref": "#/$defs/SendDecision"
+        }
+      ],
+      "title": "CaptureDecision"
+    },
+    "CaptureEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "recorded_at": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+          "title": "Recorded At",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "action_button",
+            "control",
+            "shortcut",
+            "in_app"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "tz": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*$",
+          "title": "Tz",
+          "type": "string"
+        },
+        "device_id": {
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f]{1,255}$",
+          "title": "Device Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "recorded_at",
+        "source",
+        "tz",
+        "device_id"
+      ],
+      "title": "CaptureEvent",
+      "type": "object"
+    },
+    "CaptureIntake": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "captureId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Captureid",
+          "type": "string"
+        },
+        "eventId": {
+          "maxLength": 1024,
+          "pattern": "^\\$[!-~]+$",
+          "title": "Eventid",
+          "type": "string"
+        },
+        "media": {
+          "$ref": "#/$defs/Attachment"
+        },
+        "durationMs": {
+          "maximum": 600000,
+          "minimum": 500,
+          "title": "Durationms",
+          "type": "integer"
+        },
+        "recordedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+          "title": "Recordedat",
+          "type": "string"
+        },
+        "tz": {
+          "maxLength": 255,
+          "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*$",
+          "title": "Tz",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "action_button",
+            "control",
+            "shortcut",
+            "in_app"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "startDeviceId": {
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f]{1,255}$",
+          "title": "Startdeviceid",
+          "type": "string"
+        },
+        "locale": {
+          "maxLength": 64,
+          "pattern": "^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$",
+          "title": "Locale",
+          "type": "string"
+        },
+        "routingConsent": {
+          "const": 1,
+          "title": "Routingconsent",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "roomId",
+        "v",
+        "captureId",
+        "eventId",
+        "media",
+        "durationMs",
+        "recordedAt",
+        "tz",
+        "source",
+        "startDeviceId",
+        "locale",
+        "routingConsent"
+      ],
+      "title": "CaptureIntake",
+      "type": "object"
+    },
+    "CaptureJob": {
+      "discriminator": {
+        "mapping": {
+          "command": "#/$defs/CommandJob",
+          "delivering": "#/$defs/ActiveJob",
+          "done": "#/$defs/DoneJob",
+          "failed": "#/$defs/FailedJob",
+          "needs_confirmation": "#/$defs/ConfirmationJob",
+          "received": "#/$defs/ActiveJob",
+          "routing": "#/$defs/ActiveJob",
+          "transcribing": "#/$defs/ActiveJob"
+        },
+        "propertyName": "state"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ActiveJob"
+        },
+        {
+          "$ref": "#/$defs/ConfirmationJob"
+        },
+        {
+          "$ref": "#/$defs/CommandJob"
+        },
+        {
+          "$ref": "#/$defs/DoneJob"
+        },
+        {
+          "$ref": "#/$defs/FailedJob"
+        }
+      ],
+      "title": "CaptureJob"
+    },
+    "ClaimRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "executorId": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Executorid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "executorId"
+      ],
+      "title": "ClaimRequest",
+      "type": "object"
+    },
+    "ClaimResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClaimedJob"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "title": "ClaimResponse",
+      "type": "object"
+    },
+    "ClaimedJob": {
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Jobid",
+          "type": "string"
+        },
+        "leaseToken": {
+          "minLength": 1,
+          "title": "Leasetoken",
+          "type": "string"
+        },
+        "leaseExpiresAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+          "title": "Leaseexpiresat",
+          "type": "string"
+        },
+        "grant": {
+          "$ref": "#/$defs/ProcessingGrant"
+        }
+      },
+      "required": [
+        "jobId",
+        "leaseToken",
+        "leaseExpiresAt",
+        "grant"
+      ],
+      "title": "ClaimedJob",
+      "type": "object"
+    },
+    "CommandCancelRequest": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "CommandCancelRequest",
+      "type": "object"
+    },
+    "CommandCancelled": {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "const": "cancelled",
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "CommandCancelled",
+      "type": "object"
+    },
+    "CommandDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "scheduleId": {
+          "pattern": "^capture-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Scheduleid",
+          "type": "string"
+        },
+        "occurrenceAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Occurrenceat",
+          "type": "integer"
+        },
+        "definitionDigest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Definitiondigest",
+          "type": "string"
+        },
+        "owner": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Owner",
+          "type": "string"
+        },
+        "captureId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Captureid",
+          "type": "string"
+        },
+        "agentPrincipal": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Agentprincipal",
+          "type": "string"
+        },
+        "transcriptSha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Transcriptsha256",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "hands_free",
+            "confirmed",
+            "offer"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "decidedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+          "title": "Decidedat",
+          "type": "string"
+        },
+        "noticeEvent": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "pattern": "^\\$[!-~]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Noticeevent"
+        },
+        "noticeAt": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Noticeat"
+        },
+        "dispatchAfter": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Dispatchafter"
+        }
+      },
+      "required": [
+        "roomId",
+        "scheduleId",
+        "occurrenceAt",
+        "definitionDigest",
+        "owner",
+        "captureId",
+        "agentPrincipal",
+        "transcriptSha256",
+        "source",
+        "decidedAt",
+        "noticeEvent",
+        "noticeAt",
+        "dispatchAfter"
+      ],
+      "title": "CommandDecision",
+      "type": "object"
+    },
+    "CommandDispatch": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "scheduleId": {
+          "pattern": "^capture-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Scheduleid",
+          "type": "string"
+        },
+        "occurrenceAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Occurrenceat",
+          "type": "integer"
+        },
+        "definitionDigest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Definitiondigest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "roomId",
+        "scheduleId",
+        "occurrenceAt",
+        "definitionDigest"
+      ],
+      "title": "CommandDispatch",
+      "type": "object"
+    },
+    "CommandJob": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "jobId": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Jobid",
+          "type": "string"
+        },
+        "captureId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Captureid",
+          "type": "string"
+        },
+        "eventId": {
+          "maxLength": 1024,
+          "pattern": "^\\$[!-~]+$",
+          "title": "Eventid",
+          "type": "string"
+        },
+        "postingDeviceId": {
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f]{1,255}$",
+          "title": "Postingdeviceid",
+          "type": "string"
+        },
+        "deviceBound": {
+          "title": "Devicebound",
+          "type": "boolean"
+        },
+        "statusRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Statusrevision",
+          "type": "integer"
+        },
+        "state": {
+          "const": "command",
+          "title": "State",
+          "type": "string"
+        },
+        "command": {
+          "$ref": "#/$defs/CommandOutcome"
+        }
+      },
+      "required": [
+        "roomId",
+        "jobId",
+        "captureId",
+        "eventId",
+        "postingDeviceId",
+        "deviceBound",
+        "statusRevision",
+        "state",
+        "command"
+      ],
+      "title": "CommandJob",
+      "type": "object"
+    },
+    "CommandNotice": {
+      "additionalProperties": false,
+      "properties": {
+        "leaseToken": {
+          "minLength": 1,
+          "title": "Leasetoken",
+          "type": "string"
+        },
+        "eventId": {
+          "maxLength": 1024,
+          "pattern": "^\\$[!-~]+$",
+          "title": "Eventid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "leaseToken",
+        "eventId"
+      ],
+      "title": "CommandNotice",
+      "type": "object"
+    },
+    "CommandOutcome": {
+      "discriminator": {
+        "mapping": {
+          "cancelled": "#/$defs/CommandPendingOrFinished",
+          "completed": "#/$defs/CommandPendingOrFinished",
+          "dispatched": "#/$defs/CommandPendingOrFinished",
+          "failed": "#/$defs/CommandPendingOrFinished",
+          "queued": "#/$defs/CommandPendingOrFinished",
+          "reply_published": "#/$defs/CommandReplyPublished",
+          "stopped": "#/$defs/CommandPendingOrFinished",
+          "uncertain": "#/$defs/CommandUncertain"
+        },
+        "propertyName": "state"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/CommandPendingOrFinished"
+        },
+        {
+          "$ref": "#/$defs/CommandUncertain"
+        },
+        {
+          "$ref": "#/$defs/CommandReplyPublished"
+        }
+      ],
+      "title": "CommandOutcome"
+    },
+    "CommandPendingOrFinished": {
+      "additionalProperties": false,
+      "properties": {
+        "agentUserId": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agentuserid",
+          "type": "string"
+        },
+        "dispatchAfter": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Dispatchafter"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "cancelled",
+            "dispatched",
+            "completed",
+            "stopped",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentUserId",
+        "dispatchAfter",
+        "state"
+      ],
+      "title": "CommandPendingOrFinished",
+      "type": "object"
+    },
+    "CommandQueuedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "capture_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Capture Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "v",
+        "capture_id"
+      ],
+      "title": "CommandQueuedEvent",
+      "type": "object"
+    },
+    "CommandQueuedMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "msgtype": {
+          "const": "m.text",
+          "title": "Msgtype",
+          "type": "string"
+        },
+        "body": {
+          "minLength": 1,
+          "title": "Body",
+          "type": "string"
+        },
+        "io.atum.capture_queued": {
+          "$ref": "#/$defs/CommandQueuedEvent"
+        }
+      },
+      "required": [
+        "msgtype",
+        "body",
+        "io.atum.capture_queued"
+      ],
+      "title": "CommandQueuedMessage",
+      "type": "object"
+    },
+    "CommandReady": {
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "items": {
+            "$ref": "#/$defs/CommandDecision"
+          },
+          "title": "Commands",
+          "type": "array"
+        }
+      },
+      "required": [
+        "commands"
+      ],
+      "title": "CommandReady",
+      "type": "object"
+    },
+    "CommandReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "const": "R3",
+          "title": "Code",
+          "type": "string"
+        },
+        "route": {
+          "const": "command",
+          "title": "Route",
+          "type": "string"
+        },
+        "agentUserId": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agentuserid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "route",
+        "agentUserId"
+      ],
+      "title": "CommandReceipt",
+      "type": "object"
+    },
+    "CommandReplyPublished": {
+      "additionalProperties": false,
+      "properties": {
+        "agentUserId": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agentuserid",
+          "type": "string"
+        },
+        "dispatchAfter": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Dispatchafter"
+        },
+        "state": {
+          "const": "reply_published",
+          "title": "State",
+          "type": "string"
+        },
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "eventId": {
+          "maxLength": 1024,
+          "pattern": "^\\$[!-~]+$",
+          "title": "Eventid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentUserId",
+        "dispatchAfter",
+        "state",
+        "roomId",
+        "eventId"
+      ],
+      "title": "CommandReplyPublished",
+      "type": "object"
+    },
+    "CommandStopRequested": {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "const": "stop_requested",
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "CommandStopRequested",
+      "type": "object"
+    },
+    "CommandUncertain": {
+      "additionalProperties": false,
+      "properties": {
+        "agentUserId": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agentuserid",
+          "type": "string"
+        },
+        "dispatchAfter": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Dispatchafter"
+        },
+        "state": {
+          "const": "uncertain",
+          "title": "State",
+          "type": "string"
+        },
+        "reason": {
+          "const": "may_have_acted",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentUserId",
+        "dispatchAfter",
+        "state",
+        "reason"
+      ],
+      "title": "CommandUncertain",
+      "type": "object"
+    },
+    "ConfirmationJob": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "jobId": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Jobid",
+          "type": "string"
+        },
+        "captureId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Captureid",
+          "type": "string"
+        },
+        "eventId": {
+          "maxLength": 1024,
+          "pattern": "^\\$[!-~]+$",
+          "title": "Eventid",
+          "type": "string"
+        },
+        "postingDeviceId": {
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f]{1,255}$",
+          "title": "Postingdeviceid",
+          "type": "string"
+        },
+        "deviceBound": {
+          "title": "Devicebound",
+          "type": "boolean"
+        },
+        "statusRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Statusrevision",
+          "type": "integer"
+        },
+        "state": {
+          "const": "needs_confirmation",
+          "title": "State",
+          "type": "string"
+        },
+        "transcript": {
+          "minLength": 1,
+          "title": "Transcript",
+          "type": "string"
+        },
+        "transcriptSha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Transcriptsha256",
+          "type": "string"
+        },
+        "candidateAgentUserIds": {
+          "items": {
+            "maxLength": 255,
+            "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+            "type": "string"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "title": "Candidateagentuserids",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "expiresAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+          "title": "Expiresat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "roomId",
+        "jobId",
+        "captureId",
+        "eventId",
+        "postingDeviceId",
+        "deviceBound",
+        "statusRevision",
+        "state",
+        "transcript",
+        "transcriptSha256",
+        "candidateAgentUserIds",
+        "expiresAt"
+      ],
+      "title": "ConfirmationJob",
+      "type": "object"
+    },
+    "DestinationReceipt": {
+      "discriminator": {
+        "mapping": {
+          "R1": "#/$defs/InboxReceipt",
+          "R1b": "#/$defs/InboxOfferReceipt",
+          "R1c": "#/$defs/InboxOfferReceipt",
+          "R2": "#/$defs/DriveReceipt",
+          "R4": "#/$defs/UntranscribedReceipt",
+          "R5": "#/$defs/AgentUnavailableReceipt",
+          "R9": "#/$defs/CancelledReceipt"
+        },
+        "propertyName": "code"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/InboxReceipt"
+        },
+        {
+          "$ref": "#/$defs/InboxOfferReceipt"
+        },
+        {
+          "$ref": "#/$defs/DriveReceipt"
+        },
+        {
+          "$ref": "#/$defs/UntranscribedReceipt"
+        },
+        {
+          "$ref": "#/$defs/AgentUnavailableReceipt"
+        },
+        {
+          "$ref": "#/$defs/CancelledReceipt"
+        }
+      ],
+      "title": "DestinationReceipt"
+    },
+    "DoneJob": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "jobId": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Jobid",
+          "type": "string"
+        },
+        "captureId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Captureid",
+          "type": "string"
+        },
+        "eventId": {
+          "maxLength": 1024,
+          "pattern": "^\\$[!-~]+$",
+          "title": "Eventid",
+          "type": "string"
+        },
+        "postingDeviceId": {
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f]{1,255}$",
+          "title": "Postingdeviceid",
+          "type": "string"
+        },
+        "deviceBound": {
+          "title": "Devicebound",
+          "type": "boolean"
+        },
+        "statusRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Statusrevision",
+          "type": "integer"
+        },
+        "state": {
+          "const": "done",
+          "title": "State",
+          "type": "string"
+        },
+        "receipt": {
+          "$ref": "#/$defs/DestinationReceipt"
+        },
+        "transcriptSha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Transcriptsha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "roomId",
+        "jobId",
+        "captureId",
+        "eventId",
+        "postingDeviceId",
+        "deviceBound",
+        "statusRevision",
+        "state",
+        "receipt"
+      ],
+      "title": "DoneJob",
+      "type": "object"
+    },
+    "DriveReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "code": {
+          "const": "R2",
+          "title": "Code",
+          "type": "string"
+        },
+        "route": {
+          "const": "drive",
+          "title": "Route",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^Voice notes/[0-9]{4}-(?:0[1-9]|1[0-2])/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "code",
+        "route",
+        "path"
+      ],
+      "title": "DriveReceipt",
+      "type": "object"
+    },
+    "ErrorResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "enum": [
+            "capture_invalid_request",
+            "capture_unauthenticated",
+            "capture_forbidden",
+            "matrix_401",
+            "matrix_403",
+            "matrix_503",
+            "capture_room_mismatch",
+            "capture_room_invalid",
+            "capture_event_invalid",
+            "capture_unavailable",
+            "capture_not_found",
+            "capture_conflict",
+            "capture_decision_closed",
+            "capture_alias_conflict",
+            "capture_transcript_mismatch",
+            "capture_lease_lost",
+            "capture_grant_revoked",
+            "capture_grant_expired",
+            "capture_consent_required",
+            "capture_auth_unavailable"
+          ],
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "title": "ErrorResponse",
+      "type": "object"
+    },
+    "FailedJob": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "jobId": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Jobid",
+          "type": "string"
+        },
+        "captureId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Captureid",
+          "type": "string"
+        },
+        "eventId": {
+          "maxLength": 1024,
+          "pattern": "^\\$[!-~]+$",
+          "title": "Eventid",
+          "type": "string"
+        },
+        "postingDeviceId": {
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f]{1,255}$",
+          "title": "Postingdeviceid",
+          "type": "string"
+        },
+        "deviceBound": {
+          "title": "Devicebound",
+          "type": "boolean"
+        },
+        "statusRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Statusrevision",
+          "type": "integer"
+        },
+        "state": {
+          "const": "failed",
+          "title": "State",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "revoked",
+            "drive",
+            "aborted",
+            "media_mismatch"
+          ],
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "roomId",
+        "jobId",
+        "captureId",
+        "eventId",
+        "postingDeviceId",
+        "deviceBound",
+        "statusRevision",
+        "state",
+        "reason"
+      ],
+      "title": "FailedJob",
+      "type": "object"
+    },
+    "GrantBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "owner": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Owner",
+          "type": "string"
+        },
+        "verifiedDeviceId": {
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f]{1,255}$",
+          "title": "Verifieddeviceid",
+          "type": "string"
+        },
+        "captureId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Captureid",
+          "type": "string"
+        },
+        "eventId": {
+          "maxLength": 1024,
+          "pattern": "^\\$[!-~]+$",
+          "title": "Eventid",
+          "type": "string"
+        },
+        "mxc": {
+          "maxLength": 1024,
+          "pattern": "^mxc://(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?/[A-Za-z0-9_-]+$",
+          "title": "Mxc",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "bytes": {
+          "maximum": 16777216,
+          "minimum": 1,
+          "title": "Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "roomId",
+        "owner",
+        "verifiedDeviceId",
+        "captureId",
+        "eventId",
+        "mxc",
+        "sha256",
+        "bytes"
+      ],
+      "title": "GrantBinding",
+      "type": "object"
+    },
+    "InboxDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "inbox",
+          "title": "Action",
+          "type": "string"
+        },
+        "transcriptSha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Transcriptsha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "transcriptSha256"
+      ],
+      "title": "InboxDecision",
+      "type": "object"
+    },
+    "InboxOfferReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "code": {
+          "enum": [
+            "R1b",
+            "R1c"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "route": {
+          "const": "inbox",
+          "title": "Route",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^Brain/0\\. Inbox/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+          "title": "Path",
+          "type": "string"
+        },
+        "offer": {
+          "$ref": "#/$defs/SendOffer"
+        }
+      },
+      "required": [
+        "title",
+        "code",
+        "route",
+        "path",
+        "offer"
+      ],
+      "title": "InboxOfferReceipt",
+      "type": "object"
+    },
+    "InboxReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "code": {
+          "const": "R1",
+          "title": "Code",
+          "type": "string"
+        },
+        "route": {
+          "const": "inbox",
+          "title": "Route",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^Brain/0\\. Inbox/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "code",
+        "route",
+        "path"
+      ],
+      "title": "InboxReceipt",
+      "type": "object"
+    },
+    "JobResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/CaptureJob"
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "title": "JobResponse",
+      "type": "object"
+    },
+    "LeaseRenewed": {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "const": "transcribing",
+          "title": "State",
+          "type": "string"
+        },
+        "leaseExpiresAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+          "title": "Leaseexpiresat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "leaseExpiresAt"
+      ],
+      "title": "LeaseRenewed",
+      "type": "object"
+    },
+    "LeaseRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "leaseToken": {
+          "minLength": 1,
+          "title": "Leasetoken",
+          "type": "string"
+        }
+      },
+      "required": [
+        "leaseToken"
+      ],
+      "title": "LeaseRequest",
+      "type": "object"
+    },
+    "MediaMismatch": {
+      "additionalProperties": false,
+      "properties": {
+        "leaseToken": {
+          "minLength": 1,
+          "title": "Leasetoken",
+          "type": "string"
+        },
+        "action": {
+          "const": "media_mismatch",
+          "title": "Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "leaseToken",
+        "action"
+      ],
+      "title": "MediaMismatch",
+      "type": "object"
+    },
+    "MediaMismatchAcknowledged": {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "const": "failed",
+          "title": "State",
+          "type": "string"
+        },
+        "reason": {
+          "const": "media_mismatch",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "reason"
+      ],
+      "title": "MediaMismatchAcknowledged",
+      "type": "object"
+    },
+    "ProcessingGrant": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        },
+        "owner": {
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Owner",
+          "type": "string"
+        },
+        "verifiedDeviceId": {
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f]{1,255}$",
+          "title": "Verifieddeviceid",
+          "type": "string"
+        },
+        "captureId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Captureid",
+          "type": "string"
+        },
+        "eventId": {
+          "maxLength": 1024,
+          "pattern": "^\\$[!-~]+$",
+          "title": "Eventid",
+          "type": "string"
+        },
+        "mxc": {
+          "maxLength": 1024,
+          "pattern": "^mxc://(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?/[A-Za-z0-9_-]+$",
+          "title": "Mxc",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "bytes": {
+          "maximum": 16777216,
+          "minimum": 1,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "issuedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+          "title": "Issuedat",
+          "type": "string"
+        },
+        "expiresAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+          "title": "Expiresat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "roomId",
+        "owner",
+        "verifiedDeviceId",
+        "captureId",
+        "eventId",
+        "mxc",
+        "sha256",
+        "bytes",
+        "issuedAt",
+        "expiresAt"
+      ],
+      "title": "ProcessingGrant",
+      "type": "object"
+    },
+    "RenewLease": {
+      "additionalProperties": false,
+      "properties": {
+        "leaseToken": {
+          "minLength": 1,
+          "title": "Leasetoken",
+          "type": "string"
+        },
+        "action": {
+          "const": "renew",
+          "title": "Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "leaseToken",
+        "action"
+      ],
+      "title": "RenewLease",
+      "type": "object"
+    },
+    "RoomCommandReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "capture_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Capture Id",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "command": {
+          "enum": [
+            "queued",
+            "dispatched",
+            "cancelled",
+            "stopped",
+            "uncertain",
+            "failed"
+          ],
+          "title": "Command",
+          "type": "string"
+        },
+        "route": {
+          "const": "command",
+          "title": "Route",
+          "type": "string"
+        },
+        "agent": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agent",
+          "type": "string"
+        }
+      },
+      "required": [
+        "v",
+        "capture_id",
+        "revision",
+        "route",
+        "agent"
+      ],
+      "title": "RoomCommandReceipt",
+      "type": "object"
+    },
+    "RoomDriveReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "capture_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Capture Id",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "command": {
+          "enum": [
+            "queued",
+            "dispatched",
+            "cancelled",
+            "stopped",
+            "uncertain",
+            "failed"
+          ],
+          "title": "Command",
+          "type": "string"
+        },
+        "route": {
+          "const": "drive",
+          "title": "Route",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^Voice notes/[0-9]{4}-(?:0[1-9]|1[0-2])/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "v",
+        "capture_id",
+        "revision",
+        "route",
+        "path"
+      ],
+      "title": "RoomDriveReceipt",
+      "type": "object"
+    },
+    "RoomFailedReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "capture_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Capture Id",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "command": {
+          "enum": [
+            "queued",
+            "dispatched",
+            "cancelled",
+            "stopped",
+            "uncertain",
+            "failed"
+          ],
+          "title": "Command",
+          "type": "string"
+        },
+        "route": {
+          "const": "failed",
+          "title": "Route",
+          "type": "string"
+        }
+      },
+      "required": [
+        "v",
+        "capture_id",
+        "revision",
+        "route"
+      ],
+      "title": "RoomFailedReceipt",
+      "type": "object"
+    },
+    "RoomInboxReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "capture_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Capture Id",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "command": {
+          "enum": [
+            "queued",
+            "dispatched",
+            "cancelled",
+            "stopped",
+            "uncertain",
+            "failed"
+          ],
+          "title": "Command",
+          "type": "string"
+        },
+        "route": {
+          "enum": [
+            "inbox",
+            "inbox_untranscribed"
+          ],
+          "title": "Route",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^Brain/0\\. Inbox/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+          "title": "Path",
+          "type": "string"
+        },
+        "agent": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agent",
+          "type": "string"
+        }
+      },
+      "required": [
+        "v",
+        "capture_id",
+        "revision",
+        "route",
+        "path"
+      ],
+      "title": "RoomInboxReceipt",
+      "type": "object"
+    },
+    "RoomReceipt": {
+      "discriminator": {
+        "mapping": {
+          "command": "#/$defs/RoomCommandReceipt",
+          "drive": "#/$defs/RoomDriveReceipt",
+          "failed": "#/$defs/RoomFailedReceipt",
+          "inbox": "#/$defs/RoomInboxReceipt",
+          "inbox_untranscribed": "#/$defs/RoomInboxReceipt"
+        },
+        "propertyName": "route"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RoomInboxReceipt"
+        },
+        {
+          "$ref": "#/$defs/RoomDriveReceipt"
+        },
+        {
+          "$ref": "#/$defs/RoomCommandReceipt"
+        },
+        {
+          "$ref": "#/$defs/RoomFailedReceipt"
+        }
+      ],
+      "title": "RoomReceipt"
+    },
+    "RoomRegistration": {
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "maxLength": 1024,
+          "pattern": "^![!-~]+$",
+          "title": "Roomid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "roomId"
+      ],
+      "title": "RoomRegistration",
+      "type": "object"
+    },
+    "Segment": {
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "exclusiveMaximum": 600,
+          "minimum": 0,
+          "title": "Start",
+          "type": "number"
+        },
+        "end": {
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "title": "End",
+          "type": "number"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "avgLogprob": {
+          "anyOf": [
+            {
+              "maximum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avglogprob"
+        },
+        "noSpeechProb": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nospeechprob"
+        },
+        "compressionRatio": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compressionratio"
+        },
+        "kept": {
+          "title": "Kept",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "text",
+        "kept"
+      ],
+      "title": "Segment",
+      "type": "object"
+    },
+    "SendDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "send",
+          "title": "Action",
+          "type": "string"
+        },
+        "agentUserId": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agentuserid",
+          "type": "string"
+        },
+        "transcriptSha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Transcriptsha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "transcriptSha256"
+      ],
+      "title": "SendDecision",
+      "type": "object"
+    },
+    "SendOffer": {
+      "additionalProperties": false,
+      "properties": {
+        "agentUserId": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agentuserid",
+          "type": "string"
+        },
+        "expiresAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+          "title": "Expiresat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentUserId",
+        "expiresAt"
+      ],
+      "title": "SendOffer",
+      "type": "object"
+    },
+    "SetAliases": {
+      "additionalProperties": false,
+      "properties": {
+        "agentUserId": {
+          "maxLength": 255,
+          "pattern": "^@[^\\s:\\x00-\\x1f\\x7f]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?$",
+          "title": "Agentuserid",
+          "type": "string"
+        },
+        "aliases": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 3,
+          "title": "Aliases",
+          "type": "array"
+        }
+      },
+      "required": [
+        "agentUserId",
+        "aliases"
+      ],
+      "title": "SetAliases",
+      "type": "object"
+    },
+    "StatusList": {
+      "additionalProperties": false,
+      "properties": {
+        "jobs": {
+          "items": {
+            "$ref": "#/$defs/CaptureJob"
+          },
+          "maxItems": 50,
+          "title": "Jobs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "jobs"
+      ],
+      "title": "StatusList",
+      "type": "object"
+    },
+    "TranscriptResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "const": "routing",
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "TranscriptResponse",
+      "type": "object"
+    },
+    "Transcription": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "language": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Language"
+        },
+        "durationS": {
+          "maximum": 600,
+          "minimum": 0,
+          "title": "Durations",
+          "type": "number"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/Segment"
+          },
+          "title": "Segments",
+          "type": "array"
+        },
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "language",
+        "durationS",
+        "segments",
+        "model"
+      ],
+      "title": "Transcription",
+      "type": "object"
+    },
+    "UntranscribedReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "code": {
+          "const": "R4",
+          "title": "Code",
+          "type": "string"
+        },
+        "route": {
+          "const": "inbox_untranscribed",
+          "title": "Route",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^Brain/0\\. Inbox/[^/\\\\:*?\"<>|\\x00-\\x1f\\x7f]+\\.md$",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "code",
+        "route",
+        "path"
+      ],
+      "title": "UntranscribedReceipt",
+      "type": "object"
+    },
+    "WorkerAdvance": {
+      "discriminator": {
+        "mapping": {
+          "agent_unavailable": "#/$defs/AgentUnavailable",
+          "media_mismatch": "#/$defs/MediaMismatch",
+          "renew": "#/$defs/RenewLease"
+        },
+        "propertyName": "action"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RenewLease"
+        },
+        {
+          "$ref": "#/$defs/MediaMismatch"
+        },
+        {
+          "$ref": "#/$defs/AgentUnavailable"
+        }
+      ],
+      "title": "WorkerAdvance"
+    },
+    "WorkerInstruction": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "recordedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$",
+          "title": "Recordedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "recordedAt"
+      ],
+      "title": "WorkerInstruction",
+      "type": "object"
+    },
+    "WorkerTranscript": {
+      "additionalProperties": false,
+      "properties": {
+        "leaseToken": {
+          "minLength": 1,
+          "title": "Leasetoken",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "language": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Language"
+        },
+        "durationS": {
+          "maximum": 600,
+          "minimum": 0,
+          "title": "Durations",
+          "type": "number"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/Segment"
+          },
+          "title": "Segments",
+          "type": "array"
+        },
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "leaseToken",
+        "text",
+        "language",
+        "durationS",
+        "segments",
+        "model"
+      ],
+      "title": "WorkerTranscript",
+      "type": "object"
+    }
+  },
+  "title": "Atum capture v1 (DRAFT r3)",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

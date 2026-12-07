@@ -1,0 +1,96 @@
+import AtumChat
+import AtumNativeAPI
+import AtumVoiceNote
+@testable import AtumMobile
+import XCTest
+
+/// Lane C3: the Settings page's queue projection reads delivery's persisted
+/// holds (`CaptureDelivery.Hold` in `lastError`) as held recordings with a
+/// shareable file, and never counts them as waiting to send.
+@MainActor
+final class VoiceCaptureSettingsStateTests: XCTestCase {
+    private let owner = CaptureQueue.Owner(account: ShareAccount(userID: "@owner:test", generation: UUID()),
+                                           deviceID: "TEST-DEVICE")
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testDeliveryHoldsBecomeHeldRecordingsWithTheirFiles() throws {
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let tooLarge = try enqueue(UUID(), in: queue)
+        let roomChanged = try enqueue(UUID(), in: queue)
+        let waiting = try enqueue(UUID(), in: queue)
+        let retrying = try enqueue(UUID(), in: queue)
+        try queue.updateDelivery(id: tooLarge, owner: owner) { $0.lastError = "mediaTooLarge" }
+        try queue.updateDelivery(id: roomChanged, owner: owner) {
+            $0.state = .uploading
+            $0.lastError = "roomChanged"
+        }
+        try queue.updateDelivery(id: retrying, owner: owner) { $0.lastError = "deliveryFailed" }
+
+        let items = try queue.items(owner: owner)
+        let projected = VoiceCaptureSettingsState.project(queue: items) { item in
+            try? queue.files(id: item.id, owner: self.owner).ogg
+        }
+        XCTAssertEqual(projected.waiting, 2, "retryable items wait; held ones do not")
+        XCTAssertEqual(projected.recovered, 0)
+        let held = Dictionary(uniqueKeysWithValues: projected.held.map { ($0.id, $0) })
+        XCTAssertEqual(held.count, 2)
+        XCTAssertEqual(held[tooLarge]?.reason, .tooLarge)
+        XCTAssertEqual(held[roomChanged]?.reason, .roomChanged)
+        XCTAssertEqual(held[tooLarge]?.file, try queue.files(id: tooLarge, owner: owner).ogg)
+        XCTAssertNil(held[waiting])
+        XCTAssertNil(held[retrying])
+    }
+
+    func testWithoutAFileProviderHeldRowsOfferOnlyDelete() throws {
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = try enqueue(UUID(), in: queue)
+        try queue.updateDelivery(id: id, owner: owner) { $0.lastError = "mediaTooLarge" }
+        let projected = VoiceCaptureSettingsState.project(queue: try queue.items(owner: owner))
+        XCTAssertEqual(projected.held.map(\.reason), [.tooLarge])
+        XCTAssertNil(projected.held.first?.file)
+        XCTAssertEqual(projected.waiting, 0)
+    }
+
+    func testAcceptedItemsAreNeitherHeldNorWaiting() throws {
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = try enqueue(UUID(), in: queue)
+        try queue.updateDelivery(id: id, owner: owner) {
+            $0.state = .intakeAccepted
+            $0.lastError = "mediaTooLarge"
+        }
+        let projected = VoiceCaptureSettingsState.project(queue: try queue.items(owner: owner))
+        XCTAssertTrue(projected.held.isEmpty)
+        XCTAssertEqual(projected.waiting, 0)
+    }
+
+    /// The privacy footer renders one text per sentence so each fits the
+    /// screen at AX3 in a 320 pt column; `。` ends a sentence as `.` does.
+    func testPrivacyFooterSplitsIntoSentences() {
+        let english = "Recordings are encrypted. To route one, your iPhone shares that recording’s key. "
+            + "Notes keep the text; the audio isn’t copied to Drive."
+        XCTAssertEqual(VoiceCaptureSettingsPage.sentences(english), [
+            "Recordings are encrypted.",
+            "To route one, your iPhone shares that recording’s key.",
+            "Notes keep the text; the audio isn’t copied to Drive.",
+        ])
+        XCTAssertEqual(VoiceCaptureSettingsPage.sentences("録音は暗号化されています。音声はDriveにコピーされません。"),
+                       ["録音は暗号化されています。", "音声はDriveにコピーされません。"])
+        XCTAssertEqual(VoiceCaptureSettingsPage.sentences("No terminator"), ["No terminator"])
+    }
+
+    private func enqueue(_ id: UUID, in queue: CaptureQueue) throws -> UUID {
+        let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control)
+        try Data([1]).write(to: caf)
+        let files = try queue.files(id: id, owner: owner)
+        try CaptureContractFixture.oggHeader.write(to: files.ogg)
+        try queue.markEncoding(id)
+        try queue.enqueue(id, metadata: XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: [12])))
+        return id
+    }
+}

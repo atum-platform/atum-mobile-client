@@ -47,6 +47,10 @@ struct AccountSettingsDetailCallbacks {
     var openSecurity: (() -> Void)? = nil
 }
 
+extension EnvironmentValues {
+    @Entry var voiceCaptureSettings: VoiceCaptureSettingsModel? = nil
+}
+
 struct AccountSettingsDetail: View {
     let section: AccountSettingsSectionID
     let design: LiveDesign
@@ -74,6 +78,8 @@ struct AccountSettingsDetail: View {
     @State private var deviceSignOutPending = false
     @State private var deviceSignOutFailed = false
     @State private var showsPhoneApprovals = false
+    @Environment(\.voiceCaptureSettings) private var voiceCapture
+    @State private var showsVoiceCapture = false
     @State private var connectionsModel = AccountConnectionsModel()
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -91,6 +97,15 @@ struct AccountSettingsDetail: View {
     var body: some View {
         ScrollViewReader { proxy in
             page.task(id: callbacks.focusRow) { await scrollToFocusRow(proxy) }
+                .onChange(of: callbacks.focusRow, initial: true) { _, row in
+                    if row == .voiceCapture, voiceCapture != nil { showsVoiceCapture = true }
+                }
+                .navigationDestination(isPresented: $showsVoiceCapture) {
+                    if let voiceCapture { VoiceCaptureSettingsPage(design: design, model: voiceCapture) }
+                }
+                .task {
+                    if section == .notifications { await voiceCapture?.refresh() }
+                }
         }
     }
 
@@ -938,6 +953,12 @@ struct AccountSettingsDetail: View {
                         indicator: .external,
                         identifier: "account.settings.notifications.permission",
                         action: callbacks.notificationTapped)
+            if let voiceCapture {
+                VoiceCaptureSettingsRow(design: design, summary: voiceCapture.summary) {
+                    showsVoiceCapture = true
+                }
+                .id(AccountSettingsRow.voiceCapture)
+            }
         } header: {
             Text(copy("src.matrix.settings-copy.copy.notifications"))
         } footer: {

@@ -41,23 +41,28 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             Self.log(NotificationFallbackReason.classify($0))
         }) {
             let fetched: FetchedNotification
+            let captureID: UUID?
             #if DEBUG && targetEnvironment(simulator)
             if let scripted {
                 fetched = await ScriptedNotificationFixtures.fetched(scripted, roomID: payload.roomID.rawValue)
+                captureID = nil
             } else {
-                fetched = try await MatrixNotificationFetcher.shared.fetch(
+                (fetched, captureID) = try await MatrixNotificationFetcher.shared.fetch(
                     roomID: payload.roomID.rawValue, eventID: payload.eventID.rawValue, copy: copy)
             }
             #else
-            fetched = try await MatrixNotificationFetcher.shared.fetch(
+            (fetched, captureID) = try await MatrixNotificationFetcher.shared.fetch(
                 roomID: payload.roomID.rawValue, eventID: payload.eventID.rawValue, copy: copy)
             #endif
             let rich = Self.content(fetched.result, generic: generic.content)
-            guard let face = fetched.face else { return NotificationSnapshot(rich) }
+            guard let face = fetched.face else {
+                return NotificationSnapshot(CaptureQueuedCategory.applying(captureID, to: rich))
+            }
             let communication = await CommunicationNotification.apply(face, to: rich, log: Self.log)
             if communication != nil { Self.logCommunication(face) }
             // The intent update returns new content; keep a cold invite quiet.
-            return NotificationSnapshot(communication.map { Self.keepingInterruption(of: rich, on: $0) } ?? rich)
+            let final = communication.map { Self.keepingInterruption(of: rich, on: $0) } ?? rich
+            return NotificationSnapshot(CaptureQueuedCategory.applying(captureID, to: final))
         }
     }
 

@@ -389,9 +389,14 @@ final class MatrixSecurityTests: XCTestCase {
             guard case .signedIn = model.stage else { return XCTFail("Combined sign-in failed") }
             XCTAssertEqual(try reader.loadCurrent().session.accessToken, "fixture-combined-access-\(attempt)")
             XCTAssertTrue(keychain.values(service: OIDCDomainKeychain.service).isEmpty)
+            let installation = try XCTUnwrap(marker.load())
+            let captureRoomKey = CaptureRegistrationCache.key(for: installation.generation)
+            UserDefaults.standard.set("!cached-capture:test", forKey: captureRoomKey)
+            defer { UserDefaults.standard.removeObject(forKey: captureRoomKey) }
             guard case .signedOut = await model.signOut(confirmedRecoverySaved: false) else {
                 return XCTFail("Combined sign-out failed")
             }
+            XCTAssertNil(UserDefaults.standard.object(forKey: captureRoomKey))
             XCTAssertNoThrow(try reader.requireAbsent())
             XCTAssertNil(try marker.load())
             XCTAssertNil(try exchanges.pending())

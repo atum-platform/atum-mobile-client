@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 import Observation
@@ -89,6 +90,39 @@ enum StatusRecoverySignOutPolicy {
 @MainActor
 @Observable
 final class LiveAppModel {
+    let widgetRouter = Router()
+    @ObservationIgnored private var widgetPublisher: WidgetSnapshotPublisher?
+    @ObservationIgnored private var widgetStore: WidgetSnapshotStore?
+
+    private static let captureLog = Logger(subsystem: "com.atum.mobile", category: "capture-integration")
+    @ObservationIgnored private lazy var captureQueue = try? CaptureQueue()
+    @ObservationIgnored private let captureActivity = CaptureActivityDriver()
+    @ObservationIgnored private var captureRecovery: Task<Void, Never>?
+    @ObservationIgnored private var captureSession: LiveCaptureSession?
+    @ObservationIgnored private var captureRegistration: (owner: CaptureQueue.Owner, roomID: String)?
+    @ObservationIgnored private var captureWork: Task<Bool, Never>?
+    @ObservationIgnored private var captureWorkRequested = false
+    @ObservationIgnored private var captureWake: Task<Void, Never>?
+    @ObservationIgnored private let captureNotificationStop = CaptureNotificationStop()
+    private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
+    private(set) var captureSetupRequest: UInt64 = 0
+    struct CaptureChatRequest: Equatable {
+        let id = UUID()
+        let roomID: String
+    }
+    private(set) var captureChatRequest: CaptureChatRequest?
+    @ObservationIgnored private(set) lazy var captureController: CaptureController? = {
+        guard let queue = captureQueue else { return nil }
+        return CaptureController(queue: queue, activity: captureActivity, access: { [weak self] in
+            self?.captureAccess ?? .signedOut
+        }, onUnavailable: { [weak self] in self?.captureUnavailable($0) }, onQueued: { [weak self] id, owner in
+            guard let self, let session = self.captureSession, session.owner == owner else { return }
+            session.captureAwaitingIntake = id
+            LiveCaptureRuntime.scheduleDelivery(at: .now)
+            self.wakeCaptureWork()
+        })
+    }()
+
     /// Immutable resources from the installed design-export bundle. A missing
     /// older export simply leaves Store rows on their catalog glyphs.
     private static let storeArtLog = Logger(subsystem: "com.atum.mobile", category: "store-art")
@@ -1103,7 +1137,8 @@ final class LiveAppModel {
     /// save confirmation. Remote token revocation is deliberately not part of
     /// this local data-loss boundary.
     private func signOut(confirmedRecoverySaved: Bool, allowUnfinishedRecovery: Bool = false,
-                         preserveHistory: Bool, retainingPendingRecovery: UUID? = nil) async -> AccountSignOutResult {
+                         preserveHistory: Bool, retainingPendingRecovery: UUID? = nil,
+                         deletingAccount: Bool = false) async -> AccountSignOutResult {
         guard !isBusy, bootstrapTask == nil, !signOutInProgress, let installation = context?.installation else {
             signOutFailureToken &+= 1
             return .failed
@@ -1120,6 +1155,19 @@ final class LiveAppModel {
             signOutInProgress = false
             signOutFailureToken &+= 1
             return .failed
+        }
+        if deletingAccount {
+            let owner = CaptureQueue.Owner(
+                account: .init(userID: current.runtime.ticket.session.userID, generation: installation.generation),
+                deviceID: current.runtime.ticket.session.deviceID
+            )
+            do { try await purgeCaptureForDeletion(owner: owner) }
+            catch {
+                Self.captureLog.error("Capture data cleanup after account deletion failed")
+                signOutInProgress = false
+                signOutFailureToken &+= 1
+                return .failed
+            }
         }
         do {
             try await current.runtime.beginRecoverySignOut(
@@ -1247,6 +1295,7 @@ final class LiveAppModel {
                 LiveFlowLog.session(.continuity, outcome: "sign_out_local_complete",
                                     code: receipt.purgePending ? "purge_pending" : "purged")
             }
+            CaptureRegistrationCache.clear(generation: current.installation.generation)
             replayPendingOIDCRevocations()
             recoverySavedStore.clear(installationID: current.installation.id)
             context = nil
@@ -1375,6 +1424,7 @@ final class LiveAppModel {
             LiveFlowLog.session(.continuity, outcome: "sign_out_local_archived")
             replayPendingOIDCRevocations()
             if let installation {
+                CaptureRegistrationCache.clear(generation: installation.generation)
                 recoverySavedStore.clear(installationID: installation.id)
             }
             ownerTimeZone.end(clearStoredValue: true)
@@ -6500,6 +6550,13 @@ final class LiveAppModel {
         startSessionKeepAlive()
         if returningFromBackground {
             returningFromBackground = false
+            if let session = captureSession, session.isCurrent() {
+                session.delivery.resumeStatusPolling()
+                if session.roomUnavailable {
+                    session.roomUnavailable = false
+                    session.checkedRegistration = false
+                }
+            }
             if let clients, let metadata { replayDomainQuarantine(clients: clients, metadata: metadata) }
             // B30: agents, apps, store and wallet refresh on every return
             // (the session's lifecycle asks too; one refresh runs).
@@ -6507,6 +6564,7 @@ final class LiveAppModel {
             // The network may be back: an open chat stops backing off.
             conversation?.resumeAfterReconnect()
         }
+        wakeCaptureWork()
         retryLaunchOnForeground()
     }
 
@@ -6514,6 +6572,15 @@ final class LiveAppModel {
     /// suspension would strand custody. The next activation renews instead.
     func sceneEnteredBackground() {
         isSceneActive = false
+        captureWake?.cancel()
+        captureWake = nil
+        if let flush = widgetPublisher?.sceneEnteredBackground() {
+            let assertion = LiveBackgroundAssertion(name: "atum.widget-publish")
+            Task {
+                await flush.value
+                assertion.end()
+            }
+        }
         shareIntake.setForeground(false)
         if let cleanup = activeAgentScreen?.suspend() {
             let assertion = LiveBackgroundAssertion(name: "atum.screen-release")
@@ -7180,6 +7247,7 @@ final class LiveAppModel {
         }
         matrix.onSessionReady = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
+            self.wakeCaptureWork()
             if self.conversationAttachSession === matrix, self.conversationAttachEpoch == matrix.sessionEpoch,
                let roomID = self.conversation?.roomID {
                 self.observeConversationLook(on: matrix, roomID: roomID)
@@ -7197,6 +7265,7 @@ final class LiveAppModel {
         }
         matrix.onInitialSyncCompleted = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
+            self.captureSyncObserved(matrix)
             Task { @MainActor [weak self] in
                 await self?.refreshAppShortcuts()
                 await self?.refreshFirstRunMarker()
@@ -7223,6 +7292,7 @@ final class LiveAppModel {
         }
         matrix.onSyncRecovered = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
+            self.captureSyncObserved(matrix)
             self.conversation?.resumeAfterReconnect()
             let startingEpoch = matrix.sessionEpoch
             let startingUserID = self.context?.runtime.ticket.session.userID
@@ -7340,7 +7410,8 @@ final class LiveAppModel {
     }
 
     func bootstrap() async {
-        guard stage == .booting, bootstrapTask == nil, !signOutInProgress else { return }
+        if let bootstrapTask { await bootstrapTask.value; return }
+        guard stage == .booting, !signOutInProgress else { return }
         await runBootstrap(retryingFrom: nil)
     }
 
@@ -7954,6 +8025,7 @@ final class LiveAppModel {
             if let receipt = try localSignOut?.resumePending() {
                 LiveFlowLog.session(.continuity, outcome: "sign_out_local_resumed",
                                     code: receipt.purgePending ? "purge_pending" : "purged")
+                bindWidgetPublisher(nil)
                 await shareIntake.clearAccount()
             }
             try localSignOut?.requireReadyForExplicitSignIn()
@@ -7970,6 +8042,7 @@ final class LiveAppModel {
         var launchCustody: MatrixSessionKeychain?
         do {
             guard let installation = try marker.load() else {
+                bindWidgetPublisher(nil)
                 await shareIntake.clearAccount()
                 failurePhase = "bootstrap_empty_inventory"
                 if try strandedArchive.requiresRecovery(allowRetainedRecovery: true) {
@@ -7983,6 +8056,7 @@ final class LiveAppModel {
                 return
             }
 
+            bindWidgetPublisher(installation.generation)
             failurePhase = "bootstrap_metadata"
             let (clients, metadata) = try await authenticationConfiguration()
             let reader = signInReader(clients: clients, metadata: metadata)
@@ -8326,6 +8400,8 @@ final class LiveAppModel {
         ownerTimeZone.begin(accountID: fallback.matrixUserID)
         betaFeatureState.beginAccountScope(fallback.matrixUserID)
         if let betaFeatures { betaFeatureState.record(betaFeatures) }
+        bindWidgetPublisher(current.installation.generation)
+        widgetRouter.widgetSessionReady(WidgetSnapshot.generation(for: current.installation.generation))
         stage = .signedIn(fallback)
         launchFailureOutcome = nil
         renewalRetry = MobileSessionContinuityPolicy.RenewalRetry()
@@ -8403,6 +8479,11 @@ final class LiveAppModel {
     }
 
     private func invalidateAppAccount(nextInstallationID: UUID? = nil, preserveChatList: Bool = false) {
+        if nextInstallationID == nil || appAccountInstallationID != nil {
+            retireCaptureWork()
+            captureRegistration = nil
+            voiceCaptureSettings = nil
+        }
         if nextInstallationID == nil || appAccountInstallationID != nil || nativeDisplay.generation != nil {
             retireDisplayScopes(clear: !preserveChatList, clearNative: true)
         }
@@ -8689,6 +8770,7 @@ final class LiveAppModel {
                                        cachedRoster: cachedChatList)
         liveMatrix = matrix
         observeInvites(on: matrix)
+        installCaptureSession(matrix)
         homeHoldTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             guard let self, self.context?.installation == current.installation else { return }
@@ -9759,6 +9841,7 @@ final class LiveAppModel {
                                              combinedAccount: current.combinedAccount)
             context = replacementContext
             liveMatrix = replacement
+            installCaptureSession(replacement)
             inviteDeclineRetryInviters = [:]
             activateDisplayScopes(replacementContext)
             if let catalog = appsRead.value { appWorkspaceReads.updateCatalog(catalog) }
@@ -9995,8 +10078,10 @@ final class LiveAppModel {
               nativeDisplay.finishRoster(result, request: request) else { return nil }
         switch result {
         case .success(let response):
-            if rosterAccessWithdrawn { liveMatrix?.resumeRosterDisplay() }
+            let resumingWithdrawnRoster = rosterAccessWithdrawn
+            if resumingWithdrawnRoster { liveMatrix?.resumeRosterDisplay() }
             rosterAccessWithdrawn = false
+            if resumingWithdrawnRoster { syncWidgetPublisherAuthorization() }
             if chatListSnapshotScope == nil { activateDisplayScopes(current) }
             assistantRoster.apply(response.agents)
             for row in savedChatList ?? [] where row.isAssistantConversation && snapshotAssistantRetired(row) {
@@ -10173,9 +10258,482 @@ final class LiveAppModel {
         appWorkspaceReads.cancelReads()
     }
 
+    // MARK: Widget activation and publication
+
+    var widgetRosterReady: Bool {
+        pushRoutingReady && (liveMatrix?.roomRosterProvenance == .synced || liveMatrix?.error != nil)
+    }
+
+    var widgetAtumRoomID: String? {
+        guard agentsRead.condition == .fresh else { return nil }
+        let locale = Locale(identifier: appLanguage)
+        return productRooms().first { $0.canOpen && HomeRow(product: $0, locale: locale).kind == .atum }?.id
+    }
+
+    var widgetGeneration: String? {
+        guard let shareAccount else { return nil }
+        return WidgetSnapshot.generation(for: shareAccount.generation)
+    }
+
+    var widgetRouteAdapter: WidgetRouteAdapter {
+        WidgetRouteAdapter { [weak self] in self?.widgetStore?.readSnapshot()?.identity }
+    }
+
+    func holdWidgetActivation(_ destination: WidgetActivationStore.Destination) {
+        switch stage {
+        case .booting, .signedIn:
+            widgetRouter.holdWidgetActivation(destination, generation: widgetGeneration)
+        default: break
+        }
+    }
+
+    func configureWidgetPublisher(design: LiveDesign) {
+        guard widgetPublisher == nil else { return }
+        do {
+            let store = try WidgetSnapshotStore()
+            widgetStore = store
+            widgetPublisher = WidgetSnapshotPublisher(store: store, renderer: WidgetAvatarRenderer(
+                design: design, loadMatrixThumbnail: { [weak self] uri, side in
+                    await self?.avatarThumbnail(uri: uri, pixelSide: side)
+                }))
+            if let shareAccount { bindWidgetPublisher(shareAccount.generation) }
+            else if rosterAccessWithdrawn { syncWidgetPublisherAuthorization() }
+        } catch {
+            Self.captureLog.error("Widget snapshot storage is unavailable")
+        }
+    }
+
+    private func syncWidgetPublisherAuthorization() {
+        if rosterAccessWithdrawn {
+            widgetRouter.cancelWidgetAction(reason: .signedOut)
+            do { try widgetPublisher?.setAccountGeneration(nil) }
+            catch { Self.captureLog.error("Widget snapshot withdrawal cleanup failed") }
+        } else if let shareAccount {
+            bindWidgetPublisher(shareAccount.generation)
+        }
+    }
+
+    private func bindWidgetPublisher(_ generation: UUID?) {
+        if generation == nil {
+            widgetRouter.cancelWidgetAction(reason: .signedOut)
+            LiveCaptureRuntime.scheduleDelivery(at: nil)
+        } else if rosterAccessWithdrawn {
+            widgetRouter.cancelWidgetAction(reason: .signedOut)
+            do { try widgetPublisher?.setAccountGeneration(nil) }
+            catch { Self.captureLog.error("Widget snapshot withdrawal cleanup failed") }
+            return
+        }
+        do { try widgetPublisher?.setAccountGeneration(generation) }
+        catch { Self.captureLog.error("Widget snapshot account binding failed") }
+    }
+
+    // MARK: Voice capture
+
+    func recoverCaptureAtLaunch() async {
+        if let captureRecovery { await captureRecovery.value; return }
+        let task = Task {
+            await captureActivity.endOrphanedActivities()
+            do { try await captureQueue?.recover() }
+            catch { Self.captureLog.error("Capture queue recovery failed") }
+        }
+        captureRecovery = task
+        await task.value
+    }
+
+    private var captureAccess: CaptureController.Access {
+        guard let owner = currentCaptureOwner else { return .signedOut }
+        guard captureRegistration?.owner == owner,
+              VoiceCaptureConsent.version(for: owner.account.userID) == VoiceCaptureConsent.current else { return .needsSetup }
+        return .ready(owner)
+    }
+
+    private var currentCaptureOwner: CaptureQueue.Owner? {
+        guard let shareAccount, let ticket = context?.runtime.ticket else { return nil }
+        return .init(account: shareAccount, deviceID: ticket.session.deviceID)
+    }
+
+    private func captureUnavailable(_ reason: CaptureController.StartUnavailable) {
+        switch reason {
+        case .signedOut: break
+        default: captureSetupRequest &+= 1
+        }
+    }
+
+    private func installCaptureSession(_ matrix: LiveMatrixSession) {
+        let previous = captureSession?.owner
+        retireCaptureWork()
+        guard let owner = currentCaptureOwner, let captureQueue else {
+            voiceCaptureSettings = nil
+            captureRegistration = nil
+            return
+        }
+        if captureRegistration?.owner != owner {
+            let roomID = UserDefaults.standard.string(forKey: CaptureRegistrationCache.key(for: owner.account.generation))
+            captureRegistration = roomID.flatMap { CaptureRoom.isRoomID($0) ? (owner, $0) : nil }
+        }
+        let isCurrent: NativeDispatchGate = { [weak self, weak matrix] in
+            guard let self, let matrix else { return false }
+            return self.liveMatrix === matrix && self.currentCaptureOwner == owner
+        }
+        let intake = CaptureIntakeClient(matrix: matrix, isCurrent: isCurrent, separateAccountBearer: { [weak self] in
+            guard let self, isCurrent(), let refresh = self.domainRefreshForClient ?? self.context?.domainRefresh,
+                  let metadata = self.metadata else { throw CancellationError() }
+            if !self.isSceneActive {
+                guard let token = refresh.storedAccessTokenWithoutRefresh(now: .now, minimumValidity: 0) else {
+                    throw NativeDomainClientFailure.authenticationRefused
+                }
+                return token
+            }
+            let transport = self.transport
+            return try await refresh.accessToken(now: .now, preflight: {
+                guard isCurrent() else { throw CancellationError() }
+                _ = try await MASProduction.metadata(using: transport)
+                guard isCurrent() else { throw CancellationError() }
+            }, exchange: { request in
+                try await transport.refresh(request, metadata: metadata)
+            })
+        })
+        let room = CaptureRoom(matrix: matrix, intake: intake)
+        let delivery = CaptureDelivery(queue: captureQueue, root: captureQueue.root, owner: owner, matrix: matrix,
+                                       room: room, intake: intake, isCurrent: {
+            isCurrent() && VoiceCaptureConsent.version(for: owner.account.userID) == VoiceCaptureConsent.current
+        })
+        captureSession = LiveCaptureSession(owner: owner, matrix: matrix, intake: intake, room: room,
+                                            delivery: delivery, isCurrent: isCurrent)
+        if previous != owner || voiceCaptureSettings == nil {
+            voiceCaptureSettings = makeCaptureSettings(owner: owner)
+        }
+    }
+
+    private func retireCaptureWork() {
+        captureWake?.cancel()
+        captureWake = nil
+        captureWork?.cancel()
+        captureWork = nil
+        captureWorkRequested = false
+        captureSession = nil
+        captureChatRequest = nil
+    }
+
+    private func makeCaptureSettings(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsModel {
+        let userID = owner.account.userID
+        return VoiceCaptureSettingsModel(state: captureSettingsState(owner: owner), operations: .init(
+            refresh: { [weak self] in self?.captureSettingsState(owner: owner) ?? .init(signedIn: false) },
+            allowMicrophone: { _ = await AVAudioApplication.requestRecordPermission() },
+            allowRouting: { [weak self] in
+                guard self?.currentCaptureOwner == owner else { throw CancellationError() }
+                VoiceCaptureConsent.grant(for: userID)
+                self?.wakeCaptureWork()
+            },
+            createRoom: { [weak self] in
+                guard let self, let session = self.captureSession, session.owner == owner,
+                      session.isCurrent(), VoiceCaptureConsent.version(for: userID) == VoiceCaptureConsent.current else {
+                    throw CancellationError()
+                }
+                do {
+                    let roomID = try await session.room.ensure()
+                    guard session.isCurrent() else { throw CancellationError() }
+                    self.bindCaptureRegistration(roomID, owner: owner)
+                    session.roomUnavailable = false
+                    session.delivery.resumeStatusPolling()
+                    self.wakeCaptureWork()
+                } catch let error as CaptureIntakeClient.Failure where error.status == 404 {
+                    if session.isCurrent() { session.roomUnavailable = true }
+                    throw error
+                }
+            },
+            cancel: { [weak self] id in
+                guard let self, let session = self.captureSession, session.owner == owner, session.isCurrent() else {
+                    throw CancellationError()
+                }
+                let outcome = try await session.intake.cancel(captureID: id)
+                session.delivery.resumeStatusPolling()
+                self.wakeCaptureWork()
+                return outcome
+            },
+            decide: { [weak self] id, decision in
+                guard let self, let session = self.captureSession, session.owner == owner, session.isCurrent() else {
+                    throw CancellationError()
+                }
+                let job = try await session.intake.decide(captureID: id, decision)
+                try session.delivery.recordDecision(job)
+                self.wakeCaptureWork()
+            },
+            setAliases: { [weak self] agent, aliases in
+                guard let session = self?.captureSession, session.owner == owner, session.isCurrent() else {
+                    throw CancellationError()
+                }
+                try await session.intake.setAliases(agentUserID: agent, aliases: aliases)
+                guard session.isCurrent() else { throw CancellationError() }
+                var saved = Self.captureAliases(userID: userID)
+                saved[agent] = aliases
+                UserDefaults.standard.set(saved, forKey: Self.captureAliasesKey(userID: userID))
+            },
+            retryNow: { [weak self] in
+                guard let self, self.currentCaptureOwner == owner else { return }
+                if let session = self.captureSession, session.isCurrent() {
+                    session.delivery.resumeStatusPolling()
+                    if session.roomUnavailable {
+                        session.roomUnavailable = false
+                        session.checkedRegistration = false
+                    }
+                }
+                _ = await self.wakeCaptureWork()?.value
+            },
+            deleteHeld: { [weak self] id in
+                guard let self, self.currentCaptureOwner == owner, let queue = self.captureQueue,
+                      let item = try queue.items(accountUserID: userID).first(where: { $0.id == id }) else {
+                    throw CaptureQueue.Failure.accountChanged
+                }
+                try queue.deleteHeld(id: id, owner: item.owner)
+            },
+            openChat: { [weak self] in
+                guard let self, self.currentCaptureOwner == owner,
+                      let registration = self.captureRegistration, registration.owner == owner,
+                      self.canOpenPushedRoom(registration.roomID) else { return }
+                self.captureChatRequest = CaptureChatRequest(roomID: registration.roomID)
+            },
+            openSystemSettings: {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+        ))
+    }
+
+    private func captureSettingsState(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsState {
+        guard currentCaptureOwner == owner, let queue = captureQueue, let session = captureSession else {
+            return .init(signedIn: false)
+        }
+        let jobs = VoiceCaptureSettingsState.project(jobs: (try? session.delivery.jobs()) ?? [])
+        let userID = owner.account.userID
+        let local = VoiceCaptureSettingsState.project(queue: (try? queue.items(accountUserID: userID)) ?? [], file: { item in
+            guard item.state != .unrecoverable, let ogg = try? queue.files(id: item.id, owner: item.owner).ogg,
+                  FileManager.default.fileExists(atPath: ogg.path) else { return nil }
+            return ogg
+        })
+        let microphone: VoiceCaptureSettingsState.Microphone = switch AVAudioApplication.shared.recordPermission {
+        case .granted: .allowed
+        case .denied: .denied
+        default: .undetermined
+        }
+        let aliases = Self.captureAliases(userID: userID)
+        let agents = (agentsRead.value?.agents ?? []).compactMap { agent -> VoiceCaptureSettingsState.Agent? in
+            guard agent.status == .active, let id = agent.matrixUser?.rawValue else { return nil }
+            return .init(userID: id, name: agent.displayName, aliases: aliases[id] ?? [])
+        }
+        return .init(microphone: microphone, routingConsent: VoiceCaptureConsent.version(for: userID) == VoiceCaptureConsent.current,
+                     room: session.roomUnavailable ? .unavailable : captureRegistration?.owner == owner ? .ready : .needed,
+                     liveActivitiesEnabled: captureActivity.isEnabled, agents: agents, commands: jobs.commands,
+                     confirmations: jobs.confirmations, waiting: local.waiting, recovered: local.recovered, held: local.held)
+    }
+
+    private func bindCaptureRegistration(_ roomID: String?, owner: CaptureQueue.Owner) {
+        captureRegistration = roomID.map { (owner, $0) }
+        UserDefaults.standard.set(roomID, forKey: CaptureRegistrationCache.key(for: owner.account.generation))
+    }
+
+    private static func captureAliasesKey(userID: String) -> String {
+        let digest = SHA256.hash(data: Data(userID.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "capture.aliases." + digest
+    }
+
+    private static func captureAliases(userID: String) -> [String: [String]] {
+        UserDefaults.standard.dictionary(forKey: captureAliasesKey(userID: userID)) as? [String: [String]] ?? [:]
+    }
+
+    /// Restore an existing registration without creating a room on launch.
+    private func restoreCaptureRegistration(_ session: LiveCaptureSession) async {
+        guard !session.checkedRegistration, !session.roomUnavailable else { return }
+        do {
+            guard let raw = try await session.matrix.serverGlobalAccountData(eventType: CaptureRoom.marker),
+                  let pointer = try? JSONDecoder().decode(LiveCaptureSession.Pointer.self, from: Data(raw.utf8)),
+                  CaptureRoom.isRoomID(pointer.roomId),
+                  try await session.matrix.captureJoinedRooms().contains(pointer.roomId) else {
+                guard session.isCurrent() else { return }
+                bindCaptureRegistration(nil, owner: session.owner)
+                session.checkedRegistration = true
+                return
+            }
+            try await session.intake.register(roomID: pointer.roomId)
+            guard session.isCurrent() else { return }
+            bindCaptureRegistration(pointer.roomId, owner: session.owner)
+            session.checkedRegistration = true
+        } catch let error as CaptureIntakeClient.Failure where error.status == 404 {
+            guard session.isCurrent() else { return }
+            bindCaptureRegistration(nil, owner: session.owner)
+            session.roomUnavailable = true
+        } catch {
+            Self.captureLog.debug("Existing capture registration could not be restored")
+        }
+    }
+
+    private func captureSyncObserved(_ matrix: LiveMatrixSession) {
+        guard let session = captureSession, session.matrix === matrix, session.isCurrent() else { return }
+        if matrix.roomRosterProvenance == .synced { session.syncObservedAt = .now }
+        wakeCaptureWork()
+    }
+
+    @discardableResult
+    func wakeCaptureWork() -> Task<Bool, Never>? {
+        guard let session = captureSession, session.isCurrent() else { return nil }
+        captureWake?.cancel()
+        captureWake = nil
+        if let captureWork {
+            captureWorkRequested = true
+            return captureWork
+        }
+        let task = Task { [weak self] in
+            guard let self else { return false }
+            var success = false
+            repeat {
+                self.captureWorkRequested = false
+                success = await self.runCaptureWork(session)
+            } while self.captureSession === session && !Task.isCancelled && self.captureWorkRequested
+            if self.captureSession === session {
+                self.captureWork = nil
+                self.scheduleCaptureWake(session)
+            }
+            return success
+        }
+        captureWork = task
+        return task
+    }
+
+    private func runCaptureWork(_ session: LiveCaptureSession) async -> Bool {
+        await recoverCaptureAtLaunch()
+        guard !Task.isCancelled, session.isCurrent() else { return false }
+        await restoreCaptureRegistration(session)
+        let consent = VoiceCaptureConsent.version(for: session.owner.account.userID)
+        guard !Task.isCancelled, session.isCurrent(), consent == VoiceCaptureConsent.current else {
+            await voiceCaptureSettings?.refresh()
+            return false
+        }
+
+        // An authenticated catch-up read of this room supplies a fresh checkpoint
+        // when the room list had no new publication. C2 still proves the complete
+        // history boundary and decrypts every candidate before any resend.
+        if let registration = captureRegistration, registration.owner == session.owner,
+           Date().timeIntervalSince(session.syncObservedAt ?? .distantPast) >= 120,
+           (try? await session.matrix.captureHistory(roomID: registration.roomID, from: nil, limit: 1)) != nil {
+            session.syncObservedAt = .now
+        }
+        let observedAt = session.syncObservedAt
+        var success = true
+        do {
+            try await session.delivery.deliver(consentVersion: consent, locale: appLanguage, syncObservedAt: observedAt)
+            if let id = session.captureAwaitingIntake, let queue = captureQueue,
+               (try? queue.items(owner: session.owner).contains { $0.id == id && $0.state == .intakeAccepted }) == true {
+                session.captureAwaitingIntake = nil
+                await captureController?.intakeAccepted(captureID: id)
+            }
+        } catch { success = false }
+        do { try await session.delivery.pollStatus() }
+        catch { success = false }
+        if session.isCurrent() { await voiceCaptureSettings?.refresh() }
+        do {
+            try await session.delivery.postReceipts(syncObservedAt: observedAt) { receipt in
+                receipt.localizedBody(agentName: receipt.mentionedAgent.flatMap { id in
+                    self.voiceCaptureSettings?.state.agentName(id)
+                })
+            }
+        } catch { success = false }
+        return success
+    }
+
+    private func scheduleCaptureWake(_ session: LiveCaptureSession) {
+        guard session.isCurrent(), let queue = captureQueue,
+              VoiceCaptureConsent.version(for: session.owner.account.userID) == VoiceCaptureConsent.current else { return }
+        let retry = try? session.delivery.nextDeliveryRetry()
+        let status = (try? session.delivery.nextStatusPollDelay()).map { Date.now + $0 }
+        let hasQueued = (try? queue.items(accountUserID: session.owner.account.userID).contains {
+            !$0.isHeld && [.queued, .uploading, .sent].contains($0.state)
+        }) ?? false
+        let receipts = CaptureStatusStore(root: queue.root, owner: session.owner)
+        let hasReceipts = (try? receipts.records().contains { record in
+            record.receipts.contains { $0.send.state != .posted }
+        }) ?? false
+        let catchUp: Date? = hasQueued || hasReceipts ? .now + 120 : nil
+        let backgroundStatus = status.map { max($0, .now + 10) }
+        LiveCaptureRuntime.scheduleDelivery(at: [retry, backgroundStatus, catchUp].compactMap { $0 }.min())
+        guard isSceneActive, let next = [retry, status, catchUp].compactMap({ $0 }).min() else { return }
+        captureWake = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(1, next.timeIntervalSinceNow))) } catch { return }
+            self?.captureWake = nil
+            if LiveScenePhaseRelay.shared.phase == .active { self?.wakeCaptureWork() }
+        }
+    }
+
+    func prepareForCaptureIntent() async {
+        if captureController?.recordingID != nil { return }
+        await recoverCaptureAtLaunch()
+        await bootstrap()
+        if let session = captureSession, session.isCurrent(), captureRegistration?.owner != session.owner {
+            await restoreCaptureRegistration(session)
+        }
+    }
+
+    func signOutAfterAccountDeletion() async -> AccountSignOutResult {
+        await signOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: true,
+                      preserveHistory: false, deletingAccount: true)
+    }
+
+    private func purgeCaptureForDeletion(owner: CaptureQueue.Owner) async throws {
+        let userID = owner.account.userID
+        retireCaptureWork()
+        await recoverCaptureAtLaunch()
+        if let controller = captureController {
+            // Sign-out is already fencing both start and delivery. Give an
+            // already-started writer time to close before deleting its files.
+            let deadline = ContinuousClock.now + .seconds(12)
+            capture: while true {
+                switch controller.state {
+                case let .recording(capture):
+                    await controller.stopAndSend(captureID: capture.id, trigger: .activityDismissed)
+                case .starting, .saving:
+                    guard ContinuousClock.now < deadline else { throw CaptureQueue.Failure.invalidState }
+                    try await Task.sleep(for: .milliseconds(50))
+                case .idle, .completed:
+                    break capture
+                }
+            }
+        }
+        try captureQueue?.deleteAccount(userID: userID)
+        bindCaptureRegistration(nil, owner: owner)
+        VoiceCaptureConsent.withdraw(for: userID)
+        UserDefaults.standard.removeObject(forKey: Self.captureAliasesKey(userID: userID))
+    }
+
+    func runBackgroundCaptureDelivery() async -> Bool {
+        await bootstrap()
+        guard !Task.isCancelled else { return false }
+        if let captureWork { return await captureWork.value }
+        guard let work = wakeCaptureWork() else { return false }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
+    func stopQueuedCaptureFromNotification(_ id: UUID) async {
+        await bootstrap()
+        guard let session = captureSession, session.isCurrent() else { return }
+        do {
+            try await captureNotificationStop.perform(id, cancel: { captureID in
+                _ = try await session.intake.cancel(captureID: captureID)
+            })
+            if session.isCurrent() {
+                session.delivery.resumeStatusPolling()
+                wakeCaptureWork()
+            }
+        } catch {
+            Self.captureLog.error("Capture notification stop could not be confirmed")
+        }
+    }
+
     private func withdrawRosterDisplay() {
         rosterAccessWithdrawn = true
         clearChatListSnapshot()
+        syncWidgetPublisherAuthorization()
         nativeDisplay.finishRoster(.failure(.denied), request: nativeDisplay.begin(.roster))
         assistantProjections.reconcileAssistants([])
         assistantRoster = MobileAssistantRoster()
@@ -10227,11 +10785,15 @@ final class LiveAppModel {
 
     /// Commit rendered rows before another partial publication can erase
     /// them. An unsettled publication only contributes ready conversations.
-    func recordChatListSnapshot(scope: ChatListSnapshotSession.Scope?, rows: [HomeRow]) {
+    func recordChatListSnapshot(scope: ChatListSnapshotSession.Scope?, rows: [HomeRow], home: HomePresentation) {
         guard let scope, scope == chatListSnapshotScope, !signOutInProgress, !rosterAccessWithdrawn,
               let matrix = liveMatrix,
               context?.installation.id == scope.installationID,
               context?.runtime.ticket.session.userID == scope.accountID else { return }
+        if let shareAccount {
+            widgetPublisher?.observe(home, accountGeneration: shareAccount.generation,
+                                     isAuthoritative: chatListIsAuthoritative)
+        }
         let snapshot = rows.map { row in
             var snapshot = row.snapshotRow
             if let agent = assistantRoster.agents.first(where: { $0.id.rawValue == row.assistantID }) {
@@ -10310,6 +10872,7 @@ final class LiveAppModel {
     /// thumbnails, staged shares and the notification room directory.
     private func clearAccountCaches(accountID: String?) async {
         ModelNameMemory.clear(accountID: accountID)
+        bindWidgetPublisher(nil)
         modelBootstrapStore.reset(clearDurableCache: true, accountID: accountID)
         WorkStartupReads.shared.reset()
         await shareIntake.clearAccount()
@@ -11225,8 +11788,45 @@ private struct LiveRecoverySavedStore {
     func clear(installationID: UUID) { defaults.removeObject(forKey: key(installationID)) }
 }
 
+enum CaptureRegistrationCache {
+    static func key(for generation: UUID) -> String {
+        "capture.room." + WidgetSnapshot.generation(for: generation)
+    }
+
+    static func clear(generation: UUID, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(for: generation))
+    }
+}
+
 /// Background execution time for one short operation. Ended explicitly, or by
 /// the system's expiration callback; never held past either.
+@MainActor
+private final class LiveCaptureSession {
+    struct Pointer: Decodable { let roomId: String }
+
+    let owner: CaptureQueue.Owner
+    let matrix: LiveMatrixSession
+    let intake: CaptureIntakeClient
+    let room: CaptureRoom
+    let delivery: CaptureDelivery
+    let isCurrent: NativeDispatchGate
+    var roomUnavailable = false
+    var checkedRegistration = false
+    var syncObservedAt: Date?
+    var captureAwaitingIntake: UUID?
+
+    init(owner: CaptureQueue.Owner, matrix: LiveMatrixSession, intake: CaptureIntakeClient,
+         room: CaptureRoom, delivery: CaptureDelivery, isCurrent: @escaping NativeDispatchGate) {
+        self.owner = owner
+        self.matrix = matrix
+        self.intake = intake
+        self.room = room
+        self.delivery = delivery
+        self.isCurrent = isCurrent
+    }
+}
+
+
 @MainActor
 final class LiveBackgroundAssertion {
     private var identifier = UIBackgroundTaskIdentifier.invalid

@@ -135,6 +135,9 @@ struct ChatComposer: View {
         }
         // HC-4: a starter chip filled the draft.
         .onChange(of: store.composerFocusRequest) { _, _ in focused = true }
+        .onChange(of: (store as? LiveConversationStore)?.pendingComposerAction, initial: true) { _, _ in
+            focusForWidget()
+        }
         .onChange(of: store.editTarget) { _, target in
             if target != nil {
                 dictation.cancel()
@@ -151,6 +154,7 @@ struct ChatComposer: View {
         // banner and the app switcher all leave `.active`).
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { dictation.cancel() }
+            else { focusForWidget() }
         }
         .onChange(of: dictation.refusal) { _, refusal in
             guard let refusal else { return }
@@ -234,6 +238,13 @@ struct ChatComposer: View {
             aiConsentBlocked: false,
             isCovered: mediaPresenter?.covers ?? false,
             isVoiceNoteLedgeShown: voiceNoteLedgeShown)
+    }
+
+    private func focusForWidget() {
+        guard scenePhase == .active, let conversation = store as? LiveConversationStore,
+              let action = conversation.pendingComposerAction,
+              conversation.consumeComposerAction(action) else { return }
+        focused = true
     }
 
     /// Record: the room's engine is made here, in the action, never while the

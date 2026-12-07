@@ -229,7 +229,7 @@ struct VoiceNoteAssistantRoom: Sendable {
         func isValid(for roomID: String) -> Bool {
             v == 1 && (0...9_007_199_254_740_991).contains(at)
                 && main.utf8.count <= 255
-                && main.wholeMatch(of: /![A-Za-z0-9_=\/+.-]+:[A-Za-z0-9_.:-]+/) != nil
+                && main.wholeMatch(of: #/![A-Za-z0-9_=\/+.-]+:[A-Za-z0-9_.:-]+/#) != nil
                 && (role == .earlier || main == roomID)
         }
     }
@@ -286,6 +286,42 @@ struct VoiceNoteAssistantRoom: Sendable {
 }
 
 enum VoiceNoteMatrixSend {
+    struct Prepared: Sendable {
+        let ciphertext: Data
+        let descriptor: Descriptor
+
+        init(ciphertext: Data, descriptor: Descriptor) throws {
+            guard ciphertext.count == descriptor.bytes,
+                  Descriptor.digest(ciphertext) == descriptor.sha256 else { throw VoiceNoteMatrixError.unavailable }
+            self.ciphertext = ciphertext
+            self.descriptor = descriptor
+        }
+    }
+
+    struct Descriptor: Codable, Equatable, Sendable {
+        struct Key: Codable, Equatable, Sendable {
+            var kty = "oct"
+            var alg = "A256CTR"
+            let k: String
+            var key_ops = ["encrypt", "decrypt"]
+            var ext = true
+        }
+
+        let key: Key
+        let iv: String
+        let sha256: String
+        let bytes: Int
+
+        fileprivate static func digest(_ ciphertext: Data) -> String {
+            VoiceNoteEncryptedMedia.base64(Data(SHA256.hash(data: ciphertext)))
+        }
+    }
+
+    static func prepare(_ note: OutgoingVoiceNote) throws -> Prepared {
+        let media = try VoiceNoteEncryptedMedia(note.bytes)
+        return try Prepared(ciphertext: media.ciphertext, descriptor: media.descriptor)
+    }
+
     @MainActor
     static func send(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, room: Room,
                      verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool,
@@ -293,12 +329,29 @@ enum VoiceNoteMatrixSend {
                      upload: @MainActor (Data) async throws -> String) async throws {
         guard isCurrent(), room.membership() == .joined else { throw VoiceNoteMatrixError.unavailable }
         try Task.checkCancellation()
+        let prepared = try prepare(note)
+        let url = try await upload(prepared.ciphertext)
+        _ = try await send(prepared: prepared.descriptor, metadata: note.metadata, filename: note.filename,
+                           provider: provider, url: url, room: room, verifiedEncrypted: verifiedEncrypted,
+                           isCurrent: isCurrent, readEncryption: readEncryption)
+    }
 
-        // Room state can change between any lookup and the upload. Only
-        // ciphertext ever reaches the media API, including on a retry.
-        let media = try VoiceNoteEncryptedMedia(note.bytes)
-        let url = try await upload(media.ciphertext)
-        let content = try media.event(note, provider: provider, url: url)
+    @MainActor
+    static func send(prepared: Descriptor, metadata: VoiceNoteMetadata, filename: String,
+                     provider: VoiceNoteProvider? = nil, url: String, extra: [String: Any] = [:],
+                     room: Room, verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool,
+                     readEncryption: @MainActor () async throws -> Bool,
+                     willSubmit: @MainActor () throws -> Void = {}) async throws -> String {
+        let json = try content(prepared: prepared, metadata: metadata, filename: filename,
+                               provider: provider, url: url, extra: extra)
+        return try await sendMessage(json, room: room, verifiedEncrypted: verifiedEncrypted, isCurrent: isCurrent,
+                                     readEncryption: readEncryption, willSubmit: willSubmit)
+    }
+
+    @MainActor
+    static func sendMessage(_ content: String, room: Room, verifiedEncrypted: Bool,
+                            isCurrent: @MainActor () -> Bool, readEncryption: @MainActor () async throws -> Bool,
+                            willSubmit: @MainActor () throws -> Void) async throws -> String {
         let encrypted = try await readEncryption()
         guard isCurrent(), room.membership() == .joined,
               !verifiedEncrypted || encrypted,
@@ -306,9 +359,29 @@ enum VoiceNoteMatrixSend {
             throw VoiceNoteMatrixError.unavailable
         }
         try Task.checkCancellation()
-        // Send the event directly so a disabled queue cannot defer the
-        // descriptor until after a later state change.
-        _ = try await room.sendRaw(eventType: "m.room.message", content: content)
+        // Persist ambiguous state before submission so termination cannot erase it.
+        try willSubmit()
+        return try await room.sendRaw(eventType: "m.room.message", content: content)
+    }
+
+    static func content(prepared: Descriptor, metadata: VoiceNoteMetadata, filename: String,
+                        provider: VoiceNoteProvider? = nil, url: String, extra: [String: Any] = [:]) throws -> String {
+        var content: [String: Any] = [
+            "msgtype": "m.audio",
+            "body": filename,
+            "filename": filename,
+            "info": ["duration": metadata.duration, "size": prepared.bytes, "mimetype": VoiceNoteFormat.mimeType],
+            "org.matrix.msc3245.voice": [String: String](),
+            "org.matrix.msc1767.audio": ["duration": metadata.duration, "waveform": metadata.waveform],
+            "file": [
+                "url": url, "v": "v2", "iv": prepared.iv,
+                "key": try JSONSerialization.jsonObject(with: JSONEncoder().encode(prepared.key)),
+                "hashes": ["sha256": prepared.sha256]
+            ]
+        ]
+        if let provider { content[VoiceNoteFormat.providerKey] = provider.rawValue }
+        content.merge(extra) { existing, _ in existing }
+        return String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
     }
 }
 
@@ -351,28 +424,15 @@ private struct VoiceNoteEncryptedMedia {
         self.iv = iv
     }
 
-    func event(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, url: String) throws -> String {
+    var descriptor: VoiceNoteMatrixSend.Descriptor {
         let encodedKey = Self.base64(key)
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
-        var content: [String: Any] = [
-            "msgtype": "m.audio",
-            "body": note.filename,
-            "filename": note.filename,
-            "info": ["duration": note.metadata.duration, "size": note.bytes.count, "mimetype": VoiceNoteFormat.mimeType],
-            "org.matrix.msc3245.voice": [String: String](),
-            "org.matrix.msc1767.audio": ["duration": note.metadata.duration, "waveform": note.metadata.waveform],
-            "file": [
-                "url": url, "v": "v2", "iv": Self.base64(iv),
-                "key": ["alg": "A256CTR", "ext": true, "k": encodedKey, "kty": "oct", "key_ops": ["encrypt", "decrypt"]],
-                "hashes": ["sha256": Self.base64(Data(SHA256.hash(data: ciphertext)))]
-            ]
-        ]
-        if let provider { content[VoiceNoteFormat.providerKey] = provider.rawValue }
-        return String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
+        return .init(key: .init(k: encodedKey), iv: Self.base64(iv),
+                     sha256: VoiceNoteMatrixSend.Descriptor.digest(ciphertext), bytes: ciphertext.count)
     }
 
-    private static func base64(_ data: Data) -> String {
+    fileprivate static func base64(_ data: Data) -> String {
         data.base64EncodedString().replacingOccurrences(of: "=", with: "")
     }
 }

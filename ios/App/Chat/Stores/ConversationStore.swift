@@ -97,6 +97,10 @@ final class ChatOpenTrace {
     }
 }
 
+enum PendingComposerAction: Equatable {
+    case focus(UUID)
+}
+
 enum InitialChatTimelineState: Equatable {
     case waiting, cacheHit, cacheMiss, unavailable
 }
@@ -272,6 +276,13 @@ final class LiveConversationStore: ConversationStore {
     /// fill the composer (desktop `composer.edit`), the keyboard comes up, and
     /// nothing is sent.
     private(set) var composerFocusRequest: UInt64 = 0
+    var pendingComposerAction: PendingComposerAction?
+
+    func consumeComposerAction(_ action: PendingComposerAction) -> Bool {
+        guard info.threadRootID == nil, pendingComposerAction == action else { return false }
+        pendingComposerAction = nil
+        return true
+    }
     /// The exact event selected in Team Space search, scoped to this open chat.
     var searchTargetEventID: String?
 

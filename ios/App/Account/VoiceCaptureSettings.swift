@@ -1,0 +1,1260 @@
+import CryptoKit
+import Foundation
+import Observation
+import SwiftUI
+
+// Settings › Voice capture (action-button-voice §3.5, §3.6; lane C3). The page
+// draws one `VoiceCaptureSettingsState` and acts through
+// `VoiceCaptureSettingsModel.Operations`, so the live app (I1) and the scripted
+// host feed the same views. Nothing here records, uploads or reads lock state.
+
+// MARK: - State
+
+/// Everything the page and its Settings row show. Pure value; the live app
+/// builds it from the capture controller, queue, delivery status and roster.
+struct VoiceCaptureSettingsState: Equatable, Sendable {
+    enum Microphone: Equatable, Sendable { case allowed, undetermined, denied }
+    /// The Voice capture chat: registered, still to create, or the server
+    /// route is off (`404` on `PUT …/captures/room`, §7).
+    enum Room: Equatable, Sendable { case ready, needed, unavailable }
+
+    /// One owned assistant and its registered spoken names (0–3, §2.5).
+    struct Agent: Identifiable, Equatable, Sendable {
+        let userID: String
+        let name: String
+        var aliases: [String]
+        var id: String { userID }
+    }
+
+    /// A command decision the page can show in its In progress section (§2.7).
+    struct Command: Identifiable, Equatable, Sendable {
+        enum Phase: Equatable, Sendable { case queued, dispatched, cancelled, stopped, uncertain }
+        let captureID: UUID
+        let agentUserID: String
+        let phase: Phase
+        var id: UUID { captureID }
+    }
+
+    /// A `needs_confirmation` job (§3.6): the transcript as routed and its
+    /// candidates, best first.
+    struct Confirmation: Identifiable, Equatable, Sendable {
+        let captureID: UUID
+        let transcript: String
+        let transcriptSha256: String
+        let candidates: [String]
+        var id: UUID { captureID }
+    }
+
+    /// A recording the phone keeps and can't send (§2.10, §4.3).
+    struct HeldRecording: Identifiable, Equatable, Sendable {
+        /// `tooLarge` and `roomChanged` are delivery's persisted holds
+        /// (`CaptureDelivery.Hold`, kept in the item's `lastError`): the
+        /// recording is intact but never retried. `unrecoverable` could not be
+        /// saved as a whole recording.
+        enum Reason: Equatable, Sendable { case tooLarge, roomChanged, unrecoverable }
+        let id: UUID
+        let reason: Reason
+        let file: URL?
+    }
+
+    var signedIn = true
+    var microphone = Microphone.undetermined
+    var routingConsent = false
+    var room = Room.needed
+    var liveActivitiesEnabled = true
+    var agents: [Agent] = []
+    var commands: [Command] = []
+    var confirmations: [Confirmation] = []
+    /// Captures saved on this iPhone that intake has not accepted yet.
+    var waiting = 0
+    /// Captures recovered after Atum closed mid-recording.
+    var recovered = 0
+    var held: [HeldRecording] = []
+
+    /// Every step that gates intake is done.
+    var isSetUp: Bool { signedIn && microphone == .allowed && routingConsent && room == .ready }
+
+    /// The intro's example name: the owner's first owned assistant (§3.5 item 1).
+    var exampleAgent: String? { agents.first?.name }
+
+    func agentName(_ userID: String) -> String {
+        if let agent = agents.first(where: { $0.userID == userID }) { return agent.name }
+        // An agent this roster doesn't list yet: its localpart, never the full ID.
+        let local = userID.drop { $0 == "@" }.prefix { $0 != ":" }
+        return local.isEmpty ? userID : String(local)
+    }
+
+    /// The Settings row's subtitle (§3.5): Set up / {n} need your OK /
+    /// {n} waiting to send / On.
+    enum Summary: Equatable, Sendable { case setUp, confirm(Int), waiting(Int), on }
+
+    var summary: Summary {
+        guard isSetUp else { return .setUp }
+        if !confirmations.isEmpty { return .confirm(confirmations.count) }
+        if waiting > 0 { return .waiting(waiting) }
+        return .on
+    }
+
+    /// The setup card's rows, in order (§3.5 item 2).
+    enum Step: String, CaseIterable, Sendable { case microphone, consent, room, button }
+    /// ✓ done, ● the next thing to do, ○ later.
+    enum Mark: Equatable, Sendable { case done, next, later }
+
+    func isDone(_ step: Step) -> Bool {
+        switch step {
+        case .microphone: microphone == .allowed
+        case .consent: routingConsent
+        case .room: room == .ready
+        case .button: isSetUp
+        }
+    }
+
+    func mark(_ step: Step) -> Mark {
+        if isDone(step) { return .done }
+        let next = Step.allCases.first { !isDone($0) }
+        return next == step ? .next : .later
+    }
+}
+
+extension VoiceCaptureSettingsState {
+    /// Commands and confirmations from the persisted capture status
+    /// (`CaptureDelivery.jobs()`), oldest first.
+    static func project(jobs: [CaptureJob]) -> (commands: [Command], confirmations: [Confirmation]) {
+        var commands: [Command] = []
+        var confirmations: [Confirmation] = []
+        for job in jobs.sorted(by: { $0.statusRevision < $1.statusRevision }) {
+            guard let id = job.captureID else { continue }
+            if job.state == .needsConfirmation, let transcript = job.transcript,
+               let digest = job.transcriptSha256 {
+                let candidates = job.candidateAgentUserIds ?? job.receipt?.agentUserId.map { [$0] } ?? []
+                guard !candidates.isEmpty else { continue }
+                confirmations.append(Confirmation(captureID: id, transcript: transcript,
+                                                  transcriptSha256: digest, candidates: candidates))
+            } else if let command = job.command, let phase = Command.Phase(command.state) {
+                commands.append(Command(captureID: id, agentUserID: command.agentUserId, phase: phase))
+            }
+        }
+        return (commands, confirmations)
+    }
+
+    /// Delivery's non-retryable hold tokens (`CaptureDelivery.Hold` raw
+    /// values, persisted in `CaptureQueue.Item.lastError`).
+    static let holdReasons: [String: HeldRecording.Reason] = ["mediaTooLarge": .tooLarge, "roomChanged": .roomChanged]
+
+    /// Why the phone keeps `item` and won't send it; nil when it is sent,
+    /// still sending, or still recording.
+    static func heldReason(_ item: CaptureQueue.Item) -> HeldRecording.Reason? {
+        if item.state == .unrecoverable { return .unrecoverable }
+        guard [.queued, .uploading, .sent].contains(item.state), let token = item.lastError else { return nil }
+        return holdReasons[token]
+    }
+
+    /// Waiting, recovered and held counts from the App Group queue. `file`
+    /// is the staged recording a held row can share (I1 passes the queue's
+    /// file for the item); without one the row offers only Delete.
+    static func project(queue items: [CaptureQueue.Item],
+                        file: (CaptureQueue.Item) -> URL? = { _ in nil })
+        -> (waiting: Int, recovered: Int, held: [HeldRecording]) {
+        var waiting = 0
+        var held: [HeldRecording] = []
+        for item in items {
+            if let reason = heldReason(item) {
+                held.append(HeldRecording(id: item.id, reason: reason, file: file(item)))
+            } else if item.state.isDeliveryState && item.state != .intakeAccepted {
+                waiting += 1
+            }
+        }
+        return (waiting, items.filter { $0.recoveredAt != nil && $0.state != .intakeAccepted }.count, held)
+    }
+}
+
+extension VoiceCaptureSettingsState.Command.Phase {
+    init?(_ state: CaptureJob.Command.State) {
+        switch state {
+        case .queued: self = .queued
+        case .dispatched: self = .dispatched
+        case .cancelled: self = .cancelled
+        case .stopped: self = .stopped
+        case .uncertain: self = .uncertain
+        case .completed, .replyPublished, .failed: return nil
+        }
+    }
+
+    /// Queued and dispatched commands are always listed; outcomes only for a
+    /// Stop the owner pressed on this page.
+    var isActive: Bool { self == .queued || self == .dispatched }
+}
+
+// MARK: - Routing consent
+
+/// The owner's routing consent (§3.5 item 2: "stores `routingConsent = 1`; no
+/// intake without it"), kept per account on this iPhone. Delivery (I1) reads
+/// `version(for:)` and passes it as intake's `routingConsent`.
+enum VoiceCaptureConsent {
+    static let current = 1
+
+    static func version(for userID: String, defaults: UserDefaults = .standard) -> Int {
+        defaults.integer(forKey: key(userID))
+    }
+
+    static func grant(for userID: String, defaults: UserDefaults = .standard) {
+        defaults.set(current, forKey: key(userID))
+    }
+
+    static func withdraw(for userID: String, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(userID))
+    }
+
+    private static func key(_ userID: String) -> String {
+        let digest = SHA256.hash(data: Data(userID.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "capture.routingConsent." + digest
+    }
+}
+
+// MARK: - Model
+
+@MainActor @Observable
+final class VoiceCaptureSettingsModel {
+    /// What the page can do. The live app binds each to the capture lanes'
+    /// APIs (`CaptureRoom.ensure`, `CaptureIntakeClient.cancel/decide/setAliases`,
+    /// `CaptureDelivery`, `AVAudioApplication`); the scripted host binds fixtures.
+    struct Operations {
+        var refresh: @MainActor () async -> VoiceCaptureSettingsState
+        var allowMicrophone: @MainActor () async -> Void
+        var allowRouting: @MainActor () async throws -> Void
+        var createRoom: @MainActor () async throws -> Void
+        var cancel: @MainActor (UUID) async throws -> CaptureIntakeClient.Cancellation
+        var decide: @MainActor (UUID, CaptureIntakeClient.Decision) async throws -> Void
+        var setAliases: @MainActor (String, [String]) async throws -> Void
+        var retryNow: @MainActor () async -> Void
+        var deleteHeld: @MainActor (UUID) async throws -> Void
+        var openChat: @MainActor () -> Void
+        var openSystemSettings: @MainActor () -> Void
+    }
+
+    enum Busy: Hashable {
+        case microphone, consent, room, retry
+        case command(UUID), decision(UUID), aliases(String), held(UUID)
+    }
+
+    enum AliasResult: Equatable { case saved, conflict, failed }
+
+    private(set) var state: VoiceCaptureSettingsState
+    private(set) var busy: Set<Busy> = []
+    /// A Stop that answered `202 stop_requested`, until status shows its outcome.
+    private(set) var stopping: Set<UUID> = []
+    /// A Stop that answered `200 cancelled`: shown at once, held until the
+    /// next status poll agrees (persisted status still says queued until then).
+    private(set) var cancelled: Set<UUID> = []
+    /// The last action that failed, for its inline error line.
+    private(set) var failed: Busy?
+    /// Bumped on every finished action, for VoiceOver announcements.
+    private(set) var outcomeToken = 0
+    /// Whether the page action behind the latest `outcomeToken` failed.
+    private(set) var lastActionFailed = false
+
+    /// Captures whose Stop was pressed here: their outcome stays on the page.
+    @ObservationIgnored private var stoppedHere: Set<UUID> = []
+    /// Confirmations answered here, hidden before the next status poll lands.
+    /// Observed: the page and the Settings row's summary both read it.
+    private var decided: Set<UUID> = []
+    @ObservationIgnored private let operations: Operations
+
+    init(state: VoiceCaptureSettingsState, operations: Operations) {
+        self.state = state
+        self.operations = operations
+    }
+
+    /// The In progress rows: active commands, plus outcomes of a Stop pressed here.
+    var commands: [VoiceCaptureSettingsState.Command] {
+        state.commands.compactMap { command in
+            if command.phase.isActive, cancelled.contains(command.captureID) {
+                return .init(captureID: command.captureID, agentUserID: command.agentUserID, phase: .cancelled)
+            }
+            return command.phase.isActive || stoppedHere.contains(command.captureID) ? command : nil
+        }
+    }
+
+    var confirmations: [VoiceCaptureSettingsState.Confirmation] {
+        state.confirmations.filter { !decided.contains($0.captureID) }
+    }
+
+    /// The Settings row's subtitle, counting a confirmation answered here as
+    /// gone before the next status poll agrees.
+    var summary: VoiceCaptureSettingsState.Summary {
+        var shown = state
+        shown.confirmations = confirmations
+        return shown.summary
+    }
+
+    func refresh() async {
+        apply(await operations.refresh())
+    }
+
+    func apply(_ next: VoiceCaptureSettingsState) {
+        state = next
+        stopping = stopping.filter { id in next.commands.contains { $0.captureID == id && $0.phase.isActive } }
+        cancelled = cancelled.filter { id in next.commands.contains { $0.captureID == id && $0.phase.isActive } }
+        decided = decided.filter { id in next.confirmations.contains { $0.captureID == id } }
+    }
+
+    func allowMicrophone() async {
+        await run(.microphone) { await self.operations.allowMicrophone() }
+    }
+
+    func allowRouting() async {
+        await run(.consent) { try await self.operations.allowRouting() }
+    }
+
+    func createRoom() async {
+        await run(.room) { try await self.operations.createRoom() }
+    }
+
+    func retryNow() async {
+        await run(.retry) { await self.operations.retryNow() }
+    }
+
+    func deleteHeld(_ id: UUID) async {
+        await run(.held(id)) { try await self.operations.deleteHeld(id) }
+    }
+
+    /// Stop on a queued command cancels it (`200 cancelled`); after dispatch
+    /// it records a Stop on the running turn (`202 stop_requested`, §2.7).
+    func stop(_ command: VoiceCaptureSettingsState.Command) async {
+        let id = command.captureID
+        stoppedHere.insert(id)
+        await run(.command(id)) {
+            switch try await self.operations.cancel(id) {
+            case .cancelled:
+                self.cancelled.insert(id)
+            case .stopRequested:
+                self.stopping.insert(id)
+            }
+        }
+    }
+
+    func decide(_ confirmation: VoiceCaptureSettingsState.Confirmation, send agentUserID: String?) async {
+        let id = confirmation.captureID
+        let decision = CaptureIntakeClient.Decision(action: agentUserID == nil ? .inbox : .send,
+                                                    agentUserId: agentUserID,
+                                                    transcriptSha256: confirmation.transcriptSha256)
+        await run(.decision(id)) {
+            try await self.operations.decide(id, decision)
+            self.decided.insert(id)
+        }
+    }
+
+    /// Saves an assistant's whole alias list; `409 capture_alias_conflict`
+    /// keeps the old list and says so.
+    func saveAliases(_ aliases: [String], for agentUserID: String) async -> AliasResult {
+        let key = Busy.aliases(agentUserID)
+        guard !busy.contains(key) else { return .failed }
+        busy.insert(key)
+        defer { busy.remove(key); outcomeToken &+= 1 }
+        do {
+            try await operations.setAliases(agentUserID, aliases)
+            if let index = state.agents.firstIndex(where: { $0.userID == agentUserID }) {
+                state.agents[index].aliases = aliases
+            }
+            return .saved
+        } catch let failure as CaptureIntakeClient.Failure where failure.code == "capture_alias_conflict" {
+            return .conflict
+        } catch {
+            return .failed
+        }
+    }
+
+    func openChat() { operations.openChat() }
+    func openSystemSettings() { operations.openSystemSettings() }
+
+    /// Runs one action. Its control stays busy until the refreshed state has
+    /// landed, so it never re-enables against the state from before the action.
+    private func run(_ key: Busy, _ body: @escaping @MainActor () async throws -> Void) async {
+        guard !busy.contains(key) else { return }
+        busy.insert(key)
+        defer {
+            busy.remove(key)
+            outcomeToken &+= 1
+        }
+        if failed == key { failed = nil }
+        do {
+            try await body()
+            await refresh()
+            lastActionFailed = false
+        } catch {
+            failed = key
+            lastActionFailed = true
+        }
+    }
+}
+
+// MARK: - Settings row
+
+/// The Settings row after Notifications (§3.5): "Voice capture" with
+/// On / Set up / {n} waiting to send / {n} need your OK. Drawn like
+/// `AtumSettingsRow`, with the microphone glyph.
+struct VoiceCaptureSettingsRow: View {
+    let design: LiveDesign
+    let summary: VoiceCaptureSettingsState.Summary
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    static func value(_ summary: VoiceCaptureSettingsState.Summary, copy: CaptureCopy) -> String {
+        switch summary {
+        case .setUp: copy.statusSetup
+        case let .confirm(count): copy.statusConfirm(count)
+        case let .waiting(count): copy.statusWaiting(count)
+        case .on: copy.statusOn
+        }
+    }
+
+    var body: some View {
+        let atum = AtumVisualSystem(design: design)
+        let copy = CaptureCopy(design: design)
+        let value = Self.value(summary, copy: copy)
+        Button(action: action) {
+            HStack(spacing: design.kit.space(.s3)) {
+                Image(design.symbol("Mic"))
+                    .font(.title3.weight(.light))
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+                labels(atum, title: copy.title, value: value)
+                Image(atum.symbol(.chevronRight))
+                    .font(.footnote)
+                    .foregroundStyle(atum.kitColor(.ink4, scheme: scheme))
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(atum.kitColor(.surface, scheme: scheme))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(copy.title + ", " + value)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("account.settings.voiceCapture")
+    }
+
+    @ViewBuilder private func labels(_ atum: AtumVisualSystem, title: String, value: String) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: design.kit.space(.s1)))
+            : AnyLayout(HStackLayout(spacing: design.kit.space(.s2)))
+        layout {
+            Text(title)
+                .font(.body)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: design.kit.space(.s2)) }
+            Text(value)
+                .font(.body)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+        }
+        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Page
+
+struct VoiceCaptureSettingsPage: View {
+    let design: LiveDesign
+    let model: VoiceCaptureSettingsModel
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var editingAgent: VoiceCaptureSettingsState.Agent?
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var kit: AtumKit { design.kit }
+    private var copy: CaptureCopy { CaptureCopy(design: design) }
+    private var state: VoiceCaptureSettingsState { model.state }
+
+    var body: some View {
+        List {
+            header
+            if state.signedIn {
+                setup
+                if !state.liveActivitiesEnabled { liveActivities }
+                if !model.commands.isEmpty { inProgress }
+                if !model.confirmations.isEmpty { confirmations }
+                rules
+                if !state.agents.isEmpty { spokenNames }
+                status
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
+        .phoneScreenName(copy.title)
+        .accessibilityIdentifier("capture.settings")
+        .task { await model.refresh() }
+        .onChange(of: model.outcomeToken) { _, _ in
+            // The spoken-names sheet shows its own result in place.
+            if editingAgent == nil { announceOutcome() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Back from iOS Settings (microphone, Live Activities).
+            if phase == .active { Task { await model.refresh() } }
+        }
+        .atumSheet(item: $editingAgent) { agent in
+            VoiceCaptureAliasesSheet(design: design, model: model, agent: agent)
+        }
+    }
+
+    /// VoiceOver hears how a finished action went: the error line when it
+    /// failed, otherwise the page's new summary.
+    private func announceOutcome() {
+        let message = model.lastActionFailed
+            ? copy.errorGeneric
+            : VoiceCaptureSettingsRow.value(model.summary, copy: copy)
+        AccessibilityNotification.Announcement(message).post()
+    }
+
+    // MARK: Header (§3.5 item 1)
+
+    private var header: some View {
+        Section {
+            VStack(spacing: kit.space(.s3)) {
+                VoiceCaptureMicBadge(design: design, size: .header)
+                Text(copy.title)
+                    .font(kit.font(.title))
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                Text(state.signedIn ? copy.intro(agent: state.exampleAgent) : copy.signedOut)
+                    .font(kit.font(.callout))
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(state.signedIn ? "capture.settings.intro" : "capture.signedOut")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, kit.space(.s4))
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    // MARK: Setup (§3.5 item 2)
+
+    private var setup: some View {
+        Section {
+            ForEach(VoiceCaptureSettingsState.Step.allCases, id: \.self) { step in
+                stepRow(step)
+            }
+        }
+    }
+
+    @ViewBuilder private func stepRow(_ step: VoiceCaptureSettingsState.Step) -> some View {
+        let mark = state.mark(step)
+        VStack(alignment: .leading, spacing: kit.space(.s2)) {
+            HStack(alignment: .firstTextBaseline, spacing: kit.space(.s3)) {
+                markGlyph(mark)
+                VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                    // The title is the step's heading and carries its done
+                    // state; each body line is its own element, so VoiceOver
+                    // reads title, then guidance, then the action in order.
+                    Text(stepTitle(step))
+                        .font(.body)
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityValue(mark == .done ? copy.statusOn : "")
+                        .accessibilityIdentifier("capture.setup." + step.rawValue + ".title")
+                    ForEach(stepBody(step), id: \.self) { line in
+                        Text(line)
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("capture.setup." + step.rawValue + ".body")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            stepAction(step, mark: mark)
+                .padding(.leading, Self.glyphColumn + kit.space(.s3))
+        }
+        .padding(.vertical, kit.space(.s2))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.setup." + step.rawValue)
+    }
+
+    private static let glyphColumn: CGFloat = 28
+
+    private func markGlyph(_ mark: VoiceCaptureSettingsState.Mark) -> some View {
+        let glyph: AtumGlyph
+        let color: Color
+        switch mark {
+        case .done: glyph = .checkCircle; color = atum.kitColor(.ok, scheme: scheme)
+        case .next: glyph = .circle; color = atum.kitColor(.ink, scheme: scheme)
+        case .later: glyph = .circle; color = atum.kitColor(.ink4, scheme: scheme)
+        }
+        return ZStack {
+            Image(atum.symbol(glyph))
+                .font(.body.weight(mark == .done ? .semibold : .regular))
+                .foregroundStyle(color)
+            if mark == .next {
+                Circle().fill(color).frame(width: kit.space(.s2), height: kit.space(.s2))
+            }
+        }
+        .frame(width: Self.glyphColumn)
+        .accessibilityHidden(true)
+    }
+
+    private func stepTitle(_ step: VoiceCaptureSettingsState.Step) -> String {
+        switch step {
+        case .microphone: copy.micTitle
+        case .consent: copy.consentTitle
+        case .room: copy.roomTitle
+        case .button: copy.buttonTitle
+        }
+    }
+
+    private func stepBody(_ step: VoiceCaptureSettingsState.Step) -> [String] {
+        switch step {
+        case .microphone: state.microphone == .denied ? [copy.micDenied] : []
+        case .consent: [copy.consentBody]
+        case .room:
+            switch state.room {
+            case .ready: [copy.roomDone]
+            case .unavailable: [copy.roomUnavailable]
+            case .needed: []
+            }
+        case .button: [copy.buttonBody, copy.buttonOther]
+        }
+    }
+
+    @ViewBuilder private func stepAction(_ step: VoiceCaptureSettingsState.Step,
+                                         mark: VoiceCaptureSettingsState.Mark) -> some View {
+        let kind: AtumKitButtonStyle.Kind = mark == .next ? .primary : .secondary
+        switch step {
+        case .microphone where state.microphone == .undetermined:
+            actionButton(copy.micAllow, kind: kind, busy: .microphone, id: "capture.setup.microphone.allow") {
+                await model.allowMicrophone()
+            }
+        case .microphone where state.microphone == .denied:
+            actionButton(copy.openSettings, kind: kind, busy: nil, id: "capture.setup.microphone.openSettings") {
+                model.openSystemSettings()
+            }
+        case .consent where !state.routingConsent:
+            actionButton(copy.consentAllow, kind: kind, busy: .consent, id: "capture.setup.consent.allow") {
+                await model.allowRouting()
+            }
+        case .room where state.room == .needed:
+            actionButton(copy.roomCreate, kind: kind, busy: .room, id: "capture.setup.room.create") {
+                await model.createRoom()
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    // MARK: Live Activities (§3.5 item 3)
+
+    private var liveActivities: some View {
+        Section {
+            VStack(alignment: .leading, spacing: kit.space(.s3)) {
+                HStack(alignment: .firstTextBaseline, spacing: kit.space(.s3)) {
+                    Image(atum.symbol(.alertCircle))
+                        .font(.body)
+                        .foregroundStyle(atum.kitColor(.warn, scheme: scheme))
+                        .frame(width: Self.glyphColumn)
+                        .accessibilityHidden(true)
+                    Text(copy.liveActivitiesOff)
+                        .font(.body)
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("capture.liveActivities.off")
+                }
+                actionButton(copy.openSettings, kind: .secondary, busy: nil,
+                             id: "capture.liveActivities.openSettings") {
+                    model.openSystemSettings()
+                }
+                .padding(.leading, Self.glyphColumn + kit.space(.s3))
+            }
+            .padding(.vertical, kit.space(.s2))
+        }
+    }
+
+    // MARK: In progress (§3.5 item 4)
+
+    private var inProgress: some View {
+        Section {
+            ForEach(model.commands) { command in
+                commandRow(command)
+            }
+        }
+    }
+
+    @ViewBuilder private func commandRow(_ command: VoiceCaptureSettingsState.Command) -> some View {
+        let agent = state.agentName(command.agentUserID)
+        let stopping = model.stopping.contains(command.captureID)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: kit.space(.s2)))
+            : AnyLayout(HStackLayout(spacing: kit.space(.s3)))
+        layout {
+            HStack(alignment: .firstTextBaseline, spacing: kit.space(.s3)) {
+                Image(design.symbol("Mic"))
+                    .font(.body)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .frame(width: Self.glyphColumn)
+                    .accessibilityHidden(true)
+                Text(commandText(command, agent: agent))
+                    .font(.body)
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("capture.command.text")
+            }
+            if command.phase.isActive {
+                if stopping {
+                    ProgressView()
+                        .frame(minWidth: 44, minHeight: 44)
+                        .padding(.leading, dynamicTypeSize.isAccessibilitySize ? Self.glyphColumn + kit.space(.s3) : 0)
+                } else {
+                    actionButton(command.phase == .queued ? copy.statusStop : copy.statusStopAgent(agent),
+                                 kind: .secondary, busy: .command(command.captureID), id: "capture.command.stop") {
+                        await model.stop(command)
+                    }
+                    .padding(.leading, dynamicTypeSize.isAccessibilitySize ? Self.glyphColumn + kit.space(.s3) : 0)
+                }
+            }
+        }
+        .padding(.vertical, kit.space(.s1))
+        .frame(minHeight: 52)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.command")
+        if model.failed == .command(command.captureID) { errorLine }
+    }
+
+    private func commandText(_ command: VoiceCaptureSettingsState.Command, agent: String) -> String {
+        switch command.phase {
+        case .queued: copy.statusQueued(agent)
+        case .dispatched: copy.statusSent(agent)
+        case .cancelled: copy.noticeCancelled
+        case .stopped: copy.receiptStopped(agent)
+        case .uncertain: copy.receiptUncertain(agent)
+        }
+    }
+
+    // MARK: Needs your OK (§3.6)
+
+    private var confirmations: some View {
+        Section {
+            ForEach(model.confirmations) { confirmation in
+                VoiceCaptureConfirmationCard(design: design, model: model, confirmation: confirmation)
+            }
+        } header: {
+            Text(copy.confirmBanner(model.confirmations.count))
+                .accessibilityIdentifier("capture.confirm.header")
+        }
+    }
+
+    // MARK: How it's routed (§3.5 item 6)
+
+    private var rules: some View {
+        Section {
+            ruleRow(copy.rulesAgent(agent: state.exampleAgent), glyph: .users)
+            ruleRow(copy.rulesDrive, glyph: .folder)
+            ruleRow(copy.rulesInbox, glyph: .fileText)
+        } footer: {
+            footer(copy.rulesQueued)
+                .accessibilityIdentifier("capture.rules.queued")
+        }
+    }
+
+    private func ruleRow(_ text: String, glyph: AtumGlyph) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: kit.space(.s3)) {
+            Image(atum.symbol(glyph))
+                .font(.body)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .frame(width: Self.glyphColumn)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, kit.space(.s1))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("capture.rules.row")
+    }
+
+    // MARK: Spoken names (§3.5 item 7)
+
+    private var spokenNames: some View {
+        Section {
+            ForEach(state.agents) { agent in
+                Button { editingAgent = agent } label: {
+                    HStack(spacing: kit.space(.s3)) {
+                        Image(atum.symbol(.user))
+                            .font(.body)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .frame(width: Self.glyphColumn)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                            Text(agent.name)
+                                .font(.body)
+                                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            if !agent.aliases.isEmpty {
+                                Text(agent.aliases.joined(separator: ", "))
+                                    .font(.subheadline)
+                                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                            }
+                        }
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(atum.symbol(.chevronRight))
+                            .font(.footnote)
+                            .foregroundStyle(atum.kitColor(.ink4, scheme: scheme))
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityIdentifier("capture.aliases.agent")
+            }
+        } header: {
+            Text(copy.aliasesTitle)
+        } footer: {
+            footer(copy.aliasesFooter)
+        }
+    }
+
+    // MARK: Status and privacy (§3.5 items 8–9)
+
+    private var status: some View {
+        Section {
+            if state.waiting > 0 {
+                HStack(spacing: kit.space(.s3)) {
+                    Text(copy.statusWaiting(state.waiting))
+                        .font(.body)
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("capture.status.waiting")
+                    actionButton(copy.tryNow, kind: .secondary, busy: .retry, id: "capture.status.tryNow") {
+                        await model.retryNow()
+                    }
+                }
+                .frame(minHeight: 52)
+            }
+            if state.recovered > 0 {
+                Text(copy.recovered(state.recovered))
+                    .font(.subheadline)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .accessibilityIdentifier("capture.status.recovered")
+            }
+            ForEach(state.held) { recording in
+                heldRow(recording)
+            }
+            if state.room == .ready {
+                actionButton(copy.openChat, kind: .plain, busy: nil, id: "capture.status.openChat") {
+                    model.openChat()
+                }
+            }
+        } footer: {
+            privacyFooter
+        }
+    }
+
+    @ViewBuilder private func heldRow(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
+        VStack(alignment: .leading, spacing: kit.space(.s2)) {
+            Text(heldText(recording.reason))
+                .font(.body)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("capture.held.reason")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: kit.space(.s2)) { heldActions(recording) }
+                VStack(alignment: .leading, spacing: kit.space(.s2)) { heldActions(recording) }
+            }
+        }
+        .padding(.vertical, kit.space(.s2))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.held")
+    }
+
+    private func heldText(_ reason: VoiceCaptureSettingsState.HeldRecording.Reason) -> String {
+        switch reason {
+        case .tooLarge: copy.tooLarge
+        case .roomChanged: copy.receiptFailed
+        case .unrecoverable: copy.failed
+        }
+    }
+
+    @ViewBuilder private func heldActions(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
+        if let file = recording.file {
+            ShareLink(item: file) {
+                Text(copy.shareRecording)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                    .multilineTextAlignment(.leading)
+            }
+            .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .regular))
+            .accessibilityIdentifier("capture.held.share")
+        }
+        actionButton(copy.delete, kind: .danger, busy: .held(recording.id), id: "capture.held.delete") {
+            await model.deleteHeld(recording.id)
+        }
+    }
+
+    // MARK: Pieces
+
+    private var errorLine: some View {
+        Text(copy.errorGeneric)
+            .font(.footnote)
+            .foregroundStyle(atum.kitColor(.danger, scheme: scheme))
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("capture.error")
+    }
+
+    /// The privacy note as one text per sentence. At AX3 in a 320 pt column
+    /// the whole paragraph is taller than the screen, so no scroll position
+    /// shows all of it; every sentence fits on screen, and VoiceOver reads
+    /// them in order inside the one `capture.privacy` container.
+    private var privacyFooter: some View {
+        VStack(alignment: .leading, spacing: kit.space(.s1)) {
+            ForEach(Array(Self.sentences(copy.privacy).enumerated()), id: \.offset) { index, sentence in
+                footer(sentence)
+                    .accessibilityIdentifier("capture.privacy.\(index)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.privacy")
+    }
+
+    /// `text` split at Foundation's sentence boundaries (UAX #29, so `。`
+    /// ends a sentence too), trimmed; the whole text when it has none.
+    static func sentences(_ text: String) -> [String] {
+        var sentences: [String] = []
+        text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sentence, _, _, _ in
+            guard let sentence = sentence?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !sentence.isEmpty else { return }
+            sentences.append(sentence)
+        }
+        return sentences.isEmpty ? [text] : sentences
+    }
+
+    private func footer(_ value: String) -> some View {
+        Text(value)
+            .font(.footnote)
+            .foregroundStyle(atum.color(.soft, scheme: scheme))
+            .textCase(nil)
+    }
+
+    @ViewBuilder private func actionButton(_ title: String, kind: AtumKitButtonStyle.Kind,
+                                           busy key: VoiceCaptureSettingsModel.Busy?, id: String,
+                                           action: @escaping @MainActor () async -> Void) -> some View {
+        let isBusy = key.map { model.busy.contains($0) } ?? false
+        VStack(alignment: .leading, spacing: kit.space(.s1)) {
+            Button {
+                Task { await action() }
+            } label: {
+                HStack(spacing: kit.space(.s2)) {
+                    if isBusy { ProgressView().controlSize(.small) }
+                    Text(title).lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                }
+            }
+            .buttonStyle(AtumKitButtonStyle(kind: kind, height: .regular))
+            .disabled(isBusy)
+            .accessibilityIdentifier(id)
+            if let key, model.failed == key, !Self.inlineErrors(key) { errorLine }
+        }
+    }
+
+    /// Commands show their error under the whole row instead.
+    private static func inlineErrors(_ key: VoiceCaptureSettingsModel.Busy) -> Bool {
+        if case .command = key { return true }
+        return false
+    }
+}
+
+// MARK: - Mic badge
+
+/// The accent mic: 56 pt on the page header, 96 pt on the overlay (§3.4,
+/// §3.5). Scales with Dynamic Type up to twice its size.
+struct VoiceCaptureMicBadge: View {
+    enum Size { case header, overlay }
+
+    let design: LiveDesign
+    let size: Size
+
+    @Environment(\.colorScheme) private var scheme
+    @ScaledMetric(relativeTo: .title) private var headerSide: CGFloat = 56
+    @ScaledMetric(relativeTo: .largeTitle) private var overlaySide: CGFloat = 96
+
+    var side: CGFloat { size == .header ? min(headerSide, 112) : min(overlaySide, 144) }
+
+    var body: some View {
+        let kit = design.kit
+        Circle()
+            .fill(kit.color(.ink, scheme: scheme))
+            .frame(width: side, height: side)
+            .overlay {
+                Image(design.symbol("Mic"))
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: side * 0.44, height: side * 0.44)
+                    .foregroundStyle(kit.color(.onInk, scheme: scheme))
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Confirmation card (§3.6)
+
+struct VoiceCaptureConfirmationCard: View {
+    let design: LiveDesign
+    let model: VoiceCaptureSettingsModel
+    let confirmation: VoiceCaptureSettingsState.Confirmation
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showsAll = false
+    @State private var selection: String?
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var kit: AtumKit { design.kit }
+    private var copy: CaptureCopy { CaptureCopy(design: design) }
+    /// The chosen assistant, else the best candidate. Projection never lists
+    /// a confirmation without one, but the card never traps if it did.
+    private var recipient: String? { selection ?? confirmation.candidates.first }
+    private var isBusy: Bool { model.busy.contains(.decision(confirmation.captureID)) }
+
+    /// Long enough that twelve lines may cut it.
+    private var isLong: Bool {
+        confirmation.transcript.count > 480 || confirmation.transcript.split(separator: "\n").count > 12
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: kit.space(.s3)) {
+            Text(confirmation.transcript)
+                .font(.body)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .lineLimit(showsAll ? nil : 12)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("capture.confirm.transcript")
+            if isLong && !showsAll {
+                Button(copy.confirmShowAll) { withMotion(.standard) { showsAll = true } }
+                    .buttonStyle(.plain)
+                    .font(kit.font(.bodyStrong))
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("capture.confirm.showAll")
+            }
+            if confirmation.candidates.count > 1, let recipient {
+                Picker(selection: Binding(get: { recipient }, set: { selection = $0 })) {
+                    ForEach(confirmation.candidates, id: \.self) { userID in
+                        Text(model.state.agentName(userID)).tag(userID)
+                    }
+                } label: {
+                    Text(model.state.agentName(recipient))
+                }
+                .pickerStyle(.menu)
+                .tint(atum.color(.ink, scheme: scheme))
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("capture.confirm.recipient")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: kit.space(.s2)) { buttons }
+                VStack(alignment: .leading, spacing: kit.space(.s2)) { buttons }
+            }
+            if model.failed == .decision(confirmation.captureID) {
+                Text(copy.errorGeneric)
+                    .font(.footnote)
+                    .foregroundStyle(atum.kitColor(.danger, scheme: scheme))
+                    .accessibilityIdentifier("capture.error")
+            }
+        }
+        .padding(.vertical, kit.space(.s2))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.confirm")
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if let recipient {
+            Button {
+                Task { await model.decide(confirmation, send: recipient) }
+            } label: {
+                buttonLabel(copy.confirmSend(model.state.agentName(recipient)))
+            }
+            .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .regular))
+            .disabled(isBusy)
+            .accessibilityIdentifier("capture.confirm.send")
+        }
+        Button {
+            Task { await model.decide(confirmation, send: nil) }
+        } label: {
+            buttonLabel(copy.confirmInbox)
+        }
+        .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .regular))
+        .disabled(isBusy)
+        .accessibilityIdentifier("capture.confirm.inbox")
+    }
+
+    /// One line at regular sizes; wraps at accessibility sizes instead of truncating.
+    private func buttonLabel(_ title: String) -> some View {
+        Text(title)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
+    }
+}
+
+// MARK: - Spoken names sheet (§3.5 item 7, §2.5)
+
+struct VoiceCaptureAliasesSheet: View {
+    let design: LiveDesign
+    let model: VoiceCaptureSettingsModel
+    let agent: VoiceCaptureSettingsState.Agent
+
+    static let maximum = 3
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
+    @State private var aliases: [String]
+    @State private var draft = ""
+    @State private var problem: VoiceCaptureSettingsModel.AliasResult?
+    @FocusState private var fieldFocused: Bool
+
+    init(design: LiveDesign, model: VoiceCaptureSettingsModel, agent: VoiceCaptureSettingsState.Agent) {
+        self.design = design
+        self.model = model
+        self.agent = agent
+        _aliases = State(initialValue: agent.aliases)
+    }
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var kit: AtumKit { design.kit }
+    private var copy: CaptureCopy { CaptureCopy(design: design) }
+    private var isBusy: Bool { model.busy.contains(.aliases(agent.userID)) }
+
+    /// 2–40 characters once trimmed, and not already listed (the server
+    /// normalises and checks the rest, §2.5).
+    private var candidate: String? {
+        let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (2...40).contains(value.count),
+              !aliases.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) else { return nil }
+        return value
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(Array(aliases.enumerated()), id: \.element) { index, alias in
+                        HStack(spacing: kit.space(.s3)) {
+                            Text(alias)
+                                .font(.body)
+                                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button {
+                                Task { await save(aliases.filter { $0 != alias }) }
+                            } label: {
+                                Image(atum.symbol(.trash))
+                                    .font(.body)
+                                    .foregroundStyle(atum.kitColor(.danger, scheme: scheme))
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isBusy)
+                            .accessibilityLabel(copy.delete + ", " + alias)
+                            .accessibilityIdentifier("capture.aliases.remove.\(index)")
+                        }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("capture.aliases.row")
+                    }
+                    if aliases.count < Self.maximum {
+                        addRow
+                    }
+                } header: {
+                    Text(agent.name)
+                } footer: {
+                    VStack(alignment: .leading, spacing: kit.space(.s2)) {
+                        if let problem {
+                            Text(problem == .conflict ? copy.aliasesConflict : copy.errorGeneric)
+                                .font(.footnote)
+                                .foregroundStyle(atum.kitColor(.danger, scheme: scheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("capture.aliases.conflict")
+                        }
+                        Text(copy.aliasesFooter)
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    }
+                    .textCase(nil)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
+            .navigationTitle(copy.aliasesTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(copy.dismiss) { dismiss() }
+                        .accessibilityIdentifier("capture.aliases.done")
+                }
+            }
+        }
+        .atumDesign(design)
+        .accessibilityIdentifier("capture.aliases.sheet")
+    }
+
+    private var addRow: some View {
+        HStack(spacing: kit.space(.s3)) {
+            TextField(copy.aliasesAdd, text: $draft)
+                .font(.body)
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .focused($fieldFocused)
+                .frame(minHeight: 44)
+                .onSubmit { if !isBusy, let candidate { Task { await save(aliases + [candidate]) } } }
+                .onChange(of: draft) { _, _ in if problem == .conflict { problem = nil } }
+                .accessibilityIdentifier("capture.aliases.field")
+            Button {
+                if let candidate { Task { await save(aliases + [candidate]) } }
+            } label: {
+                Group {
+                    if isBusy { ProgressView() } else {
+                        Image(atum.symbol(.plus))
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(candidate == nil || isBusy)
+            .accessibilityLabel(copy.aliasesAdd)
+            .accessibilityIdentifier("capture.aliases.add")
+        }
+    }
+
+    private func save(_ next: [String]) async {
+        problem = nil
+        let result = await model.saveAliases(next, for: agent.userID)
+        switch result {
+        case .saved:
+            let added = next.count > aliases.count
+            withMotion(.quick) { aliases = next }
+            if added { draft = "" }
+        case .conflict, .failed:
+            problem = result
+        }
+    }
+}

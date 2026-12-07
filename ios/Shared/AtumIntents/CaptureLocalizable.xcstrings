@@ -1,0 +1,258 @@
+{
+  "sourceLanguage": "vi",
+  "strings": {
+    "capture.control.name": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.control.name",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice capture"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ghi âm nhanh"
+          }
+        }
+      }
+    },
+    "capture.intent.title": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.intent.title",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice capture"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ghi âm nhanh"
+          }
+        }
+      }
+    },
+    "capture.la.failed": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.failed",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't save that recording"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không lưu được bản ghi"
+          }
+        }
+      }
+    },
+    "capture.la.micBusy": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.micBusy",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microphone is busy"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Micrô đang được dùng"
+          }
+        }
+      }
+    },
+    "capture.la.recording": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.recording",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recording"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang ghi âm"
+          }
+        }
+      }
+    },
+    "capture.la.savedOnPhone": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.savedOnPhone",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved on iPhone"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã lưu trên iPhone"
+          }
+        }
+      }
+    },
+    "capture.la.savedOnPhoneDetail": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.savedOnPhoneDetail",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends when you're online"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sẽ gửi khi có mạng"
+          }
+        }
+      }
+    },
+    "capture.la.saving": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.saving",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang lưu…"
+          }
+        }
+      }
+    },
+    "capture.la.sent": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.sent",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sent"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã gửi"
+          }
+        }
+      }
+    },
+    "capture.la.sentDetail": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.sentDetail",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Results appear in Voice capture"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kết quả hiện trong Voice capture"
+          }
+        }
+      }
+    },
+    "capture.la.stopSend": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.stopSend",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop and send"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dừng và gửi"
+          }
+        }
+      }
+    },
+    "capture.la.tapToSend": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.tapToSend",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap to stop and send"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chạm để dừng và gửi"
+          }
+        }
+      }
+    },
+    "capture.la.tapToSendUnlock": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.tapToSendUnlock",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap and unlock to stop and send"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chạm và mở khóa để dừng và gửi"
+          }
+        }
+      }
+    },
+    "capture.la.tooShort": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.tooShort",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too short — nothing sent"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quá ngắn — chưa gửi gì"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}
