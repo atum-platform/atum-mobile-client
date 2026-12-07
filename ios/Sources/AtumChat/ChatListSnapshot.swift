@@ -97,8 +97,13 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
         public var isFounder: Bool
         /// Display identity from /agents, for matching a positive platform binding
         /// while that catalog is unavailable. Never authority for opening a room.
+        public var assistantID: String?
         public var assistantPrincipal: String?
         public var assistantMatrixUserID: String?
+
+        public var isAssistantConversation: Bool {
+            (kind == .assistant || kind == .atum) && roomID.hasPrefix("!")
+        }
 
         public init(id: String, roomID: String, kind: Kind, name: String,
                     verification: Verification? = nil,
@@ -193,9 +198,16 @@ public extension ChatListSnapshot {
         guard !liveIsAuthoritative else { return authoritative(cached: cached, live: live) }
         guard !cached.isEmpty else { return live }
 
-        let liveWithPreviews = restoringPreviews(in: live, cachedRows: { cached })
+        let liveWithPreviews = restoringPreviews(in: preferringKnownConversations(cached: cached, live: live),
+                                                 cachedRows: { cached })
         let previewsByID = Dictionary(liveWithPreviews.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var merged = cached.map { cachedRow -> Room in
+        let readyByAssistant = Dictionary(liveWithPreviews.filter(\.isAssistantConversation).compactMap { row in
+            row.assistantID.map { ($0, row.roomID) }
+        }, uniquingKeysWith: { first, _ in first })
+        var merged = cached.compactMap { cachedRow -> Room? in
+            if let id = cachedRow.assistantID, let roomID = readyByAssistant[id], roomID != cachedRow.roomID {
+                return nil
+            }
             guard let liveRow = previewsByID[cachedRow.id] else { return cachedRow }
             guard let key = cachedRow.previewRoomKey, key == liveRow.previewRoomKey else { return liveRow }
             var row = cachedRow
@@ -207,6 +219,9 @@ public extension ChatListSnapshot {
             if !liveRow.avatarCandidates.isEmpty { row.avatarCandidates = liveRow.avatarCandidates }
             if let value = liveRow.mark { row.mark = value }
             if let value = liveRow.verification { row.verification = value }
+            row.assistantID = liveRow.assistantID ?? row.assistantID
+            row.assistantPrincipal = liveRow.assistantPrincipal ?? row.assistantPrincipal
+            row.assistantMatrixUserID = liveRow.assistantMatrixUserID ?? row.assistantMatrixUserID
             row.latestWasDeliveryNotice = liveRow.latestWasDeliveryNotice
             if liveRow.previewState != nil || liveRow.hasSemanticPreview {
                 row.preview = liveRow.preview
@@ -233,15 +248,47 @@ public extension ChatListSnapshot {
     }
 
     static func authoritative(cached: [Room], live: [Room]) -> [Room] {
-        restoringPreviews(in: live, cachedRows: { cached })
+        restoringPreviews(in: preferringKnownConversations(cached: cached, live: live), cachedRows: { cached })
+    }
+
+    /// Matrix coverage does not prove that the platform's agent response was
+    /// complete. Callers filter positive removals before passing cached rows.
+    private static func preferringKnownConversations(cached: [Room], live: [Room]) -> [Room] {
+        let conversations = cached.filter(\.isAssistantConversation)
+        guard !conversations.isEmpty else { return live }
+        let liveByRoom = Dictionary(live.map { ($0.roomID, $0) }, uniquingKeysWith: { first, _ in first })
+        let readyAssistantIDs = Set(live.filter(\.isAssistantConversation).compactMap(\.assistantID))
+        let retained = conversations.compactMap { old -> Room? in
+            guard old.assistantID.map(readyAssistantIDs.contains) != true,
+                  liveByRoom[old.roomID]?.isAssistantConversation != true else { return nil }
+            guard let current = liveByRoom[old.roomID] else { return old }
+            // The same Matrix room still owns counts and message updates
+            // when a fresh classification temporarily loses its assistant.
+            var row = current
+            row.kind = old.kind
+            row.name = old.name
+            row.avatarURL = old.avatarURL
+            row.mark = old.mark
+            row.assistantID = old.assistantID
+            row.assistantPrincipal = old.assistantPrincipal
+            row.assistantMatrixUserID = old.assistantMatrixUserID
+            return row
+        }
+        let retainedRooms = Set(retained.map(\.roomID))
+        let retainedAssistants = Set(retained.compactMap(\.assistantID))
+        return retained + live.filter { row in
+            !retainedRooms.contains(row.roomID)
+                && (row.isAssistantConversation || row.assistantID.map(retainedAssistants.contains) != true)
+        }
     }
 
     /// Use only verified history from the same Matrix room. Copy the preview,
     /// time and event identity together for display and subsequent saves.
     static func restoringPreviews<Row: ChatListPreviewRow>(in live: [Row], cachedRows: () -> [Room]) -> [Row] {
         func needsPreview(_ row: Row) -> Bool {
-            row.previewState == .unresolved
-                || (row.previewState == nil && row.latestWasDeliveryNotice && row.preview.value == .empty)
+            row.previewRoomKey != nil && row.preview.sendState == .sent
+                && row.previewState?.clearsCachedPreview != true
+                && (row.previewState == .unresolved || row.preview.value == .empty)
         }
         guard let first = live.firstIndex(where: needsPreview) else { return live }
         let cached = cachedRows()
@@ -256,7 +303,7 @@ public extension ChatListSnapshot {
                 rows[index].preview = previous.preview
                 rows[index].latestEventAt = previous.latestEventAt
                 rows[index].previewIdentity = previous.previewIdentity
-                if rows[index].previewState == .unresolved { rows[index].previewState = .resolved }
+                if live[index].previewState == .unresolved { rows[index].previewState = .resolved }
             }
         }
         return rows
@@ -365,6 +412,7 @@ public final class ChatListSnapshotSession {
     @discardableResult
     public func begin(accountID: String, installationID: UUID) -> Scope {
         if let scope, scope.accountID == accountID, scope.installationID == installationID { return scope }
+        if scope != nil { store.clear() }
         let scope = Scope(accountID: accountID, installationID: installationID)
         self.scope = scope
         return scope

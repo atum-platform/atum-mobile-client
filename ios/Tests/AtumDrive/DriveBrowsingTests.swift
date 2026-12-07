@@ -84,4 +84,29 @@ final class DriveBrowsingTests: XCTestCase {
             connection: .ready,
             directory: DriveDirectoryPresentation(condition: .fresh)), .none)
     }
+
+    // MARK: Google Drive row line (REQ-MOBILE-DRIVE-GDRIVE-01)
+
+    func testRowLineSaysWhenAFolderChangedAndAFilesDateAndSize() {
+        XCTAssertEqual(DriveRowDetail.line(isFolder: true, modifiedLabel: "Modified",
+                                           modified: "25 Apr", size: nil), "Modified 25 Apr")
+        XCTAssertEqual(DriveRowDetail.line(isFolder: false, modifiedLabel: "Modified",
+                                           modified: "25 Apr", size: "2.4 MB"),
+                       "Modified 25 Apr \u{00B7} 2.4 MB")
+        XCTAssertEqual(DriveRowDetail.line(isFolder: true, modifiedLabel: "Modified",
+                                           modified: "25 Apr", size: "Zero KB"),
+                       "Modified 25 Apr", "a folder has no size of its own")
+    }
+
+    func testRowLineLeavesOutWhatTheListingLacks() {
+        XCTAssertEqual(DriveRowDetail.line(isFolder: false, modifiedLabel: "Modified",
+                                           modified: nil, size: "12 KB"), "12 KB")
+        XCTAssertEqual(DriveRowDetail.line(isFolder: false, modifiedLabel: "Modified",
+                                           modified: "", size: "12 KB"), "12 KB")
+        XCTAssertNil(DriveRowDetail.line(isFolder: true, modifiedLabel: "Modified",
+                                         modified: nil, size: nil))
+        XCTAssertEqual(DriveRowDetail.line(isFolder: false, modifiedLabel: "\u{66F4}\u{65B0}\u{65E5}\u{6642}",
+                                           modified: "2026/04/25", size: nil),
+                       "\u{66F4}\u{65B0}\u{65E5}\u{6642} 2026/04/25")
+    }
 }

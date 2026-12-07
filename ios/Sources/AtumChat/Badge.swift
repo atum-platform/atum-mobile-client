@@ -32,24 +32,31 @@ public enum Badge: Equatable, Hashable, Sendable {
         public var hasUnreadActivity: Bool
         public var isMarkedUnread: Bool
         public var isMuted: Bool
+        /// An agent (assistant) row. Its routine background activity never
+        /// earns the quiet dot (REQ-AGENT-GRAY-DOT-REMOVE-01): only a real
+        /// notifying count, a mention or the user's own mark-unread show.
+        public var isAgent: Bool
 
         public init(highlights: Int = 0, notifications: Int = 0,
                     hasUnreadActivity: Bool = false, isMarkedUnread: Bool = false,
-                    isMuted: Bool = false) {
+                    isMuted: Bool = false, isAgent: Bool = false) {
             self.highlights = max(0, highlights)
             self.notifications = max(0, notifications)
             self.hasUnreadActivity = hasUnreadActivity
             self.isMarkedUnread = isMarkedUnread
             self.isMuted = isMuted
+            self.isAgent = isAgent
         }
     }
 
     /// Highlights always win. A muted room keeps a highlight pill, but all
-    /// other activity is intentionally reduced to a quiet dot.
+    /// other activity is intentionally reduced to a quiet dot, except on an
+    /// agent row, where it is no mark at all.
     public static func mark(for input: Input) -> Badge {
         if input.highlights > 0 { return .mention(max(input.notifications, input.highlights)) }
         if !input.isMuted && input.notifications > 0 { return .count(input.notifications) }
         if input.isMarkedUnread { return .dot }
+        if input.isAgent { return .none }
         if input.isMuted && (input.notifications > 0 || input.hasUnreadActivity) { return .quietDot }
         if input.hasUnreadActivity { return .quietDot }
         return .none

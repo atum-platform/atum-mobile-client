@@ -240,8 +240,6 @@ struct ChatComposer: View {
             isVoiceNoteLedgeShown: voiceNoteLedgeShown)
     }
 
-    /// Record: the room's engine is made here, in the action, never while the
-    /// composer's body is evaluated.
     private func focusForWidget() {
         guard scenePhase == .active, let conversation = store as? LiveConversationStore,
               let action = conversation.pendingComposerAction,
@@ -249,6 +247,8 @@ struct ChatComposer: View {
         focused = true
     }
 
+    /// Record: the room's engine is made here, in the action, never while the
+    /// composer's body is evaluated.
     private func startVoiceNote() {
         guard let engine = voiceNotes?.engine(store) else { return }
         focused = false
@@ -779,11 +779,46 @@ private struct ComposerModelChoiceButton: View {
     @State private var workGraceOver = false
     /// The chip warning's words are open in their popover.
     @State private var showsWarning = false
+    @State private var retryInterestToken: UUID?
+    @State private var retryInterestPrincipal: NativeID?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+
+    private var bootstrapEntry: LiveModelBootstrapStore.AgentEntry? {
+        guard let store = destinations?.bootstrapStore,
+              let principal = destinations?.agentPrincipal else { return nil }
+        return store.entry(for: principal)
+    }
+
+    private var effectiveOffer: ManagedModelSnapshot? {
+        if let live = bootstrapEntry?.offer, live.revision >= snapshot?.revision ?? .min { return live }
+        return snapshot ?? bootstrapEntry?.offer
+    }
+
+    private var effectiveDestination: ManagedModelDestinationSnapshot? {
+        if let live = bootstrapEntry?.destination, live.revision >= destination?.revision ?? .min { return live }
+        return destination ?? bootstrapEntry?.destination
+    }
+
+    private var effectiveDestinationReadState: PhoneModelPickerReadState {
+        bootstrapEntry?.destinationState ?? destinationReadState
+    }
+
+    private var effectiveReadsSettled: Bool {
+        if let entry = bootstrapEntry {
+            return entry.isSettled && entry.destinationState != .failed
+        }
+        return readsSettled
+    }
+
+    private var isRetryingSilently: Bool {
+        guard let store = destinations?.bootstrapStore,
+              let principal = destinations?.agentPrincipal else { return false }
+        return store.isRetrying(principal)
+    }
 
     private var effectiveAccountState: PhoneModelPickerAccount {
         destinations?.bootstrapStore?.accountState ?? accountState
@@ -805,21 +840,18 @@ private struct ComposerModelChoiceButton: View {
         return face
     }
 
-    private var coldWorkReadFailed: Bool {
-        guard destinations?.makeWorkSelection != nil, aiConsentAllowed else { return false }
-        if effectiveWork?.value?.readState == .failed, effectiveWork?.value?.snapshot == nil {
-            return true
-        }
-        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
-           let entry = store.entry(for: principal),
-           entry.workSelectionState == .failed, entry.workSelection == nil {
-            return true
-        }
-        return false
-    }
-
-    private var coldReadFailed: Bool {
-        destinationReadState == .failed || coldWorkReadFailed || (workGraceOver && !workReadLanded)
+    private func isColdReadFailed(shown: PhoneModelPickerProjection.ChipShown?) -> Bool {
+        let workState = effectiveWork?.value?.readState ?? bootstrapEntry?.workSelectionState
+        let workHasSnapshot = effectiveWork?.value?.snapshot != nil || bootstrapEntry?.workSelection != nil
+        return PhoneModelPickerProjection.shouldShowChipColdError(
+            shown: shown,
+            destinationReadState: effectiveDestinationReadState,
+            workReadState: workState,
+            workHasSnapshot: workHasSnapshot,
+            expectsWork: destinations?.makeWorkSelection != nil,
+            aiConsentAllowed: aiConsentAllowed,
+            retryingSilently: isRetryingSilently
+        )
     }
 
     var body: some View {
@@ -830,24 +862,26 @@ private struct ComposerModelChoiceButton: View {
         let known = self.shown
         let held = holdsChip(hasCachedFace: cachedFace != nil) && known == nil
         let shown = held ? nil : known
+        let coldFailed = isColdReadFailed(shown: shown)
         let label = shown?.name ?? PhoneModelPickerCopy(design: design).text(.modelList)
         // Desktop `chipWarning` (`model-picker.tsx` :2736): the plan that
         // answers cannot now, or the latest answer fell back from it.
         let warning = held ? nil : PhoneModelPickerProjection.chipWarning(
-            shown, greyed: chipGreyed(shown), lastFallback: lastFallback,
-            names: ManagedModelNames(offer: snapshot, cached: ModelNameMemory.names(for: modelFaceKey).all)
+            shown, greyed: chipGreyed(shown, hasCachedModel: cachedFace != nil || effectiveWork?.value?.snapshot != nil),
+            lastFallback: lastFallback,
+            names: ManagedModelNames(offer: effectiveOffer, cached: ModelNameMemory.names(for: modelFaceKey).all)
         ).map { PhoneModelPickerCopy(design: design).chipWarning($0) }
         // T3 Code's closed chip (`ComposerModelControl.tsx:13-121`,
         // `ComposerToolbar.tsx:27-138`): the provider's mark, the model's name in
         // the foreground weight 500, the reasoning level muted after it, and a
         // small chevron, in a 44 pt control with a 12 pt corner.
         let summary = held ? nil : PhoneModelPickerCatalog.chipSummary(
-            PhoneModelPickerProjection.chipEffort(shown, offer: snapshot))
+            PhoneModelPickerProjection.chipEffort(shown, offer: effectiveOffer))
         HStack(spacing: design.kit.space(.s2)) {
             if let warning { warningGlyph(warning) }
             Button {
                 guard aiConsentAllowed else { return }
-                if shown == nil, coldReadFailed {
+                if shown == nil, coldFailed {
                     Task { await read(force: true) }
                 }
                 presented = true
@@ -879,7 +913,7 @@ private struct ComposerModelChoiceButton: View {
                                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                                 .lineLimit(1)
                         }
-                    } else if coldReadFailed {
+                    } else if coldFailed {
                         Image(atum.symbol(.alertCircle))
                             .foregroundStyle(atum.color(.danger, scheme: scheme))
                             .accessibilityHidden(true)
@@ -918,7 +952,7 @@ private struct ComposerModelChoiceButton: View {
         }
         #endif
         .task(id: workHoldKey) {
-            workReadLanded = WorkStartupReads.shared.hasLanded(workHoldKey)
+            workReadLanded = WorkStartupReads.shared.hasLanded(workHoldKey) || bootstrapEntry?.isSettled == true
             workGraceOver = false
             guard !workReadLanded, rememberedFace == nil else { return }
             try? await Task.sleep(for: WorkStartupHold.grace)
@@ -928,7 +962,7 @@ private struct ComposerModelChoiceButton: View {
             NavigationStack {
                 PhoneConversationModelPicker(
                     design: design, actions: actions, destinations: destinations,
-                    initialSnapshot: snapshot, initialDestination: destination,
+                    initialSnapshot: effectiveOffer, initialDestination: effectiveDestination,
                     onSnapshot: { adopt(offer: $0) },
                     onDestination: { adopt(destination: $0) },
                     accountState: effectiveAccountState,
@@ -936,8 +970,8 @@ private struct ComposerModelChoiceButton: View {
                     onPick: { row in
                         effectiveWork?.invalidateSelectionRead()
                         picked = row.map {
-                            .init(row: $0, destinationRevision: destination?.revision,
-                                  offerRevision: snapshot?.revision)
+                            .init(row: $0, destinationRevision: effectiveDestination?.revision,
+                                  offerRevision: effectiveOffer?.revision)
                         }
                     },
                     onWorkSelection: { adopt(workSelection: $0) },
@@ -950,19 +984,46 @@ private struct ComposerModelChoiceButton: View {
             .presentationDragIndicator(.visible)
             .atumDesign(visual: atum)
         }
-        .onChange(of: shown) { _, next in
+        .onChange(of: shown, initial: true) { _, next in
             if let next, aiConsentAllowed, destinations?.isCurrent() ?? actions?.isCurrent() ?? false {
-                let effort = PhoneModelPickerProjection.chipEffort(next, offer: snapshot)
+                let effort = PhoneModelPickerProjection.chipEffort(next, offer: effectiveOffer)
                 let machines: [WorkPlanMachine]? = if case let .work(face) = next {
                     effectiveWork?.value?.planMachines[face.plan]
                 } else { nil }
                 let revision: Int64? = if case .work = next {
                     effectiveWork?.value?.snapshot?.revision
                 } else {
-                    destination?.revision ?? snapshot?.revision
+                    effectiveDestination?.revision ?? effectiveOffer?.revision
                 }
                 ModelNameMemory.remember(next, effort: effort, machines: machines,
                                          selectionRevision: revision, for: modelFaceKey)
+            }
+        }
+        .onChange(of: bootstrapEntry) { _, entry in
+            guard let entry, aiConsentAllowed, destinations?.isCurrent() == true else { return }
+            if let offer = entry.offer { adopt(offer: offer) }
+            if let dest = entry.destination { adopt(destination: dest) }
+            destinationReadState = entry.destinationState
+            if entry.isSettled {
+                landWorkRead()
+                readsSettled = entry.destinationState != .failed
+            }
+            if entry.workSelection?.selection != nil { picked = nil }
+        }
+        .onChange(of: workHoldKey) { _, _ in
+            releaseRetryInterest()
+            readLifetime.retire()
+            snapshot = nil
+            destination = nil
+            destinationReadState = .unavailable
+            picked = nil
+            readsSettled = false
+            work = nil
+            if isVisible { Task { await read() } }
+        }
+        .onChange(of: isVisible) { _, visible in
+            if !visible {
+                releaseRetryInterest()
             }
         }
         .task { if isVisible { await read() } }
@@ -971,13 +1032,17 @@ private struct ComposerModelChoiceButton: View {
             if !allowed {
                 presented = false
                 readLifetime.retire()
+                releaseRetryInterest()
                 if destinations?.bootstrapStore == nil {
                     work?.retire()
                 }
                 work = nil
             }
         }
-        .onDisappear { readLifetime.retire() }
+        .onDisappear {
+            readLifetime.retire()
+            releaseRetryInterest()
+        }
     }
 
     /// Desktop `chipWarning` (`model-picker.tsx` :2842-2872): the danger
@@ -1015,6 +1080,7 @@ private struct ComposerModelChoiceButton: View {
         if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
            let destinations {
             guard destinations.isCurrent() else { return }
+            ensureRetryInterest(store: store, principal: principal)
             if let cached = store.entry(for: principal) {
                 if let cachedOffer = cached.offer { adopt(offer: cachedOffer) }
                 if let cachedDest = cached.destination { adopt(destination: cachedDest) }
@@ -1167,8 +1233,8 @@ private struct ComposerModelChoiceButton: View {
     /// The chip's name and mark facts (`PhoneModelPickerProjection.chip`):
     /// a pick still current, else the saved choice's, never a raw id.
     private var face: PhoneModelPickerProjection.ChipFace? {
-        PhoneModelPickerProjection.chip(pick: picked, destination: destination,
-                                        offer: snapshot, account: effectiveAccountState.value,
+        PhoneModelPickerProjection.chip(pick: picked, destination: effectiveDestination,
+                                        offer: effectiveOffer, account: effectiveAccountState.value,
                                         names: ModelNameMemory.names(for: modelFaceKey))
     }
 
@@ -1176,21 +1242,41 @@ private struct ComposerModelChoiceButton: View {
     /// guess while the reads are in flight. Its mark is the one the picker
     /// row draws, its connection label included.
     private var shown: PhoneModelPickerProjection.ChipShown? {
-        let cloudConfirmed = PhoneModelPickerProjection.cloudSelectionConfirmed(
+        let cloudConfirmed = PhoneModelPickerProjection.cloudFaceConfirmedForDisplay(
             work: effectiveWork?.value, expectsWork: destinations?.makeWorkSelection != nil
         )
         return PhoneModelPickerProjection.shownChip(
-            settled: readsSettled && cloudConfirmed, picked: picked != nil && cloudConfirmed, work: workFace, cloud: face,
+            settled: effectiveReadsSettled && cloudConfirmed, picked: picked != nil && cloudConfirmed,
+            work: workFace, cloud: face,
             remembered: rememberedFace,
-            destinationIsRemembered: destination != nil && destinationReadState == .unavailable)
+            destinationIsRemembered: effectiveDestination != nil && effectiveDestinationReadState == .unavailable)
+    }
+
+    private func ensureRetryInterest(store: LiveModelBootstrapStore, principal: NativeID) {
+        if retryInterestPrincipal == principal, retryInterestToken != nil { return }
+        releaseRetryInterest()
+        retryInterestToken = store.acquireRetryInterest(for: principal)
+        retryInterestPrincipal = principal
+    }
+
+    private func releaseRetryInterest() {
+        if let token = retryInterestToken, let principal = retryInterestPrincipal {
+            destinations?.bootstrapStore?.releaseRetryInterest(token, for: principal)
+        }
+        retryInterestToken = nil
+        retryInterestPrincipal = nil
     }
 
     /// Desktop `relayChip` `greyed`: the answering Work plan's settled read
-    /// greys it (`workRelayGreyed`).
-    private func chipGreyed(_ shown: PhoneModelPickerProjection.ChipShown?)
+    /// greys it (`chipWorkRelayGreyed`), never flashing a warning glyph over a
+    /// valid cached/active model during transient eligibility refresh blips.
+    private func chipGreyed(_ shown: PhoneModelPickerProjection.ChipShown?,
+                            hasCachedModel: Bool)
         -> PhoneModelPickerProjection.WorkRelayGreyed? {
         guard case let .work(face)? = shown else { return nil }
-        return PhoneModelPickerProjection.workRelayGreyed(face.plan, state: effectiveWork?.value)
+        return PhoneModelPickerProjection.chipWorkRelayGreyed(
+            face.plan, state: effectiveWork?.value, hasCachedModel: hasCachedModel
+        )
     }
 }
 

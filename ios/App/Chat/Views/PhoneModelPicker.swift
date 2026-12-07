@@ -165,6 +165,7 @@ struct PhoneConversationModelPicker: View {
     /// A Work pick the server saved (W4-Y2): the chip names it at once.
 
     @State private var snapshot: ManagedModelSnapshot?
+    @State private var offerReadState: PhoneModelPickerReadState
     @State private var destinationRead: PhoneModelPickerDestinationRead
     private var destination: ManagedModelDestinationSnapshot? { destinationRead.snapshot }
     private var destinationReadState: PhoneModelPickerReadState { destinationRead.state }
@@ -198,6 +199,9 @@ struct PhoneConversationModelPicker: View {
     /// blanks or re-fires 10 HTTP calls; falls back to a private instance in scripted hosts.
     @State private var work: PhoneModelPickerWorkSelection?
     @State private var workWriteTask: Task<Void, Never>?
+    @State private var retryInterestToken: UUID?
+    @State private var retryInterestPrincipal: NativeID?
+    @State private var activeForcedLoadToken: ModelPickerLifetime.Token?
     private let ownsWorkSelection: Bool
     /// Closes the sheet once a training card's confirmed write lands.
     @Environment(\.dismiss) private var dismiss
@@ -244,12 +248,29 @@ struct PhoneConversationModelPicker: View {
         let cachedEntry = principal.flatMap { store?.entry(for: $0) }
         let hydratedOffer = initialSnapshot ?? cachedEntry?.offer
         let hydratedDestination = initialDestination ?? cachedEntry?.destination
-        let hydratedDestReady = principal.map { store?.isAgentFresh($0) == true } == true
-            && cachedEntry?.destinationState == .ready && hydratedDestination != nil
+        let hydratedDestReady = cachedEntry?.isDestinationAuthoritativeForWrite == true && hydratedDestination != nil
         _snapshot = State(initialValue: hydratedOffer)
+        if let cachedEntry {
+            if cachedEntry.isOfferAuthoritativeForWrite {
+                _offerReadState = State(initialValue: .ready)
+            } else if cachedEntry.degradedDomains.contains(.offer) || cachedEntry.offerState == .failed {
+                _offerReadState = State(initialValue: .failed)
+            } else {
+                _offerReadState = State(initialValue: cachedEntry.offerState)
+            }
+        } else if actions != nil {
+            _offerReadState = State(initialValue: hydratedOffer != nil ? .ready : .loading)
+        } else {
+            _offerReadState = State(initialValue: hydratedOffer != nil ? .ready : .unavailable)
+        }
         if hydratedDestReady {
             _destinationRead = State(initialValue: PhoneModelPickerDestinationRead(
                 snapshot: hydratedDestination, state: .ready
+            ))
+        } else if cachedEntry?.degradedDomains.contains(.destination) == true
+                    || cachedEntry?.destinationState == .failed {
+            _destinationRead = State(initialValue: PhoneModelPickerDestinationRead(
+                snapshot: hydratedDestination, state: .failed
             ))
         } else {
             _destinationRead = State(initialValue: PhoneModelPickerDestinationRead(
@@ -265,14 +286,30 @@ struct PhoneConversationModelPicker: View {
         ownsWorkSelection = resolvedWork == nil && store == nil
     }
 
-    /// Whether an Atum row may be current and chosen (W4-X2 r2). With a
-    /// destination read, only its readback says what the cloud runs: while it
-    /// loads or after it fails, neither the 1.1 offer nor a cached 1.3
-    /// snapshot stands in, so the line-up is drawn read-only and unchecked and
-    /// `choose` writes nothing. A destination read the server does not offer
-    /// (`unavailable`) leaves the 1.1 offer as the authority when there is
-    /// no retained destination choice.
+    /// Whether an Atum row may be current and chosen (W4-X2 r2 + Sol r2 P1 #1).
+    /// Requires fresh, non-degraded destination authority AND fresh, non-degraded
+    /// offer authority (`isOfferAuthoritativeForWrite`) whenever an offer is
+    /// expected or cached, so a failed offer refresh keeps cached rows visible
+    /// read-only without enabling Atum writes.
     private var atumWritable: Bool {
+        if let entry = bootstrapEntry {
+            guard offerReadState != .loading else { return false }
+            if entry.offer == nil, snapshot != nil {
+                let destinationOK = entry.isDestinationAuthoritativeForWrite
+                    || (entry.destinationState == .unavailable && entry.destination == nil && destination == nil)
+                guard destinationOK,
+                      offerReadState == .ready,
+                      !entry.degradedDomains.contains(.offer),
+                      entry.offerState != .failed else { return false }
+            } else if !entry.isAtumWritable {
+                return false
+            }
+        } else {
+            let offerOK = snapshot != nil
+                ? offerReadState == .ready
+                : (actions == nil || offerReadState == .unavailable)
+            guard offerOK else { return false }
+        }
         guard destinations != nil else { return true }
         return destinationReadState == .ready || (destinationReadState == .unavailable && destination == nil)
     }
@@ -345,11 +382,29 @@ struct PhoneConversationModelPicker: View {
         destinationRead.readySnapshot?.choice(for: cloudDestination)?.source.isSubscription == true
     }
 
+    private var bootstrapEntry: LiveModelBootstrapStore.AgentEntry? {
+        guard let store = destinations?.bootstrapStore,
+              let principal = destinations?.agentPrincipal else { return nil }
+        return store.entry(for: principal)
+    }
+
+    private var hasRenderableContent: Bool {
+        !rows.isEmpty || savingRow != nil || !handoffs.isEmpty || work?.rows.isEmpty == false
+    }
+
     var body: some View {
         // One stable container: its disappearance is the picker closing, not
         // the list giving way to the training card.
         ZStack { content }
             .task { await load() }
+            .onChange(of: bootstrapEntry) { _, entry in
+                guard let entry, destinations?.isCurrent() == true, activeForcedLoadToken == nil else { return }
+                adoptBootstrapEntry(entry)
+                if hasRenderableContent {
+                    unavailable = false
+                    loadFailed = false
+                }
+            }
             .onModelPickerRefresh { await loadWork() }
             .onDisappear(perform: retire)
     }
@@ -363,7 +418,7 @@ struct PhoneConversationModelPicker: View {
                                            isSelectionCurrent: { lifetime.isCurrent(confirming.selection) },
                                            onConfirmed: { confirmed(confirming, status: $0) },
                                            onKeep: { self.confirming = nil })
-            } else if !rows.isEmpty || savingRow != nil || !handoffs.isEmpty || work?.rows.isEmpty == false {
+            } else if hasRenderableContent {
                 PhoneModelPickerList(
                     design: design,
                     matrixAccountID: actions?.matrixAccountID ?? destinations?.matrixAccountID ?? "",
@@ -375,7 +430,7 @@ struct PhoneConversationModelPicker: View {
                     saveFailed: saveFailed || workSaveFailed,
                     thinking: thinking,
                     stagedThinking: { row in
-                        guard row.source == .atum, !row.isSubscription, let snapshot else { return nil }
+                        guard atumWritable, row.source == .atum, !row.isSubscription, let snapshot else { return nil }
                         // Save of this row goes through the destination write while a
                         // subscription is the saved choice: offer only the levels it writes.
                         return PhoneModelPickerProjection.stagedThinking(snapshot, model: row.model,
@@ -447,16 +502,30 @@ struct PhoneConversationModelPicker: View {
 
         if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
            let destinations {
+            ensureRetryInterest(store: store, principal: principal)
             if work?.value == nil {
                 work = store.sharedWorkSelection(for: principal)
             }
-            if !force, let cached = store.entry(for: principal) {
+            if force {
+                activeForcedLoadToken = token
+                destinationRead.begin()
+                offerReadState = .loading
+            } else if let cached = store.entry(for: principal) {
                 adoptBootstrapEntry(cached)
             }
-            let entry = await store.bootstrap(for: principal, force: force, budget: budget)
+            defer {
+                if activeForcedLoadToken == token {
+                    activeForcedLoadToken = nil
+                }
+            }
+            var entry = await store.bootstrap(for: principal, force: force, budget: budget)
             guard lifetime.isCurrentLoad(token) else { return }
+            if activeForcedLoadToken == token {
+                activeForcedLoadToken = nil
+            }
             guard destinations.isCurrent() else {
                 destinationRead = PhoneModelPickerDestinationRead(canRead: false)
+                offerReadState = .unavailable
                 snapshot = nil
                 pickedAtum = nil
                 unavailable = true
@@ -466,8 +535,30 @@ struct PhoneConversationModelPicker: View {
                 work = store.sharedWorkSelection(for: principal)
             }
             adoptBootstrapEntry(entry)
-            if entry.offer != nil || entry.destination != nil { return }
-            unavailable = Task.isCancelled || entry.offerState == .unavailable || entry.destinationState == .unavailable
+            if hasRenderableContent { return }
+            if !force, entry.isRetrying || store.isRetrying(principal) {
+                await store.waitForPendingRetry(for: principal)
+                guard lifetime.isCurrentLoad(token) else { return }
+                guard destinations.isCurrent() else {
+                    destinationRead = PhoneModelPickerDestinationRead(canRead: false)
+                    offerReadState = .unavailable
+                    snapshot = nil
+                    pickedAtum = nil
+                    unavailable = true
+                    return
+                }
+                if let healed = store.entry(for: principal) {
+                    entry = healed
+                    adoptBootstrapEntry(healed)
+                    if hasRenderableContent { return }
+                }
+            }
+            let hasFailure = entry.offerState == .failed
+                || entry.destinationState == .failed
+                || entry.workSelectionState == .failed
+                || entry.planEligibilityState == .failed
+            unavailable = Task.isCancelled
+                || (!hasFailure && (entry.offerState == .unavailable || entry.destinationState == .unavailable))
             loadFailed = !unavailable
             return
         }
@@ -486,23 +577,57 @@ struct PhoneConversationModelPicker: View {
     }
 
     @MainActor private func adoptBootstrapEntry(_ entry: LiveModelBootstrapStore.AgentEntry) {
-        if let offer = entry.offer, offer.revision >= snapshot?.revision ?? .min {
-            apply(offer)
-        }
-        if let dest = entry.destination, entry.destinationState == .ready {
-            applyDestination(dest)
+        if let offer = entry.offer, entry.isOfferAuthoritativeForWrite {
+            if offer.revision >= snapshot?.revision ?? .min {
+                apply(offer)
+            } else {
+                offerReadState = .ready
+            }
         } else {
-            switch entry.destinationState {
-            case .failed: destinationRead.settle(.failed)
-            case .unavailable: destinationRead.settle(.unavailable)
-            case .loading: destinationRead.begin()
-            case .ready:
-                if let dest = entry.destination { applyDestination(dest) }
+            if let offer = entry.offer, offer.revision >= snapshot?.revision ?? .min {
+                // Keep cached offer visible read-only for SWR display without granting write authority.
+                ModelNameMemory.remember(offer, for: modelFaceKey)
+                snapshot = offer
+                pickedAtum = PhoneModelPickerProjection.reconciled(pickedAtum, destination: destination, offer: offer)
+                onSnapshot(offer)
+            }
+            if entry.degradedDomains.contains(.offer) || entry.offerState == .failed {
+                offerReadState = .failed
+            } else {
+                offerReadState = entry.offerState
             }
         }
-        if let confirmed = work?.value?.readySnapshot ?? (entry.workSelectionState == .ready ? entry.workSelection : nil) {
+        if let dest = entry.destination, entry.isDestinationAuthoritativeForWrite {
+            applyDestination(dest)
+        } else {
+            if let dest = entry.destination {
+                destinationRead.retainCached(dest)
+            }
+            if entry.degradedDomains.contains(.destination) || entry.destinationState == .failed {
+                destinationRead.settle(.failed)
+            } else {
+                switch entry.destinationState {
+                case .failed: destinationRead.settle(.failed)
+                case .unavailable: destinationRead.settle(.unavailable)
+                case .loading: destinationRead.begin()
+                case .ready:
+                    if let dest = entry.destination { applyDestination(dest) }
+                }
+            }
+        }
+        if let confirmed = work?.value?.readySnapshot
+            ?? (entry.isWorkSelectionAuthoritativeForWrite ? entry.workSelection : nil) {
             onWorkSelection(confirmed)
         }
+    }
+
+    @MainActor private func ensureRetryInterest(store: LiveModelBootstrapStore, principal: NativeID) {
+        if retryInterestPrincipal == principal, retryInterestToken != nil { return }
+        if let existingToken = retryInterestToken, let existingPrincipal = retryInterestPrincipal {
+            store.releaseRetryInterest(existingToken, for: existingPrincipal)
+        }
+        retryInterestToken = store.acquireRetryInterest(for: principal)
+        retryInterestPrincipal = principal
     }
 
     private func loadAccount(within budget: PhoneModelPickerRead) async {
@@ -549,11 +674,20 @@ struct PhoneConversationModelPicker: View {
     private func loadOffer(within budget: PhoneModelPickerRead, isCurrent: @escaping @MainActor () -> Bool) async
         -> AssistantModelLoadResult? {
         guard let actions else { return nil }
+        offerReadState = .loading
         let result = await budget.scoped(isCurrent: { isCurrent() && destinations?.isCurrent() != false }) {
             await actions.read()
         }
         guard isCurrent() else { return nil }
-        if case let .value(value) = result, value.revision >= snapshot?.revision ?? .min { apply(value) }
+        switch result {
+        case let .value(value):
+            if value.revision >= snapshot?.revision ?? .min { apply(value) }
+            else { offerReadState = .ready }
+        case .unavailable:
+            offerReadState = .unavailable
+        case .failed:
+            offerReadState = .failed
+        }
         return result
     }
 
@@ -766,6 +900,12 @@ struct PhoneConversationModelPicker: View {
     /// the composer chip and card.
     private func retire() {
         lifetime.retire()
+        activeForcedLoadToken = nil
+        if let token = retryInterestToken, let principal = retryInterestPrincipal {
+            destinations?.bootstrapStore?.releaseRetryInterest(token, for: principal)
+        }
+        retryInterestToken = nil
+        retryInterestPrincipal = nil
         workWriteTask?.cancel()
         workWriteTask = nil
         if ownsWorkSelection {
@@ -850,6 +990,7 @@ struct PhoneConversationModelPicker: View {
     private func apply(_ value: ManagedModelSnapshot) {
         ModelNameMemory.remember(value, for: modelFaceKey)
         snapshot = value
+        offerReadState = .ready
         pickedAtum = PhoneModelPickerProjection.reconciled(pickedAtum, destination: destination, offer: value)
         unavailable = false
         loadFailed = false
@@ -908,12 +1049,30 @@ struct PhoneModelDestinationsPicker: View {
     /// W4-Y2: the same Work selection as the composer's picker.
     @State private var work: PhoneModelPickerWorkSelection?
     @State private var workWriteTask: Task<Void, Never>?
+    @State private var retryInterestToken: UUID?
+    @State private var retryInterestPrincipal: NativeID?
+    @State private var activeForcedLoadToken: ModelPickerLifetime.Token?
+    @State private var explicitRetrySettledFailure = false
     /// Goes back to the card once a training card's confirmed write lands.
     @Environment(\.dismiss) private var dismiss
 
     private struct DestinationModelWrite: Hashable, Sendable {
         let destination: String
         let model: String
+    }
+
+    private var bootstrapEntry: LiveModelBootstrapStore.AgentEntry? {
+        guard let store = actions.bootstrapStore,
+              let principal = actions.agentPrincipal else { return nil }
+        return store.entry(for: principal)
+    }
+
+    private var destinationAuthoritativeForWrite: Bool {
+        guard destinationReadState == .ready else { return false }
+        if let entry = bootstrapEntry {
+            return entry.isDestinationAuthoritativeForWrite
+        }
+        return true
     }
 
     var body: some View {
@@ -923,7 +1082,18 @@ struct PhoneModelDestinationsPicker: View {
             .onDisappear(perform: retire)
             .phoneScreenName(design.text("desktop.atum.settings.model"))
             .task { await load() }
+            .onChange(of: bootstrapEntry) { _, entry in
+                guard let entry, actions.isCurrent(), activeForcedLoadToken == nil else { return }
+                adoptDestinationsEntry(entry, allowSilentRetryLoading: !explicitRetrySettledFailure)
+                if hasRenderableContent {
+                    explicitRetrySettledFailure = false
+                }
+            }
             .onModelPickerRefresh { await loadWork() }
+    }
+
+    private var hasRenderableContent: Bool {
+        !rows.isEmpty || savingRow != nil || !handoffs.isEmpty || work?.rows.isEmpty == false
     }
 
     private var content: some View {
@@ -933,7 +1103,7 @@ struct PhoneModelDestinationsPicker: View {
                                            isSelectionCurrent: { lifetime.isCurrent(confirming.selection) },
                                            onConfirmed: { confirmed(confirming, status: $0) },
                                            onKeep: { self.confirming = nil })
-            } else if !rows.isEmpty || savingRow != nil || !handoffs.isEmpty || work?.rows.isEmpty == false {
+            } else if hasRenderableContent {
                 PhoneModelPickerList(
                     design: design,
                     matrixAccountID: actions.matrixAccountID,
@@ -981,29 +1151,47 @@ struct PhoneModelDestinationsPicker: View {
         defer { lifetime.endLoad(token) }
         let budget = PhoneModelPickerRead()
         if let store = actions.bootstrapStore, let principal = actions.agentPrincipal {
+            ensureRetryInterest(store: store, principal: principal)
             accountState = store.accountState
             if work?.value == nil {
                 work = store.sharedWorkSelection(for: principal)
             }
-            if !force, let cached = store.entry(for: principal) {
-                if let dest = cached.destination { snapshot = dest }
-                if let cachedOffer = cached.offer { offer = .value(cachedOffer) }
-                if cached.destinationState == .ready && store.isAgentFresh(principal) {
-                    destinationReadState = .ready
+            if force {
+                explicitRetrySettledFailure = false
+                activeForcedLoadToken = token
+                destinationReadState = .loading
+                offer = nil
+            } else if let cached = store.entry(for: principal) {
+                adoptDestinationsEntry(cached, allowSilentRetryLoading: true)
+            }
+            defer {
+                if activeForcedLoadToken == token {
+                    activeForcedLoadToken = nil
                 }
             }
-            let entry = await store.bootstrap(for: principal, force: force, budget: budget)
+            var entry = await store.bootstrap(for: principal, force: force, budget: budget)
             guard lifetime.isCurrentLoad(token) else { return }
+            if activeForcedLoadToken == token {
+                activeForcedLoadToken = nil
+            }
             if actions.isCurrent() {
-                if let dest = entry.destination { snapshot = dest }
-                destinationReadState = entry.destinationState
-                if let loadedOffer = entry.offer {
-                    ModelNameMemory.remember(loadedOffer, for: actions.faceKey)
-                    offer = .value(loadedOffer)
-                } else if entry.offerState == .failed {
-                    offer = .failed
-                } else if entry.offerState == .unavailable {
-                    offer = .unavailable
+                adoptDestinationsEntry(entry, allowSilentRetryLoading: !force)
+                if force, !hasRenderableContent, destinationReadState == .failed {
+                    explicitRetrySettledFailure = true
+                } else if hasRenderableContent {
+                    explicitRetrySettledFailure = false
+                }
+                if !hasRenderableContent, !force, entry.isRetrying || store.isRetrying(principal) {
+                    destinationReadState = .loading
+                    await store.waitForPendingRetry(for: principal)
+                    guard lifetime.isCurrentLoad(token) else { return }
+                    guard actions.isCurrent() else {
+                        destinationReadState = .unavailable
+                        snapshot = nil
+                        return
+                    }
+                    if let healed = store.entry(for: principal) { entry = healed }
+                    adoptDestinationsEntry(entry, allowSilentRetryLoading: false)
                 }
             } else {
                 destinationReadState = .unavailable
@@ -1028,6 +1216,40 @@ struct PhoneModelDestinationsPicker: View {
             }
         }
         _ = await (accountLoad, offerLoad, workLoad)
+    }
+
+    @MainActor private func adoptDestinationsEntry(_ entry: LiveModelBootstrapStore.AgentEntry,
+                                                   allowSilentRetryLoading: Bool) {
+        if let dest = entry.destination, dest.revision >= snapshot?.revision ?? .min {
+            snapshot = dest
+        }
+        if let loadedOffer = entry.offer {
+            ModelNameMemory.remember(loadedOffer, for: actions.faceKey)
+            if entry.isOfferAuthoritativeForWrite {
+                offer = .value(loadedOffer)
+            } else if entry.degradedDomains.contains(.offer) || entry.offerState == .failed {
+                offer = .failed
+            } else {
+                offer = nil
+            }
+        } else if entry.degradedDomains.contains(.offer) || entry.offerState == .failed {
+            offer = .failed
+        } else if entry.offerState == .unavailable {
+            offer = .unavailable
+        }
+        destinationReadState = entry.cardDestinationReadState(
+            hasRenderableContent: hasRenderableContent,
+            allowSilentRetryLoading: allowSilentRetryLoading
+        )
+    }
+
+    @MainActor private func ensureRetryInterest(store: LiveModelBootstrapStore, principal: NativeID) {
+        if retryInterestPrincipal == principal, retryInterestToken != nil { return }
+        if let existingToken = retryInterestToken, let existingPrincipal = retryInterestPrincipal {
+            store.releaseRetryInterest(existingToken, for: existingPrincipal)
+        }
+        retryInterestToken = store.acquireRetryInterest(for: principal)
+        retryInterestPrincipal = principal
     }
 
     private func loadWork(within budget: PhoneModelPickerRead = PhoneModelPickerRead()) async {
@@ -1082,7 +1304,11 @@ struct PhoneModelDestinationsPicker: View {
         Task { @MainActor in
             await loadWork()
             guard actions.isCurrent(), cloudSelectionConfirmed, let snapshot else { return }
-            let offer: ManagedModelSnapshot? = if case let .value(value)? = self.offer { value } else { nil }
+            let offer: ManagedModelSnapshot? = if case let .value(value)? = self.offer {
+                value
+            } else {
+                bootstrapEntry?.offer
+            }
             ModelNameMemory.rememberCloudChoice(destination: snapshot, offer: offer, account: account, for: actions.faceKey)
         }
     }
@@ -1110,12 +1336,12 @@ struct PhoneModelDestinationsPicker: View {
         let atum = snapshot.map {
             PhoneModelPickerProjection.destination($0, destination: destination,
                                                    cloudEligibleAliases: cloudEligibleAliases,
-                                                   destinationReady: destinationReadState == .ready,
+                                                   destinationReady: destinationAuthoritativeForWrite,
                                                    names: names)
         } ?? []
         let rows = atum + PhoneModelPickerProjection.subscriptions(
             snapshot, destination: destination, account: account,
-            destinationReady: destinationReadState == .ready,
+            destinationReady: destinationAuthoritativeForWrite,
             cloudSelectionConfirmed: cloudSelectionConfirmed
         )
         if destination.isCloud, !cloudSelectionConfirmed {
@@ -1127,19 +1353,28 @@ struct PhoneModelDestinationsPicker: View {
     /// The offer's names over the ones an earlier read left (never built-in ones).
     private var names: ManagedModelNames {
         let cached = ModelNameMemory.names(for: actions.faceKey)
-        guard case let .value(value)? = offer else { return cached }
-        return ManagedModelNames(offer: value, cached: cached.all)
+        if case let .value(value)? = offer {
+            return ManagedModelNames(offer: value, cached: cached.all)
+        }
+        if let staleOffer = bootstrapEntry?.offer {
+            return ManagedModelNames(offer: staleOffer, cached: cached.all)
+        }
+        return cached
     }
 
     private var cloudEligibleAliases: Set<String> {
-        guard destinationReadState == .ready, case let .value(value)? = offer else { return [] }
+        guard destinationAuthoritativeForWrite else { return [] }
+        if let entry = bootstrapEntry {
+            return entry.authoritativeCloudEligibleAliases
+        }
+        guard case let .value(value)? = offer else { return [] }
         return Set(value.models.lazy.filter { $0.eligibility == .ready }.map(\.alias))
     }
 
     private func choose(_ row: PhoneModelPickerProjection.Row) {
         guard workSaving == nil else { return }
         if row.isSubscription { return chooseSubscription(row) }
-        guard savingRowID == nil, destinationReadState == .ready, let snapshot,
+        guard savingRowID == nil, destinationAuthoritativeForWrite, let snapshot,
               !row.namePending, row.source == .atum,
               rows.contains(where: { $0.stableID == row.stableID && $0.selectable && !$0.selected }) else { return }
         savingRow = row
@@ -1172,7 +1407,7 @@ struct PhoneModelDestinationsPicker: View {
     /// The same 1.4 / 1.5 cloud write as the composer's picker, behind the
     /// same training-off gate for a ChatGPT pick.
     private func chooseSubscription(_ row: PhoneModelPickerProjection.Row) {
-        guard savingRowID == nil, destinationReadState == .ready, let snapshot, actions.subscriptions?.save != nil,
+        guard savingRowID == nil, destinationAuthoritativeForWrite, let snapshot, actions.subscriptions?.save != nil,
               PhoneModelPickerProjection.canSelectSubscription(
                   row, snapshot: snapshot, account: account,
                   cloudSelectionConfirmed: cloudSelectionConfirmed) != nil else { return }
@@ -1214,6 +1449,13 @@ struct PhoneModelDestinationsPicker: View {
 
     private func retire() {
         lifetime.retire()
+        activeForcedLoadToken = nil
+        explicitRetrySettledFailure = false
+        if let token = retryInterestToken, let principal = retryInterestPrincipal {
+            actions.bootstrapStore?.releaseRetryInterest(token, for: principal)
+        }
+        retryInterestToken = nil
+        retryInterestPrincipal = nil
         workWriteTask?.cancel()
         workWriteTask = nil
         if actions.bootstrapStore == nil {
@@ -1228,7 +1470,7 @@ struct PhoneModelDestinationsPicker: View {
 
     private func writeSubscription(_ row: PhoneModelPickerProjection.Row, consent: ChatGPTTrainingConsent?,
                                    selection: ModelPickerLifetime.Token, closesOnSave: Bool = false) {
-        guard lifetime.isCurrent(selection), destinationReadState == .ready,
+        guard lifetime.isCurrent(selection), destinationAuthoritativeForWrite,
               let snapshot, let save = actions.subscriptions?.save,
               row.source != .chatGPTPlan || consent != nil,
               let effort = PhoneModelPickerProjection.canSelectSubscription(

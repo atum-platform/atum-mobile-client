@@ -146,14 +146,16 @@ public struct RosterPreview: Equatable, Sendable {
     }
 
     public func invalidates(_ identity: Identity, in roomID: String) -> Bool {
-        identity.senderID.map(ignored.contains) == true
-            || !identity.backingEventIDs.isDisjoint(with: redactions[roomID] ?? [])
+        let roomRedactions = redactions[roomID] ?? []
+        return identity.senderID.map(ignored.contains) == true
+            || (!roomRedactions.isEmpty && identity.backingEventIDs.isEmpty)
+            || !identity.backingEventIDs.isDisjoint(with: roomRedactions)
     }
 
     public mutating func recordRedactions(_ ids: Set<String>, in roomID: String) {
         guard !ids.isEmpty else { return }
         redactions[roomID, default: []].formUnion(ids)
-        if let identity = identities[roomID], !identity.backingEventIDs.isDisjoint(with: ids) {
+        if let identity = identities[roomID], invalidates(identity, in: roomID) {
             evictRetained(for: roomID)
         }
     }
@@ -230,7 +232,8 @@ public struct RosterPreview: Equatable, Sendable {
                 if entry.preview.senderName == nil || raw.preview.sendState != entry.preview.sendState { return raw }
                 return Entry(entry.preview, backingEventIDs: raw.backingEventIDs, isLocalEcho: entry.isLocalEcho)
             }
-            guard emptyStates[roomID]?.clearsCachedPreview != true || !entry.backingEventIDs.isEmpty else { return nil }
+            guard !entry.backingEventIDs.isEmpty
+                    || (emptyStates[roomID]?.clearsCachedPreview != true && redactedIDs.isEmpty) else { return nil }
             if entry.backingEventIDs.isEmpty, !entry.isLocalEcho, let identity = identities[roomID],
                identity.senderID == entry.preview.senderID, identity.timestamp == entry.timestamp {
                 guard !invalidates(identity, in: roomID) else { return nil }
@@ -242,16 +245,17 @@ public struct RosterPreview: Equatable, Sendable {
         // A validated summary has the timeline identity. Otherwise prefer
         // the timeline on a tie because it may carry better redaction evidence.
         let remote = requiresRawValidation ? nativeRemote ?? rawRemote : latest(nativeRemote, rawRemote)
-        let live = remote ?? (reachesStart ? nil : retained[roomID])
+        // A reset can temporarily produce an empty window even
+        // after pagination reached the start. Only invalidation clears the
+        // last verified event; redaction/ignore above already evicted it.
+        let live = remote ?? retained[roomID]
         if let live {
             if live != retained[roomID] {
                 retained[roomID] = live
                 identities[roomID] = live.identity
             }
             emptyStates[roomID] = nil
-        } else if reachesStart {
-            retained[roomID] = nil
-            identities[roomID] = nil
+        } else if reachesStart, identities[roomID] == nil, emptyStates[roomID] != .invalidated {
             emptyStates[roomID] = .confirmedEmpty
         }
 
@@ -259,7 +263,7 @@ public struct RosterPreview: Equatable, Sendable {
         let nativeLocal = nativeEntry.flatMap { $0.isLocalEcho ? $0 : nil }
         if let localEcho = requiresRawValidation ? nativeLocal ?? rawLocal : latest(nativeLocal, rawLocal),
            (localEcho.timestamp ?? 0) >= (live?.timestamp ?? 0) {
-            return .init(entry: localEcho, state: .resolved, stateWithoutLocalEcho: emptyState,
+            return .init(entry: localEcho, state: .resolved, stateWithoutLocalEcho: live == nil ? emptyState : .resolved,
                          isRetained: false, needsBackfill: false)
         }
         if let live {

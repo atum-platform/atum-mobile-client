@@ -91,7 +91,7 @@ struct AccountSettingsDetail: View {
     /// Settings › Drive: the very keys the Drive toolbar's view menu writes
     /// (`DriveScreen.swift` `storedLayout`/`storedGroupBy`), so either place
     /// changes both.
-    @AppStorage(DriveLayout.storageKey) private var driveLayout = DriveLayout.icons.rawValue
+    @AppStorage(DriveLayout.storageKey) private var driveLayout = DriveLayout.fallback.rawValue
     @AppStorage(DriveGroupBy.storageKey) private var driveGroupBy = DriveGroupBy.none.rawValue
 
     var body: some View {

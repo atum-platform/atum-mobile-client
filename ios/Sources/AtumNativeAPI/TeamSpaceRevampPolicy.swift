@@ -224,3 +224,27 @@ public struct CompanyChannelOpenState: Equatable, Sendable {
         opening == Target(companyID: companyID ?? "", roomID: roomID)
     }
 }
+
+// MARK: Chat home quick access (UI-TEAMSPACE-REVAMP, REQ-MOBILE-TEAMSPACE-REVAMP-01)
+
+/// The rows at the top of the Chat page, above Channels (Mattermost Mobile's Threads row,
+/// desktop's `TeamSpaceSidebarRow` entries and its title-bar Activity button).
+public enum TeamSpaceQuickAccessEntry: String, CaseIterable, Sendable {
+    case activity, threads, saved
+}
+
+public enum TeamSpaceQuickAccess {
+    /// Activity leads and is there whenever a company is open (desktop draws its Activity
+    /// button for every open company, `team-space/activity-button.tsx`), so the first row
+    /// never moves while Threads and Saved arrive. Threads and Saved follow in desktop's
+    /// order once there is something to open (`TeamSpaceSidebarEntries`).
+    public static func entries(companyOpen: Bool, threads: Int, threadsAvailable: Bool,
+                               saved: Int) -> [TeamSpaceQuickAccessEntry] {
+        guard companyOpen else { return [] }
+        let shown = TeamSpaceSidebarEntries(threads: threads, saved: saved, drafts: 0)
+        var entries: [TeamSpaceQuickAccessEntry] = [.activity]
+        if shown.threads, threadsAvailable { entries.append(.threads) }
+        if shown.saved { entries.append(.saved) }
+        return entries
+    }
+}

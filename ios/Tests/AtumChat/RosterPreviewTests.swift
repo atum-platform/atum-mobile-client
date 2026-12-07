@@ -129,9 +129,8 @@ final class RosterPreviewTests: XCTestCase {
         XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init()).entry)
     }
 
-    func testReachingRoomCreateEvictsPreviewAndKeepsTheFounderRoomEmpty() {
+    func testReachingRoomCreateKeepsANewFounderRoomEmpty() {
         var policy = RosterPreview()
-        _ = policy.resolve(roomID: room, joined: true, window: .init(candidates: [message("$prev")]))
         let createAtStart = RosterPreview.Window(reachesStart: true)
         let founder = policy.resolve(roomID: room, joined: true, window: createAtStart)
         XCTAssertNil(founder.preview.text)
@@ -237,7 +236,7 @@ final class RosterPreviewTests: XCTestCase {
                        original.entry)
     }
 
-    func testOpeningARoomCanRecoverPreviewOrConfirmEmptyHistory() {
+    func testOpeningARoomCanRecoverPreviewAndRedactionCanClearIt() {
         var policy = RosterPreview()
         XCTAssertTrue(policy.resolve(roomID: room, joined: true, window: .init()).needsBackfill)
         let recovered = message("$recovered")
@@ -246,7 +245,7 @@ final class RosterPreviewTests: XCTestCase {
         XCTAssertEqual(result.entry, recovered.entry)
         XCTAssertFalse(result.needsBackfill)
         XCTAssertTrue(policy.resolve(roomID: room, joined: true, window: .init()).isRetained)
-        let emptyOpenWindow = RosterPreview.Window(reachesStart: true)
+        let emptyOpenWindow = RosterPreview.Window(redactedIDs: ["$recovered"], reachesStart: true)
         let empty = policy.resolve(roomID: room, joined: true, window: .init(), openWindow: emptyOpenWindow)
         XCTAssertNil(empty.entry)
         XCTAssertFalse(empty.needsBackfill)
@@ -307,8 +306,35 @@ final class RosterPreviewTests: XCTestCase {
 
         var empty = RosterPreview()
         empty.restoreCachedIdentity(identity, for: room)
+        XCTAssertEqual(empty.resolve(roomID: room, joined: true, window: .init(reachesStart: true)).state, .unresolved)
+        XCTAssertEqual(empty.resolve(roomID: room, joined: true, window: .init()).state, .unresolved)
+        empty.removeRoom(room)
         XCTAssertEqual(empty.resolve(roomID: room, joined: true, window: .init(reachesStart: true)).state, .confirmedEmpty)
-        XCTAssertEqual(empty.resolve(roomID: room, joined: true, window: .init()).state, .confirmedEmpty)
+    }
+
+    func testReconnectKeepsPreviewAcrossEmptyWindowsButRedactionWalksBack() {
+        let older = message("$older", "Before", time: 10)
+        let latest = message("$latest", "After", time: 20)
+        var policy = RosterPreview()
+        _ = policy.resolve(roomID: room, joined: true, window: .init(candidates: [older, latest]))
+        for window: RosterPreview.Window in [.init(reachesStart: true), .init()] {
+            let retained = policy.resolve(roomID: room, joined: true, window: window, native: .awaitingEvent)
+            XCTAssertEqual(retained.entry, latest.entry)
+        }
+        let walkback = policy.resolve(roomID: room, joined: true, window: .init(candidates: [older, latest],
+                                             redactedIDs: ["$latest"], reachesStart: true))
+        XCTAssertEqual(walkback.entry, older.entry)
+        XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: .init(candidates: [latest])).entry,
+                       older.entry)
+    }
+
+    func testUnidentifiedCachedPreviewCannotSurviveRoomRedaction() {
+        var policy = RosterPreview()
+        let legacy = RosterPreview.Identity(senderID: nil, backingEventIDs: [])
+        policy.restoreCachedIdentity(legacy, for: room)
+        policy.recordRedactions(["$redacted"], in: room)
+        XCTAssertTrue(policy.invalidates(legacy, in: room))
+        XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: .init()).state, .invalidated)
     }
 
     func testNativeNoneDefersToRustAndTypedCandidatesResolveWithoutAppPagination() {
@@ -331,7 +357,7 @@ final class RosterPreviewTests: XCTestCase {
         let result = policy.resolve(roomID: room, joined: true, window: .init(),
                                     native: .init(candidate: local, requiresRawValidation: false))
         XCTAssertEqual(result.entry, local.entry)
-        XCTAssertEqual(result.stateWithoutLocalEcho, .unresolved)
+        XCTAssertEqual(result.stateWithoutLocalEcho, .resolved)
         XCTAssertNotEqual(policy.retainedEntry(for: room), local.entry)
     }
 

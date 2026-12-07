@@ -208,24 +208,6 @@ class TranscriptUITestCase: AtumUITestCase {
         return element.frame.maxY <= top - 8
     }
 
-    /// Team Space's view menu button (Chat · Board, Board · List, Mine). Its
-    /// value says what is chosen: the page, then the board's view and Mine.
-    @MainActor func companyViewMenu(_ app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(identifier: "company.pages").firstMatch
-    }
-
-    /// Opens the view menu and returns its item, by identifier, else by name
-    /// (a menu row can lose a SwiftUI identifier).
-    @MainActor func companyViewMenuItem(_ app: XCUIApplication, id: String, name: String) -> XCUIElement {
-        let menu = companyViewMenu(app)
-        if menu.waitForExistence(timeout: 5) { menu.tap() }
-        let byID = app.buttons.matching(identifier: id).firstMatch
-        if byID.waitForExistence(timeout: 2) { return byID }
-        let switchByID = app.switches.matching(identifier: id).firstMatch
-        if switchByID.exists { return switchByID }
-        return app.switches[name].exists ? app.switches[name] : app.buttons[name]
-    }
-
     /// The chat panel's scrolling list (`ChatInfoHome`, a system inset-grouped
     /// `List` since UX polish P2): a collection view inside `info.sheet`. A list
     /// builds only the rows on screen, so a row below the fold exists only once

@@ -57,9 +57,13 @@ final class AppStoreCaptureUITests: AtumUITestCase {
     @MainActor
     func testDrive() throws {
         let app = try launchCapture(.homeRoster, extra: ["-AtumScriptedDrive", "-AtumDebugDrive"])
-        XCTAssertTrue(element(app, "drive.grid").waitForExistence(timeout: 20))
-        let file = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Q3 board report.pdf"))
-        waitFor(file.firstMatch)
+        let list = element(app, "drive.list")
+        XCTAssertTrue(list.waitForExistence(timeout: 20))
+        let file = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Q3 board report.pdf")).firstMatch
+        for _ in 0 ..< 4 where !(file.exists && file.isHittable) {
+            list.swipeUp()
+        }
+        waitFor(file)
         capture("06-drive")
     }
 

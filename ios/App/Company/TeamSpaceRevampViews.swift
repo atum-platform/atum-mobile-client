@@ -236,5 +236,5 @@ struct CompanyChannelFailedRow: View {
 
 // MARK: Board views
 
-// Board · List and Mine (desktop `company-board.tsx` header) are in the Team
-// Space bar's view menu (`TeamSpaceScreen.viewMenu`, P6).
+// Board · List and Mine (desktop `company-board.tsx` header) are the Board
+// page's own toolbar (`CompanyBoardPage.toolbar`, UI-TEAMSPACE-REVAMP).

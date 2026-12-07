@@ -36,6 +36,10 @@ public struct PhoneModelPickerWorkSelectionState: Equatable, Sendable {
 
     public fileprivate(set) var snapshot: WorkModelSelectionSnapshot?
     public fileprivate(set) var readState: PhoneModelPickerReadState = .unavailable
+    /// True when `snapshot` is a preserved SWR cache entry whose most recent
+    /// refresh failed (keeping display stable while strict write confirmation
+    /// and `readySnapshot` fail closed until a fresh readback succeeds).
+    public fileprivate(set) var isSelectionStale: Bool = false
     public fileprivate(set) var saveState: SaveState = .idle
     public fileprivate(set) var planEligibility: WorkPlanEligibilitySnapshot?
     /// Each selectable plan's Macs from the owner's Work subscription read
@@ -48,23 +52,30 @@ public struct PhoneModelPickerWorkSelectionState: Equatable, Sendable {
     /// The plan-eligibility read's own state: the phone's counterpart of the
     /// desktop's `readAgentPlans` settling (pending, a value, or `null`).
     public fileprivate(set) var eligibilityState: PhoneModelPickerReadState = .unavailable
+    /// True when `planEligibility` is a preserved SWR cache entry whose most
+    /// recent refresh failed (keeping display/greyed stable while write
+    /// eligibility fails closed).
+    public fileprivate(set) var isEligibilityDegraded: Bool = false
+    /// Plans whose most recent machine refresh failed transiently while
+    /// preserving cached machine rows.
+    public fileprivate(set) var degradedMachinePlans: Set<AccountPlan> = []
 
     /// True when showing a preserved eligibility snapshot after a failed refresh.
     public var isEligibilityStale: Bool {
-        planEligibility != nil && eligibilityState == .failed
+        planEligibility != nil && (eligibilityState == .failed || isEligibilityDegraded)
     }
 
     /// Plans whose latest machine refresh failed (last verified machines preserved).
     public var failedMachinePlans: Set<AccountPlan> {
-        Set(planMachineStates.compactMap { $0.value == .failed ? $0.key : nil })
+        Set(planMachineStates.compactMap { $0.value == .failed ? $0.key : nil }).union(degradedMachinePlans)
     }
 
     public var readySnapshot: WorkModelSelectionSnapshot? {
-        readState == .ready ? snapshot : nil
+        readState == .ready && !isSelectionStale ? snapshot : nil
     }
 
     public var eligibility: WorkModelEligibility {
-        guard eligibilityState == .ready, planEligibility != nil else { return .unknown }
+        guard eligibilityState == .ready, !isEligibilityDegraded, planEligibility != nil else { return .unknown }
         return .known(Set(selectableModels.map(\.choice)))
     }
 
@@ -256,30 +267,44 @@ public final class PhoneModelPickerWorkSelection {
     /// or Slice 3B's single-call `model-bootstrap` response) without wiping newer local state.
     public func applyBootstrap(selection: WorkModelSelectionSnapshot?,
                                selectionState: PhoneModelPickerReadState,
+                               selectionDegraded: Bool = false,
                                eligibility: WorkPlanEligibilitySnapshot?,
                                eligibilityState: PhoneModelPickerReadState,
+                               eligibilityDegraded: Bool = false,
                                machines: [AccountPlan: [WorkPlanMachine]],
-                               machineStates: [AccountPlan: PhoneModelPickerReadState]) {
+                               machineStates: [AccountPlan: PhoneModelPickerReadState],
+                               degradedMachinePlans: Set<AccountPlan> = []) {
         guard scopeIsCurrent else { return }
         if case .saving = state.saveState { return }
         if let selection, accepts(selection) {
             state.snapshot = selection
             state.readState = selectionState
+            state.isSelectionStale = selectionDegraded || selectionState == .failed
         } else if selection == nil, selectionState == .unavailable {
             state.snapshot = nil
             state.readState = .unavailable
+            state.isSelectionStale = false
         } else if selection == nil, state.snapshot == nil {
             state.readState = selectionState
-        } else if selectionState == .failed {
-            state.readState = .failed
+            state.isSelectionStale = false
+        } else if selectionState == .failed || selectionDegraded {
+            if selectionState == .failed {
+                state.readState = .failed
+            }
+            state.isSelectionStale = state.snapshot != nil
         }
         if let eligibility {
             state.planEligibility = eligibility
             state.eligibilityState = eligibilityState
-        } else if eligibilityState == .failed {
-            state.eligibilityState = .failed
+            state.isEligibilityDegraded = eligibilityDegraded || eligibilityState == .failed
+        } else if eligibilityState == .failed || eligibilityDegraded {
+            if eligibilityState == .failed {
+                state.eligibilityState = .failed
+            }
+            state.isEligibilityDegraded = state.planEligibility != nil
         } else if state.planEligibility == nil {
             state.eligibilityState = eligibilityState
+            state.isEligibilityDegraded = false
         }
         if !machines.isEmpty || eligibility != nil {
             for (plan, list) in machines {
@@ -288,17 +313,20 @@ public final class PhoneModelPickerWorkSelection {
             for (plan, status) in machineStates {
                 state.planMachineStates[plan] = status
             }
+            state.degradedMachinePlans = degradedMachinePlans
             if let eligibility {
                 let selectable = Set(eligibility.plans.compactMap {
                     $0.status == .selectable ? AccountPlan(rawValue: $0.plan) : nil
                 })
                 state.planMachines = state.planMachines.filter { selectable.contains($0.key) }
                 state.planMachineStates = state.planMachineStates.filter { selectable.contains($0.key) }
+                state.degradedMachinePlans = state.degradedMachinePlans.filter { selectable.contains($0) }
             }
         } else {
             for (plan, status) in machineStates {
                 state.planMachineStates[plan] = status
             }
+            state.degradedMachinePlans = degradedMachinePlans
         }
     }
 
@@ -323,12 +351,14 @@ public final class PhoneModelPickerWorkSelection {
             efforts: preservedEfforts
         )
         let targetReadState: PhoneModelPickerReadState = confirmed ? .ready : .unavailable
-        if state.saveState == .idle, state.readState == targetReadState, state.snapshot == reconciled {
+        if state.saveState == .idle, state.readState == targetReadState, !state.isSelectionStale,
+           state.snapshot == reconciled {
             return
         }
         generation &+= 1
         state.snapshot = reconciled
         state.readState = targetReadState
+        state.isSelectionStale = false
         state.saveState = .idle
     }
 
@@ -339,6 +369,7 @@ public final class PhoneModelPickerWorkSelection {
         if case .saving = state.saveState { return }
         generation &+= 1
         state.readState = .unavailable
+        state.isSelectionStale = false
     }
 
     public func save(_ choice: WorkModelSelection,
@@ -440,6 +471,7 @@ public final class PhoneModelPickerWorkSelection {
                 }
                 state.snapshot = reconciled
                 state.readState = .ready
+                state.isSelectionStale = false
                 onSaveCompleted?(reconciled, current)
                 return
             }
@@ -484,6 +516,7 @@ public final class PhoneModelPickerWorkSelection {
         -> WorkModelSelectionSnapshot? {
         guard isCurrent(), !Task.isCancelled else { return nil }
         let previousReadState = state.readState
+        let previousSelectionStale = state.isSelectionStale
         state.readState = .loading
         let answer = await budget.withinSource {
             try? await self.readSelection(isCurrent)
@@ -491,18 +524,22 @@ public final class PhoneModelPickerWorkSelection {
         guard isCurrent() else { return nil }
         guard !Task.isCancelled else {
             state.readState = .unavailable
+            state.isSelectionStale = false
             return nil
         }
         guard let snapshot = answer else {
             state.readState = .failed
+            state.isSelectionStale = state.snapshot != nil
             return nil
         }
         guard accepts(snapshot) else {
-            state.readState = previousReadState == .ready ? .ready : .failed
+            state.readState = previousReadState == .ready && !previousSelectionStale ? .ready : .failed
+            state.isSelectionStale = state.readState != .ready && state.snapshot != nil
             return nil
         }
         state.snapshot = snapshot
         state.readState = .ready
+        state.isSelectionStale = false
         return snapshot
     }
 
@@ -518,15 +555,18 @@ public final class PhoneModelPickerWorkSelection {
         guard isCurrent() else { return }
         guard !Task.isCancelled else {
             state.eligibilityState = .unavailable
+            state.isEligibilityDegraded = false
             return
         }
         if let answer {
             state.planEligibility = answer
             state.eligibilityState = .ready
+            state.isEligibilityDegraded = false
         } else {
             // Preserve the last verified eligibility snapshot on transient refresh failure
             // while surfacing explicit `.failed` status (never error-as-empty).
             state.eligibilityState = .failed
+            state.isEligibilityDegraded = state.planEligibility != nil
         }
         if machines { await refreshMachines(for: answer, within: budget, isCurrent: isCurrent) }
     }
@@ -541,6 +581,7 @@ public final class PhoneModelPickerWorkSelection {
         guard let eligibility else {
             for plan in state.planMachines.keys {
                 state.planMachineStates[plan] = .failed
+                state.degradedMachinePlans.insert(plan)
             }
             return
         }
@@ -567,18 +608,22 @@ public final class PhoneModelPickerWorkSelection {
         let selectableSet = Set(plans)
         var nextMachines = state.planMachines.filter { selectableSet.contains($0.key) }
         var nextStates = state.planMachineStates.filter { selectableSet.contains($0.key) }
+        var nextDegraded = state.degradedMachinePlans.filter { selectableSet.contains($0) }
         for (plan, answer) in results {
             if let answer {
                 nextMachines[plan] = answer
                 nextStates[plan] = .ready
+                nextDegraded.remove(plan)
             } else {
                 // Keep the last verified machine snapshot on transient failure,
                 // and mark this plan's read state explicitly as failed.
                 nextStates[plan] = .failed
+                nextDegraded.insert(plan)
             }
         }
         state.planMachines = nextMachines
         state.planMachineStates = nextStates
+        state.degradedMachinePlans = nextDegraded
     }
 
     private func readMachinesForPlan(_ plan: AccountPlan, within budget: PhoneModelPickerRead,
