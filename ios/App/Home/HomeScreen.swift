@@ -124,6 +124,11 @@ struct HomeRow: Identifiable, Equatable {
         self.preview = preview ?? RowPreview.Display(prefix: .none, value: .empty, sendState: .sent)
         self.latestEventAt = latestEventAt
         self.latestWasDeliveryNotice = latestWasDeliveryNotice
+        // An agent row's routine background activity draws no quiet dot,
+        // bold name, "new messages" label or Unread-filter match
+        // (REQ-AGENT-GRAY-DOT-REMOVE-01); the kind decides, not each caller.
+        var badgeInput = badgeInput
+        badgeInput.isAgent = kind.isAssistant
         self.badgeInput = badgeInput
         self.isPinned = isPinned
         self.isMuted = isMuted
