@@ -175,11 +175,10 @@ struct VoiceCaptureOverlay: View {
     }
 }
 
-/// The overlay's one accessibility element. While recording it is a button
-/// whose activate stops; after the stop it is a different, plain element that
-/// only announces saving or sent. Toggling the trait on one element is not
-/// enough: `accessibilityAddTraits([])` after `.isButton` leaves XCTest and
-/// VoiceOver with a button, so the two phases are two branches.
+/// The overlay's one accessibility element. Uses `.accessibilityRepresentation`
+/// so iOS 26 completely replaces the visual subtree (timer, captions, mic) with
+/// a single control: a `Button` while recording whose activate stops, and a
+/// plain element after the stop that announces saving or sent without `.isButton`.
 private struct OverlayAccessibility: ViewModifier {
     let isRecording: Bool
     let label: String
@@ -187,21 +186,21 @@ private struct OverlayAccessibility: ViewModifier {
     let stop: @MainActor () -> Void
 
     func body(content: Content) -> some View {
-        if isRecording {
-            content
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
-                .accessibilityHint(hint)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { stop() }
-                .accessibilityIdentifier("capture.overlay")
-        } else {
-            content
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
-                .accessibilityRemoveTraits(.isButton)
-                .accessibilityIdentifier("capture.overlay")
-        }
+        content
+            .accessibilityRepresentation {
+                if isRecording {
+                    Button(label) { stop() }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityHint(hint)
+                        .accessibilityIdentifier("capture.overlay")
+                } else {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityElement()
+                        .accessibilityLabel(label)
+                        .accessibilityIdentifier("capture.overlay")
+                }
+            }
     }
 }
 
