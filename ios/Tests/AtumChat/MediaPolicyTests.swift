@@ -96,10 +96,10 @@ final class MediaPolicyTests: XCTestCase {
     }
 
     /// Slice 2: a drop or paste closes exactly where the `+` offers no Photos
-    /// or Files: a closed-files room, a read-only room, a hidden composer and
-    /// an app chat (its `+` holds the app's own actions).
+    /// or Files: a closed-files room, a read-only room and a hidden composer.
+    /// App chats take media like every other kind (REQ-COMPOSER-UNIFIED-PLUS-01).
     func testDropAndPasteAttachmentsCloseByThePlusButtonsRoomRules() {
-        for kind: RoomKind in [.person, .group, .assistant] {
+        for kind in RoomKind.allCases {
             XCTAssertFalse(MediaAttachmentIntakePolicy.attachmentsClosed(
                 kind: kind, hasClosedReason: false, isReadOnly: false, isComposerHidden: false), "\(kind)")
             XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
@@ -109,8 +109,6 @@ final class MediaPolicyTests: XCTestCase {
             XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
                 kind: kind, hasClosedReason: false, isReadOnly: false, isComposerHidden: true))
         }
-        XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
-            kind: .appBot, hasClosedReason: false, isReadOnly: false, isComposerHidden: false))
     }
 
     /// Slice 2: the drop target lights for a drag with one attachable item,

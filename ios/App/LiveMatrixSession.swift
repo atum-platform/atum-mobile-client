@@ -397,6 +397,9 @@ final class LiveMatrixSession {
     /// failed (offline mode, §2.8). `SessionLifecycle` already wakes every
     /// send queue then; the app uses it to resume an open chat's paging.
     var onSyncRecovered: (() -> Void)?
+    /// Called on the main actor whenever `isSyncHealthy` transitions between
+    /// healthy online sync and offline/degraded/recovering state.
+    var onSyncHealthChanged: ((Bool) -> Void)?
     /// Called on the main actor on each return from the background (B30:
     /// agents, apps, Store and wallet refresh then).
     var onForegroundReturn: (() -> Void)?
@@ -452,6 +455,7 @@ final class LiveMatrixSession {
     private var latestRoomPublication: UInt64 = 0
     private var roomListMaximum: UInt32?
     private var roomListIsSyncing = false
+    private var lastReportedSyncHealthy = false
     private var publishedRoomIDs: Set<String>?
     private var confirmedRosterExits = Set<String>()
     private var rosterDisplaySuspended = false
@@ -477,6 +481,7 @@ final class LiveMatrixSession {
         for row in cachedRoster {
             guard row.kind != .invitation, let roomID = row.previewRoomKey, roomID.hasPrefix("!") else { continue }
             cachedRosterRoomIDs.insert(roomID)
+            guard !row.hasOwnFirstRunGreetingSeedPreview(accountID: runtime.ticket.session.userID) else { continue }
             if let identity = row.previewIdentity {
                 rosterPreviews.restoreCachedIdentity(identity, for: roomID)
             } else if row.hasSemanticPreview, row.latestEventAt != nil {
@@ -499,6 +504,12 @@ final class LiveMatrixSession {
     /// room. Offline still counts: the timeline shows the SDK's cache and
     /// sends wait in its queue (B9).
     var isReady: Bool { syncService != nil && roomList != nil }
+
+    /// True only while sync is actively running without a transport or session
+    /// error and the room list is synced (not offline, degraded, or recovering).
+    var isSyncHealthy: Bool {
+        isReady && error == nil && lifecycle?.syncState == .running && roomListIsSyncing
+    }
 
     /// A joined room of this session, for a chat to open its own timeline.
     func room(id roomID: String) throws -> Room {
@@ -733,6 +744,24 @@ final class LiveMatrixSession {
         // room as if it were still current.
         try runtime.requireCurrent()
         return roomID
+    }
+
+    /// Authoritative homeserver read of global account data via the pinned SDK's
+    /// `Room.fetchGlobalAccountDataRaw` bridge (or authenticated homeserver GET
+    /// when no joined room exists yet). Never falls back to stale local cache.
+    func fetchFreshGlobalAccountData(eventType: String, preferredRoomID: String? = nil) async throws -> String? {
+        try runtime.requireCurrent()
+        if let preferredRoomID, let targetRoom = try runtime.client.getRoom(roomId: preferredRoomID) {
+            let raw = try await targetRoom.fetchGlobalAccountDataRaw(eventType: eventType)
+            try runtime.requireCurrent()
+            return raw
+        }
+        if let anchor = rooms.first {
+            let raw = try await room(id: anchor.roomID).fetchGlobalAccountDataRaw(eventType: eventType)
+            try runtime.requireCurrent()
+            return raw
+        }
+        return try await serverGlobalAccountData(eventType: eventType)
     }
 
     private func reusableDirectRoom(with target: NativeMatrixUser, encrypted: Bool) async throws -> String? {
@@ -2113,6 +2142,7 @@ final class LiveMatrixSession {
         publishedRoomIDs = nil
         roomListMaximum = nil
         roomListIsSyncing = false
+        lastReportedSyncHealthy = false
         roomRosterProvenance = .awaitingCache
         isLoadingRooms = true
         hasCompletedInitialSync = false
@@ -2129,6 +2159,7 @@ final class LiveMatrixSession {
         publishedRoomIDs = nil
         roomListMaximum = nil
         roomListIsSyncing = false
+        lastReportedSyncHealthy = false
         roomRosterProvenance = .awaitingCache
         hasCompletedInitialSync = false
         rosterIgnoredUsers = nil
@@ -2415,6 +2446,14 @@ final class LiveMatrixSession {
             roomListIsSyncing = false
             if roomRosterProvenance == .synced { roomRosterProvenance = .sdkCache }
         }
+        notifySyncHealthIfChanged()
+    }
+
+    private func notifySyncHealthIfChanged() {
+        let healthy = isSyncHealthy
+        guard healthy != lastReportedSyncHealthy else { return }
+        lastReportedSyncHealthy = healthy
+        onSyncHealthChanged?(healthy)
     }
 
     private func refreshRoomRosterProvenance(notifyIfNewlySynced: Bool = false) {
@@ -2468,6 +2507,7 @@ final class LiveMatrixSession {
             case .idle:
                 break
             }
+            notifySyncHealthIfChanged()
         } catch {
             isLoadingRooms = false
             markSessionInvalid()
@@ -3326,7 +3366,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             let preview = RowPreview.LatestEvent(
                 text: text(from: content), content: previewContent(from: content),
                 senderID: sender, senderName: senderName(from: profile, userID: sender),
-                isOwn: own, isNotice: isNotice(content), sendState: state, timestamp: UInt64(timestamp))
+                isOwn: own, isNotice: isNotice(content), isTextMessage: isTextMessage(content),
+                sendState: state, timestamp: UInt64(timestamp))
             return .init(candidate: .init(preview: preview, originalJSON: nil,
                                           backingEventIDs: [], isLocalEcho: local),
                          requiresRawValidation: requiresRawValidation)
@@ -3391,6 +3432,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 preview: .init(text: text(from: event.content), content: content,
                     senderID: event.sender, senderName: senderName(from: event.senderProfile, userID: event.sender),
                     isOwn: event.isOwn, isNotice: isNotice(event.content),
+                    isTextMessage: isTextMessage(event.content),
                     sendState: sendState, timestamp: UInt64(event.timestamp)),
                 originalJSON: originalJSON,
                 backingEventIDs: RosterPreview.backingEventIDs(originalID: rosterEventID(event),
@@ -3416,6 +3458,13 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         guard case let .msgLike(messageLike) = content,
               case let .message(message) = messageLike.kind,
               case .notice = message.msgType else { return false }
+        return true
+    }
+
+    nonisolated private static func isTextMessage(_ content: TimelineItemContent) -> Bool {
+        guard case let .msgLike(messageLike) = content,
+              case let .message(message) = messageLike.kind,
+              case .text = message.msgType else { return false }
         return true
     }
 

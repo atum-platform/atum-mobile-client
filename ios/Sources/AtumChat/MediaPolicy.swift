@@ -252,7 +252,8 @@ public enum MediaAttachmentIntakePolicy {
     /// Slice 2: whether this room's attachments are closed for a drop or a
     /// paste, by the same rules as the `+`: a room with a closed-files reason
     /// (company DMs), a read-only room, a composer the search bar replaced,
-    /// or a room whose `+` offers no Photos or Files (an app chat's actions).
+    /// or a room whose `+` offers no Photos or Files. Every chat kind's `+`
+    /// offers them today, app chats included (REQ-COMPOSER-UNIFIED-PLUS-01).
     public static func attachmentsClosed(kind: RoomKind, hasClosedReason: Bool,
                                          isReadOnly: Bool, isComposerHidden: Bool) -> Bool {
         hasClosedReason || isReadOnly || isComposerHidden || !ComposerRules.addMenuOffersFiles(kind: kind)

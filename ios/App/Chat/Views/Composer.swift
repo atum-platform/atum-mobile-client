@@ -563,9 +563,7 @@ struct ChatComposer: View {
     }
 
     private var showsAddButton: Bool {
-        ComposerRules.showsAddButton(kind: store.kind, isEditing: store.editTarget != nil,
-                                     hasAppComposerActions: appBot?.hasProviderDirectIntake == true
-                                         || !(appBot?.composerActions.isEmpty ?? true))
+        ComposerRules.showsAddButton(isEditing: store.editTarget != nil)
     }
 
     private var showsMicButton: Bool { ComposerRules.showsMicButton(isEditing: store.editTarget != nil) }
@@ -580,10 +578,12 @@ struct ChatComposer: View {
         return ComposerRules.canSend(store.draft) || store.mediaComposer.canSend
     }
 
-    /// The + opens the attach menu (REQ-2026-12-06-02): one native `Menu`
-    /// for every chat kind. An app chat lists the app's own manifest actions;
-    /// a chat that takes files lists Photos and Files (`AttachMenuContent`).
-    /// Its name is desktop's for an app chat's "+" ("App actions"). The label
+    /// The + opens the "more functions" menu (REQ-2026-12-06-02,
+    /// REQ-COMPOSER-UNIFIED-PLUS-01): one native `Menu` in every chat. An app
+    /// chat lists the app's own manifest actions first; every chat then lists
+    /// Photos and Files (`AttachMenuContent`). It is named for what it holds:
+    /// desktop's "App actions" when the app placed actions, otherwise "Add
+    /// photos or files", both exported in every app language. The label
     /// keeps the `+` glyph, its circle frame and its 44 pt target, so the
     /// controls row lays out exactly as before.
     private var addButton: some View {
@@ -607,7 +607,7 @@ struct ChatComposer: View {
         .menuOrder(.fixed)
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
-        .accessibilityLabel(ChatCopy.text(design, store.kind == .appBot ? .appBotActions : .addFiles))
+        .accessibilityLabel(ChatCopy.text(design, appComposerActions.isEmpty ? .addFiles : .appBotActions))
         .accessibilityIdentifier(AccessibilityID.mediaAdd)
         .chatMotionTransition(ChatMotion.controlSwap)
     }

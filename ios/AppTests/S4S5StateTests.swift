@@ -2,6 +2,7 @@
 import AtumChat
 import Foundation
 import UIKit
+import UniformTypeIdentifiers
 import XCTest
 
 final class S4S5StateTests: XCTestCase {
@@ -230,5 +231,56 @@ final class S4S5StateTests: XCTestCase {
         try FileManager.default.removeItem(at: source)
 
         XCTAssertEqual(try Data(contentsOf: retained.file), bytes)
+    }
+
+    @MainActor
+    func testImportItemProvidersStartsProviderLoadsSynchronouslyBeforeReturning() {
+        final class RecordingProvider: NSItemProvider {
+            let lock = NSLock()
+            var startedFileRepresentation = false
+            var startedFileURLItem = false
+
+            override func loadFileRepresentation(
+                forTypeIdentifier typeIdentifier: String,
+                completionHandler: @escaping @Sendable (URL?, (any Error)?) -> Void
+            ) -> Progress {
+                lock.withLock { startedFileRepresentation = true }
+                completionHandler(nil, nil)
+                return Progress()
+            }
+
+            override func loadItem(
+                forTypeIdentifier typeIdentifier: String,
+                options: [AnyHashable: Any]? = nil,
+                completionHandler: NSItemProvider.CompletionHandler? = nil
+            ) {
+                lock.withLock { startedFileURLItem = true }
+                completionHandler?(nil, nil)
+            }
+        }
+
+        let pdfProvider = RecordingProvider()
+        pdfProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.pdf.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(nil, false, nil)
+            return nil
+        }
+
+        let fileURLProvider = RecordingProvider()
+        fileURLProvider.registerItem(
+            forTypeIdentifier: UTType.fileURL.identifier,
+            loadHandler: { completion, _, _ in completion?(nil, nil) }
+        )
+
+        let state = ChatMediaComposerState()
+        XCTAssertTrue(state.importItemProviders([pdfProvider, fileURLProvider], acceptsMedia: true))
+        XCTAssertTrue(pdfProvider.lock.withLock { pdfProvider.startedFileRepresentation },
+                      "DropDelegate.performDrop requires loadFileRepresentation to start synchronously")
+        XCTAssertTrue(fileURLProvider.lock.withLock { fileURLProvider.startedFileURLItem },
+                      "DropDelegate.performDrop requires loadItem for fileURL to start synchronously")
+        state.discardAll()
     }
 }

@@ -177,9 +177,12 @@ final class LiveAppModel {
     private(set) var recoveryInProgress = false
     /// The one-time "allow notifications?" card on the chat list.
     private(set) var notificationPromptVisible = false
-    /// The account-wide first-run answer (`io.atum.onboarding.first_run`).
-    /// Unknown is never offered; a missing record alone is `unseen`.
+    /// The account-wide first-run answer (`io.atum.onboarding.first_run.v2` with
+    /// legacy `io.atum.onboarding.first_run` read compat). Unknown is never offered;
+    /// an open chat also requires a fresh server read (`firstRunVerifiedRoomID`).
     private(set) var firstRunMarker: FirstRunMarkerState = .unknown
+    private(set) var firstRunVerifiedRoomID: String?
+    @ObservationIgnored private var firstRunVerificationEpoch: UInt64 = 0
     @ObservationIgnored private var firstRunMarkerCoordinator: FirstRunMarkerCoordinator?
     private(set) var holdsRecoveryKey = false
     private(set) var recoveryKeySavedOnThisPhone = false
@@ -1303,6 +1306,8 @@ final class LiveAppModel {
             firstRunMarkerCoordinator?.reset()
             firstRunMarkerCoordinator = nil
             firstRunMarker = .unknown
+            firstRunVerifiedRoomID = nil
+            firstRunVerificationEpoch &+= 1
             ownerTimeZone.end(clearStoredValue: true)
             agentsRead.clear(); appsRead.clear(); storeCatalogRead.clear(); walletRead.clear()
             assistantLifecycleCapability = nil
@@ -2657,11 +2662,13 @@ final class LiveAppModel {
     /// automatically and never manufactures `Atum Bot`.
     func firstRunContext(roomID: String) -> FirstRunContext? {
         guard firstRunMarker == .unseen,
+              firstRunVerifiedRoomID == roomID,
               case let .signedIn(account) = stage,
               let current = context,
               let matrix = liveMatrix,
               FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
-                                              completedInitialSync: matrix.hasCompletedInitialSync),
+                                              completedInitialSync: matrix.hasCompletedInitialSync,
+                                              syncHealthy: matrix.isSyncHealthy),
               let owner = firstRunMarkerCoordinator,
               owner.isCurrent,
               let agent = firstRunAgent(roomID: roomID),
@@ -2695,14 +2702,21 @@ final class LiveAppModel {
                                            matrix: LiveMatrixSession) -> FirstRunMarkerCoordinator {
         if let existing = firstRunMarkerCoordinator, existing.isCurrent { return existing }
         let owner = FirstRunMarkerCoordinator(io: .init(
-            read: {
-                try await current.runtime.client.accountData(
-                    eventType: FirstRunMarkerRecord.eventType
+            readV2: { [weak self] in
+                try await matrix.fetchFreshGlobalAccountData(
+                    eventType: FirstRunMarkerRecord.v2EventType,
+                    preferredRoomID: self?.conversation?.roomID
                 )
             },
-            write: { payload in
+            readLegacyV1: { [weak self] in
+                try await matrix.fetchFreshGlobalAccountData(
+                    eventType: FirstRunMarkerRecord.legacyV1EventType,
+                    preferredRoomID: self?.conversation?.roomID
+                )
+            },
+            writeV2: { payload in
                 try await current.runtime.client.setAccountData(
-                    eventType: FirstRunMarkerRecord.eventType,
+                    eventType: FirstRunMarkerRecord.v2EventType,
                     content: payload
                 )
             },
@@ -2711,7 +2725,8 @@ final class LiveAppModel {
                       self.context?.runtime === current.runtime,
                       self.liveMatrix === matrix,
                       FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
-                                                      completedInitialSync: matrix.hasCompletedInitialSync) else {
+                                                      completedInitialSync: matrix.hasCompletedInitialSync,
+                                                      syncHealthy: matrix.isSyncHealthy) else {
                     return false
                 }
                 return true
@@ -2722,24 +2737,51 @@ final class LiveAppModel {
         ))
         firstRunMarkerCoordinator = owner
         firstRunMarker = .unknown
+        firstRunVerifiedRoomID = nil
         return owner
     }
 
-    /// Reads the account-wide marker on product/foreground refresh. A failure
-    /// leaves it unknown (never an offer); an existing answer is latched.
-    private func refreshFirstRunMarker() async {
-        guard case .signedIn = stage, let current = context, let matrix = liveMatrix,
-              FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
-                                              completedInitialSync: matrix.hasCompletedInitialSync) else {
+    /// Reads the account-wide marker from the homeserver on product/foreground
+    /// refresh, chat entry, and sync recovery. A failure or offline sync state
+    /// leaves an unseen account unknown (never an offer); an existing answer
+    /// stays latched. When `forOpenedRoomID` is provided, presenting in that
+    /// chat requires this live server read to confirm `.unseen`.
+    private func refreshFirstRunMarker(forOpenedRoomID openedRoomID: String? = nil) async {
+        guard case .signedIn = stage, let current = context, let matrix = liveMatrix else {
             firstRunMarkerCoordinator?.reset()
             firstRunMarkerCoordinator = nil
             firstRunMarker = .unknown
+            firstRunVerifiedRoomID = nil
+            firstRunVerificationEpoch &+= 1
             return
         }
+        guard FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
+                                              completedInitialSync: matrix.hasCompletedInitialSync,
+                                              syncHealthy: matrix.isSyncHealthy) else {
+            firstRunVerifiedRoomID = nil
+            firstRunVerificationEpoch &+= 1
+            if firstRunMarker != .answered {
+                firstRunMarkerCoordinator?.reset()
+                firstRunMarkerCoordinator = nil
+                firstRunMarker = .unknown
+            }
+            return
+        }
+        let verificationEpoch = firstRunVerificationEpoch
         let owner = firstRunMarkerCoordinator(for: current, matrix: matrix)
         await owner.refresh()
         guard firstRunMarkerCoordinator === owner, owner.isCurrent else { return }
         firstRunMarker = owner.state
+        if owner.state == .unseen {
+            let targetRoomID = openedRoomID ?? conversation?.roomID
+            if let targetRoomID,
+               firstRunVerificationEpoch == verificationEpoch,
+               conversation?.roomID == targetRoomID {
+                firstRunVerifiedRoomID = targetRoomID
+            }
+        } else {
+            firstRunVerifiedRoomID = nil
+        }
     }
 
     func chatHeaderSeed(roomID: String) -> ChatHeaderSeed? {
@@ -6028,6 +6070,8 @@ final class LiveAppModel {
         conversationMembersTask?.cancel()
         conversationMembersTask = nil
         conversationMembers = []
+        firstRunVerifiedRoomID = nil
+        firstRunVerificationEpoch &+= 1
         privateCosTurnLease.reset()
         privateCosTurnProof = nil
         if let conversation {
@@ -6118,8 +6162,12 @@ final class LiveAppModel {
         conversationMembers = cachedRoom?.memberProfiles ?? []
         attachConversation()
         if !isRestore { rememberOpenedPersonalChat(roomID, store: lastChat) }
-        if firstRunMarker == .unknown {
-            Task { @MainActor [weak self] in await self?.refreshFirstRunMarker() }
+        firstRunVerifiedRoomID = nil
+        firstRunVerificationEpoch &+= 1
+        if firstRunMarker != .answered {
+            Task { @MainActor [weak self] in
+                await self?.refreshFirstRunMarker(forOpenedRoomID: roomID)
+            }
         }
         let ownUserID = info.context.ownUserID
         let sessionEpoch = liveMatrix.sessionEpoch
@@ -7218,14 +7266,32 @@ final class LiveAppModel {
                 await self?.reconcileAIProviderConsent()
             }
         }
+        matrix.onSyncHealthChanged = { [weak self, weak matrix] healthy in
+            guard let self, let matrix, self.liveMatrix === matrix else { return }
+            if !healthy {
+                self.firstRunVerifiedRoomID = nil
+                self.firstRunVerificationEpoch &+= 1
+                if self.firstRunMarker != .answered {
+                    self.firstRunMarkerCoordinator?.reset()
+                    self.firstRunMarkerCoordinator = nil
+                    self.firstRunMarker = .unknown
+                }
+            } else {
+                let openRoomID = self.conversation?.roomID
+                Task { @MainActor [weak self] in
+                    await self?.refreshFirstRunMarker(forOpenedRoomID: openRoomID)
+                }
+            }
+        }
         matrix.onSyncRecovered = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
             self.captureSyncObserved(matrix)
             self.conversation?.resumeAfterReconnect()
             let startingEpoch = matrix.sessionEpoch
             let startingUserID = self.context?.runtime.ticket.session.userID
+            let openRoomID = self.conversation?.roomID
             Task { @MainActor [weak self, weak matrix] in
-                await self?.refreshFirstRunMarker()
+                await self?.refreshFirstRunMarker(forOpenedRoomID: openRoomID)
                 await self?.refreshFounderChat()
                 // REL-B2: another device may have answered while offline.
                 await self?.reconcileAIProviderConsent()
@@ -8658,6 +8724,8 @@ final class LiveAppModel {
         firstRunMarkerCoordinator?.reset()
         firstRunMarkerCoordinator = nil
         firstRunMarker = .unknown
+        firstRunVerifiedRoomID = nil
+        firstRunVerificationEpoch &+= 1
         agentsRead.clear()
         appsRead.clear()
         appWorkspaceReads.updateCatalog(nil)
