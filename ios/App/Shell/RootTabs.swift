@@ -368,6 +368,10 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     /// What Return does before editing ends (Team Space: company message
     /// search); nil only ends editing.
     var submit: (() -> Void)?
+    /// Whether this row lays its own `PhoneRootHeaderSurface` veil; false when
+    /// an outer multi-row sticky header (Team Space's row + page tabs) applies
+    /// one shared veil around the whole `safeAreaBar`.
+    var surface = true
     /// Before the field, like Home's account face (Team Space's company
     /// switcher); hidden while searching, as Home hides the face.
     @ViewBuilder let leading: () -> Leading
@@ -392,7 +396,7 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     private var searching: Bool { focused || editing || !query.isEmpty }
 
     init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
-         submit: (() -> Void)? = nil,
+         submit: (() -> Void)? = nil, surface: Bool = true,
          @ViewBuilder leading: @escaping () -> Leading, @ViewBuilder trailing: @escaping () -> Trailing) {
         self.design = design
         _query = query
@@ -400,6 +404,7 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
         self.label = label
         self.identifier = identifier
         self.submit = submit
+        self.surface = surface
         self.leading = leading
         self.trailing = trailing
     }
@@ -435,7 +440,7 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
                 trailing()
             }
         }
-        .phoneRootHeaderInsets(atum.kit)
+        .phoneRootHeaderInsets(atum.kit, surface: surface)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("phone.rootHeader")
         .motion(.quick, value: searching)
@@ -465,10 +470,10 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
 extension PhoneRootHeader where Leading == EmptyView {
     /// A root header with nothing before the field (Discover, Drive).
     init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
-         submit: (() -> Void)? = nil,
+         submit: (() -> Void)? = nil, surface: Bool = true,
          @ViewBuilder trailing: @escaping () -> Trailing) {
         self.init(design: design, query: query, prompt: prompt, label: label, identifier: identifier,
-                  submit: submit, leading: { EmptyView() }, trailing: trailing)
+                  submit: submit, surface: surface, leading: { EmptyView() }, trailing: trailing)
     }
 }
 
@@ -562,11 +567,16 @@ extension View {
     /// one modifier (Home, `PhoneRootHeader` for Discover, Drive and Team
     /// Space, and Team Space's Board row), so the veil reaches each of them
     /// without a change at the call sites.
-    func phoneRootHeaderInsets(_ kit: AtumKit) -> some View {
-        padding(.horizontal, kit.space(.s4))
+    @ViewBuilder
+    func phoneRootHeaderInsets(_ kit: AtumKit, surface: Bool = true) -> some View {
+        let inset = padding(.horizontal, kit.space(.s4))
             .padding(.top, 2) // design-lint: allow: Home header's top inset, moved unchanged
             .padding(.bottom, kit.space(.s2))
-            .phoneRootHeaderSurface()
+        if surface {
+            inset.phoneRootHeaderSurface()
+        } else {
+            inset
+        }
     }
 
     /// UI-HEADERS-GLASS: the root header's veil (`PhoneRootHeaderSurface`).

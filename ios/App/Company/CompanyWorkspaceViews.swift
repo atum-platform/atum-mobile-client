@@ -859,34 +859,34 @@ struct TeamSpaceScreen: View {
     /// no search, the row keeps the switcher and the menu. Under the row,
     /// the company's pages as a tab strip (`surfaceTabs`).
     @ViewBuilder private var rootHeader: some View {
-        VStack(spacing: 0) {
-            rootHeaderRow
-            if presentation.workspace != nil {
-                surfaceTabs
+        if showsHeader {
+            VStack(spacing: 0) {
+                rootHeaderRow
+                if presentation.workspace != nil {
+                    surfaceTabs
+                }
             }
+            .phoneRootHeaderSurface()
         }
     }
 
     @ViewBuilder private var rootHeaderRow: some View {
-        if showsHeader {
-            if headerSearches {
-                PhoneRootHeader(design: design, query: $query, prompt: searchPrompt, label: searchPrompt,
-                                identifier: "company.search",
-                                submit: { openMessageSearch() }) {
-                    headerLeading
-                } trailing: {
-                    headerTrailing
-                }
-            } else {
-                HStack(spacing: 10) { // design-lint: allow: Home header's control gap (PhoneRootHeader)
-                    headerLeading
-                    Spacer(minLength: 0)
-                    headerTrailing
-                }
-                .phoneRootHeaderInsets(atum.kit)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("phone.rootHeader")
+        if headerSearches {
+            PhoneRootHeader(design: design, query: $query, prompt: searchPrompt, label: searchPrompt,
+                            identifier: "company.search", submit: { openMessageSearch() }, surface: false) {
+                headerLeading
+            } trailing: {
+                headerTrailing
             }
+        } else {
+            HStack(spacing: 10) { // design-lint: allow: Home header's control gap (PhoneRootHeader)
+                headerLeading
+                Spacer(minLength: 0)
+                headerTrailing
+            }
+            .phoneRootHeaderInsets(atum.kit, surface: false)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("phone.rootHeader")
         }
     }
 

@@ -222,10 +222,20 @@ final class DriveRevampUITests: AtumUITestCase {
         switchLayout(app, to: "drive.list")
         above(item(app, "Team offsite.mov"), item(app, "Archive 2024.zip"))
         // Google Drive's round arrow: the same column, the other way round.
+        // Size descending starts with the largest files (`Team offsite.mov`,
+        // `Archive 2024.zip`); flipping to ascending moves folders (-1) and
+        // 0-byte files (`README`) to the top of the lazy `List`, while the
+        // largest files move below the fold.
         let direction = app.buttons["drive.sortDirection"].firstMatch
         XCTAssertTrue(direction.wait(for: \.isHittable, toEqual: true, timeout: 5), "no sort direction")
         direction.tap()
-        above(item(app, "Archive 2024.zip"), item(app, "Team offsite.mov"))
+        let ascending = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "↑"),
+            object: direction
+        )
+        XCTAssertEqual(XCTWaiter().wait(for: [ascending], timeout: 5), .completed,
+                       "sort direction did not flip ascending")
+        above(item(app, "Contracts"), item(app, "README"))
     }
 
     /// Google Drive's tab strip in Drive's places: Atum Drive (All files)
@@ -241,11 +251,13 @@ final class DriveRevampUITests: AtumUITestCase {
         XCTAssertTrue(drive.isSelected, "Drive opens on All files, as Google Drive opens on My Drive")
         XCTAssertFalse(recents.isSelected)
         XCTAssertEqual(app.buttons["drive.sortMenu"].firstMatch.label, words.name)
-        above(item(app, "Archive 2024.zip"), item(app, "Q3 board report.pdf"))
+        // Both files stay inside the initial lazy `List` viewport in both
+        // orders: Name ascending (#2 vs #9) and Modified descending (#1 vs #3).
+        above(item(app, "Beach — Nha Trang.jpg"), item(app, "Q3 board report.pdf"))
         recents.tap()
         XCTAssertTrue(recents.wait(for: \.isSelected, toEqual: true, timeout: 5), "Recents was not chosen")
         XCTAssertEqual(app.buttons["drive.sortMenu"].firstMatch.label, words.modified)
-        above(item(app, "Q3 board report.pdf"), item(app, "Archive 2024.zip"))
+        above(item(app, "Q3 board report.pdf"), item(app, "Beach — Nha Trang.jpg"))
         keepScreenshot("drive-behaviour-recents", of: app)
     }
 
