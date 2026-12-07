@@ -60,8 +60,8 @@ final class AppStoreCaptureUITests: AtumUITestCase {
         let list = element(app, "drive.list")
         XCTAssertTrue(list.waitForExistence(timeout: 20))
         let file = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Q3 board report.pdf")).firstMatch
-        if !file.exists || !file.isHittable {
-            _ = revealByScrolling(file, in: list, maxSwipes: 4)
+        for _ in 0 ..< 4 where !(file.exists && file.isHittable) {
+            list.swipeUp()
         }
         waitFor(file)
         capture("06-drive")
