@@ -448,7 +448,6 @@ final class LiveMatrixSession {
     private var roomLoadingStream: TaskHandle?
     private var roomListStateObserver: LiveRoomListStateObserver?
     private var roomListStateStream: TaskHandle?
-    private var rosterAuthenticationStream: TaskHandle?
     private(set) var sessionEpoch: UInt64 = 0
     private var latestRoomPublication: UInt64 = 0
     private var roomListMaximum: UInt32?
@@ -1150,7 +1149,7 @@ final class LiveMatrixSession {
     func start() async {
         do {
             try runtime.requireCurrent()
-            guard syncService == nil else { return }
+            guard syncService == nil, !rosterAuthorizationWithdrawn else { return }
             let epoch = beginSessionEpoch()
             async let restored: Void = publishRestoredRooms(sessionEpoch: epoch)
             await establishSession(sessionEpoch: epoch)
@@ -1164,6 +1163,7 @@ final class LiveMatrixSession {
     /// intentionally allowed to replace its resources, but only after a known
     /// failed state so a healthy session cannot be accidentally torn down.
     func restartAfterFailedSync() async {
+        guard !rosterAuthorizationWithdrawn else { return }
         guard error == .offline || error == .startupFailed || error == .callbackFailed
                 || error == .roomUnavailable || error == .timelineUnavailable
                 || error == .sendUnavailable else {
@@ -1174,7 +1174,7 @@ final class LiveMatrixSession {
         isLoadingRooms = true
         error = nil
         await discardLiveResources()
-        guard sessionEpoch == epoch else { return }
+        guard sessionEpoch == epoch, !rosterAuthorizationWithdrawn else { return }
         await establishSession(sessionEpoch: epoch)
     }
 
@@ -1188,6 +1188,7 @@ final class LiveMatrixSession {
         let snapshot = displaySnapshot
         let retainedError = forcedError ?? error ?? .startupFailed
         let epoch = fenceCallbacksForTeardown()
+        runtime.stopObservingRosterAuthentication(for: self)
         await discardLiveResources()
         guard sessionEpoch == epoch else { return snapshot }
         isLoadingRooms = false
@@ -1198,6 +1199,15 @@ final class LiveMatrixSession {
     private func markSessionInvalid() {
         error = .currentSessionInvalid
         onSessionInvalid?()
+    }
+
+    func rosterAuthenticationWasWithdrawn() {
+        guard !rosterAuthorizationWithdrawn else { return }
+        rosterAuthorizationWithdrawn = true
+        isLoadingRooms = false
+        onRosterAuthorizationWithdrawn?()
+        _ = roomListener?.deactivate()
+        markSessionInvalid()
     }
 
     /// Join a room this account was invited to. The caller decides which
@@ -2068,6 +2078,7 @@ final class LiveMatrixSession {
 
     func stop() async {
         let epoch = fenceCallbacksForTeardown()
+        runtime.stopObservingRosterAuthentication(for: self)
         clearRosterDisplay()
         await discardLiveResources()
         guard sessionEpoch == epoch else { return }
@@ -2131,38 +2142,33 @@ final class LiveMatrixSession {
     private func establishSession(sessionEpoch expectedEpoch: UInt64) async {
         do {
             try runtime.requireCurrent()
+            try runtime.observeRosterAuthentication(for: self)
             runtime.client.enableSendQueueUploadProgress(enable: true)
             // Offline mode (B30, §2.8): after a network error the service
             // reports `.offline` and recovers on its own instead of stopping.
             let service = try await SessionLifecycle.makeSyncService(client: runtime.client)
-            guard sessionEpoch == expectedEpoch else {
+            guard sessionEpoch == expectedEpoch, !rosterAuthorizationWithdrawn else {
                 await service.stop()
                 return
             }
             syncService = service
             try runtime.requireCurrent()
-            rosterAuthenticationStream = try? runtime.client.setDelegate(delegate: RosterAuthenticationListener {
-                [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.sessionEpoch == expectedEpoch else { return }
-                    self.rosterAuthorizationWithdrawn = true
-                    self.onRosterAuthorizationWithdrawn?()
-                    _ = self.roomListener?.deactivate()
-                    self.markSessionInvalid()
-                }
-            })
 
             let listService = service.roomListService()
             let stateObserver = LiveRoomListStateObserver(session: self, sessionEpoch: expectedEpoch)
             roomListStateObserver = stateObserver
             roomListStateStream = listService.state(listener: stateObserver)
             let list = try await listService.allRooms()
-            guard sessionEpoch == expectedEpoch else {
+            guard sessionEpoch == expectedEpoch, !rosterAuthorizationWithdrawn else {
                 await service.stop()
                 return
             }
             let ignored = (try? await runtime.client.ignoredUsers()).map { Set($0) }
             guard sessionEpoch == expectedEpoch else { return }
+            if rosterAuthorizationWithdrawn {
+                await service.stop()
+                return
+            }
             let listener = LiveMatrixRoomListListener(session: self, sessionEpoch: expectedEpoch,
                                                       ignored: ignored, previews: rosterPreviews,
                                                       displaySuspended: rosterDisplaySuspended)
@@ -2251,7 +2257,7 @@ final class LiveMatrixSession {
         await discardLiveResources()
         guard sessionEpoch == teardownEpoch else { return }
         isLoadingRooms = false
-        self.error = errorState(after: error, otherwise: .startupFailed)
+        self.error = rosterAuthorizationWithdrawn ? .currentSessionInvalid : errorState(after: error, otherwise: .startupFailed)
     }
 
     private func discardLiveResources() async {
@@ -2264,11 +2270,9 @@ final class LiveMatrixSession {
         roomEntriesStream?.cancel()
         roomLoadingStream?.cancel()
         roomListStateStream?.cancel()
-        rosterAuthenticationStream?.cancel()
         roomEntriesStream = nil
         roomLoadingStream = nil
         roomListStateStream = nil
-        rosterAuthenticationStream = nil
         roomListStateObserver = nil
         hasCompletedInitialSync = false
         let lifecycle = lifecycle
@@ -2438,7 +2442,7 @@ final class LiveMatrixSession {
 
     private func publishSyncState(_ state: SessionLifecyclePolicy.SyncState,
                                       sessionEpoch: UInt64) {
-        guard self.sessionEpoch == sessionEpoch, syncService != nil else { return }
+        guard self.sessionEpoch == sessionEpoch, syncService != nil, !rosterAuthorizationWithdrawn else { return }
         do {
             try runtime.requireCurrent()
             switch state {
@@ -2634,6 +2638,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             delivery?.cancel()
             lastRows.removeAll()
             lastInvites.removeAll()
+            lastWindowRoomIDs.removeAll()
             memberships.removeAll()
             removedRoomIDs.removeAll()
             for id in Array(previewWatches.keys) { removePreview(for: id) }
@@ -3086,7 +3091,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         let publication = publication
         let acknowledgedRoomIDs = acknowledgments
         let previous = delivery
-        delivery = Task { @MainActor [weak session, sessionEpoch, rows, invites] in
+        delivery = Task { @MainActor [weak session, sessionEpoch, rows, invites, windowIDs] in
             await previous?.value
             guard !Task.isCancelled else { return }
             session?.publishRooms(rows, invites: invites, windowRoomIDs: windowIDs, removedRoomIDs: removed,

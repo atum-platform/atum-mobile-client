@@ -59,10 +59,41 @@ final class ChatBlipRosterTests: XCTestCase {
         let home = HomeRow(id: "!assistant:example.test", kind: .assistant, name: "Assistant",
                            preview: .init(prefix: .none, value: .text("Verified answer"), sendState: .sent))
         let partial = HomeRow(id: home.id, kind: .person, name: "Unknown")
-        let kept = try XCTUnwrap(ChatListSnapshot.restoringPreviews(in: [partial], cachedRows: { [home.snapshotRow] }).first)
+        let cached = [home.snapshotRow]
+        let kept = try XCTUnwrap(ChatListSnapshot.retainingAuthoritativeRows(in: [partial], cachedRows: cached).first)
         XCTAssertEqual(kept.kind, .assistant)
         XCTAssertEqual(kept.preview, home.preview)
-        XCTAssertTrue(ChatListSnapshot.restoringPreviews(in: [HomeRow](), cachedRows: { [] }).isEmpty)
+        XCTAssertEqual(ChatListSnapshot.retainingAuthoritativeRows(in: [], cachedRows: cached), [home])
+        XCTAssertTrue(ChatListSnapshot.retainingAuthoritativeRows(in: [], cachedRows: []).isEmpty)
+    }
+
+    func testAuthoritativeHomePreservesPendingPreviewsWhileRetainingAssistantIdentity() throws {
+        let assistant = HomeRow(id: "!assistant:example.test", kind: .assistant, name: "Assistant",
+                                preview: .init(prefix: .none, value: .text("Verified answer"), sendState: .sent))
+        var failed = HomeRow(id: assistant.id, kind: .person, name: "Unknown",
+                             preview: .init(prefix: .currentUser, value: .text("Failed"), sendState: .cannotBeSent),
+                             latestEventAt: Date(timeIntervalSince1970: 10))
+        failed.previewState = .unresolved
+        failed.isLowPriority = true
+        var sending = HomeRow(id: "!other:example.test", kind: .assistant, name: "Other",
+                              preview: .init(prefix: .currentUser, value: .text("Sending"), sendState: .sending),
+                              latestEventAt: Date(timeIntervalSince1970: 20))
+        sending.localPreviewFallbackState = .unresolved
+        var earlier = sending.snapshotRow
+        earlier.preview = assistant.preview
+        earlier.previewState = .resolved
+
+        let rows = ChatListSnapshot.retainingAuthoritativeRows(in: [failed, sending],
+                                                               cachedRows: [assistant.snapshotRow, earlier])
+        XCTAssertEqual(rows.map(\.id), [failed.id, sending.id])
+        let reclassified = try XCTUnwrap(rows.first)
+        XCTAssertEqual(reclassified.kind, .assistant)
+        XCTAssertEqual(reclassified.name, assistant.name)
+        XCTAssertEqual(reclassified.preview, failed.preview)
+        XCTAssertEqual(reclassified.latestEventAt, failed.latestEventAt)
+        XCTAssertEqual(reclassified.previewState, failed.previewState)
+        XCTAssertTrue(reclassified.isLowPriority)
+        XCTAssertEqual(rows.last, sending)
     }
 
     func testMemberFailureKeepsConfirmedIdentityAcrossOwnPreviewButMembershipChangeInvalidatesIt() {

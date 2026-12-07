@@ -305,6 +305,8 @@ final class MatrixLiveRuntime {
     private var recoveryObserver: MatrixLiveRecoveryObserver?
     private var recoveryStateStream: TaskHandle?
     private var recoverySink: (@MainActor @Sendable (MatrixLiveRecoverySnapshot) -> Void)?
+    private weak var rosterAuthenticationSession: LiveMatrixSession?
+    private var rosterAuthenticationStream: TaskHandle?
     /// Set on resume when this phone's device keys no longer match the ones
     /// recorded at sign-in: old encrypted history cannot open here, so the
     /// optional "restore messages" entry is not offered. Never blocking.
@@ -326,6 +328,10 @@ final class MatrixLiveRuntime {
         self.recoveryStore = recoveryStore
         self.recoverySaveStore = recoverySaveStore ?? MatrixRecoverySaveStore(ticket: ticket)
         self.recoveryOperations = recoveryOperations
+    }
+
+    deinit {
+        rosterAuthenticationStream?.cancel()
     }
 
     #if DEBUG
@@ -539,6 +545,24 @@ final class MatrixLiveRuntime {
     func requireCurrent() throws {
         try reader.recheck(ticket)
         try delegate.requireUnchangedSession()
+    }
+
+    func observeRosterAuthentication(for session: LiveMatrixSession) throws {
+        guard !securityPaused else { throw MatrixSecurityFailure.sessionUnavailable }
+        // The Rust client installs its delegate once. Sync restarts reuse that
+        // client and leave its authentication stream running.
+        if rosterAuthenticationStream == nil {
+            rosterAuthenticationStream = try client.setDelegate(delegate: RosterAuthenticationListener { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.rosterAuthenticationSession?.rosterAuthenticationWasWithdrawn()
+                }
+            })
+        }
+        rosterAuthenticationSession = session
+    }
+
+    func stopObservingRosterAuthentication(for session: LiveMatrixSession) {
+        if rosterAuthenticationSession === session { rosterAuthenticationSession = nil }
     }
 
     /// Observe only the SDK-owned recovery value required by S6's optional
@@ -903,6 +927,8 @@ final class MatrixLiveRuntime {
         securityPaused = true
         verificationController?.invalidate()
         stopObservingRecovery()
+        rosterAuthenticationSession = nil
+        rosterAuthenticationStream?.cancel()
         try? await client.pause()
     }
 

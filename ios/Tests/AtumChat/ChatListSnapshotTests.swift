@@ -195,6 +195,29 @@ final class ChatListSnapshotTests: XCTestCase {
         XCTAssertEqual(ChatListSnapshot.authoritative(cached: [previous], live: [live]), [live])
     }
 
+    func testPreviewRestorationLoadsCacheOnlyForRowsThatCanBorrow() {
+        var sending = row("!sending:atum.test", preview: "Sending")
+        sending.preview = .init(prefix: .currentUser, value: .text("Sending"), sendState: .sending)
+        sending.previewState = .unresolved
+        var failed = row("!failed:atum.test", preview: "Failed")
+        failed.preview = .init(prefix: .currentUser, value: .text("Failed"), sendState: .cannotBeSent)
+        failed.previewState = .unresolved
+        let pending = [sending, failed]
+        let cached = pending.map { row($0.id, preview: "Old message") }
+        XCTAssertEqual(ChatListSnapshot.restoringPreviews(in: pending) {
+            XCTFail("Pending previews do not need cached history")
+            return cached
+        }, pending)
+
+        var unresolved = row("!waiting:atum.test")
+        unresolved.previewState = .unresolved
+        let previous = row(unresolved.id, preview: "Verified history")
+        let restored = ChatListSnapshot.restoringPreviews(in: pending + [unresolved]) { cached + [previous] }
+        XCTAssertEqual(Array(restored.prefix(2)), pending)
+        XCTAssertEqual(restored.last?.preview, previous.preview)
+        XCTAssertEqual(restored.last?.previewState, .resolved)
+    }
+
     func testLiveStandInDoesNotInheritThePreviousPreviewTime() {
         let cached = row("founder", preview: "Last real answer", founder: true)
         var live = row("founder", preview: "Atum founder", founder: true)

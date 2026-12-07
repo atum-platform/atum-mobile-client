@@ -285,22 +285,25 @@ public extension ChatListSnapshot {
     /// Use only verified history from the same Matrix room. Copy the preview,
     /// time and event identity together for display and subsequent saves.
     static func restoringPreviews<Row: ChatListPreviewRow>(in live: [Row], cachedRows: () -> [Room]) -> [Row] {
+        func needsPreview(_ row: Row) -> Bool {
+            row.previewRoomKey != nil && row.preview.sendState == .sent
+                && row.previewState?.clearsCachedPreview != true
+                && (row.previewState == .unresolved || row.preview.value == .empty)
+        }
+        guard let first = live.firstIndex(where: needsPreview) else { return live }
         let cached = cachedRows()
         guard !cached.isEmpty else { return live }
         let cachedByID = Dictionary(cached.compactMap { row in row.previewRoomKey.map { ($0, row) } },
                                     uniquingKeysWith: { first, _ in first })
         var rows = live
-        for index in live.indices where live[index].previewState?.clearsCachedPreview != true {
+        for index in first..<live.endIndex where needsPreview(live[index]) {
             if let key = live[index].previewRoomKey, let previous = cachedByID[key],
                previous.hasSemanticPreview, previous.previewState?.clearsCachedPreview != true,
                previous.previewState != .unresolved {
-                let current = live[index]
-                guard current.previewState == .unresolved || current.preview.value == .empty
-                else { continue }
                 rows[index].preview = previous.preview
                 rows[index].latestEventAt = previous.latestEventAt
                 rows[index].previewIdentity = previous.previewIdentity
-                if current.previewState == .unresolved { rows[index].previewState = .resolved }
+                if live[index].previewState == .unresolved { rows[index].previewState = .resolved }
             }
         }
         return rows

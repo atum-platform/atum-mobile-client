@@ -39,3 +39,28 @@ checks passed. Xcode Simulator testing is unverified because the Xcode
 package graph stalled on Sentry and the host has no installed simulator
 runtime. Installed-device verification still needs a real switch across
 offline recovery, a populated account, and a confirmed retirement.
+
+## Round 2 review fixes
+
+Home now uses the authoritative row policy to keep eligible cached assistant
+conversations while preserving live previews, send state and low priority.
+Preview restoration loads cached rows only when an eligible preview can use
+them. The app tests cover preview-only restoration and both pending send
+states during assistant retention.
+
+Hard authentication rejection is observed for the lifetime of the Matrix
+runtime, including a failed-sync restart. The pinned SDK's `Client` installs
+its delegate once and rejects subsequent calls with `nil` as well. The roster
+session detaches from the runtime observer when stopped or replaced. The
+observer task is cancelled on runtime pause and deinitialization.
+
+Snapshot eligibility now applies the account's hidden-room ledger. Upgrade
+deduplication examines the resolved snapshot, including retained predecessors.
+Clearing preview evidence resets the last room-list window, and publication
+captures the current window as an immutable value.
+
+Round 2 SwiftPM verification passed 2,739 tests with zero failures, including
+the new preview restoration test. All nine changed Swift files parsed in the
+default language mode and in Swift 6. Design lint passed. The app test target
+and on-device authentication restart still need iOS verification. This host
+has no installed simulator runtime.

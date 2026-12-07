@@ -10106,6 +10106,8 @@ final class LiveAppModel {
             guard !snapshotAssistantRetired(row), !isPrivateCosHomeRow(row) else { return false }
             guard let roomID = row.previewRoomKey, roomID.hasPrefix("!") else { return true }
             guard !exited.contains(roomID), !retiredAssistantRoomIDs.contains(roomID) else { return false }
+            guard !hiddenRooms.isHidden(roomID: roomID, latestTimestamp: liveByID[roomID]?.latestTimestamp)
+            else { return false }
             switch companyWorkspace.roomClassification(roomID) {
             case .conversation, .privateCos, .notesSelf, .quarantined: return false
             case .company where row.kind == .group: return false
@@ -10153,7 +10155,7 @@ final class LiveAppModel {
             guard !joined.isEmpty else { return }
             resolved = ChatListSnapshot.merged(cached: cached, live: joined, liveIsAuthoritative: false)
         }
-        let hidden = matrix.hiddenUpgradePredecessors(visibleRoomIDs: Set(current.map(\.roomID)))
+        let hidden = matrix.hiddenUpgradePredecessors(visibleRoomIDs: Set(resolved.map(\.roomID)))
         // A rendered Home update can arrive after a newer Matrix invalidation.
         saveChatListSnapshot(removingInvalidatedPreviews(from: resolved.filter { !hidden.contains($0.roomID) },
                                                          using: matrix, rooms: matrix.rooms),

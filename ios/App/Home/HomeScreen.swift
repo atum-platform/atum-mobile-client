@@ -47,8 +47,8 @@ struct HomeRow: Identifiable, Equatable {
 
     let id: String
     let roomID: String
-    let kind: Kind
-    let name: String
+    fileprivate(set) var kind: Kind
+    fileprivate(set) var name: String
     var avatarURL: URL?
     var matrixAvatarURL: String?
     var avatarSHA256: String?
@@ -350,17 +350,28 @@ struct HomeRow: Identifiable, Equatable {
 extension ChatListSnapshot {
     /// Keep live-only Home fields on current rows while applying the same
     /// assistant retention policy as the saved projection.
-    static func restoringPreviews(in live: [HomeRow], cachedRows: () -> [Room]) -> [HomeRow] {
-        let cached = cachedRows()
+    static func retainingAuthoritativeRows(in live: [HomeRow], cachedRows cached: [Room]) -> [HomeRow] {
+        guard !cached.isEmpty else { return live }
         let displayed = authoritative(cached: cached, live: live.map(\.snapshotRow))
         let liveByID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return displayed.map { saved in
-            guard var row = liveByID[saved.id], row.kind == HomeRow(snapshot: saved).kind else {
+            guard var row = liveByID[saved.id], row.roomID == saved.roomID else {
                 return HomeRow(snapshot: saved)
+            }
+            if saved.isAssistantConversation, !row.kind.isAssistant {
+                let assistant = HomeRow(snapshot: saved)
+                row.kind = assistant.kind
+                row.name = assistant.name
+                row.avatarURL = assistant.avatarURL
+                row.mark = assistant.mark
+                row.assistantID = assistant.assistantID
+                row.assistantPrincipal = assistant.assistantPrincipal
+                row.assistantMatrixUserID = assistant.assistantMatrixUserID
             }
             // A local echo is visible but deliberately absent from the
             // durable snapshot. Let its live rendering stand.
-            if row.localPreviewFallbackState == nil {
+            if row.localPreviewFallbackState == nil, row.preview.sendState == .sent,
+               row.previewState == .unresolved || row.preview.value == .empty {
                 row.preview = saved.preview
                 row.latestEventAt = saved.latestEventAt
                 row.previewState = saved.previewState
