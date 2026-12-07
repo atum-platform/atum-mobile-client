@@ -90,7 +90,7 @@ final class LocalSearchSource {
             try check(isCurrent)
             let rooms = eligibleRooms()
             let hits = Self.admitted(snapshot, rooms: rooms.mapValues { MatrixPersonName.readableRoomName($0.displayName()) },
-                                     ignored: ignored, query: query)
+                                     ignored: ignored, ownUserID: session.runtime.ticket.session.userID, query: query)
             let finished = service.paginationState() == .idle(endReached: true)
             if rooms.isEmpty || hits.count >= limit || finished || page == maximumPages {
                 let results = Array(hits.prefix(limit))
@@ -139,14 +139,18 @@ final class LocalSearchSource {
     }
 
     static func admitted(_ snapshot: [SearchServiceResult], rooms: [String: String?],
-                         ignored: Set<String>, query: String) -> [GlobalChatSearchHit] {
+                         ignored: Set<String>, ownUserID: String? = nil,
+                         query: String) -> [GlobalChatSearchHit] {
         var seen = Set<ChatSearchEventTarget>()
         return snapshot.compactMap { value in
             guard case let .message(roomID, result) = value, let roomName = rooms[roomID],
                   !ignored.contains(result.sender),
                   // Redacted and undecryptable events have their own SDK cases.
                   case let .msgLike(content) = result.content, case let .message(message) = content.kind,
-                  case .text = message.msgType, message.body.utf16.count <= 65_536 else { return nil }
+                  case .text = message.msgType, message.body.utf16.count <= 65_536,
+                  !WorkProtocolFilter.isHiddenFirstRunGreetingSeed(body: message.body,
+                                                                   isOwn: ownUserID == result.sender)
+            else { return nil }
             let words = ChatSearchText.markdownWords(message.body)
             guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             let root = content.threadRoot == result.eventId ? nil : content.threadRoot

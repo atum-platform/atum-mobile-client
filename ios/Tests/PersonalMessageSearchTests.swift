@@ -90,14 +90,32 @@ final class PersonalMessageSearchTests: XCTestCase {
         }
     }
 
+    func testSearchFiltersOwnFirstRunGreetingSeedsButKeepsPeerTextAndOwnOrdinaryMessages() async throws {
+        let harness = Harness(rooms: [room("assistant", false)], ownUserID: "@me:test")
+        harness.transport.pages = [
+            response([
+                event("assistant", "$own-en", sender: "@me:test", body: "io.atum.first-run.greeting/1 en Minh"),
+                event("assistant", "$own-vi", sender: "@me:test", body: "io.atum.first-run.greeting/1 vi Nguyễn Minh"),
+            ], next: "p+1"),
+            response([
+                event("assistant", "$peer-seed", sender: "@peer:test", body: "io.atum.first-run.greeting/1 en Minh"),
+                event("assistant", "$own-real", sender: "@me:test", body: "Hello Minh"),
+            ]),
+        ]
+        let answer = try await harness.provider.search("Minh", isCurrent: { true })
+        XCTAssertEqual(harness.transport.calls.count, 2,
+                       "page containing only own greeting seeds should fetch continuation")
+        XCTAssertEqual(answer.results.map(\.id.eventID), ["$peer-seed", "$own-real"])
+    }
+
     private func room(_ id: String, _ encrypted: Bool?) -> PersonalMessageSearch.Room {
         .init(id: "!\(id):test", name: id, isEncrypted: encrypted)
     }
 
     private func event(_ room: String, _ id: String, sender: String = "@user:test", at: Int64 = 10,
-                       threadRoot: String? = nil, reply: Bool = false, redacted: Bool = false,
-                       edit: Bool = false) -> [String: Any] {
-        var content: [String: Any] = ["body": "invoice 1042", "msgtype": "m.text"]
+                       body: String = "invoice 1042", threadRoot: String? = nil, reply: Bool = false,
+                       redacted: Bool = false, edit: Bool = false) -> [String: Any] {
+        var content: [String: Any] = ["body": body, "msgtype": "m.text"]
         if let threadRoot {
             content["m.relates_to"] = ["rel_type": "m.thread", "event_id": threadRoot]
         } else if reply {
@@ -122,12 +140,17 @@ final class PersonalMessageSearchTests: XCTestCase {
 private final class Harness {
     let transport = SearchTransport()
     var rooms: [PersonalMessageSearch.Room]
+    var ownUserID: String?
 
-    init(rooms: [PersonalMessageSearch.Room]) { self.rooms = rooms }
+    init(rooms: [PersonalMessageSearch.Room], ownUserID: String? = nil) {
+        self.rooms = rooms
+        self.ownUserID = ownUserID
+    }
 
     var provider: PersonalMessageSearch {
         PersonalMessageSearch(transport: transport, rooms: { self.rooms },
                               ignoredUsers: { ["@ignored:test"] },
+                              ownUserID: ownUserID,
                               endpoint: {
             CompanySearchEndpoint(url: URL(string: "https://matrix.example.org")!, bearer: "fixture",
                                   stillCurrent: {})

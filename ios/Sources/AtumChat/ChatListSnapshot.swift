@@ -166,6 +166,20 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
             previewIdentity = nil
         }
 
+        public func hasOwnFirstRunGreetingSeedPreview(accountID: String? = nil) -> Bool {
+            guard case let .text(body) = preview.value,
+                  WorkProtocolFilter.isFirstRunGreetingSeed(body) else { return false }
+            if preview.prefix == .currentUser { return true }
+            if let accountID, !accountID.isEmpty, previewIdentity?.senderID == accountID { return true }
+            return false
+        }
+
+        public mutating func scrubHiddenPreviews(accountID: String? = nil) {
+            guard hasOwnFirstRunGreetingSeedPreview(accountID: accountID) else { return }
+            discardPreview()
+            if previewState == .resolved { previewState = .unresolved }
+        }
+
         public var hasSemanticPreview: Bool {
             if case .empty = preview.value { return false }
             return true
@@ -193,8 +207,17 @@ public extension ChatListSnapshot {
     ///
     /// An authoritative list owns membership and order even while individual
     /// room previews are unresolved.
+    static func scrubbingHiddenPreviews(in rooms: [Room], accountID: String? = nil) -> [Room] {
+        rooms.map { room in
+            var copy = room
+            copy.scrubHiddenPreviews(accountID: accountID)
+            return copy
+        }
+    }
+
     static func merged(cached: [Room], live: [Room],
                        liveIsAuthoritative: Bool) -> [Room] {
+        let cached = scrubbingHiddenPreviews(in: cached)
         guard !liveIsAuthoritative else { return authoritative(cached: cached, live: live) }
         guard !cached.isEmpty else { return live }
 
@@ -248,7 +271,8 @@ public extension ChatListSnapshot {
     }
 
     static func authoritative(cached: [Room], live: [Room]) -> [Room] {
-        restoringPreviews(in: preferringKnownConversations(cached: cached, live: live), cachedRows: { cached })
+        let cached = scrubbingHiddenPreviews(in: cached)
+        return restoringPreviews(in: preferringKnownConversations(cached: cached, live: live), cachedRows: { cached })
     }
 
     /// Matrix coverage does not prove that the platform's agent response was
@@ -298,7 +322,8 @@ public extension ChatListSnapshot {
         var rows = live
         for index in first..<live.endIndex where needsPreview(live[index]) {
             if let key = live[index].previewRoomKey, let previous = cachedByID[key],
-               previous.hasSemanticPreview, previous.previewState?.clearsCachedPreview != true,
+               previous.hasSemanticPreview, !previous.hasOwnFirstRunGreetingSeedPreview(),
+               previous.previewState?.clearsCachedPreview != true,
                previous.previewState != .unresolved {
                 rows[index].preview = previous.preview
                 rows[index].latestEventAt = previous.latestEventAt
@@ -355,7 +380,9 @@ public struct ChatListSnapshotStore: Sendable {
             clear()
             return nil
         }
-        return snapshot
+        var scrubbed = snapshot
+        scrubbed.rooms = ChatListSnapshot.scrubbingHiddenPreviews(in: snapshot.rooms, accountID: accountID)
+        return scrubbed
     }
 
     public func save(accountID: String, rooms: [ChatListSnapshot.Room],
@@ -363,8 +390,9 @@ public struct ChatListSnapshotStore: Sendable {
         guard !accountID.isEmpty, rooms.count <= 500 else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
+        let scrubbed = ChatListSnapshot.scrubbingHiddenPreviews(in: rooms, accountID: accountID)
         let snapshot = ChatListSnapshot(accountID: accountID, installationID: installationID,
-                                        savedAt: savedAt, rooms: rooms)
+                                        savedAt: savedAt, rooms: scrubbed)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .millisecondsSince1970

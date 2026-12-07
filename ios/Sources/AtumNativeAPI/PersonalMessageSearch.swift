@@ -48,14 +48,17 @@ public struct PersonalMessageSearch {
     /// The current joined, visible personal roster before text/list filters.
     private let rooms: @MainActor () -> [Room]
     private let ignoredUsers: @MainActor () async throws -> Set<String>
+    private let ownUserID: String?
     private let endpoint: @MainActor () throws -> CompanySearchEndpoint
 
     public init(transport: CompanySearchTransport, rooms: @escaping @MainActor () -> [Room],
                 ignoredUsers: @escaping @MainActor () async throws -> Set<String>,
+                ownUserID: String? = nil,
                 endpoint: @escaping @MainActor () throws -> CompanySearchEndpoint) {
         self.transport = transport
         self.rooms = rooms
         self.ignoredUsers = ignoredUsers
+        self.ownUserID = ownUserID
         self.endpoint = endpoint
     }
 
@@ -145,7 +148,8 @@ public struct PersonalMessageSearch {
                   CompanyMessageSearch.isEventID(event.eventID), CompanyMessageSearch.isUserID(event.sender),
                   !ignored.contains(event.sender), (0...8_640_000_000_000_000).contains(event.timestamp),
                   let content = event.content, content.msgtype == "m.text",
-                  content.relation?.type != "m.replace", let body = content.body, body.utf16.count <= 65_536
+                  content.relation?.type != "m.replace", let body = content.body, body.utf16.count <= 65_536,
+                  !WorkProtocolFilter.isHiddenFirstRunGreetingSeed(body: body, isOwn: ownUserID == event.sender)
             else { return nil }
             let threadRoot = content.relation?.type == "m.thread" ? content.relation?.eventID : nil
             if let threadRoot, !CompanyMessageSearch.isEventID(threadRoot) || threadRoot == event.eventID {

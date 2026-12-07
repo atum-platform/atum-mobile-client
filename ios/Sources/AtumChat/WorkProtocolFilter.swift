@@ -1,7 +1,9 @@
 import Foundation
 
-/// Identifies learning traffic that belongs outside the chat surfaces.
+/// Identifies protocol and learning traffic that belongs outside the chat surfaces.
 public enum WorkProtocolFilter {
+    private static let firstRunGreetingPrefix = "io.atum.first-run.greeting/1 "
+
     public static func isHiddenLearningEvent(json: String?) -> Bool {
         guard let json,
               let event = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
@@ -17,5 +19,46 @@ public enum WorkProtocolFilter {
         guard let answer = content["io.atum.work_answer"] as? [String: Any] else { return false }
         if let learning = answer["learning"], !(learning is NSNull) { return true }
         return content["body"] as? String == "\u{2063}"
+    }
+
+    /// Matches Desktop's historical hidden first-run greeting seed:
+    /// `^io\.atum\.first-run\.greeting\/1 (en|vi)(?: [^\r\n]{1,80})?$`
+    public static func isFirstRunGreetingSeed(_ body: String) -> Bool {
+        let scalars = body.unicodeScalars
+        let prefix = firstRunGreetingPrefix.unicodeScalars
+        guard scalars.starts(with: prefix) else { return false }
+        let rest = scalars.dropFirst(prefix.count)
+        let afterLocale: String.UnicodeScalarView.SubSequence
+        if rest.starts(with: "en".unicodeScalars) || rest.starts(with: "vi".unicodeScalars) {
+            afterLocale = rest.dropFirst(2)
+        } else {
+            return false
+        }
+        if afterLocale.isEmpty { return true }
+        guard afterLocale.first == " " else { return false }
+        let name = afterLocale.dropFirst()
+        guard !name.isEmpty else { return false }
+        var scalarCount = 0
+        for scalar in name {
+            if scalar == "\r" || scalar == "\n" { return false }
+            scalarCount += 1
+            if scalarCount > 80 { return false }
+        }
+        return true
+    }
+
+    public static func isHiddenFirstRunGreetingSeed(body: String, isOwn: Bool) -> Bool {
+        isOwn && isFirstRunGreetingSeed(body)
+    }
+
+    public static func isHiddenFirstRunGreetingSeed(json: String?, isOwn: Bool) -> Bool {
+        guard isOwn,
+              let json,
+              let event = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+              event["type"] as? String == "m.room.message",
+              let content = event["content"] as? [String: Any],
+              content["msgtype"] as? String == "m.text",
+              let body = content["body"] as? String else { return false }
+        return isFirstRunGreetingSeed(body)
     }
 }

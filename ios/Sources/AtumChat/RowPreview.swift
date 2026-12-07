@@ -98,7 +98,9 @@ public enum RowPreview {
                           fallbackNotice: preview.mayBeFallbackNotice
                               && (ChatSubscriptionFallback.parse(json: originalJSON) != nil
                                   || WorkConsentPrompt.parse(json: originalJSON) != nil),
-                          workProtocolHidden: WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON),
+                          workProtocolHidden: WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
+                              || WorkProtocolFilter.isHiddenFirstRunGreetingSeed(json: originalJSON,
+                                                                                 isOwn: preview.isOwn),
                           backingEventIDs: backingEventIDs, isLocalEcho: isLocalEcho)
             }
 
@@ -108,7 +110,9 @@ public enum RowPreview {
             }
 
             /// Hidden from the transcript: the roster steps back past it.
-            var hiddenFromTranscript: Bool { clearedWorkingLine || fallbackNotice || workProtocolHidden }
+            var hiddenFromTranscript: Bool {
+                clearedWorkingLine || fallbackNotice || workProtocolHidden || preview.isHiddenFirstRunGreetingSeed
+            }
 
             var isDisplayable: Bool { !hiddenFromTranscript && preview.isDisplayable }
         }
@@ -123,12 +127,14 @@ public enum RowPreview {
         public let senderName: String?
         public let isOwn: Bool
         public let isNotice: Bool
+        public let isTextMessage: Bool
         public let sendState: SendState
         public let timestamp: UInt64?
 
         public init(text: String? = nil, content: Content = .none,
                     senderID: String? = nil, senderName: String? = nil,
                     isOwn: Bool = false, isNotice: Bool = false,
+                    isTextMessage: Bool = true,
                     sendState: SendState = .sent, timestamp: UInt64? = nil) {
             self.text = text
             self.content = content
@@ -136,8 +142,14 @@ public enum RowPreview {
             self.senderName = senderName
             self.isOwn = isOwn
             self.isNotice = isNotice
+            self.isTextMessage = isTextMessage
             self.sendState = sendState
             self.timestamp = timestamp
+        }
+
+        var isHiddenFirstRunGreetingSeed: Bool {
+            guard isOwn, !isNotice, isTextMessage, case let .text(body) = content else { return false }
+            return WorkProtocolFilter.isFirstRunGreetingSeed(body)
         }
 
         var isDisplayable: Bool {
@@ -146,18 +158,22 @@ public enum RowPreview {
             case let .text(body):
                 return !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && !RowPreview.suppressesPreview(body: body, isOwn: isOwn, isNotice: isNotice)
+                    && !isHiddenFirstRunGreetingSeed
             default: return true
             }
         }
 
         /// Match the SDK's summary against its cached timeline before walking
         /// back. An ordinary deletion or a missing redaction keeps its preview.
-        /// Hidden fallback notices and learning events use the same walkback.
+        /// Hidden fallback notices, learning events and first-run seeds use the
+        /// same walkback.
         public func replacingClearedWorkingLine(in cached: [Candidate]) -> Self {
             guard let index = cached.lastIndex(where: {
                 $0.preview.content == content && $0.preview.timestamp == timestamp
                     && $0.preview.senderID == senderID && $0.preview.isOwn == isOwn
-            }), cached[index].hiddenFromTranscript else { return self }
+            }), cached[index].hiddenFromTranscript else {
+                return isHiddenFirstRunGreetingSeed ? Self() : self
+            }
 
             for candidate in cached[..<index].reversed() where !candidate.hiddenFromTranscript {
                 let preview = candidate.preview
@@ -203,6 +219,10 @@ public enum RowPreview {
 
     public static func display(for event: Event, locale: Locale) -> Display {
         if event.isInvitation { return Display(prefix: .none, value: .invitation, sendState: .sent) }
+        if case let .text(body) = event.content,
+           WorkProtocolFilter.isHiddenFirstRunGreetingSeed(body: body, isOwn: event.isOwn) {
+            return Display(prefix: .none, value: .empty, sendState: event.sendState)
+        }
         let value = value(for: event.content, locale: locale)
         let prefix: Prefix
         switch value {

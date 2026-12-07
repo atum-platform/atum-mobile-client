@@ -1,25 +1,76 @@
 import Foundation
 
-/// The account-wide first-run record desktop already writes
-/// (`apps/desktop/src/matrix/first-run-onboarding.ts`). Presence is the whole
-/// contract: any existing record is an answer, including one this build cannot
-/// read; only a missing record is `unseen`. The phone's legacy-v1
-/// `folders:"declined"` means the phone checklist was finished or dismissed.
-/// It is not evidence the person was asked about Mac folder access, rejected a
-/// permission, or changed one, and another device's record is never rewritten.
-enum FirstRunMarkerRecord {
-    static let eventType = "io.atum.onboarding.first_run"
+/// Canonical v2 welcome state written to `io.atum.onboarding.first_run.v2`
+/// (`apps/desktop/src/matrix/first-run-onboarding.ts`).
+enum FirstRunWelcomeV2State: String, Equatable, Sendable {
+    case open
+    case done
+    case dismissed
+}
 
-    static func state(from content: String?) -> FirstRunMarkerState {
-        content == nil ? .unseen : .answered
+/// The account-wide first-run records shared with desktop
+/// (`apps/desktop/src/matrix/first-run-onboarding.ts`).
+///
+/// Canonical `v2` (`io.atum.onboarding.first_run.v2`) owns the cross-device
+/// welcome state (`open` | `done` | `dismissed`). Historical `v1`
+/// (`io.atum.onboarding.first_run`) is read-only compatibility so existing
+/// accounts never replay onboarding; iOS never writes `v1`.
+enum FirstRunMarkerRecord {
+    static let v2EventType = "io.atum.onboarding.first_run.v2"
+    static let legacyV1EventType = "io.atum.onboarding.first_run"
+
+    /// Parses canonical `v2` welcome state matching desktop `readWelcome`.
+    /// Nil input means no `v2` record exists. Any present malformed,
+    /// unreadable, or unknown future shape defaults to `.done` so welcome
+    /// never replays.
+    static func welcomeV2State(from v2Content: String?) -> FirstRunWelcomeV2State? {
+        guard let v2Content else { return nil }
+        guard let data = v2Content.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .done
+        }
+        // `client.accountData(eventType:)` may return bare content JSON or the
+        // account-data event envelope; accept only a matching event envelope.
+        let content: [String: Any]
+        if root["type"] as? String == v2EventType,
+           let wrapped = root["content"] as? [String: Any] {
+            content = wrapped
+        } else {
+            content = root
+        }
+        guard isExactIntegerTwo(content["v"]),
+              let rawState = content["state"] as? String,
+              let parsed = FirstRunWelcomeV2State(rawValue: rawState) else {
+            return .done
+        }
+        return parsed
     }
 
-    /// The phone cannot review Mac folders. This legacy-v1 completion shape
-    /// records that the phone's own onboarding finished; desktop still reads
-    /// presence only, so the account does not restart onboarding elsewhere.
+    /// Resolves effective onboarding state from canonical `v2` and read-only
+    /// legacy `v1` account data. Any present legacy `v1` record always resolves
+    /// `.answered` (even when `v2` is `"open"`), matching Desktop's separate
+    /// `v1` suppression gate so a partial mixed-version write never replays
+    /// onboarding. Otherwise, once `v2` is present, its state governs
+    /// (`open` → `.unseen`; `done`, `dismissed`, or unreadable → `.answered`).
+    static func state(v2Content: String?, legacyV1Content: String?) -> FirstRunMarkerState {
+        if legacyV1Content != nil { return .answered }
+        if let v2 = welcomeV2State(from: v2Content) {
+            return v2 == .open ? .unseen : .answered
+        }
+        return .unseen
+    }
+
+    /// Canonical `v2` completion record written only to `v2EventType`.
     static func phoneCompletionAnswerJSON(nowMilliseconds: Int64) -> String? {
         guard nowMilliseconds >= 0 else { return nil }
-        return #"{"v":1,"folders":"declined","at":\#(nowMilliseconds)}"#
+        return #"{"v":2,"state":"done","at":\#(nowMilliseconds)}"#
+    }
+
+    private static func isExactIntegerTwo(_ value: Any?) -> Bool {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else { return false }
+        let double = number.doubleValue
+        return double.isFinite && double.rounded() == double && Int(exactly: double) == 2
     }
 }
 
@@ -33,33 +84,49 @@ enum FirstRunMarkerFailure: Error, Equatable, Sendable {
 /// global account data; its network `fetch_account_data` is not in the FFI.
 /// `RoomListServiceState.settingUp` is the first-sync milestone (the state
 /// machine documents it as "the first rooms have been synced"), so a missing
-/// account-data record before that point is not authoritative.
+/// account-data record before that point is not authoritative. For cross-device
+/// first-run state, sync must also be currently healthy (not offline/degraded)
+/// so a stale cached `v2: open` record never replays an already-dismissed offer.
 enum FirstRunMarkerReadiness {
-    static func canRead(sessionReady: Bool, completedInitialSync: Bool) -> Bool {
-        sessionReady && completedInitialSync
+    static func canRead(sessionReady: Bool, completedInitialSync: Bool,
+                        syncHealthy: Bool = true) -> Bool {
+        sessionReady && completedInitialSync && syncHealthy
     }
 }
 
-/// Owns one signed-in runtime's marker state. The owner never writes when its
-/// synchronized read already shows an answer, never publishes a late result
+/// Owns one signed-in runtime's marker state. The owner reads both canonical
+/// `v2` and read-only legacy `v1` account data, writes only canonical `v2`,
+/// never overwrites a terminal record (`done`, `dismissed`, unreadable `v2`,
+/// or any account with legacy `v1` present), never publishes a late result
 /// after its account, device or runtime changed, and never turns an `answered`
-/// record back into an offer after a read failure. The read is the SDK cache,
-/// not desktop's authoritative network GET, so an answer from another device
-/// can lag sync; this is not an atomic first-writer-wins guarantee.
+/// record back into an offer after a read failure.
 @MainActor
 final class FirstRunMarkerCoordinator {
+    struct Snapshot: Equatable, Sendable {
+        let v2: String?
+        let legacyV1: String?
+
+        init(v2: String? = nil, legacyV1: String? = nil) {
+            self.v2 = v2
+            self.legacyV1 = legacyV1
+        }
+    }
+
     struct IO {
-        let read: @MainActor () async throws -> String?
-        let write: @MainActor (String) async throws -> Void
+        let readV2: @MainActor () async throws -> String?
+        let readLegacyV1: @MainActor () async throws -> String?
+        let writeV2: @MainActor (String) async throws -> Void
         let isCurrent: @MainActor () -> Bool
         let nowMilliseconds: @MainActor () -> Int64
 
-        init(read: @escaping @MainActor () async throws -> String?,
-             write: @escaping @MainActor (String) async throws -> Void,
+        init(readV2: @escaping @MainActor () async throws -> String?,
+             readLegacyV1: @escaping @MainActor () async throws -> String?,
+             writeV2: @escaping @MainActor (String) async throws -> Void,
              isCurrent: @escaping @MainActor () -> Bool,
              nowMilliseconds: @escaping @MainActor () -> Int64) {
-            self.read = read
-            self.write = write
+            self.readV2 = readV2
+            self.readLegacyV1 = readLegacyV1
+            self.writeV2 = writeV2
             self.isCurrent = isCurrent
             self.nowMilliseconds = nowMilliseconds
         }
@@ -90,9 +157,9 @@ final class FirstRunMarkerCoordinator {
 
     func refresh() async {
         let expected = generation
-        let content: String?
+        let snapshot: Snapshot
         do {
-            content = try await io.read()
+            snapshot = try await readSnapshot()
         } catch {
             guard generation == expected, io.isCurrent() else { return }
             // An answered account stays answered through an outage. An unseen
@@ -101,20 +168,16 @@ final class FirstRunMarkerCoordinator {
             return
         }
         guard generation == expected, io.isCurrent() else { return }
-        let next = FirstRunMarkerRecord.state(from: content)
+        let next = FirstRunMarkerRecord.state(v2Content: snapshot.v2,
+                                              legacyV1Content: snapshot.legacyV1)
         guard !(state == .answered && next == .unseen) else { return }
         state = next
     }
 
-    /// Records the phone completion only when the synchronized account-data
-    /// store still has no record. Concurrent local callers share one bounded
-    /// read/write task; an in-flight task never crosses a generation reset.
-    ///
-    /// Matrix account data has no compare-and-swap PUT, and the pinned SDK
-    /// exposes only the synchronized cache. The read before the write is a
-    /// local/cache preflight, not desktop's authoritative network GET: another
-    /// device's answer can be absent from the cache until a later sync, so this
-    /// is best effort rather than first-writer-wins.
+    /// Records canonical `v2` completion (`state:"done"`) only when the
+    /// synchronized account-data store is still unseen (`legacyV1` is absent
+    /// and `v2` is `"open"` or absent). Terminal `v2` states and any account
+    /// with legacy `v1` present latch `.answered` without writing.
     func answer() async throws {
         guard io.isCurrent() else { throw FirstRunMarkerFailure.stale }
 
@@ -146,20 +209,29 @@ final class FirstRunMarkerCoordinator {
         try await task.value
     }
 
+    private func readSnapshot() async throws -> Snapshot {
+        let v2 = try await io.readV2()
+        let legacyV1 = try await io.readLegacyV1()
+        return Snapshot(v2: v2, legacyV1: legacyV1)
+    }
+
     private func performAnswer(expected: UInt64) async throws {
         guard generation == expected, io.isCurrent() else { throw FirstRunMarkerFailure.stale }
         if state == .answered { return }
 
-        let existing: String?
+        let snapshot: Snapshot
         do {
-            existing = try await io.read()
+            snapshot = try await readSnapshot()
         } catch {
             guard generation == expected, io.isCurrent() else { throw FirstRunMarkerFailure.stale }
+            if state != .answered { state = .unknown }
             throw FirstRunMarkerFailure.failed
         }
         guard generation == expected, io.isCurrent() else { throw FirstRunMarkerFailure.stale }
 
-        if existing != nil {
+        if snapshot.legacyV1 != nil
+            || FirstRunMarkerRecord.state(v2Content: snapshot.v2,
+                                          legacyV1Content: snapshot.legacyV1) == .answered {
             state = .answered
             return
         }
@@ -175,7 +247,7 @@ final class FirstRunMarkerCoordinator {
         }
 
         do {
-            try await io.write(payload)
+            try await io.writeV2(payload)
         } catch {
             guard generation == expected, io.isCurrent() else { throw FirstRunMarkerFailure.stale }
             throw FirstRunMarkerFailure.failed

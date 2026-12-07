@@ -97,6 +97,10 @@ final class ItemMapper {
         let hiddenPlaintext = isHiddenPlaintext(event, content: content)
         let originalJSON = Self.originalOrLatestJson(for: event, isEdited: content.isEdited)
         let hiddenWorkProtocol = WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
+        let hiddenFirstRunGreeting = event.isOwn
+            && ((content.kind == .message && Self.isTextMessage(event.content)
+                 && WorkProtocolFilter.isFirstRunGreetingSeed(content.body))
+                || WorkProtocolFilter.isHiddenFirstRunGreetingSeed(json: originalJSON, isOwn: true))
         // REQ-WORK-CONSENT-UX-01: a Work consent notice is an empty `m.notice`.
         // Only the owner's private assistant chat admits it, from that chat's
         // own assistant (`RoomContext.admitsWorkConsentPrompt`); anyone else's,
@@ -105,7 +109,8 @@ final class ItemMapper {
             content.kind == .notice && content.body.isEmpty ? WorkConsentPrompt.parse(json: originalJSON) : nil,
             sender: event.sender, isOwn: event.isOwn
         )
-        let hiddenFromTranscript = hiddenPlaintext || hiddenWorkProtocol || consentMapping.hidden
+        let hiddenFromTranscript = hiddenPlaintext || hiddenWorkProtocol || hiddenFirstRunGreeting
+            || consentMapping.hidden
         let media = hiddenFromTranscript ? nil : ChatMedia.fromTimelineContent(event.content)
         let kind: ChatItem.Kind = hiddenFromTranscript ? .roomState : Self.presentationKind(content.kind, media: media)
         let sender = event.sender
@@ -310,14 +315,32 @@ final class ItemMapper {
         case .error:
             state = .error
         case let .ready(repliedContent, sender, senderProfile, _, _):
-            let mapped = Self.content(repliedContent)
+            guard let preview = Self.replyPreview(for: repliedContent,
+                                                  sender: sender,
+                                                  ownUserID: room.context.ownUserID) else { return nil }
             let name = MobileSenderLabelPolicy.label(senderID: sender,
                                                      profileDisplayName: ChatItem.senderName(senderProfile),
                                                      knownNames: room.knownNames)
-            state = .ready(sender: sender, senderName: name,
-                           preview: ReplyPreview(kind: mapped.kind, body: mapped.body))
+            state = .ready(sender: sender, senderName: name, preview: preview)
         }
         return ChatReplyDetails(eventID: eventID, state: state)
+    }
+
+    static func replyPreview(for repliedContent: TimelineItemContent,
+                             sender: String, ownUserID: String) -> ReplyPreview? {
+        let mapped = Self.content(repliedContent)
+        if sender == ownUserID, mapped.kind == .message, Self.isTextMessage(repliedContent),
+           WorkProtocolFilter.isFirstRunGreetingSeed(mapped.body) {
+            return nil
+        }
+        return ReplyPreview(kind: mapped.kind, body: mapped.body)
+    }
+
+    private static func isTextMessage(_ content: TimelineItemContent) -> Bool {
+        guard case let .msgLike(messageLike) = content,
+              case let .message(message) = messageLike.kind,
+              case .text = message.msgType else { return false }
+        return true
     }
 
     // MARK: Plaintext rule, bot metadata, token parking
