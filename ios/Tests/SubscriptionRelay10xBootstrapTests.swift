@@ -3114,6 +3114,118 @@ import XCTest
         ))
     }
 
+    func testSolR3P1_UnavailableRetryKeepsCachedOfferAndDestinationReadOnly() async throws {
+        let suite = "MobileRelay10x.SolR3P1.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var clock = ContinuousClock.now
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .disabled
+        )
+
+        let offerV1 = try makeOffer(agent: agentA, revision: 6)
+        let offerV2 = try makeOffer(agent: agentA, revision: 10)
+        let destV1 = try makeDestination(agent: agentA, revision: 6)
+        let destV2 = try makeDestination(agent: agentA, revision: 7)
+        let destV3 = try makeDestination(agent: agentA, revision: 8)
+        let destV4 = try makeDestination(agent: agentA, revision: 9)
+        let nilWorkSnap = WorkModelSelectionSnapshot(revision: 6, selection: nil)
+        let emptyEligibility = try decodeEligibility([])
+        let cloudDest = try ManagedModelDestinationID("cloud")
+
+        var offerOutcome: PhoneModelPickerReadResult<ManagedModelSnapshot> = .value(offerV1)
+        var destOutcome: PhoneModelPickerReadResult<ManagedModelDestinationSnapshot> = .value(destV1)
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in offerOutcome },
+            readDestination: { _ in destOutcome },
+            readWorkSelection: { _, _ in nilWorkSnap },
+            readWorkEligibility: { _, _ in emptyEligibility },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+
+        // Baseline: fresh offer & destination -> Atum writes authorized.
+        let initial = await store.bootstrap(for: agentA)
+        XCTAssertTrue(initial.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(initial.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(initial.isAtumWritable)
+
+        // 1. Passive refresh fails offer while destination succeeds -> cached offer stays read-only.
+        clock = clock.advanced(by: .seconds(35))
+        offerOutcome = .failed
+        destOutcome = .value(destV2)
+        let failedOffer = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(failedOffer.offer, offerV1)
+        XCTAssertTrue(failedOffer.degradedDomains.contains(.offer))
+        XCTAssertFalse(failedOffer.isOfferAuthoritativeForWrite)
+        XCTAssertFalse(failedOffer.isAtumWritable)
+
+        // 2. Next silent retry returns `.unavailable` for offer while destination refreshes ->
+        //    must NOT clear `.offer` degradation while retaining the stale cached offer.
+        clock = clock.advanced(by: .seconds(35))
+        offerOutcome = .unavailable
+        destOutcome = .value(destV3)
+        let unavailableOfferRetry = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(unavailableOfferRetry.offer, offerV1, "cached offer remains visible for SWR display")
+        XCTAssertEqual(unavailableOfferRetry.destination, destV3)
+        XCTAssertTrue(unavailableOfferRetry.degradedDomains.contains(.offer),
+                      "unavailable retry must not clear offer degradation while stale cached offer is retained")
+        XCTAssertFalse(unavailableOfferRetry.isOfferAuthoritativeForWrite)
+        XCTAssertNil(unavailableOfferRetry.authoritativeOffer)
+        XCTAssertFalse(unavailableOfferRetry.isAtumWritable)
+        XCTAssertTrue(unavailableOfferRetry.authoritativeCloudEligibleAliases.isEmpty)
+
+        // 3. Symmetric check: destination returns `.unavailable` while offer succeeds ->
+        //    retained cached destination stays degraded and read-only.
+        clock = clock.advanced(by: .seconds(35))
+        offerOutcome = .value(offerV2)
+        destOutcome = .unavailable
+        let unavailableDestRetry = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(unavailableDestRetry.offer, offerV2)
+        XCTAssertEqual(unavailableDestRetry.destination, destV3)
+        XCTAssertTrue(unavailableDestRetry.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(unavailableDestRetry.degradedDomains.contains(.destination),
+                      "unavailable retry must keep cached destination degraded until a fresh value lands")
+        XCTAssertFalse(unavailableDestRetry.isDestinationAuthoritativeForWrite)
+        XCTAssertFalse(unavailableDestRetry.isAtumWritable)
+
+        // 4. Fresh `.value` for both offer and destination restores full write authority.
+        clock = clock.advanced(by: .seconds(35))
+        offerOutcome = .value(offerV2)
+        destOutcome = .value(destV4)
+        let healed = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(healed.offer, offerV2)
+        XCTAssertEqual(healed.destination, destV4)
+        XCTAssertTrue(healed.degradedDomains.isEmpty)
+        XCTAssertTrue(healed.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(healed.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(healed.isAtumWritable)
+        XCTAssertTrue(PhoneModelPickerProjection.canSelectAtumModel(
+            ManagedModelLineup.hardAlias, snapshot: destV4, destination: cloudDest,
+            cloudEligibleAliases: healed.authoritativeCloudEligibleAliases,
+            names: ManagedModelNames(offer: healed.offer)
+        ))
+
+        // 5. Cold `.unavailable` (when nothing was cached) still resolves to `.unavailable` without spurious degradation.
+        offerOutcome = .unavailable
+        destOutcome = .unavailable
+        let coldUnavailable = await store.bootstrap(for: agentB, force: false)
+        XCTAssertNil(coldUnavailable.offer)
+        XCTAssertNil(coldUnavailable.destination)
+        XCTAssertEqual(coldUnavailable.offerState, .unavailable)
+        XCTAssertEqual(coldUnavailable.destinationState, .unavailable)
+        XCTAssertTrue(coldUnavailable.degradedDomains.isEmpty)
+    }
+
     func testSolR2P1_2_ForcedRetryWithZeroRowsSettlesFailedAndObservedEntryChangesOnRetryExhaustion() async throws {
         let suite = "MobileRelay10x.SolR2P1_2.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

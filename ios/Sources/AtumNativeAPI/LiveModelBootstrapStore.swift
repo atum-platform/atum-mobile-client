@@ -1047,8 +1047,14 @@ public final class LiveModelBootstrapStore {
                     merged.degradedDomains.remove(.offer)
                 }
             case .unavailable:
-                merged.degradedDomains.remove(.offer)
-                if merged.offer == nil { merged.offerState = .unavailable }
+                // Never clear offer degradation while retaining a cached offer:
+                // stale offers stay read-only until a fresh `.value` replaces them.
+                if merged.offer == nil {
+                    merged.degradedDomains.remove(.offer)
+                    merged.offerState = .unavailable
+                } else {
+                    merged.degradedDomains.insert(.offer)
+                }
             case .failed:
                 // SWR reliability: preserve verified offer for display while tracking
                 // degradation; explicit Retry (`force: true`) and cold failure surface `.failed`
@@ -1065,8 +1071,14 @@ public final class LiveModelBootstrapStore {
                     merged.degradedDomains.remove(.destination)
                 }
             case .unavailable:
-                merged.degradedDomains.remove(.destination)
-                if merged.destination == nil { merged.destinationState = .unavailable }
+                // Never clear destination degradation while retaining a cached
+                // destination: keep it read-only until a fresh `.value` lands.
+                if merged.destination == nil {
+                    merged.degradedDomains.remove(.destination)
+                    merged.destinationState = .unavailable
+                } else {
+                    merged.degradedDomains.insert(.destination)
+                }
             case .failed:
                 // SWR reliability: keep cached destination visible while marking it
                 // degraded so write gates fail closed; explicit Retry (`force: true`)
