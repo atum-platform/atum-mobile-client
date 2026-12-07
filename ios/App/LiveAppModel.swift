@@ -10721,7 +10721,10 @@ final class LiveAppModel {
             try await captureNotificationStop.perform(id, cancel: { captureID in
                 _ = try await session.intake.cancel(captureID: captureID)
             })
-            if session.isCurrent() { wakeCaptureWork() }
+            if session.isCurrent() {
+                session.delivery.resumeStatusPolling()
+                wakeCaptureWork()
+            }
         } catch {
             Self.captureLog.error("Capture notification stop could not be confirmed")
         }
