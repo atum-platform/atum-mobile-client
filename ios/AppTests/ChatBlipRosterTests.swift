@@ -1,4 +1,6 @@
 @testable import AtumMobile
+import AtumChat
+import MatrixRustSDK
 import XCTest
 
 final class ChatBlipRosterTests: XCTestCase {
@@ -25,6 +27,73 @@ final class ChatBlipRosterTests: XCTestCase {
         XCTAssertFalse(fence.finish("a", token: removed, value: "pre-removal"))
         XCTAssertTrue(fence.finish("a", token: rejoined, value: "rejoined"))
         XCTAssertEqual(fence.values, ["a": "rejoined", "b": "unrelated"])
+    }
+
+    func testNativeResetAndPartialWindowRetainJoinedRosterUntilMembershipLoss() throws {
+        var nativeWindow = ["a", "b"]
+        var display = nativeWindow
+        var removed = Set<String>()
+        for updates: [RoomListDiff] in [[.reset([])], [.append(["b"])], [.set(index: 0, roomID: "c")]] {
+            _ = try RoomListController<String>.apply(updates, to: &nativeWindow)
+            display = JoinedRoomRoster.merging(current: nativeWindow, previous: display, id: { $0 },
+                                               removed: removed.contains)
+            XCTAssertTrue(display.contains("a"))
+            XCTAssertTrue(display.contains("b"))
+        }
+        removed.insert("a")
+        display = JoinedRoomRoster.merging(current: nativeWindow, previous: display, id: { $0 },
+                                           removed: removed.contains)
+        XCTAssertEqual(display, ["c", "b"])
+    }
+
+    func testNativeAuthenticationListenerClearsOnlyForHardRejection() {
+        let revoked = expectation(description: "hard Matrix authorization rejection")
+        revoked.assertForOverFulfill = true
+        let listener = RosterAuthenticationListener { revoked.fulfill() }
+        listener.didReceiveAuthError(isSoftLogout: true)
+        listener.didReceiveAuthError(isSoftLogout: false)
+        wait(for: [revoked], timeout: 1)
+    }
+
+    func testAuthoritativeHomeRowsRetainAssistantAfterCatalogAndRoomWindowBlip() throws {
+        let home = HomeRow(id: "!assistant:example.test", kind: .assistant, name: "Assistant",
+                           preview: .init(prefix: .none, value: .text("Verified answer"), sendState: .sent))
+        let partial = HomeRow(id: home.id, kind: .person, name: "Unknown")
+        let cached = [home.snapshotRow]
+        let kept = try XCTUnwrap(ChatListSnapshot.retainingAuthoritativeRows(in: [partial], cachedRows: cached).first)
+        XCTAssertEqual(kept.kind, .assistant)
+        XCTAssertEqual(kept.preview, home.preview)
+        XCTAssertEqual(ChatListSnapshot.retainingAuthoritativeRows(in: [], cachedRows: cached), [home])
+        XCTAssertTrue(ChatListSnapshot.retainingAuthoritativeRows(in: [], cachedRows: []).isEmpty)
+    }
+
+    func testAuthoritativeHomePreservesPendingPreviewsWhileRetainingAssistantIdentity() throws {
+        let assistant = HomeRow(id: "!assistant:example.test", kind: .assistant, name: "Assistant",
+                                preview: .init(prefix: .none, value: .text("Verified answer"), sendState: .sent))
+        var failed = HomeRow(id: assistant.id, kind: .person, name: "Unknown",
+                             preview: .init(prefix: .currentUser, value: .text("Failed"), sendState: .cannotBeSent),
+                             latestEventAt: Date(timeIntervalSince1970: 10))
+        failed.previewState = .unresolved
+        failed.isLowPriority = true
+        var sending = HomeRow(id: "!other:example.test", kind: .assistant, name: "Other",
+                              preview: .init(prefix: .currentUser, value: .text("Sending"), sendState: .sending),
+                              latestEventAt: Date(timeIntervalSince1970: 20))
+        sending.localPreviewFallbackState = .unresolved
+        var earlier = sending.snapshotRow
+        earlier.preview = assistant.preview
+        earlier.previewState = .resolved
+
+        let rows = ChatListSnapshot.retainingAuthoritativeRows(in: [failed, sending],
+                                                               cachedRows: [assistant.snapshotRow, earlier])
+        XCTAssertEqual(rows.map(\.id), [failed.id, sending.id])
+        let reclassified = try XCTUnwrap(rows.first)
+        XCTAssertEqual(reclassified.kind, .assistant)
+        XCTAssertEqual(reclassified.name, assistant.name)
+        XCTAssertEqual(reclassified.preview, failed.preview)
+        XCTAssertEqual(reclassified.latestEventAt, failed.latestEventAt)
+        XCTAssertEqual(reclassified.previewState, failed.previewState)
+        XCTAssertTrue(reclassified.isLowPriority)
+        XCTAssertEqual(rows.last, sending)
     }
 
     func testMemberFailureKeepsConfirmedIdentityAcrossOwnPreviewButMembershipChangeInvalidatesIt() {

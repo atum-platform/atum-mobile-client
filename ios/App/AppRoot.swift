@@ -997,7 +997,7 @@ struct AppRoot: View {
         }
         let rows: [HomeRow]
         if model.chatListIsAuthoritative {
-            rows = ChatListSnapshot.restoringPreviews(in: liveRows, cachedRows: eligibleCachedRows)
+            rows = ChatListSnapshot.retainingAuthoritativeRows(in: liveRows, cachedRows: eligibleCachedRows())
         } else if model.hasCachedChatList {
             // Cold launch or a partial refresh: paint the last complete list
             // with its photos and real previews, and let live counts and

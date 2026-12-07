@@ -704,7 +704,10 @@ final class LiveAppModel {
     /// and the catalog reads answer. Presentation only; it never opens a
     /// room or performs a room action on its own.
     private var savedChatList: [ChatListSnapshot.Room]?
-    var cachedChatList: [ChatListSnapshot.Room] { savedChatList ?? [] }
+    var cachedChatList: [ChatListSnapshot.Room] {
+        guard !signOutInProgress, !rosterAccessWithdrawn else { return [] }
+        return eligibleRosterSnapshot(savedChatList ?? [])
+    }
     private(set) var chatListSnapshotScope: ChatListSnapshotSession.Scope?
     @ObservationIgnored private let chatListSnapshots = ChatListSnapshotSession()
     @ObservationIgnored private var personalChatRestoreSession = PersonalChatRestoreSession()
@@ -712,7 +715,10 @@ final class LiveAppModel {
     @ObservationIgnored private var conversationAttachTask: Task<Void, Never>?
     @ObservationIgnored private weak var conversationAttachSession: LiveMatrixSession?
     @ObservationIgnored private var conversationAttachEpoch: UInt64?
-    @ObservationIgnored private var retiredAssistantIDs = Set<NativeID>()
+    private var assistantRoster = MobileAssistantRoster()
+    private var retiredAssistantRoomIDs = Set<String>()
+    private var departedAssistantIDs = Set<String>()
+    private var rosterAccessWithdrawn = false
     private var hiddenRoomStore: LiveHiddenRoomStore?
     @ObservationIgnored private var loggedAgentRoomChoices = [String: String]()
     /// Room creation retry gates, app-bot chat memory and invite-join
@@ -2785,7 +2791,7 @@ final class LiveAppModel {
     /// What each assistant is for (the one-line title it was given), by agent
     /// ID, for Settings > Assistants.
     var assistantTitles: [String: String] {
-        (agentsRead.value?.agents ?? []).reduce(into: [:]) { titles, agent in
+        assistantRoster.agents.reduce(into: [:]) { titles, agent in
             guard let title = agent.title, !title.isEmpty,
                   titles[agent.id.rawValue] == nil else { return }
             titles[agent.id.rawValue] = title
@@ -2796,7 +2802,12 @@ final class LiveAppModel {
         var roster = nativeDisplay.roster
         if let entry = roster.entry {
             let privatePrincipals = companyWorkspace.privateCosBindings.agentPrincipals
-            roster.entry = .init(value: entry.value.filter { !privatePrincipals.contains($0.identity.principal.rawValue) },
+            var seen = Set<NativeID>()
+            let rows = assistantRoster.agents.compactMap(NativeDisplayAssistant.init) + entry.value
+            roster.entry = .init(value: rows.filter {
+                seen.insert($0.id).inserted && !assistantRoster.retiredIDs.contains($0.id)
+                    && !privatePrincipals.contains($0.identity.principal.rawValue)
+            },
                                  observedAt: entry.observedAt)
         }
         return roster
@@ -3149,7 +3160,8 @@ final class LiveAppModel {
               context?.installation == installation, !signOutInProgress,
               domainClient === client, agentForRoom(roomID)?.id == assistantID else { return .failed }
         let consentRevision = aiConsentRevision
-        let oneToOne: Bool = (liveMatrix?.rooms.first(where: { $0.roomID == roomID })?.memberCount ?? 3) <= 2
+        let oneToOne = (liveMatrix?.rooms.first(where: { $0.roomID == roomID })?.memberCount ?? 3) <= 2
+            || cachedChatList.contains { $0.roomID == roomID && $0.isAssistantConversation }
         do {
             _ = try await client.retireAgent(assistantID: assistantID) { [weak self] in
                 guard let self else { return false }
@@ -3167,10 +3179,12 @@ final class LiveAppModel {
         let identity = NativeDisplayAssistantID(agent)
         nativeDisplay.removeAssistant(identity)
         assistantProjections.removeAssistant(identity)
-        retiredAssistantIDs.insert(agent.id)
+        assistantRoster.retire(agent)
+        if oneToOne { retiredAssistantRoomIDs.insert(roomID) }
+        if let liveMatrix { invalidateCachedRosterPreviews(using: liveMatrix, rooms: liveMatrix.rooms) }
         if let response = agentsRead.value {
             let condition = agentsRead.condition
-            agentsRead.receive(response.retiring(retiredAssistantIDs))
+            agentsRead.receive(response.retiring(assistantRoster.retiredIDs))
             if condition != .fresh { agentsRead.fail(condition) }
         }
         if let domainClient {
@@ -7059,7 +7073,7 @@ final class LiveAppModel {
 
     private func observeInvites(on matrix: LiveMatrixSession) {
         matrix.onInvitesChanged = { [weak self, weak matrix] invites in
-            guard let self, let matrix else { return }
+            guard let self, let matrix, self.liveMatrix === matrix, !self.signOutInProgress else { return }
             let published = Set(invites.map(\.roomID))
             for roomID in self.invitationDeclinesAwaitingReplacement {
                 if published.contains(roomID) {
@@ -7099,6 +7113,10 @@ final class LiveAppModel {
         matrix.onSessionInvalid = { [weak self, weak matrix] in
             guard let self, let matrix else { return }
             self.matrixSessionBecameInvalid(matrix)
+        }
+        matrix.onRosterAuthorizationWithdrawn = { [weak self, weak matrix] in
+            guard let self, let matrix, self.liveMatrix === matrix else { return }
+            self.withdrawRosterDisplay()
         }
         matrix.onSessionReady = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
@@ -8295,7 +8313,11 @@ final class LiveAppModel {
         if nextInstallationID == nil || appAccountInstallationID != nil || nativeDisplay.generation != nil {
             retireDisplayScopes(clear: !preserveChatList, clearNative: true)
         }
-        retiredAssistantIDs.removeAll()
+        assistantRoster = MobileAssistantRoster()
+        agentsRead.clear()
+        retiredAssistantRoomIDs.removeAll()
+        departedAssistantIDs.removeAll()
+        rosterAccessWithdrawn = false
         stopAgentScreen()
         handleStore.bind(owner: nil)
         roomTurnStops.removeAll()
@@ -8432,6 +8454,7 @@ final class LiveAppModel {
         let state = MobileDomainRecoveryPolicy.state(for: error)
         let combined = context?.runtime.ticket.usesCombinedGrant == true
         if state == .reauthenticationRequired || (combined && rejectedCombinedBearer != nil) {
+            if state == .reauthenticationRequired { withdrawRosterDisplay() }
             storeCommerce.reset()
             domainClient = nil
             domainRecoveryState = state
@@ -8440,7 +8463,7 @@ final class LiveAppModel {
                 // refused MAS refresh leaves a definitive spending journal.
                 sdkMatrixRetryRequiresSignIn = (error as? OIDCRefreshFailure)?.refusesGrant == true
                     || context.map { custodyGrant($0.sessionStore) == .refused } == true
-                invalidateAppAccount(preserveChatList: true)
+                invalidateAppAccount(preserveChatList: state != .reauthenticationRequired)
                 launchFailureOutcome = .retryLaunch
                 stage = .recoveryRequired
             }
@@ -9553,6 +9576,7 @@ final class LiveAppModel {
             }
             let result: MobileSessionContinuityPolicy.RenewalResult
             let refreshFailure = error as? OIDCRefreshFailure
+            if refreshFailure?.refusesGrant == true { withdrawRosterDisplay() }
             if custodyGrant(current.sessionStore) == .refused { result = .custodyRefused }
             else if error is MASHTTPFailure || (refreshFailure?.dispatch == .notSent && refreshFailure?.stage == .token) {
                 result = .unreachable
@@ -9629,7 +9653,8 @@ final class LiveAppModel {
             }
             let replacement = LiveMatrixSession(runtime: runtime,
                                                 avatarThumbnailScope: session.avatarThumbnailScope,
-                                                displaySnapshot: session.displaySnapshot, cachedRoster: cachedChatList)
+                                                displaySnapshot: rosterAccessWithdrawn ? nil : session.displaySnapshot,
+                                                cachedRoster: cachedChatList)
             observeInvites(on: replacement)
             let replacementContext = Context(installation: current.installation,
                                              sessionStore: current.sessionStore,
@@ -9857,23 +9882,42 @@ final class LiveAppModel {
             guard context?.runtime === current.runtime, domainClient === client,
                   !signOutInProgress, !Task.isCancelled else { return nil }
             ownerTimeZone.record(report, acknowledgement: read.timeZoneAck)
-            result = .success(read.response.retiring(retiredAssistantIDs))
-        } catch { result = .failure(displayCondition(for: error)) }
+            let retired = assistantRoster.retiredIDs.union(read.response.agents.flatMap { agent in
+                (agent.retiredAgents ?? []).map(\.id)
+            })
+            result = .success(read.response.retiring(retired))
+        } catch {
+            // A missing collection endpoint is not an assistant deletion or
+            // an authorization refusal. Keep the last authorized projection.
+            if case let .http(http)? = error as? NativeDomainClientFailure, http.response.error == .notFound {
+                result = .failure(.unavailable)
+            } else {
+                result = .failure(displayCondition(for: error))
+            }
+        }
         guard context?.runtime === current.runtime, context?.installation == current.installation,
-              domainClient === client, !signOutInProgress,
+              domainClient === client, !signOutInProgress, liveMatrix?.rosterAuthorizationWithdrawn != true,
               nativeDisplay.finishRoster(result, request: request) else { return nil }
         switch result {
         case .success(let response):
+            if rosterAccessWithdrawn { liveMatrix?.resumeRosterDisplay() }
+            rosterAccessWithdrawn = false
+            if chatListSnapshotScope == nil { activateDisplayScopes(current) }
+            assistantRoster.apply(response.agents)
+            for row in savedChatList ?? [] where row.isAssistantConversation && snapshotAssistantRetired(row) {
+                retiredAssistantRoomIDs.insert(row.roomID)
+            }
+            if let liveMatrix { invalidateCachedRosterPreviews(using: liveMatrix, rooms: liveMatrix.rooms) }
             agentsRead.receive(response)
             assistantTurnStopUnavailable.removeAll()
         case .failure(.denied):
-            agentsRead.clear()
+            withdrawRosterDisplay()
             agentsRead.fail(.unavailable)
         case .failure(.offline): agentsRead.fail(.offline); return nil
         case .failure(.unavailable): agentsRead.fail(.unavailable); return nil
         case .failure: agentsRead.fail(.failed); return nil
         }
-        assistantProjections.reconcileAssistants(nativeDisplay.roster.entry?.value ?? [])
+        assistantProjections.reconcileAssistants(assistantDisplayRoster.entry?.value ?? [])
         if let liveMatrix { acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
         refreshConversationIdentity()
         aiConsentInputsChanged()
@@ -9984,7 +10028,7 @@ final class LiveAppModel {
     }
 
     func isPrivateCosHomeRow(_ room: ChatListSnapshot.Room) -> Bool {
-        LiveRosterRows.isPrivateCosHomeRow(room, agents: agentsRead.value?.agents ?? [],
+        LiveRosterRows.isPrivateCosHomeRow(room, agents: assistantRoster.agents,
                                            bindings: companyWorkspace.privateCosBindings)
     }
 
@@ -10011,7 +10055,7 @@ final class LiveAppModel {
             chatListSnapshotScope = scope
         }
         nativeDisplay.activate(.init(matrixUserID: accountID, installationID: current.installation.id))
-        for assistant in nativeDisplay.roster.entry?.value ?? [] where retiredAssistantIDs.contains(assistant.id) {
+        for assistant in nativeDisplay.roster.entry?.value ?? [] where assistantRoster.retiredIDs.contains(assistant.id) {
             nativeDisplay.removeAssistant(assistant.identity)
         }
         bindNativeDisplayReaders()
@@ -10034,25 +10078,87 @@ final class LiveAppModel {
         appWorkspaceReads.cancelReads()
     }
 
-    /// Called after Home has rendered an authoritative live list. The row
-    /// state saved here is exactly what the person saw, so the next launch
-    /// paints photos and real previews instead of letters.
+    private func withdrawRosterDisplay() {
+        rosterAccessWithdrawn = true
+        clearChatListSnapshot()
+        nativeDisplay.finishRoster(.failure(.denied), request: nativeDisplay.begin(.roster))
+        assistantProjections.reconcileAssistants([])
+        assistantRoster = MobileAssistantRoster()
+        retiredAssistantRoomIDs.removeAll()
+        departedAssistantIDs.removeAll()
+        agentsRead.clear()
+        liveMatrix?.clearRosterDisplay()
+    }
+
+    private func snapshotAssistantRetired(_ row: ChatListSnapshot.Room) -> Bool {
+        let id = row.assistantID ?? (row.id.hasPrefix("agent:") ? String(row.id.dropFirst(6)) : nil)
+        if let id, let nativeID = try? NativeID(id), assistantRoster.retiredIDs.contains(nativeID) { return true }
+        if let principal = row.assistantPrincipal, let nativeID = try? NativeID(principal),
+           assistantRoster.retiredPrincipals.contains(nativeID) { return true }
+        return row.assistantMatrixUserID.map(assistantRoster.retiredMatrixUsers.contains) == true
+    }
+
+    private func eligibleRosterSnapshot(_ rows: [ChatListSnapshot.Room]) -> [ChatListSnapshot.Room] {
+        let matrix = liveMatrix
+        let liveByID = Dictionary((matrix?.rooms ?? []).map { ($0.roomID, $0) }, uniquingKeysWith: { first, _ in first })
+        let exited = exitedPersonalChatRoomIDs
+        return rows.filter { row in
+            guard !snapshotAssistantRetired(row), !isPrivateCosHomeRow(row) else { return false }
+            guard let roomID = row.previewRoomKey, roomID.hasPrefix("!") else { return true }
+            guard !exited.contains(roomID), !retiredAssistantRoomIDs.contains(roomID) else { return false }
+            guard !hiddenRooms.isHidden(roomID: roomID, latestTimestamp: liveByID[roomID]?.latestTimestamp)
+            else { return false }
+            switch companyWorkspace.roomClassification(roomID) {
+            case .conversation, .privateCos, .notesSelf, .quarantined: return false
+            case .company where row.kind == .group: return false
+            default: break
+            }
+            if row.kind != .invitation, matrix?.rosterMembershipWasLost(roomID) == true { return false }
+            if let room = liveByID[roomID] {
+                if MobileRoomTypePolicy.isHiddenFromChats(room.roomType) || TeamSpaceRoomType.isClaimed(room.roomType) {
+                    return false
+                }
+                if row.isAssistantConversation {
+                    if room.membersCurrent && room.memberCount > 2 { return false }
+                    if room.memberCount <= 2, room.memberUserIDs.count == 1,
+                       assistantRoster.retiredMatrixUsers.contains(room.memberUserIDs[0]) { return false }
+                    if room.membersCurrent, let user = row.assistantMatrixUserID,
+                       !room.memberUserIDs.contains(user) { return false }
+                }
+            }
+            return true
+        }
+    }
+
+    /// Commit rendered rows before another partial publication can erase
+    /// them. An unsettled publication only contributes ready conversations.
     func recordChatListSnapshot(scope: ChatListSnapshotSession.Scope?, rows: [HomeRow]) {
-        guard let scope, scope == chatListSnapshotScope, chatListIsAuthoritative,
+        guard let scope, scope == chatListSnapshotScope, !signOutInProgress, !rosterAccessWithdrawn,
               let matrix = liveMatrix,
               context?.installation.id == scope.installationID,
               context?.runtime.ticket.session.userID == scope.accountID else { return }
         let snapshot = rows.map { row in
             var snapshot = row.snapshotRow
-            if let agent = agentsRead.value?.agents.first(where: { "agent:" + $0.id.rawValue == row.id }) {
+            if let agent = assistantRoster.agents.first(where: { $0.id.rawValue == row.assistantID }) {
                 snapshot.assistantPrincipal = agent.principal.rawValue
                 snapshot.assistantMatrixUserID = agent.matrixUser?.rawValue
             }
             return snapshot
         }
-        let resolved = ChatListSnapshot.authoritative(cached: cachedChatList, live: snapshot)
+        let current = eligibleRosterSnapshot(snapshot)
+        let cached = cachedChatList
+        let resolved: [ChatListSnapshot.Room]
+        if chatListIsAuthoritative {
+            resolved = ChatListSnapshot.authoritative(cached: cached, live: current)
+        } else {
+            let joined = current.filter(\.isAssistantConversation)
+            guard !joined.isEmpty else { return }
+            resolved = ChatListSnapshot.merged(cached: cached, live: joined, liveIsAuthoritative: false)
+        }
+        let hidden = matrix.hiddenUpgradePredecessors(visibleRoomIDs: Set(resolved.map(\.roomID)))
         // A rendered Home update can arrive after a newer Matrix invalidation.
-        saveChatListSnapshot(removingInvalidatedPreviews(from: resolved, using: matrix, rooms: matrix.rooms),
+        saveChatListSnapshot(removingInvalidatedPreviews(from: resolved.filter { !hidden.contains($0.roomID) },
+                                                         using: matrix, rooms: matrix.rooms),
                              for: scope)
     }
 
@@ -10062,7 +10168,11 @@ final class LiveAppModel {
         guard let scope = chatListSnapshotScope, let cached = savedChatList,
               context?.installation.id == scope.installationID,
               context?.runtime.ticket.session.userID == scope.accountID else { return }
-        saveChatListSnapshot(removingInvalidatedPreviews(from: cached, using: matrix, rooms: rooms), for: scope)
+        for row in cached where row.isAssistantConversation && matrix.rosterMembershipWasLost(row.roomID) {
+            if let id = row.assistantID { departedAssistantIDs.insert(id) }
+        }
+        saveChatListSnapshot(removingInvalidatedPreviews(from: eligibleRosterSnapshot(cached),
+                                                         using: matrix, rooms: rooms), for: scope)
     }
 
     private func removingInvalidatedPreviews(from snapshot: [ChatListSnapshot.Room], using matrix: LiveMatrixSession,
@@ -10072,8 +10182,9 @@ final class LiveAppModel {
         let evidence = matrix.rosterPreviewEvidence
         return snapshot.compactMap { row -> ChatListSnapshot.Room? in
             guard let roomID = row.previewRoomKey, roomID.hasPrefix("!"), row.kind != .invitation else { return row }
-            if let membership = matrix.roomMembership(roomID), membership != .joined { return nil }
-            let invalidated = row.previewIdentity.map { evidence.invalidates($0, in: roomID) } == true
+            if matrix.rosterMembershipWasLost(roomID) { return nil }
+            let identity = row.previewIdentity ?? .init(senderID: nil, backingEventIDs: [])
+            let invalidated = row.hasSemanticPreview && evidence.invalidates(identity, in: roomID)
             let state = invalidated ? .invalidated : states[roomID]
             guard let state, state.clearsCachedPreview else { return row }
             if row.previewState == state, row.latestEventAt == nil, row.previewIdentity == nil { return row }
@@ -10085,13 +10196,13 @@ final class LiveAppModel {
     }
 
     private func saveChatListSnapshot(_ snapshot: [ChatListSnapshot.Room], for scope: ChatListSnapshotSession.Scope) {
-        guard snapshot != savedChatList else { return }
+        guard snapshot != savedChatList, scope == chatListSnapshotScope else { return }
+        savedChatList = snapshot
         do {
             try chatListSnapshots.save(snapshot, for: scope)
         } catch {
             return
         }
-        savedChatList = snapshot
     }
 
     private func clearChatListSnapshot() {
@@ -10605,7 +10716,7 @@ final class LiveAppModel {
     }
 
     /// A retained tab can outlive the room it points to. Cached roster gaps
-    /// have no say here; an SDK exit or a complete current publication does.
+    /// have no say here; only explicit SDK membership loss closes the route.
     func roomRouteIsUnavailable(_ roomID: String) -> Bool {
         guard roomID.hasPrefix("!"), let liveMatrix, appBotRoomOpening?.roomID != roomID else { return false }
         _ = liveMatrix.roomPublication
@@ -10642,14 +10753,30 @@ final class LiveAppModel {
 
     /// The chat list's rows (`LiveRosterRows`, pure) from the live values.
     func productRooms() -> [LiveProductRoom] {
+        guard !rosterAccessWithdrawn, !signOutInProgress else { return [] }
         let catalogApps = appsRead.value?.apps ?? []
+        let matrixRooms = liveMatrix?.rooms ?? []
+        // Resolve verified upgrades before the assistant chooser counts plain
+        // rooms. A joined predecessor and its replacement are one conversation.
+        let knownAssistants = Set(assistantRoster.agents.filter { $0.status == .active }.compactMap { $0.matrixUser?.rawValue })
+        let assistantRoomIDs = Set(matrixRooms.compactMap { room -> String? in
+            guard room.memberCount <= 2, room.memberUserIDs.contains(where: knownAssistants.contains),
+                  !MobileRoomTypePolicy.isHiddenFromChats(room.roomType), !TeamSpaceRoomType.isClaimed(room.roomType),
+                  !hiddenRooms.isHidden(roomID: room.roomID, latestTimestamp: room.latestTimestamp),
+                  !companyWorkspace.privateCosBindings.roomIDs.contains(room.roomID) else { return nil }
+            return room.roomID
+        })
+        let predecessors = liveMatrix?.hiddenUpgradePredecessors(visibleRoomIDs: assistantRoomIDs) ?? []
         let output = LiveRosterRows.rows(LiveRosterRows.Input(
-            agents: agentsRead.value?.agents ?? [],
+            agents: assistantRoster.agents,
+            retiredAgentUsers: assistantRoster.retiredMatrixUsers,
+            retiredAgentRoomIDs: retiredAssistantRoomIDs,
+            departedAssistantIDs: departedAssistantIDs,
             privateCosBindings: companyWorkspace.privateCosBindings,
             notesSelfRoomIDs: Set(companyWorkspace.notesSelfRooms.values),
             notesSelfTitle: companyWorkspace.copy.map { DirectMessagesCopy(design: $0.design).you },
             apps: catalogApps,
-            rooms: liveMatrix?.rooms ?? [],
+            rooms: matrixRooms.filter { !predecessors.contains($0.roomID) },
             invites: liveMatrix?.invites ?? [],
             pointers: appBotPointers,
             hiddenRooms: hiddenRooms,

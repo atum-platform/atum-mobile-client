@@ -9,6 +9,19 @@ enum LiveRoomRosterCoverage {
     }
 }
 
+enum JoinedRoomRoster {
+    /// Native vector diffs address the current window. A joined room may
+    /// outlive that window, and an absent SDK room is an unknown membership.
+    static func merging<Row>(current: [Row], previous: [Row], id: (Row) -> String,
+                             removed: (String) -> Bool) -> [Row] {
+        var seen = Set<String>()
+        return (current + previous).filter {
+            let roomID = id($0)
+            return seen.insert(roomID).inserted && !removed(roomID)
+        }
+    }
+}
+
 /// The SDK listener maps its entry updates into this narrow, ID-only seam.
 /// No Matrix object crosses into stores or views, and a test adapter can use
 /// the exact same incremental contract.
