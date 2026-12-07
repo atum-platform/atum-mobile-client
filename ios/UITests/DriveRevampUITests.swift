@@ -1,20 +1,24 @@
 import AtumChat
 import XCTest
 
-/// Drive's Finder revamp in iPhone form (docs/ports/drive-revamp.md) on the
-/// real `DriveScreen` over the Debug scripted reader (`ScriptedDriveHost`,
-/// `-AtumScriptedDrive`): the view switch, sort, Group By and their memory,
+/// Drive's Finder revamp in iPhone form (docs/ports/drive-revamp.md), drawn
+/// in Google Drive's iPhone layout (REQ-MOBILE-DRIVE-GDRIVE-01), on the real
+/// `DriveScreen` over the Debug scripted reader (`ScriptedDriveHost`,
+/// `-AtumScriptedDrive`): the underline scope tabs, the "Name ↑ … grid" bar
+/// (sort menu, direction, one-tap view switch), Group By and their memory,
 /// folder search with its scope line, the swipeable preview and Share.
 final class DriveRevampUITests: AtumUITestCase {
     private struct Words {
-        let list, icons, group, none, kind, size, driveName, search: String
+        let list, icons, group, none, kind, size, name, modified, recents, driveName, search: String
     }
 
     private static let words: [String: Words] = [
         "en": Words(list: "List", icons: "Icons", group: "Group", none: "None", kind: "Kind", size: "Size",
+                    name: "Name", modified: "Modified", recents: "Recents",
                     driveName: "Atum Drive", search: "Search Drive"),
         "vi": Words(list: "Danh sách", icons: "Biểu tượng", group: "Nhóm", none: "Không nhóm",
-                    kind: "Loại", size: "Kích thước", driveName: "Atum Drive", search: "Tìm trong Drive"),
+                    kind: "Loại", size: "Kích thước", name: "Tên", modified: "Đã sửa", recents: "Gần đây",
+                    driveName: "Atum Drive", search: "Tìm trong Drive"),
     ]
 
     @MainActor
@@ -63,11 +67,27 @@ final class DriveRevampUITests: AtumUITestCase {
         options.tap()
     }
 
-    @MainActor private func choose(_ app: XCUIApplication, _ label: String) {
-        openViewOptions(app)
+    /// The sort bar's name ("Name", "Modified", "Size"): opens the sort and
+    /// Group By menu, as Google Drive's sort label does.
+    @MainActor private func openSortMenu(_ app: XCUIApplication) {
+        let sort = app.buttons["drive.sortMenu"].firstMatch
+        XCTAssertTrue(sort.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable sort menu")
+        sort.tap()
+    }
+
+    @MainActor private func chooseSort(_ app: XCUIApplication, _ label: String) {
+        openSortMenu(app)
         let button = menuItem(app, label)
-        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable menu item \(label)")
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable sort \(label)")
         button.tap()
+    }
+
+    /// The sort bar's one-tap List/Icons switch, until `identifier` lists.
+    @MainActor private func switchLayout(_ app: XCUIApplication, to identifier: String) {
+        let toggle = app.buttons["drive.layoutToggle"].firstMatch
+        XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 15), "no view switch")
+        toggle.tap()
+        XCTAssertTrue(element(app, identifier).waitForExistence(timeout: 5), "the switch did not show \(identifier)")
     }
 
     @MainActor private func chooseGroup(_ app: XCUIApplication, _ label: String, words: Words) {
@@ -85,7 +105,7 @@ final class DriveRevampUITests: AtumUITestCase {
         // choice) and a miss anywhere dismisses and starts again, up to three
         // times.
         for attempt in 1...3 where !chosen {
-            openViewOptions(app)
+            openSortMenu(app)
             let group = menuItem(app, words.group)
             XCTAssertTrue(group.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable Group menu")
             group.tap()
@@ -101,7 +121,7 @@ final class DriveRevampUITests: AtumUITestCase {
             } else if attempt < 3 {
                 // Close whatever menu is left before reopening.
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
-                _ = app.buttons["drive.viewOptions"].firstMatch
+                _ = app.buttons["drive.sortMenu"].firstMatch
                     .wait(for: \.isHittable, toEqual: true, timeout: 5)
             }
         }
@@ -119,13 +139,13 @@ final class DriveRevampUITests: AtumUITestCase {
     // MARK: Behaviour
 
     /// Desktop's Drive gear: "…" › Settings opens Settings › Drive, whose
-    /// View is the toolbar's own choice (same key), so List chosen there is
-    /// the list Drive draws.
+    /// View is the sort bar's own choice (same key), so Icons chosen there is
+    /// the grid Drive draws.
     @MainActor
     func testDriveSettingsEntranceSharesTheToolbarView() {
         let app = launchDrive()
         let words = Self.words["en"]!
-        XCTAssertTrue(element(app, "drive.grid").exists, "Icons is the default view")
+        XCTAssertTrue(element(app, "drive.list").exists, "List is the default view, as in Google Drive")
         openViewOptions(app)
         let settings = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
                                                         "drive.settings", "Settings"))
@@ -139,9 +159,9 @@ final class DriveRevampUITests: AtumUITestCase {
         XCTAssertTrue(view.waitForExistence(timeout: 3), "Settings › Drive has no View")
         XCTAssertTrue(element(app, "account.settings.drive.group").exists, "Settings › Drive has no Group by")
         view.tap()
-        let list = menuItem(app, words.list)
-        XCTAssertTrue(list.wait(for: \.isHittable, toEqual: true, timeout: 5), "no List choice")
-        list.tap()
+        let icons = menuItem(app, words.icons)
+        XCTAssertTrue(icons.wait(for: \.isHittable, toEqual: true, timeout: 5), "no Icons choice")
+        icons.tap()
         let back = app.navigationBars.buttons.matching(identifier: "BackButton").firstMatch
         XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5), "no Back from Settings › Drive")
         back.tap()
@@ -149,8 +169,8 @@ final class DriveRevampUITests: AtumUITestCase {
         XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5), "no Done on the Settings index")
         done.tap()
         XCTAssertTrue(done.waitForNonExistence(timeout: 5), "Settings stayed open")
-        XCTAssertTrue(element(app, "drive.list").waitForExistence(timeout: 5),
-                      "List chosen in Settings is not Drive's view")
+        XCTAssertTrue(element(app, "drive.grid").waitForExistence(timeout: 5),
+                      "Icons chosen in Settings is not Drive's view")
     }
 
     /// Review r1: an empty Drive keeps its Settings entrance. The "…" holds
@@ -167,39 +187,66 @@ final class DriveRevampUITests: AtumUITestCase {
             .allElementsBoundByIndex.first { $0.isHittable }
         XCTAssertNotNil(settings, "the empty Drive's \u{2026} has no Settings item")
         XCTAssertFalse(menuItem(app, words.list).exists, "an empty Drive offers nothing to arrange")
+        XCTAssertFalse(element(app, "drive.sortMenu").exists, "an empty Drive draws no sort bar")
         settings?.tap()
         XCTAssertTrue(element(app, "account.settings.drive").waitForExistence(timeout: 5),
                       "Settings did not open on Drive")
     }
 
-    /// Icons by default; List, Size and Kind from the "…" menu; the view and
-    /// Group By (and the folder sort) are still there after a relaunch.
+    /// List by default; Size and Kind from the sort bar's menu, Icons from
+    /// its one-tap switch; the view and Group By (and the folder sort) are
+    /// still there after a relaunch, and the round arrow flips the order.
     @MainActor
     func testViewSortAndGroupAreChosenAndRemembered() {
         var app = launchDrive()
-        XCTAssertTrue(element(app, "drive.grid").exists, "Icons is the default view")
+        XCTAssertTrue(element(app, "drive.list").exists, "List is the default view, as in Google Drive")
         let words = Self.words["en"]!
-        element(app, "drive.destination").buttons[words.driveName].tap()
-        choose(app, words.list)
-        XCTAssertTrue(element(app, "drive.list").waitForExistence(timeout: 3))
         above(item(app, "Archive 2024.zip"), item(app, "Budget 2026.xlsx"))
-        choose(app, words.size)
+        chooseSort(app, words.size)
+        XCTAssertEqual(app.buttons["drive.sortMenu"].firstMatch.label, words.size)
         above(item(app, "Team offsite.mov"), item(app, "Archive 2024.zip"))
         chooseGroup(app, words.kind, words: words)
         let folderGroup = element(app, "drive.group.kind:folder")
         XCTAssertTrue(folderGroup.waitForExistence(timeout: 15))
         XCTAssertTrue(element(app, "drive.group.kind:archive").exists)
         keepScreenshot("drive-behaviour-list-kind", of: app)
+        switchLayout(app, to: "drive.grid")
 
         app.terminate()
         app = launchDrive(keep: true)
         let restoredFolderGroup = element(app, "drive.group.kind:folder")
-        XCTAssertTrue(element(app, "drive.list").waitForExistence(timeout: 15), "List was remembered")
+        XCTAssertTrue(element(app, "drive.grid").waitForExistence(timeout: 15), "Icons was remembered")
         XCTAssertTrue(restoredFolderGroup.waitForExistence(timeout: 15), "Group By was remembered")
         chooseGroup(app, words.none, words: words)
         XCTAssertTrue(restoredFolderGroup.waitForNonExistence(timeout: 15), "None did not remove the Kind group")
-        element(app, "drive.destination").buttons[words.driveName].tap()
+        switchLayout(app, to: "drive.list")
         above(item(app, "Team offsite.mov"), item(app, "Archive 2024.zip"))
+        // Google Drive's round arrow: the same column, the other way round.
+        let direction = app.buttons["drive.sortDirection"].firstMatch
+        XCTAssertTrue(direction.wait(for: \.isHittable, toEqual: true, timeout: 5), "no sort direction")
+        direction.tap()
+        above(item(app, "Archive 2024.zip"), item(app, "Team offsite.mov"))
+    }
+
+    /// Google Drive's tab strip in Drive's places: Atum Drive (All files)
+    /// first and chosen, by name; Recents newest first, with its own sort.
+    @MainActor
+    func testScopeTabsOpenOnAllFilesAndSwitchToRecents() {
+        let app = launchDrive()
+        let words = Self.words["en"]!
+        let tabs = element(app, "drive.destination")
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5), "no scope tabs")
+        let drive = tabs.buttons[words.driveName]
+        let recents = tabs.buttons[words.recents]
+        XCTAssertTrue(drive.isSelected, "Drive opens on All files, as Google Drive opens on My Drive")
+        XCTAssertFalse(recents.isSelected)
+        XCTAssertEqual(app.buttons["drive.sortMenu"].firstMatch.label, words.name)
+        above(item(app, "Archive 2024.zip"), item(app, "Q3 board report.pdf"))
+        recents.tap()
+        XCTAssertTrue(recents.wait(for: \.isSelected, toEqual: true, timeout: 5), "Recents was not chosen")
+        XCTAssertEqual(app.buttons["drive.sortMenu"].firstMatch.label, words.modified)
+        above(item(app, "Q3 board report.pdf"), item(app, "Archive 2024.zip"))
+        keepScreenshot("drive-behaviour-recents", of: app)
     }
 
     /// Search filters the folder's listing and says what it searched.
@@ -273,11 +320,12 @@ final class DriveRevampUITests: AtumUITestCase {
     }
 
     /// Share from a row's menu downloads the file and offers the share sheet.
+    /// Every row carries Google Drive's "•••" too.
     @MainActor
     func testRowMenuShares() {
         let app = launchDrive()
-        let words = Self.words["en"]!
-        choose(app, words.list)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "drive.more."))
+            .firstMatch.waitForExistence(timeout: 8), "the rows have no \u{2022}\u{2022}\u{2022}")
         let row = item(app, "Budget 2026.xlsx")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         row.press(forDuration: 1.2)
@@ -342,9 +390,10 @@ final class DriveRevampUITests: AtumUITestCase {
 
     // MARK: Screenshots
 
-    /// en/vi × light/dark: Icons (Recents), the view menu, List grouped by
-    /// Kind, search, and the preview. Extracted to
-    /// /Volumes/AtumTestFlight/drive-revamp-shots by the capture script.
+    /// en/vi × light/dark: the Google Drive list (All files), the sort menu,
+    /// List grouped by Kind, Icons grouped by Size, search, a folder and the
+    /// preview. Extracted to /Volumes/AtumTestFlight/drive-revamp-shots by
+    /// the capture script.
     @MainActor
     func testCaptureDriveSurfaces() {
         for language in ["en", "vi"] {
@@ -359,22 +408,23 @@ final class DriveRevampUITests: AtumUITestCase {
         let prefix = "drive-\(language)-\(dark ? "dark" : "light")"
         let app = launchDrive(language: language, dark: dark)
         Thread.sleep(forTimeInterval: 1)
-        keepScreenshot(prefix + "-1-icons-recents", of: app)
+        keepScreenshot(prefix + "-1-list-all-files", of: app)
 
-        let list = menuItem(app, words.list)
-        openViewOptions(app)
+        let size = menuItem(app, words.size)
+        openSortMenu(app)
         // A hosted simulator can drop the first tap after a relaunch.
-        if !list.wait(for: \.isHittable, toEqual: true, timeout: 5), !list.exists {
-            openViewOptions(app)
+        if !size.wait(for: \.isHittable, toEqual: true, timeout: 5), !size.exists {
+            openSortMenu(app)
         }
-        guard list.wait(for: \.isHittable, toEqual: true, timeout: 10) else {
-            return XCTFail("\(prefix): the List option did not open")
+        guard size.wait(for: \.isHittable, toEqual: true, timeout: 10) else {
+            return XCTFail("\(prefix): the sort menu did not open")
         }
         Thread.sleep(forTimeInterval: 0.6)
-        keepScreenshot(prefix + "-2-view-menu", of: app)
-        list.tap()
+        keepScreenshot(prefix + "-2-sort-menu", of: app)
+        // Close the menu without choosing.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+        XCTAssertTrue(size.waitForNonExistence(timeout: 5), "\(prefix): the sort menu stayed open")
 
-        element(app, "drive.destination").buttons[words.driveName].tap()
         chooseGroup(app, words.kind, words: words)
         // Kind groups sort by their names, so which comes first depends on the language.
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "drive.group.kind:"))
@@ -382,7 +432,7 @@ final class DriveRevampUITests: AtumUITestCase {
         Thread.sleep(forTimeInterval: 0.6)
         keepScreenshot(prefix + "-3-list-group-kind", of: app)
 
-        choose(app, words.icons)
+        switchLayout(app, to: "drive.grid")
         chooseGroup(app, words.size, words: words)
         Thread.sleep(forTimeInterval: 0.6)
         keepScreenshot(prefix + "-4-icons-group-size", of: app)
@@ -415,7 +465,7 @@ final class DriveRevampUITests: AtumUITestCase {
         // Let search end (the listing comes back) before the menu opens over it.
         XCTAssertTrue(element(app, "drive.search.scope").waitForNonExistence(timeout: 5), "search did not end")
         // Cancel ends editing too. r18 shard 3: the field kept the keyboard,
-        // and the "…" tap handed focus back, replacing the menu with Cancel.
+        // and a menu tap handed focus back, replacing the menu with Cancel.
         let unfocused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == false"),
                                                   object: field)
         XCTAssertEqual(XCTWaiter().wait(for: [unfocused], timeout: 5), .completed, "Cancel left the keyboard up")

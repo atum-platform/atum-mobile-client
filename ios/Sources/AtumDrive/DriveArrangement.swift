@@ -15,10 +15,19 @@ public enum DriveLayout: String, CaseIterable, Sendable {
     /// The same key desktop keeps the view under (`io.atum.drive.layout`).
     public static let storageKey = "io.atum.drive.layout"
 
-    /// A stored view, or Icons (as desktop and Finder open) for anything else.
+    /// The view the phone opens in before a choice is stored: List, as
+    /// Google Drive's iPhone app opens (owner, 7 Dec 2026,
+    /// REQ-MOBILE-DRIVE-GDRIVE-01). Desktop and Finder still open as Icons;
+    /// a stored choice from either view wins.
+    public static let fallback = DriveLayout.list
+
+    /// A stored view, or the phone's fallback (List) for anything else.
     public static func parse(_ value: String?) -> DriveLayout {
-        value.flatMap(DriveLayout.init(rawValue:)) ?? .icons
+        value.flatMap(DriveLayout.init(rawValue:)) ?? fallback
     }
+
+    /// The one-tap switch's other view (Google Drive's grid/list button).
+    public var toggled: DriveLayout { self == .list ? .icons : .list }
 }
 
 /// Desktop's list columns: Name, Modified, Size.
