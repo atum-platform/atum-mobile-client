@@ -60,6 +60,8 @@ struct DriveCopy {
     var modified: String { text("modified") }
     var size: String { text("size") }
     var share: String { design.text("src.matrix.mobile-copy.mobileChatCopy.media.share") }
+    /// A row's "•••" Open (the workspace file list's own verb, all five locales).
+    var open: String { design.text("desktop.atum.workspace.filesOpen") }
     var close: String { design.text("desktop.common.close") }
     var search: String { text("search") }
     var searchScopeTitle: String { text("searchScope.title") }

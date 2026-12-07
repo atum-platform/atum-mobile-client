@@ -37,8 +37,10 @@ public enum DriveFileFamily: String, CaseIterable, Sendable {
     ]
 }
 
-/// The desktop Drive's two places (`MatrixDriveDestination`): Recents, the
-/// default, and All files.
+/// The desktop Drive's two places (`MatrixDriveDestination`): Recents and
+/// All files. The phone opens on All files ("Atum Drive"), first in its
+/// underline tab strip, as Google Drive's iPhone app opens on My Drive
+/// (owner, 7 Dec 2026, REQ-MOBILE-DRIVE-GDRIVE-01).
 public enum DriveDestination: String, CaseIterable, Identifiable, Sendable {
     case recents
     case all
@@ -96,5 +98,19 @@ public enum DriveStatusLine: Equatable, Sendable {
         guard connection == .ready, directory.condition == .fresh,
               let at = directory.refreshedAt else { return .none }
         return .upToDate(at)
+    }
+}
+
+/// A Drive row's one quiet line under its name, as Google Drive's iPhone list
+/// draws it: "Modified 25 Apr" for a folder, "Modified 25 Apr · 2.4 MB" for a
+/// file. The app supplies the words, the formatted date and the formatted
+/// size; a part the listing lacks is left out, never invented.
+public enum DriveRowDetail {
+    public static func line(isFolder: Bool, modifiedLabel: String,
+                            modified: String?, size: String?) -> String? {
+        var parts = [String]()
+        if let modified, !modified.isEmpty { parts.append(modifiedLabel + " " + modified) }
+        if !isFolder, let size, !size.isEmpty { parts.append(size) }
+        return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
     }
 }
