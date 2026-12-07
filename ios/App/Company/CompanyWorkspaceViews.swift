@@ -29,6 +29,15 @@ import SwiftUI
 // box offers "Search “…”" (company message search in a sheet) and says "No
 // matches"; a failed channel open says so under its row with Try again; the Board
 // page has Board · List and Mine; the overview shows People and AI one at a time.
+//
+// UI-TEAMSPACE-REVAMP (REQ-MOBILE-TEAMSPACE-REVAMP-01, owner 7 Dec 2026: "see
+// how desktop does it, and also how Mattermost mobile itself does it"): the
+// root row is the switcher (logo and chevron), "Search {company}" and "…";
+// the bell and the sliders view menu are gone. Chat · Board (· Marketplace)
+// is a segmented tab strip under the row (desktop `company-space-tabs.tsx`);
+// the Chat page opens with Activity, Threads and Saved rows (Mattermost
+// Mobile's rows above the channel list); Board · List and Mine are the Board
+// page's toolbar (desktop `company-board.tsx` header).
 
 /// One ask of company message search from the header box (desktop `searchPane` with its serial).
 struct TeamSpaceMessageSearchRequest: Identifiable, Equatable {
@@ -265,11 +274,15 @@ struct TeamSpaceScreen: View {
         return threadsRead.rows
     }
 
-    private var sidebarEntries: TeamSpaceSidebarEntries {
-        // Drafts have no phone projection yet (their desktop record is the per-target
-        // `com.atum.draft.v2.*` account data), so the row stays hidden, as the desktop
-        // hides a row with nothing to open. Threads (TS-6b) shows once the company has one.
-        TeamSpaceSidebarEntries(threads: threadRows?.count ?? 0, saved: savedPointers.count, drafts: 0)
+    /// Activity, then Threads and Saved once there is something to open (Mattermost
+    /// Mobile's rows above the channel list). Drafts have no phone projection yet (their
+    /// desktop record is the per-target `com.atum.draft.v2.*` account data), so that row
+    /// stays hidden, as the desktop hides a row with nothing to open.
+    private var quickAccess: [TeamSpaceQuickAccessEntry] {
+        TeamSpaceQuickAccess.entries(companyOpen: presentation.workspace != nil,
+                                     threads: threadRows?.count ?? 0,
+                                     threadsAvailable: actions.threads != nil,
+                                     saved: savedPointers.count)
     }
 
     /// Desktop `threadsBadge`: unread thread mentions as a count, else a dot.
@@ -295,7 +308,8 @@ struct TeamSpaceScreen: View {
                 emptyState
             } else if presentation.workspace != nil, page.wrappedValue == .board {
                 CompanyBoardPage(design: design, companyID: presentation.workspace?.id ?? "",
-                                 selectedCardID: boardCard)
+                                 selectedCardID: boardCard, preference: boardPreference,
+                                 viewerMemberRef: viewerMemberRef)
             } else {
                 list
             }
@@ -318,6 +332,11 @@ struct TeamSpaceScreen: View {
         // search field in it, so the switcher, the field and the menus share
         // one row instead of a bar over a search drawer. A pushed Team Space
         // screen keeps its system bar and Back.
+        // UI-TEAMSPACE-REVAMP (REQ-MOBILE-TEAMSPACE-REVAMP-01, owner 7 Dec
+        // 2026): the row keeps only the switcher (logo and chevron), the
+        // field and "…"; Chat · Board (· Marketplace) is a tab strip under
+        // it, Activity is the first row of the Chat page, and Board · List
+        // and Mine are the Board page's toolbar.
         // No drawn title (owner, 29 Nov 2026: "no i don't want the screen
         // titles on any screen on mobile"): the company's name, or "Team
         // space" with no company, is spoken only. With nothing to put in the
@@ -328,7 +347,6 @@ struct TeamSpaceScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaBar(edge: .top, spacing: 0) { rootHeader }
         .sensoryFeedback(.selection, trigger: page.wrappedValue)
-        .sensoryFeedback(.selection, trigger: boardPreference.wrappedValue.view)
         .atumSheet(item: $overview) { destination in
             if let workspace = presentation.workspace {
                 CompanyOverviewSheet(design: design, workspace: workspace,
@@ -582,21 +600,10 @@ struct TeamSpaceScreen: View {
                 notices(workspace)
                 headerSearch(workspace)
             }
-            if presentation.workspace != nil, sidebarEntries.threads || sidebarEntries.saved {
+            if !quickAccess.isEmpty {
                 Section {
-                    // Desktop order: Threads, then Saved (`company-workspace.tsx:2865–2900`).
-                    if sidebarEntries.threads, actions.threads != nil {
-                        TeamSpaceUtilityRow(design: design, glyph: .messageCircle,
-                                            title: CompanyThreadsCopy(design: design).companyTitle,
-                                            badge: threadsBadge,
-                                            identifier: "company.threads.entry") { showsThreads = true }
-                            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
-                    if sidebarEntries.saved {
-                        TeamSpaceUtilityRow(design: design, glyph: .star, title: team.savedTitle,
-                                            identifier: "company.saved.entry") { showsSaved = true }
+                    ForEach(quickAccess, id: \.self) { entry in
+                        quickAccessRow(entry)
                             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
@@ -699,6 +706,31 @@ struct TeamSpaceScreen: View {
         // The header's field filters as you type; Return runs company
         // message search (`rootHeader`).
         .accessibilityIdentifier("company.channels")
+    }
+
+    /// One quick-access row. Activity keeps the header bell's identifiers
+    /// (`company.activity.open`, `company.activity.badge`) and its spoken mark.
+    @ViewBuilder
+    private func quickAccessRow(_ entry: TeamSpaceQuickAccessEntry) -> some View {
+        switch entry {
+        case .activity:
+            // Desktop's Activity glyph is a pulse line; the Kit's nearest is History
+            // (recent activity), never the bell the owner asked to drop.
+            TeamSpaceUtilityRow(design: design, glyph: .history, title: team.activityTitle,
+                                badge: activityBadge, identifier: "company.activity.open",
+                                badgeIdentifier: "company.activity.badge",
+                                spokenValue: copy.markDescription(activityBadge).joined(separator: ", ")) {
+                showsActivity = true
+            }
+        case .threads:
+            TeamSpaceUtilityRow(design: design, glyph: .messageCircle,
+                                title: CompanyThreadsCopy(design: design).companyTitle,
+                                badge: threadsBadge,
+                                identifier: "company.threads.entry") { showsThreads = true }
+        case .saved:
+            TeamSpaceUtilityRow(design: design, glyph: .star, title: team.savedTitle,
+                                identifier: "company.saved.entry") { showsSaved = true }
+        }
     }
 
     // MARK: Empty state
@@ -819,32 +851,42 @@ struct TeamSpaceScreen: View {
         team.sidebarSearch(company: presentation.workspace?.title ?? "")
     }
 
-    /// SMALL1: HDR1's one root row. The company switcher leads (drawn as
-    /// the logo, like Home's account face), then the Kit search field, then
-    /// the page menu, Activity and the company "…" on Home's 44 pt glass.
-    /// While searching, Cancel replaces the switcher and the menus, as on
-    /// Home. On the Board page, which has no search, the row keeps the
-    /// switcher and the menus.
+    /// SMALL1: HDR1's one root row. The company switcher leads (the logo
+    /// with a chevron, like Home's account face and Mattermost's team
+    /// switcher), then the Kit search field ("Search {company}"), then the
+    /// company "…" on Home's 44 pt glass. While searching, Cancel replaces
+    /// the switcher and the menu, as on Home. On the Board page, which has
+    /// no search, the row keeps the switcher and the menu. Under the row,
+    /// the company's pages as a tab strip (`surfaceTabs`).
     @ViewBuilder private var rootHeader: some View {
         if showsHeader {
-            if headerSearches {
-                PhoneRootHeader(design: design, query: $query, prompt: searchPrompt, label: searchPrompt,
-                                identifier: "company.search",
-                                submit: { openMessageSearch() }) {
-                    headerLeading
-                } trailing: {
-                    headerTrailing
+            VStack(spacing: 0) {
+                rootHeaderRow
+                if presentation.workspace != nil {
+                    surfaceTabs
                 }
-            } else {
-                HStack(spacing: 10) { // design-lint: allow: Home header's control gap (PhoneRootHeader)
-                    headerLeading
-                    Spacer(minLength: 0)
-                    headerTrailing
-                }
-                .phoneRootHeaderInsets(atum.kit)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("phone.rootHeader")
             }
+            .phoneRootHeaderSurface()
+        }
+    }
+
+    @ViewBuilder private var rootHeaderRow: some View {
+        if headerSearches {
+            PhoneRootHeader(design: design, query: $query, prompt: searchPrompt, label: searchPrompt,
+                            identifier: "company.search", submit: { openMessageSearch() }, surface: false) {
+                headerLeading
+            } trailing: {
+                headerTrailing
+            }
+        } else {
+            HStack(spacing: 10) { // design-lint: allow: Home header's control gap (PhoneRootHeader)
+                headerLeading
+                Spacer(minLength: 0)
+                headerTrailing
+            }
+            .phoneRootHeaderInsets(atum.kit, surface: false)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("phone.rootHeader")
         }
     }
 
@@ -852,30 +894,13 @@ struct TeamSpaceScreen: View {
         if let workspace = presentation.workspace { switcherMenu(workspace) }
     }
 
-    /// P6 root header rule: the page's view menu, then the company's
-    /// Activity and "…".
+    /// The company's "…", the row's one trailing control (UI-TEAMSPACE-REVAMP:
+    /// the page menu became `surfaceTabs` and Activity the Chat page's first row,
+    /// so the row no longer stacks four glass circles beside the field).
     @ViewBuilder private var headerTrailing: some View {
-        if let workspace = presentation.workspace {
-            viewMenu
-            // Desktop: Activity is an icon at the end of the switcher's row, always there
-            // while a company is open (`activity-button.tsx`).
-            Button { showsActivity = true } label: {
-                PhoneRootHeaderGlyph(design: design, glyph: .bell)
-                    .overlay(alignment: .topTrailing) {
-                        if activityBadge != .none {
-                            HomeBadgeView(design: design, badge: activityBadge, pinned: false)
-                                .scaleEffect(0.8)
-                                .accessibilityIdentifier("company.activity.badge")
-                        }
-                    }
-            }
-            .modifier(PhoneRootHeaderGlass(design: design))
-            .accessibilityLabel(Text(verbatim: team.activityTitle))
-            .accessibilityValue(Text(verbatim: copy.markDescription(activityBadge).joined(separator: ", ")))
-            .accessibilityIdentifier("company.activity.open")
-            if presentation.menu.inCompany || presentation.menu.exits {
-                companyMenu(workspace)
-            }
+        if let workspace = presentation.workspace,
+           presentation.menu.inCompany || presentation.menu.exits {
+            companyMenu(workspace)
         }
     }
 
@@ -936,13 +961,22 @@ struct TeamSpaceScreen: View {
         .accessibilityIdentifier("company.menu")
     }
 
-    /// The open company's logo in the bar's leading slot. It opens the
-    /// company menu below (owner decision 4's switcher, formerly the title
-    /// menu). VoiceOver reads the company's name.
+    /// The open company's logo and a chevron in the row's leading slot. It
+    /// opens the company menu below (owner decision 4's switcher, formerly the
+    /// title menu). VoiceOver reads the company's name.
     private func switcherMenu(_ workspace: CompanyWorkspacePresentation) -> some View {
         Menu { titleMenu } label: {
-            CompanyLogo(name: workspace.title, logoURI: presentation.logos[workspace.id],
-                        size: HomeAccountFace.size, loadMatrixThumbnail: actions.loadMatrixThumbnail)
+            HStack(spacing: atum.kit.space(.s1)) {
+                CompanyLogo(name: workspace.title, logoURI: presentation.logos[workspace.id],
+                            size: HomeAccountFace.size, loadMatrixThumbnail: actions.loadMatrixThumbnail)
+                // Mattermost's team switcher chevron: the logo opens the company list.
+                Image(atum.symbol(.chevronDown))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: workspace.title))
@@ -983,86 +1017,18 @@ struct TeamSpaceScreen: View {
         }
     }
 
-    /// Chat · Board (then Marketplace), and on the Board its Board · List and
-    /// Mine (desktop `company-space-tabs.tsx`, `company-board.tsx` header), in
-    /// one menu: Drive's "…" pattern (UX audit issue 7). The root row shows it
-    /// as a glass circle and says the page in its value; the system menu's
-    /// rows follow Dynamic Type.
-    private var viewMenu: some View {
-        Menu {
-            // Titled sections (the exported "Company pages" and "Board views"):
-            // the page's Board and the board view's Board share one word, and
-            // untitled they read as two checked "Board" rows (P6 fix 1).
-            Section {
-                Picker(selection: page) {
-                    ForEach(pageTabs, id: \.self) { tab in
-                        Text(verbatim: team.page(tab)).tag(tab)
-                            .accessibilityIdentifier("company.page." + tab.rawValue)
-                    }
-                } label: {
-                    Text(verbatim: team.pagesLabel)
-                }
-                .pickerStyle(.inline)
-            } header: {
-                Text(verbatim: team.pagesLabel)
-            }
-            if page.wrappedValue == .board {
-                Section {
-                    Picker(selection: boardViewSelection) {
-                        ForEach(CompanyBoardView.allCases, id: \.self) { view in
-                            Text(verbatim: team.boardView(view)).tag(view)
-                                .accessibilityIdentifier("company.board.view." + view.rawValue)
-                        }
-                    } label: {
-                        Text(verbatim: team.boardViews)
-                    }
-                    .pickerStyle(.inline)
-                    if viewerMemberRef != nil {
-                        Toggle(isOn: mineSelection) {
-                            Text(verbatim: team.mine)
-                        }
-                        .accessibilityIdentifier("company.board.mine")
-                    }
-                } header: {
-                    Text(verbatim: team.boardViews)
-                }
-            }
-        } label: {
-            // SMALL1: a 44 pt glass circle in the root row (the page's name
-            // as a capsule left the field too narrow beside the switcher,
-            // Activity and "…"); the page is still the menu's spoken value.
-            PhoneRootHeaderGlyph(design: design, glyph: .slidersHorizontal)
-        }
-        .modifier(PhoneRootHeaderGlass(design: design))
-        .accessibilityLabel(Text(verbatim: team.pagesLabel))
-        .accessibilityValue(Text(verbatim: viewValue))
-        .accessibilityIdentifier("company.pages")
-    }
-
-    /// The board's Board · List choice, kept in the board preference.
-    private var boardViewSelection: Binding<CompanyBoardView> {
-        Binding(get: { boardPreference.wrappedValue.view },
-                set: { boardPreference.wrappedValue = boardPreference.wrappedValue.selecting($0) })
-    }
-
-    /// Mine on the board, for the signed-in member.
-    private var mineSelection: Binding<Bool> {
-        Binding(get: { boardPreference.wrappedValue.mineOn(viewer: viewerMemberRef) },
-                set: { _ in boardPreference.wrappedValue = boardPreference.wrappedValue
-                    .togglingMine(viewer: viewerMemberRef) })
-    }
-
-    /// What the view menu has chosen, in words: the page, then on the Board
-    /// List when chosen (Board is the page's own name) and Mine when on.
-    private var viewValue: String {
-        var parts = [team.page(page.wrappedValue)]
-        if page.wrappedValue == .board {
-            if boardPreference.wrappedValue.view != .board {
-                parts.append(team.boardView(boardPreference.wrappedValue.view))
-            }
-            if boardPreference.wrappedValue.mineOn(viewer: viewerMemberRef) { parts.append(team.mine) }
-        }
-        return parts.joined(separator: ", ")
+    /// Chat · Board (then Marketplace while the company Store answers) as a
+    /// tab strip under the root row: desktop's page tabs (`company-space-tabs.tsx`,
+    /// one `role="tab"` per page in an `ak-seg`). It replaced the sliders-glyph
+    /// view menu, which read as settings (owner, 7 Dec 2026). The strip keeps the
+    /// menu's identifiers: `company.pages`, and `company.page.<tab>` per tab.
+    private var surfaceTabs: some View {
+        TeamSpaceSegmentedTabs(design: design, items: pageTabs, selection: page,
+                               label: team.pagesLabel, containerIdentifier: "company.pages",
+                               title: { team.page($0) },
+                               identifier: { "company.page." + $0.rawValue })
+            .padding(.horizontal, atum.kit.space(.s4))
+            .padding(.bottom, atum.kit.space(.s2))
     }
 
     // MARK: Channel sections (TS-13)

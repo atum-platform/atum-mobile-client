@@ -71,10 +71,20 @@ final class DriveArrangementTests: XCTestCase {
 
     // MARK: Stored choices
 
+    func testTheViewButtonSwitchesListAndIconsInOneTap() {
+        XCTAssertEqual(DriveLayout.list.toggled, .icons)
+        XCTAssertEqual(DriveLayout.icons.toggled, .list)
+        XCTAssertEqual(DriveLayout.list.toggled.toggled, .list)
+    }
+
     func testStoredChoicesParseOrFallBackToDesktopsDefaults() {
-        XCTAssertEqual(DriveLayout.parse(nil), .icons)
+        // The phone opens in List, as Google Drive's iPhone app does
+        // (REQ-MOBILE-DRIVE-GDRIVE-01); a stored choice from either view wins.
+        XCTAssertEqual(DriveLayout.fallback, .list)
+        XCTAssertEqual(DriveLayout.parse(nil), .list)
         XCTAssertEqual(DriveLayout.parse("list"), .list)
-        XCTAssertEqual(DriveLayout.parse("column"), .icons, "a desktop-only view opens as Icons")
+        XCTAssertEqual(DriveLayout.parse("icon"), .icons, "desktop's stored Icons is kept")
+        XCTAssertEqual(DriveLayout.parse("column"), .list, "a desktop-only view opens as the phone's List")
         XCTAssertEqual(DriveGroupBy.parse("modified"), .modified)
         XCTAssertEqual(DriveGroupBy.parse("tags"), DriveGroupBy.none)
         XCTAssertEqual(DriveSort.parse("size.desc"), DriveSort(key: .size, ascending: false))

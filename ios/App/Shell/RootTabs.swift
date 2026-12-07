@@ -353,9 +353,10 @@ extension View {
 /// the Kit search field (`HomeSearchField`) and the root's own 44 pt glass
 /// controls beside it, mounted with `safeAreaBar(edge: .top)` so content
 /// scrolls beneath it under the system soft scroll edge (`atumDesign`). The
-/// row draws no background: an opaque band there is the ledge the owner
-/// reported. While the field has focus or a query, Cancel replaces the
-/// root's controls, as on Home.
+/// row never draws an opaque band (the ledge the owner reported); its only
+/// surface is the translucent ground veil (`PhoneRootHeaderSurface`, through
+/// `phoneRootHeaderInsets`), invisible at rest. While the field has focus or a
+/// query, Cancel replaces the root's controls, as on Home.
 struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     let design: LiveDesign
     @Binding var query: String
@@ -367,6 +368,10 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     /// What Return does before editing ends (Team Space: company message
     /// search); nil only ends editing.
     var submit: (() -> Void)?
+    /// Whether this row lays its own `PhoneRootHeaderSurface` veil; false when
+    /// an outer multi-row sticky header (Team Space's row + page tabs) applies
+    /// one shared veil around the whole `safeAreaBar`.
+    var surface = true
     /// Before the field, like Home's account face (Team Space's company
     /// switcher); hidden while searching, as Home hides the face.
     @ViewBuilder let leading: () -> Leading
@@ -391,7 +396,7 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     private var searching: Bool { focused || editing || !query.isEmpty }
 
     init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
-         submit: (() -> Void)? = nil,
+         submit: (() -> Void)? = nil, surface: Bool = true,
          @ViewBuilder leading: @escaping () -> Leading, @ViewBuilder trailing: @escaping () -> Trailing) {
         self.design = design
         _query = query
@@ -399,6 +404,7 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
         self.label = label
         self.identifier = identifier
         self.submit = submit
+        self.surface = surface
         self.leading = leading
         self.trailing = trailing
     }
@@ -434,7 +440,7 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
                 trailing()
             }
         }
-        .phoneRootHeaderInsets(atum.kit)
+        .phoneRootHeaderInsets(atum.kit, surface: surface)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("phone.rootHeader")
         .motion(.quick, value: searching)
@@ -464,10 +470,10 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
 extension PhoneRootHeader where Leading == EmptyView {
     /// A root header with nothing before the field (Discover, Drive).
     init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
-         submit: (() -> Void)? = nil,
+         submit: (() -> Void)? = nil, surface: Bool = true,
          @ViewBuilder trailing: @escaping () -> Trailing) {
         self.init(design: design, query: query, prompt: prompt, label: label, identifier: identifier,
-                  submit: submit, leading: { EmptyView() }, trailing: trailing)
+                  submit: submit, surface: surface, leading: { EmptyView() }, trailing: trailing)
     }
 }
 
@@ -513,7 +519,8 @@ struct PhoneRootHeaderGlass: ViewModifier {
 }
 
 /// HDR1's header rule in one place. A tab's root draws `PhoneRootHeader`
-/// in a top `safeAreaBar` and hides the navigation bar. The same screen
+/// in a top `safeAreaBar` and hides the navigation bar; the header row brings
+/// its own glass veil (`PhoneRootHeaderSurface`). The same screen
 /// pushed (a Drive folder, Settings › Store) keeps the system bar and its
 /// back button, so the swipe back stays native; its controls are bar items
 /// and the search asks for the bar's principal slot, on the back button's
@@ -555,10 +562,97 @@ struct PhoneRootHeaderGlyph: View {
 }
 
 extension View {
-    /// Home's header insets, shared by every root header row.
-    func phoneRootHeaderInsets(_ kit: AtumKit) -> some View {
-        padding(.horizontal, kit.space(.s4))
+    /// Home's header insets, shared by every root header row, and the row's
+    /// glass veil (`phoneRootHeaderSurface`). Every root header calls this
+    /// one modifier (Home, `PhoneRootHeader` for Discover, Drive and Team
+    /// Space, and Team Space's Board row), so the veil reaches each of them
+    /// without a change at the call sites.
+    @ViewBuilder
+    func phoneRootHeaderInsets(_ kit: AtumKit, surface: Bool = true) -> some View {
+        let inset = padding(.horizontal, kit.space(.s4))
             .padding(.top, 2) // design-lint: allow: Home header's top inset, moved unchanged
             .padding(.bottom, kit.space(.s2))
+        if surface {
+            inset.phoneRootHeaderSurface()
+        } else {
+            inset
+        }
+    }
+
+    /// UI-HEADERS-GLASS: the root header's veil (`PhoneRootHeaderSurface`).
+    /// Applied once per header row; `phoneRootHeaderInsets` already does.
+    func phoneRootHeaderSurface() -> some View {
+        modifier(PhoneRootHeaderSurface())
+    }
+}
+
+// MARK: - The root header's glass veil (UI-HEADERS-GLASS)
+
+/// Owner, 7 Dec 2026: the sticky header wants "some visual separation" from
+/// the screen beneath it, "liquid glass friendly", without the "weird ledge"
+/// HDR1/HDR2 removed (a divider over a flat opaque band: iOS 26's hard scroll
+/// edge, `docs/plans/hdr2-ledge-inventory.md`).
+///
+/// The veil is the page's own ground, drawn behind the header row and up
+/// through the status bar, translucent, and fading out a little below the row
+/// on a smoothstep curve. Three properties keep it from ever becoming the
+/// ledge:
+/// - **Invisible at rest.** It is the screen's ground colour over the screen's
+///   ground, so a list resting at its top shows no band, line or tint. It
+///   appears only as content scrolls beneath it, where it lays a calm frosted
+///   field under the floating glass controls: rows fade into it instead of
+///   colliding with the search capsule and the 44 pt glass circles.
+/// - **No edge.** No hairline and no stop: the body eases into a tail whose
+///   slope starts flat, so there is no straight cut anywhere. It deepens the
+///   system soft scroll edge (`atumSoftScrollEdges`, which still blurs the
+///   content) rather than replacing it.
+/// - **Never in the way.** It does not take touches or VoiceOver focus, and
+///   its tail (16 pt) stays inside the audit's top scroll edge pocket (24 pt,
+///   `isUnderTopScrollEdge`).
+///
+/// Light and dark follow the ground role. Under Reduce Transparency or
+/// Increased Contrast (as `LiveGlass`) the body is the solid ground, with the
+/// same soft fade below it, so content stops cleanly under the header without
+/// showing through and without a boxed edge. Dynamic Type grows the row, and
+/// the veil follows the row's height.
+struct PhoneRootHeaderSurface: ViewModifier {
+    @Environment(\.atum) private var atum
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    /// The ground's opacity at the top of the screen and at the row's bottom.
+    /// Translucent so scrolled content ghosts through the glass; solid when
+    /// transparency is reduced.
+    private var opacity: (top: Double, bottom: Double) {
+        reduceTransparency || contrast == .increased ? (1, 1) : (0.92, 0.72)
+    }
+
+    func body(content: Content) -> some View {
+        content.background(alignment: .top) {
+            if let atum {
+                veil(ground: atum.color(.ground, scheme: scheme), tail: atum.kit.space(.s4))
+            }
+        }
+    }
+
+    private func veil(ground: Color, tail: CGFloat) -> some View {
+        let (top, bottom) = opacity
+        // 1 − smoothstep(t) at t = 0, ¼, ½, ¾, 1: a flat start that matches
+        // the body's gentle slope, so the hand-off draws no line.
+        let fade: [(Double, CGFloat)] = [(1, 0), (0.844, 0.25), (0.5, 0.5), (0.156, 0.75), (0, 1)]
+        return VStack(spacing: 0) {
+            LinearGradient(colors: [ground.opacity(top), ground.opacity(bottom)],
+                           startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: fade.map { Gradient.Stop(color: ground.opacity(bottom * $0.0), location: $0.1) },
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: tail)
+        }
+        // The tail hangs below the row; the body reaches up through the
+        // status bar (and the sides, in landscape).
+        .padding(.bottom, -tail)
+        .ignoresSafeArea(.container, edges: [.top, .horizontal])
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

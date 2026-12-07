@@ -950,8 +950,10 @@ struct HomeScreen: View {
             }
         }
         .phoneRootHeaderInsets(atum.kit)
-        // No ground behind the row (HDR1): an opaque band here was a ledge
-        // over the scrolled roster. The system scroll edge fades the rows.
+        // No opaque ground behind the row (HDR1): an opaque band here was a
+        // ledge over the scrolled roster. `phoneRootHeaderInsets` lays the
+        // translucent ground veil (`PhoneRootHeaderSurface`), invisible at
+        // rest; with the system soft scroll edge it fades the rows beneath.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("phone.rootHeader")
     }

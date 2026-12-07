@@ -2,35 +2,180 @@ import AtumChat
 import AtumNativeAPI
 import SwiftUI
 
-// Wave 2 Team Space structure: the company pages (Chat · Board), the Board's
-// honest state, the Company overview sheet, the Activity inbox and Saved.
+// Wave 2 Team Space structure: the company pages (Chat · Board) as a tab strip,
+// the Board's honest state and toolbar, the Company overview sheet, the Activity inbox and Saved.
 
-// MARK: Pages (TS-10)
+// MARK: Pages (TS-10, UI-TEAMSPACE-REVAMP)
 
-// Chat · Board (then Marketplace while the company Store answers) is the
-// Team Space bar's view menu (`TeamSpaceScreen.viewMenu`, P6), the phone's
-// form of the desktop's title-bar tabs (`company-space-tabs.tsx`).
+// Chat · Board (then Marketplace while the company Store answers) is a
+// first-class tab strip under the root header row (`TeamSpaceScreen.surfaceTabs`):
+// the phone's form of desktop's title-bar page tabs (`company-space-tabs.tsx`,
+// an `ak-seg` segmented control with one tab per page). Before
+// REQ-MOBILE-TEAMSPACE-REVAMP-01 the pages hid in a sliders glyph that read as
+// settings (owner, 7 Dec 2026). The Board's own Board · List and Mine sit on
+// the Board page's toolbar, as desktop draws them in the board header
+// (`company-board.tsx`).
+
+/// A segmented tab strip on Liquid Glass: one tab per choice, the chosen one on
+/// a raised pill (desktop `ak-seg`). Each tab is a 44 pt button with the
+/// selected trait and its own identifier; the strip is one container that
+/// names the choice. Text grows with Dynamic Type up to AX2, and the Large
+/// Content Viewer shows a tab beyond that, as the system tab bar does.
+struct TeamSpaceSegmentedTabs<Value: Hashable>: View {
+    let design: LiveDesign
+    let items: [Value]
+    @Binding var selection: Value
+    /// The strip's spoken name.
+    let label: String
+    /// The strip's identifier; each tab's is `identifier(item)`.
+    let containerIdentifier: String
+    /// Equal-width tabs across the row (the page tabs); else each tab hugs its title (Board · List).
+    var fills = true
+    let title: (Value) -> String
+    let identifier: (Value) -> String
+
+    @Namespace private var pill
+    @Environment(\.colorScheme) private var scheme
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items, id: \.self) { item in
+                tab(item)
+            }
+        }
+        .padding(.horizontal, atum.kit.space(.s1))
+        .modifier(LiveGlass(design: design, radius: Double(atum.kit.radius(.full))))
+        .motion(.quick, value: selection)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityValue(Text(verbatim: title(selection)))
+        .accessibilityIdentifier(containerIdentifier)
+    }
+
+    private func tab(_ item: Value) -> some View {
+        let selected = item == selection
+        return Button { selection = item } label: {
+            Text(verbatim: title(item))
+                .font(.subheadline.weight(selected ? .semibold : .medium))
+                .foregroundStyle(atum.color(selected ? .ink : .soft, scheme: scheme))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(.horizontal, atum.kit.space(.s4))
+                .frame(maxWidth: fills ? .infinity : nil, minHeight: 36)
+                .background {
+                    if selected {
+                        Capsule()
+                            .fill(atum.color(.cell, scheme: scheme))
+                            .overlay(Capsule().strokeBorder(atum.color(.frame, scheme: scheme), lineWidth: 0.5))
+                            .matchedGeometryEffect(id: "selection", in: pill)
+                    }
+                }
+                // 36 pt pill, 44 pt target.
+                .padding(.vertical, atum.kit.space(.s1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityShowsLargeContentViewer()
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(identifier(item))
+    }
+}
 
 /// The Board page. The phone has no board read yet (the platform's `board-*`
 /// native routes, TS later), so it shows the desktop board's own unavailable
-/// state rather than an empty board that would look real. Board · List and Mine
-/// are in the bar's view menu (P6), as the desktop draws its header over the
-/// unavailable board (W4-E7).
+/// state rather than an empty board that would look real. Its toolbar holds
+/// Board · List and Mine over that state, as desktop draws its board header
+/// over the unavailable board (`company-board.tsx`, W4-E7).
 struct CompanyBoardPage: View {
     let design: LiveDesign
     let companyID: String
     /// The card a board link names (desktop `selectedCardId`).
     @Binding var selectedCardID: String?
+    /// Board · List and the owner filter, kept per company by the screen.
+    @Binding var preference: CompanyBoardPreference
+    /// The viewer's own member (desktop `viewerMemberRef`); Mine needs one.
+    let viewerMemberRef: String?
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var team: TeamSpaceCopy { TeamSpaceCopy(design: design) }
 
     var body: some View {
-        ContentUnavailableView {
-            Text(verbatim: TeamSpaceCopy(design: design).boardUnavailable)
-                .font(.body)
-                .foregroundStyle(atum.color(.soft, scheme: scheme))
+        VStack(spacing: 0) {
+            toolbar
+            ContentUnavailableView {
+                Text(verbatim: team.boardUnavailable)
+                    .font(.body)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+            }
+            .frame(maxHeight: .infinity)
+            .accessibilityIdentifier("company.board.unavailable")
         }
-        .accessibilityIdentifier("company.board.unavailable")
+        // Contain children so TeamSpaceScreen's `.accessibilityIdentifier("teamSpace.screen")`
+        // names this page container rather than overwriting `company.board.toolbar` and
+        // `company.board.unavailable` on its direct children.
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Desktop's board header: the Board · List switch, then Mine. Stacks
+    /// cleanly when accessibility text sizes exceed one horizontal row.
+    private var toolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: atum.kit.space(.s2)) {
+                boardViewTabs
+                mineToggle
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: atum.kit.space(.s2)) {
+                boardViewTabs
+                mineToggle
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, atum.kit.space(.s4))
+        .padding(.vertical, atum.kit.space(.s2))
+        .sensoryFeedback(.selection, trigger: preference)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("company.board.toolbar")
+    }
+
+    private var boardViewTabs: some View {
+        TeamSpaceSegmentedTabs(design: design, items: CompanyBoardView.allCases,
+                               selection: viewSelection, label: team.boardViews,
+                               containerIdentifier: "company.board.views", fills: false,
+                               title: { team.boardView($0) },
+                               identifier: { "company.board.view." + $0.rawValue })
+            .fixedSize()
+    }
+
+    @ViewBuilder private var mineToggle: some View {
+        if viewerMemberRef != nil {
+            Toggle(isOn: mineSelection) {
+                Label { Text(verbatim: team.mine) } icon: { Image(atum.symbol(.user)) }
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .frame(minHeight: 36)
+            }
+            .toggleStyle(.button)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .tint(atum.color(.actionStrong, scheme: scheme))
+            .fixedSize()
+            .frame(minHeight: 44)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .accessibilityShowsLargeContentViewer()
+            .accessibilityIdentifier("company.board.mine")
+        }
+    }
+
+    private var viewSelection: Binding<CompanyBoardView> {
+        Binding(get: { preference.view }, set: { preference = preference.selecting($0) })
+    }
+
+    private var mineSelection: Binding<Bool> {
+        Binding(get: { preference.mineOn(viewer: viewerMemberRef) },
+                set: { _ in preference = preference.togglingMine(viewer: viewerMemberRef) })
     }
 }
 
@@ -240,6 +385,10 @@ struct TeamSpaceUtilityRow: View {
     let title: String
     var badge: Badge = .none
     let identifier: String
+    /// The mark's own identifier (Activity keeps `company.activity.badge`).
+    var badgeIdentifier: String?
+    /// The mark in words, for VoiceOver (Activity's mention count).
+    var spokenValue: String?
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -259,12 +408,18 @@ struct TeamSpaceUtilityRow: View {
                     .font(.body.weight(TeamSpaceBadges.isBold(badge) ? .semibold : .regular))
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
                 Spacer(minLength: 8)
-                HomeBadgeView(design: design, badge: badge, pinned: false)
+                if let badgeIdentifier, badge != .none {
+                    HomeBadgeView(design: design, badge: badge, pinned: false)
+                        .accessibilityIdentifier(badgeIdentifier)
+                } else {
+                    HomeBadgeView(design: design, badge: badge, pinned: false)
+                }
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(Text(verbatim: spokenValue ?? ""))
         .accessibilityIdentifier(identifier)
     }
 }
