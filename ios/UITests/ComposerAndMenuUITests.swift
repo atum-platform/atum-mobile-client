@@ -324,7 +324,8 @@ final class ComposerUITests: WS3UITestCase {
     /// REQ-2026-12-06-02: an app chat's + is the same native menu, listing the
     /// app's own composer routes in manifest order with their app-language
     /// names (the synthetic manifest places Readings and Match, and Top up,
-    /// which the phone keeps off). App chats take no files: no Photos, no Files.
+    /// which the phone keeps off). REQ-COMPOSER-UNIFIED-PLUS-01: Photos and
+    /// Files follow the app's actions, in their own section below them.
     @MainActor
     func testAppChatPlusMenuListsTheManifestActionsInOrder() {
         let app = launchChat(.botMoonNotice, extra: [AtumLaunchArguments.scriptedAppPanelFlag, "pages"])
@@ -338,8 +339,31 @@ final class ComposerUITests: WS3UITestCase {
         XCTAssertLessThan(readings.frame.minY, match.frame.minY, "the actions are not in manifest order")
         XCTAssertTrue(readings.label.contains("Luận Giải"), "the action is not named in the app language")
         XCTAssertFalse(element(app, "chat.attach.app.top-up").exists, "the phone offers Top up")
-        XCTAssertFalse(element(app, "chat.attach.photos").exists, "an app chat offers Photos")
-        XCTAssertFalse(element(app, "chat.attach.files").exists, "an app chat offers Files")
+        let photos = element(app, "chat.attach.photos")
+        let files = element(app, "chat.attach.files")
+        XCTAssertTrue(photos.exists, "an app chat with actions does not offer Photos")
+        XCTAssertTrue(files.exists, "an app chat with actions does not offer Files")
+        XCTAssertLessThan(match.frame.minY, photos.frame.minY, "Photos is not below the app's actions")
+        XCTAssertLessThan(photos.frame.minY, files.frame.minY, "Photos is not above Files")
+    }
+
+    /// REQ-COMPOSER-UNIFIED-PLUS-01: an app chat whose app places no route in
+    /// the composer (the Skinexa case) still has the + and its menu offers
+    /// Photos and Files alone, with no app-action entries.
+    @MainActor
+    func testAppChatWithoutActionsStillHasAPlusWithPhotosAndFiles() {
+        let app = launchChat(.botMoonNotice)
+        let add = element(app, AccessibilityID.mediaAdd)
+        XCTAssertTrue(add.waitForExistence(timeout: Self.waitSeconds), "an app chat without actions has no +")
+        add.tap()
+        let photos = element(app, "chat.attach.photos")
+        let files = element(app, "chat.attach.files")
+        XCTAssertTrue(photos.waitForExistence(timeout: Self.waitSeconds), "the + menu did not open")
+        XCTAssertTrue(files.exists)
+        XCTAssertLessThan(photos.frame.minY, files.frame.minY, "Photos is not above Files")
+        XCTAssertFalse(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.attach.app.")).firstMatch.exists,
+                       "an app chat without composer actions lists app actions")
     }
 
     /// U4: the row exists at the first check after the tap with the literal

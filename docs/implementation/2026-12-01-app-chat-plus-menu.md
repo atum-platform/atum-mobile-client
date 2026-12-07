@@ -76,7 +76,33 @@ UI tests: `KitBoardCaptureUITests.testAttachMenu` (Photos above Files, no
 app rows, screenshot `kit-attach-menu`) and
 `ComposerUITests.testAppChatPlusMenuListsTheManifestActionsInOrder`
 (`-AtumScriptedAppPanel pages`: Readings before Match, Vietnamese label, no
-Top up, no Photos/Files).
+Top up, no Photos/Files; superseded 7 Dec, see below).
+
+## Uniform `+` in every chat (7 Dec 2026, REQ-COMPOSER-UNIFIED-PLUS-01)
+
+The `+` is the standard "more functions" button in every composer. People,
+groups, assistants and app bots all have it, whether or not the app places
+any composer routes. Only editing a message hides it. App chats now take
+files too:
+
+- `ComposerRules.showsAddButton(isEditing:)` drops the `kind` and
+  `hasAppComposerActions` parameters. Its only caller was `ChatComposer`.
+- `ComposerRules.addMenuOffersFiles(kind:)` is `true` for every kind, so
+  Section B (Photos, Files) is drawn in app chats below the app's actions.
+  Drop and paste intake (`MediaAttachmentIntakePolicy.attachmentsClosed`)
+  opens in app chats by the same rule. Closed-files reasons (company DMs),
+  read-only rooms and the search-bar composer still close attachments.
+- An app chat without composer actions (e.g. Skinexa) shows Section B only:
+  no empty section and no divider. An app chat with actions (e.g. Moon)
+  shows Section A, then a native divider, then Section B.
+- VoiceOver name of the `+`: "App actions" when the app placed actions,
+  otherwise "Add photos or files" (`uiAddFiles`). Both strings are already
+  exported in all five locales. The identifiers are unchanged.
+- Out of scope: voice notes in app chats
+  (`ConversationStore.allowsVoiceNoteComposer`), forwarding targets and AI
+  consent are separate policies and stay as they are.
+- The owner also asked for the same `+` on desktop, where the composer
+  still uses a paperclip. That needs a separate change in the desktop repo.
 
 ## Live Moon behaviour expected
 

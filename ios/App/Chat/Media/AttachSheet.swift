@@ -10,7 +10,8 @@ import SwiftUI
 ///   provider owns native setup, then each route in manifest order with its
 ///   manifest glyph (`AppPanelGlyph`) and its label in the app language.
 ///   Nothing here names an app: every row comes from the manifest.
-/// - Section B, when the chat takes files: Photos (the system photo picker)
+/// - Section B, in every chat (REQ-COMPOSER-UNIFIED-PLUS-01, app chats
+///   included, below a divider when Section A is drawn): Photos (the system photo picker)
 ///   and Files (the file importer). Both are disabled when the tray is full
 ///   or attachments are closed; a closed chat's reason heads the section.
 ///   The board's Drive and Website destinations need phone flows that do
@@ -33,7 +34,7 @@ struct AttachMenuContent: View {
     let design: LiveDesign
     let appActions: [AppAction]
     let closedReason: String?
-    /// App-bot chats take no files; their menu holds the app's actions only.
+    /// `ComposerRules.addMenuOffersFiles`: true for every chat kind today.
     let offersFiles: Bool
     let isFull: Bool
     let openPhotos: () -> Void
