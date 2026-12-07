@@ -114,38 +114,55 @@ struct CompanyBoardPage: View {
         }
     }
 
-    /// Desktop's board header: the Board · List switch, then Mine.
+    /// Desktop's board header: the Board · List switch, then Mine. Stacks
+    /// cleanly when accessibility text sizes exceed one horizontal row.
     private var toolbar: some View {
-        HStack(spacing: atum.kit.space(.s2)) {
-            TeamSpaceSegmentedTabs(design: design, items: CompanyBoardView.allCases,
-                                   selection: viewSelection, label: team.boardViews,
-                                   containerIdentifier: "company.board.views", fills: false,
-                                   title: { team.boardView($0) },
-                                   identifier: { "company.board.view." + $0.rawValue })
-                .fixedSize()
-            if viewerMemberRef != nil {
-                Toggle(isOn: mineSelection) {
-                    Label { Text(verbatim: team.mine) } icon: { Image(atum.symbol(.user)) }
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .frame(minHeight: 36)
-                }
-                .toggleStyle(.button)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .tint(atum.color(.actionStrong, scheme: scheme))
-                .frame(minHeight: 44)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                .accessibilityShowsLargeContentViewer()
-                .accessibilityIdentifier("company.board.mine")
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: atum.kit.space(.s2)) {
+                boardViewTabs
+                mineToggle
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: atum.kit.space(.s2)) {
+                boardViewTabs
+                mineToggle
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, atum.kit.space(.s4))
         .padding(.vertical, atum.kit.space(.s2))
         .sensoryFeedback(.selection, trigger: preference)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("company.board.toolbar")
+    }
+
+    private var boardViewTabs: some View {
+        TeamSpaceSegmentedTabs(design: design, items: CompanyBoardView.allCases,
+                               selection: viewSelection, label: team.boardViews,
+                               containerIdentifier: "company.board.views", fills: false,
+                               title: { team.boardView($0) },
+                               identifier: { "company.board.view." + $0.rawValue })
+            .fixedSize()
+    }
+
+    @ViewBuilder private var mineToggle: some View {
+        if viewerMemberRef != nil {
+            Toggle(isOn: mineSelection) {
+                Label { Text(verbatim: team.mine) } icon: { Image(atum.symbol(.user)) }
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .frame(minHeight: 36)
+            }
+            .toggleStyle(.button)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .tint(atum.color(.actionStrong, scheme: scheme))
+            .fixedSize()
+            .frame(minHeight: 44)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .accessibilityShowsLargeContentViewer()
+            .accessibilityIdentifier("company.board.mine")
+        }
     }
 
     private var viewSelection: Binding<CompanyBoardView> {

@@ -89,8 +89,12 @@ class ScrollEdgeSeamTests(unittest.TestCase):
         self.assertIn(".allowsHitTesting(false)", veil)
         self.assertIn(".accessibilityHidden(true)", veil)
         code = "\n".join(line.split("//", 1)[0] for line in veil.splitlines())
-        for ledge in ("Divider(", "Material", ".bar", "frame(height: 1", ".hard"):
+        for ledge in ("Divider(", "Material", ".bar", ".hard"):
             self.assertNotIn(ledge, code, f"the header veil must not draw {ledge}")
+        self.assertIsNone(
+            re.search(r"frame\(\s*height\s*:\s*1\b", code),
+            "the header veil must not draw a 1 pt hairline",
+        )
 
 
 if __name__ == "__main__":

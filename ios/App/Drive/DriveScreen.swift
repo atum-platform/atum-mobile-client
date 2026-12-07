@@ -143,6 +143,7 @@ private struct DriveDirectoryView: View {
     private var kit: AtumKit { design.kit }
     private var visual: AtumVisualSystem { AtumVisualSystem(design: design) }
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Namespace private var tabIndicator
     /// Google Drive's "My Drive | Computers" strip in Drive's own places:
     /// All files ("Atum Drive") first, where Drive opens, then Recents.
@@ -437,11 +438,19 @@ private struct DriveDirectoryView: View {
 
     /// Google Drive's top tab strip, in Atum's ink: two equal tabs, the
     /// chosen one in ink with a short ink bar under it, the other soft, all
-    /// over one hairline.
+    /// over one hairline. Reflows cleanly at accessibility text sizes so long
+    /// localized tab labels never truncate on a 390 pt iPhone.
     private var scopeTabs: some View {
-        HStack(spacing: 0) {
-            ForEach([DriveDestination.all, .recents]) { place in
-                scopeTab(place)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                ForEach([DriveDestination.all, .recents]) { place in
+                    scopeTab(place, singleLine: true)
+                }
+            }
+            VStack(spacing: 0) {
+                ForEach([DriveDestination.all, .recents]) { place in
+                    scopeTab(place, singleLine: false)
+                }
             }
         }
         .background(alignment: .bottom) {
@@ -454,7 +463,7 @@ private struct DriveDirectoryView: View {
         .accessibilityIdentifier("drive.destination")
     }
 
-    private func scopeTab(_ place: DriveDestination) -> some View {
+    private func scopeTab(_ place: DriveDestination, singleLine: Bool) -> some View {
         let active = destination == place
         return Button {
             withMotion(.quick) { destination = place }
@@ -462,7 +471,9 @@ private struct DriveDirectoryView: View {
             Text(place == .all ? copy.driveName : copy.recents)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(active ? ink : soft)
-                .lineLimit(1)
+                .lineLimit(singleLine ? 1 : 2)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: singleLine, vertical: true)
                 .padding(.horizontal, kit.space(.s3))
                 .padding(.vertical, kit.space(.s3))
                 .overlay(alignment: .bottom) {
@@ -474,7 +485,7 @@ private struct DriveDirectoryView: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -493,7 +504,7 @@ private struct DriveDirectoryView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ink)
                     .lineLimit(1)
-                    .frame(minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .accessibilityIdentifier("drive.sortMenu")
@@ -867,6 +878,7 @@ private struct DriveFileRow: View {
     private var kit: AtumKit { design.kit }
     private var visual: AtumVisualSystem { AtumVisualSystem(design: design) }
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var detail: String? {
         DriveRowDetail.line(
@@ -891,8 +903,9 @@ private struct DriveFileRow: View {
                 Text(verbatim: item.name)
                     .font(.body)
                     .foregroundStyle(visual.color(.ink, scheme: scheme))
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
                 let kept = model.keptItemIDs.contains(item.id)
                 if detail != nil || kept {
                     HStack(spacing: kit.space(.s1)) {
@@ -904,7 +917,7 @@ private struct DriveFileRow: View {
                     }
                     .font(.subheadline)
                     .foregroundStyle(visual.color(.soft, scheme: scheme))
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
             Spacer(minLength: kit.space(.s2))
@@ -938,6 +951,7 @@ private struct DriveFolderCard: View {
     private var kit: AtumKit { design.kit }
     private var visual: AtumVisualSystem { AtumVisualSystem(design: design) }
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: kit.space(.s3)) {
@@ -977,6 +991,7 @@ private struct DriveFileCard: View {
     private var kit: AtumKit { design.kit }
     private var visual: AtumVisualSystem { AtumVisualSystem(design: design) }
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: kit.phoneRadius(.sm), style: .continuous)
