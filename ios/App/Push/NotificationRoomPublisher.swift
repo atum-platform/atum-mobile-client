@@ -72,7 +72,8 @@ enum NotificationRoomPublisher {
                     groupName: groupName, companyLogoURI: logos[claim.companyID], companyName: company)
             } else if room.kind == .agent {
                 entries[room.id] = NotificationRoomEntry(kind: room.isAppBotRoom ? .appBot : .assistant,
-                                                         faceName: room.title)
+                                                         faceName: room.title,
+                                                         botUserID: room.isAppBotRoom ? room.appBotUserID : nil)
                 if faces.count < maximumFaces {
                     faces.append(Face(roomID: room.id,
                                       kind: room.avatar == .eclipse ? .atum : (room.isAppBotRoom ? .app : .assistant),

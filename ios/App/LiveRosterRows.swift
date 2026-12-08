@@ -1098,6 +1098,7 @@ enum LiveRosterRows {
         MobileAppBotRoomPolicy.botUserID(heroes: room.memberUserIDs,
                                          latestSenderID: room.latestSenderID,
                                          isDirect: room.isDirect,
+                                         memberCount: room.memberCount,
                                          catalogBotUserIDs: catalogBotUserIDs)
     }
 
@@ -1210,6 +1211,7 @@ enum LiveRosterRows {
             isPinned: room.isFavourite,
             isMuted: room.isMuted,
             isAppBotRoom: isBotRoom,
+            appBotUserID: isBotRoom ? app?.bot?.userID.rawValue : nil,
             claimsConversationType: TeamSpaceRoomType.isClaimed(room.roomType),
             previewState: room.previewState, previewIdentity: room.previewIdentity,
             localPreviewFallbackState: room.localPreviewFallbackState

@@ -62,10 +62,16 @@ final class QuietRecoveryAndBotRoomTests: XCTestCase {
         XCTAssertNil(MobileAppBotRoomPolicy.botUserID(heroes: ["@app-moonish:example.invalid"],
                                                       latestSenderID: nil, isDirect: true,
                                                       catalogBotUserIDs: catalog))
-        // Missing heroes fall back to the latest sender only for a direct room.
+        // Missing heroes fall back to the latest sender only for a direct 1:1 room.
         XCTAssertEqual(MobileAppBotRoomPolicy.botUserID(heroes: [], latestSenderID: "@app-moon:atumplatform.com",
-                                                        isDirect: true, catalogBotUserIDs: catalog),
+                                                        isDirect: true, memberCount: 2, catalogBotUserIDs: catalog),
                        "@app-moon:atumplatform.com")
+        // A former DM that gained a third member while heroes are incomplete is never an appBot room.
+        XCTAssertNil(MobileAppBotRoomPolicy.botUserID(heroes: [], latestSenderID: "@app-moon:atumplatform.com",
+                                                      isDirect: true, memberCount: 3, catalogBotUserIDs: catalog))
+        XCTAssertNil(MobileAppBotRoomPolicy.botUserID(heroes: ["@app-moon:atumplatform.com"],
+                                                      latestSenderID: "@app-moon:atumplatform.com",
+                                                      isDirect: true, memberCount: 3, catalogBotUserIDs: catalog))
         XCTAssertNil(MobileAppBotRoomPolicy.botUserID(heroes: [], latestSenderID: "@app-moon:atumplatform.com",
                                                       isDirect: false, catalogBotUserIDs: catalog))
         // A catalog bot outside the official set is recognised from the catalog.

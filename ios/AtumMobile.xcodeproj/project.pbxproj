@@ -389,6 +389,7 @@
 		B4FBA601A2C1C139359B2F53 /* Sentry-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2AD275C49D2EBAA73DE4EFFA /* Sentry-LICENSE.txt */; };
 		B511169B2E7A874AD5DEB0D3 /* ScriptedSharedCollectionsScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = 063B1C239670DA214B9AFBFF /* ScriptedSharedCollectionsScope.swift */; };
 		B522BB699B2DA98CCDC88396 /* AtumAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79DAA0826AD59000F42AC06 /* AtumAppearance.swift */; };
+		B52341DA70AE7CB6DCD49EA6 /* BotAPIRichViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E19CDEF849ADBE615F38928 /* BotAPIRichViews.swift */; };
 		B5505F0FF0EAA26A73DC407F /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = A0AF5E2C55BD47F5C1FFEA89 /* LICENSE */; };
 		B76BB05DED5ED61A0F785E7C /* LiveAppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA9CF77D2146CFDE23D44C79 /* LiveAppModel.swift */; };
 		B7A3C1B1F746DAB67FA4B3C6 /* SDKValueMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D212743DCD20D2BC0A45729 /* SDKValueMapping.swift */; };
@@ -819,6 +820,7 @@
 		6CD3B5C0364CFA8466F00FDC /* Wave2MediaBotUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Wave2MediaBotUITests.swift; sourceTree = "<group>"; };
 		6D172B0EEFFE5FCB2AC547C3 /* WidgetCopyCoverageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetCopyCoverageTests.swift; sourceTree = "<group>"; };
 		6DAFA4735DF8852374AC6028 /* ChatMediaComposerState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMediaComposerState.swift; sourceTree = "<group>"; };
+		6E19CDEF849ADBE615F38928 /* BotAPIRichViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotAPIRichViews.swift; sourceTree = "<group>"; };
 		6E89864C3077D2CDA9F91E56 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		6FA40CD35F57FFB89CFD792C /* CaptureQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureQueueTests.swift; sourceTree = "<group>"; };
 		70DDBBC21CF6BE42152EA544 /* ListingHireUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListingHireUITests.swift; sourceTree = "<group>"; };
@@ -2067,6 +2069,7 @@
 				BD5125AD0B3ABD9BC20FEEC9 /* AssistantNewSheet.swift */,
 				F24041C66E5327FEAFF8D0E2 /* AssistantRoutinesView.swift */,
 				3F90A897EA9F722D94BEB953 /* AtomMark.swift */,
+				6E19CDEF849ADBE615F38928 /* BotAPIRichViews.swift */,
 				A7745C8293C82FD1EE77F43B /* BubbleMeta.swift */,
 				C7F63C1B58186F8A073F792B /* ChatEnvironment.swift */,
 				75D6ED1A84266C6C7E977FF1 /* ChatFaces.swift */,
@@ -2827,6 +2830,7 @@
 				04AED8B26FF5878412870333 /* AtumSharedControls.swift in Sources */,
 				2F08C2E9AB8ED449C146B953 /* AtumVisualSystem.swift in Sources */,
 				7BF61F10721E87D61A36B94A /* AtumWidgetIntents.swift in Sources */,
+				B52341DA70AE7CB6DCD49EA6 /* BotAPIRichViews.swift in Sources */,
 				13335A87D695BEF7F3995A1E /* BubbleMeta.swift in Sources */,
 				6C54984E6CB96F5E65141795 /* CaptureActivityDriver.swift in Sources */,
 				CC8CDB5961D5E58B5C29CFF3 /* CaptureController.swift in Sources */,

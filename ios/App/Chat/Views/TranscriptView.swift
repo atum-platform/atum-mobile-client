@@ -114,6 +114,7 @@ struct TranscriptView: View {
         let observed = observingChanges(scroll, rows: rows, growing: growing)
         withRowInteractions(observed)
             .environment(\.chatSeenSlotRowID, DeliveryLine.seenSlotRowID(in: rows, kind: store.kind, flat: flatRuns))
+            .environment(\.chatBotReplyRowID, store.botReplyRowID(in: rows))
     }
 
     // The transcript's modifier chain is split into three functions so each

@@ -219,16 +219,32 @@ public struct BotAPIMessage: Equatable, Hashable, Sendable {
     public var photo: Photo?
     public var fallbackText: String?
     public var formattedBody: String?
+    /// The additive `io.atum.bot_api.rich/1` sibling block (bot API 1.2),
+    /// bound to this message's `bot_id` and `public_message_id`. Nil when
+    /// absent, unbound, unsupported or malformed: the v1 message above stays
+    /// exactly as it would render without it.
+    public var rich: BotAPIRichMessage?
 
     public init(botID: String, publicMessageID: Int, keyboard: [[URLButton]]? = nil,
                 photo: Photo? = nil,
-                fallbackText: String? = nil, formattedBody: String? = nil) {
+                fallbackText: String? = nil, formattedBody: String? = nil,
+                rich: BotAPIRichMessage? = nil) {
         self.botID = botID
         self.publicMessageID = publicMessageID
         self.keyboard = keyboard
         self.photo = photo
         self.fallbackText = fallbackText
         self.formattedBody = formattedBody
+        self.rich = rich
+    }
+
+    /// The HTML the bubble draws: with a rich block, its clean `text_html`
+    /// or nothing (the plain body), never the v1 `formatted_body` whose tail
+    /// repeats the cards and buttons as fallback text (reader rule R7).
+    public var displayHTML: String? {
+        guard let rich else { return formattedBody }
+        if case let .html(html) = rich.text { return html }
+        return nil
     }
 
     public static func parse(latestJSON: String, authorization: Authorization) -> BotAPIMessage? {
@@ -294,10 +310,14 @@ public struct BotAPIMessage: Equatable, Hashable, Sendable {
         } else {
             formattedBody = nil
         }
+        // Rich presentation is optional: whatever is wrong with it removes
+        // only the rich block, never the authenticated v1 message.
+        let rich = BotAPIRichMessage.parse(content: content, botID: botID,
+                                           publicMessageID: publicMessageID)
         return BotAPIMessage(botID: botID.lowercased(), publicMessageID: publicMessageID,
                              keyboard: parsedKeyboard,
                              photo: parsedPhoto, fallbackText: fallbackText,
-                             formattedBody: formattedBody)
+                             formattedBody: formattedBody, rich: rich)
     }
 
     private static func parseKeyboard(_ value: JSONValue?) -> [[URLButton]]? {
@@ -329,7 +349,7 @@ public struct BotAPIMessage: Equatable, Hashable, Sendable {
     }
 }
 
-private enum JSONValue: Decodable {
+enum JSONValue: Decodable, Equatable {
     case object([String: JSONValue])
     case array([JSONValue])
     case string(String)

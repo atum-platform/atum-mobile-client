@@ -4819,6 +4819,14 @@ final class LiveAppModel {
     }
 
     func openAppRoute(_ requested: AppBotPresentation, routeID: String) -> Bool {
+        openAppRoute(requested, routeID: routeID, startParam: nil)
+    }
+
+    /// `startParam` (a Bot API 1.2 route button's) is appended to the
+    /// validated signed launch URL as `#atum_start_param=…`: a fragment, so
+    /// it never reaches a server, never alters the signed query and never
+    /// travels to another origin.
+    func openAppRoute(_ requested: AppBotPresentation, routeID: String, startParam: String?) -> Bool {
         guard let client = domainClient,
               let descriptor = appsRead.value?.apps.first(where: {
                   $0.appID.rawValue == requested.appID && $0.app == requested.slug
@@ -4842,7 +4850,11 @@ final class LiveAppModel {
                 let response = try await client.launchApp(slug: descriptor.app, value: request)
                 guard self.domainClient === client, self.appAccountGeneration == generation,
                       case .signedIn = self.stage, self.conversation?.roomID == originRoomID else { return }
-                self.appContentPage = AppContentPage(url: response.launchURL)
+                guard let target = BotAPIRichMessage.launchURL(response.launchURL, startParam: startParam) else {
+                    self.appRouteFailed = true
+                    return
+                }
+                self.appContentPage = AppContentPage(url: target)
             } catch {
                 guard self.domainClient === client, self.appAccountGeneration == generation,
                       self.conversation?.roomID == originRoomID else { return }
@@ -6353,9 +6365,10 @@ final class LiveAppModel {
             context.companyTurnScope = .channel(threadRoot: nil, binding: nil)
         } else if let agent = candidates.first(where: { agentByUser[$0] != nil }) {
             context = RoomContext(kind: .assistant, ownUserID: ownUserID, agentUserIDs: [agent])
-        } else if let bot = MobileAppBotRoomPolicy.botUserID(
+        } else if room.memberCount <= 2,
+                  let bot = MobileAppBotRoomPolicy.botUserID(
             heroes: room.memberUserIDs, latestSenderID: room.provisionalPeer(ownUserID: ownUserID),
-            isDirect: room.isDirect, catalogBotUserIDs: catalogBotUserIDs
+            isDirect: room.isDirect, memberCount: room.memberCount, catalogBotUserIDs: catalogBotUserIDs
         ) ?? candidates.first(where: { catalogBotUserIDs.contains($0) }) {
             context = RoomContext(kind: .appBot, ownUserID: ownUserID, agentUserIDs: [bot])
         } else {

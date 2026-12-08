@@ -52,7 +52,7 @@ struct ParsedBody: Equatable, Sendable {
 
     func matches(_ item: ChatItem) -> Bool {
         body == item.body && markdownBody == item.markdownBody
-            && botAPIFormattedBody == item.botAPI?.formattedBody && isBotAPI == (item.botAPI != nil)
+            && botAPIFormattedBody == item.botAPI?.displayHTML && isBotAPI == (item.botAPI != nil)
     }
 }
 
@@ -157,7 +157,9 @@ actor TimelinePipeline {
             } else if parsedBodies[item.id]?.matches(item) != true {
                 let attributed: AttributedString
                 if let botAPI = item.botAPI {
-                    attributed = botAPI.formattedBody.map {
+                    // R7: a rich block's clean `text_html` or its plain body,
+                    // never the v1 fallback tail that repeats its cards.
+                    attributed = botAPI.displayHTML.map {
                         MessageMarkup.parseBotAPIHTML($0, fallback: item.body)
                     } ?? MessageMarkup.parsePlain(item.body)
                 } else {
@@ -166,7 +168,7 @@ actor TimelinePipeline {
                 parsedBodies[item.id] = ParsedBody(
                     body: item.body,
                     markdownBody: item.markdownBody,
-                    botAPIFormattedBody: item.botAPI?.formattedBody,
+                    botAPIFormattedBody: item.botAPI?.displayHTML,
                     isBotAPI: item.botAPI != nil,
                     attributed: attributed
                 )
