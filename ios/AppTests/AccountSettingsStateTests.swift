@@ -3,6 +3,7 @@ import AtumChat
 import AtumDesign
 import AtumDrive
 import AtumNativeAPI
+import UIKit
 import XCTest
 
 final class AccountSettingsStateTests: XCTestCase {
@@ -741,6 +742,25 @@ final class SettingsRouteTests: XCTestCase {
                        ["chats", "drive", "store", "voiceCapture"])
         // `Router.Tab` stays destination-only: the hero is never a tab.
         XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: true).count, 4)
+    }
+
+    /// REQ-HERO-ATUM-MARK-GLASS-01: the hero's face is the Eclipse medallion
+    /// at its full side in every cut, original-rendered so the bar never tints
+    /// it, and its core is the brand tile, not a flat ink disc. The mark (and
+    /// the spark at its upper right) stays inside the body for every cut.
+    func testVoiceHeroMedallionIsTheOriginalRenderedEclipseInEveryCut() {
+        let side: CGFloat = 36
+        for dark in [false, true] {
+            for solid in [false, true] {
+                let image = AtumBrandTile.heroMedallion(side: side, dark: dark, solid: solid)
+                XCTAssertEqual(image.size, CGSize(width: side, height: side), "dark \(dark) solid \(solid)")
+                XCTAssertEqual(image.renderingMode, .alwaysOriginal, "dark \(dark) solid \(solid)")
+                let body = AtumBrandTile.heroBodyRadius(side: side, dark: dark, solid: solid)
+                XCTAssertLessThan(body, side / 2)
+                // The spark reaches 29.5 of the mark's 32 half-side.
+                XCTAssertLessThan(body * AtumBrandTile.heroMarkScale * 29.5 / 32, body)
+            }
+        }
     }
 
     /// Slice C: a hero tap runs the capture and leaves `Router` alone. No

@@ -50,17 +50,15 @@ Slice C) and Astra's plan review (P1 #5: zero-flash selection interception).
   without touching `Router`. `VoiceHeroTap` drops a second report of the same
   tap in the same main run-loop turn. The binding path and both UIKit questions
   can't double-fire.
-- **Look.** The Kit microphone (`design.symbol("Mic")`, the same mark as
-  `VoiceCaptureMicBadge`) sits in on-ink on an ink disc. Both are pre-drawn and
-  use original rendering, so the bar never tints the hero as a selected or
-  unselected tab. The image is redrawn when the colour scheme changes, so Light
-  and Dark both work. The disc is `icon.xl + icon.sm / 2` = 32 pt around an
-  `icon.sm` = 16 pt glyph. That is larger than the 24 pt destination glyphs but
-  stays inside the bar item's image area, so the glass pill doesn't clip it
-  (Astra P2). Fable's 36 pt stays a device check (V-4). If the symbol is
-  missing, the bare template glyph is used. The bar stays system-drawn, so
-  Liquid Glass, Reduce Transparency, Increased Contrast, the Large Content
-  Viewer, and hiding on chat push and swipe-back all come free.
+- **Look.** Superseded by `REQ-HERO-ATUM-MARK-GLASS-01`
+  (`docs/session-log/2026-12-08-hero-atum-mark-glass.md`). The hero now shows the
+  real Eclipse mark (`AtumEclipseMark`) in an obsidian glass medallion
+  (`AtumBrandTile.heroMedallion`, `ios/App/DesignSystem/ProviderMark.swift`),
+  36 pt (`icon.xl` × 1.5), replacing v1.0.8's microphone on a flat 32 pt ink
+  disc. It is still a pre-drawn, original-rendered image in the native tab
+  slot, so the bar never tints it. Liquid Glass, Reduce Transparency, Increased
+  Contrast, the Large Content Viewer, and hiding on chat push and swipe-back
+  still come from the system bar.
 - **Accessibility.** The label is `CaptureCopy.title` ("Voice capture" /
   "Ghi âm nhanh"). The id is `phone.tab.voiceCapture`. There is no badge and no
   value. `TabContent` has no traits modifier, so the UIKit item carries
