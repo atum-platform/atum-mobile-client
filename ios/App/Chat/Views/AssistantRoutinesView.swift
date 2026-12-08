@@ -64,6 +64,10 @@ struct AssistantRoutinesView: View {
     let design: LiveDesign
     let assistantName: String
     let actions: AssistantRoutineActions
+    /// REQ-NF4B-COMPANION-BRIDGES-01 Surface 2: a verified zero-Mac account with
+    /// no cloud plan for routines sees one calm card offering the Mac app. It
+    /// never blocks drafting or editing and leaves the moment a Mac pairs.
+    var showsMacCompanionBridge = false
 
     @State private var snapshot: AgentRoutinesSnapshot?
     @State private var loading = false
@@ -104,6 +108,12 @@ struct AssistantRoutinesView: View {
                         Section {
                             AIProviderConsentCard(design: design, placement: .chat,
                                                   allow: allowAIProviderConsent)
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color.clear)
+                        }
+                    } else if showsMacCompanionBridge {
+                        Section {
+                            MacCompanionBridgeCard(design: design, surface: .routines, inList: true)
                                 .listRowInsets(EdgeInsets())
                                 .listRowBackground(Color.clear)
                         }

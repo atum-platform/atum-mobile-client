@@ -112,6 +112,10 @@ struct ChatScreen: View {
     /// transcript stays readable, the back button stays) and Allow calls
     /// this. Nil: the normal composer.
     var aiConsentAllow: (@MainActor () -> Void)? = nil
+    /// REQ-NF4B-COMPANION-BRIDGES-01: whether the account has a Mac linked
+    /// (`LiveModelBootstrapStore.macPairingPresence`). Only `.confirmedNone`
+    /// lets the private assistant chat offer the Mac app (Surfaces 3 and 4).
+    var macPairingPresence: MacPairingPresence = .unknown
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -136,6 +140,9 @@ struct ChatScreen: View {
     /// Today, for the day dividers (B14): updated at midnight and when the
     /// app comes back, so a chat left open overnight relabels its days.
     @State private var today = Calendar.current.startOfDay(for: Date())
+    /// Bridge latches retired while this chat is open, so the card leaves at
+    /// once (the durable latch is `MacCompanionBridgeLatch`).
+    @State private var retiredBridges: Set<String> = []
 
     var body: some View {
         let theme = ChatTheme(design: design)
@@ -497,6 +504,13 @@ struct ChatScreen: View {
             .alert(theme.copy.text(.linkHeld), isPresented: $links.showsHeld) {
                 Button(theme.copy.text(.dismiss), role: .cancel) {}
             }
+            // Surface 4 is for accounts without a Mac: once one pairs, it is
+            // retired for this account for good.
+            .onChange(of: macPairingPresence, initial: true) { _, presence in
+                guard presence == .paired else { return }
+                let key = MacCompanionBridgeLatch.firstWinKey(accountID: store.ownUserID)
+                if !isBridgeRetired(key) { retireBridge(key) }
+            }
     }
 
     /// The composer's place: REL-B2's consent card in an unconsented
@@ -516,6 +530,9 @@ struct ChatScreen: View {
             if let workConsent, let notice = store.workConsentNotice {
                 WorkConsentCard(design: design, notice: notice, actions: workConsent)
                     .id(notice.eventID)
+            } else {
+                // REQ-NF4B-COMPANION-BRIDGES-01: at most one card above the composer.
+                macCompanionBridge
             }
             if let banner = conversationChat?.banner {
                 // Read-only is the platform's word: no composer, only the banner.
@@ -561,6 +578,42 @@ struct ChatScreen: View {
         guard store.admitsWorkConsent, info?.company == nil, conversationChat == nil, thread == nil
         else { return nil }
         return infoActions.assistantModels?.workConsent
+    }
+
+    /// Surfaces 3 and 4, only in the owner's own assistant chat (the Work
+    /// consent fence) on a verified zero-Mac account: a Mac-action notice's
+    /// card first, else the calm post-first-win card, each until Not now (or,
+    /// for Surface 4, a hand-off or a Mac pairing).
+    @ViewBuilder private var macCompanionBridge: some View {
+        if macPairingPresence == .confirmedNone, store.admitsWorkConsent, info?.company == nil,
+           conversationChat == nil, thread == nil {
+            if let notice = store.macCompanionNotice,
+               case let key = MacCompanionBridgeLatch.workActionKey(accountID: store.ownUserID,
+                                                                     eventID: notice.eventID),
+               !isBridgeRetired(key) {
+                MacCompanionBridgeCard(design: design, surface: .workAction,
+                                       dismiss: { retireBridge(key) })
+                    .id(notice.eventID)
+                    .motionTransition(.move(edge: .bottom).combined(with: .opacity))
+            } else if case let key = MacCompanionBridgeLatch.firstWinKey(accountID: store.ownUserID),
+                      FirstWinCompanionBridgePolicy.shows(allowed: true,
+                                                          completedFirstReply: store.hasCompletedFirstAssistantReply,
+                                                          retired: isBridgeRetired(key)) {
+                MacCompanionBridgeCard(design: design, surface: .firstWin,
+                                       dismiss: { retireBridge(key) },
+                                       onHandedOff: { retireBridge(key) })
+                    .motionTransition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+    }
+
+    private func isBridgeRetired(_ key: String) -> Bool {
+        retiredBridges.contains(key) || MacCompanionBridgeLatch().isRetired(key)
+    }
+
+    private func retireBridge(_ key: String) {
+        MacCompanionBridgeLatch().retire(key)
+        withMotion(.standard, reduceMotion: reduceMotion) { _ = retiredBridges.insert(key) }
     }
 
     /// The composer, split out of `body` so the type checker stays within its

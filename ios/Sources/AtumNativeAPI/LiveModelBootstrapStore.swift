@@ -543,6 +543,9 @@ public final class LiveModelBootstrapStore {
 
     // MARK: - Synchronous Inspection (0 ms Frame-0 Hydration)
 
+    /// The bound account session is still the current one (`MacPairingPresence`).
+    var isBoundScopeCurrent: Bool { isScopeCurrent() }
+
     public func entry(for agentPrincipal: NativeID) -> AgentEntry? {
         guard isScopeCurrent() else { return nil }
         return entries[agentPrincipal]

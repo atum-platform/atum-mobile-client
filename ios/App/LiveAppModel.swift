@@ -602,6 +602,10 @@ final class LiveAppModel {
     @ObservationIgnored private var modelDestinations = [NativeID: ManagedModelPickerState<ManagedModelDestinationSnapshot>]()
     @ObservationIgnored private let workModelPickers = NSHashTable<PhoneModelPickerWorkSelection>.weakObjects()
     private let modelBootstrapStore = LiveModelBootstrapStore()
+    /// REQ-NF4B-COMPANION-BRIDGES-01: whether this account has a Mac linked,
+    /// from the shared, account-scoped bootstrap store (`.unknown` until a
+    /// complete, verified read; `.unknown` again after sign-out or a switch).
+    var macPairingPresence: MacPairingPresence { modelBootstrapStore.macPairingPresence }
     private let assistantProjections = LiveAssistantProjections()
 
     private func configureModelBootstrapStore(client: NativeDomainClient, accountID: String) {

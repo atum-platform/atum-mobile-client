@@ -444,6 +444,7 @@ struct PhoneConversationModelPicker: View {
                     planConnects: PhoneModelPickerList.planConnects(account),
                     planSignInAgain: PhoneModelPickerList.planSignInAgain(account),
                     makeConnectionsPoll: destinations?.subscriptions?.makeConnectionsPoll,
+                    macPresence: destinations?.bootstrapStore?.macPairingPresence ?? .unknown,
                     onConnectionsChanged: { registry in
                         if destinations?.subscriptions?.read.isCurrent() == true {
                             if let store = destinations?.bootstrapStore {
@@ -1116,6 +1117,7 @@ struct PhoneModelDestinationsPicker: View {
                     planConnects: PhoneModelPickerList.planConnects(account),
                     planSignInAgain: PhoneModelPickerList.planSignInAgain(account),
                     makeConnectionsPoll: actions.subscriptions?.makeConnectionsPoll,
+                    macPresence: actions.bootstrapStore?.macPairingPresence ?? .unknown,
                     onConnectionsChanged: { registry in
                         if actions.subscriptions?.read.isCurrent() == true {
                             if let store = actions.bootstrapStore {

@@ -145,7 +145,7 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
                 continue
             }
             // A Work consent notice is not a reply either.
-            if item.workConsentPrompt != nil { continue }
+            if item.workConsentPrompt != nil || item.macCompanionPrompt != nil { continue }
             guard item.kind.isEventContent, !item.isProgressLine, !item.isRedacted, !item.redactedAsEndedTurn
             else { continue }
             return item.answeredByFallback ?? item.eventID.flatMap { notices[$0] }
@@ -212,6 +212,8 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
 
 extension ChatItem {
     /// A notice the transcript never draws as a row: the fallback descriptor
-    /// or an admitted Work consent prompt.
-    var isFoldedNotice: Bool { subscriptionFallback != nil || workConsentPrompt != nil }
+    /// or an admitted Work consent or Mac companion prompt.
+    var isFoldedNotice: Bool {
+        subscriptionFallback != nil || workConsentPrompt != nil || macCompanionPrompt != nil
+    }
 }

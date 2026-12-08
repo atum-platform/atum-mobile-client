@@ -1290,7 +1290,8 @@ struct AppRoot: View {
                 // or team room with an assistant member) asks before anything
                 // reaches it.
                 aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext)
-                    ? { model.setAIProviderConsent(.allowed) } : nil
+                    ? { model.setAIProviderConsent(.allowed) } : nil,
+                macPairingPresence: model.macPairingPresence
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))
