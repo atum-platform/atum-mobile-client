@@ -234,14 +234,23 @@ final class CaptureDelivery {
                     return try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: target.assistantUserID)
                 },
                 upload: { bytes, target in
+                    let rev = consentRevision()
+                    guard isCurrent(), await admitsAIConsent(target.roomID), consentRevision() == rev else {
+                        throw Failure.admission
+                    }
                     let room = try matrix.room(id: target.roomID)
                     _ = try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: target.assistantUserID)
                     let client = matrix.runtime.client
                     let limit = try await client.getMaxMediaUploadSize()
                     guard UInt64(bytes.count) <= limit else { throw Failure.mediaTooLarge }
                     try matrix.runtime.requireCurrent()
-                    guard isCurrent() else { throw Failure.admission }
+                    guard isCurrent(), consentRevision() == rev,
+                          await admitsAIConsent(target.roomID),
+                          consentRevision() == rev else {
+                        throw Failure.admission
+                    }
                     let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 60)
+                    guard isCurrent(), consentRevision() == rev else { throw Failure.admission }
                     let url = try await Self.uploadMedia(bytes, request: request)
                     guard Self.isLocalMedia(url, userID: owner.account.userID) else { throw Failure.invalidUpload }
                     return url

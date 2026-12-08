@@ -301,6 +301,13 @@ final class CaptureQueue {
         return item.state.isDeliveryState || item.state == .unrecoverable
     }
 
+    /// True when any non-discarded capture manifest (including `.recording` or
+    /// `.encoding` left on disk after a failed discard) still exists for this owner.
+    func hasRetainedItem(id: UUID, owner: Owner) -> Bool {
+        guard let item = try? ownedItem(id, owner: owner) else { return false }
+        return item.state != .discarded
+    }
+
     /// True only when a non-discarded capture is queued or delivering for this owner.
     func hasDeliveryItem(id: UUID, owner: Owner) -> Bool {
         guard let item = try? ownedItem(id, owner: owner) else { return false }

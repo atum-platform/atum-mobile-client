@@ -207,7 +207,7 @@ final class CaptureQueueTests: XCTestCase {
         failMetaWrites = true
         XCTAssertThrowsError(try queue.discardLive(id))
         XCTAssertFalse(queue.isDurablyDiscarded(id))
-        XCTAssertTrue(queue.hasStoredItem(id: id, owner: owner))
+        XCTAssertTrue(queue.hasRetainedItem(id: id, owner: owner))
     }
 
     func testRecoveryDiscardsSubOneSecondCaptureCleanly() async throws {

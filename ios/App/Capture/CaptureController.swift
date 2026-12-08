@@ -341,7 +341,8 @@ final class CaptureController: VoiceCaptureControlling {
         haptic(.stopped)
         Self.logger.debug("Stopped capture via \(trigger.rawValue, privacy: .public)")
         let deadline = ContinuousClock.now + .seconds(8)
-        backgroundWork = CaptureBackgroundWork()
+        let stopWork = CaptureBackgroundWork()
+        backgroundWork = stopWork
         try? queue.markEncoding(capture.id)
         let hasActivity = liveActivityID == capture.id
         let saving = Task {
@@ -350,41 +351,37 @@ final class CaptureController: VoiceCaptureControlling {
         let result = await recorder.stop()
         await saving.value
 
+        var earlyPhase: CaptureActivityState.Phase?
         switch result {
         case let .encoded(metadata):
             if metadata.duration < CaptureQueue.minimumDurationMilliseconds {
                 try? queue.discardLive(capture.id)
-                await complete(capture, phase: .tooShort)
-                return
-            }
-            do {
-                try queue.enqueue(capture.id, metadata: metadata)
-            } catch {
-                switch await queue.retryEncoding(capture.id) {
-                case .queued:
-                    break
-                case .tooShort:
-                    await complete(capture, phase: .tooShort)
-                    return
-                case .failed:
-                    await complete(capture, phase: .failed)
-                    return
+                earlyPhase = .tooShort
+            } else {
+                do {
+                    try queue.enqueue(capture.id, metadata: metadata)
+                } catch {
+                    switch await queue.retryEncoding(capture.id) {
+                    case .queued:
+                        break
+                    case .tooShort:
+                        earlyPhase = .tooShort
+                    case .failed:
+                        earlyPhase = .failed
+                    }
                 }
             }
         case .tooShort:
             try? queue.discardLive(capture.id)
-            await complete(capture, phase: .tooShort)
-            return
+            earlyPhase = .tooShort
         case .failed:
             switch await queue.retryEncoding(capture.id) {
             case .queued:
                 break
             case .tooShort:
-                await complete(capture, phase: .tooShort)
-                return
+                earlyPhase = .tooShort
             case .failed:
-                await complete(capture, phase: .failed)
-                return
+                earlyPhase = .failed
             }
         }
 
@@ -393,9 +390,15 @@ final class CaptureController: VoiceCaptureControlling {
                 liveActivityID = nil
                 await activity.cancel(capture.id)
             }
-            let work = backgroundWork
-            backgroundWork = nil
-            work?.end()
+            if backgroundWork === stopWork {
+                backgroundWork = nil
+            }
+            stopWork.end()
+            return
+        }
+
+        if let earlyPhase {
+            await complete(current, phase: earlyPhase)
             return
         }
 
@@ -405,13 +408,13 @@ final class CaptureController: VoiceCaptureControlling {
             catch { return }
             guard !Task.isCancelled, let self, self.intakeDeadline == deadline else { return }
             self.feedback = nil
-            let phase: CaptureActivityState.Phase = self.queue.hasDeliveryItem(id: capture.id, owner: capture.owner)
+            let phase: CaptureActivityState.Phase = self.queue.hasDeliveryItem(id: current.id, owner: current.owner)
                 ? .savedOnPhone
                 : .failed
-            await self.complete(capture, phase: phase)
+            await self.complete(current, phase: phase)
         }
-        if access() == .ready(capture.owner) {
-            onQueued(capture.id, capture.owner)
+        if access() == .ready(current.owner) {
+            onQueued(current.id, current.owner)
         }
     }
 
@@ -549,43 +552,43 @@ final class CaptureController: VoiceCaptureControlling {
         }
         switch startResult {
         case .recording:
-            state = .recording(capture)
+            state = .recording(current)
             recordingStartedMonotonic = nowMonotonic()
             haptic(.started)
             if let trigger = pendingSystemStop {
                 pendingSystemStop = nil
-                await stopAndSend(captureID: capture.id, trigger: trigger)
+                await stopAndSend(captureID: current.id, trigger: trigger)
             } else {
                 cutoff = Task { [weak self, sleep] in
                     do { try await sleep(.milliseconds(VoiceCaptureFormat.maximumMilliseconds)) }
                     catch { return }
-                    guard !Task.isCancelled, let self, self.recordingID == capture.id else { return }
+                    guard !Task.isCancelled, let self, self.recordingID == current.id else { return }
                     self.cutoff = nil
-                    await self.stopAndSend(captureID: capture.id, trigger: .timeout)
+                    await self.stopAndSend(captureID: current.id, trigger: .timeout)
                 }
             }
             return .started
         case .microphoneBusy:
             self.recorder = nil
             recorder.onLevel = nil
-            try? queue.discardLive(capture.id)
-            await complete(capture, phase: .micBusy)
+            try? queue.discardLive(current.id)
+            await complete(current, phase: .micBusy)
             return .needsAttention
         case .microphoneDenied:
             self.recorder = nil
             recorder.onLevel = nil
-            try? queue.discardLive(capture.id)
+            try? queue.discardLive(current.id)
             state = .idle
-            if liveActivityID == capture.id {
+            if liveActivityID == current.id {
                 liveActivityID = nil
-                await activity.cancel(capture.id)
+                await activity.cancel(current.id)
             }
             return reportUnavailable(.microphoneDenied, source: source)
         case .cancelled, .failed:
             self.recorder = nil
             recorder.onLevel = nil
-            try? queue.discardLive(capture.id)
-            await complete(capture, phase: .failed)
+            try? queue.discardLive(current.id)
+            await complete(current, phase: .failed)
             return .needsAttention
         }
     }
@@ -614,8 +617,8 @@ final class CaptureController: VoiceCaptureControlling {
         feedback = nil
         let work = backgroundWork
         backgroundWork = nil
-        completedHasLocalCopy = (phase == .failed || phase == .savedOnPhone)
-            && queue.hasStoredItem(id: capture.id, owner: capture.owner)
+        completedHasLocalCopy = (phase == .failed && queue.hasRetainedItem(id: capture.id, owner: capture.owner))
+            || (phase == .savedOnPhone && queue.hasStoredItem(id: capture.id, owner: capture.owner))
         state = .completed(capture, phase)
         haptic(.completed(phase))
         if liveActivityID == capture.id {

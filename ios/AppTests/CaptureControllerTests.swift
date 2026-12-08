@@ -368,6 +368,30 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertEqual(stored.targetAssistantUserID, "@atum:test")
     }
 
+    func testSelectDestinationDuringStartingPreservedIntoRecording() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let primary = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test", name: "Atum", isPrimary: true)
+        let secondary = CaptureDestination(assistantUserID: "@linh:test", roomID: "!linh:test", name: "Linh", isPrimary: false)
+        let gate = StartGate()
+        fixture.initialTarget = primary
+        fixture.startGate = gate
+        let controller = fixture.controller()
+
+        let startTask = Task { await controller.startOrRevealFromApp() }
+        await gate.waitUntilEntered()
+        XCTAssertEqual(controller.displayedDestination, primary)
+        XCTAssertTrue(controller.selectDestination(secondary))
+        XCTAssertEqual(controller.displayedDestination, secondary)
+
+        await gate.release()
+        let outcome = await startTask.value
+        XCTAssertEqual(outcome, .started)
+        XCTAssertEqual(controller.displayedDestination, secondary)
+        let stored = try XCTUnwrap(fixture.queue.items(owner: fixture.owner).first)
+        XCTAssertEqual(stored.targetAssistantUserID, "@linh:test")
+    }
+
     func testClearForAccountChangeStopsAndFinalizesUnderOriginalOwner() async throws {
         let fixture = Fixture()
         defer { fixture.clean() }

@@ -1873,7 +1873,7 @@ struct AppRoot: View {
         switch model.stage {
         case .recoveryRequired, .unavailable:
             return nil
-        case .restoring, .signedOut, .signedIn:
+        default:
             break
         }
         return .init(
