@@ -221,15 +221,21 @@ extension AtumBrandTile {
 
     /// The hero image, `side` × `side` points, rendered at the screen scale
     /// with original rendering, so the bar never tints it as a selected or
-    /// unselected tab.
-    static func heroMedallion(side: CGFloat, dark: Bool, solid: Bool) -> UIImage {
-        let mark = UIImage(named: "AtumEclipseMark")
+    /// unselected tab. Returns `nil` when `AtumEclipseMark` cannot be loaded
+    /// so callers can fall back cleanly instead of drawing a blank medallion.
+    static func heroMedallion(
+        side: CGFloat,
+        dark: Bool,
+        solid: Bool,
+        markImage: UIImage? = UIImage(named: "AtumEclipseMark")
+    ) -> UIImage? {
+        guard let mark = markImage else { return nil }
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = false
         let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
             drawHeroMedallion(in: context.cgContext, side: side, dark: dark, solid: solid,
                               tile: UIColor(tile).cgColor, ivory: UIColor(markIvory).cgColor) { rect in
-                mark?.draw(in: rect)
+                mark.draw(in: rect)
             }
         }
         return image.withRenderingMode(.alwaysOriginal)

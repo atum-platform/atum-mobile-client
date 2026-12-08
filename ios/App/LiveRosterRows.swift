@@ -763,6 +763,17 @@ enum LiveRosterRows {
         return retiredCaptureRoomIDs.contains(room.roomID) || retiredCaptureRoomIDs.contains(room.id)
     }
 
+    /// Live rows are hidden as retired capture rooms only when positively proven
+    /// by SDK state (`isCaptureRoom`) or when confirmed in `retiredCaptureRoomIDs`
+    /// AND still satisfying solo encrypted untyped capture-room invariants. A
+    /// multi-member human DM, group chat, agent DM, or app-bot room is never hidden.
+    static func isRetiredCaptureLiveRoom(_ room: LiveMatrixRoomRow,
+                                         retiredCaptureRoomIDs: Set<String>) -> Bool {
+        if room.isCaptureRoom { return true }
+        return retiredCaptureRoomIDs.contains(room.roomID)
+            && RetiredCaptureRoomClassifier.satisfiesCaptureRoomInvariants(room)
+    }
+
     static func rows(_ input: Input) -> Output {
         struct IndexedAgent {
             let value: AgentsResponse.Agent
@@ -791,8 +802,7 @@ enum LiveRosterRows {
         // Agent task rooms, retired Voice capture rooms (`io.atum.capture_room`),
         // and the desktop's notes-to-self rooms are never Chats rows.
         let rooms = input.rooms.filter {
-            !$0.isCaptureRoom
-                && !input.retiredCaptureRoomIDs.contains($0.roomID)
+            !isRetiredCaptureLiveRoom($0, retiredCaptureRoomIDs: input.retiredCaptureRoomIDs)
                 && (!MobileRoomTypePolicy.isHiddenFromChats($0.roomType) || input.notesSelfRoomIDs.contains($0.roomID))
         }
         let invites = input.invites.filter {

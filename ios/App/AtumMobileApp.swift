@@ -13,6 +13,7 @@ struct AtumMobileApp: App {
     private let disablesAnimations: Bool
 
     init() {
+        CaptureDeviceLockState.shared.startObserving()
         LiveReporting.shared.start()
         VoiceNoteFile.cleanForLaunch()
         Task { await AttachmentPreparer.shared.cleanForLaunch() }
@@ -338,6 +339,7 @@ final class LiveCaptureRuntime: VoiceCaptureControlling {
     }
 
     func register() {
+        CaptureDeviceLockState.shared.startObserving()
         let navigation: any AtumWidgetNavigating = LiveWidgetNavigation(model: model)
         let controller: any VoiceCaptureControlling = self
         AppDependencyManager.shared.add(dependency: navigation)

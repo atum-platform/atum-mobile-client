@@ -761,6 +761,10 @@ final class LiveAppModel {
     private var assistantRoster = MobileAssistantRoster()
     private var retiredAssistantRoomIDs = Set<String>()
     @ObservationIgnored private var retiredCaptureRoomCache = RetiredCaptureRoomCache()
+    @ObservationIgnored private var retiredCaptureProbeTask: Task<Void, Never>?
+    @ObservationIgnored private var retiredCaptureProbeToken: UInt64 = 0
+    @ObservationIgnored private var retiredCaptureProbeSessionID: ObjectIdentifier?
+    @ObservationIgnored private var lastAuthoritativeHome: HomePresentation?
     private(set) var retiredCaptureRoomIDs = Set<String>()
     private var departedAssistantIDs = Set<String>()
     private var rosterAccessWithdrawn = false
@@ -1304,7 +1308,9 @@ final class LiveAppModel {
                                     code: receipt.purgePending ? "purge_pending" : "purged")
             }
             CaptureRegistrationCache.clear(generation: current.installation.generation)
+            RetiredCaptureRoomStore.clear(generation: current.installation.generation)
             CapturePrimaryAssistantCache.clear(generation: current.installation.generation)
+            resetRetiredCaptureState()
             VoiceCaptureTranscriptionConsentCache.clear(for: current.runtime.ticket.session.userID)
             replayPendingOIDCRevocations()
             recoverySavedStore.clear(installationID: current.installation.id)
@@ -1342,6 +1348,8 @@ final class LiveAppModel {
             // non-secret journal.
             ModelNameMemory.clear(accountID: current.runtime.ticket.session.userID)
             modelBootstrapStore.reset(clearDurableCache: true, accountID: current.runtime.ticket.session.userID)
+            RetiredCaptureRoomStore.clear(generation: current.installation.generation)
+            resetRetiredCaptureState()
             clearChatListSnapshot()
             roomCreation.clear()
             context = nil
@@ -1435,9 +1443,11 @@ final class LiveAppModel {
             replayPendingOIDCRevocations()
             if let installation {
                 CaptureRegistrationCache.clear(generation: installation.generation)
+                RetiredCaptureRoomStore.clear(generation: installation.generation)
                 CapturePrimaryAssistantCache.clear(generation: installation.generation)
                 recoverySavedStore.clear(installationID: installation.id)
             }
+            resetRetiredCaptureState()
             ownerTimeZone.end(clearStoredValue: true)
             clearAssistantLifecycle()
             clearCompanyAccountScope()
@@ -1487,11 +1497,11 @@ final class LiveAppModel {
 
     var joinedPinnedRoomCount: Int {
         var pinned = Set((liveMatrix?.rooms ?? [])
-            .filter { $0.isFavourite && !$0.isCaptureRoom && !retiredCaptureRoomIDs.contains($0.roomID) }
+            .filter { $0.isFavourite && !LiveRosterRows.isRetiredCaptureLiveRoom($0, retiredCaptureRoomIDs: retiredCaptureRoomIDs) }
             .map(\.roomID))
         for (key, mutation) in pendingRoomMutations where key.kind == .pinned {
             guard liveMatrix?.rooms.contains(where: {
-                $0.roomID == key.roomID && !$0.isCaptureRoom && !retiredCaptureRoomIDs.contains($0.roomID)
+                $0.roomID == key.roomID && !LiveRosterRows.isRetiredCaptureLiveRoom($0, retiredCaptureRoomIDs: retiredCaptureRoomIDs)
             }) == true else { continue }
             if mutation.desired { pinned.insert(key.roomID) }
             else { pinned.remove(key.roomID) }
@@ -7324,6 +7334,8 @@ final class LiveAppModel {
         matrix.onSyncRecovered = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
             self.captureSyncObserved(matrix)
+            self.retiredCaptureRoomCache.clearRetryCooldowns()
+            self.reconcileRetiredCaptureRooms(rooms: matrix.rooms, matrix: matrix)
             self.conversation?.resumeAfterReconnect()
             let startingEpoch = matrix.sessionEpoch
             let startingUserID = self.context?.runtime.ticket.session.userID
@@ -7558,6 +7570,7 @@ final class LiveAppModel {
         pendingRoomMutations = [:]
         // Detach the session and bump the creation generation before
         // `stop()` yields, so nothing that resumes meanwhile counts as current.
+        cancelRetiredCaptureProbes(clearInFlight: true)
         let stoppingMatrix = liveMatrix
         liveMatrix = nil
         roomCreation.clear()
@@ -8526,8 +8539,8 @@ final class LiveAppModel {
         assistantRoster = MobileAssistantRoster()
         agentsRead.clear()
         retiredAssistantRoomIDs.removeAll()
-        retiredCaptureRoomCache.reset()
-        retiredCaptureRoomIDs.removeAll()
+        resetRetiredCaptureState()
+        lastAuthoritativeHome = nil
         departedAssistantIDs.removeAll()
         rosterAccessWithdrawn = false
         stopAgentScreen()
@@ -10253,7 +10266,11 @@ final class LiveAppModel {
     }
 
     func isRetiredCaptureRoom(_ room: ChatListSnapshot.Room) -> Bool {
-        LiveRosterRows.isRetiredCaptureHomeRow(room, retiredCaptureRoomIDs: retiredCaptureRoomIDs)
+        if let roomID = room.previewRoomKey ?? (room.roomID.hasPrefix("!") ? room.roomID : nil),
+           let live = liveMatrix?.rooms.first(where: { $0.roomID == roomID }) {
+            return LiveRosterRows.isRetiredCaptureLiveRoom(live, retiredCaptureRoomIDs: retiredCaptureRoomIDs)
+        }
+        return LiveRosterRows.isRetiredCaptureHomeRow(room, retiredCaptureRoomIDs: retiredCaptureRoomIDs)
     }
 
     var hasCachedChatList: Bool { savedChatList != nil }
@@ -10272,11 +10289,25 @@ final class LiveAppModel {
     var chatListHoldExpired: Bool { homeHoldExpired }
 
     private func activateDisplayScopes(_ current: Context) {
+        let persistedRetired = RetiredCaptureRoomStore.load(for: current.installation.generation)
+        if retiredCaptureRoomCache.absorbPersistedConfirmed(persistedRetired)
+            || retiredCaptureRoomIDs != retiredCaptureRoomCache.retiredRoomIDs {
+            retiredCaptureRoomIDs = retiredCaptureRoomCache.retiredRoomIDs
+        }
         let accountID = current.runtime.ticket.session.userID
         let scope = chatListSnapshots.begin(accountID: accountID, installationID: current.installation.id)
         if chatListSnapshotScope != scope {
-            savedChatList = chatListSnapshots.load(scope)?.rooms
+            let loaded = chatListSnapshots.load(scope)?.rooms
             chatListSnapshotScope = scope
+            if let loaded {
+                let filtered = loaded.filter { !isRetiredCaptureRoom($0) }
+                savedChatList = filtered
+                if filtered != loaded {
+                    try? chatListSnapshots.save(filtered, for: scope)
+                }
+            } else {
+                savedChatList = nil
+            }
         }
         nativeDisplay.activate(.init(matrixUserID: accountID, installationID: current.installation.id))
         for assistant in nativeDisplay.roster.entry?.value ?? [] where assistantRoster.retiredIDs.contains(assistant.id) {
@@ -10294,6 +10325,7 @@ final class LiveAppModel {
     private func retireDisplayScopes(clear: Bool, clearNative: Bool? = nil) {
         chatListSnapshots.retire(clear: clear)
         chatListSnapshotScope = nil
+        lastAuthoritativeHome = nil
         if clear { savedChatList = nil }
         let removesNativeDisplay = clearNative ?? clear
         nativeDisplay.retire(clear: removesNativeDisplay)
@@ -10369,6 +10401,12 @@ final class LiveAppModel {
         }
         do { try widgetPublisher?.setAccountGeneration(generation) }
         catch { Self.captureLog.error("Widget snapshot account binding failed") }
+        if let generation {
+            let retired = retiredCaptureRoomIDs.union(RetiredCaptureRoomStore.load(for: generation))
+            if !retired.isEmpty {
+                widgetPublisher?.pruneRetiredRooms(retired, accountGeneration: generation)
+            }
+        }
     }
 
     // MARK: Voice capture
@@ -10737,12 +10775,16 @@ final class LiveAppModel {
                                             delivery: delivery, isCurrent: isCurrent)
         if previous != owner {
             selectedCaptureAssistantUserID = nil
-            retiredCaptureRoomCache.reset()
+            resetRetiredCaptureState()
             captureController?.clearForAccountChange()
         }
-        if retiredCaptureRoomCache.setCachedRegistrationRoomID(
+        _ = retiredCaptureRoomCache.absorbPersistedConfirmed(
+            RetiredCaptureRoomStore.load(for: owner.account.generation)
+        )
+        _ = retiredCaptureRoomCache.setCachedRegistrationRoomID(
             CaptureRegistrationCache.roomID(for: owner.account.generation)
-        ) || retiredCaptureRoomIDs != retiredCaptureRoomCache.retiredRoomIDs {
+        )
+        if retiredCaptureRoomIDs != retiredCaptureRoomCache.retiredRoomIDs {
             retiredCaptureRoomIDs = retiredCaptureRoomCache.retiredRoomIDs
         }
         reconcileRetiredCaptureRooms(rooms: matrix.rooms, matrix: matrix)
@@ -10759,6 +10801,7 @@ final class LiveAppModel {
         captureWork?.cancel()
         captureWork = nil
         captureWorkRequested = false
+        cancelRetiredCaptureProbes(clearInFlight: true)
         captureSession = nil
         captureChatRequest = nil
         if currentCaptureOwner == nil {
@@ -10879,42 +10922,120 @@ final class LiveAppModel {
         )
     }
 
+    private func cancelRetiredCaptureProbes(clearInFlight: Bool = true) {
+        retiredCaptureProbeToken &+= 1
+        retiredCaptureProbeTask?.cancel()
+        retiredCaptureProbeTask = nil
+        if clearInFlight {
+            retiredCaptureRoomCache.clearInFlight()
+        }
+    }
+
+    private func resetRetiredCaptureState() {
+        retiredCaptureProbeToken &+= 1
+        retiredCaptureProbeTask?.cancel()
+        retiredCaptureProbeTask = nil
+        retiredCaptureProbeSessionID = nil
+        retiredCaptureRoomCache.reset()
+        retiredCaptureRoomIDs.removeAll()
+    }
+
+    private func handleConfirmedRetiredCaptureRooms(_ newlyConfirmed: Set<String>) {
+        guard !newlyConfirmed.isEmpty else { return }
+        if let generation = shareAccount?.generation ?? context?.installation.generation {
+            RetiredCaptureRoomStore.record(newlyConfirmed, for: generation)
+            widgetPublisher?.pruneRetiredRooms(retiredCaptureRoomIDs, accountGeneration: generation)
+            if chatListIsAuthoritative, let lastAuthoritativeHome {
+                widgetPublisher?.observe(lastAuthoritativeHome, accountGeneration: generation,
+                                         isAuthoritative: true,
+                                         excludingRoomIDs: retiredCaptureRoomIDs)
+            }
+        }
+        scrubRetiredCaptureRoomsFromSavedChatList()
+    }
+
+    private func scrubRetiredCaptureRoomsFromSavedChatList() {
+        guard let scope = chatListSnapshotScope, let cached = savedChatList,
+              context?.installation.id == scope.installationID,
+              context?.runtime.ticket.session.userID == scope.accountID else { return }
+        saveChatListSnapshot(eligibleRosterSnapshot(cached), for: scope)
+    }
+
     private func reconcileRetiredCaptureRooms(rooms: [LiveMatrixRoomRow], matrix: LiveMatrixSession) {
-        guard liveMatrix === matrix else { return }
-        if let generation = shareAccount?.generation {
+        guard liveMatrix === matrix, !signOutInProgress, !rosterAccessWithdrawn else { return }
+        let matrixID = ObjectIdentifier(matrix)
+        if retiredCaptureProbeSessionID != matrixID {
+            retiredCaptureProbeSessionID = matrixID
+            cancelRetiredCaptureProbes(clearInFlight: true)
+            retiredCaptureRoomCache.clearRetryCooldowns()
+        }
+        if retiredCaptureRoomCache.syncSessionEpoch(matrix.sessionEpoch) {
+            cancelRetiredCaptureProbes(clearInFlight: false)
+        }
+        if let generation = shareAccount?.generation ?? context?.installation.generation {
+            _ = retiredCaptureRoomCache.absorbPersistedConfirmed(
+                RetiredCaptureRoomStore.load(for: generation)
+            )
             _ = retiredCaptureRoomCache.setCachedRegistrationRoomID(
                 CaptureRegistrationCache.roomID(for: generation)
             )
         }
-        _ = retiredCaptureRoomCache.absorbKnownMarkers(from: rooms)
+        let newlyConfirmed = retiredCaptureRoomCache.absorbKnownMarkers(from: rooms)
         let current = retiredCaptureRoomCache.retiredRoomIDs
         if retiredCaptureRoomIDs != current {
             retiredCaptureRoomIDs = current
         }
+        if !newlyConfirmed.isEmpty {
+            handleConfirmedRetiredCaptureRooms(newlyConfirmed)
+        }
+        guard retiredCaptureProbeTask == nil else { return }
         let candidates = retiredCaptureRoomCache.claimRoomsToProbe(from: rooms)
         guard !candidates.isEmpty else { return }
         let epoch = matrix.sessionEpoch
-        Task { @MainActor [weak self, weak matrix] in
-            for roomID in candidates {
-                guard let self, let matrix, self.liveMatrix === matrix,
-                      matrix.sessionEpoch == epoch else { return }
-                let result = await matrix.probeCaptureRoomMarker(roomID: roomID)
-                guard self.liveMatrix === matrix, matrix.sessionEpoch == epoch else { return }
-                if self.retiredCaptureRoomCache.finishProbe(roomID: roomID, result: result) {
-                    self.retiredCaptureRoomIDs = self.retiredCaptureRoomCache.retiredRoomIDs
+        retiredCaptureProbeToken &+= 1
+        let token = retiredCaptureProbeToken
+        retiredCaptureProbeTask = Task { @MainActor [weak self, weak matrix] in
+            var completedBatch = false
+            defer {
+                if let self, self.retiredCaptureProbeToken == token {
+                    self.retiredCaptureProbeTask = nil
+                    if !completedBatch {
+                        self.retiredCaptureRoomCache.clearInFlight()
+                    }
                 }
             }
+            for roomID in candidates {
+                guard !Task.isCancelled, let self, let matrix,
+                      self.liveMatrix === matrix,
+                      !self.signOutInProgress, !self.rosterAccessWithdrawn,
+                      matrix.sessionEpoch == epoch else { return }
+                let result = await matrix.probeCaptureRoomMarker(roomID: roomID)
+                guard !Task.isCancelled, self.liveMatrix === matrix,
+                      !self.signOutInProgress, !self.rosterAccessWithdrawn,
+                      matrix.sessionEpoch == epoch else { return }
+                if self.retiredCaptureRoomCache.finishProbe(roomID: roomID, result: result) {
+                    self.retiredCaptureRoomIDs = self.retiredCaptureRoomCache.retiredRoomIDs
+                    self.handleConfirmedRetiredCaptureRooms([roomID])
+                }
+            }
+            completedBatch = true
+            guard !Task.isCancelled, let self, let matrix,
+                  self.liveMatrix === matrix,
+                  self.retiredCaptureProbeToken == token,
+                  !self.signOutInProgress, !self.rosterAccessWithdrawn,
+                  matrix.sessionEpoch == epoch else { return }
+            self.retiredCaptureProbeTask = nil
+            self.reconcileRetiredCaptureRooms(rooms: matrix.rooms, matrix: matrix)
         }
     }
 
     private func refreshRetiredCaptureRoomAccountData(matrix: LiveMatrixSession) async {
-        guard liveMatrix === matrix else { return }
+        guard liveMatrix === matrix, !signOutInProgress, !rosterAccessWithdrawn else { return }
         let epoch = matrix.sessionEpoch
         let roomID = await matrix.cachedCaptureRoomAccountDataID()
-        guard liveMatrix === matrix, matrix.sessionEpoch == epoch else { return }
-        if retiredCaptureRoomCache.recordAccountDataRoomID(roomID) {
-            retiredCaptureRoomIDs = retiredCaptureRoomCache.retiredRoomIDs
-        }
+        guard liveMatrix === matrix, !signOutInProgress, !rosterAccessWithdrawn,
+              matrix.sessionEpoch == epoch else { return }
+        _ = retiredCaptureRoomCache.recordAccountDataRoomID(roomID)
         reconcileRetiredCaptureRooms(rooms: matrix.rooms, matrix: matrix)
     }
 
@@ -11087,7 +11208,9 @@ final class LiveAppModel {
         }
         try captureQueue?.deleteAccount(userID: userID)
         bindCaptureRegistration(nil, owner: owner)
+        RetiredCaptureRoomStore.clear(generation: owner.account.generation)
         CapturePrimaryAssistantCache.clear(generation: owner.account.generation)
+        resetRetiredCaptureState()
         cachedPrimaryCaptureDestination = nil
         selectedCaptureAssistantUserID = nil
         VoiceCaptureConsent.withdraw(for: userID)
@@ -11131,8 +11254,8 @@ final class LiveAppModel {
         assistantProjections.reconcileAssistants([])
         assistantRoster = MobileAssistantRoster()
         retiredAssistantRoomIDs.removeAll()
-        retiredCaptureRoomCache.reset()
-        retiredCaptureRoomIDs.removeAll()
+        resetRetiredCaptureState()
+        lastAuthoritativeHome = nil
         departedAssistantIDs.removeAll()
         agentsRead.clear()
         liveMatrix?.clearRosterDisplay()
@@ -11154,8 +11277,7 @@ final class LiveAppModel {
             guard !snapshotAssistantRetired(row), !isPrivateCosHomeRow(row),
                   !isRetiredCaptureRoom(row) else { return false }
             guard let roomID = row.previewRoomKey, roomID.hasPrefix("!") else { return true }
-            guard !exited.contains(roomID), !retiredAssistantRoomIDs.contains(roomID),
-                  !retiredCaptureRoomIDs.contains(roomID) else { return false }
+            guard !exited.contains(roomID), !retiredAssistantRoomIDs.contains(roomID) else { return false }
             guard !hiddenRooms.isHidden(roomID: roomID, latestTimestamp: liveByID[roomID]?.latestTimestamp)
             else { return false }
             switch companyWorkspace.roomClassification(roomID) {
@@ -11187,9 +11309,13 @@ final class LiveAppModel {
               let matrix = liveMatrix,
               context?.installation.id == scope.installationID,
               context?.runtime.ticket.session.userID == scope.accountID else { return }
+        if chatListIsAuthoritative, home.rowsProvenance == .live {
+            lastAuthoritativeHome = home
+        }
         if let shareAccount {
             widgetPublisher?.observe(home, accountGeneration: shareAccount.generation,
-                                     isAuthoritative: chatListIsAuthoritative)
+                                     isAuthoritative: chatListIsAuthoritative,
+                                     excludingRoomIDs: retiredCaptureRoomIDs)
         }
         let snapshot = rows.map { row in
             var snapshot = row.snapshotRow
@@ -11262,6 +11388,7 @@ final class LiveAppModel {
     private func clearChatListSnapshot() {
         savedChatList = nil
         chatListSnapshotScope = nil
+        lastAuthoritativeHome = nil
         chatListSnapshots.retire()
     }
 
@@ -12533,6 +12660,7 @@ extension LiveAppModel {
 
     func beginSignOutPreflight() {
         signOutInProgress = true
+        cancelRetiredCaptureProbes(clearInFlight: true)
         stopAgentScreen()
     }
 

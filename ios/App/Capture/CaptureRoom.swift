@@ -326,37 +326,98 @@ enum RetiredCaptureRoomClassifier {
         return nil
     }
 
-    /// True only for solo encrypted untyped rooms that could be a retired
-    /// `io.atum.capture_room` whose custom state was omitted by sliding sync.
-    /// Never probes human DMs, groups, agent DMs, app-bot rooms, or Team Space rooms.
-    static func shouldProbeState(for room: LiveMatrixRoomRow) -> Bool {
-        !room.isCaptureRoom
-            && room.memberCount == 1
+    /// True only for solo encrypted untyped rooms that can legally be a
+    /// retired `io.atum.capture_room`. Multi-member human DMs, groups,
+    /// agent DMs, app-bot rooms, Team Space rooms, and unencrypted rooms
+    /// fail this guard and can never be hidden as capture rooms.
+    static func satisfiesCaptureRoomInvariants(_ room: LiveMatrixRoomRow) -> Bool {
+        room.memberCount <= 1
             && room.isEncrypted == true
             && room.roomType == nil
             && !MobileRoomTypePolicy.isHiddenFromChats(room.roomType)
             && !TeamSpaceRoomType.isClaimed(room.roomType)
     }
+
+    /// True only for solo encrypted untyped rooms that could be a retired
+    /// `io.atum.capture_room` whose custom state was omitted by sliding sync.
+    /// Never probes human DMs, groups, agent DMs, app-bot rooms, or Team Space rooms.
+    static func shouldProbeState(for room: LiveMatrixRoomRow) -> Bool {
+        !room.isCaptureRoom && satisfiesCaptureRoomInvariants(room)
+    }
+}
+
+/// Persists positively confirmed retired `io.atum.capture_room` room IDs per
+/// installation in `UserDefaults`, keyed by `WidgetSnapshot.generation(for:)`,
+/// so offline cold launches immediately hide confirmed retired rooms from
+/// cached `ChatListSnapshot` rows, live rows, badges, and widgets.
+enum RetiredCaptureRoomStore {
+    static func key(for generation: UUID) -> String {
+        "capture.retiredRooms." + WidgetSnapshot.generation(for: generation)
+    }
+
+    static func load(for generation: UUID, defaults: UserDefaults = .standard) -> Set<String> {
+        guard let raw = defaults.stringArray(forKey: key(for: generation)) else { return [] }
+        return Set(raw.filter(CaptureRoom.isRoomID))
+    }
+
+    static func save(_ roomIDs: Set<String>, for generation: UUID, defaults: UserDefaults = .standard) {
+        let valid = roomIDs.filter(CaptureRoom.isRoomID).sorted()
+        if valid.isEmpty {
+            defaults.removeObject(forKey: key(for: generation))
+        } else {
+            defaults.set(valid, forKey: key(for: generation))
+        }
+    }
+
+    @discardableResult
+    static func record(_ roomIDs: Set<String>, for generation: UUID, defaults: UserDefaults = .standard) -> Set<String> {
+        let valid = roomIDs.filter(CaptureRoom.isRoomID)
+        guard !valid.isEmpty else { return load(for: generation, defaults: defaults) }
+        let merged = load(for: generation, defaults: defaults).union(valid)
+        save(merged, for: generation, defaults: defaults)
+        return merged
+    }
+
+    static func clear(generation: UUID, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(for: generation))
+    }
 }
 
 /// Per-session in-memory cache of `io.atum.capture_room` classifications,
 /// keyed by Matrix `roomID`, preventing N+1 network fetches across roster ticks.
+///
+/// Account-data and registration pointers are treated strictly as high-priority
+/// probe hints, never as unverified grounds to hide a room. Only positively
+/// confirmed capture rooms (from SDK room state, an authoritative `.captureRoom`
+/// probe, or previously confirmed `RetiredCaptureRoomStore` entries) appear in
+/// `retiredRoomIDs`.
 struct RetiredCaptureRoomCache: Equatable, Sendable {
+    static let defaultMaxBatchSize = 5
+    static let defaultRetryCooldown: Duration = .seconds(60)
+
     private(set) var classifications: [String: Bool] = [:]
-    private var inFlight: Set<String> = []
+    private(set) var inFlight: Set<String> = []
+    private(set) var retryAfter: [String: ContinuousClock.Instant] = [:]
     private(set) var accountDataRoomID: String?
     private(set) var cachedRegistrationRoomID: String?
+    private(set) var sessionEpoch: UInt64?
 
+    let maxBatchSize: Int
+    let retryCooldown: Duration
+
+    init(
+        maxBatchSize: Int = defaultMaxBatchSize,
+        retryCooldown: Duration = defaultRetryCooldown
+    ) {
+        self.maxBatchSize = max(1, maxBatchSize)
+        self.retryCooldown = retryCooldown
+    }
+
+    /// Only positively confirmed retired capture room IDs.
     var retiredRoomIDs: Set<String> {
         var result = Set<String>()
         for (roomID, isCapture) in classifications where isCapture {
             result.insert(roomID)
-        }
-        if let accountDataRoomID, CaptureRoom.isRoomID(accountDataRoomID) {
-            result.insert(accountDataRoomID)
-        }
-        if let cachedRegistrationRoomID, CaptureRoom.isRoomID(cachedRegistrationRoomID) {
-            result.insert(cachedRegistrationRoomID)
         }
         return result
     }
@@ -366,64 +427,145 @@ struct RetiredCaptureRoomCache: Equatable, Sendable {
         let next = roomID.flatMap { CaptureRoom.isRoomID($0) ? $0 : nil }
         guard next != cachedRegistrationRoomID else { return false }
         cachedRegistrationRoomID = next
+        if let next { retryAfter.removeValue(forKey: next) }
         return true
     }
 
+    /// Updates the `io.atum.capture_room` account-data probe hint.
+    /// Does not hide the room until positively verified, and drops stale
+    /// unverified hints when the pointer changes or is cleared.
     @discardableResult
     mutating func recordAccountDataRoomID(_ roomID: String?) -> Bool {
-        guard let roomID, CaptureRoom.isRoomID(roomID) else { return false }
-        let changed = accountDataRoomID != roomID || classifications[roomID] != true
-        accountDataRoomID = roomID
-        classifications[roomID] = true
-        return changed
+        let next = roomID.flatMap { CaptureRoom.isRoomID($0) ? $0 : nil }
+        guard next != accountDataRoomID else { return false }
+        accountDataRoomID = next
+        if let next { retryAfter.removeValue(forKey: next) }
+        return true
     }
 
+    /// Hydrates previously confirmed retired capture room IDs loaded from
+    /// `RetiredCaptureRoomStore` synchronously on cold launch.
     @discardableResult
-    mutating func absorbKnownMarkers(from rooms: [LiveMatrixRoomRow]) -> Bool {
+    mutating func absorbPersistedConfirmed(_ roomIDs: Set<String>) -> Bool {
         var changed = false
-        for room in rooms where room.isCaptureRoom {
-            if classifications[room.roomID] != true {
-                classifications[room.roomID] = true
+        for roomID in roomIDs where CaptureRoom.isRoomID(roomID) {
+            if classifications[roomID] != true {
+                classifications[roomID] = true
+                inFlight.remove(roomID)
+                retryAfter.removeValue(forKey: roomID)
                 changed = true
             }
         }
         return changed
     }
 
-    /// Returns candidate room IDs needing a one-shot authoritative state check
-    /// and marks them in-flight so concurrent roster ticks never double-fetch.
-    mutating func claimRoomsToProbe(from rooms: [LiveMatrixRoomRow]) -> [String] {
-        let knownRetired = retiredRoomIDs
-        var toProbe = [String]()
-        for room in rooms where RetiredCaptureRoomClassifier.shouldProbeState(for: room) {
-            guard classifications[room.roomID] == nil,
-                  !inFlight.contains(room.roomID),
-                  !knownRetired.contains(room.roomID) else { continue }
-            inFlight.insert(room.roomID)
-            toProbe.append(room.roomID)
+    /// Absorbs rooms already proven by the SDK's local room state cache.
+    /// Returns the set of room IDs newly confirmed as retired capture rooms.
+    @discardableResult
+    mutating func absorbKnownMarkers(from rooms: [LiveMatrixRoomRow]) -> Set<String> {
+        var newlyConfirmed = Set<String>()
+        for room in rooms where room.isCaptureRoom {
+            if classifications[room.roomID] != true {
+                classifications[room.roomID] = true
+                inFlight.remove(room.roomID)
+                retryAfter.removeValue(forKey: room.roomID)
+                newlyConfirmed.insert(room.roomID)
+            }
         }
-        return toProbe
+        return newlyConfirmed
     }
 
-    /// Records a completed probe result. `.unavailable` leaves the room
-    /// unclassified so a later sync after network recovery can retry.
+    /// Clears abandoned in-flight claims and transient retry cooldowns when
+    /// the Matrix session epoch advances, while keeping confirmed results.
     @discardableResult
-    mutating func finishProbe(roomID: String, result: RetiredCaptureRoomClassifier.ProbeResult) -> Bool {
+    mutating func syncSessionEpoch(_ epoch: UInt64) -> Bool {
+        guard sessionEpoch != epoch else { return false }
+        sessionEpoch = epoch
+        inFlight.removeAll()
+        retryAfter.removeAll()
+        return true
+    }
+
+    mutating func clearInFlight() {
+        inFlight.removeAll()
+    }
+
+    mutating func clearRetryCooldowns() {
+        retryAfter.removeAll()
+    }
+
+    /// Returns up to `maxBatchSize` candidate room IDs needing an authoritative
+    /// state check and marks them in-flight so concurrent roster ticks never
+    /// double-fetch. Account-data and registration pointer hints are prioritized
+    /// first while still requiring solo encrypted untyped capture invariants.
+    mutating func claimRoomsToProbe(
+        from rooms: [LiveMatrixRoomRow],
+        now: ContinuousClock.Instant = ContinuousClock.now
+    ) -> [String] {
+        let remainingCapacity = maxBatchSize - inFlight.count
+        guard remainingCapacity > 0 else { return [] }
+
+        let hints = Set([accountDataRoomID, cachedRegistrationRoomID].compactMap { $0 })
+        var prioritized = [String]()
+        var ordinary = [String]()
+        var seen = Set<String>()
+
+        for room in rooms where RetiredCaptureRoomClassifier.shouldProbeState(for: room) {
+            let roomID = room.roomID
+            guard seen.insert(roomID).inserted,
+                  classifications[roomID] == nil,
+                  !inFlight.contains(roomID) else { continue }
+            if let deadline = retryAfter[roomID], now < deadline {
+                continue
+            }
+            if hints.contains(roomID) {
+                prioritized.append(roomID)
+            } else {
+                ordinary.append(roomID)
+            }
+        }
+
+        let claimed = Array((prioritized + ordinary).prefix(remainingCapacity))
+        for roomID in claimed {
+            retryAfter.removeValue(forKey: roomID)
+            inFlight.insert(roomID)
+        }
+        return claimed
+    }
+
+    /// Records a completed probe result. `.unavailable` records a bounded
+    /// per-room retry cooldown so transient failures do not hammer the
+    /// homeserver on every roster tick, while still retrying after cooldown
+    /// or reconnect.
+    @discardableResult
+    mutating func finishProbe(
+        roomID: String,
+        result: RetiredCaptureRoomClassifier.ProbeResult,
+        now: ContinuousClock.Instant = ContinuousClock.now
+    ) -> Bool {
         inFlight.remove(roomID)
         switch result {
         case .captureRoom:
+            retryAfter.removeValue(forKey: roomID)
             let changed = classifications[roomID] != true
             classifications[roomID] = true
             return changed
         case .ordinaryRoom:
+            retryAfter.removeValue(forKey: roomID)
             classifications[roomID] = false
             return false
         case .unavailable:
+            retryAfter[roomID] = now.advanced(by: retryCooldown)
             return false
         }
     }
 
     mutating func reset() {
-        self = Self()
+        classifications.removeAll()
+        inFlight.removeAll()
+        retryAfter.removeAll()
+        accountDataRoomID = nil
+        cachedRegistrationRoomID = nil
+        sessionEpoch = nil
     }
 }

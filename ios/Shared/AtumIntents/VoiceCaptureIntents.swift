@@ -31,27 +31,101 @@ enum VoiceCaptureToggleOutcome: Equatable, Sendable {
 /// Decides whether `VoiceCaptureToggleIntent` should continue into the
 /// foreground app UI after toggling capture.
 ///
-/// On a locked phone (`isProtectedDataAvailable == false`), continuing in
-/// foreground on `.started` can prompt for Face ID / passcode instead of
-/// recording quietly via the Lock Screen Live Activity + haptic. Pressing the
-/// Action Button again stops and sends with zero unlock.
+/// On a locked (or locking) phone (`isUnlocked == false`), continuing in
+/// foreground on either `.started` or `.needsAttention` would trigger a
+/// Face ID / passcode unlock prompt instead of staying quiet on the Lock
+/// Screen. Both outcomes therefore require `isUnlocked && canContinueInForeground`.
 enum VoiceCaptureForegroundPolicy {
     static func shouldContinueInForeground(
         outcome: VoiceCaptureToggleOutcome,
-        isProtectedDataAvailable: Bool,
+        isUnlocked: Bool,
         canContinueInForeground: Bool
     ) -> Bool {
-        guard canContinueInForeground else { return false }
+        guard isUnlocked, canContinueInForeground else { return false }
         switch outcome {
-        case .started:
-            return isProtectedDataAvailable
-        case .needsAttention:
+        case .started, .needsAttention:
             return true
         case .stopped, .ignored:
             return false
         }
     }
 }
+
+#if !ATUM_WIDGET_EXTENSION && canImport(UIKit)
+/// Observes protected-data lock transitions so Action Button presses during
+/// Apple's ~10-second grace window between pressing the lock button and
+/// `UIApplication.shared.isProtectedDataAvailable` flipping to `false` are
+/// immediately treated as locked and never trigger a Face ID unlock prompt.
+@MainActor
+final class CaptureDeviceLockState: NSObject {
+    static let shared = CaptureDeviceLockState()
+
+    private let notificationCenter: NotificationCenter
+    private let isProtectedDataAvailableProvider: @MainActor () -> Bool
+    private var isObserving = false
+
+    /// True immediately on `protectedDataWillBecomeUnavailableNotification`
+    /// (before the ~10-second key-discard delay) or when protected data is
+    /// already unavailable. Cleared on `protectedDataDidBecomeAvailableNotification`.
+    private(set) var isLocking: Bool
+
+    var isProtectedDataUnavailableOrLocking: Bool {
+        !isProtectedDataAvailableProvider() || isLocking
+    }
+
+    var isUnlocked: Bool {
+        isProtectedDataAvailableProvider() && !isLocking
+    }
+
+    init(
+        notificationCenter: NotificationCenter = .default,
+        isProtectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }
+    ) {
+        self.notificationCenter = notificationCenter
+        self.isProtectedDataAvailableProvider = isProtectedDataAvailable
+        self.isLocking = !isProtectedDataAvailable()
+        super.init()
+    }
+
+    func startObserving() {
+        guard !isObserving else { return }
+        isObserving = true
+        isLocking = !isProtectedDataAvailableProvider()
+        notificationCenter.addObserver(
+            self,
+            selector: #selector(onProtectedDataWillBecomeUnavailable),
+            name: UIApplication.protectedDataWillBecomeUnavailableNotification,
+            object: nil
+        )
+        notificationCenter.addObserver(
+            self,
+            selector: #selector(onProtectedDataDidBecomeAvailable),
+            name: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil
+        )
+    }
+
+    @objc private nonisolated func onProtectedDataWillBecomeUnavailable() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { self.isLocking = true }
+        } else {
+            Task { @MainActor in self.isLocking = true }
+        }
+    }
+
+    @objc private nonisolated func onProtectedDataDidBecomeAvailable() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { self.isLocking = false }
+        } else {
+            Task { @MainActor in self.isLocking = false }
+        }
+    }
+
+    deinit {
+        notificationCenter.removeObserver(self)
+    }
+}
+#endif
 
 protocol VoiceCaptureControlling: Sendable {
     @MainActor @discardableResult func toggle(source: CaptureSource) async -> VoiceCaptureToggleOutcome
@@ -81,15 +155,18 @@ struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
     @MainActor func perform() async throws -> some IntentResult {
         #if !ATUM_WIDGET_EXTENSION
         captureIntentLog.info("VoiceCaptureToggleIntent.perform")
+        #if canImport(UIKit)
+        CaptureDeviceLockState.shared.startObserving()
+        #endif
         let outcome = await controller.toggle(source: isShortcut ? .shortcut : .control)
         #if canImport(UIKit)
-        let isUnlocked = UIApplication.shared.isProtectedDataAvailable
+        let isUnlocked = UIApplication.shared.isProtectedDataAvailable && !CaptureDeviceLockState.shared.isLocking
         #else
         let isUnlocked = true
         #endif
         if VoiceCaptureForegroundPolicy.shouldContinueInForeground(
             outcome: outcome,
-            isProtectedDataAvailable: isUnlocked,
+            isUnlocked: isUnlocked,
             canContinueInForeground: systemContext.currentMode.canContinueInForeground
         ) {
             try? await continueInForeground(alwaysConfirm: false)

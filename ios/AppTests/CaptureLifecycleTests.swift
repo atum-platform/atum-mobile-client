@@ -2,6 +2,7 @@ import AtumChat
 import AtumNativeAPI
 import CryptoKit
 @testable import AtumMobile
+import UIKit
 import XCTest
 
 @MainActor
@@ -253,16 +254,16 @@ final class CaptureLifecycleTests: XCTestCase {
         XCTAssertNil(saving.staleDate)
     }
 
-    func testForegroundContinuationPolicyNeverPromptsUnlockOnLockedStart() {
+    func testForegroundContinuationPolicyNeverPromptsUnlockOnLockedStartOrAttention() {
         let cases: [(VoiceCaptureToggleOutcome, Bool, Bool, Bool)] = [
-            // .started: foreground only when already unlocked AND mode allows foreground
+            // .started: foreground only when unlocked AND mode allows foreground
             (.started, true, true, true),
             (.started, false, true, false),
             (.started, true, false, false),
             (.started, false, false, false),
-            // .needsAttention: foreground whenever mode allows so user sees setup/error
+            // .needsAttention: also requires unlocked AND mode allows foreground (never prompt Face ID while locked)
             (.needsAttention, true, true, true),
-            (.needsAttention, false, true, true),
+            (.needsAttention, false, true, false),
             (.needsAttention, true, false, false),
             (.needsAttention, false, false, false),
             // .stopped & .ignored: never continue in foreground
@@ -279,13 +280,78 @@ final class CaptureLifecycleTests: XCTestCase {
             XCTAssertEqual(
                 VoiceCaptureForegroundPolicy.shouldContinueInForeground(
                     outcome: outcome,
-                    isProtectedDataAvailable: unlocked,
+                    isUnlocked: unlocked,
                     canContinueInForeground: canContinue
                 ),
                 expected,
                 "outcome=\(outcome) unlocked=\(unlocked) canContinue=\(canContinue)"
             )
         }
+    }
+
+    func testDeviceLockStateImmediatelyLocksOnProtectedDataWillBecomeUnavailableBeforeKeyDiscard() {
+        let center = NotificationCenter()
+        var protectedDataAvailable = true
+        let lockState = CaptureDeviceLockState(
+            notificationCenter: center,
+            isProtectedDataAvailable: { protectedDataAvailable }
+        )
+        lockState.startObserving()
+        XCTAssertTrue(lockState.isUnlocked)
+        XCTAssertFalse(lockState.isLocking)
+        XCTAssertFalse(lockState.isProtectedDataUnavailableOrLocking)
+
+        // Lock button pressed: protectedDataWillBecomeUnavailable fires ~10s BEFORE
+        // UIApplication.isProtectedDataAvailable turns false. Gate must lock immediately.
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        XCTAssertTrue(protectedDataAvailable)
+        XCTAssertTrue(lockState.isLocking)
+        XCTAssertTrue(lockState.isProtectedDataUnavailableOrLocking)
+        XCTAssertFalse(lockState.isUnlocked)
+        XCTAssertFalse(VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: .started,
+            isUnlocked: lockState.isUnlocked,
+            canContinueInForeground: true
+        ))
+        XCTAssertFalse(VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: .needsAttention,
+            isUnlocked: lockState.isUnlocked,
+            canContinueInForeground: true
+        ))
+
+        // Keys discarded ~10s later: remains locked.
+        protectedDataAvailable = false
+        XCTAssertFalse(lockState.isUnlocked)
+
+        // Device unlocked: protectedDataDidBecomeAvailable clears locking state.
+        protectedDataAvailable = true
+        center.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        XCTAssertFalse(lockState.isLocking)
+        XCTAssertFalse(lockState.isProtectedDataUnavailableOrLocking)
+        XCTAssertTrue(lockState.isUnlocked)
+        XCTAssertTrue(VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: .started,
+            isUnlocked: lockState.isUnlocked,
+            canContinueInForeground: true
+        ))
+        XCTAssertTrue(VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: .needsAttention,
+            isUnlocked: lockState.isUnlocked,
+            canContinueInForeground: true
+        ))
+
+        // Cold initialization while already locked starts locked and unlocks on notification.
+        protectedDataAvailable = false
+        let coldLocked = CaptureDeviceLockState(
+            notificationCenter: center,
+            isProtectedDataAvailable: { protectedDataAvailable }
+        )
+        coldLocked.startObserving()
+        XCTAssertTrue(coldLocked.isLocking)
+        XCTAssertFalse(coldLocked.isUnlocked)
+        protectedDataAvailable = true
+        center.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        XCTAssertTrue(coldLocked.isUnlocked)
     }
 
     func testCompactStopURLAcceptsOnlyAnExactCaptureID() async {

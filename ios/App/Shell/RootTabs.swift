@@ -187,9 +187,11 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// Viewer and hiding on a chat push all come from UIKit, as before.
     private func voiceHeroIcon() -> Image {
         let side = CGFloat(design.kit.tokens.icon["xl"] ?? 24) * 1.5
-        let medallion = AtumBrandTile.heroMedallion(side: side, dark: scheme == .dark,
-                                                    solid: reduceTransparency || contrast == .increased)
-        return Image(uiImage: medallion).renderingMode(.original)
+        if let medallion = AtumBrandTile.heroMedallion(side: side, dark: scheme == .dark,
+                                                       solid: reduceTransparency || contrast == .increased) {
+            return Image(uiImage: medallion).renderingMode(.original)
+        }
+        return tabIcon(design.symbol("Mic")).renderingMode(.template)
     }
 
     /// One icon-only system tab. The Kit's Phosphor glyphs stay the images
