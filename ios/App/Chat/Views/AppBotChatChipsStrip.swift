@@ -109,13 +109,13 @@ struct AppBotChatChipsStrip: View {
 
     private func strip(_ chips: [AppBotChatChipDisplay]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: design.kit.space(.s2)) {
                 ForEach(chips) { chip in
                     chipView(chip)
                 }
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
+            .padding(.horizontal, design.kit.space(.s1))
+            .padding(.vertical, 1) // design-lint: allow: 1 pt hairline inset so capsule stroke is not clipped by horizontal ScrollView
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(AppBotChatChipsCopy.stripLabel(locale: design.locale))
@@ -128,7 +128,7 @@ struct AppBotChatChipsStrip: View {
             Button {
                 perform(chip)
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: design.kit.space(.s2)) {
                     if let icon = chip.icon {
                         Image(AppPanelGlyph.asset(icon, design: design))
                             .resizable()
@@ -141,8 +141,8 @@ struct AppBotChatChipsStrip: View {
                         .lineLimit(1)
                 }
                 .foregroundStyle(design.color(chip.tone == .subtle ? "soft" : "ink", scheme: scheme))
-                .padding(.leading, 14)
-                .padding(.trailing, chip.dismissInstanceID == nil ? 14 : 4)
+                .padding(.leading, design.kit.space(.s3))
+                .padding(.trailing, chip.dismissInstanceID == nil ? design.kit.space(.s3) : design.kit.space(.s1))
                 .frame(minHeight: 36)
                 .contentShape(Capsule())
             }
@@ -155,7 +155,7 @@ struct AppBotChatChipsStrip: View {
                     Task { @MainActor in await controller.dismiss(scope, instanceID: instanceID) }
                 } label: {
                     Image(design.symbol("X"))
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(design.color("muted", scheme: scheme))
                         .frame(width: 30, height: 36)
                         .contentShape(Rectangle())
@@ -163,7 +163,7 @@ struct AppBotChatChipsStrip: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(AppBotChatChipsCopy.dismissLabel(locale: design.locale))
                 .accessibilityIdentifier("composer.chatChips.\(chip.id).dismiss")
-                .padding(.trailing, 4)
+                .padding(.trailing, design.kit.space(.s1))
             }
         }
         .overlay(Capsule().strokeBorder(design.color(chip.tone == .accent ? "ink" : "frame", scheme: scheme),
