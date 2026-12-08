@@ -29,7 +29,7 @@ public enum VoiceNoteProvider: String, Codable, CaseIterable, Sendable {
 }
 
 public enum VoiceCaptureFormat {
-    public static let maximumMilliseconds = 600_000
+    public static let maximumMilliseconds = 1_800_000
 }
 
 /// The same metadata as desktop's MSC1767 audio object.

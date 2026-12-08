@@ -5,16 +5,16 @@ import XCTest
 import YbridOgg
 
 final class VoiceNotePlaybackCeilingTests: XCTestCase {
-    func testPlaybackAccepts600SecondsAndRejects601() throws {
-        let atLimit = try makeOpus(seconds: 600)
+    func testPlaybackAccepts1800SecondsAndRejects1801() throws {
+        let atLimit = try makeOpus(seconds: 1_800)
         let playable = try VoiceNoteAudio.playbackFile(ogg: atLimit.url)
         let audio = try AVAudioFile(forReading: playable.url)
-        XCTAssertEqual(Double(audio.length) / audio.processingFormat.sampleRate, 600, accuracy: 0.03)
+        XCTAssertEqual(Double(audio.length) / audio.processingFormat.sampleRate, 1_800, accuracy: 0.03)
 
-        let overLimit = try makeOpus(seconds: 601)
+        let overLimit = try makeOpus(seconds: 1_801)
         let bytes = try Data(contentsOf: overLimit.url)
         XCTAssertTrue(bytes.withUnsafeBytes {
-            atum_voice_note_can_decode($0.bindMemory(to: UInt8.self).baseAddress, bytes.count, 601 * 48_000)
+            atum_voice_note_can_decode($0.bindMemory(to: UInt8.self).baseAddress, bytes.count, 1_801 * 48_000)
         }, "The over-limit Ogg must be structurally valid")
         XCTAssertThrowsError(try VoiceNoteAudio.playbackFile(ogg: overLimit.url)) {
             guard case VoiceNoteAudioError.invalidAudio = $0 else {

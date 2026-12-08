@@ -53,7 +53,11 @@ public enum VoiceNoteAudio {
     static let meterMilliseconds = 80
     private static let analyserFrames = 2048
     private static let maximumOggBytes = 16 * 1_024 * 1_024
-    private static let maximumFrames = VoiceNoteFormat.maximumMilliseconds * sampleRate / 1000
+    private static func frameLimit(forMilliseconds milliseconds: Int) -> Int64 {
+        Int64(milliseconds) * Int64(sampleRate) / 1000
+    }
+
+    private static let maximumFrames = Int(frameLimit(forMilliseconds: VoiceNoteFormat.maximumMilliseconds))
     static let streamingBlockFrames = sampleRate
 
     static var captureSettings: [String: Any] {
@@ -71,7 +75,10 @@ public enum VoiceNoteAudio {
     public static func playbackFile(ogg source: URL) throws -> VoiceNoteFile {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
-        let playbackFrames = Int32(VoiceCaptureFormat.maximumMilliseconds * sampleRate / 1000)
+        let playbackFrames64 = frameLimit(forMilliseconds: VoiceCaptureFormat.maximumMilliseconds)
+        guard let playbackFrames = Int32(exactly: playbackFrames64) else {
+            throw VoiceNoteAudioError.invalidAudio
+        }
         guard let bytes = try input.read(upToCount: maximumOggBytes + 1), bytes.count <= maximumOggBytes,
               bytes.withUnsafeBytes({ buffer in
                   atum_voice_note_can_decode(buffer.bindMemory(to: UInt8.self).baseAddress, bytes.count,
@@ -152,9 +159,12 @@ public enum VoiceNoteAudio {
               file.processingFormat.sampleRate == Double(sampleRate),
               file.processingFormat.channelCount == 1 else { throw VoiceNoteAudioError.invalidAudio }
 
-        let limit = maximumMilliseconds * sampleRate / 1000
-        let frameCount = Int(min(file.length, Int64(limit)))
-        guard frameCount >= VoiceNoteFormat.minimumMilliseconds * sampleRate / 1000 else {
+        let limit64 = frameLimit(forMilliseconds: maximumMilliseconds)
+        guard let limit32 = Int32(exactly: limit64) else {
+            throw VoiceNoteAudioError.invalidAudio
+        }
+        let frameCount = Int(min(file.length, limit64))
+        guard frameCount >= Int(frameLimit(forMilliseconds: VoiceNoteFormat.minimumMilliseconds)) else {
             throw VoiceNoteAudioError.tooShort
         }
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
@@ -166,7 +176,7 @@ public enum VoiceNoteAudio {
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
                                                .posixPermissions: 0o600], ofItemAtPath: output.path)
         #endif
-        guard let stream = atum_voice_note_stream_open(destination, Int32(limit)) else {
+        guard let stream = atum_voice_note_stream_open(destination, limit32) else {
             throw VoiceNoteAudioError.encodingFailed
         }
         var streamOpen = true

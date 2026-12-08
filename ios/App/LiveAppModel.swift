@@ -760,6 +760,8 @@ final class LiveAppModel {
     @ObservationIgnored private var conversationAttachEpoch: UInt64?
     private var assistantRoster = MobileAssistantRoster()
     private var retiredAssistantRoomIDs = Set<String>()
+    @ObservationIgnored private var retiredCaptureRoomCache = RetiredCaptureRoomCache()
+    private(set) var retiredCaptureRoomIDs = Set<String>()
     private var departedAssistantIDs = Set<String>()
     private var rosterAccessWithdrawn = false
     private var hiddenRoomStore: LiveHiddenRoomStore?
@@ -1484,9 +1486,13 @@ final class LiveAppModel {
     }
 
     var joinedPinnedRoomCount: Int {
-        var pinned = Set((liveMatrix?.rooms ?? []).filter(\.isFavourite).map(\.roomID))
+        var pinned = Set((liveMatrix?.rooms ?? [])
+            .filter { $0.isFavourite && !$0.isCaptureRoom && !retiredCaptureRoomIDs.contains($0.roomID) }
+            .map(\.roomID))
         for (key, mutation) in pendingRoomMutations where key.kind == .pinned {
-            guard liveMatrix?.rooms.contains(where: { $0.roomID == key.roomID }) == true else { continue }
+            guard liveMatrix?.rooms.contains(where: {
+                $0.roomID == key.roomID && !$0.isCaptureRoom && !retiredCaptureRoomIDs.contains($0.roomID)
+            }) == true else { continue }
             if mutation.desired { pinned.insert(key.roomID) }
             else { pinned.remove(key.roomID) }
         }
@@ -7247,6 +7253,7 @@ final class LiveAppModel {
             self.requestHandles(for: rooms.filter { $0.isDirect }.flatMap(\.memberUserIDs))
             self.reconcileFounderBindingFromKnownMarker()
             self.notesSelfRoomsChanged(rooms)
+            self.reconcileRetiredCaptureRooms(rooms: rooms, matrix: matrix)
             self.refreshConversationIdentity()
             self.aiConsentInputsChanged()
         }
@@ -7276,23 +7283,25 @@ final class LiveAppModel {
             } else {
                 self.attachConversation()
             }
-            Task { @MainActor [weak self] in
+            Task { @MainActor [weak self, weak matrix] in
                 await self?.refreshShareActivity()
                 await self?.refreshAppBotPointers()
                 await self?.refreshAppShortcuts()
                 await self?.refreshFirstRunMarker()
                 await self?.refreshFounderChat()
                 await self?.reconcileAIProviderConsent()
+                if let matrix { await self?.refreshRetiredCaptureRoomAccountData(matrix: matrix) }
             }
         }
         matrix.onInitialSyncCompleted = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
             self.captureSyncObserved(matrix)
-            Task { @MainActor [weak self] in
+            Task { @MainActor [weak self, weak matrix] in
                 await self?.refreshAppShortcuts()
                 await self?.refreshFirstRunMarker()
                 await self?.refreshFounderChat()
                 await self?.reconcileAIProviderConsent()
+                if let matrix { await self?.refreshRetiredCaptureRoomAccountData(matrix: matrix) }
             }
         }
         matrix.onSyncHealthChanged = { [weak self, weak matrix] healthy in
@@ -8517,6 +8526,8 @@ final class LiveAppModel {
         assistantRoster = MobileAssistantRoster()
         agentsRead.clear()
         retiredAssistantRoomIDs.removeAll()
+        retiredCaptureRoomCache.reset()
+        retiredCaptureRoomIDs.removeAll()
         departedAssistantIDs.removeAll()
         rosterAccessWithdrawn = false
         stopAgentScreen()
@@ -10241,6 +10252,10 @@ final class LiveAppModel {
                                            bindings: companyWorkspace.privateCosBindings)
     }
 
+    func isRetiredCaptureRoom(_ room: ChatListSnapshot.Room) -> Bool {
+        LiveRosterRows.isRetiredCaptureHomeRow(room, retiredCaptureRoomIDs: retiredCaptureRoomIDs)
+    }
+
     var hasCachedChatList: Bool { savedChatList != nil }
 
     /// True once the room list and both catalog reads are fresh. Until then
@@ -10722,8 +10737,15 @@ final class LiveAppModel {
                                             delivery: delivery, isCurrent: isCurrent)
         if previous != owner {
             selectedCaptureAssistantUserID = nil
+            retiredCaptureRoomCache.reset()
             captureController?.clearForAccountChange()
         }
+        if retiredCaptureRoomCache.setCachedRegistrationRoomID(
+            CaptureRegistrationCache.roomID(for: owner.account.generation)
+        ) || retiredCaptureRoomIDs != retiredCaptureRoomCache.retiredRoomIDs {
+            retiredCaptureRoomIDs = retiredCaptureRoomCache.retiredRoomIDs
+        }
+        reconcileRetiredCaptureRooms(rooms: matrix.rooms, matrix: matrix)
         syncPrimaryCaptureDestinationCache()
         if previous != owner || voiceCaptureSettings == nil {
             voiceCaptureSettings = makeCaptureSettings(owner: owner)
@@ -10855,6 +10877,45 @@ final class LiveAppModel {
             recovered: local.recovered,
             held: local.held
         )
+    }
+
+    private func reconcileRetiredCaptureRooms(rooms: [LiveMatrixRoomRow], matrix: LiveMatrixSession) {
+        guard liveMatrix === matrix else { return }
+        if let generation = shareAccount?.generation {
+            _ = retiredCaptureRoomCache.setCachedRegistrationRoomID(
+                CaptureRegistrationCache.roomID(for: generation)
+            )
+        }
+        _ = retiredCaptureRoomCache.absorbKnownMarkers(from: rooms)
+        let current = retiredCaptureRoomCache.retiredRoomIDs
+        if retiredCaptureRoomIDs != current {
+            retiredCaptureRoomIDs = current
+        }
+        let candidates = retiredCaptureRoomCache.claimRoomsToProbe(from: rooms)
+        guard !candidates.isEmpty else { return }
+        let epoch = matrix.sessionEpoch
+        Task { @MainActor [weak self, weak matrix] in
+            for roomID in candidates {
+                guard let self, let matrix, self.liveMatrix === matrix,
+                      matrix.sessionEpoch == epoch else { return }
+                let result = await matrix.probeCaptureRoomMarker(roomID: roomID)
+                guard self.liveMatrix === matrix, matrix.sessionEpoch == epoch else { return }
+                if self.retiredCaptureRoomCache.finishProbe(roomID: roomID, result: result) {
+                    self.retiredCaptureRoomIDs = self.retiredCaptureRoomCache.retiredRoomIDs
+                }
+            }
+        }
+    }
+
+    private func refreshRetiredCaptureRoomAccountData(matrix: LiveMatrixSession) async {
+        guard liveMatrix === matrix else { return }
+        let epoch = matrix.sessionEpoch
+        let roomID = await matrix.cachedCaptureRoomAccountDataID()
+        guard liveMatrix === matrix, matrix.sessionEpoch == epoch else { return }
+        if retiredCaptureRoomCache.recordAccountDataRoomID(roomID) {
+            retiredCaptureRoomIDs = retiredCaptureRoomCache.retiredRoomIDs
+        }
+        reconcileRetiredCaptureRooms(rooms: matrix.rooms, matrix: matrix)
     }
 
     private func bindCaptureRegistration(_ roomID: String?, owner: CaptureQueue.Owner) {
@@ -11070,6 +11131,8 @@ final class LiveAppModel {
         assistantProjections.reconcileAssistants([])
         assistantRoster = MobileAssistantRoster()
         retiredAssistantRoomIDs.removeAll()
+        retiredCaptureRoomCache.reset()
+        retiredCaptureRoomIDs.removeAll()
         departedAssistantIDs.removeAll()
         agentsRead.clear()
         liveMatrix?.clearRosterDisplay()
@@ -11088,9 +11151,11 @@ final class LiveAppModel {
         let liveByID = Dictionary((matrix?.rooms ?? []).map { ($0.roomID, $0) }, uniquingKeysWith: { first, _ in first })
         let exited = exitedPersonalChatRoomIDs
         return rows.filter { row in
-            guard !snapshotAssistantRetired(row), !isPrivateCosHomeRow(row) else { return false }
+            guard !snapshotAssistantRetired(row), !isPrivateCosHomeRow(row),
+                  !isRetiredCaptureRoom(row) else { return false }
             guard let roomID = row.previewRoomKey, roomID.hasPrefix("!") else { return true }
-            guard !exited.contains(roomID), !retiredAssistantRoomIDs.contains(roomID) else { return false }
+            guard !exited.contains(roomID), !retiredAssistantRoomIDs.contains(roomID),
+                  !retiredCaptureRoomIDs.contains(roomID) else { return false }
             guard !hiddenRooms.isHidden(roomID: roomID, latestTimestamp: liveByID[roomID]?.latestTimestamp)
             else { return false }
             switch companyWorkspace.roomClassification(roomID) {
@@ -11100,7 +11165,7 @@ final class LiveAppModel {
             }
             if row.kind != .invitation, matrix?.rosterMembershipWasLost(roomID) == true { return false }
             if let room = liveByID[roomID] {
-                if MobileRoomTypePolicy.isHiddenFromChats(room.roomType) || TeamSpaceRoomType.isClaimed(room.roomType) {
+                if room.isCaptureRoom || MobileRoomTypePolicy.isHiddenFromChats(room.roomType) || TeamSpaceRoomType.isClaimed(room.roomType) {
                     return false
                 }
                 if row.isAssistantConversation {
@@ -11764,6 +11829,7 @@ final class LiveAppModel {
             agents: assistantRoster.agents,
             retiredAgentUsers: assistantRoster.retiredMatrixUsers,
             retiredAgentRoomIDs: retiredAssistantRoomIDs,
+            retiredCaptureRoomIDs: retiredCaptureRoomIDs,
             departedAssistantIDs: departedAssistantIDs,
             privateCosBindings: companyWorkspace.privateCosBindings,
             notesSelfRoomIDs: Set(companyWorkspace.notesSelfRooms.values),
@@ -12126,6 +12192,12 @@ private struct LiveRecoverySavedStore {
 enum CaptureRegistrationCache {
     static func key(for generation: UUID) -> String {
         "capture.room." + WidgetSnapshot.generation(for: generation)
+    }
+
+    static func roomID(for generation: UUID, defaults: UserDefaults = .standard) -> String? {
+        guard let value = defaults.string(forKey: key(for: generation)),
+              CaptureRoom.isRoomID(value) else { return nil }
+        return value
     }
 
     static func clear(generation: UUID, defaults: UserDefaults = .standard) {

@@ -109,7 +109,7 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
     @MainActor
     func testOverlayAt320PointsAndAX3() {
         let app = launchCapture("recording", contentSize: Self.ax3,
-                                extra: ["-AtumScriptedCaptureWidth", "320", "-AtumScriptedCaptureElapsed", "575"])
+                                extra: ["-AtumScriptedCaptureWidth", "320", "-AtumScriptedCaptureElapsed", "1775"])
         let cover = overlay(app)
         XCTAssertTrue(cover.waitForExistence(timeout: 10))
         XCTAssertLessThanOrEqual(cover.frame.width, 320 + Self.framePoints)

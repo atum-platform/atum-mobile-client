@@ -1,3 +1,4 @@
+import AtumNativeAPI
 import Foundation
 import MatrixRustSDK
 
@@ -161,6 +162,30 @@ extension LiveMatrixSession {
         return true
     }
 
+    /// Reads the retired `io.atum.capture_room` pointer from the SDK's synced
+    /// global account data cache (zero network cost).
+    func cachedCaptureRoomAccountDataID() async -> String? {
+        guard (try? runtime.requireCurrent()) != nil else { return nil }
+        let raw = try? await runtime.client.accountData(eventType: CaptureRoom.marker)
+        return RetiredCaptureRoomClassifier.roomID(fromAccountDataJSON: raw)
+    }
+
+    /// Authoritatively checks whether a room carries the `io.atum.capture_room`
+    /// state event, checking the local SDK state store before issuing a single
+    /// lightweight homeserver state lookup.
+    func probeCaptureRoomMarker(roomID: String) async -> RetiredCaptureRoomClassifier.ProbeResult {
+        do {
+            if let room = try? room(id: roomID), await Self.hasCaptureRoomMarker(from: room) {
+                return .captureRoom
+            }
+            let path = try captureRoomPath(roomID) + "/state/" + CaptureRoom.marker
+            let (data, status) = try await authenticatedHomeserverRequest(path: path, timeout: 5)
+            return RetiredCaptureRoomClassifier.classifyStateResponse(status: status, body: data)
+        } catch {
+            return .unavailable
+        }
+    }
+
     /// Build requests only for the authenticated Matrix session's HTTPS homeserver.
     func captureHomeserverRequest(path: String, query: [URLQueryItem] = [], timeout: TimeInterval = 10) throws -> URLRequest {
         try Task.checkCancellation()
@@ -221,5 +246,173 @@ enum CaptureRoomProof {
             && members.allSatisfy { $0.content.membership != nil }
             && !members.contains { ["invite", "knock"].contains($0.content.membership ?? "") }
             && !events.contains { $0.type == "m.room.third_party_invite" }
+    }
+}
+
+/// Authoritative classification for retired v1.0.7 `"Voice capture"`
+/// (`io.atum.capture_room`) rooms so they never appear in Home, search,
+/// unread badges, or widgets.
+enum RetiredCaptureRoomClassifier {
+    enum ProbeResult: Equatable, Sendable {
+        case captureRoom
+        case ordinaryRoom
+        case unavailable
+    }
+
+    private struct MarkerContent: Decodable {
+        let v: Int?
+    }
+
+    private struct PointerContent: Decodable {
+        let roomId: String?
+    }
+
+    private struct PointerEnvelope: Decodable {
+        let type: String?
+        let content: PointerContent?
+    }
+
+    private struct MatrixError: Decodable {
+        let errcode: String?
+    }
+
+    /// True when an `io.atum.capture_room` room state event content JSON
+    /// carries a valid version marker (`{"v": 1}` or newer).
+    nonisolated static func isCaptureRoomStateContent(_ contentJSON: String) -> Bool {
+        guard let data = contentJSON.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(MarkerContent.self, from: data),
+              let version = decoded.v else { return false }
+        return version >= 1
+    }
+
+    /// Classifies `GET /_matrix/client/v3/rooms/{roomId}/state/io.atum.capture_room`.
+    nonisolated static func classifyStateResponse(status: Int?, body: Data) -> ProbeResult {
+        if status == 200 {
+            let content = String(decoding: body, as: UTF8.self)
+            return isCaptureRoomStateContent(content) ? .captureRoom : .ordinaryRoom
+        }
+        if status == 404,
+           (try? JSONDecoder().decode(MatrixError.self, from: body))?.errcode == "M_NOT_FOUND" {
+            return .ordinaryRoom
+        }
+        return .unavailable
+    }
+
+    /// Extracts a validated Matrix room ID from Matrix global account data
+    /// `io.atum.capture_room` (supporting both bare content JSON and the SDK's
+    /// full account-data event envelope).
+    nonisolated static func roomID(fromAccountDataJSON json: String?) -> String? {
+        guard let json, let data = json.data(using: .utf8) else { return nil }
+        if let bare = try? JSONDecoder().decode(PointerContent.self, from: data),
+           let id = bare.roomId, CaptureRoom.isRoomID(id) {
+            return id
+        }
+        if let envelope = try? JSONDecoder().decode(PointerEnvelope.self, from: data),
+           envelope.type == CaptureRoom.marker,
+           let id = envelope.content?.roomId, CaptureRoom.isRoomID(id) {
+            return id
+        }
+        return nil
+    }
+
+    /// True only for solo encrypted untyped rooms that could be a retired
+    /// `io.atum.capture_room` whose custom state was omitted by sliding sync.
+    /// Never probes human DMs, groups, agent DMs, app-bot rooms, or Team Space rooms.
+    static func shouldProbeState(for room: LiveMatrixRoomRow) -> Bool {
+        !room.isCaptureRoom
+            && room.memberCount == 1
+            && room.isEncrypted == true
+            && room.roomType == nil
+            && !MobileRoomTypePolicy.isHiddenFromChats(room.roomType)
+            && !TeamSpaceRoomType.isClaimed(room.roomType)
+    }
+}
+
+/// Per-session in-memory cache of `io.atum.capture_room` classifications,
+/// keyed by Matrix `roomID`, preventing N+1 network fetches across roster ticks.
+struct RetiredCaptureRoomCache: Equatable, Sendable {
+    private(set) var classifications: [String: Bool] = [:]
+    private var inFlight: Set<String> = []
+    private(set) var accountDataRoomID: String?
+    private(set) var cachedRegistrationRoomID: String?
+
+    var retiredRoomIDs: Set<String> {
+        var result = Set<String>()
+        for (roomID, isCapture) in classifications where isCapture {
+            result.insert(roomID)
+        }
+        if let accountDataRoomID, CaptureRoom.isRoomID(accountDataRoomID) {
+            result.insert(accountDataRoomID)
+        }
+        if let cachedRegistrationRoomID, CaptureRoom.isRoomID(cachedRegistrationRoomID) {
+            result.insert(cachedRegistrationRoomID)
+        }
+        return result
+    }
+
+    @discardableResult
+    mutating func setCachedRegistrationRoomID(_ roomID: String?) -> Bool {
+        let next = roomID.flatMap { CaptureRoom.isRoomID($0) ? $0 : nil }
+        guard next != cachedRegistrationRoomID else { return false }
+        cachedRegistrationRoomID = next
+        return true
+    }
+
+    @discardableResult
+    mutating func recordAccountDataRoomID(_ roomID: String?) -> Bool {
+        guard let roomID, CaptureRoom.isRoomID(roomID) else { return false }
+        let changed = accountDataRoomID != roomID || classifications[roomID] != true
+        accountDataRoomID = roomID
+        classifications[roomID] = true
+        return changed
+    }
+
+    @discardableResult
+    mutating func absorbKnownMarkers(from rooms: [LiveMatrixRoomRow]) -> Bool {
+        var changed = false
+        for room in rooms where room.isCaptureRoom {
+            if classifications[room.roomID] != true {
+                classifications[room.roomID] = true
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /// Returns candidate room IDs needing a one-shot authoritative state check
+    /// and marks them in-flight so concurrent roster ticks never double-fetch.
+    mutating func claimRoomsToProbe(from rooms: [LiveMatrixRoomRow]) -> [String] {
+        let knownRetired = retiredRoomIDs
+        var toProbe = [String]()
+        for room in rooms where RetiredCaptureRoomClassifier.shouldProbeState(for: room) {
+            guard classifications[room.roomID] == nil,
+                  !inFlight.contains(room.roomID),
+                  !knownRetired.contains(room.roomID) else { continue }
+            inFlight.insert(room.roomID)
+            toProbe.append(room.roomID)
+        }
+        return toProbe
+    }
+
+    /// Records a completed probe result. `.unavailable` leaves the room
+    /// unclassified so a later sync after network recovery can retry.
+    @discardableResult
+    mutating func finishProbe(roomID: String, result: RetiredCaptureRoomClassifier.ProbeResult) -> Bool {
+        inFlight.remove(roomID)
+        switch result {
+        case .captureRoom:
+            let changed = classifications[roomID] != true
+            classifications[roomID] = true
+            return changed
+        case .ordinaryRoom:
+            classifications[roomID] = false
+            return false
+        case .unavailable:
+            return false
+        }
+    }
+
+    mutating func reset() {
+        self = Self()
     }
 }

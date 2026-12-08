@@ -16,7 +16,7 @@ import SwiftUI
 /// - `-AtumScriptedCaptureWidth <points>`: draws the host in a column that
 ///   wide (the 320 pt check).
 /// - `-AtumScriptedCaptureElapsed <seconds>`: how long the `recording` state
-///   has been recording at launch (570 shows the warning colour).
+///   has been recording at launch (1770 shows the warning colour).
 /// - `-AtumScriptedCapturePage`: opens on the Voice capture page instead of
 ///   the Settings row.
 enum ScriptedCaptureState: String, CaseIterable, Sendable {

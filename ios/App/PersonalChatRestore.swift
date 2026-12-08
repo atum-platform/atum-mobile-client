@@ -154,7 +154,7 @@ enum PersonalChatRestorePolicy {
     private static let companyChannelType = "io.atum.company_channel.v1"
 
     static func isLocalPersonalCandidate(_ room: LiveMatrixRoomRow) -> Bool {
-        room.hasCreateState && !ConversationRoomType.isClaimed(room.roomType)
+        room.hasCreateState && !room.isCaptureRoom && !ConversationRoomType.isClaimed(room.roomType)
             && !MobileRoomTypePolicy.isHiddenFromChats(room.roomType)
             && room.roomType != companyChannelType && room.legacyAppBotMove == nil
     }

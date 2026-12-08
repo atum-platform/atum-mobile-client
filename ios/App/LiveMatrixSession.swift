@@ -76,6 +76,8 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
     /// this membership count. An empty/incomplete cache is still unknown.
     var membersConfirmed = false
     var membersCurrent = false
+    /// True when the room carries the retired `io.atum.capture_room` state event.
+    var isCaptureRoom = false
 
     var id: String { roomID }
 
@@ -140,6 +142,7 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
             hasCreateState = true
         }
         if isEncrypted == nil { isEncrypted = previous?.isEncrypted }
+        if previous?.isCaptureRoom == true { isCaptureRoom = true }
     }
 }
 
@@ -3249,6 +3252,9 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         // The room type is read for every room (cached `m.room.create`, no extra request): a
         // company conversation of any size must be recognised so it never reads as a Personal chat.
         async let createState = roomCreate(from: room)
+        async let captureMarker = previous?.isCaptureRoom == true
+            ? true
+            : (info.activeMembersCount <= 1 ? Self.hasCaptureRoomMarker(from: room) : false)
         async let botData = appBotAccountDataIfChatCandidate(from: room, isChatCandidate: isChatCandidate)
         async let privateTitleData = try? await room.accountDataRaw(eventType: ChatPrivateTitle.eventType)
         async let tagData = info.isFavourite ? (try? await room.accountDataRaw(eventType: "m.tag")) : nil
@@ -3296,7 +3302,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                                  topic: info.topic,
                                  privateTitle: ChatPrivateTitle.title(eventJSON: await privateTitleData),
                                  membersConfirmed: members != nil,
-                                 membersCurrent: members != nil)
+                                 membersCurrent: members != nil,
+                                 isCaptureRoom: await captureMarker)
         row.retainRoomMetadata(from: previous)
         return row
     }
@@ -3336,6 +3343,15 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
 
     nonisolated private static func roomCreate(from room: Room) async -> RoomStateEvent? {
         (try? await room.stateEvents(eventType: .roomCreate))?.first { $0.stateKey.isEmpty }
+    }
+
+    nonisolated static func hasCaptureRoomMarker(from room: Room) async -> Bool {
+        guard let events = try? await room.stateEvents(
+            eventType: stateEventTypeFromString(s: CaptureRoom.marker)
+        ) else { return false }
+        return events.contains {
+            $0.stateKey.isEmpty && RetiredCaptureRoomClassifier.isCaptureRoomStateContent($0.contentJson)
+        }
     }
 
     nonisolated private static func encrypted(_ state: EncryptionState) -> Bool? {

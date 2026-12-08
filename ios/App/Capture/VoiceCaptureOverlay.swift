@@ -57,8 +57,8 @@ struct VoiceCaptureOverlay: View {
 
     /// Auto-dismiss hold for non-error finished outcomes (sent / saved / too short).
     static let finishedHold: Duration = .milliseconds(1500)
-    /// The timer and caption switch to warning state here (9:30).
-    static let warningSeconds: TimeInterval = 570
+    /// The timer and caption switch to warning state here (29:30).
+    static let warningSeconds: TimeInterval = maximumSeconds - 30
     /// Discard confirms from this many seconds of audio onwards.
     static let discardConfirmSeconds: TimeInterval = 10
     static let maximumSeconds = TimeInterval(VoiceCaptureFormat.maximumMilliseconds) / 1000
