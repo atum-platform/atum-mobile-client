@@ -28,28 +28,35 @@ enum VoiceCaptureToggleOutcome: Equatable, Sendable {
     case ignored
 }
 
+enum VoiceCaptureIntentPrecheck: String, Equatable, Sendable {
+    case start
+    case stop
+    case ignore
+}
+
 /// Decides whether `VoiceCaptureToggleIntent` should continue into the
 /// foreground app UI before starting or after toggling capture.
 ///
-/// On a locked (or locking) phone (`isUnlocked == false`), continuing in
-/// foreground would trigger a Face ID / passcode unlock prompt instead of
-/// staying quiet on the Lock Screen. Both foreground checks therefore require
-/// `isUnlocked && canContinueInForeground`.
+/// On a locked, locking, or cold-launched-in-background phone
+/// (`isConfirmedUnlocked == false`), continuing in foreground would trigger a
+/// Face ID / passcode unlock prompt instead of staying quiet on the Lock
+/// Screen. Both foreground checks therefore require
+/// `isConfirmedUnlocked && canContinueInForeground`.
 enum VoiceCaptureForegroundPolicy {
     static func shouldContinueInForegroundBeforeStart(
-        hasActiveCapture: Bool,
-        isUnlocked: Bool,
+        precheck: VoiceCaptureIntentPrecheck,
+        isConfirmedUnlocked: Bool,
         canContinueInForeground: Bool
     ) -> Bool {
-        !hasActiveCapture && isUnlocked && canContinueInForeground
+        precheck == .start && isConfirmedUnlocked && canContinueInForeground
     }
 
     static func shouldContinueInForeground(
         outcome: VoiceCaptureToggleOutcome,
-        isUnlocked: Bool,
+        isConfirmedUnlocked: Bool,
         canContinueInForeground: Bool
     ) -> Bool {
-        guard isUnlocked, canContinueInForeground else { return false }
+        guard isConfirmedUnlocked, canContinueInForeground else { return false }
         switch outcome {
         case .started, .needsAttention:
             return true
@@ -60,22 +67,30 @@ enum VoiceCaptureForegroundPolicy {
 }
 
 #if !ATUM_WIDGET_EXTENSION && canImport(UIKit)
-/// Observes protected-data lock transitions so Action Button presses during
-/// Apple's ~10-second grace window between pressing the lock button and
-/// `UIApplication.shared.isProtectedDataAvailable` flipping to `false` are
-/// immediately treated as locked and never trigger a Face ID unlock prompt.
+/// Observes protected-data lock transitions and foreground activation so
+/// Action Button presses during Apple's ~10-second grace window between
+/// pressing the lock button and `UIApplication.shared.isProtectedDataAvailable`
+/// flipping to `false` (including cold background launches during that grace
+/// window) never trigger a Face ID unlock prompt.
 @MainActor
 final class CaptureDeviceLockState: NSObject {
     static let shared = CaptureDeviceLockState()
 
     private let notificationCenter: NotificationCenter
     private let isProtectedDataAvailableProvider: @MainActor () -> Bool
+    private let applicationStateProvider: @MainActor () -> UIApplication.State
     private var isObserving = false
 
     /// True immediately on `protectedDataWillBecomeUnavailableNotification`
     /// (before the ~10-second key-discard delay) or when protected data is
     /// already unavailable. Cleared on `protectedDataDidBecomeAvailableNotification`.
     private(set) var isLocking: Bool
+
+    /// True only once this process has confirmed an unlocked state (initialized
+    /// while active with protected data available, or observed
+    /// `protectedDataDidBecomeAvailableNotification` / `didBecomeActiveNotification`
+    /// while unlocked). Cleared immediately on `protectedDataWillBecomeUnavailableNotification`.
+    private(set) var hasConfirmedUnlockedInProcess: Bool
 
     var isProtectedDataUnavailableOrLocking: Bool {
         !isProtectedDataAvailableProvider() || isLocking
@@ -85,20 +100,34 @@ final class CaptureDeviceLockState: NSObject {
         isProtectedDataAvailableProvider() && !isLocking
     }
 
+    var isConfirmedUnlockedForForeground: Bool {
+        isUnlocked && hasConfirmedUnlockedInProcess
+    }
+
     init(
         notificationCenter: NotificationCenter = .default,
-        isProtectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }
+        isProtectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
+        applicationState: @escaping @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState }
     ) {
         self.notificationCenter = notificationCenter
         self.isProtectedDataAvailableProvider = isProtectedDataAvailable
-        self.isLocking = !isProtectedDataAvailable()
+        self.applicationStateProvider = applicationState
+        let protectedDataAvailable = isProtectedDataAvailable()
+        self.isLocking = !protectedDataAvailable
+        self.hasConfirmedUnlockedInProcess = protectedDataAvailable && applicationState() == .active
         super.init()
     }
 
     func startObserving() {
         guard !isObserving else { return }
         isObserving = true
-        isLocking = !isProtectedDataAvailableProvider()
+        let protectedDataAvailable = isProtectedDataAvailableProvider()
+        isLocking = !protectedDataAvailable
+        if !protectedDataAvailable {
+            hasConfirmedUnlockedInProcess = false
+        } else if applicationStateProvider() == .active {
+            hasConfirmedUnlockedInProcess = true
+        }
         notificationCenter.addObserver(
             self,
             selector: #selector(onProtectedDataWillBecomeUnavailable),
@@ -111,21 +140,53 @@ final class CaptureDeviceLockState: NSObject {
             name: UIApplication.protectedDataDidBecomeAvailableNotification,
             object: nil
         )
+        notificationCenter.addObserver(
+            self,
+            selector: #selector(onDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+    }
+
+    private func handleProtectedDataWillBecomeUnavailable() {
+        isLocking = true
+        hasConfirmedUnlockedInProcess = false
+    }
+
+    private func handleProtectedDataDidBecomeAvailable() {
+        isLocking = false
+        if isProtectedDataAvailableProvider() && !isLocking {
+            hasConfirmedUnlockedInProcess = true
+        }
+    }
+
+    private func handleDidBecomeActive() {
+        if isProtectedDataAvailableProvider() && !isLocking {
+            hasConfirmedUnlockedInProcess = true
+        }
     }
 
     @objc private nonisolated func onProtectedDataWillBecomeUnavailable() {
         if Thread.isMainThread {
-            MainActor.assumeIsolated { self.isLocking = true }
+            MainActor.assumeIsolated { self.handleProtectedDataWillBecomeUnavailable() }
         } else {
-            Task { @MainActor in self.isLocking = true }
+            Task { @MainActor in self.handleProtectedDataWillBecomeUnavailable() }
         }
     }
 
     @objc private nonisolated func onProtectedDataDidBecomeAvailable() {
         if Thread.isMainThread {
-            MainActor.assumeIsolated { self.isLocking = false }
+            MainActor.assumeIsolated { self.handleProtectedDataDidBecomeAvailable() }
         } else {
-            Task { @MainActor in self.isLocking = false }
+            Task { @MainActor in self.handleProtectedDataDidBecomeAvailable() }
+        }
+    }
+
+    @objc private nonisolated func onDidBecomeActive() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { self.handleDidBecomeActive() }
+        } else {
+            Task { @MainActor in self.handleDidBecomeActive() }
         }
     }
 
@@ -136,13 +197,13 @@ final class CaptureDeviceLockState: NSObject {
 #endif
 
 protocol VoiceCaptureControlling: Sendable {
-    @MainActor var hasActiveCapture: Bool { get }
+    @MainActor var intentPrecheck: VoiceCaptureIntentPrecheck { get }
     @MainActor @discardableResult func toggle(source: CaptureSource) async -> VoiceCaptureToggleOutcome
     @MainActor func stopAndSend(captureID: UUID, trigger: StopTrigger) async
 }
 
 extension VoiceCaptureControlling {
-    @MainActor var hasActiveCapture: Bool { false }
+    @MainActor var intentPrecheck: VoiceCaptureIntentPrecheck { .start }
 }
 
 struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
@@ -167,21 +228,25 @@ struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
 
     @MainActor func perform() async throws -> some IntentResult {
         #if !ATUM_WIDGET_EXTENSION
+        let precheck = controller.intentPrecheck
+        if precheck == .ignore {
+            captureIntentLog.info("VoiceCaptureToggleIntent.perform ignored precheck=ignore")
+            return .result()
+        }
         #if canImport(UIKit)
         CaptureDeviceLockState.shared.startObserving()
-        let isUnlocked = CaptureDeviceLockState.shared.isUnlocked
+        let isConfirmedUnlocked = CaptureDeviceLockState.shared.isConfirmedUnlockedForForeground
         #else
-        let isUnlocked = true
+        let isConfirmedUnlocked = true
         #endif
-        let hasActiveCapture = controller.hasActiveCapture
         let canContinueBeforeStart = systemContext.currentMode.canContinueInForeground
         captureIntentLog.info(
-            "VoiceCaptureToggleIntent.perform unlocked=\(isUnlocked, privacy: .public) active=\(hasActiveCapture, privacy: .public) canContinue=\(canContinueBeforeStart, privacy: .public)"
+            "VoiceCaptureToggleIntent.perform precheck=\(precheck.rawValue, privacy: .public) confirmedUnlocked=\(isConfirmedUnlocked, privacy: .public) canContinue=\(canContinueBeforeStart, privacy: .public)"
         )
         var continuedInForeground = false
         if VoiceCaptureForegroundPolicy.shouldContinueInForegroundBeforeStart(
-            hasActiveCapture: hasActiveCapture,
-            isUnlocked: isUnlocked,
+            precheck: precheck,
+            isConfirmedUnlocked: isConfirmedUnlocked,
             canContinueInForeground: canContinueBeforeStart
         ) {
             do {
@@ -196,13 +261,13 @@ struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
         }
         let outcome = await controller.toggle(source: isShortcut ? .shortcut : .control)
         #if canImport(UIKit)
-        let isUnlockedAfterToggle = CaptureDeviceLockState.shared.isUnlocked
+        let isConfirmedUnlockedAfterToggle = CaptureDeviceLockState.shared.isConfirmedUnlockedForForeground
         #else
-        let isUnlockedAfterToggle = true
+        let isConfirmedUnlockedAfterToggle = true
         #endif
         if !continuedInForeground && VoiceCaptureForegroundPolicy.shouldContinueInForeground(
             outcome: outcome,
-            isUnlocked: isUnlockedAfterToggle,
+            isConfirmedUnlocked: isConfirmedUnlockedAfterToggle,
             canContinueInForeground: systemContext.currentMode.canContinueInForeground
         ) {
             do {

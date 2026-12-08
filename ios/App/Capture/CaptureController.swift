@@ -95,7 +95,16 @@ final class CaptureController: VoiceCaptureControlling {
         default: nil
         }
     }
-    var hasActiveCapture: Bool { activeCapture != nil }
+    var intentPrecheck: VoiceCaptureIntentPrecheck {
+        switch state {
+        case .idle, .completed:
+            .start
+        case .recording:
+            .stop
+        case .starting, .saving:
+            .ignore
+        }
+    }
     var inFlightCaptureOwner: CaptureQueue.Owner? {
         switch state {
         case let .starting(capture), let .recording(capture), let .saving(capture): capture.owner

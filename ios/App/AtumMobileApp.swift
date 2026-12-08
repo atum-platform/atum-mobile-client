@@ -287,6 +287,7 @@ final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return true }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-AtumScripted") { return true }
         #endif
@@ -416,8 +417,8 @@ final class LiveCaptureRuntime: VoiceCaptureControlling {
         catch { LiveAuthDiagnostics.record(phase: "capture_background_schedule", error: error) }
     }
 
-    var hasActiveCapture: Bool {
-        model.captureController?.activeCapture != nil
+    var intentPrecheck: VoiceCaptureIntentPrecheck {
+        model.captureController?.intentPrecheck ?? .start
     }
 
     @discardableResult

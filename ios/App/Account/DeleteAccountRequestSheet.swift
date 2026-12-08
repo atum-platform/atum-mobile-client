@@ -192,6 +192,9 @@ struct AccountDeletionActions {
     /// closing the sheet or relaunching keeps the replay (Keychain on the
     /// phone; nil keeps it in the sheet only, as scripted hosts do).
     var custody: AccountDeletionPendingCustody? = AccountDeletionPendingKeychain()
+    /// Synchronous fence run the instant the server accepts account deletion,
+    /// before any async teardown or sign-out begins.
+    var onAccepted: @MainActor () -> Void = {}
 }
 
 /// The live service: the native domain client's deletion routes, deletion's
@@ -221,11 +224,13 @@ final class AccountDeletionModel {
     private(set) var signingOut = false
     let flow: AccountDeletionFlow?
 
-    init(service: AccountDeletionService?, custody: AccountDeletionPendingCustody? = nil, accountID: String? = nil) {
+    init(service: AccountDeletionService?, custody: AccountDeletionPendingCustody? = nil, accountID: String? = nil,
+         onAccepted: @escaping @MainActor () -> Void = {}) {
         flow = service.map { AccountDeletionFlow(service: $0, custody: custody, accountID: accountID) }
         if flow == nil { step = .unavailable }
         flow?.onChange = { [weak self] step in
             guard let self else { return }
+            if case .accepted = step { onAccepted() }
             self.step = step
             self.canReplay = self.flow?.canReplay == true
         }
@@ -291,7 +296,7 @@ struct AccountDeletionSheet: View {
     init(design: LiveDesign, accountID: String, actions: AccountDeletionActions, onDone: @escaping () -> Void) {
         self.design = design; self.accountID = accountID; self.actions = actions; self.onDone = onDone
         _model = State(initialValue: AccountDeletionModel(service: actions.makeService(), custody: actions.custody,
-                                                          accountID: accountID))
+                                                          accountID: accountID, onAccepted: actions.onAccepted))
     }
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -311,7 +316,10 @@ struct AccountDeletionSheet: View {
         }
         .task { await model.load() }
         .onChange(of: model.step) { _, step in
-            if case .accepted = step { Task { await model.signOut(actions) } }
+            if case .accepted = step {
+                actions.onAccepted()
+                Task { await model.signOut(actions) }
+            }
             if let notice = announcement(step) { AccessibilityNotification.Announcement(notice).post() }
         }
     }

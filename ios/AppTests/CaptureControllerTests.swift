@@ -454,31 +454,39 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertFalse(haptics.contains(.cancelled))
     }
 
-    func testHasActiveCaptureAndInFlightOwnerTrackLifecycleStates() async throws {
+    func testIntentPrecheckAndInFlightOwnerTrackLifecycleStates() async throws {
         let fixture = Fixture()
         defer { fixture.clean() }
         let gate = StartGate()
         fixture.startGate = gate
         let controller = fixture.controller()
 
-        XCTAssertFalse(controller.hasActiveCapture)
+        // .idle -> .start
+        XCTAssertEqual(controller.intentPrecheck, .start)
         XCTAssertNil(controller.inFlightCaptureOwner)
 
+        // .starting -> .ignore
         let startTask = Task { await controller.toggle(source: .control) }
         await gate.waitUntilEntered()
-        XCTAssertTrue(controller.hasActiveCapture)
+        XCTAssertEqual(controller.intentPrecheck, .ignore)
         XCTAssertEqual(controller.inFlightCaptureOwner, fixture.owner)
 
+        // .recording -> .stop
         await gate.release()
         let outcome = await startTask.value
         XCTAssertEqual(outcome, .started)
-        XCTAssertTrue(controller.hasActiveCapture)
+        XCTAssertEqual(controller.intentPrecheck, .stop)
         XCTAssertEqual(controller.inFlightCaptureOwner, fixture.owner)
 
+        // .saving -> .ignore
         let id = try XCTUnwrap(controller.recordingID)
         await controller.stopAndSend(captureID: id, trigger: .actionButton)
+        XCTAssertEqual(controller.intentPrecheck, .ignore)
+        XCTAssertEqual(controller.inFlightCaptureOwner, fixture.owner)
+
+        // .completed -> .start
         await controller.intakeAccepted(captureID: id)
-        XCTAssertFalse(controller.hasActiveCapture)
+        XCTAssertEqual(controller.intentPrecheck, .start)
         XCTAssertNil(controller.inFlightCaptureOwner)
     }
 
