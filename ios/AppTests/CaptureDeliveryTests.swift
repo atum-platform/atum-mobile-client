@@ -492,19 +492,24 @@ final class CaptureHermesDeliveryTests: XCTestCase {
         try await delivery.deliverToAssistant(syncObservedAt: start)
 
         XCTAssertEqual(sentTargets.count, 2)
-        XCTAssertEqual(sentTargets[0].0, primaryID)
-        XCTAssertEqual(sentTargets[0].1, primary)
-        XCTAssertEqual(sentTargets[0].2, .openai)
-        XCTAssertEqual(sentTargets[0].3, false)
-        XCTAssertEqual(sentTargets[1].0, secondaryID)
-        XCTAssertEqual(sentTargets[1].1, secondary)
-        XCTAssertEqual(sentTargets[1].2, .openai)
-        XCTAssertEqual(sentTargets[1].3, true)
+        let byID = Dictionary(uniqueKeysWithValues: sentTargets.map { ($0.0, ($0.1, $0.2, $0.3)) })
+        let primarySent = try XCTUnwrap(byID[primaryID])
+        XCTAssertEqual(primarySent.0, primary)
+        XCTAssertEqual(primarySent.1, .openai)
+        XCTAssertEqual(primarySent.2, false)
+        let secondarySent = try XCTUnwrap(byID[secondaryID])
+        XCTAssertEqual(secondarySent.0, secondary)
+        XCTAssertEqual(secondarySent.1, .openai)
+        XCTAssertEqual(secondarySent.2, true)
 
         let stored = try queue.items(owner: owner)
-        XCTAssertEqual(stored.map(\.state), [.intakeAccepted, .intakeAccepted])
-        XCTAssertEqual(stored.map(\.receiptPosted), [true, true])
-        XCTAssertEqual(stored.compactMap(\.eventID), ["$event-atum", "$event-raymond"])
+        let storedByID = Dictionary(uniqueKeysWithValues: stored.map { ($0.id, $0) })
+        XCTAssertEqual(storedByID[primaryID]?.state, .intakeAccepted)
+        XCTAssertEqual(storedByID[primaryID]?.receiptPosted, true)
+        XCTAssertEqual(storedByID[primaryID]?.eventID, "$event-atum")
+        XCTAssertEqual(storedByID[secondaryID]?.state, .intakeAccepted)
+        XCTAssertEqual(storedByID[secondaryID]?.receiptPosted, true)
+        XCTAssertEqual(storedByID[secondaryID]?.eventID, "$event-raymond")
         for files in [primaryFiles, secondaryFiles] {
             for url in [files.caf, files.ogg, files.encrypted, files.descriptor,
                         files.directory.appendingPathComponent("delivery.json")] {
@@ -805,6 +810,46 @@ final class CaptureHermesDeliveryTests: XCTestCase {
             CaptureDestination(assistantUserID: "@nova:test", roomID: "!nova:test", name: "Nova", isPrimary: false),
             CaptureDestination(assistantUserID: "@raymond:test", roomID: "!raymond:test", name: "Raymond", isPrimary: false),
         ])
+    }
+
+    func testConsentWithdrawalDuringUploadAbortsBeforeSend() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = CaptureContractFixture.id
+        _ = try enqueue(id, in: queue, target: primary)
+        var revision: UInt64 = 1
+        var consentAllowed = true
+        var sends = 0
+
+        let ops = CaptureDelivery.AssistantDeliveryOperations(
+            resolveTarget: { _ in .resolved(self.primary) },
+            admitsAIConsent: { _ in consentAllowed },
+            consentRevision: { revision },
+            checkTranscriptionConsent: { _ in .allowed(.openai) },
+            verifyAssistantRoom: { _ in true },
+            upload: { _, _ in
+                // User withdraws account-wide AI consent while the encrypted upload is in flight.
+                consentAllowed = false
+                revision += 1
+                return "mxc://test/uploadedBeforeWithdraw"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, _, _, _, willSubmit in
+                try willSubmit()
+                sends += 1
+                return "$shouldNeverSend"
+            },
+            reconcile: { _, _, _ in .absent }
+        )
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                       isCurrent: { true }, now: { self.start })
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+
+        XCTAssertEqual(sends, 0)
+        let item = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertNotEqual(item.state, .intakeAccepted)
+        XCTAssertNil(item.eventID)
     }
 
     private func enqueue(_ id: UUID, in queue: CaptureQueue, target: CaptureDestination?) throws -> CaptureQueue.Files {

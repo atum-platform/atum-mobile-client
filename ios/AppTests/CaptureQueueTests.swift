@@ -171,6 +171,45 @@ final class CaptureQueueTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cafURL.deletingLastPathComponent().path))
     }
 
+    func testDiscardLiveFallsBackToDirectoryDeleteWhenTombstoneWriteFails() throws {
+        struct SimulatedFullDiskError: Error {}
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        var failMetaWrites = false
+        let queue = CaptureQueue(root: root, writeMetadata: { data, url in
+            if failMetaWrites { throw SimulatedFullDiskError() }
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        })
+        let cafURL = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control)
+        try writeCaptureCAF(to: cafURL, frames: 48_000)
+
+        failMetaWrites = true
+        XCTAssertNoThrow(try queue.discardLive(id))
+        XCTAssertTrue(queue.isDurablyDiscarded(id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cafURL.deletingLastPathComponent().path))
+    }
+
+    func testIsDurablyDiscardedFalseWhenBothTombstoneAndDeleteFail() throws {
+        struct SimulatedFullDiskError: Error {}
+        struct SimulatedDeleteError: Error {}
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        var failMetaWrites = false
+        let queue = CaptureQueue(root: root, removeItem: { _ in throw SimulatedDeleteError() }, writeMetadata: { data, url in
+            if failMetaWrites { throw SimulatedFullDiskError() }
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        })
+        let cafURL = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control)
+        try writeCaptureCAF(to: cafURL, frames: 48_000)
+
+        failMetaWrites = true
+        XCTAssertThrowsError(try queue.discardLive(id))
+        XCTAssertFalse(queue.isDurablyDiscarded(id))
+        XCTAssertTrue(queue.hasStoredItem(id: id, owner: owner))
+    }
+
     func testRecoveryDiscardsSubOneSecondCaptureCleanly() async throws {
         let root = captureTestDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -337,6 +337,99 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertNil(decoded.targetRoomID)
     }
 
+    func testSelectDestinationFailureLeavesCommittedDestinationUnchanged() async throws {
+        struct SimulatedWriteFailure: Error {}
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = CaptureQueue.Owner(account: ShareAccount(userID: "@owner:test", generation: UUID()),
+                                       deviceID: "TEST-DEVICE")
+        let primary = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test", name: "Atum", isPrimary: true)
+        let secondary = CaptureDestination(assistantUserID: "@linh:test", roomID: "!linh:test", name: "Linh", isPrimary: false)
+        var failMetaWrites = false
+        let queue = CaptureQueue(root: root, writeMetadata: { data, url in
+            if failMetaWrites { throw SimulatedWriteFailure() }
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        })
+        let activity = FakeActivity()
+        let controller = CaptureController(queue: queue, activity: activity, access: { .ready(owner) },
+                                           initialTarget: { primary },
+                                           microphoneStatus: { .allowed },
+                                           haptic: { _ in },
+                                           makeRecording: { url, _, _ in FakeRecorder(url: url, frames: 48_000) })
+
+        let outcome = await controller.startOrRevealFromApp()
+        XCTAssertEqual(outcome, .started)
+        XCTAssertEqual(controller.displayedDestination, primary)
+
+        failMetaWrites = true
+        XCTAssertFalse(controller.selectDestination(secondary))
+        XCTAssertEqual(controller.displayedDestination, primary)
+        let stored = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(stored.targetAssistantUserID, "@atum:test")
+    }
+
+    func testClearForAccountChangeStopsAndFinalizesUnderOriginalOwner() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let controller = fixture.controller()
+        let outcome = await controller.startOrRevealFromApp()
+        XCTAssertEqual(outcome, .started)
+        let activeID = try XCTUnwrap(controller.recordingID)
+
+        fixture.access = .signedOut
+        controller.clearForAccountChange()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertNil(controller.attention)
+
+        // Allow background finalization task to encode & enqueue under the original owner.
+        for _ in 0..<20 {
+            if let item = try fixture.queue.items(owner: fixture.owner).first(where: { $0.id == activeID }),
+               item.state == .queued {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let stored = try XCTUnwrap(fixture.queue.items(owner: fixture.owner).first { $0.id == activeID })
+        XCTAssertEqual(stored.state, .queued)
+        XCTAssertEqual(stored.owner, fixture.owner)
+        XCTAssertTrue(fixture.queued.isEmpty, "invalidated session must not trigger delivery on the new state")
+        XCTAssertEqual(fixture.activity.cancelled, [activeID])
+    }
+
+    func testCancelSurfacesFailureWhenBothTombstoneAndDeleteFail() async throws {
+        struct SimulatedFullDiskError: Error {}
+        struct SimulatedDeleteError: Error {}
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = CaptureQueue.Owner(account: ShareAccount(userID: "@owner:test", generation: UUID()),
+                                       deviceID: "TEST-DEVICE")
+        var failMetaWrites = false
+        let queue = CaptureQueue(root: root, removeItem: { _ in throw SimulatedDeleteError() }, writeMetadata: { data, url in
+            if failMetaWrites { throw SimulatedFullDiskError() }
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        })
+        let activity = FakeActivity()
+        var haptics: [CaptureController.HapticEvent] = []
+        let controller = CaptureController(queue: queue, activity: activity, access: { .ready(owner) },
+                                           microphoneStatus: { .allowed },
+                                           haptic: { haptics.append($0) },
+                                           makeRecording: { url, _, _ in FakeRecorder(url: url, frames: 48_000) })
+
+        let outcome = await controller.startOrRevealFromApp()
+        XCTAssertEqual(outcome, .started)
+        let activeID = try XCTUnwrap(controller.recordingID)
+
+        failMetaWrites = true
+        await controller.cancel(captureID: activeID)
+        guard case let .completed(capture, phase) = controller.state else {
+            return XCTFail("Expected .completed(.failed) when both tombstone and deletion fail, got \(controller.state)")
+        }
+        XCTAssertEqual(capture.id, activeID)
+        XCTAssertEqual(phase, .failed)
+        XCTAssertTrue(controller.completedHasLocalCopy)
+        XCTAssertFalse(haptics.contains(.cancelled))
+    }
+
     @MainActor
     private final class Fixture {
         let root = captureTestDirectory()

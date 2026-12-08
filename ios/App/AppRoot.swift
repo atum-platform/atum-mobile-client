@@ -205,10 +205,11 @@ struct AppRoot: View {
                     // Finalize (c): it waits for the account's copy (Matrix
                     // account data), so an answer given on another device is
                     // never asked again; after 8 s the device cache decides.
-                    let asksAIConsent = !coversLaunch && AIProviderConsentPolicy.promptsAfterSignIn(
+                    let asksAIConsent = (!coversLaunch && AIProviderConsentPolicy.promptsAfterSignIn(
                         model.aiProviderConsent,
                         dismissedThisSession: aiConsentDismissedAccount == account.matrixUserID,
-                        accountRecordSettled: model.aiProviderConsentSettled)
+                        accountRecordSettled: model.aiProviderConsentSettled))
+                        || model.aiConsentPromptRequested
                     product(account)
                         // ML5: another own device's emoji request, as one quiet banner.
                         .deviceVerificationRequests(
@@ -225,8 +226,11 @@ struct AppRoot: View {
                         }
                         .atumSheet(isPresented: Binding(get: { asksAIConsent }, set: { presented in
                             // Closed without an answer: wait for the next launch.
-                            if !presented, model.aiProviderConsent == nil {
-                                aiConsentDismissedAccount = account.matrixUserID
+                            if !presented {
+                                model.dismissAIProviderConsentPrompt()
+                                if model.aiProviderConsent == nil {
+                                    aiConsentDismissedAccount = account.matrixUserID
+                                }
                             }
                         })) {
                             AIProviderConsentSheet(design: design) { model.setAIProviderConsent($0) }
@@ -1866,6 +1870,12 @@ struct AppRoot: View {
 
     private var captureOverlayRequest: CaptureOverlayAnchor.Request? {
         guard scenePhase != .background, let controller = model.captureController else { return nil }
+        switch model.stage {
+        case .recoveryRequired, .unavailable:
+            return nil
+        case .restoring, .signedOut, .signedIn:
+            break
+        }
         return .init(
             state: controller.state,
             attention: controller.attention,

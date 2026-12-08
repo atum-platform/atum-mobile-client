@@ -60,6 +60,7 @@ final class CaptureController: VoiceCaptureControlling {
         let id: UUID
         let owner: CaptureQueue.Owner
         let startedAt: Date
+        var destination: CaptureDestination? = nil
 
         var endsAt: Date {
             startedAt + Double(VoiceCaptureFormat.maximumMilliseconds) / 1000
@@ -92,6 +93,15 @@ final class CaptureController: VoiceCaptureControlling {
         switch state {
         case let .starting(capture), let .recording(capture): capture
         default: nil
+        }
+    }
+    /// The exact destination committed to the active, saving, or just-completed capture.
+    var displayedDestination: CaptureDestination? {
+        switch state {
+        case let .starting(capture), let .recording(capture), let .saving(capture), let .completed(capture, _):
+            capture.destination
+        case .idle:
+            nil
         }
     }
     var activeCaptureID: UUID? { activeCapture?.id }
@@ -199,12 +209,110 @@ final class CaptureController: VoiceCaptureControlling {
         _ = await startOrRevealFromApp()
     }
 
-    /// Clears stale setup/error banners when the signed-in account changes.
+    /// Persists a new destination for the active capture before updating the
+    /// controller's displayed destination so the chip and queue never diverge.
+    @discardableResult
+    func selectDestination(_ destination: CaptureDestination) -> Bool {
+        switch state {
+        case var .starting(capture):
+            do {
+                try queue.setTarget(id: capture.id, owner: capture.owner,
+                                    assistantUserID: destination.assistantUserID,
+                                    roomID: destination.roomID)
+            } catch {
+                return false
+            }
+            capture.destination = destination
+            state = .starting(capture)
+            return true
+        case var .recording(capture):
+            do {
+                try queue.setTarget(id: capture.id, owner: capture.owner,
+                                    assistantUserID: destination.assistantUserID,
+                                    roomID: destination.roomID)
+            } catch {
+                return false
+            }
+            capture.destination = destination
+            state = .recording(capture)
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Stops any active recorder, finalizes retained audio under its original
+    /// owner, and immediately clears overlay/attention state so an invalidated
+    /// session can never keep recording or cover recovery UI.
     func clearForAccountChange() {
         attention = nil
-        if case .completed = state {
-            state = .idle
-            completedHasLocalCopy = false
+        pendingSystemStop = nil
+        recordingStartedMonotonic = nil
+        audioLevel = 0
+        cutoff?.cancel()
+        cutoff = nil
+        feedback?.cancel()
+        feedback = nil
+        intakeDeadline = nil
+        completedHasLocalCopy = false
+
+        let priorState = state
+        let activeRecorder = recorder
+        recorder = nil
+        activeRecorder?.onLevel = nil
+        let activeActivityID = liveActivityID
+        liveActivityID = nil
+        let work = backgroundWork
+        backgroundWork = nil
+        state = .idle
+
+        switch priorState {
+        case let .recording(capture):
+            let finalizeWork = work ?? CaptureBackgroundWork()
+            try? queue.markEncoding(capture.id)
+            Task { [queue, activity] in
+                if let activeRecorder {
+                    let result = await activeRecorder.stop()
+                    switch result {
+                    case let .encoded(metadata):
+                        if metadata.duration < CaptureQueue.minimumDurationMilliseconds {
+                            try? queue.discardLive(capture.id)
+                        } else if (try? queue.enqueue(capture.id, metadata: metadata)) == nil {
+                            _ = await queue.retryEncoding(capture.id)
+                        }
+                    case .tooShort:
+                        try? queue.discardLive(capture.id)
+                    case .failed:
+                        _ = await queue.retryEncoding(capture.id)
+                    }
+                }
+                if activeActivityID == capture.id {
+                    await activity.cancel(capture.id)
+                }
+                finalizeWork.end()
+            }
+        case let .starting(capture):
+            activeRecorder?.cancel()
+            try? queue.discardLive(capture.id)
+            if activeActivityID == capture.id {
+                Task { [activity] in
+                    await activity.cancel(capture.id)
+                    work?.end()
+                }
+            } else {
+                work?.end()
+            }
+        case let .saving(capture):
+            if activeActivityID == capture.id {
+                Task { [activity] in
+                    await activity.cancel(capture.id)
+                    work?.end()
+                }
+            } else {
+                work?.end()
+            }
+        case .completed, .idle:
+            work?.end()
         }
     }
 
@@ -280,6 +388,17 @@ final class CaptureController: VoiceCaptureControlling {
             }
         }
 
+        guard case let .saving(current) = state, current.id == capture.id else {
+            if liveActivityID == capture.id {
+                liveActivityID = nil
+                await activity.cancel(capture.id)
+            }
+            let work = backgroundWork
+            backgroundWork = nil
+            work?.end()
+            return
+        }
+
         intakeDeadline = deadline
         feedback = Task { [weak self, sleep] in
             do { try await sleep(max(.zero, ContinuousClock.now.duration(to: deadline))) }
@@ -313,10 +432,8 @@ final class CaptureController: VoiceCaptureControlling {
         default:
             return
         }
-        // Win the cancel before awaiting ActivityKit cleanup.
-        state = .idle
+        // Stop recording and attempt durable discard before acknowledging cancel.
         recordingStartedMonotonic = nil
-        completedHasLocalCopy = false
         audioLevel = 0
         pendingSystemStop = nil
         cutoff?.cancel()
@@ -329,6 +446,14 @@ final class CaptureController: VoiceCaptureControlling {
         activeRecorder?.onLevel = nil
         activeRecorder?.cancel()
         try? queue.discardLive(capture.id)
+        guard queue.isDurablyDiscarded(capture.id) else {
+            // Both tombstone write and deletion failed: never falsely dismiss
+            // while live audio remains recoverable on disk.
+            await complete(capture, phase: .failed)
+            return
+        }
+        state = .idle
+        completedHasLocalCopy = false
         haptic(.cancelled)
         Self.logger.debug("Cancelled capture")
         if liveActivityID == capture.id {
@@ -368,12 +493,12 @@ final class CaptureController: VoiceCaptureControlling {
         attention = nil
         completedHasLocalCopy = false
         lastCaptureSource = source
-        let capture = Capture(id: UUID(), owner: owner, startedAt: .now)
+        let target = initialTarget()
+        let capture = Capture(id: UUID(), owner: owner, startedAt: .now, destination: target)
         state = .starting(capture)
         recordingStartedMonotonic = nil
         audioLevel = 0
         liveActivityID = nil
-        let target = initialTarget()
         let url: URL
         do {
             url = try queue.begin(id: capture.id, owner: owner, recordedAt: capture.startedAt,

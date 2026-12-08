@@ -175,15 +175,20 @@ final class CaptureQueue {
     let root: URL
     private let now: () -> Date
     private let removeItem: (URL) throws -> Void
+    private let writeMetadata: (Data, URL) throws -> Void
     private let fm = FileManager.default
     private var live: Set<UUID> = []
     private var recovering: Set<UUID> = []
 
     init(root: URL, now: @escaping () -> Date = Date.init,
-         removeItem: @escaping (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) {
+         removeItem: @escaping (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
+         writeMetadata: @escaping (Data, URL) throws -> Void = {
+             try $0.write(to: $1, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+         }) {
         self.root = root
         self.now = now
         self.removeItem = removeItem
+        self.writeMetadata = writeMetadata
     }
 
     convenience init() throws {
@@ -235,12 +240,30 @@ final class CaptureQueue {
     }
 
     /// Durably marks a live capture as discarded before deleting its directory so
-    /// a failed deletion can never be resurrected or sent on a later launch.
+    /// a failed deletion can never be resurrected or sent on a later launch. If
+    /// writing the tombstone fails (e.g. a full disk), falls back to deleting the
+    /// directory directly and only throws when both fail.
     func discardLive(_ id: UUID) throws {
         guard live.contains(id) else { throw Failure.invalidState }
-        try writeDiscardTombstone(id)
+        do {
+            try writeDiscardTombstone(id)
+        } catch {
+            // Tombstone write failed (e.g. ENOSPC): deleting the directory can
+            // still succeed and erase the recording cleanly.
+            try removeDirectory(id)
+            live.remove(id)
+            return
+        }
         live.remove(id)
         try removeDirectory(id)
+    }
+
+    /// True iff `id` cannot be recovered on relaunch because either its
+    /// directory is gone or its persisted manifest carries `.discarded`.
+    func isDurablyDiscarded(_ id: UUID) -> Bool {
+        let paths = files(id)
+        if !fm.fileExists(atPath: paths.directory.path) { return true }
+        return (try? read(id).state == .discarded) == true
     }
 
     /// Gives a failed live encode one local retry without reporting a crash recovery.
@@ -479,7 +502,7 @@ final class CaptureQueue {
     private func write(_ item: Item) throws {
         let url = files(item.id).metadata
         let data = try JSONEncoder().encode(item)
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try writeMetadata(data, url)
     }
 
     private func allItems() throws -> [Item] {

@@ -105,6 +105,7 @@ final class CaptureDelivery {
     struct AssistantDeliveryOperations {
         let resolveTarget: @MainActor (CaptureQueue.Item) async throws -> TargetResolution
         let admitsAIConsent: @MainActor (String) async -> Bool
+        let consentRevision: @MainActor () -> UInt64
         let checkTranscriptionConsent: @MainActor (CaptureDestination) async throws -> VoiceNoteTranscription.Decision
         let verifyAssistantRoom: @MainActor (CaptureDestination) async throws -> Bool
         let upload: @MainActor (Data, CaptureDestination) async throws -> String
@@ -113,6 +114,30 @@ final class CaptureDelivery {
                                        String, CaptureDestination, Bool, CaptureEventContent,
                                        @MainActor () throws -> Void) async throws -> String
         let reconcile: @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result
+
+        init(
+            resolveTarget: @escaping @MainActor (CaptureQueue.Item) async throws -> TargetResolution,
+            admitsAIConsent: @escaping @MainActor (String) async -> Bool,
+            consentRevision: @escaping @MainActor () -> UInt64 = { 0 },
+            checkTranscriptionConsent: @escaping @MainActor (CaptureDestination) async throws -> VoiceNoteTranscription.Decision,
+            verifyAssistantRoom: @escaping @MainActor (CaptureDestination) async throws -> Bool,
+            upload: @escaping @MainActor (Data, CaptureDestination) async throws -> String,
+            latestEvent: @escaping @MainActor (String) async throws -> String?,
+            sendVoiceNote: @escaping @MainActor (OutgoingVoiceNote, VoiceNoteMatrixSend.Descriptor, VoiceNoteProvider,
+                                                 String, CaptureDestination, Bool, CaptureEventContent,
+                                                 @MainActor () throws -> Void) async throws -> String,
+            reconcile: @escaping @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result
+        ) {
+            self.resolveTarget = resolveTarget
+            self.admitsAIConsent = admitsAIConsent
+            self.consentRevision = consentRevision
+            self.checkTranscriptionConsent = checkTranscriptionConsent
+            self.verifyAssistantRoom = verifyAssistantRoom
+            self.upload = upload
+            self.latestEvent = latestEvent
+            self.sendVoiceNote = sendVoiceNote
+            self.reconcile = reconcile
+        }
     }
 
     private struct Progress: Codable {
@@ -179,6 +204,7 @@ final class CaptureDelivery {
         matrix: LiveMatrixSession,
         resolveTarget: @escaping @MainActor (CaptureQueue.Item) async throws -> TargetResolution,
         admitsAIConsent: @escaping @MainActor (String) async -> Bool,
+        consentRevision: @escaping @MainActor () -> UInt64 = { 0 },
         onTranscriptionConsentAllowed: @escaping @MainActor (CaptureDestination) -> Void = { _ in },
         isCurrent: @escaping NativeDispatchGate
     ) {
@@ -189,6 +215,7 @@ final class CaptureDelivery {
             assistantOperations: AssistantDeliveryOperations(
                 resolveTarget: resolveTarget,
                 admitsAIConsent: admitsAIConsent,
+                consentRevision: consentRevision,
                 checkTranscriptionConsent: { target in
                     let room = try matrix.room(id: target.roomID)
                     let decision = try await matrix.voiceNoteConsent(
@@ -197,7 +224,7 @@ final class CaptureDelivery {
                         confirmed: nil,
                         isCurrent: isCurrent
                     )
-                    if case .allowed = decision {
+                    if case .allowed = decision, isCurrent() {
                         onTranscriptionConsentAllowed(target)
                     }
                     return decision
@@ -329,6 +356,8 @@ final class CaptureDelivery {
             try requireCurrent()
             do {
                 try await deliver(item, using: assistantOperations, syncObservedAt: syncObservedAt)
+            } catch Failure.admission {
+                try requireCurrent()
             } catch {
                 try requireCurrent()
                 try recordFailure(item, error: error)
@@ -462,11 +491,14 @@ final class CaptureDelivery {
         guard progress.roomID == nil || progress.roomID == target.roomID else { throw Failure.roomChanged }
 
         // Enforce the exact same AI provider & per-assistant transcription
-        // consent proofs as composer voice notes before touching upload/send.
+        // consent proofs as composer voice notes, fenced on the locally observed
+        // consent revision at every upload and send boundary.
+        let consentRev = assistantOps.consentRevision()
         guard await assistantOps.admitsAIConsent(target.roomID) else { return }
         try requireCurrent()
+        guard assistantOps.consentRevision() == consentRev else { return }
 
-        let provider: VoiceNoteProvider
+        var provider: VoiceNoteProvider
         switch try await assistantOps.checkTranscriptionConsent(target) {
         case let .allowed(value):
             provider = value
@@ -476,9 +508,11 @@ final class CaptureDelivery {
             throw Failure.roomChanged
         }
         try requireCurrent()
+        guard assistantOps.consentRevision() == consentRev else { return }
 
         let verifiedEncrypted = try await assistantOps.verifyAssistantRoom(target)
         try requireCurrent()
+        guard assistantOps.consentRevision() == consentRev else { return }
         progress.nextAttemptAt = nil
         progress.roomID = target.roomID
         try CaptureProtectedFiles.write(progress, at: file)
@@ -487,6 +521,10 @@ final class CaptureDelivery {
         let note = try Self.note(files: files, metadata: metadata, filename: filename)
         let prepared = try CapturePreparedFiles.loadOrPrepare(note: note, files: files)
         if progress.mxc == nil {
+            guard assistantOps.consentRevision() == consentRev,
+                  await assistantOps.admitsAIConsent(target.roomID) else { return }
+            try requireCurrent()
+            guard assistantOps.consentRevision() == consentRev else { return }
             try queue.updateDelivery(id: item.id, owner: item.owner) { $0.state = .uploading }
             let url = try await assistantOps.upload(prepared.ciphertext, target)
             try requireCurrent()
@@ -502,13 +540,32 @@ final class CaptureDelivery {
             try CaptureProtectedFiles.write(progress, at: file)
         }
         if progress.send.state == .pending {
+            // Re-verify both consents right before submission so a withdrawal
+            // during upload or room verification can never release the send.
+            guard assistantOps.consentRevision() == consentRev,
+                  await assistantOps.admitsAIConsent(target.roomID) else { return }
+            try requireCurrent()
+            guard assistantOps.consentRevision() == consentRev else { return }
+            switch try await assistantOps.checkTranscriptionConsent(target) {
+            case let .allowed(confirmedProvider):
+                provider = confirmedProvider
+            case .required:
+                throw Failure.transcriptionConsentRequired
+            case .unavailable:
+                throw Failure.roomChanged
+            }
+            try requireCurrent()
+            guard assistantOps.consentRevision() == consentRev else { return }
+
             progress.boundary = try await assistantOps.latestEvent(target.roomID)
             try requireCurrent()
+            guard assistantOps.consentRevision() == consentRev else { return }
             let eventID = try await assistantOps.sendVoiceNote(
                 note, prepared.descriptor, provider, url, target, verifiedEncrypted,
                 CaptureEventContent(item: item)
             ) {
                 try self.requireCurrent()
+                guard assistantOps.consentRevision() == consentRev else { throw Failure.admission }
                 try progress.send.submitting(at: self.now())
                 try CaptureProtectedFiles.write(progress, at: file)
             }

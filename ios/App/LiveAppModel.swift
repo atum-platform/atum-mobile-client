@@ -107,6 +107,7 @@ final class LiveAppModel {
     @ObservationIgnored private let captureNotificationStop = CaptureNotificationStop()
     private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
     private(set) var selectedCaptureAssistantUserID: String?
+    private(set) var aiConsentPromptRequested = false
     private var captureStateRevision: UInt64 = 0
     private(set) var captureSetupRequest: UInt64 = 0
     struct CaptureChatRequest: Equatable {
@@ -1302,6 +1303,7 @@ final class LiveAppModel {
             }
             CaptureRegistrationCache.clear(generation: current.installation.generation)
             CapturePrimaryAssistantCache.clear(generation: current.installation.generation)
+            VoiceCaptureTranscriptionConsentCache.clear(for: current.runtime.ticket.session.userID)
             replayPendingOIDCRevocations()
             recoverySavedStore.clear(installationID: current.installation.id)
             context = nil
@@ -8488,9 +8490,11 @@ final class LiveAppModel {
     private func invalidateAppAccount(nextInstallationID: UUID? = nil, preserveChatList: Bool = false) {
         if nextInstallationID == nil || appAccountInstallationID != nil {
             retireCaptureWork()
+            captureController?.clearForAccountChange()
             captureRegistration = nil
             cachedPrimaryCaptureDestination = nil
             selectedCaptureAssistantUserID = nil
+            aiConsentPromptRequested = false
             voiceCaptureSettings = nil
             captureStateRevision &+= 1
         }
@@ -10380,6 +10384,9 @@ final class LiveAppModel {
     }
 
     var selectedCaptureDestination: CaptureDestination? {
+        if let committed = captureController?.displayedDestination {
+            return committed
+        }
         let destinations = captureDestinations
         if let selectedID = selectedCaptureAssistantUserID,
            let match = destinations.first(where: { $0.assistantUserID == selectedID }) {
@@ -10392,15 +10399,10 @@ final class LiveAppModel {
         guard let destination = captureDestinations.first(where: { $0.assistantUserID == assistantUserID }) else {
             return
         }
-        selectedCaptureAssistantUserID = destination.assistantUserID
-        if let active = captureController?.activeCapture {
-            try? captureQueue?.setTarget(
-                id: active.id,
-                owner: active.owner,
-                assistantUserID: destination.assistantUserID,
-                roomID: destination.roomID
-            )
+        if captureController?.activeCapture != nil {
+            guard captureController?.selectDestination(destination) == true else { return }
         }
+        selectedCaptureAssistantUserID = destination.assistantUserID
     }
 
     private func liveCaptureDestinations() -> [CaptureDestination] {
@@ -10516,6 +10518,15 @@ final class LiveAppModel {
         await controller.resumeAfterSetup(attentionID: attentionID)
     }
 
+    func requestAIProviderConsentPrompt() {
+        guard case .signedIn = stage else { return }
+        aiConsentPromptRequested = true
+    }
+
+    func dismissAIProviderConsentPrompt() {
+        aiConsentPromptRequested = false
+    }
+
     func completeCaptureSetupInPlace(attentionID: UUID) async -> Bool {
         guard let owner = currentCaptureOwner, let controller = captureController,
               controller.attention?.id == attentionID, let settings = voiceCaptureSettings else {
@@ -10524,6 +10535,11 @@ final class LiveAppModel {
         syncPrimaryCaptureDestinationCache()
         if captureRosterSettledWithoutCloudAssistant {
             await controller.resumeAfterSetup(attentionID: attentionID)
+            return true
+        }
+        if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
+            controller.dismissAttention()
+            requestAIProviderConsentPrompt()
             return true
         }
         await settings.allowRouting()
@@ -10541,8 +10557,9 @@ final class LiveAppModel {
               session.isCurrent() else {
             throw CancellationError()
         }
-        if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
-            setAIProviderConsent(.allowed)
+        guard AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else {
+            requestAIProviderConsentPrompt()
+            throw VoiceNoteMatrixError.unavailable
         }
         let room = try session.matrix.room(id: destination.roomID)
         let decision = try await session.matrix.voiceNoteConsent(
@@ -10674,12 +10691,17 @@ final class LiveAppModel {
                 guard self.aiProviderConsent == .allowed else { return false }
                 return await self.aiConsentAdmitsDispatch(roomID: roomID)
             },
+            consentRevision: { [weak self] in
+                guard let self else { return 0 }
+                return self.aiConsentRevision
+            },
             onTranscriptionConsentAllowed: { [weak self] destination in
+                guard let self, isCurrent() else { return }
                 VoiceCaptureTranscriptionConsentCache.grant(
                     userID: owner.account.userID,
                     assistantUserID: destination.assistantUserID
                 )
-                self?.captureStateRevision &+= 1
+                self.captureStateRevision &+= 1
             },
             isCurrent: isCurrent
         )
@@ -11223,6 +11245,7 @@ final class LiveAppModel {
                                              updatedAt: Int64(Date().timeIntervalSince1970 * 1_000))
         aiConsentStore.store(record, accountID: account.matrixUserID)
         aiConsentSettledAccount = account.matrixUserID
+        aiConsentPromptRequested = false
         aiConsentRevision &+= 1
         LiveFlowLog.session(.aiProviderConsent, outcome: choice.rawValue)
         aiConsentInputsChanged(answerChanged: true)
