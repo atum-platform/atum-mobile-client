@@ -47,6 +47,7 @@ struct AccountPlanPoll {
 
     func follow(_ request: AccountPlanConnectRequest,
                 onReadiness: @MainActor (WorkPlanReadiness) -> Void = { _ in },
+                onRegistry: @MainActor (AccountConnections) -> Void = { _ in },
                 latestReadiness: @MainActor (WorkPlanReadiness?) -> WorkPlanReadiness? = { $0 },
                 onLanded: @MainActor (AccountPlanLanding) -> Bool) async -> Bool {
         guard isCurrent(), !Task.isCancelled else { return false }
@@ -58,6 +59,7 @@ struct AccountPlanPoll {
         let observedReady = AccountConnectionsView.connectLanded(result.snapshot, plan: request.plan)
         let registry = await registryRead
         guard isCurrent(), !Task.isCancelled else { return false }
+        if let registry { onRegistry(registry) }
         let latest = latestReadiness(result.snapshot)
         let stillReady = AccountConnectionsView.connectLanded(latest, plan: request.plan)
         switch result {
@@ -624,6 +626,10 @@ struct AccountPlanConnectSheet: View {
     let request: AccountPlanConnectRequest
     /// Makes the poll once, when the sheet first follows; nil: no follow.
     let makePoll: AccountPlanPollFactory?
+    /// REQ-NF4B-COMPANION-BRIDGES-01: on a verified zero-Mac account the sheet
+    /// says where to connect and hands over the Mac app link; otherwise the
+    /// existing "Open Atum on your Mac" line.
+    var macPresence: MacPairingPresence = .unknown
     let followPoll: @MainActor (AccountPlanPoll, AccountPlanConnectRequest, @MainActor () -> Void) async -> Bool
 
     @Environment(\.dismiss) private var dismiss
@@ -659,6 +665,18 @@ struct AccountPlanConnectSheet: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("connections.sheet.done")
                 .transition(.opacity)
+            } else if macPresence == .confirmedNone {
+                VStack(spacing: design.kit.space(.s3)) {
+                    Text(CompanionBridgeText.text(design, .modelPickerPlanBody, plan: plan.productName))
+                        .font(.body)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("connections.sheet.companion-bridge.body")
+                    MacCompanionBridgeActions(design: design, surface: .planSheet)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("connections.sheet.companion-bridge")
             } else {
                 Text(words(AccountConnectionsCopy.needsMac))
                     .font(.body)

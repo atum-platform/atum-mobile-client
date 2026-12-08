@@ -479,7 +479,8 @@ struct AssistantCard: View {
             NavigationStack {
                 if let routines {
                     AssistantRoutinesView(design: design, assistantName: displayName,
-                                          actions: routines)
+                                          actions: routines,
+                                          showsMacCompanionBridge: showsRoutinesMacBridge)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button(copy.text(.done)) { routinesPresented = false }
@@ -1186,6 +1187,12 @@ struct AssistantCard: View {
             .disabled(!aiConsentAllowed)
             .accessibilityIdentifier("assistant.card.model")
         }
+    }
+
+    /// Surface 2: verified zero Macs and no cloud plan that can run a routine.
+    private var showsRoutinesMacBridge: Bool {
+        guard let store = modelDestinations?.bootstrapStore else { return false }
+        return store.macPairingPresence == .confirmedNone && !store.hasRoutineSubscription
     }
 
     private var modelBootstrapEntry: LiveModelBootstrapStore.AgentEntry? {

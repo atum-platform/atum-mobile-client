@@ -176,6 +176,10 @@ struct WorkConsentCard: View {
     let design: LiveDesign
     let notice: WorkConsentNotice
     let actions: WorkConsentActions
+    /// Reports whether the consent card currently claims the single composer
+    /// card slot (`true` while checking, visible, or showing its confirmation
+    /// beat; `false` once `.gone`).
+    var onSlotOccupiedChanged: (@MainActor (Bool) -> Void)? = nil
 
     private enum Visibility { case checking, shown, gone }
 
@@ -194,6 +198,9 @@ struct WorkConsentCard: View {
             if visibility == .shown { card.motionTransition(.move(edge: .bottom).combined(with: .opacity)) }
         }
         .task(id: notice.eventID) { await check() }
+        .onChange(of: visibility, initial: true) { _, next in
+            onSlotOccupiedChanged?(next != .gone)
+        }
     }
 
     private var card: some View {

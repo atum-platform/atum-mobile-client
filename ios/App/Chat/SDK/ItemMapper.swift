@@ -109,8 +109,14 @@ final class ItemMapper {
             content.kind == .notice && content.body.isEmpty ? WorkConsentPrompt.parse(json: originalJSON) : nil,
             sender: event.sender, isOwn: event.isOwn
         )
+        // REQ-NF4B-COMPANION-BRIDGES-01: a "needs Atum on your Mac" notice,
+        // admitted by the same fence as the Work consent notice.
+        let macCompanionMapping = room.context.macCompanionMapping(
+            content.kind == .notice && content.body.isEmpty ? MacCompanionBridgePrompt.parse(json: originalJSON) : nil,
+            sender: event.sender, isOwn: event.isOwn
+        )
         let hiddenFromTranscript = hiddenPlaintext || hiddenWorkProtocol || hiddenFirstRunGreeting
-            || consentMapping.hidden
+            || consentMapping.hidden || macCompanionMapping.hidden
         let media = hiddenFromTranscript ? nil : ChatMedia.fromTimelineContent(event.content)
         let kind: ChatItem.Kind = hiddenFromTranscript ? .roomState : Self.presentationKind(content.kind, media: media)
         let sender = event.sender
@@ -171,6 +177,7 @@ final class ItemMapper {
         }
         // The projection folds it away; the chat shows its card above the composer.
         item.workConsentPrompt = consentMapping.prompt
+        item.macCompanionPrompt = macCompanionMapping.prompt
         if room.context.showsGroupThreads, !hiddenFromTranscript,
            case let .msgLike(message) = event.content, case .message = message.kind {
             if message.threadRoot == nil {

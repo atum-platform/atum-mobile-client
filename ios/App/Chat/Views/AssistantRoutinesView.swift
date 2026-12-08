@@ -64,6 +64,10 @@ struct AssistantRoutinesView: View {
     let design: LiveDesign
     let assistantName: String
     let actions: AssistantRoutineActions
+    /// REQ-NF4B-COMPANION-BRIDGES-01 Surface 2: a verified zero-Mac account with
+    /// no cloud plan for routines sees one calm card offering the Mac app. It
+    /// never blocks drafting or editing and leaves the moment a Mac pairs.
+    var showsMacCompanionBridge = false
 
     @State private var snapshot: AgentRoutinesSnapshot?
     @State private var loading = false
@@ -107,6 +111,12 @@ struct AssistantRoutinesView: View {
                                 .listRowInsets(EdgeInsets())
                                 .listRowBackground(Color.clear)
                         }
+                    } else if showsMacCompanionBridge {
+                        Section {
+                            MacCompanionBridgeCard(design: design, surface: .routines, inList: true)
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color.clear)
+                        }
                     }
                     if snapshot.legacyState == .unknown {
                         // Desktop says only "Getting ready…" here (`routinePreparing`).
@@ -136,6 +146,7 @@ struct AssistantRoutinesView: View {
                                     AssistantRoutineEditor(
                                         design: design, actions: actions, routine: nil,
                                         seedInstruction: cardCopy.polish(.routineSuggestBriefInstruction),
+                                        showsMacCompanionBridge: showsMacCompanionBridge,
                                         onChanged: apply)
                                 } label: {
                                     Text(cardCopy.polish(.routineSuggestBrief))
@@ -155,6 +166,7 @@ struct AssistantRoutinesView: View {
                                 } else {
                                     NavigationLink {
                                         AssistantRoutineEditor(design: design, actions: actions, routine: routine,
+                                                               showsMacCompanionBridge: showsMacCompanionBridge,
                                                                onChanged: apply)
                                     } label: {
                                         routineRow(routine)
@@ -200,6 +212,7 @@ struct AssistantRoutinesView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     NavigationLink {
                         AssistantRoutineEditor(design: design, actions: actions, routine: nil,
+                                               showsMacCompanionBridge: showsMacCompanionBridge,
                                                onChanged: apply)
                     } label: {
                         atum.barIcon(.plus)
@@ -312,6 +325,7 @@ struct AssistantRoutinesView: View {
 private struct AssistantRoutineEditor: View {
     let design: LiveDesign
     let actions: AssistantRoutineActions
+    let showsMacCompanionBridge: Bool
     let onChanged: (AgentRoutinesSnapshot) -> Void
 
     @State private var base: AgentRoutine?
@@ -358,8 +372,11 @@ private struct AssistantRoutineEditor: View {
 
     init(design: LiveDesign, actions: AssistantRoutineActions, routine: AgentRoutine?,
          seedInstruction: String? = nil,
+         showsMacCompanionBridge: Bool = false,
          onChanged: @escaping (AgentRoutinesSnapshot) -> Void) {
-        self.design = design; self.actions = actions; self.onChanged = onChanged
+        self.design = design; self.actions = actions
+        self.showsMacCompanionBridge = showsMacCompanionBridge
+        self.onChanged = onChanged
         _base = State(initialValue: routine)
         _title = State(initialValue: routine?.title ?? "")
         _instruction = State(initialValue: routine?.instruction ?? seedInstruction ?? "")
@@ -449,6 +466,13 @@ private struct AssistantRoutineEditor: View {
                 }
                 .disabled(!aiConsentAllowed)
                 .accessibilityIdentifier("assistant.routine.enabled")
+            }
+            if aiConsentAllowed, enabled, showsMacCompanionBridge {
+                Section {
+                    MacCompanionBridgeCard(design: design, surface: .routines, inList: true)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
             }
             Section { status }
             if let base {

@@ -75,7 +75,8 @@ public enum RowPreview {
             let redactedJSON: String?
             /// An agent-turns/1.7 fallback notice (`ChatSubscriptionFallback.parse`
             /// accepted its raw content) or a Work consent notice
-            /// (`WorkConsentPrompt.parse`): never a row in the chat, so never
+            /// (`WorkConsentPrompt.parse`) or a Mac companion notice
+            /// (`MacCompanionBridgePrompt.parse`): never a row in the chat, so never
             /// the roster's second line either.
             let fallbackNotice: Bool
             let workProtocolHidden: Bool
@@ -97,7 +98,8 @@ public enum RowPreview {
                           redactedJSON: preview.content == .redacted ? originalJSON : nil,
                           fallbackNotice: preview.mayBeFallbackNotice
                               && (ChatSubscriptionFallback.parse(json: originalJSON) != nil
-                                  || WorkConsentPrompt.parse(json: originalJSON) != nil),
+                                  || WorkConsentPrompt.parse(json: originalJSON) != nil
+                                  || MacCompanionBridgePrompt.parse(json: originalJSON) != nil),
                           workProtocolHidden: WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
                               || WorkProtocolFilter.isHiddenFirstRunGreetingSeed(json: originalJSON,
                                                                                  isOwn: preview.isOwn),

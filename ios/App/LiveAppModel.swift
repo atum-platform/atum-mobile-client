@@ -608,6 +608,13 @@ final class LiveAppModel {
     @ObservationIgnored private var modelDestinations = [NativeID: ManagedModelPickerState<ManagedModelDestinationSnapshot>]()
     @ObservationIgnored private let workModelPickers = NSHashTable<PhoneModelPickerWorkSelection>.weakObjects()
     private let modelBootstrapStore = LiveModelBootstrapStore()
+    /// REQ-NF4B-COMPANION-BRIDGES-01: whether this account has a Mac linked,
+    /// from the shared, account-scoped bootstrap store (`.unknown` until a
+    /// complete, verified read or while offline; `.unknown` again after
+    /// sign-out or a switch; `.paired` always wins).
+    var macPairingPresence: MacPairingPresence {
+        modelBootstrapStore.macPairingPresence(isOffline: accountConnection != .ready)
+    }
     private let assistantProjections = LiveAssistantProjections()
 
     private func configureModelBootstrapStore(client: NativeDomainClient, accountID: String) {
@@ -7297,6 +7304,7 @@ final class LiveAppModel {
         }
         matrix.onSyncHealthChanged = { [weak self, weak matrix] healthy in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
+            self.modelBootstrapStore.isOffline = !healthy
             if !healthy {
                 self.firstRunVerifiedRoomID = nil
                 self.firstRunVerificationEpoch &+= 1
