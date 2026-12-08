@@ -40,6 +40,8 @@ struct TimelinePublication: Sendable {
     /// The latest admitted Work consent notice in the raw buffer (the
     /// projection folds it out of the rows), for the card above the composer.
     var workConsentNotice: WorkConsentNotice? = nil
+    /// The latest admitted Mac companion notice, for its card (Surface 3).
+    var macCompanionNotice: MacCompanionBridgeNotice? = nil
 }
 
 struct ParsedBody: Equatable, Sendable {
@@ -209,7 +211,9 @@ actor TimelinePipeline {
                                    agentScreenAskEventID: ask, companyTurnScope: context.companyTurnScope,
                                    mappedSenderIDs: mappedSenderIDs,
                                    workConsentNotice: WorkConsentNotice.latest(projector.buffer.items,
-                                                                               context: context))
+                                                                               context: context),
+                                   macCompanionNotice: MacCompanionBridgeNotice.latest(projector.buffer.items,
+                                                                                       context: context))
     }
 
     private static func rendersMarkdown(_ kind: ChatItem.Kind) -> Bool {

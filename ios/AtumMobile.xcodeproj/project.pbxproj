@@ -270,6 +270,7 @@
 		7CD8B3941C5C9F8C07A58968 /* PhoneModelPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4791811ED8DA6CB94C011D8A /* PhoneModelPicker.swift */; };
 		7D3177E6F6533D48CC0E2F44 /* CaptureQueuedCategory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 875532C7B16C0E6683EB2C13 /* CaptureQueuedCategory.swift */; };
 		7DD12F84B4F2F60F5C1692C1 /* VoiceNotePlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDB30859478572C0B88E3C0D /* VoiceNotePlayback.swift */; };
+		7ED28E22C06C726B79A674E3 /* MacCompanionBridgeCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 335CBCB815A22FB62A5E9EB7 /* MacCompanionBridgeCard.swift */; };
 		7F91E181BBB5C10B51F6A71F /* RoomLinkPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB68F056FF4002E024A4EA13 /* RoomLinkPreviews.swift */; };
 		7FB69CB646AC9CCCCF7C92B1 /* MatrixNotificationFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ABFEA9787AB744B84CE1D1D /* MatrixNotificationFetcher.swift */; };
 		8006AEFC9D98E24089291A9D /* RoomListController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8031B605D7ED80E40783E0CD /* RoomListController.swift */; };
@@ -712,6 +713,7 @@
 		32CD6CB969893D038EC87A64 /* VoiceNoteUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteUITests.swift; sourceTree = "<group>"; };
 		3321C10CB12E085D9D92FF11 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		335569E8FE2821CC21B60D49 /* LiveRosterRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveRosterRows.swift; sourceTree = "<group>"; };
+		335CBCB815A22FB62A5E9EB7 /* MacCompanionBridgeCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCompanionBridgeCard.swift; sourceTree = "<group>"; };
 		345DE1D02FCE374D12AD9257 /* RoomThreadsMatrix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomThreadsMatrix.swift; sourceTree = "<group>"; };
 		3553821F25D476C4DB869723 /* ComposerDictationCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerDictationCopy.swift; sourceTree = "<group>"; };
 		3680C4853A6454B341ABC067 /* TranscriptUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptUITests.swift; sourceTree = "<group>"; };
@@ -2019,6 +2021,7 @@
 			children = (
 				1C6E94B50888B8A7A9DB23EB /* FirstRunCards.swift */,
 				982200125D77989D55CF5ADD /* FirstRunRuntime.swift */,
+				335CBCB815A22FB62A5E9EB7 /* MacCompanionBridgeCard.swift */,
 			);
 			path = Onboarding;
 			sourceTree = "<group>";
@@ -2899,6 +2902,7 @@
 				FC219E4BB30D60BB21ED7F2D /* FailedSendSheet.swift in Sources */,
 				93F9E550C1EF155FED22E640 /* FirstRunCards.swift in Sources */,
 				ECCCB25B52E7DFD913BDB762 /* FirstRunRuntime.swift in Sources */,
+				7ED28E22C06C726B79A674E3 /* MacCompanionBridgeCard.swift in Sources */,
 				F12B09E80C80CAA1C5DDE1F1 /* ForwardPicker.swift in Sources */,
 				9D4767EA28C5D6CDA2F9C93E /* FounderRavenAvatar.swift in Sources */,
 				FEFA14C3B23FE1F0AB336113 /* GroupThreadViews.swift in Sources */,
@@ -3460,7 +3464,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.0.8;
+				MARKETING_VERSION = 1.0.9;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -3544,7 +3548,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.0.8;
+				MARKETING_VERSION = 1.0.9;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

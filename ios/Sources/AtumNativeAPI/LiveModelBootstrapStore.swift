@@ -397,7 +397,9 @@ public final class LiveModelBootstrapStore {
     @ObservationIgnored private var onWorkSelectionSaved: (@MainActor (NativeID, WorkModelSelectionSnapshot, @escaping NativeDispatchGate) -> Void)?
     @ObservationIgnored private var accountLoadedAt: ContinuousClock.Instant?
     @ObservationIgnored private var planMachinesLoadedAt: [AccountPlan: ContinuousClock.Instant] = [:]
-    @ObservationIgnored private var degradedAccountPlans: Set<AccountPlan> = []
+    public private(set) var degradedAccountPlans: Set<AccountPlan> = []
+    public var isOffline: Bool = false
+    public private(set) var isPairingReadInFlight: Bool = false
     @ObservationIgnored private var bootstrapValidators: [BootstrapScopeKey: BootstrapCacheValidator] = [:]
     @ObservationIgnored private var bootstrapEndpointUnsupported = false
     @ObservationIgnored private var accountEpoch: UInt64 = 0
@@ -412,6 +414,7 @@ public final class LiveModelBootstrapStore {
     @ObservationIgnored private var inFlightAccountTask: TrackedTask<Void>?
     @ObservationIgnored private var inFlightAccountOnlyTask: TrackedTask<Void>?
     @ObservationIgnored private var inFlightPlanMachineTasks: [AccountPlan: TrackedTask<[WorkPlanMachine]?>] = [:]
+    @ObservationIgnored private var inFlightConsolidatedAccountReads: Set<UUID> = []
     @ObservationIgnored private var agentRetryTasks: [NativeID: TrackedTask<Void>] = [:]
     @ObservationIgnored private var accountRetryTask: TrackedTask<Void>?
     /// Active room/presentation lease tokens per agent. Once an agent has opted
@@ -504,12 +507,15 @@ public final class LiveModelBootstrapStore {
         inFlightAccountOnlyTask = nil
         for task in inFlightPlanMachineTasks.values { task.task.cancel() }
         inFlightPlanMachineTasks.removeAll()
+        inFlightConsolidatedAccountReads.removeAll()
+        syncPairingReadInFlight()
         for picker in workPickers.values { picker.retire() }
         workPickers.removeAll()
         accountState.retire()
         accountLoadedAt = nil
         planMachinesLoadedAt.removeAll()
         degradedAccountPlans.removeAll()
+        isOffline = false
         accountPlanMachines.removeAll()
         accountPlanMachineStates.removeAll()
         bootstrapValidators.removeAll()
@@ -542,6 +548,30 @@ public final class LiveModelBootstrapStore {
     }
 
     // MARK: - Synchronous Inspection (0 ms Frame-0 Hydration)
+
+    /// The bound account session is still the current one (`MacPairingPresence`).
+    var isBoundScopeCurrent: Bool { isScopeCurrent() }
+    var isWorkReadsAllowed: Bool { allowsWorkReads() }
+
+    private func syncPairingReadInFlight() {
+        isPairingReadInFlight = inFlightAccountTask != nil
+            || inFlightAccountOnlyTask != nil
+            || !inFlightPlanMachineTasks.isEmpty
+            || !inFlightConsolidatedAccountReads.isEmpty
+    }
+
+    private func beginConsolidatedAccountRead() -> UUID {
+        let token = UUID()
+        inFlightConsolidatedAccountReads.insert(token)
+        syncPairingReadInFlight()
+        return token
+    }
+
+    private func endConsolidatedAccountRead(_ token: UUID?) {
+        guard let token else { return }
+        inFlightConsolidatedAccountReads.remove(token)
+        syncPairingReadInFlight()
+    }
 
     public func entry(for agentPrincipal: NativeID) -> AgentEntry? {
         guard isScopeCurrent() else { return nil }
@@ -802,6 +832,7 @@ public final class LiveModelBootstrapStore {
             defer {
                 if self.scopeGeneration == generation, self.inFlightAccountTask?.id == taskID {
                     self.inFlightAccountTask = nil
+                    self.syncPairingReadInFlight()
                 }
             }
             if let fetch = transport.fetchBootstrap, !self.bootstrapEndpointUnsupported || force {
@@ -860,6 +891,7 @@ public final class LiveModelBootstrapStore {
             }
         }
         inFlightAccountTask = TrackedTask(id: taskID, task: task)
+        syncPairingReadInFlight()
         await task.value
     }
 
@@ -932,15 +964,19 @@ public final class LiveModelBootstrapStore {
                 let scopeKey = BootstrapScopeKey(principals: [agentPrincipal], includeAccount: includeAccount)
                 let validator = (!force && self.entries[agentPrincipal]?.loadedAt != nil)
                     ? self.bootstrapValidators[scopeKey] : nil
-                let outcome: ModelBootstrapFetchOutcome? = await budget.withinConsolidated {
-                    try? await fetch(
-                        [agentPrincipal],
-                        includeAccount,
-                        validator?.snapshotRevision,
-                        validator?.etag,
-                        current
-                    )
-                } ?? nil
+                let consolidatedToken = includeAccount ? self.beginConsolidatedAccountRead() : nil
+                let outcome: ModelBootstrapFetchOutcome? = await {
+                    defer { self.endConsolidatedAccountRead(consolidatedToken) }
+                    return await budget.withinConsolidated {
+                        try? await fetch(
+                            [agentPrincipal],
+                            includeAccount,
+                            validator?.snapshotRevision,
+                            validator?.etag,
+                            current
+                        )
+                    } ?? nil
+                }()
                 guard current(), !Task.isCancelled else { return AgentEntry() }
                 if let outcome {
                     switch outcome {
@@ -1359,9 +1395,13 @@ public final class LiveModelBootstrapStore {
         guard !missingPlans.isEmpty, workCurrent(), !Task.isCancelled else { return }
 
         let accountScopeKey = BootstrapScopeKey(principals: [agentPrincipal], includeAccount: true)
-        let refreshOutcome: ModelBootstrapFetchOutcome? = await budget.withinSource {
-            try? await fetch([agentPrincipal], true, nil, nil, isCurrent)
-        } ?? nil
+        let consolidatedToken = beginConsolidatedAccountRead()
+        let refreshOutcome: ModelBootstrapFetchOutcome? = await {
+            defer { self.endConsolidatedAccountRead(consolidatedToken) }
+            return await budget.withinSource {
+                try? await fetch([agentPrincipal], true, nil, nil, isCurrent)
+            } ?? nil
+        }()
         guard isCurrent(), workCurrent(), !Task.isCancelled else { return }
         if case let .batch(accountBatch)? = refreshOutcome {
             if accountBatch.etag != nil || accountBatch.snapshotRevision != nil {
@@ -1485,6 +1525,7 @@ public final class LiveModelBootstrapStore {
                 if self.scopeGeneration == generation,
                    self.inFlightPlanMachineTasks[plan]?.id == taskID {
                     self.inFlightPlanMachineTasks[plan] = nil
+                    self.syncPairingReadInFlight()
                 }
             }
             let answer = await budget.withinSource {
@@ -1509,6 +1550,7 @@ public final class LiveModelBootstrapStore {
             return answer
         }
         inFlightPlanMachineTasks[plan] = TrackedTask(id: taskID, task: task)
+        syncPairingReadInFlight()
         return await task.value
     }
 
@@ -1609,6 +1651,8 @@ public final class LiveModelBootstrapStore {
         inFlightAccountOnlyTask = nil
         for task in inFlightPlanMachineTasks.values { task.task.cancel() }
         inFlightPlanMachineTasks.removeAll()
+        inFlightConsolidatedAccountReads.removeAll()
+        syncPairingReadInFlight()
         for task in inFlightAgentTasks.values { task.task.cancel() }
         inFlightAgentTasks.removeAll()
         for task in inFlightWorkSelectionTasks.values { task.task.cancel() }
@@ -1832,6 +1876,8 @@ public final class LiveModelBootstrapStore {
         inFlightAccountOnlyTask = nil
         for task in inFlightPlanMachineTasks.values { task.task.cancel() }
         inFlightPlanMachineTasks.removeAll()
+        inFlightConsolidatedAccountReads.removeAll()
+        syncPairingReadInFlight()
         for picker in workPickers.values { picker.retire() }
         workPickers.removeAll()
         accountState.retire()
@@ -1841,6 +1887,7 @@ public final class LiveModelBootstrapStore {
         accountLoadedAt = nil
         planMachinesLoadedAt.removeAll()
         degradedAccountPlans.removeAll()
+        isOffline = false
         bootstrapValidators.removeAll()
         bootstrapEndpointUnsupported = false
         accountEpoch &+= 1
@@ -1872,6 +1919,7 @@ public final class LiveModelBootstrapStore {
             defer {
                 if self.scopeGeneration == generation, self.inFlightAccountOnlyTask?.id == taskID {
                     self.inFlightAccountOnlyTask = nil
+                    self.syncPairingReadInFlight()
                 }
             }
             let reads = transport.readAccount()
@@ -1887,6 +1935,7 @@ public final class LiveModelBootstrapStore {
             }
         }
         inFlightAccountOnlyTask = TrackedTask(id: taskID, task: task)
+        syncPairingReadInFlight()
         await task.value
     }
 

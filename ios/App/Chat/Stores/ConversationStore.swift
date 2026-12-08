@@ -227,6 +227,13 @@ final class LiveConversationStore: ConversationStore {
         guard agentUserIDs.count == 1 else { return nil }
         return ChatSubscriptionFallback.latestAnswer(snapshot.rows.lazy.map(\.item), agent: agentUserIDs.first)
     }
+    /// Surface 4: my first question has a finished answer from this chat's one
+    /// assistant and it is no longer working (`FirstWinCompanionBridgePolicy`).
+    var hasCompletedFirstAssistantReply: Bool {
+        guard agentUserIDs.count == 1 else { return false }
+        return FirstWinCompanionBridgePolicy.hasCompletedFirstReply(snapshot.rows.lazy.map(\.item),
+                                                                    agent: agentUserIDs.first)
+    }
     /// The owner's activity switch (§9.1); changes while the chat is open.
     private(set) var shareActivity: Bool
 
@@ -237,6 +244,9 @@ final class LiveConversationStore: ConversationStore {
     /// The latest Work consent notice from this private chat's own assistant
     /// (`WorkConsentNotice.latest`), for the card above the composer.
     private(set) var workConsentNotice: WorkConsentNotice?
+    /// The latest "needs Atum on your Mac" notice from this private chat's own
+    /// assistant (`MacCompanionBridgeNotice.latest`), for the bridge card.
+    private(set) var macCompanionNotice: MacCompanionBridgeNotice?
     private(set) var channelTurnRefreshRevision: UInt64 = 0
     @ObservationIgnored private var channelTurnRefresh = CompanyTurnBindingRefresh()
     /// Set only when its state or pill changes (`publishFollow()`).
@@ -1120,6 +1130,7 @@ final class LiveConversationStore: ConversationStore {
         agentScreenAskEventID = nil
         // A reclassified room re-reads its notice; a stale card never survives.
         workConsentNotice = nil
+        macCompanionNotice = nil
         generation &+= 1
         encryptionRefresh?.cancel()
         encryptionRefresh = nil
@@ -1213,6 +1224,9 @@ final class LiveConversationStore: ConversationStore {
         }
         if workConsentNotice != publication.workConsentNotice {
             workConsentNotice = publication.workConsentNotice
+        }
+        if macCompanionNotice != publication.macCompanionNotice {
+            macCompanionNotice = publication.macCompanionNotice
         }
         identityAliases = publication.echoAliases
         mappedSenderIDs = publication.mappedSenderIDs

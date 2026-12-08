@@ -73,6 +73,10 @@ struct PhoneModelPickerList: View {
     /// Makes the connect sheet's registry poll when it opens (bound to that
     /// account session; it never rotates the grant).
     let makeConnectionsPoll: AccountPlanPollFactory?
+    /// REQ-NF4B-COMPANION-BRIDGES-01 Surface 1: on a verified zero-Mac account
+    /// the picker offers the Mac app (`MacCompanionBridgeCard`) and the connect
+    /// sheet says where to connect; anything else draws no bridge.
+    let macPresence: MacPairingPresence
     /// The sheet saw a plan land: the picker takes that registry, so the
     /// plan's Connect entry goes away.
     let onConnectionsChanged: @MainActor (AccountConnections) -> Void
@@ -134,6 +138,7 @@ struct PhoneModelPickerList: View {
          planConnects: [AccountPlan] = [],
          planSignInAgain: Set<AccountPlan> = [],
          makeConnectionsPoll: AccountPlanPollFactory? = nil,
+         macPresence: MacPairingPresence = .unknown,
          onConnectionsChanged: @escaping @MainActor (AccountConnections) -> Void = { _ in },
          destinationStatus: PhoneModelPickerStatus? = nil,
          providerStatuses: [PhoneModelPickerStatus] = [],
@@ -163,6 +168,7 @@ struct PhoneModelPickerList: View {
         self.planConnects = planConnects
         self.planSignInAgain = planSignInAgain
         self.makeConnectionsPoll = makeConnectionsPoll
+        self.macPresence = macPresence
         self.onConnectionsChanged = onConnectionsChanged
         self.select = select
         self.preferenceStore = preferenceStore
@@ -209,6 +215,7 @@ struct PhoneModelPickerList: View {
             if let switchBack {
                 backToAtumSection(switchBack)
             }
+            macCompanionBridgeSection
             if !planConnects.isEmpty, !browsing {
                 planConnectSection
             }
@@ -250,8 +257,9 @@ struct PhoneModelPickerList: View {
         .onChange(of: failedStatuses, initial: true) { _, next in announceFailures(next) }
         .atumSheet(item: $connecting) { request in
             AccountPlanConnectSheet(design: design, request: request,
-                                    makePoll: request.handoff ? nil : makeConnectionsPoll) { poll, request, announce in
-                await poll.follow(request) { landing in
+                                    makePoll: request.handoff ? nil : makeConnectionsPoll,
+                                    macPresence: macPresence) { poll, request, announce in
+                await poll.follow(request, onRegistry: onConnectionsChanged) { landing in
                     if let registry = landing.registry { onConnectionsChanged(registry) }
                     announce()
                     return true
@@ -918,6 +926,20 @@ struct PhoneModelPickerList: View {
         .frame(minHeight: design.kit.phoneControlHeight(.regular))
         .listRowBackground(atum.color(.cell, scheme: scheme))
     }
+
+    /// Surface 1: the Mac app for a verified zero-Mac account, above the plans'
+    /// Connect rows. Split out of `body` for the type checker.
+    @ViewBuilder private var macCompanionBridgeSection: some View {
+        if showsMacCompanionBridge {
+            Section {
+                MacCompanionBridgeCard(design: design, surface: .modelPicker, inList: true)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+        }
+    }
+
+    private var showsMacCompanionBridge: Bool { macPresence == .confirmedNone && !browsing }
 
     /// Desktop's Connect state for a plan with nothing to pick: the plan's
     /// mark, one line, one Connect. T3 has no such row; it stays under the
