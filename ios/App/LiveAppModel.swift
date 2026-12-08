@@ -10780,7 +10780,7 @@ final class LiveAppModel {
     func handleQueuedCapture(
         id: UUID,
         owner: CaptureQueue.Owner,
-        scheduleDelivery: (Date?) -> Void = LiveCaptureRuntime.scheduleDelivery
+        scheduleDelivery: @MainActor (Date?) -> Void = LiveCaptureRuntime.scheduleDelivery
     ) {
         if let session = captureSession, session.owner == owner {
             session.captureAwaitingIntake = id
