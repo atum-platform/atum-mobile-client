@@ -768,6 +768,10 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
     /// are held in every room (`LinkPolicy.isAppCommerceLink`); a malformed
     /// value is dropped and never invalidates the manifest.
     public let webOrigin: URL?
+    /// Bot API 1.3 `starter_chips` (present only for the
+    /// `Atum-App-Chips-Profile` negotiation). An invalid list is dropped
+    /// (empty) and never invalidates the manifest; absent is empty.
+    public let starterChips: [AppStarterChip]
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
@@ -786,6 +790,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         look = descriptor.look
         routes = manifest.routes
         supportsLaunch = manifest.supportsLaunch
+        starterChips = manifest.starterChips
         guard routes.count <= 32, Set(routes.map(\.id)).count == routes.count,
               supportsLaunch || routes.allSatisfy({ $0.session == .none }) else {
             throw ContractViolation.invariant
@@ -799,8 +804,10 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
 
     /// For tests and scripted hosts: a workspace built from typed parts.
     public init(slug: String, appVersionID: AppCatalogID, routes: [Route],
-                supportsLaunch: Bool, panel: AppPanelDeclaration? = nil, webOrigin: URL? = nil) {
+                supportsLaunch: Bool, panel: AppPanelDeclaration? = nil, webOrigin: URL? = nil,
+                starterChips: [AppStarterChip] = []) {
         self.slug = slug
+        self.starterChips = starterChips
         self.appVersionID = appVersionID
         self.routes = routes
         self.supportsLaunch = supportsLaunch
@@ -856,6 +863,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         let routes: [Route]
         let supportsLaunch: Bool
         let intakeProfile: String?
+        let starterChips: [AppStarterChip]
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
             guard try c.value("profile", as: String.self) == "atum.remote-app-manifest/1" else {
@@ -867,6 +875,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
             routes = try c.value("routes")
             supportsLaunch = !(try c.decodeNil(forKey: Field("launch")))
             intakeProfile = try c.optional("intake_profile")
+            starterChips = c.lossyNullable("starter_chips", as: AppStarterChipList.self)?.chips ?? []
         }
     }
 

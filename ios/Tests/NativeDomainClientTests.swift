@@ -4654,3 +4654,87 @@ extension NativeDomainClientTests {
         }
     }
 }
+
+// MARK: Bot API 1.3 composer chips (`atum.chat-chips/1`)
+
+extension NativeDomainClientTests {
+    func testWorkspaceReadNegotiatesChatChipsAndDecodesStarterChips() async throws {
+        NativeDomainProtocol.state.handler = { request in
+            guard request.url?.path == "/api/matrix/v1/apps/sample-app/manifest" else { return .init(status: 500) }
+            return .json(AppBotChatChipsTests.workspace(starterChips: AppBotChatChipsTests.conformanceStarters))
+        }
+        let workspace = try await client(TestAuthorization(first: "phone-domain-token")).appWorkspace(slug: "sample-app")
+        XCTAssertEqual(workspace.starterChips.map(\.id), ["start_intro", "open_home"])
+        let request = try XCTUnwrap(NativeDomainProtocol.state.requests.first)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-App-Chips-Profile"), "atum.chat-chips/1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: AppBotChatChipsContract.negotiationHeader),
+                       AppBotChatChipsContract.profile)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-App-Panel-Profile"), "atum.app-panel/1")
+    }
+
+    func testChatChipsReadSendsOneEncodedRoomAndTheAppLanguage() async throws {
+        NativeDomainProtocol.state.handler = { _ in .json(Data(AppBotChatChipsTests.conformanceRead.utf8)) }
+        let api = client(TestAuthorization(first: "phone-domain-token"))
+        let response = try await api.appBotChatChips(slug: "sample-app", roomID: "!a/b?c&d:example.test", locale: "en-US")
+        XCTAssertEqual(response.chips.count, 3)
+        let request = try XCTUnwrap(NativeDomainProtocol.state.requests.first)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertNil(request.httpBody)
+        XCTAssertEqual(request.url?.path, "/api/matrix/v1/apps/sample-app/bot/chips")
+        XCTAssertEqual(request.url?.query, "room_id=%21a%2Fb%3Fc%26d%3Aexample.test")
+        let items = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(items, [URLQueryItem(name: "room_id", value: "!a/b?c&d:example.test")])
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Accept-Language"), "en")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Atum-App-Chips-Profile"))
+
+        _ = try await api.appBotChatChips(slug: "sample-app", roomID: AppBotChatChipsTests.room, locale: "vi")
+        XCTAssertEqual(NativeDomainProtocol.state.requests.last?.value(forHTTPHeaderField: "Accept-Language"), "vi")
+    }
+
+    func testChatChipsRefuseANonRoomOrSlugBeforeAnyRequest() async {
+        let api = client(TestAuthorization(first: "phone-domain-token"))
+        for (slug, room) in [("sample-app", "#alias:example.test"), ("sample-app", ""), ("Bad Slug", AppBotChatChipsTests.room),
+                             ("sample-app", "!x\u{0007}:example.test")] {
+            do {
+                _ = try await api.appBotChatChips(slug: slug, roomID: room, locale: "en")
+                XCTFail("accepted \(slug) \(room)")
+            } catch {}
+        }
+        XCTAssertTrue(NativeDomainProtocol.state.requests.isEmpty)
+    }
+
+    func testChatChipDismissPostsTheClosedBodyAndReadsAConflict() async throws {
+        let replies = [
+            NativeDomainProtocol.Reply.json(Data(#"{"profile":"atum.chat-chips/1","revision":3,"dismissed":true}"#.utf8)),
+            NativeDomainProtocol.Reply(status: 409, chunks: [Data(#"{"error":"revision_mismatch","revision":6}"#.utf8)]),
+        ]
+        let counter = NSLock()
+        nonisolated(unsafe) var index = 0
+        NativeDomainProtocol.state.handler = { _ in counter.withLock { defer { index += 1 }; return replies[index] } }
+        let api = client(TestAuthorization(first: "phone-domain-token"))
+        let request = try AppBotChatChipsDismissRequest(roomID: AppBotChatChipsTests.room,
+                                                        instanceID: "chip_a1b2c3d4e5f6g7h8i9j0k1", expectedRevision: 2)
+        let first = try await api.dismissAppBotChatChip(slug: "sample-app", value: request)
+        XCTAssertEqual(first, .dismissed(revision: 3))
+        let second = try await api.dismissAppBotChatChip(slug: "sample-app", value: request)
+        XCTAssertEqual(second, .revisionMismatch(revision: 6))
+        let sent = try XCTUnwrap(NativeDomainProtocol.state.requests.first)
+        XCTAssertEqual(sent.httpMethod, "POST")
+        XCTAssertEqual(sent.url?.path, "/api/matrix/v1/apps/sample-app/bot/chips/dismiss")
+        XCTAssertNil(sent.url?.query)
+        XCTAssertNil(sent.value(forHTTPHeaderField: "Accept-Language"))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(self.body(of: sent))) as? [String: Any])
+        XCTAssertEqual(body as NSDictionary, ["room_id": AppBotChatChipsTests.room,
+                                              "instance_id": "chip_a1b2c3d4e5f6g7h8i9j0k1",
+                                              "expected_revision": 2] as NSDictionary)
+    }
+
+    func testChatChipsUnavailableIsAnError() async {
+        NativeDomainProtocol.state.handler = { _ in .init(status: 503, chunks: [Data(#"{"error":"matrix_503"}"#.utf8)]) }
+        let api = client(TestAuthorization(first: "phone-domain-token"))
+        do {
+            _ = try await api.appBotChatChips(slug: "sample-app", roomID: AppBotChatChipsTests.room, locale: "en")
+            XCTFail("a 503 must not read as chips")
+        } catch {}
+    }
+}

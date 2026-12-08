@@ -4880,6 +4880,71 @@ final class LiveAppModel {
         return true
     }
 
+    // MARK: Bot API 1.3 composer chips (`atum.chat-chips/1`)
+
+    /// One chips state for the app run, purged with every account change
+    /// (`beginAccount` beside `appAccountGeneration &+= 1`). Reads and
+    /// dismissals verify the current canonical room via Shell's `appBotStatus`
+    /// on every request (never caching a stale room or `nil` across room
+    /// replacement or initial binding) and invalidate noncanonical scopes.
+    @ObservationIgnored private(set) lazy var appBotChatChips: AppBotChatChipsController = AppBotChatChipsController(
+        accountGeneration: appAccountGeneration,
+        transport: .init(
+            fetch: { [weak self] scope in
+                guard let self, let client = self.domainClient, case .signedIn = self.stage,
+                      self.appAccountGeneration == scope.accountGeneration else {
+                    throw NativeDomainClientFailure.cancelled
+                }
+                let status = try await client.appBotStatus(slug: scope.slug)
+                guard case .signedIn = self.stage,
+                      self.appAccountGeneration == scope.accountGeneration else {
+                    throw NativeDomainClientFailure.cancelled
+                }
+                guard status.roomID?.rawValue == scope.roomID else {
+                    self.appBotChatChips.invalidate(scope)
+                    throw NativeDomainClientFailure.cancelled
+                }
+                return try await client.appBotChatChips(slug: scope.slug, roomID: scope.roomID,
+                                                        locale: self.appLanguage)
+            },
+            dismiss: { [weak self] scope, request in
+                guard let self, let client = self.domainClient, case .signedIn = self.stage,
+                      self.appAccountGeneration == scope.accountGeneration else {
+                    throw NativeDomainClientFailure.cancelled
+                }
+                let status = try await client.appBotStatus(slug: scope.slug)
+                guard case .signedIn = self.stage,
+                      self.appAccountGeneration == scope.accountGeneration else {
+                    throw NativeDomainClientFailure.cancelled
+                }
+                guard status.roomID?.rawValue == scope.roomID else {
+                    self.appBotChatChips.invalidate(scope)
+                    throw NativeDomainClientFailure.cancelled
+                }
+                return try await client.dismissAppBotChatChip(slug: scope.slug, value: request)
+            }
+        )
+    )
+
+    /// The open app chat's chips context: its scope, its catalog bot, its
+    /// starter chips, and the routes a chip may open, which are exactly the
+    /// routes `openAppRoute` launches (a linked app with accepted consent, a
+    /// declared session route, no commerce or purchase route). Nil outside
+    /// an app chat. The room's one-to-one and encryption checks are the
+    /// store's (`AppBotChatChipsLifecycle`, `AppBotChatChipsPolicy`).
+    func appBotChatChipsContext(roomID: String) -> AppBotChatChipsContext? {
+        guard case .signedIn = stage, conversation?.roomID == roomID,
+              let descriptor = appDescriptor(roomID: roomID), let bot = descriptor.bot else { return nil }
+        let workspace = appWorkspaceReads.workspace(for: descriptor)
+        let launches = bot.consent == .accepted && descriptor.link.state == .linked
+        let gate = launches
+            ? AppBotChatChipsRouteGate(workspace: workspace, purchaseRouteID: bot.purchaseRouteID) : .closed
+        return AppBotChatChipsContext(
+            scope: .init(accountGeneration: appAccountGeneration, slug: descriptor.app, roomID: roomID),
+            botUserID: bot.userID.rawValue, gate: gate, starters: workspace?.starterChips ?? [],
+            controller: appBotChatChips)
+    }
+
     // MARK: App side panel (AS-11; desktop `matrix/app-bots/panel.tsx`)
 
     /// Engine seams for the transcript, picker and app side panel.
@@ -8540,6 +8605,7 @@ final class LiveAppModel {
         appOnboardingReadyRoomID = nil
         appRouteFailed = false
         appAccountGeneration &+= 1
+        appBotChatChips.beginAccount(appAccountGeneration)
         appAccountInstallationID = nextInstallationID
         lookGalleryTask?.cancel()
         lookGalleryTask = nil
