@@ -260,7 +260,7 @@ final class CaptureRoomTests: XCTestCase {
                 "has_surface": true,
                 "link": ["mode": "external_account", "state": "linked"],
                 "bot": [
-                    "v": 1, "user_id": "@moon:test", "handle": "moon_bot", "display_name": "Moon",
+                    "v": 1, "user_id": "@app-moon:atumplatform.com", "handle": "moon_bot", "display_name": "Moon",
                     "avatar": ["url": "https://images.atum.test/moon.png", "sha256": hash],
                     "device_generation": 1,
                     "device": ["device_id": "MOON", "ed25519": key, "curve25519": key],
@@ -275,7 +275,7 @@ final class CaptureRoomTests: XCTestCase {
         )
         let botDM = makeRoom("!moon:test", name: "Moon",
                              unreadCount: 1, notificationCount: 1,
-                             isDirect: true, memberUserIDs: ["@moon:test"], memberCount: 2, isEncrypted: false)
+                             isDirect: true, memberUserIDs: ["@app-moon:atumplatform.com"], memberCount: 2, isEncrypted: false)
         let ordinaryRooms = [humanDM, group, agentDM, botDM]
 
         var cache = RetiredCaptureRoomCache()
@@ -489,7 +489,7 @@ final class CaptureRoomTests: XCTestCase {
                 "has_surface": true,
                 "link": ["mode": "external_account", "state": "linked"],
                 "bot": [
-                    "v": 1, "user_id": "@moon:test", "handle": "moon_bot", "display_name": "Moon",
+                    "v": 1, "user_id": "@app-moon:atumplatform.com", "handle": "moon_bot", "display_name": "Moon",
                     "avatar": ["url": "https://images.atum.test/moon.png", "sha256": hash],
                     "device_generation": 1,
                     "device": ["device_id": "MOON", "ed25519": key, "curve25519": key],
@@ -504,7 +504,7 @@ final class CaptureRoomTests: XCTestCase {
         )
         let botDM = makeRoom("!moon:test", name: "Moon",
                              unreadCount: 1, notificationCount: 1,
-                             isDirect: true, memberUserIDs: ["@moon:test"], memberCount: 2, isEncrypted: false)
+                             isDirect: true, memberUserIDs: ["@app-moon:atumplatform.com"], memberCount: 2, isEncrypted: false)
 
         let output = LiveRosterRows.rows(.init(
             agents: [agent],
