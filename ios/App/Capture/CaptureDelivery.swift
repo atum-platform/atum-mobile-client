@@ -73,11 +73,19 @@ enum CapturePreparedFiles {
 @MainActor
 final class CaptureDelivery {
     enum Failure: Error {
-        case admission, mediaTooLarge, invalidUpload, roomChanged
+        case admission, mediaTooLarge, invalidUpload, roomChanged, transcriptionConsentRequired
+    }
+
+    enum TargetResolution: Equatable, Sendable {
+        case resolved(CaptureDestination)
+        /// Roster / Matrix sync has not settled yet — wait without holding or burning attempts.
+        case pendingHydration
+        /// Roster is settled and the target assistant/room is no longer an active joined cloud assistant room.
+        case unavailable
     }
 
     private enum Hold: String {
-        case mediaTooLarge, roomChanged
+        case mediaTooLarge, roomChanged, transcriptionConsentRequired
     }
 
     struct Operations {
@@ -90,6 +98,46 @@ final class CaptureDelivery {
         let reconcile: @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result
         let intake: @MainActor (CaptureIntake) async throws -> CaptureJob
         let status: @MainActor (Int64) async throws -> [CaptureJob]
+    }
+
+    /// Hermes-native direct `m.audio` + MSC4133 transcription delivery into the
+    /// owner's chosen cloud assistant Matrix room (no custom intake router).
+    struct AssistantDeliveryOperations {
+        let resolveTarget: @MainActor (CaptureQueue.Item) async throws -> TargetResolution
+        let admitsAIConsent: @MainActor (String) async -> Bool
+        let consentRevision: @MainActor () -> UInt64
+        let checkTranscriptionConsent: @MainActor (CaptureDestination) async throws -> VoiceNoteTranscription.Decision
+        let verifyAssistantRoom: @MainActor (CaptureDestination) async throws -> Bool
+        let upload: @MainActor (Data, CaptureDestination) async throws -> String
+        let latestEvent: @MainActor (String) async throws -> String?
+        let sendVoiceNote: @MainActor (OutgoingVoiceNote, VoiceNoteMatrixSend.Descriptor, VoiceNoteProvider,
+                                       String, CaptureDestination, Bool, CaptureEventContent,
+                                       @MainActor () throws -> Void) async throws -> String
+        let reconcile: @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result
+
+        init(
+            resolveTarget: @escaping @MainActor (CaptureQueue.Item) async throws -> TargetResolution,
+            admitsAIConsent: @escaping @MainActor (String) async -> Bool,
+            consentRevision: @escaping @MainActor () -> UInt64 = { 0 },
+            checkTranscriptionConsent: @escaping @MainActor (CaptureDestination) async throws -> VoiceNoteTranscription.Decision,
+            verifyAssistantRoom: @escaping @MainActor (CaptureDestination) async throws -> Bool,
+            upload: @escaping @MainActor (Data, CaptureDestination) async throws -> String,
+            latestEvent: @escaping @MainActor (String) async throws -> String?,
+            sendVoiceNote: @escaping @MainActor (OutgoingVoiceNote, VoiceNoteMatrixSend.Descriptor, VoiceNoteProvider,
+                                                 String, CaptureDestination, Bool, CaptureEventContent,
+                                                 @MainActor () throws -> Void) async throws -> String,
+            reconcile: @escaping @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result
+        ) {
+            self.resolveTarget = resolveTarget
+            self.admitsAIConsent = admitsAIConsent
+            self.consentRevision = consentRevision
+            self.checkTranscriptionConsent = checkTranscriptionConsent
+            self.verifyAssistantRoom = verifyAssistantRoom
+            self.upload = upload
+            self.latestEvent = latestEvent
+            self.sendVoiceNote = sendVoiceNote
+            self.reconcile = reconcile
+        }
     }
 
     private struct Progress: Codable {
@@ -111,7 +159,8 @@ final class CaptureDelivery {
     private let queue: CaptureQueue
     private let root: URL
     private let owner: CaptureQueue.Owner
-    private let operations: Operations
+    private let operations: Operations?
+    private let assistantOperations: AssistantDeliveryOperations?
     private let isCurrent: NativeDispatchGate
     private let now: @MainActor () -> Date
     private let statusStore: CaptureStatusStore
@@ -130,9 +179,111 @@ final class CaptureDelivery {
         self.root = root
         self.owner = owner
         self.operations = operations
+        self.assistantOperations = nil
         self.isCurrent = isCurrent
         self.now = now
         statusStore = CaptureStatusStore(root: root, owner: owner, now: now)
+    }
+
+    init(queue: CaptureQueue, root: URL, owner: CaptureQueue.Owner, assistantOperations: AssistantDeliveryOperations,
+         isCurrent: @escaping NativeDispatchGate, now: @escaping @MainActor () -> Date = Date.init) {
+        self.queue = queue
+        self.root = root
+        self.owner = owner
+        self.operations = nil
+        self.assistantOperations = assistantOperations
+        self.isCurrent = isCurrent
+        self.now = now
+        statusStore = CaptureStatusStore(root: root, owner: owner, now: now)
+    }
+
+    convenience init(
+        queue: CaptureQueue,
+        root: URL,
+        owner: CaptureQueue.Owner,
+        matrix: LiveMatrixSession,
+        resolveTarget: @escaping @MainActor (CaptureQueue.Item) async throws -> TargetResolution,
+        admitsAIConsent: @escaping @MainActor (String) async -> Bool,
+        consentRevision: @escaping @MainActor () -> UInt64 = { 0 },
+        onTranscriptionConsentAllowed: @escaping @MainActor (CaptureDestination) -> Void = { _ in },
+        isCurrent: @escaping NativeDispatchGate
+    ) {
+        self.init(
+            queue: queue,
+            root: root,
+            owner: owner,
+            assistantOperations: AssistantDeliveryOperations(
+                resolveTarget: resolveTarget,
+                admitsAIConsent: admitsAIConsent,
+                consentRevision: consentRevision,
+                checkTranscriptionConsent: { target in
+                    let room = try matrix.room(id: target.roomID)
+                    let decision = try await matrix.voiceNoteConsent(
+                        room: room,
+                        assistantID: target.assistantUserID,
+                        confirmed: nil,
+                        isCurrent: isCurrent
+                    )
+                    if case .allowed = decision, isCurrent() {
+                        onTranscriptionConsentAllowed(target)
+                    }
+                    return decision
+                },
+                verifyAssistantRoom: { target in
+                    let room = try matrix.room(id: target.roomID)
+                    return try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: target.assistantUserID)
+                },
+                upload: { bytes, target in
+                    let rev = consentRevision()
+                    guard isCurrent(), await admitsAIConsent(target.roomID), consentRevision() == rev else {
+                        throw Failure.admission
+                    }
+                    let room = try matrix.room(id: target.roomID)
+                    _ = try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: target.assistantUserID)
+                    let client = matrix.runtime.client
+                    let limit = try await client.getMaxMediaUploadSize()
+                    guard UInt64(bytes.count) <= limit else { throw Failure.mediaTooLarge }
+                    try matrix.runtime.requireCurrent()
+                    guard isCurrent(), consentRevision() == rev,
+                          await admitsAIConsent(target.roomID),
+                          consentRevision() == rev else {
+                        throw Failure.admission
+                    }
+                    let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 60)
+                    guard isCurrent(), consentRevision() == rev else { throw Failure.admission }
+                    let url = try await Self.uploadMedia(bytes, request: request)
+                    guard Self.isLocalMedia(url, userID: owner.account.userID) else { throw Failure.invalidUpload }
+                    return url
+                },
+                latestEvent: { roomID in
+                    try await matrix.captureHistory(roomID: roomID, from: nil, limit: 1).chunk.first?.event_id
+                },
+                sendVoiceNote: { note, descriptor, provider, url, target, verifiedEncrypted, marker, willSubmit in
+                    let room = try matrix.room(id: target.roomID)
+                    let extra = try JSONSerialization.jsonObject(with: JSONEncoder().encode(marker))
+                    return try await VoiceNoteMatrixSend.send(
+                        prepared: descriptor,
+                        metadata: note.metadata,
+                        filename: note.filename,
+                        provider: provider,
+                        url: url,
+                        extra: [CaptureEventContent.key: extra],
+                        room: room,
+                        verifiedEncrypted: verifiedEncrypted,
+                        isCurrent: isCurrent,
+                        readEncryption: {
+                            try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: target.assistantUserID)
+                        },
+                        willSubmit: willSubmit
+                    )
+                },
+                reconcile: { roomID, match, boundary in
+                    try await matrix.captureReconcile(roomID: roomID, sender: owner.account.userID,
+                                                      match: match, boundary: boundary)
+                }
+            ),
+            isCurrent: isCurrent
+        )
     }
 
     convenience init(queue: CaptureQueue, root: URL, owner: CaptureQueue.Owner, matrix: LiveMatrixSession,
@@ -203,16 +354,36 @@ final class CaptureDelivery {
         try statusStore.delete()
     }
 
-    /// I1 runs this on foreground, enqueue, and BGProcessingTask. The same
-    /// instance coalesces overlapping entry points and fences account changes.
-    func deliver(consentVersion: Int, locale: String, syncObservedAt: Date?) async throws {
-        guard !delivering, consentVersion == 1 else { return }
+    /// Hermes-native direct delivery: sends queued recordings as `m.audio` +
+    /// MSC4133 transcription voice notes straight into the chosen cloud
+    /// assistant's verified Matrix room.
+    func deliverToAssistant(syncObservedAt: Date?) async throws {
+        guard !delivering, let assistantOperations else { return }
         delivering = true
         defer { delivering = false }
         for item in try ownedItems() where Self.isRetryable(item) {
             try requireCurrent()
             do {
-                try await deliver(item, locale: locale, syncObservedAt: syncObservedAt)
+                try await deliver(item, using: assistantOperations, syncObservedAt: syncObservedAt)
+            } catch Failure.admission {
+                try requireCurrent()
+            } catch {
+                try requireCurrent()
+                try recordFailure(item, error: error)
+            }
+        }
+    }
+
+    /// I1 runs this on foreground, enqueue, and BGProcessingTask. The same
+    /// instance coalesces overlapping entry points and fences account changes.
+    func deliver(consentVersion: Int, locale: String, syncObservedAt: Date?) async throws {
+        guard !delivering, consentVersion == 1, let operations else { return }
+        delivering = true
+        defer { delivering = false }
+        for item in try ownedItems() where Self.isRetryable(item) {
+            try requireCurrent()
+            do {
+                try await deliver(item, using: operations, locale: locale, syncObservedAt: syncObservedAt)
             } catch {
                 try requireCurrent()
                 try recordFailure(item, error: error)
@@ -233,7 +404,7 @@ final class CaptureDelivery {
     /// A foreground/BG batch may contain jobs from other phones. Preserve all
     /// jobs for status UI, and the store creates pending receipts only for ours.
     func pollStatus() async throws {
-        guard !polling, !statusPollSuspended else { return }
+        guard !polling, !statusPollSuspended, let operations else { return }
         if let until = statusPollBackoffUntil, now() < until { return }
         polling = true
         defer { polling = false }
@@ -288,7 +459,7 @@ final class CaptureDelivery {
     }
 
     func postReceipts(syncObservedAt: Date?, body: @MainActor (CaptureStatusStore.Receipt) -> String = { $0.localizedBody() }) async throws {
-        guard !postingReceipts else { return }
+        guard !postingReceipts, let operations else { return }
         postingReceipts = true
         defer { postingReceipts = false }
         try requireCurrent()
@@ -296,7 +467,7 @@ final class CaptureDelivery {
         for record in try statusStore.records() where record.job.postingDeviceId == owner.deviceID {
             try requireCurrent()
             do {
-                try await post(record, syncObservedAt: syncObservedAt, body: body)
+                try await post(record, using: operations, syncObservedAt: syncObservedAt, body: body)
             } catch {
                 try requireCurrent()
                 if firstFailure == nil { firstFailure = error }
@@ -307,7 +478,126 @@ final class CaptureDelivery {
         if let firstFailure { throw firstFailure }
     }
 
-    private func deliver(_ item: CaptureQueue.Item, locale: String, syncObservedAt: Date?) async throws {
+    private func deliver(_ item: CaptureQueue.Item, using assistantOps: AssistantDeliveryOperations,
+                         syncObservedAt: Date?) async throws {
+        let files = try queue.files(id: item.id, owner: item.owner)
+        let file = files.directory.appendingPathComponent("delivery.json")
+        var progress = try readProgress(file)
+        if let retry = progress.nextAttemptAt, retry > now() { return }
+        if progress.send.state == .unconfirmed, !progress.send.canReconcile(syncObservedAt: syncObservedAt) { return }
+        guard let metadata = item.voiceMetadata else { throw CaptureQueue.Failure.invalidState }
+
+        let target: CaptureDestination
+        switch try await assistantOps.resolveTarget(item) {
+        case .pendingHydration:
+            return
+        case .unavailable:
+            throw Failure.roomChanged
+        case let .resolved(resolved):
+            target = resolved
+        }
+        try requireCurrent()
+        guard progress.roomID == nil || progress.roomID == target.roomID else { throw Failure.roomChanged }
+
+        // Enforce the exact same AI provider & per-assistant transcription
+        // consent proofs as composer voice notes, fenced on the locally observed
+        // consent revision at every upload and send boundary.
+        let consentRev = assistantOps.consentRevision()
+        guard await assistantOps.admitsAIConsent(target.roomID) else { return }
+        try requireCurrent()
+        guard assistantOps.consentRevision() == consentRev else { return }
+
+        var provider: VoiceNoteProvider
+        switch try await assistantOps.checkTranscriptionConsent(target) {
+        case let .allowed(value):
+            provider = value
+        case .required:
+            throw Failure.transcriptionConsentRequired
+        case .unavailable:
+            throw Failure.roomChanged
+        }
+        try requireCurrent()
+        guard assistantOps.consentRevision() == consentRev else { return }
+
+        let verifiedEncrypted = try await assistantOps.verifyAssistantRoom(target)
+        try requireCurrent()
+        guard assistantOps.consentRevision() == consentRev else { return }
+        progress.nextAttemptAt = nil
+        progress.roomID = target.roomID
+        try CaptureProtectedFiles.write(progress, at: file)
+
+        let filename = CaptureEventContent.filename(recordedAt: item.recordedAt, timeZoneID: item.tz)
+        let note = try Self.note(files: files, metadata: metadata, filename: filename)
+        let prepared = try CapturePreparedFiles.loadOrPrepare(note: note, files: files)
+        if progress.mxc == nil {
+            guard assistantOps.consentRevision() == consentRev,
+                  await assistantOps.admitsAIConsent(target.roomID) else { return }
+            try requireCurrent()
+            guard assistantOps.consentRevision() == consentRev else { return }
+            try queue.updateDelivery(id: item.id, owner: item.owner) { $0.state = .uploading }
+            let url = try await assistantOps.upload(prepared.ciphertext, target)
+            try requireCurrent()
+            progress.mxc = url
+            try CaptureProtectedFiles.write(progress, at: file)
+        }
+        guard let url = progress.mxc else { throw CaptureQueue.Failure.invalidState }
+
+        if progress.send.state == .unconfirmed {
+            let result = try await assistantOps.reconcile(target.roomID, .capture(item.id), progress.boundary)
+            try requireCurrent()
+            try progress.send.reconcile(result)
+            try CaptureProtectedFiles.write(progress, at: file)
+        }
+        if progress.send.state == .pending {
+            // Re-verify both consents right before submission so a withdrawal
+            // during upload or room verification can never release the send.
+            guard assistantOps.consentRevision() == consentRev,
+                  await assistantOps.admitsAIConsent(target.roomID) else { return }
+            try requireCurrent()
+            guard assistantOps.consentRevision() == consentRev else { return }
+            switch try await assistantOps.checkTranscriptionConsent(target) {
+            case let .allowed(confirmedProvider):
+                provider = confirmedProvider
+            case .required:
+                throw Failure.transcriptionConsentRequired
+            case .unavailable:
+                throw Failure.roomChanged
+            }
+            try requireCurrent()
+            guard assistantOps.consentRevision() == consentRev else { return }
+
+            progress.boundary = try await assistantOps.latestEvent(target.roomID)
+            try requireCurrent()
+            guard assistantOps.consentRevision() == consentRev else { return }
+            let eventID = try await assistantOps.sendVoiceNote(
+                note, prepared.descriptor, provider, url, target, verifiedEncrypted,
+                CaptureEventContent(item: item)
+            ) {
+                try self.requireCurrent()
+                guard assistantOps.consentRevision() == consentRev else { throw Failure.admission }
+                try progress.send.submitting(at: self.now())
+                try CaptureProtectedFiles.write(progress, at: file)
+            }
+            try requireCurrent()
+            try progress.send.posted(eventID)
+            try CaptureProtectedFiles.write(progress, at: file)
+        }
+        guard let eventID = progress.send.eventID else { return }
+        try queue.updateDelivery(id: item.id, owner: item.owner) {
+            $0.state = .intakeAccepted
+            $0.eventID = eventID
+            $0.mxc = url
+            $0.receiptPosted = true
+            $0.lastError = nil
+        }
+        try queue.removeAfterReceipt(id: item.id, owner: item.owner)
+        do { try FileManager.default.removeItem(at: file) }
+        catch CocoaError.fileNoSuchFile {}
+        lastIntakeAt = now()
+    }
+
+    private func deliver(_ item: CaptureQueue.Item, using operations: Operations,
+                         locale: String, syncObservedAt: Date?) async throws {
         let files = try queue.files(id: item.id, owner: item.owner)
         let file = files.directory.appendingPathComponent("delivery.json")
         var progress = try readProgress(file)
@@ -380,7 +670,8 @@ final class CaptureDelivery {
         resumeStatusPolling()
     }
 
-    private func post(_ snapshot: CaptureStatusStore.Record, syncObservedAt: Date?,
+    private func post(_ snapshot: CaptureStatusStore.Record, using operations: Operations,
+                      syncObservedAt: Date?,
                       body: @MainActor (CaptureStatusStore.Receipt) -> String) async throws {
         let job = snapshot.job
         guard let id = job.captureID else { throw NativeDomainClientFailure.invalidResponse }
@@ -442,6 +733,7 @@ final class CaptureDelivery {
         switch error {
         case Failure.mediaTooLarge: hold = .mediaTooLarge
         case Failure.roomChanged: hold = .roomChanged
+        case Failure.transcriptionConsentRequired: hold = .transcriptionConsentRequired
         default: hold = nil
         }
         let current = try queue.updateDelivery(id: item.id, owner: item.owner) {

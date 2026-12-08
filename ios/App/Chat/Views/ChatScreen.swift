@@ -59,6 +59,8 @@ struct ChatScreen: View {
     var onOpenCompanyBoard: @MainActor (CompanyBoardLinkTarget) -> Void = { _ in }
     var onBeginAppBotSetup: @MainActor @Sendable (AppBotPresentation, AppBotSetupNotice?) -> Bool = { _, _ in false }
     var onOpenAppBotRoute: @MainActor @Sendable (AppBotPresentation, String) -> Bool = { _, _ in false }
+    var onOpenAppBotRouteWithStartParam:
+        @MainActor @Sendable (AppBotPresentation, String, String?) -> Bool = { _, _, _ in false }
     var onOpenAppBotTerms: @MainActor @Sendable (URL) -> Void = { _ in }
     var appOnboardingPresented = false
     var mediaAccess = ChatMediaAccess()
@@ -447,6 +449,7 @@ struct ChatScreen: View {
                 appBotPresenter.openApp = onOpenAppBot
                 appBotPresenter.beginSetup = onBeginAppBotSetup
                 appBotPresenter.openRoute = onOpenAppBotRoute
+                appBotPresenter.openRouteWithStartParam = onOpenAppBotRouteWithStartParam
                 appBotPresenter.openTerms = onOpenAppBotTerms
                 // "Reply in thread" only where the room has threads, and never in one.
                 updateThreadAction()

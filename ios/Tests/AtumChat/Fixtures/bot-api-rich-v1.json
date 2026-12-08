@@ -1,0 +1,393 @@
+{
+  "spec_level": "atum.bot-api/1.2",
+  "wire_profile": "atum.bot-api/1.1",
+  "rich_matrix_key": "io.atum.bot_api.rich",
+  "rich_matrix_version": "io.atum.bot_api.rich/1",
+  "valid_requests": {
+    "sendMessage_single_card_with_route_and_reply": {
+      "chat_id": "281474976710901",
+      "text": "Your quarterly summary is ready.",
+      "parse_mode": "HTML",
+      "disable_notification": true,
+      "reply_markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "Open summary",
+              "url": "https://panel.acme-demo.example/reports/rep_9k2m",
+              "atum_route": {
+                "route_id": "reports",
+                "start_param": "rep_9k2m"
+              }
+            },
+            {
+              "text": "Remind tomorrow",
+              "atum_reply": {
+                "text": "Remind me tomorrow morning"
+              }
+            }
+          ]
+        ]
+      },
+      "atum": {
+        "layout": "stack",
+        "push_preview": "Quarterly summary ready",
+        "cards": [
+          {
+            "id": "rep_9k2m",
+            "eyebrow": "Report",
+            "title": "Q4 Portfolio Review",
+            "subtitle": "Prepared for your workspace",
+            "badge": {
+              "text": "Ready",
+              "tone": "positive"
+            },
+            "fields": [
+              { "label": "Period", "value": "2026 Q4" },
+              { "label": "Items", "value": "12" }
+            ],
+            "footer": "Updated just now",
+            "action": {
+              "url": "https://panel.acme-demo.example/reports/rep_9k2m",
+              "atum_route": {
+                "route_id": "reports",
+                "start_param": "rep_9k2m"
+              }
+            },
+            "buttons": [
+              {
+                "text": "View details",
+                "url": "https://panel.acme-demo.example/reports/rep_9k2m",
+                "atum_route": {
+                  "route_id": "reports",
+                  "start_param": "rep_9k2m"
+                }
+              },
+              {
+                "text": "Ask follow-up",
+                "atum_reply": {}
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "sendMessage_carousel_unknown_app": {
+      "chat_id": 900719925474001,
+      "text": "Two options available.",
+      "atum": {
+        "layout": "carousel",
+        "cards": [
+          {
+            "id": "opt_a",
+            "title": "Option Alpha",
+            "fields": [{ "label": "Duration", "value": "30 min" }],
+            "buttons": [{ "text": "Select Alpha", "atum_reply": { "text": "Choose Alpha" } }]
+          },
+          {
+            "id": "opt_b",
+            "title": "Option Beta",
+            "fields": [{ "label": "Duration", "value": "60 min" }],
+            "buttons": [{ "text": "Open guide", "url": "https://docs.zephyr-99.example/beta" }]
+          }
+        ]
+      }
+    },
+    "sendPhoto_with_push_preview": {
+      "chat_id": 281474976710901,
+      "photo": "https://cdn.zephyr-99.example/assets/snapshot.jpg",
+      "caption": "Generated snapshot",
+      "disable_notification": false,
+      "atum": {
+        "push_preview": "New snapshot ready"
+      }
+    }
+  },
+  "invalid_requests": [
+    {
+      "name": "layout_without_cards",
+      "method": "sendMessage",
+      "payload": {
+        "chat_id": 1001,
+        "text": "Hi",
+        "atum": { "layout": "carousel" }
+      }
+    },
+    {
+      "name": "duplicate_card_ids",
+      "method": "sendMessage",
+      "payload": {
+        "chat_id": 1001,
+        "text": "Hi",
+        "atum": {
+          "cards": [
+            { "id": "dup_1", "title": "First" },
+            { "id": "dup_1", "title": "Second" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "too_many_cards",
+      "method": "sendMessage",
+      "payload": {
+        "chat_id": 1001,
+        "text": "Hi",
+        "atum": {
+          "cards": [
+            { "title": "1" }, { "title": "2" }, { "title": "3" },
+            { "title": "4" }, { "title": "5" }, { "title": "6" },
+            { "title": "7" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "route_button_missing_url_fallback",
+      "method": "sendMessage",
+      "payload": {
+        "chat_id": 1001,
+        "text": "Hi",
+        "reply_markup": {
+          "inline_keyboard": [
+            [{ "text": "Open", "atum_route": { "route_id": "reports" } }]
+          ]
+        }
+      }
+    },
+    {
+      "name": "callback_data_still_rejected",
+      "method": "sendMessage",
+      "payload": {
+        "chat_id": 1001,
+        "text": "Hi",
+        "reply_markup": {
+          "inline_keyboard": [
+            [{ "text": "Click", "callback_data": "act:1" }]
+          ]
+        }
+      }
+    },
+    {
+      "name": "control_char_in_push_preview",
+      "method": "sendMessage",
+      "payload": {
+        "chat_id": 1001,
+        "text": "Hi",
+        "atum": { "push_preview": "Line1\nLine2" }
+      }
+    }
+  ],
+  "reader_vectors": [
+    {
+      "name": "valid_rich_card_html_and_silent",
+      "v1_auth": {
+        "botId": "33333333-3333-4333-8333-333333333333",
+        "publicMessageId": 42
+      },
+      "event_content": {
+        "msgtype": "m.text",
+        "body": "Summary ready.",
+        "format": "org.matrix.custom.html",
+        "formatted_body": "<strong>Summary ready.</strong><br><br><strong>Q4 Review</strong><br><a href=\"https://panel.acme-demo.example/reports/r1\">Open</a>",
+        "io.atum.bot_api": {
+          "version": "io.atum.bot_api/1",
+          "bot_id": "33333333-3333-4333-8333-333333333333",
+          "public_message_id": 42,
+          "fallback_text": "Summary ready."
+        },
+        "io.atum.bot_api.rich": {
+          "version": "io.atum.bot_api.rich/1",
+          "bot_id": "33333333-3333-4333-8333-333333333333",
+          "public_message_id": 42,
+          "text_html": "<strong>Summary ready.</strong>",
+          "notify": "silent",
+          "push_preview": "Summary ready",
+          "link_preview": { "mode": "off" },
+          "cards": [
+            {
+              "kind": "card",
+              "id": "r1",
+              "eyebrow": "Report",
+              "title": "Q4 Review",
+              "badge": { "text": "Ready", "tone": "positive" },
+              "fields": [{ "label": "Score", "value": "94/100" }],
+              "action": {
+                "kind": "route",
+                "route_id": "reports",
+                "start_param": "r1",
+                "url": "https://panel.acme-demo.example/reports/r1"
+              },
+              "buttons": [
+                { "kind": "reply", "label": "Explain", "text": "Explain Q4 Review" }
+              ]
+            }
+          ],
+          "keyboard": [
+            [
+              {
+                "kind": "route",
+                "label": "All reports",
+                "route_id": "reports",
+                "url": "https://panel.acme-demo.example/reports"
+              }
+            ]
+          ]
+        }
+      },
+      "expected": {
+        "text": { "kind": "html", "html": "<strong>Summary ready.</strong>" },
+        "cards": [
+          {
+            "kind": "card",
+            "id": "r1",
+            "eyebrow": "Report",
+            "title": "Q4 Review",
+            "badge": { "text": "Ready", "tone": "positive" },
+            "fields": [{ "label": "Score", "value": "94/100" }],
+            "action": {
+              "kind": "route",
+              "route_id": "reports",
+              "start_param": "r1",
+              "url": "https://panel.acme-demo.example/reports/r1"
+            },
+            "buttons": [
+              { "kind": "reply", "label": "Explain", "text": "Explain Q4 Review" }
+            ]
+          }
+        ],
+        "layout": "stack",
+        "keyboard": [
+          [
+            {
+              "kind": "route",
+              "label": "All reports",
+              "route_id": "reports",
+              "url": "https://panel.acme-demo.example/reports"
+            }
+          ]
+        ],
+        "notify": "silent",
+        "pushPreview": "Summary ready",
+        "linkPreview": { "mode": "off" }
+      }
+    },
+    {
+      "name": "r2_bot_id_mismatch_discards_rich",
+      "v1_auth": {
+        "botId": "33333333-3333-4333-8333-333333333333",
+        "publicMessageId": 42
+      },
+      "event_content": {
+        "msgtype": "m.text",
+        "body": "Hello",
+        "io.atum.bot_api.rich": {
+          "version": "io.atum.bot_api.rich/1",
+          "bot_id": "44444444-4444-4444-8444-444444444444",
+          "public_message_id": 42,
+          "notify": "silent"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "r2_message_id_mismatch_discards_rich",
+      "v1_auth": {
+        "botId": "33333333-3333-4333-8333-333333333333",
+        "publicMessageId": 42
+      },
+      "event_content": {
+        "msgtype": "m.text",
+        "body": "Hello",
+        "io.atum.bot_api.rich": {
+          "version": "io.atum.bot_api.rich/1",
+          "bot_id": "33333333-3333-4333-8333-333333333333",
+          "public_message_id": 99,
+          "notify": "silent"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "r3_unsupported_requires_discards_rich",
+      "v1_auth": {
+        "botId": "33333333-3333-4333-8333-333333333333",
+        "publicMessageId": 42
+      },
+      "event_content": {
+        "msgtype": "m.text",
+        "body": "Confirm action",
+        "io.atum.bot_api.rich": {
+          "version": "io.atum.bot_api.rich/1",
+          "bot_id": "33333333-3333-4333-8333-333333333333",
+          "public_message_id": 42,
+          "requires": ["callback"]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "r4_r5_unknown_top_key_and_button_degrade_gracefully",
+      "v1_auth": {
+        "botId": "33333333-3333-4333-8333-333333333333",
+        "publicMessageId": 42
+      },
+      "event_content": {
+        "msgtype": "m.text",
+        "body": "Plain text fallback",
+        "io.atum.bot_api.rich": {
+          "version": "io.atum.bot_api.rich/1",
+          "bot_id": "33333333-3333-4333-8333-333333333333",
+          "public_message_id": 42,
+          "future_top_level_hint": true,
+          "cards": [
+            { "kind": "future_widget", "title": "Drop me" },
+            { "kind": "card", "title": "Keep me" }
+          ],
+          "keyboard": [
+            [
+              { "kind": "future_action", "label": "Fallback open", "url": "https://panel.acme-demo.example/open" },
+              { "kind": "future_no_url", "label": "Drop me" }
+            ],
+            [
+              { "kind": "future_empty_row", "label": "Drop row" }
+            ]
+          ]
+        }
+      },
+      "expected": {
+        "text": { "kind": "plain", "body": "Plain text fallback" },
+        "cards": [{ "kind": "card", "title": "Keep me" }],
+        "layout": "stack",
+        "keyboard": [
+          [
+            { "kind": "url", "label": "Fallback open", "url": "https://panel.acme-demo.example/open" }
+          ]
+        ],
+        "notify": "default",
+        "pushPreview": null,
+        "linkPreview": { "mode": "off" }
+      }
+    },
+    {
+      "name": "r6_malformed_known_button_discards_rich",
+      "v1_auth": {
+        "botId": "33333333-3333-4333-8333-333333333333",
+        "publicMessageId": 42
+      },
+      "event_content": {
+        "msgtype": "m.text",
+        "body": "Hello",
+        "io.atum.bot_api.rich": {
+          "version": "io.atum.bot_api.rich/1",
+          "bot_id": "33333333-3333-4333-8333-333333333333",
+          "public_message_id": 42,
+          "keyboard": [
+            [{ "kind": "url", "label": "Bad", "url": "http://insecure.example" }]
+          ]
+        }
+      },
+      "expected": null
+    }
+  ]
+}

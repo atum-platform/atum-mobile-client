@@ -135,6 +135,95 @@ struct CaptureCopy {
 
     var errorGeneric: String { design.text("src.matrix.chat-copy.copies.errorGeneric") }
     var dismiss: String { design.text("src.matrix.chat-copy.copies.dismiss") }
+    var cancel: String { design.text("src.matrix.chat-copy.copies.cancel") }
+
+    // MARK: Full-screen overlay guidance (5-locale local table until K0 export carries them)
+
+    var overlayStarting: String { CaptureOverlayExtraCopy.text("overlay.starting", locale: design.locale) }
+    var overlayActionButtonHint: String { CaptureOverlayExtraCopy.text("overlay.actionButtonHint", locale: design.locale) }
+    var overlayDiscard: String { CaptureOverlayExtraCopy.text("overlay.discard", locale: design.locale) }
+    var overlayDiscardTitle: String { CaptureOverlayExtraCopy.text("overlay.discard.title", locale: design.locale) }
+    var overlayDiscardConfirm: String { CaptureOverlayExtraCopy.text("overlay.discard.confirm", locale: design.locale) }
+    var overlayDiscardKeep: String { CaptureOverlayExtraCopy.text("overlay.discard.keep", locale: design.locale) }
+    var overlayWarning: String { CaptureOverlayExtraCopy.text("overlay.warning", locale: design.locale) }
+    var overlayGuideDrivePhrase: String { CaptureOverlayExtraCopy.text("overlay.guide.drive.phrase", locale: design.locale) }
+    var overlayGuideDriveDest: String { CaptureOverlayExtraCopy.text("overlay.guide.drive.dest", locale: design.locale) }
+    var overlayGuideInboxPhrase: String { CaptureOverlayExtraCopy.text("overlay.guide.inbox.phrase", locale: design.locale) }
+    var overlayGuideInboxDest: String { CaptureOverlayExtraCopy.text("overlay.guide.inbox.dest", locale: design.locale) }
+    var overlaySetupMicPrompt: String { CaptureOverlayExtraCopy.text("overlay.setup.micPrompt", locale: design.locale) }
+    var overlaySetupAllowAndStart: String { CaptureOverlayExtraCopy.text("overlay.setup.allowAndStart", locale: design.locale) }
+    var overlaySetupLiveActivities: String { CaptureOverlayExtraCopy.text("overlay.setup.liveActivities", locale: design.locale) }
+    var overlaySetupRecordNow: String { CaptureOverlayExtraCopy.text("overlay.setup.recordNow", locale: design.locale) }
+    var overlaySetupRoomUnavailable: String { CaptureOverlayExtraCopy.text("overlay.setup.roomUnavailable", locale: design.locale) }
+    var overlayFailedStart: String { CaptureOverlayExtraCopy.text("overlay.failed.start", locale: design.locale) }
+    var overlayFailedKept: String { CaptureOverlayExtraCopy.text("overlay.failed.kept", locale: design.locale) }
+    var overlayFailedOpenVoiceCapture: String { CaptureOverlayExtraCopy.text("overlay.failed.openVoiceCapture", locale: design.locale) }
+    var overlayTryAgain: String { CaptureOverlayExtraCopy.text("overlay.tryAgain", locale: design.locale) }
+    var overlayAnnouncementThirtySeconds: String { CaptureOverlayExtraCopy.text("overlay.announcement.thirtySeconds", locale: design.locale) }
+
+    // MARK: Hermes-native destination chip, setup & settings copy (5 locales)
+
+    func overlayDestinationGoesTo(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.destination.goesTo", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    func overlaySentTo(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.sentTo", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    func overlaySentToDetail(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.sentToDetail", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    var overlaySetupTranscriptionTitle: String {
+        CaptureOverlayExtraCopy.text("overlay.setup.transcriptionTitle", locale: design.locale)
+    }
+
+    var overlaySetupTranscriptionBody: String {
+        CaptureOverlayExtraCopy.text("overlay.setup.transcriptionBody", locale: design.locale)
+    }
+
+    var overlaySetupNoCloudAssistant: String {
+        CaptureOverlayExtraCopy.text("overlay.setup.noCloudAssistant", locale: design.locale)
+    }
+
+    func hermesIntro(agent: String?) -> String {
+        if let agent, !agent.isEmpty {
+            return CaptureOverlayExtraCopy.text("settings.hermes.intro", locale: design.locale, arguments: ["agent": agent])
+        }
+        return CaptureOverlayExtraCopy.text("settings.hermes.intro.none", locale: design.locale)
+    }
+
+    func hermesOpenChat(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("settings.hermes.openChat", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    var hermesPrivacy: String {
+        CaptureOverlayExtraCopy.text("settings.hermes.privacy", locale: design.locale)
+    }
+
+    var hermesHeldConsent: String {
+        CaptureOverlayExtraCopy.text("settings.hermes.heldConsent", locale: design.locale)
+    }
+
+    var hermesAllowTranscription: String {
+        CaptureOverlayExtraCopy.text("settings.hermes.allowTranscription", locale: design.locale)
+    }
+
+    func overlayGuideAgentPhrase(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.guide.agent.phrase", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    func overlayGuideAgentDest(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.guide.agent.dest", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    func overlayRoutingHint(agent: String?) -> String {
+        if let agent, !agent.isEmpty {
+            return CaptureOverlayExtraCopy.text("overlay.routingHint", locale: design.locale, arguments: ["agent": agent])
+        }
+        return CaptureOverlayExtraCopy.text("overlay.routingHint.none", locale: design.locale)
+    }
 }
 
 // GENERATED from atum-desktop a5168b76 (`feat/phone-widget-capture-copy`,
@@ -749,6 +838,283 @@ enum CapturePendingCopy {
             "ja": "今すぐ試す",
             "zh": "立即重试",
             "zh-Hant": "立即重試",
+        ],
+    ]
+}
+
+/// Additional 5-locale copy for the full-screen voice capture experience
+/// (`REQ-W5A-ACTION-BUTTON-FULLSCREEN-01`). Kept separate from the generated
+/// `CapturePendingCopy` table so desktop export checks remain exact.
+enum CaptureOverlayExtraCopy {
+    nonisolated static func text(_ suffix: String, locale: String,
+                                 arguments: KeyValuePairs<String, String> = [:]) -> String {
+        let row = tables[suffix]
+        var value = row?[CapturePendingCopy.tableLocale(locale)] ?? row?["en"] ?? suffix
+        for (name, word) in arguments {
+            value = value.replacingOccurrences(of: "{\(name)}", with: word)
+        }
+        return value
+    }
+
+    nonisolated static let tables: [String: [String: String]] = [
+        "overlay.starting": [
+            "en": "Starting…",
+            "vi": "Đang bắt đầu…",
+            "ja": "開始中…",
+            "zh": "正在开始…",
+            "zh-Hant": "正在開始…",
+        ],
+        "overlay.actionButtonHint": [
+            "en": "or press and hold the Action Button again",
+            "vi": "hoặc nhấn giữ nút Tác vụ lần nữa",
+            "ja": "またはアクションボタンをもう一度長押し",
+            "zh": "或再次按住操作按钮",
+            "zh-Hant": "或再次按住動作按鈕",
+        ],
+        "overlay.routingHint": [
+            "en": "“{agent}, …” · “Drive, …” · or speak for Inbox",
+            "vi": "“{agent}, …” · “Drive, …” · hoặc nói để lưu Inbox",
+            "ja": "「{agent}、…」·「Drive、…」· その他はInboxへ",
+            "zh": "“{agent}，…” · “Drive，…” · 或直接说存入 Inbox",
+            "zh-Hant": "「{agent}，…」·「Drive，…」· 或直接說存入 Inbox",
+        ],
+        "overlay.routingHint.none": [
+            "en": "“Drive, …” · or speak for Inbox",
+            "vi": "“Drive, …” · hoặc nói để lưu Inbox",
+            "ja": "「Drive、…」· その他はInboxへ",
+            "zh": "“Drive，…” · 或直接说存入 Inbox",
+            "zh-Hant": "「Drive，…」· 或直接說存入 Inbox",
+        ],
+        "overlay.discard": [
+            "en": "Discard",
+            "vi": "Hủy",
+            "ja": "破棄",
+            "zh": "丢弃",
+            "zh-Hant": "捨棄",
+        ],
+        "overlay.discard.title": [
+            "en": "Discard recording?",
+            "vi": "Hủy bản ghi này?",
+            "ja": "録音を破棄しますか？",
+            "zh": "丢弃这条录音？",
+            "zh-Hant": "捨棄這則錄音？",
+        ],
+        "overlay.discard.confirm": [
+            "en": "Discard",
+            "vi": "Hủy bản ghi",
+            "ja": "破棄",
+            "zh": "丢弃",
+            "zh-Hant": "捨棄",
+        ],
+        "overlay.discard.keep": [
+            "en": "Keep recording",
+            "vi": "Tiếp tục ghi",
+            "ja": "録音を続ける",
+            "zh": "继续录音",
+            "zh-Hant": "繼續錄音",
+        ],
+        "overlay.warning": [
+            "en": "Stops and sends at 10:00",
+            "vi": "Tự dừng và gửi ở 10:00",
+            "ja": "10:00で自動停止して送信します",
+            "zh": "将在 10:00 自动停止并发送",
+            "zh-Hant": "將在 10:00 自動停止並傳送",
+        ],
+        "overlay.guide.agent.phrase": [
+            "en": "“{agent}, …”",
+            "vi": "“{agent}, …”",
+            "ja": "「{agent}、…」",
+            "zh": "“{agent}，…”",
+            "zh-Hant": "「{agent}，…」",
+        ],
+        "overlay.guide.agent.dest": [
+            "en": "asks {agent}",
+            "vi": "hỏi {agent}",
+            "ja": "{agent}に依頼",
+            "zh": "发给 {agent}",
+            "zh-Hant": "交給 {agent}",
+        ],
+        "overlay.guide.drive.phrase": [
+            "en": "“Drive, …”",
+            "vi": "“Drive, …”",
+            "ja": "「Drive、…」",
+            "zh": "“Drive，…”",
+            "zh-Hant": "「Drive，…」",
+        ],
+        "overlay.guide.drive.dest": [
+            "en": "saves to Drive",
+            "vi": "lưu vào Drive",
+            "ja": "Driveに保存",
+            "zh": "保存到 Drive",
+            "zh-Hant": "儲存到 Drive",
+        ],
+        "overlay.guide.inbox.phrase": [
+            "en": "Just talk",
+            "vi": "Chỉ cần nói",
+            "ja": "そのまま話す",
+            "zh": "直接开口说",
+            "zh-Hant": "直接開口說",
+        ],
+        "overlay.guide.inbox.dest": [
+            "en": "Brain Inbox",
+            "vi": "Brain Inbox",
+            "ja": "Brain Inbox",
+            "zh": "Brain Inbox",
+            "zh-Hant": "Brain Inbox",
+        ],
+        "overlay.setup.micPrompt": [
+            "en": "Atum needs the microphone to record.",
+            "vi": "Atum cần quyền micro để ghi âm.",
+            "ja": "録音するにはAtumのマイクへのアクセスが必要です。",
+            "zh": "Atum 需要麦克风权限才能录音。",
+            "zh-Hant": "Atum 需要麥克風權限才能錄音。",
+        ],
+        "overlay.setup.allowAndStart": [
+            "en": "Allow and start",
+            "vi": "Cho phép và bắt đầu",
+            "ja": "許可して開始",
+            "zh": "允许并开始",
+            "zh-Hant": "允許並開始",
+        ],
+        "overlay.setup.liveActivities": [
+            "en": "Turn on Live Activities to record from the Action button or Lock Screen.",
+            "vi": "Bật Hoạt động trực tiếp để ghi âm từ nút Tác vụ hoặc Màn hình khóa.",
+            "ja": "アクションボタンやロック画面から録音するにはライブアクティビティをオンにしてください。",
+            "zh": "开启实时活动后，即可通过操作按钮或锁定屏幕录音。",
+            "zh-Hant": "開啟即時動態後，即可透過動作按鈕或鎖定畫面錄音。",
+        ],
+        "overlay.setup.recordNow": [
+            "en": "Record now",
+            "vi": "Ghi âm ngay",
+            "ja": "今すぐ録音",
+            "zh": "立即录音",
+            "zh-Hant": "立即錄音",
+        ],
+        "overlay.setup.roomUnavailable": [
+            "en": "Voice capture isn’t available on this account yet.",
+            "vi": "Tính năng ghi âm nhanh chưa khả dụng trên tài khoản này.",
+            "ja": "このアカウントではまだクイック録音を利用できません。",
+            "zh": "此账号暂不可使用快速录音。",
+            "zh-Hant": "此帳號暫時無法使用快速錄音。",
+        ],
+        "overlay.failed.start": [
+            "en": "Couldn’t start recording.",
+            "vi": "Không thể bắt đầu ghi âm.",
+            "ja": "録音を開始できませんでした。",
+            "zh": "无法开始录音。",
+            "zh-Hant": "無法開始錄音。",
+        ],
+        "overlay.failed.kept": [
+            "en": "It’s kept on this iPhone in Settings › Voice capture.",
+            "vi": "Bản ghi vẫn được giữ trên iPhone này trong Cài đặt › Ghi âm nhanh.",
+            "ja": "このiPhoneの「設定 › クイック録音」に残っています。",
+            "zh": "录音仍保留在这台 iPhone 的「设置 › 快速录音」中。",
+            "zh-Hant": "錄音仍保留在這台 iPhone 的「設定 › 快速錄音」中。",
+        ],
+        "overlay.failed.openVoiceCapture": [
+            "en": "Open Voice capture",
+            "vi": "Mở Ghi âm nhanh",
+            "ja": "クイック録音を開く",
+            "zh": "打开快速录音",
+            "zh-Hant": "開啟快速錄音",
+        ],
+        "overlay.tryAgain": [
+            "en": "Try again",
+            "vi": "Thử lại",
+            "ja": "もう一度試す",
+            "zh": "重试",
+            "zh-Hant": "再試一次",
+        ],
+        "overlay.announcement.thirtySeconds": [
+            "en": "30 seconds left",
+            "vi": "Còn 30 giây",
+            "ja": "残り30秒",
+            "zh": "还剩 30 秒",
+            "zh-Hant": "還剩 30 秒",
+        ],
+        "overlay.destination.goesTo": [
+            "en": "Goes to {agent}",
+            "vi": "Gửi tới {agent}",
+            "ja": "{agent}に送信",
+            "zh": "发送给 {agent}",
+            "zh-Hant": "傳送給 {agent}",
+        ],
+        "overlay.sentTo": [
+            "en": "Sent to {agent}",
+            "vi": "Đã gửi tới {agent}",
+            "ja": "{agent}に送信しました",
+            "zh": "已发送给 {agent}",
+            "zh-Hant": "已傳送給 {agent}",
+        ],
+        "overlay.sentToDetail": [
+            "en": "Replies appear in {agent}’s chat",
+            "vi": "Phản hồi hiện trong cuộc trò chuyện với {agent}",
+            "ja": "返信は{agent}のチャットに届きます",
+            "zh": "回复会显示在 {agent} 的聊天中",
+            "zh-Hant": "回覆會顯示在 {agent} 的聊天中",
+        ],
+        "overlay.setup.transcriptionTitle": [
+            "en": "Allow voice transcription",
+            "vi": "Cho phép chép lời giọng nói",
+            "ja": "音声の文字起こしを許可",
+            "zh": "允许语音转文字",
+            "zh-Hant": "允許語音轉文字",
+        ],
+        "overlay.setup.transcriptionBody": [
+            "en": "Voice captures are sent directly to your cloud assistant and transcribed so they can read and reply.",
+            "vi": "Bản ghi âm được gửi trực tiếp cho trợ lý đám mây của bạn và chuyển thành chữ để trợ lý đọc và trả lời.",
+            "ja": "録音はクラウドのアシスタントに直接送信され、内容を読んで返信できるよう文字起こしされます。",
+            "zh": "语音录音会直接发送给你的云端助手并转成文字，以便助手阅读和回复。",
+            "zh-Hant": "語音錄音會直接傳送給你的雲端助理並轉成文字，以便助理閱讀與回覆。",
+        ],
+        "overlay.setup.noCloudAssistant": [
+            "en": "Voice capture needs an active cloud assistant on this account.",
+            "vi": "Ghi âm nhanh cần một trợ lý đám mây đang hoạt động trên tài khoản này.",
+            "ja": "クイック録音を使うには、このアカウントに有効なクラウドのアシスタントが必要です。",
+            "zh": "快速录音需要此账号上有一个启用中的云端助手。",
+            "zh-Hant": "快速錄音需要此帳號上有一個啟用中的雲端助理。",
+        ],
+        "settings.hermes.intro": [
+            "en": "Hold the Action button or tap the mic to record up to 10 minutes. Tap anywhere to stop and send directly to {agent}.",
+            "vi": "Nhấn giữ nút Tác vụ hoặc chạm micrô để ghi âm tối đa 10 phút. Chạm bất kỳ đâu để dừng và gửi thẳng cho {agent}.",
+            "ja": "アクションボタンを長押しするかマイクをタップして最長10分まで録音できます。どこかをタップすると停止して{agent}に直接送信します。",
+            "zh": "按住操作按钮或轻点麦克风即可录音，最长 10 分钟。轻点任意位置即可停止并直接发送给 {agent}。",
+            "zh-Hant": "按住動作按鈕或輕點麥克風即可錄音，最長 10 分鐘。輕點任意位置即可停止並直接傳送給 {agent}。",
+        ],
+        "settings.hermes.intro.none": [
+            "en": "Hold the Action button or tap the mic to record up to 10 minutes. Tap anywhere to stop and send directly to your cloud assistant.",
+            "vi": "Nhấn giữ nút Tác vụ hoặc chạm micrô để ghi âm tối đa 10 phút. Chạm bất kỳ đâu để dừng và gửi thẳng cho trợ lý đám mây của bạn.",
+            "ja": "アクションボタンを長押しするかマイクをタップして最長10分まで録音できます。どこかをタップすると停止してクラウドのアシスタントに直接送信します。",
+            "zh": "按住操作按钮或轻点麦克风即可录音，最长 10 分钟。轻点任意位置即可停止并直接发送给你的云端助手。",
+            "zh-Hant": "按住動作按鈕或輕點麥克風即可錄音，最長 10 分鐘。輕點任意位置即可停止並直接傳送給你的雲端助理。",
+        ],
+        "settings.hermes.openChat": [
+            "en": "Open {agent} chat",
+            "vi": "Mở trò chuyện với {agent}",
+            "ja": "{agent}のチャットを開く",
+            "zh": "打开 {agent} 聊天",
+            "zh-Hant": "開啟 {agent} 聊天",
+        ],
+        "settings.hermes.privacy": [
+            "en": "Voice captures are sent directly to your chosen cloud assistant’s private chat. Audio is transcribed only after you allow transcription for that assistant.",
+            "vi": "Bản ghi âm được gửi trực tiếp vào cuộc trò chuyện riêng với trợ lý đám mây bạn chọn. Âm thanh chỉ được chuyển thành chữ sau khi bạn cho phép với trợ lý đó.",
+            "ja": "録音は選択したクラウドのアシスタントとのプライベートチャットに直接送信されます。音声は、そのアシスタントの文字起こしを許可したあとにのみ文字起こしされます。",
+            "zh": "语音录音会直接发送到你选择的云端助手的私密聊天中。只有在你允许该助手进行转写后，音频才会被转成文字。",
+            "zh-Hant": "語音錄音會直接傳送到你選擇的雲端助理的私密聊天中。只有在你允許該助理進行轉寫後，音訊才會被轉成文字。",
+        ],
+        "settings.hermes.heldConsent": [
+            "en": "Allow voice transcription to send this recording.",
+            "vi": "Cho phép chép lời giọng nói để gửi bản ghi này.",
+            "ja": "この録音を送信するには音声の文字起こしを許可してください。",
+            "zh": "允许语音转文字以发送这条录音。",
+            "zh-Hant": "允許語音轉文字以傳送這則錄音。",
+        ],
+        "settings.hermes.allowTranscription": [
+            "en": "Allow transcription",
+            "vi": "Cho phép chép lời",
+            "ja": "文字起こしを許可",
+            "zh": "允许转写",
+            "zh-Hant": "允許轉寫",
         ],
     ]
 }

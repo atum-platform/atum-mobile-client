@@ -11,8 +11,13 @@ enum ChatActionEventFacts {
         default: return
         }
         item.hasRoomMention = message.mentions?.room == true
-        guard plainRoom, item.progress == nil, item.botAPI == nil,
-              event.eventTypeRaw == "m.room.message" else { return }
+        guard plainRoom, item.progress == nil, event.eventTypeRaw == "m.room.message" else { return }
+        // A Bot API message previews nothing unless its rich block names a
+        // page (`link_preview: {mode: "url"}`); `off` is the default.
+        if let botAPI = item.botAPI {
+            if case .text = message.msgType { item.linkPreviewURL = botAPI.rich?.previewURL }
+            return
+        }
         switch message.msgType {
         case .text, .notice, .emote:
             item.linkPreviewURL = LinkPolicy.firstPreviewURL(in: message.body)

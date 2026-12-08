@@ -235,6 +235,95 @@ final class NotificationServiceTests: XCTestCase {
         XCTAssertEqual(untouched.interruptionLevel, .active)
     }
 
+    // MARK: Bot API 1.2 push controls (`io.atum.bot_api.rich`)
+
+    private let catalogBot = "@app-zephyr:example.test"
+    private let richBotID = "33333333-3333-4333-8333-333333333333"
+
+    private final class SenderTimelineEvent: TimelineEvent, @unchecked Sendable {
+        private let value: TimelineEventContent
+        private let sender: String
+        init(_ value: TimelineEventContent, sender: String) {
+            self.value = value; self.sender = sender; super.init(noHandle: .init())
+        }
+        required init(unsafeFromHandle handle: UInt64) { fatalError("Not a Rust-backed fixture") }
+        override func content() throws -> TimelineEventContent { value }
+        override func eventId() -> String { "$event" }
+        override func senderId() -> String { sender }
+    }
+
+    private func botRawEvent(sender: String, rich: [String: Any]) throws -> String {
+        var block: [String: Any] = ["version": "io.atum.bot_api.rich/1", "bot_id": richBotID, "public_message_id": 7]
+        rich.forEach { block[$0.key] = $0.value }
+        let content: [String: Any] = [
+            "msgtype": "m.text", "body": "Your weekly summary is ready to read in full.",
+            "io.atum.bot_api": ["version": "io.atum.bot_api/1", "bot_id": richBotID, "public_message_id": 7],
+            "io.atum.bot_api.rich": block,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: ["event_id": "$event", "sender": sender,
+                                                               "type": "m.room.message", "content": content])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func botPush(eventSender: String? = nil, rawSender: String? = nil, encrypted: Bool? = false,
+                         expected: String?, rich: [String: Any]) throws -> UNNotificationContent {
+        let sender = eventSender ?? catalogBot
+        let event = SenderTimelineEvent(.messageLike(content: .roomMessage(
+            messageType: .text(content: .init(body: "Your weekly summary is ready to read in full.", formatted: nil)),
+            inReplyToEventId: nil)), sender: sender)
+        let item = NotificationItem(event: .timeline(event: event),
+            rawEvent: try botRawEvent(sender: rawSender ?? sender, rich: rich),
+            senderInfo: .init(displayName: "Zephyr", avatarUrl: nil, isNameAmbiguous: false),
+            roomInfo: .init(displayName: "Zephyr", avatarUrl: nil, canonicalAlias: nil, topic: nil, joinRule: nil,
+                joinedMembersCount: 2, activeServiceMembersCount: 0, serviceMembers: [], isEncrypted: encrypted,
+                isDirect: true, isSpace: false, isDm: true), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
+        let result = try MatrixNotificationFetcher.presentation(.event(item: item), eventID: "$event", ownUserID: "me",
+                                                               copy: .init(generic: "New message"),
+                                                               expectedCatalogBotUserID: expected)
+        return NotificationService.content(result, generic: NotificationService.genericContent(
+            userInfo: payload, bundle: .init(for: Self.self)))
+    }
+
+    func testVerifiedCatalogBotSilentPushIsPassiveWithoutSound() throws {
+        let content = try botPush(expected: catalogBot, rich: ["notify": "silent"])
+        XCTAssertEqual(content.interruptionLevel, .passive)
+        XCTAssertNil(content.sound)
+        XCTAssertEqual(content.body, "Your weekly summary is ready to read in full.")
+        let kept = NotificationService.keepingInterruption(of: content, on: {
+            let loud = UNMutableNotificationContent(); loud.sound = .default; loud.interruptionLevel = .active
+            return loud
+        }())
+        XCTAssertEqual(kept.interruptionLevel, .passive, "the communication update keeps it quiet")
+        XCTAssertNil(kept.sound)
+    }
+
+    func testVerifiedCatalogBotPushPreviewBecomesTheBody() throws {
+        let content = try botPush(expected: catalogBot, rich: ["push_preview": "Weekly summary ready"])
+        XCTAssertEqual(content.body, "Weekly summary ready")
+        XCTAssertEqual(content.title, "Zephyr")
+        XCTAssertEqual(content.interruptionLevel, .active)
+        XCTAssertNotNil(content.sound)
+    }
+
+    func testUnverifiedSendersAndRoomsCannotUseBotPushControls() throws {
+        let rich: [String: Any] = ["notify": "silent", "push_preview": "Injected preview"]
+        let cases: [(String, UNNotificationContent)] = [
+            ("another member as the sender", try botPush(eventSender: "@mallory:example.test",
+                                                         expected: catalogBot, rich: rich)),
+            ("a raw event from someone else", try botPush(rawSender: "@mallory:example.test",
+                                                          expected: catalogBot, rich: rich)),
+            ("an encrypted room", try botPush(encrypted: true, expected: catalogBot, rich: rich)),
+            ("an unknown encryption state", try botPush(encrypted: nil, expected: catalogBot, rich: rich)),
+            ("no recorded catalog bot", try botPush(expected: nil, rich: rich)),
+            ("a different recorded bot", try botPush(expected: "@app-other:example.test", rich: rich)),
+        ]
+        for (name, content) in cases {
+            XCTAssertEqual(content.body, "Your weekly summary is ready to read in full.", name)
+            XCTAssertEqual(content.interruptionLevel, .active, name)
+            XCTAssertNotNil(content.sound, name)
+        }
+    }
+
     func testInviteFaceNeverDownloadsTheInvitersRemoteAvatar() {
         // `fetch` gates its SDK thumbnail reader on this: an invitation's face
         // is an app-drawn or already-cached image, else the monogram.

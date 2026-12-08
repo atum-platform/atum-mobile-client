@@ -77,13 +77,16 @@ final class CaptureControllerTests: XCTestCase {
     func testTooShortIsDiscardedAndNeverQueued() async throws {
         let fixture = Fixture()
         defer { fixture.clean() }
-        fixture.frames = 12_000
+        // 750 ms (36_000 frames at 48 kHz): passes 500 ms encoder floor, must still be rejected as < 1000 ms capture minimum.
+        fixture.frames = 36_000
         let controller = fixture.controller()
-        await controller.toggle(source: .inApp)
+        let started = await controller.startOrRevealFromApp()
+        XCTAssertEqual(started, .started)
         let id = try XCTUnwrap(controller.recordingID)
         await controller.stopAndSend(captureID: id, trigger: .inAppOverlay)
         XCTAssertTrue(try fixture.queue.items(owner: fixture.owner).isEmpty)
         XCTAssertTrue(fixture.queued.isEmpty)
+        XCTAssertFalse(controller.completedHasLocalCopy)
         XCTAssertEqual(fixture.activity.phases, [.recording, .saving, .tooShort])
     }
 
@@ -101,6 +104,356 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertEqual(fixture.queued, [id])
     }
 
+    func testIntentRequiresLiveActivityWhileInAppHeroProceedsWithoutOne() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        fixture.activity.isEnabled = false
+        let controller = fixture.controller()
+
+        // Intent path requires Live Activity when disabled.
+        let intentDisabled = await controller.toggle(source: .control)
+        XCTAssertEqual(intentDisabled, .needsAttention)
+        XCTAssertNil(controller.recordingID)
+        XCTAssertEqual(controller.attention?.reason, .liveActivitiesDisabled)
+        XCTAssertEqual(fixture.unavailable, [.liveActivitiesDisabled])
+        XCTAssertTrue(try fixture.queue.items(owner: fixture.owner).isEmpty)
+
+        // Explicit in-app "Record now" / hero path succeeds without Live Activity.
+        let heroStart = await controller.startOrRevealFromApp()
+        XCTAssertEqual(heroStart, .started)
+        XCTAssertNil(controller.attention)
+        let firstID = try XCTUnwrap(controller.recordingID)
+        XCTAssertTrue(fixture.activity.phases.isEmpty)
+        await controller.stopAndSend(captureID: firstID, trigger: .inAppOverlay)
+        await controller.intakeAccepted(captureID: firstID)
+        XCTAssertEqual(fixture.queued, [firstID])
+
+        // Intent path also refuses if Activity.request throws (cleans up live file & resets to idle).
+        fixture.activity.isEnabled = true
+        fixture.activity.failStart = true
+        let intentStartFailed = await controller.toggle(source: .shortcut)
+        XCTAssertEqual(intentStartFailed, .needsAttention)
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(controller.attention?.reason, .activityStartFailed)
+        XCTAssertEqual(try fixture.queue.items(owner: fixture.owner).count, 1)
+
+        // In-app hero still proceeds cleanly when Live Activity start throws.
+        let heroStartOnThrow = await controller.startOrRevealFromApp()
+        XCTAssertEqual(heroStartOnThrow, .started)
+        let secondID = try XCTUnwrap(controller.recordingID)
+        await controller.stopAndSend(captureID: secondID, trigger: .inAppOverlay)
+        await controller.intakeAccepted(captureID: secondID)
+        XCTAssertEqual(fixture.queued, [firstID, secondID])
+    }
+
+    func testToggleOutcomeDistinguishesStartStopAndInAppHeroRevealsWithoutStopping() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let controller = fixture.controller()
+
+        let started = await controller.toggle(source: .control)
+        XCTAssertEqual(started, .started)
+        let id = try XCTUnwrap(controller.recordingID)
+        let tokenBefore = controller.revealToken
+
+        // Tapping the in-app hero while already recording reveals rather than stopping.
+        let revealed = await controller.startOrRevealFromApp()
+        XCTAssertEqual(revealed, .started)
+        XCTAssertEqual(controller.recordingID, id)
+        XCTAssertEqual(controller.revealToken, tokenBefore + 1)
+
+        // Second Action Button toggle stops cleanly.
+        let stopped = await controller.toggle(source: .control)
+        XCTAssertEqual(stopped, .stopped)
+        await controller.intakeAccepted(captureID: id)
+        XCTAssertEqual(fixture.queued, [id])
+    }
+
+    func testUserStopDisarmedFor600msWhileSystemStopsBypassGuard() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let controller = fixture.controller()
+
+        _ = await controller.startOrRevealFromApp()
+        let firstID = try XCTUnwrap(controller.recordingID)
+        XCTAssertFalse(controller.canUserStop)
+
+        // At 0 ms and 599 ms, user stop is disarmed.
+        let atZero = await controller.stopFromUser(captureID: firstID, trigger: .inAppOverlay)
+        XCTAssertFalse(atZero)
+        fixture.advanceMonotonic(by: .milliseconds(599))
+        XCTAssertFalse(controller.canUserStop)
+        let at599 = await controller.stopFromUser(captureID: firstID, trigger: .inAppOverlay)
+        XCTAssertFalse(at599)
+        XCTAssertEqual(controller.recordingID, firstID)
+
+        // At 600 ms, user stop arms and stops once.
+        fixture.advanceMonotonic(by: .milliseconds(1))
+        XCTAssertTrue(controller.canUserStop)
+        let at600 = await controller.stopFromUser(captureID: firstID, trigger: .inAppOverlay)
+        XCTAssertTrue(at600)
+        await controller.intakeAccepted(captureID: firstID)
+        XCTAssertEqual(fixture.queued, [firstID])
+
+        // System stops bypass the 600 ms user-stop guard immediately at 0 ms.
+        _ = await controller.startOrRevealFromApp()
+        let secondID = try XCTUnwrap(controller.recordingID)
+        XCTAssertFalse(controller.canUserStop)
+        await controller.stopAndSend(captureID: secondID, trigger: .audioInterruption)
+        await controller.intakeAccepted(captureID: secondID)
+        XCTAssertEqual(fixture.queued, [firstID, secondID])
+    }
+
+    func testResumeAfterSetupRequiresCurrentAttentionID() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        fixture.access = .needsSetup
+        fixture.microphoneStatus = .undetermined
+        let controller = fixture.controller()
+
+        let outcome = await controller.startOrRevealFromApp()
+        XCTAssertEqual(outcome, .needsAttention)
+        let micAttention = try XCTUnwrap(controller.attention)
+        XCTAssertEqual(micAttention.reason, .microphoneUndetermined)
+
+        // Stale attention ID does nothing.
+        fixture.microphoneStatus = .allowed
+        await controller.resumeAfterSetup(attentionID: UUID())
+        XCTAssertEqual(controller.attention?.id, micAttention.id)
+        XCTAssertNil(controller.recordingID)
+
+        // Current attention ID advances to .needsSetup.
+        await controller.resumeAfterSetup(attentionID: micAttention.id)
+        let setupAttention = try XCTUnwrap(controller.attention)
+        XCTAssertEqual(setupAttention.reason, .needsSetup)
+
+        // Completing setup with current attention ID starts recording immediately.
+        fixture.access = .ready(fixture.owner)
+        await controller.resumeAfterSetup(attentionID: setupAttention.id)
+        XCTAssertNil(controller.attention)
+        XCTAssertNotNil(controller.recordingID)
+    }
+
+    func testCancelDuringRecordingDiscardsLiveFileAndNeverQueues() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let controller = fixture.controller()
+        await controller.toggle(source: .control)
+        let id = try XCTUnwrap(controller.recordingID)
+        fixture.recorder?.onLevel?(0.65)
+        XCTAssertEqual(controller.audioLevel, 0.65, accuracy: 0.001)
+
+        await controller.cancel(captureID: id)
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(controller.audioLevel, 0)
+        XCTAssertEqual(fixture.recorder?.cancels, 1)
+        XCTAssertEqual(fixture.recorder?.stops, 0)
+        XCTAssertTrue(try fixture.queue.items(owner: fixture.owner).isEmpty)
+        XCTAssertTrue(fixture.queued.isEmpty)
+        XCTAssertEqual(fixture.activity.cancelled, [id])
+        XCTAssertEqual(fixture.haptics, [.started, .cancelled])
+    }
+
+    func testCancelDuringStartingAbortsBeforeRecording() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let gate = StartGate()
+        fixture.startGate = gate
+        let controller = fixture.controller()
+        let toggleTask = Task { await controller.toggle(source: .control) }
+        await gate.waitUntilEntered()
+        let id = try XCTUnwrap(controller.activeCaptureID)
+        XCTAssertNil(controller.recordingID)
+
+        await controller.cancel(captureID: id)
+        await gate.release()
+        _ = await toggleTask.value
+
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertGreaterThanOrEqual(fixture.recorder?.cancels ?? 0, 1)
+        XCTAssertTrue(try fixture.queue.items(owner: fixture.owner).isEmpty)
+        XCTAssertTrue(fixture.queued.isEmpty)
+        XCTAssertEqual(fixture.activity.cancelled, [id])
+    }
+
+    func testUnavailableAccessReportsExactReason() async {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let controller = fixture.controller()
+
+        fixture.access = .signedOut
+        _ = await controller.toggle(source: .control)
+        fixture.access = .needsSetup
+        _ = await controller.toggle(source: .control)
+        fixture.access = .roomUnavailable
+        _ = await controller.toggle(source: .control)
+        fixture.access = .ready(fixture.owner)
+        fixture.microphoneStatus = .undetermined
+        _ = await controller.toggle(source: .control)
+        fixture.microphoneStatus = .denied
+        _ = await controller.toggle(source: .control)
+
+        XCTAssertEqual(fixture.unavailable, [.signedOut, .needsSetup, .roomUnavailable,
+                                             .microphoneUndetermined, .microphoneDenied])
+        XCTAssertEqual(controller.state, .idle)
+    }
+
+    func testInitialTargetAndLiveSetTargetPersistAcrossRecordingAndDecodeLegacyMeta() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let primary = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                         name: "Atum", isPrimary: true)
+        let secondary = CaptureDestination(assistantUserID: "@raymond:test", roomID: "!raymond:test",
+                                           name: "Raymond", isPrimary: false)
+        fixture.initialTarget = primary
+        let controller = fixture.controller()
+
+        let started = await controller.startOrRevealFromApp()
+        XCTAssertEqual(started, .started)
+        let active = try XCTUnwrap(controller.activeCapture)
+        XCTAssertEqual(try fixture.queue.items(owner: fixture.owner).first?.targetAssistantUserID, "@atum:test")
+        XCTAssertEqual(try fixture.queue.items(owner: fixture.owner).first?.targetRoomID, "!atum:test")
+
+        // Switching destination chip mid-recording updates meta.json atomically before stop/encode.
+        try fixture.queue.setTarget(id: active.id, owner: active.owner,
+                                    assistantUserID: secondary.assistantUserID, roomID: secondary.roomID)
+        await controller.stopAndSend(captureID: active.id, trigger: .inAppOverlay)
+        let queued = try XCTUnwrap(fixture.queue.items(owner: fixture.owner).first)
+        XCTAssertEqual(queued.state, .queued)
+        XCTAssertEqual(queued.targetAssistantUserID, "@raymond:test")
+        XCTAssertEqual(queued.targetRoomID, "!raymond:test")
+
+        // Legacy serialized meta.json without targetAssistantUserID / targetRoomID decodes cleanly as nil.
+        let legacyID = UUID()
+        let legacyCAF = try fixture.queue.begin(id: legacyID, owner: fixture.owner, recordedAt: Date(),
+                                                timeZone: .gmt, source: .control)
+        let metaURL = legacyCAF.deletingLastPathComponent().appendingPathComponent("meta.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: metaURL)) as? [String: Any])
+        json.removeValue(forKey: "targetAssistantUserID")
+        json.removeValue(forKey: "targetRoomID")
+        try JSONSerialization.data(withJSONObject: json).write(to: metaURL)
+        let decoded = try XCTUnwrap(fixture.queue.items(owner: fixture.owner).first { $0.id == legacyID })
+        XCTAssertNil(decoded.targetAssistantUserID)
+        XCTAssertNil(decoded.targetRoomID)
+    }
+
+    func testSelectDestinationFailureLeavesCommittedDestinationUnchanged() async throws {
+        struct SimulatedWriteFailure: Error {}
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = CaptureQueue.Owner(account: ShareAccount(userID: "@owner:test", generation: UUID()),
+                                       deviceID: "TEST-DEVICE")
+        let primary = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test", name: "Atum", isPrimary: true)
+        let secondary = CaptureDestination(assistantUserID: "@linh:test", roomID: "!linh:test", name: "Linh", isPrimary: false)
+        var failMetaWrites = false
+        let queue = CaptureQueue(root: root, writeMetadata: { data, url in
+            if failMetaWrites { throw SimulatedWriteFailure() }
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        })
+        let activity = FakeActivity()
+        let controller = CaptureController(queue: queue, activity: activity, access: { .ready(owner) },
+                                           initialTarget: { primary },
+                                           microphoneStatus: { .allowed },
+                                           haptic: { _ in },
+                                           makeRecording: { url, _, _ in FakeRecorder(url: url, frames: 48_000) })
+
+        let outcome = await controller.startOrRevealFromApp()
+        XCTAssertEqual(outcome, .started)
+        XCTAssertEqual(controller.displayedDestination, primary)
+
+        failMetaWrites = true
+        XCTAssertFalse(controller.selectDestination(secondary))
+        XCTAssertEqual(controller.displayedDestination, primary)
+        let stored = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(stored.targetAssistantUserID, "@atum:test")
+    }
+
+    func testSelectDestinationDuringStartingPreservedIntoRecording() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let primary = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test", name: "Atum", isPrimary: true)
+        let secondary = CaptureDestination(assistantUserID: "@linh:test", roomID: "!linh:test", name: "Linh", isPrimary: false)
+        let gate = StartGate()
+        fixture.initialTarget = primary
+        fixture.startGate = gate
+        let controller = fixture.controller()
+
+        let startTask = Task { await controller.startOrRevealFromApp() }
+        await gate.waitUntilEntered()
+        XCTAssertEqual(controller.displayedDestination, primary)
+        XCTAssertTrue(controller.selectDestination(secondary))
+        XCTAssertEqual(controller.displayedDestination, secondary)
+
+        await gate.release()
+        let outcome = await startTask.value
+        XCTAssertEqual(outcome, .started)
+        XCTAssertEqual(controller.displayedDestination, secondary)
+        let stored = try XCTUnwrap(fixture.queue.items(owner: fixture.owner).first)
+        XCTAssertEqual(stored.targetAssistantUserID, "@linh:test")
+    }
+
+    func testClearForAccountChangeStopsAndFinalizesUnderOriginalOwner() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let controller = fixture.controller()
+        let outcome = await controller.startOrRevealFromApp()
+        XCTAssertEqual(outcome, .started)
+        let activeID = try XCTUnwrap(controller.recordingID)
+
+        fixture.access = .signedOut
+        controller.clearForAccountChange()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertNil(controller.attention)
+
+        // Allow background finalization task to encode & enqueue under the original owner.
+        for _ in 0..<20 {
+            if let item = try fixture.queue.items(owner: fixture.owner).first(where: { $0.id == activeID }),
+               item.state == .queued {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let stored = try XCTUnwrap(fixture.queue.items(owner: fixture.owner).first { $0.id == activeID })
+        XCTAssertEqual(stored.state, .queued)
+        XCTAssertEqual(stored.owner, fixture.owner)
+        XCTAssertTrue(fixture.queued.isEmpty, "invalidated session must not trigger delivery on the new state")
+        XCTAssertEqual(fixture.activity.cancelled, [activeID])
+    }
+
+    func testCancelSurfacesFailureWhenBothTombstoneAndDeleteFail() async throws {
+        struct SimulatedFullDiskError: Error {}
+        struct SimulatedDeleteError: Error {}
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = CaptureQueue.Owner(account: ShareAccount(userID: "@owner:test", generation: UUID()),
+                                       deviceID: "TEST-DEVICE")
+        var failMetaWrites = false
+        let queue = CaptureQueue(root: root, removeItem: { _ in throw SimulatedDeleteError() }, writeMetadata: { data, url in
+            if failMetaWrites { throw SimulatedFullDiskError() }
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        })
+        let activity = FakeActivity()
+        var haptics: [CaptureController.HapticEvent] = []
+        let controller = CaptureController(queue: queue, activity: activity, access: { .ready(owner) },
+                                           microphoneStatus: { .allowed },
+                                           haptic: { haptics.append($0) },
+                                           makeRecording: { url, _, _ in FakeRecorder(url: url, frames: 48_000) })
+
+        let outcome = await controller.startOrRevealFromApp()
+        XCTAssertEqual(outcome, .started)
+        let activeID = try XCTUnwrap(controller.recordingID)
+
+        failMetaWrites = true
+        await controller.cancel(captureID: activeID)
+        guard case let .completed(capture, phase) = controller.state else {
+            return XCTFail("Expected .completed(.failed) when both tombstone and deletion fail, got \(controller.state)")
+        }
+        XCTAssertEqual(capture.id, activeID)
+        XCTAssertEqual(phase, .failed)
+        XCTAssertTrue(controller.completedHasLocalCopy)
+        XCTAssertFalse(haptics.contains(.cancelled))
+    }
+
     @MainActor
     private final class Fixture {
         let root = captureTestDirectory()
@@ -109,19 +462,34 @@ final class CaptureControllerTests: XCTestCase {
         let activity = FakeActivity()
         lazy var queue = CaptureQueue(root: root)
         lazy var access = CaptureController.Access.ready(owner)
+        var microphoneStatus = CaptureController.MicrophoneStatus.allowed
+        var initialTarget: CaptureDestination?
+        var monotonicNow = ContinuousClock.now
         var frames = 48_000
         var queued: [UUID] = []
+        var unavailable: [CaptureController.StartUnavailable] = []
+        var haptics: [CaptureController.HapticEvent] = []
         var recorder: FakeRecorder?
         var systemStop: (@MainActor (StopTrigger) -> Void)?
+        var startGate: StartGate?
+
+        func advanceMonotonic(by duration: Duration) {
+            monotonicNow = monotonicNow.advanced(by: duration)
+        }
 
         func controller(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                         didQueue: @escaping () -> Void = {}) -> CaptureController {
             CaptureController(queue: queue, activity: activity, access: { [unowned self] in self.access },
+                              initialTarget: { [unowned self] in self.initialTarget },
+                              onUnavailable: { [unowned self] in self.unavailable.append($0) },
                               onQueued: { [unowned self] id, _ in self.queued.append(id); didQueue() },
-                              microphoneAllowed: { true }, sleep: sleep,
+                              microphoneStatus: { [unowned self] in self.microphoneStatus },
+                              nowMonotonic: { [unowned self] in self.monotonicNow },
+                              sleep: sleep,
+                              haptic: { [unowned self] in self.haptics.append($0) },
                               makeRecording: { [unowned self] url, _, stop in
                 self.systemStop = stop
-                let recorder = FakeRecorder(url: url, frames: self.frames)
+                let recorder = FakeRecorder(url: url, frames: self.frames, startGate: self.startGate)
                 self.recorder = recorder
                 return recorder
             })
@@ -133,11 +501,16 @@ final class CaptureControllerTests: XCTestCase {
 
 @MainActor
 private final class FakeActivity: CaptureActivityDriving {
+    struct StartFailure: Error {}
+
     var isEnabled = true
+    var failStart = false
     var phases: [CaptureActivityState.Phase] = []
+    var cancelled: [UUID] = []
     var didEnd: (() -> Void)?
     var onDismissed: (@MainActor () -> Void)?
     func start(_ state: CaptureActivityState, onDismissed: @escaping @MainActor () -> Void) throws {
+        if failStart { throw StartFailure() }
         self.onDismissed = onDismissed
         phases.append(state.phase)
     }
@@ -146,20 +519,28 @@ private final class FakeActivity: CaptureActivityDriving {
         phases.append(state.phase)
         didEnd?()
     }
+    func cancel(_ captureID: UUID) async {
+        cancelled.append(captureID)
+    }
 }
 
 @MainActor
 private final class FakeRecorder: CaptureRecording {
     let url: URL
     let frames: Int
+    let startGate: StartGate?
     var stops = 0
+    var cancels = 0
+    var onLevel: (@MainActor (Double) -> Void)?
 
-    init(url: URL, frames: Int) {
+    init(url: URL, frames: Int, startGate: StartGate? = nil) {
         self.url = url
         self.frames = frames
+        self.startGate = startGate
     }
 
     func start() async -> CaptureRecordingStart {
+        if let startGate { await startGate.enterAndWait() }
         do {
             try writeCaptureCAF(to: url, frames: frames)
             return .recording
@@ -179,6 +560,36 @@ private final class FakeRecorder: CaptureRecording {
         } catch {
             return .failed
         }
+    }
+
+    func cancel() {
+        cancels += 1
+    }
+}
+
+private actor StartGate {
+    private var entered = false
+    private var entryWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func enterAndWait() async {
+        entered = true
+        entryWaiter?.resume()
+        entryWaiter = nil
+        if released { return }
+        await withCheckedContinuation { releaseWaiter = $0 }
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { entryWaiter = $0 }
+    }
+
+    func release() {
+        released = true
+        releaseWaiter?.resume()
+        releaseWaiter = nil
     }
 }
 

@@ -47,14 +47,15 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
 
     /// A recording the phone keeps and can't send (§2.10, §4.3).
     struct HeldRecording: Identifiable, Equatable, Sendable {
-        /// `tooLarge` and `roomChanged` are delivery's persisted holds
-        /// (`CaptureDelivery.Hold`, kept in the item's `lastError`): the
-        /// recording is intact but never retried. `unrecoverable` could not be
-        /// saved as a whole recording.
-        enum Reason: Equatable, Sendable { case tooLarge, roomChanged, unrecoverable }
+        /// `tooLarge`, `roomChanged`, and `transcriptionConsentRequired` are
+        /// delivery's persisted holds (`CaptureDelivery.Hold`, kept in the
+        /// item's `lastError`): the recording is intact and never dropped.
+        /// `unrecoverable` could not be saved as a whole recording.
+        enum Reason: Equatable, Sendable { case tooLarge, roomChanged, unrecoverable, transcriptionConsentRequired }
         let id: UUID
         let reason: Reason
         let file: URL?
+        var targetAssistantUserID: String? = nil
     }
 
     var signedIn = true
@@ -95,16 +96,15 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
         return .on
     }
 
-    /// The setup card's rows, in order (§3.5 item 2).
-    enum Step: String, CaseIterable, Sendable { case microphone, consent, room, button }
+    /// The setup card's rows, in order (Hermes-native 3-step checklist).
+    enum Step: String, CaseIterable, Sendable { case microphone, consent, button }
     /// ✓ done, ● the next thing to do, ○ later.
     enum Mark: Equatable, Sendable { case done, next, later }
 
     func isDone(_ step: Step) -> Bool {
         switch step {
         case .microphone: microphone == .allowed
-        case .consent: routingConsent
-        case .room: room == .ready
+        case .consent: routingConsent && room == .ready
         case .button: isSetUp
         }
     }
@@ -139,7 +139,11 @@ extension VoiceCaptureSettingsState {
 
     /// Delivery's non-retryable hold tokens (`CaptureDelivery.Hold` raw
     /// values, persisted in `CaptureQueue.Item.lastError`).
-    static let holdReasons: [String: HeldRecording.Reason] = ["mediaTooLarge": .tooLarge, "roomChanged": .roomChanged]
+    static let holdReasons: [String: HeldRecording.Reason] = [
+        "mediaTooLarge": .tooLarge,
+        "roomChanged": .roomChanged,
+        "transcriptionConsentRequired": .transcriptionConsentRequired,
+    ]
 
     /// Why the phone keeps `item` and won't send it; nil when it is sent,
     /// still sending, or still recording.
@@ -159,7 +163,8 @@ extension VoiceCaptureSettingsState {
         var held: [HeldRecording] = []
         for item in items {
             if let reason = heldReason(item) {
-                held.append(HeldRecording(id: item.id, reason: reason, file: file(item)))
+                held.append(HeldRecording(id: item.id, reason: reason, file: file(item),
+                                          targetAssistantUserID: item.targetAssistantUserID))
             } else if item.state.isDeliveryState && item.state != .intakeAccepted {
                 waiting += 1
             }
@@ -211,6 +216,35 @@ enum VoiceCaptureConsent {
     }
 }
 
+/// Local cache of per-assistant MSC4133 transcription consent granted on this
+/// account so cold-launch voice capture can start immediately before Matrix
+/// global account data syncs.
+enum VoiceCaptureTranscriptionConsentCache {
+    static func isGranted(userID: String, assistantUserID: String,
+                          defaults: UserDefaults = .standard) -> Bool {
+        let saved = defaults.stringArray(forKey: key(userID)) ?? []
+        return saved.contains(assistantUserID)
+    }
+
+    static func grant(userID: String, assistantUserID: String,
+                      defaults: UserDefaults = .standard) {
+        var saved = defaults.stringArray(forKey: key(userID)) ?? []
+        if !saved.contains(assistantUserID) {
+            saved.append(assistantUserID)
+            defaults.set(saved, forKey: key(userID))
+        }
+    }
+
+    static func clear(for userID: String, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(userID))
+    }
+
+    private static func key(_ userID: String) -> String {
+        let digest = SHA256.hash(data: Data(userID.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "capture.transcriptionConsent." + digest
+    }
+}
+
 // MARK: - Model
 
 @MainActor @Observable
@@ -227,6 +261,7 @@ final class VoiceCaptureSettingsModel {
         var decide: @MainActor (UUID, CaptureIntakeClient.Decision) async throws -> Void
         var setAliases: @MainActor (String, [String]) async throws -> Void
         var retryNow: @MainActor () async -> Void
+        var allowHeldTranscription: @MainActor (UUID) async throws -> Void = { _ in }
         var deleteHeld: @MainActor (UUID) async throws -> Void
         var openChat: @MainActor () -> Void
         var openSystemSettings: @MainActor () -> Void
@@ -234,7 +269,7 @@ final class VoiceCaptureSettingsModel {
 
     enum Busy: Hashable {
         case microphone, consent, room, retry
-        case command(UUID), decision(UUID), aliases(String), held(UUID)
+        case command(UUID), decision(UUID), aliases(String), held(UUID), heldConsent(UUID)
     }
 
     enum AliasResult: Equatable { case saved, conflict, failed }
@@ -314,6 +349,10 @@ final class VoiceCaptureSettingsModel {
         await run(.retry) { await self.operations.retryNow() }
     }
 
+    func allowHeldTranscription(_ id: UUID) async {
+        await run(.heldConsent(id)) { try await self.operations.allowHeldTranscription(id) }
+    }
+
     func deleteHeld(_ id: UUID) async {
         await run(.held(id)) { try await self.operations.deleteHeld(id) }
     }
@@ -382,8 +421,14 @@ final class VoiceCaptureSettingsModel {
             await refresh()
             lastActionFailed = false
         } catch {
-            failed = key
-            lastActionFailed = true
+            await refresh()
+            if key == .room && state.room == .unavailable {
+                if failed == .room { failed = nil }
+                lastActionFailed = false
+            } else {
+                failed = key
+                lastActionFailed = true
+            }
         }
     }
 }
@@ -480,8 +525,6 @@ struct VoiceCaptureSettingsPage: View {
                 if !state.liveActivitiesEnabled { liveActivities }
                 if !model.commands.isEmpty { inProgress }
                 if !model.confirmations.isEmpty { confirmations }
-                rules
-                if !state.agents.isEmpty { spokenNames }
                 status
             }
         }
@@ -524,7 +567,7 @@ struct VoiceCaptureSettingsPage: View {
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
-                Text(state.signedIn ? copy.intro(agent: state.exampleAgent) : copy.signedOut)
+                Text(state.signedIn ? copy.hermesIntro(agent: state.exampleAgent) : copy.signedOut)
                     .font(kit.font(.callout))
                     .foregroundStyle(atum.color(.soft, scheme: scheme))
                     .multilineTextAlignment(.center)
@@ -606,8 +649,7 @@ struct VoiceCaptureSettingsPage: View {
     private func stepTitle(_ step: VoiceCaptureSettingsState.Step) -> String {
         switch step {
         case .microphone: copy.micTitle
-        case .consent: copy.consentTitle
-        case .room: copy.roomTitle
+        case .consent: copy.overlaySetupTranscriptionTitle
         case .button: copy.buttonTitle
         }
     }
@@ -615,13 +657,10 @@ struct VoiceCaptureSettingsPage: View {
     private func stepBody(_ step: VoiceCaptureSettingsState.Step) -> [String] {
         switch step {
         case .microphone: state.microphone == .denied ? [copy.micDenied] : []
-        case .consent: [copy.consentBody]
-        case .room:
-            switch state.room {
-            case .ready: [copy.roomDone]
-            case .unavailable: [copy.roomUnavailable]
-            case .needed: []
-            }
+        case .consent:
+            state.room == .unavailable
+                ? [copy.overlaySetupNoCloudAssistant]
+                : [copy.overlaySetupTranscriptionBody]
         case .button: [copy.buttonBody, copy.buttonOther]
         }
     }
@@ -638,13 +677,9 @@ struct VoiceCaptureSettingsPage: View {
             actionButton(copy.openSettings, kind: kind, busy: nil, id: "capture.setup.microphone.openSettings") {
                 model.openSystemSettings()
             }
-        case .consent where !state.routingConsent:
+        case .consent where !state.routingConsent && state.room != .unavailable:
             actionButton(copy.consentAllow, kind: kind, busy: .consent, id: "capture.setup.consent.allow") {
                 await model.allowRouting()
-            }
-        case .room where state.room == .needed:
-            actionButton(copy.roomCreate, kind: kind, busy: .room, id: "capture.setup.room.create") {
-                await model.createRoom()
             }
         default:
             EmptyView()
@@ -858,7 +893,8 @@ struct VoiceCaptureSettingsPage: View {
                 heldRow(recording)
             }
             if state.room == .ready {
-                actionButton(copy.openChat, kind: .plain, busy: nil, id: "capture.status.openChat") {
+                let openTitle = state.exampleAgent.map { copy.hermesOpenChat($0) } ?? copy.openChat
+                actionButton(openTitle, kind: .plain, busy: nil, id: "capture.status.openChat") {
                     model.openChat()
                 }
             }
@@ -889,10 +925,17 @@ struct VoiceCaptureSettingsPage: View {
         case .tooLarge: copy.tooLarge
         case .roomChanged: copy.receiptFailed
         case .unrecoverable: copy.failed
+        case .transcriptionConsentRequired: copy.hermesHeldConsent
         }
     }
 
     @ViewBuilder private func heldActions(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
+        if recording.reason == .transcriptionConsentRequired {
+            actionButton(copy.hermesAllowTranscription, kind: .primary,
+                         busy: .heldConsent(recording.id), id: "capture.held.allowTranscription") {
+                await model.allowHeldTranscription(recording.id)
+            }
+        }
         if let file = recording.file {
             ShareLink(item: file) {
                 Text(copy.shareRecording)
@@ -923,7 +966,7 @@ struct VoiceCaptureSettingsPage: View {
     /// them in order inside the one `capture.privacy` container.
     private var privacyFooter: some View {
         VStack(alignment: .leading, spacing: kit.space(.s1)) {
-            ForEach(Array(Self.sentences(copy.privacy).enumerated()), id: \.offset) { index, sentence in
+            ForEach(Array(Self.sentences(copy.hermesPrivacy).enumerated()), id: \.offset) { index, sentence in
                 footer(sentence)
                     .accessibilityIdentifier("capture.privacy.\(index)")
             }

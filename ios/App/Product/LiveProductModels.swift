@@ -127,6 +127,8 @@ struct LiveProductRoom: Identifiable, Equatable {
     let isAwaitingRoom: Bool
     /// The owner's one-to-one room with Moon, Andy or another app bot.
     let isAppBotRoom: Bool
+    /// That room's catalog bot (signed catalog `bot.user_id`); nil elsewhere.
+    let appBotUserID: String?
     /// A live catalog app with a published bot and no chat yet: the row opens
     /// the app's own disclosure flow (`AppStartPolicy`) instead of a room, and
     /// so offers no room action.
@@ -161,6 +163,7 @@ struct LiveProductRoom: Identifiable, Equatable {
          isLowPriority: Bool = false,
          isInvitation: Bool = false, canOpen: Bool = true,
          isAwaitingRoom: Bool = false, isAppBotRoom: Bool = false,
+         appBotUserID: String? = nil,
          awaitsStart: Bool = false,
          isFounder: Bool = false, claimsConversationType: Bool = false,
          roomAvatarURL: String? = nil,
@@ -199,6 +202,7 @@ struct LiveProductRoom: Identifiable, Equatable {
         self.canOpen = canOpen
         self.isAwaitingRoom = isAwaitingRoom
         self.isAppBotRoom = isAppBotRoom
+        self.appBotUserID = isAppBotRoom ? appBotUserID : nil
         self.awaitsStart = awaitsStart
         self.isFounder = isFounder
         self.claimsConversationType = claimsConversationType
@@ -233,6 +237,7 @@ struct LiveProductRoom: Identifiable, Equatable {
             isLowPriority: lowPriorityOverride ?? isLowPriority,
             isInvitation: isInvitation, canOpen: canOpen,
             isAwaitingRoom: isAwaitingRoom, isAppBotRoom: isAppBotRoom,
+            appBotUserID: appBotUserID,
             awaitsStart: awaitsStart, isFounder: isFounder,
             claimsConversationType: claimsConversationType,
             roomAvatarURL: roomAvatarURL,

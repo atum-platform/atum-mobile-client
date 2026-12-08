@@ -17,16 +17,25 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// REL-B1: without the account's beta features there is no Team Space
     /// tab at all (`TeamSpaceBetaGate.hidden`); the bar has three tabs.
     let teamSpaceGate: TeamSpaceBetaGate
+    /// Slice C (REQ-W5A-NAV-HERO): the voice capture hero in the bar. `nil`
+    /// draws no hero and leaves the bar exactly as before; a closure adds one
+    /// action slot (`RootTabSlot.voiceCapture`) that is never selected.
+    let onVoiceCapture: (() -> Void)?
     private let home: () -> HomeContent
     private let drive: () -> DriveContent
     private let store: () -> StoreContent
     private let teamSpace: () -> TeamSpaceContent
     private let account: () -> AccountContent
+    /// One hero tap fires once even if both the UIKit refusal and the
+    /// SwiftUI binding see it.
+    @State private var voiceHeroTap = VoiceHeroTap()
+    @Environment(\.colorScheme) private var scheme
 
     init(router: Router, design: LiveDesign,
          availability: PhoneTabAvailability = .none,
          badges: PhoneTabBadges = .none,
          teamSpaceGate: TeamSpaceBetaGate = .open,
+         onVoiceCapture: (() -> Void)? = nil,
          @ViewBuilder home: @escaping () -> HomeContent,
          @ViewBuilder drive: @escaping () -> DriveContent,
          @ViewBuilder store: @escaping () -> StoreContent,
@@ -37,6 +46,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         self.availability = availability
         self.badges = badges
         self.teamSpaceGate = teamSpaceGate
+        self.onVoiceCapture = onVoiceCapture
         self.home = home
         self.drive = drive
         self.store = store
@@ -52,12 +62,22 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         // .tabBar)`, which UIKit animates as part of the push and the pop
         // (interactive swipe-back included). The bar sits behind the
         // keyboard, and content scrolls beneath its Liquid Glass.
+        //
+        // The tabs are declared statically in `slots` order (matching
+        // `RootTabSlot.slotOrder`), rather than through `ForEach`, so iOS 26
+        // preserves each tab's `NavigationStack` identity and tab-bar
+        // visibility across tab switches.
         TabView(selection: selection) {
             tab(.home) { NavigationStack(path: $router.homePath) { home() } }
             tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
+            if !teamSpaceGate.isHidden, onVoiceCapture != nil {
+                voiceHeroTab()
+            }
             tab(.store) { NavigationStack(path: $router.storePath) { store() } }
             if !teamSpaceGate.isHidden {
                 tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
+            } else if onVoiceCapture != nil {
+                voiceHeroTab()
             }
         }
         .atumDesign(design)
@@ -96,8 +116,95 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// or, on Home's root, scrolls the roster to its top. Programmatic routing
     /// (notifications, `open(roomId:)`) changes `selectedTab` and the bar
     /// follows through the getter.
-    private var selection: Binding<Router.Tab> {
-        Binding(get: { router.selectedTab }, set: { router.select(tab: $0) })
+    ///
+    /// The hero slot is never selected: the getter only ever returns a
+    /// destination, and a write of `.voiceCapture` (the fallback if the
+    /// UIKit refusal in `TabBarItemIdentifiers` was not installed) runs the
+    /// action without touching `Router`, so no stack pops, Home does not
+    /// scroll and an in-flight room open is not cancelled.
+    private var selection: Binding<RootTabSlot> {
+        Binding(get: { .destination(router.selectedTab) },
+                set: { RootTabSelection.select($0, router: router, voiceCapture: fireVoiceCapture) })
+    }
+
+    /// Ordered bar slots: the destinations, plus the hero when the shell has
+    /// a capture action.
+    private var slots: [RootTabSlot] {
+        RootTabSlot.slotOrder(showingTeamSpace: !teamSpaceGate.isHidden, showingVoiceHero: onVoiceCapture != nil)
+    }
+
+    private func fireVoiceCapture() {
+        voiceHeroTap.fire(onVoiceCapture)
+    }
+
+    /// Whether the currently selected tab has a pushed chat route that must
+    /// hide the root tab bar (and voice hero).
+    private var activeTabHidesBar: Bool {
+        switch router.selectedTab {
+        case .home: !router.homePath.isEmpty
+        case .teamSpace: !router.teamSpacePath.isEmpty
+        case .drive, .store: false
+        }
+    }
+
+    /// What `TabBarItemIdentifiers` pins, refuses and syncs, from `slots`.
+    private var barBridge: TabBarItemIdentifiers {
+        let slots = slots
+        return TabBarItemIdentifiers(identifiers: slots.map { "phone.tab." + $0.identifier },
+                                     voiceHeroIndex: slots.firstIndex(of: .voiceCapture),
+                                     hidesTabBar: activeTabHidesBar,
+                                     onVoiceHero: fireVoiceCapture)
+    }
+
+    /// The hero (plan Part 2): a plain system tab, so the bar stays wholly
+    /// system-drawn (Liquid Glass, press lens, Reduce Transparency, Increased
+    /// Contrast, Large Content Viewer, and leaving with the bar on a chat
+    /// push and swipe-back). Its content is never shown: UIKit refuses the
+    /// selection and the binding guard never selects it. It has no badge.
+    private func voiceHeroTab() -> some TabContent<RootTabSlot> {
+        Tab(value: RootTabSlot.voiceCapture) {
+            Color.clear
+                .background(barBridge)
+                .accessibilityHidden(true)
+        } label: {
+            voiceHeroIcon()
+        }
+        .accessibilityLabel(Text(verbatim: CaptureCopy(design: design).title))
+        .accessibilityIdentifier("phone.tab." + RootTabSlot.voiceCapture.identifier)
+    }
+
+    /// The Kit microphone on an ink disc in the on-ink colour, the
+    /// `VoiceCaptureMicBadge` mark, pre-sized and drawn with original
+    /// rendering so the bar never tints it as a selected or unselected tab.
+    /// The disc is `icon.xl` + half of `icon.sm` (32 pt) around an `icon.sm`
+    /// (16 pt) glyph: larger than the 24 pt destination glyphs, so it reads
+    /// as the one action, but inside the bar item's image area so the glass
+    /// pill never clips it (Astra P2; Fable's 36 pt is device check V-4).
+    /// Ink and on-ink invert with the scheme, which this view reads, so the
+    /// image is redrawn for Light and Dark. A missing symbol falls back to
+    /// the bare template glyph, which the bar tints like the other tabs.
+    private func voiceHeroIcon() -> Image {
+        let kit = design.kit
+        let glyph = CGFloat(kit.tokens.icon["sm"] ?? 16)
+        let side = CGFloat(kit.tokens.icon["xl"] ?? 24) + glyph / 2
+        let name = design.symbol("Mic")
+        let ink = UIColor(kit.color(.ink, scheme: scheme))
+        let onInk = UIColor(kit.color(.onInk, scheme: scheme))
+        guard let mic = UIImage(named: name)?
+            .applyingSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: glyph, weight: .regular))?
+            .withTintColor(onInk, renderingMode: .alwaysOriginal) else {
+            return Image(name)
+        }
+        let canvas = CGSize(width: side, height: side)
+        let fit = min(glyph / max(mic.size.width, 1), glyph / max(mic.size.height, 1), 1)
+        let drawn = CGSize(width: mic.size.width * fit, height: mic.size.height * fit)
+        let disc = UIGraphicsImageRenderer(size: canvas).image { _ in
+            ink.setFill()
+            UIBezierPath(ovalIn: CGRect(origin: .zero, size: canvas)).fill()
+            mic.draw(in: CGRect(x: (side - drawn.width) / 2, y: (side - drawn.height) / 2,
+                                width: drawn.width, height: drawn.height))
+        }
+        return Image(uiImage: disc.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
     }
 
     /// One icon-only system tab. The Kit's Phosphor glyphs stay the images
@@ -110,7 +217,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// destination and says so in its value. A Team Space tab hidden by the
     /// beta gate (REL-B1) is not drawn at all.
     private func tab<Content: View>(_ kind: Router.Tab,
-                                    @ViewBuilder content: () -> Content) -> some TabContent<Router.Tab> {
+                                    @ViewBuilder content: () -> Content) -> some TabContent<RootTabSlot> {
         let title = PhoneTabCopy.title(for: kind, design: design)
         let atum = AtumVisualSystem(design: design)
         let selected = router.selectedTab == kind
@@ -120,8 +227,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
             // The roster audit treats rows in that pocket as under the scroll
             // edge (`auditIgnoringScrollEdges`). Views that set their own
             // edge, such as the transcript, keep it.
-            .background(TabBarItemIdentifiers(identifiers: barOrder.map { "phone.tab." + $0.identifier }))
-        return Tab(value: kind) {
+            .background(barBridge)
+        return Tab(value: RootTabSlot.destination(kind)) {
             destination
         } label: {
             // No title text in the bar: FlowPhone2's phone shell is four icon
@@ -154,10 +261,6 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         }
         return Image(uiImage: image)
     }
-
-    /// The bar's left-to-right order as drawn: Team Space only when the beta
-    /// gate shows it.
-    private var barOrder: [Router.Tab] { Router.Tab.barOrder(showingTeamSpace: !teamSpaceGate.isHidden) }
 
     private func badgeText(for tab: Router.Tab) -> Text? {
         guard case let .mention(count) = badge(for: tab) else { return nil }
@@ -262,20 +365,38 @@ enum PhoneTabCopy {
 /// iOS 26 rebuilds those buttons (for example once content scrolls beneath
 /// the glass) and the rebuilt ones carried the label and value without the
 /// identifier. The item's own identifier survives a rebuild. Any loaded tab
-/// can pin all four, so tabs that were never opened are identified too.
+/// can pin every slot, so tabs that were never opened are identified too.
+///
+/// With a voice hero it also makes that slot an action, never a selection
+/// (Slice C, Astra P1 #5): it wraps the `UITabBarController`'s delegate in
+/// `VoiceHeroTabBarDelegate`, which answers "no" to selecting the hero's
+/// index and runs the capture instead. Refusing in `shouldSelect` is UIKit's
+/// own way to make a tab item act as a button: the bar never highlights the
+/// hero, never shows its empty content and never re-selects the current tab
+/// (no pop, no scroll to top). Every other delegate call is forwarded to the
+/// delegate SwiftUI installed. Without a hero nothing is wrapped.
 private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
     let identifiers: [String]
+    var voiceHeroIndex: Int?
+    var hidesTabBar = false
+    var onVoiceHero: @MainActor () -> Void = {}
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.identifiers = identifiers
+        controller.voiceHeroIndex = voiceHeroIndex
+        controller.hidesTabBar = hidesTabBar
+        controller.onVoiceHero = onVoiceHero
         // After SwiftUI has applied this pass's tab item changes.
         DispatchQueue.main.async { controller.apply() }
     }
 
     final class Controller: UIViewController {
         var identifiers: [String] = []
+        var voiceHeroIndex: Int?
+        var hidesTabBar = false
+        var onVoiceHero: @MainActor () -> Void = {}
 
         override func loadView() {
             view = UIView()
@@ -294,17 +415,200 @@ private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
         }
 
         func apply() {
-            guard let items = tabBarController?.tabBar.items, items.count == identifiers.count else { return }
-            for (item, identifier) in zip(items, identifiers) where item.accessibilityIdentifier != identifier {
-                item.accessibilityIdentifier = identifier
+            guard let tabBarController else { return }
+            VoiceHeroTabBarDelegate.install(on: tabBarController, slotCount: identifiers.count,
+                                            heroIndex: voiceHeroIndex, action: onVoiceHero)
+            if isInSelectedTab(of: tabBarController) {
+                TabBarVisibilityFallback.sync(on: tabBarController, hidesTabBar: hidesTabBar)
             }
+            guard let items = tabBarController.tabBar.items, items.count == identifiers.count else { return }
+            for (index, (item, identifier)) in zip(items, identifiers).enumerated() {
+                if item.accessibilityIdentifier != identifier {
+                    item.accessibilityIdentifier = identifier
+                }
+                // The hero is a button that is never a selected tab.
+                // `TabContent` has no traits modifier, so the item carries
+                // them; the bar may still count it as a tab ("3 of 5"),
+                // which the plan accepts (Part 2.4).
+                if index == voiceHeroIndex {
+                    let desired = item.accessibilityTraits.union(.button).subtracting(.selected)
+                    if item.accessibilityTraits != desired {
+                        item.accessibilityTraits = desired
+                    }
+                }
+            }
+        }
+
+        private func isInSelectedTab(of tabBarController: UITabBarController) -> Bool {
+            guard let selected = tabBarController.selectedViewController else { return false }
+            var current: UIViewController? = self
+            while let controller = current {
+                if controller === selected { return true }
+                current = controller.parent
+            }
+            return false
+        }
+    }
+}
+
+/// iOS 26.2 fallback for pushed chats whose `.toolbarVisibility(.hidden, for: .tabBar)`
+/// stops hiding the root bar after a tab switch (`Home -> Team Space -> Home -> chat`).
+/// Only intervenes when the bar is still visible on a pushed chat, and only unhides when
+/// this fallback hid it, so independent hidden states (such as Home search) stay intact.
+@MainActor
+private enum TabBarVisibilityFallback {
+    private static var key: UInt8 = 0
+
+    static func sync(on controller: UITabBarController, hidesTabBar: Bool) {
+        let forced = (objc_getAssociatedObject(controller, &key) as? NSNumber)?.boolValue ?? false
+        if hidesTabBar {
+            let alreadyHidden = controller.isTabBarHidden
+                || controller.tabBar.isHidden
+                || controller.tabBar.alpha < 0.01
+            guard !alreadyHidden else { return }
+            objc_setAssociatedObject(controller, &key, NSNumber(value: true), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            controller.setTabBarHidden(true, animated: false)
+        } else if forced {
+            objc_setAssociatedObject(controller, &key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            controller.setTabBarHidden(false, animated: false)
+        }
+    }
+}
+
+/// The hero's refusal (see `TabBarItemIdentifiers`). It sits in front of
+/// the delegate SwiftUI gave the `UITabBarController`, forwards everything
+/// it does not answer, and is retained by that controller (the delegate
+/// property is weak). Both the iOS 18 `UITab` question and the classic
+/// view-controller question are answered, since the system may ask either;
+/// `VoiceHeroTap` keeps one tap to one capture if it asks both.
+@MainActor
+private final class VoiceHeroTabBarDelegate: NSObject, UITabBarControllerDelegate {
+    private static var key: UInt8 = 0
+
+    /// Read by the Objective-C forwarding hooks, which UIKit only calls on
+    /// the main thread.
+    nonisolated(unsafe) weak var original: UITabBarControllerDelegate?
+    var slotCount = 0
+    var heroIndex: Int?
+    var action: @MainActor () -> Void = {}
+
+    static func install(on controller: UITabBarController, slotCount: Int, heroIndex: Int?,
+                        action: @escaping @MainActor () -> Void) {
+        let current = controller.delegate as? VoiceHeroTabBarDelegate
+        guard let heroIndex else {
+            // No hero: hand the delegate back untouched.
+            if let current {
+                controller.delegate = current.original
+                objc_setAssociatedObject(controller, &key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            }
+            return
+        }
+        let proxy = current ?? VoiceHeroTabBarDelegate()
+        proxy.slotCount = slotCount
+        proxy.heroIndex = heroIndex
+        proxy.action = action
+        guard current == nil else { return }
+        proxy.original = controller.delegate
+        objc_setAssociatedObject(controller, &key, proxy, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        controller.delegate = proxy
+    }
+
+    private func isHero(_ index: Int?, of count: Int) -> Bool {
+        guard let index, let heroIndex, count == slotCount else { return false }
+        return index == heroIndex
+    }
+
+    func tabBarController(_ tabBarController: UITabBarController,
+                          shouldSelect viewController: UIViewController) -> Bool {
+        let controllers = tabBarController.viewControllers ?? []
+        if isHero(controllers.firstIndex(of: viewController), of: controllers.count) {
+            action()
+            return false
+        }
+        return original?.tabBarController?(tabBarController, shouldSelect: viewController) ?? true
+    }
+
+    func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
+        let tabs = tabBarController.tabs
+        if isHero(tabs.firstIndex(of: tab), of: tabs.count) {
+            action()
+            return false
+        }
+        return original?.tabBarController?(tabBarController, shouldSelectTab: tab) ?? true
+    }
+
+    nonisolated override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || (original?.responds(to: selector) ?? false)
+    }
+
+    nonisolated override func forwardingTarget(for selector: Selector!) -> Any? {
+        if let original, original.responds(to: selector) { return original }
+        return super.forwardingTarget(for: selector)
+    }
+}
+
+/// One hero tap, one capture: a second report of the same tap in the same
+/// main run-loop turn (the UIKit refusal and the binding guard) is dropped.
+@MainActor
+final class VoiceHeroTap {
+    private var firedThisTurn = false
+
+    func fire(_ action: (() -> Void)?) {
+        guard let action, !firedThisTurn else { return }
+        firedThisTurn = true
+        DispatchQueue.main.async { [weak self] in self?.firedThisTurn = false }
+        action()
+    }
+}
+
+/// One slot of the bar as drawn. `Router.Tab` stays navigation-only (deep
+/// links, badges, `Router.select(tab:)`); the hero is a shell-local action
+/// slot that never becomes `Router.selectedTab`.
+enum RootTabSlot: Hashable, Sendable {
+    case destination(Router.Tab)
+    case voiceCapture
+
+    /// The bar's left-to-right slots, the one source for the drawn tabs and
+    /// the pinned `phone.tab.*` identifiers. Without a hero it is exactly
+    /// `Router.Tab.barOrder`. With one (plan Part 2.2, owner decision OD-1):
+    /// four destinations put it in the true centre
+    /// (`Home · Drive · ● · Store · Team Space`); three have no centre, so it
+    /// closes the bar as a trailing end-cap (`Home · Drive · Store · ●`).
+    static func slotOrder(showingTeamSpace: Bool, showingVoiceHero: Bool) -> [RootTabSlot] {
+        let destinations = Router.Tab.barOrder(showingTeamSpace: showingTeamSpace)
+        var slots = destinations.map(RootTabSlot.destination)
+        guard showingVoiceHero else { return slots }
+        let count = destinations.count
+        slots.insert(.voiceCapture, at: count.isMultiple(of: 2) ? count / 2 : count)
+        return slots
+    }
+
+    /// The `phone.tab.<identifier>` suffix.
+    var identifier: String {
+        switch self {
+        case let .destination(tab): tab.identifier
+        case .voiceCapture: "voiceCapture"
+        }
+    }
+}
+
+/// What a bar selection does. A destination goes through
+/// `Router.select(tab:)` (a re-tap still pops or scrolls Home to top); the
+/// hero runs the capture and leaves `Router` alone.
+@MainActor
+enum RootTabSelection {
+    static func select(_ slot: RootTabSlot, router: Router, voiceCapture: () -> Void) {
+        switch slot {
+        case let .destination(tab): router.select(tab: tab)
+        case .voiceCapture: voiceCapture()
         }
     }
 }
 
 extension Router.Tab {
-    /// The bar's left-to-right order, as declared in `RootTabs.body`. Without
-    /// beta features Team Space is not in the bar (REL-B1).
+    /// The bar's destination order, as declared in `RootTabs.body`. Without
+    /// beta features Team Space is not in the bar (REL-B1). The drawn order,
+    /// with the voice hero, is `RootTabSlot.slotOrder`.
     static func barOrder(showingTeamSpace: Bool) -> [Router.Tab] {
         showingTeamSpace ? [.home, .drive, .store, .teamSpace] : [.home, .drive, .store]
     }

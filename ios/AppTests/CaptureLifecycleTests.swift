@@ -24,6 +24,8 @@ final class CaptureLifecycleTests: XCTestCase {
     func testForegroundCompletionStaysPresentedUntilFinished() async {
         let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
         var overlay = CaptureOverlayPresentation()
+        overlay.update(.starting(capture), isBackground: false)
+        XCTAssertEqual(overlay.presentedID, capture.id)
         overlay.update(.recording(capture), isBackground: false)
         XCTAssertEqual(overlay.presentedID, capture.id)
         overlay.update(.saving(capture), isBackground: false)
@@ -34,6 +36,42 @@ final class CaptureLifecycleTests: XCTestCase {
         XCTAssertNil(overlay.presentedID)
         overlay.update(.completed(capture, .sent), isBackground: false)
         XCTAssertNil(overlay.presentedID)
+    }
+
+    func testOverlayPresentsFromStartingAndClearsOnCancel() async {
+        let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
+        XCTAssertEqual(VoiceCaptureOverlay.Phase(.starting(capture)), .starting(captureID: capture.id))
+        XCTAssertNil(VoiceCaptureOverlay.Phase(.idle))
+
+        var overlay = CaptureOverlayPresentation()
+        overlay.update(.starting(capture), isBackground: false)
+        XCTAssertEqual(overlay.presentedID, capture.id)
+        overlay.update(.idle, isBackground: false)
+        XCTAssertNil(overlay.presentedID)
+    }
+
+    func testOverlayPresentsInPlaceAttentionAndTransitionsIntoCapture() async {
+        let attention = CaptureController.Attention(reason: .needsSetup, source: .inApp)
+        let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
+        var overlay = CaptureOverlayPresentation()
+
+        // While backgrounded, attention waits until the scene is foreground.
+        overlay.update(.idle, attention: attention, isBackground: true)
+        XCTAssertNil(overlay.presentedID)
+        overlay.update(.idle, attention: attention, isBackground: false)
+        XCTAssertEqual(overlay.target, .attention(attention.id))
+
+        // Completing in-place setup transitions directly into capture in the same window.
+        overlay.update(.starting(capture), attention: nil, isBackground: false)
+        XCTAssertEqual(overlay.target, .capture(capture.id))
+        XCTAssertTrue(overlay.isPresented)
+
+        // Actionable finished errors stay presented without auto-dismissing; sent/saved/tooShort auto-dismiss.
+        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.sent).autoDismisses)
+        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.savedOnPhone, hasLocalCopy: true).autoDismisses)
+        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.tooShort).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.failed, hasLocalCopy: false).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.micBusy, hasLocalCopy: false).autoDismisses)
     }
 
     func testBackgroundingDuringSavingOrCompletionEndsPresentation() async {
@@ -84,6 +122,27 @@ final class CaptureLifecycleTests: XCTestCase {
 
         XCTAssertNil(defaults.object(forKey: outgoingKey))
         XCTAssertEqual(defaults.string(forKey: otherKey), "!other:test")
+    }
+
+    func testPrimaryAssistantCacheIsScopedToInstallationGeneration() throws {
+        let suite = "CaptureLifecycleTests.Primary." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let genA = owner.account.generation
+        let genB = UUID()
+        let destA = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                       name: "Atum", isPrimary: true)
+        let destB = CaptureDestination(assistantUserID: "@nova:test", roomID: "!nova:test",
+                                       name: "Nova", isPrimary: true)
+
+        CapturePrimaryAssistantCache.save(destA, generation: genA, defaults: defaults)
+        CapturePrimaryAssistantCache.save(destB, generation: genB, defaults: defaults)
+        XCTAssertEqual(CapturePrimaryAssistantCache.load(generation: genA, defaults: defaults), destA)
+        XCTAssertEqual(CapturePrimaryAssistantCache.load(generation: genB, defaults: defaults), destB)
+
+        CapturePrimaryAssistantCache.clear(generation: genA, defaults: defaults)
+        XCTAssertNil(CapturePrimaryAssistantCache.load(generation: genA, defaults: defaults))
+        XCTAssertEqual(CapturePrimaryAssistantCache.load(generation: genB, defaults: defaults), destB)
     }
 
     func testQueuedNotificationStopCallsCancelEndpointOnce() async throws {

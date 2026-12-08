@@ -113,6 +113,18 @@ struct ScriptedHomeHost: View {
     /// keeps today's Team Space.
     private var teamSpaceGate: TeamSpaceBetaGate { TeamSpaceBetaGate(betaFeatures: betaFeatures) }
 
+    /// Slice C: the bar's voice hero, as the live shell draws it. A tap
+    /// writes what the shell looked like at that moment to the probe
+    /// (`home-actions.txt`), so a UI test proves the tap reached the action
+    /// once and left the selected tab, every stack and the navigation claim
+    /// untouched. The recorder itself is Slice B's, behind the live wiring.
+    private func scriptedVoiceCapture() {
+        UITestProbe.append("voiceCapture tab=\(router.selectedTab) home=\(router.homePath.count)"
+                           + " drive=\(router.drivePath.count) store=\(router.storePath.count)"
+                           + " team=\(router.teamSpacePath.count) nav=\(router.navigationGeneration)",
+                           to: "home-actions.txt")
+    }
+
     /// `-AtumScriptedSignInAgain`: the native domain sign-in has ended (W4-E3 bell).
     static var signInAgain: Bool { ProcessInfo.processInfo.arguments.contains("-AtumScriptedSignInAgain") }
 
@@ -122,7 +134,8 @@ struct ScriptedHomeHost: View {
             RootTabs(router: router, design: design,
                      availability: PhoneTabAvailability(drive: ScriptedDrive.enabled, teamSpace: true),
                      badges: PhoneTabBadges(teamSpace: scriptedTabBadge),
-                     teamSpaceGate: teamSpaceGate) {
+                     teamSpaceGate: teamSpaceGate,
+                     onVoiceCapture: scriptedVoiceCapture) {
                 HomeScreen(
                     design: design,
                     router: router,

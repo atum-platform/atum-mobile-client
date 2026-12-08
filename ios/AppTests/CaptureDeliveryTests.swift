@@ -445,3 +445,421 @@ final class CaptureDeliveryTests: XCTestCase {
         XCTAssertEqual(try delivery.nextStatusPollDelay(), 2)
     }
 }
+
+@MainActor
+final class CaptureHermesDeliveryTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let owner = CaptureQueue.Owner(account: ShareAccount(userID: "@owner:test", generation: UUID()),
+                                           deviceID: "HERMES-DEVICE")
+    private let primary = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                             name: "Atum", isPrimary: true)
+    private let secondary = CaptureDestination(assistantUserID: "@raymond:test", roomID: "!raymond:test",
+                                               name: "Raymond", isPrimary: false)
+
+    func testDeliversDirectlyToPrimaryAndSwitchedSecondaryAssistant() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let primaryID = UUID()
+        let secondaryID = UUID()
+        let primaryFiles = try enqueue(primaryID, in: queue, target: nil)
+        let secondaryFiles = try enqueue(secondaryID, in: queue, target: primary)
+        try queue.setTarget(id: secondaryID, owner: owner,
+                            assistantUserID: secondary.assistantUserID, roomID: secondary.roomID)
+
+        var sentTargets: [(UUID, CaptureDestination, VoiceNoteProvider, Bool)] = []
+        let ops = CaptureDelivery.AssistantDeliveryOperations(
+            resolveTarget: { item in
+                if item.targetAssistantUserID == self.secondary.assistantUserID {
+                    return .resolved(self.secondary)
+                }
+                return .resolved(self.primary)
+            },
+            admitsAIConsent: { _ in true },
+            checkTranscriptionConsent: { _ in .allowed(.openai) },
+            verifyAssistantRoom: { $0.roomID == self.primary.roomID ? false : true },
+            upload: { _, target in "mxc://test/\(target.name.lowercased())Media" },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, provider, _, target, verifiedEncrypted, marker, willSubmit in
+                try willSubmit()
+                sentTargets.append((UUID(uuidString: marker.id)!, target, provider, verifiedEncrypted))
+                return "$event-\(target.name.lowercased())"
+            },
+            reconcile: { _, _, _ in .absent }
+        )
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                       isCurrent: { true }, now: { self.start })
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+
+        XCTAssertEqual(sentTargets.count, 2)
+        let byID = Dictionary(uniqueKeysWithValues: sentTargets.map { ($0.0, ($0.1, $0.2, $0.3)) })
+        let primarySent = try XCTUnwrap(byID[primaryID])
+        XCTAssertEqual(primarySent.0, primary)
+        XCTAssertEqual(primarySent.1, .openai)
+        XCTAssertEqual(primarySent.2, false)
+        let secondarySent = try XCTUnwrap(byID[secondaryID])
+        XCTAssertEqual(secondarySent.0, secondary)
+        XCTAssertEqual(secondarySent.1, .openai)
+        XCTAssertEqual(secondarySent.2, true)
+
+        let stored = try queue.items(owner: owner)
+        let storedByID = Dictionary(uniqueKeysWithValues: stored.map { ($0.id, $0) })
+        XCTAssertEqual(storedByID[primaryID]?.state, .intakeAccepted)
+        XCTAssertEqual(storedByID[primaryID]?.receiptPosted, true)
+        XCTAssertEqual(storedByID[primaryID]?.eventID, "$event-atum")
+        XCTAssertEqual(storedByID[secondaryID]?.state, .intakeAccepted)
+        XCTAssertEqual(storedByID[secondaryID]?.receiptPosted, true)
+        XCTAssertEqual(storedByID[secondaryID]?.eventID, "$event-raymond")
+        for files in [primaryFiles, secondaryFiles] {
+            for url in [files.caf, files.ogg, files.encrypted, files.descriptor,
+                        files.directory.appendingPathComponent("delivery.json")] {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            }
+        }
+    }
+
+    func testReconcilePreventsDuplicateSendAfterCrashMidSendInPlaintextAssistantRoom() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = CaptureContractFixture.id
+        _ = try enqueue(id, in: queue, target: primary)
+        var date = start
+        var uploads = 0
+        var sends = 0
+        var reconciles = 0
+
+        let serverHistoryJSON = """
+        {
+          "chunk": [
+            {
+              "event_id": "$sentBeforeCrash",
+              "sender": "\(owner.account.userID)",
+              "type": "m.room.message",
+              "content": {
+                "msgtype": "m.audio",
+                "io.atum.capture": {"v": 1, "id": "\(id.uuidString.lowercased())"}
+              }
+            },
+            {
+              "event_id": "$anchor",
+              "sender": "\(owner.account.userID)",
+              "type": "m.room.message",
+              "content": {"msgtype": "m.text"}
+            }
+          ]
+        }
+        """
+        let page = try JSONDecoder().decode(CaptureReconcile.Page.self, from: Data(serverHistoryJSON.utf8))
+
+        let ops = CaptureDelivery.AssistantDeliveryOperations(
+            resolveTarget: { _ in .resolved(self.primary) },
+            admitsAIConsent: { _ in true },
+            checkTranscriptionConsent: { _ in .allowed(.groq) },
+            verifyAssistantRoom: { _ in false },
+            upload: { _, _ in
+                uploads += 1
+                return "mxc://test/media1"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, _, _, _, willSubmit in
+                try willSubmit()
+                sends += 1
+                throw URLError(.networkConnectionLost)
+            },
+            reconcile: { _, match, boundary in
+                reconciles += 1
+                return try await CaptureReconcile.scan(
+                    sender: self.owner.account.userID,
+                    match: match,
+                    boundary: boundary,
+                    read: { _ in page },
+                    decrypt: { _ in XCTFail("Plaintext assistant room should match directly"); return nil }
+                )
+            }
+        )
+        let first = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                    isCurrent: { true }, now: { date })
+        try await first.deliverToAssistant(syncObservedAt: nil)
+        XCTAssertEqual(uploads, 1)
+        XCTAssertEqual(sends, 1)
+        XCTAssertEqual(reconciles, 0)
+
+        // Relaunch after crash: once sync observes >= 120 s after attempt, reconcile finds the event without resending.
+        let relaunched = CaptureQueue(root: root, now: { date })
+        let resumed = CaptureDelivery(queue: relaunched, root: root, owner: owner, assistantOperations: ops,
+                                      isCurrent: { true }, now: { date })
+        date += 120
+        try await resumed.deliverToAssistant(syncObservedAt: date)
+        XCTAssertEqual(uploads, 1, "ciphertext upload must not repeat")
+        XCTAssertEqual(reconciles, 1)
+        XCTAssertEqual(sends, 1, "reconcile must prevent duplicate voice note send")
+        let item = try XCTUnwrap(relaunched.items(owner: owner).first)
+        XCTAssertEqual(item.state, .intakeAccepted)
+        XCTAssertEqual(item.eventID, "$sentBeforeCrash")
+    }
+
+    func testMissingTranscriptionConsentHoldsSafelyThenGrantAndRetryDelivers() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let files = try enqueue(id, in: queue, target: secondary)
+        var consented = false
+        var uploads = 0
+        var sends = 0
+
+        let ops = CaptureDelivery.AssistantDeliveryOperations(
+            resolveTarget: { _ in .resolved(self.secondary) },
+            admitsAIConsent: { _ in true },
+            checkTranscriptionConsent: { _ in consented ? .allowed(.openai) : .required(.openai) },
+            verifyAssistantRoom: { _ in false },
+            upload: { _, _ in
+                uploads += 1
+                return "mxc://test/media2"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, _, _, _, willSubmit in
+                try willSubmit()
+                sends += 1
+                return "$sentAfterConsent"
+            },
+            reconcile: { _, _, _ in .absent }
+        )
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                       isCurrent: { true }, now: { self.start })
+
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        let held = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(held.lastError, "transcriptionConsentRequired")
+        XCTAssertTrue(held.isHeld)
+        XCTAssertEqual(uploads, 0)
+        XCTAssertEqual(sends, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path), "audio must never be dropped on consent hold")
+        XCTAssertNil(try delivery.nextDeliveryRetry(), "held item must not spin retries")
+
+        // Granting transcription consent and clearing the hold delivers on the next pass.
+        consented = true
+        try queue.updateDelivery(id: id, owner: owner) { $0.lastError = nil }
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        XCTAssertEqual(uploads, 1)
+        XCTAssertEqual(sends, 1)
+        let accepted = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(accepted.state, .intakeAccepted)
+        XCTAssertEqual(accepted.eventID, "$sentAfterConsent")
+    }
+
+    func testAIProviderConsentGateBlocksDeliveryWithoutDroppingAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let files = try enqueue(id, in: queue, target: primary)
+        var aiAllowed = false
+        var uploads = 0
+        var sends = 0
+
+        let ops = CaptureDelivery.AssistantDeliveryOperations(
+            resolveTarget: { _ in .resolved(self.primary) },
+            admitsAIConsent: { _ in aiAllowed },
+            checkTranscriptionConsent: { _ in .allowed(.openai) },
+            verifyAssistantRoom: { _ in false },
+            upload: { _, _ in
+                uploads += 1
+                return "mxc://test/media3"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, _, _, _, willSubmit in
+                try willSubmit()
+                sends += 1
+                return "$sentAfterAI"
+            },
+            reconcile: { _, _, _ in .absent }
+        )
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                       isCurrent: { true }, now: { self.start })
+
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        XCTAssertEqual(uploads, 0)
+        XCTAssertEqual(sends, 0)
+        let waiting = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(waiting.state, .queued)
+        XCTAssertFalse(waiting.isHeld)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path))
+
+        aiAllowed = true
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        XCTAssertEqual(uploads, 1)
+        XCTAssertEqual(sends, 1)
+        XCTAssertEqual(try queue.items(owner: owner).first?.state, .intakeAccepted)
+    }
+
+    func testPendingHydrationWaitsWithoutHoldingThenDeliversOrHoldsWhenUnavailable() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        _ = try enqueue(id, in: queue, target: secondary)
+        var resolution = CaptureDelivery.TargetResolution.pendingHydration
+        var sends = 0
+
+        let ops = CaptureDelivery.AssistantDeliveryOperations(
+            resolveTarget: { _ in resolution },
+            admitsAIConsent: { _ in true },
+            checkTranscriptionConsent: { _ in .allowed(.openai) },
+            verifyAssistantRoom: { _ in false },
+            upload: { _, _ in "mxc://test/media4" },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, _, _, _, willSubmit in
+                try willSubmit()
+                sends += 1
+                return "$sent"
+            },
+            reconcile: { _, _, _ in .absent }
+        )
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                       isCurrent: { true }, now: { self.start })
+
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        let hydratedWait = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(hydratedWait.state, .queued)
+        XCTAssertEqual(hydratedWait.attempts, 0)
+        XCTAssertNil(hydratedWait.lastError)
+        XCTAssertEqual(sends, 0)
+
+        resolution = .unavailable
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        let unavailable = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(unavailable.lastError, "roomChanged")
+        XCTAssertTrue(unavailable.isHeld)
+        XCTAssertEqual(sends, 0)
+    }
+
+    func testDestinationResolutionOrdersPrimaryFirstAndExcludesLocalRetiredAndNonPersonalRooms() throws {
+        let agents = try NativeAPI.decode(AgentsResponse.self, from: Data("""
+        [
+          {
+            "id": "11111111-1111-4111-8111-111111111111", "identity_id": null,
+            "principal": "11111111-1111-4111-8111-111111111112",
+            "display_name": "Nova", "slug": null, "avatar_url": null,
+            "is_default": false, "lifecycle_revision": 1, "identity_revision": 1, "definition_revision": 1,
+            "status": "active", "answering": "cloud", "matrixUser": "@nova:test"
+          },
+          {
+            "id": "22222222-2222-4222-8222-222222222221", "identity_id": null,
+            "principal": "22222222-2222-4222-8222-222222222222",
+            "display_name": "MacLocal", "slug": null, "avatar_url": null,
+            "is_default": false, "lifecycle_revision": 1, "identity_revision": 1, "definition_revision": 1,
+            "status": "active", "answering": "local", "matrixUser": "@local:test"
+          },
+          {
+            "id": "33333333-3333-4333-8333-333333333331", "identity_id": null,
+            "principal": "33333333-3333-4333-8333-333333333332",
+            "display_name": "Atum", "slug": null, "avatar_url": null,
+            "is_default": true, "lifecycle_revision": 1, "identity_revision": 1, "definition_revision": 1,
+            "status": "active", "answering": "cloud", "matrixUser": "@atum:test"
+          },
+          {
+            "id": "44444444-4444-4444-8444-444444444441", "identity_id": null,
+            "principal": "44444444-4444-4444-8444-444444444442",
+            "display_name": "Raymond", "slug": null, "avatar_url": null,
+            "is_default": false, "lifecycle_revision": 1, "identity_revision": 1, "definition_revision": 1,
+            "status": "active", "answering": "cloud", "matrixUser": "@raymond:test"
+          },
+          {
+            "id": "55555555-5555-4555-8555-555555555551", "identity_id": null,
+            "principal": "55555555-5555-4555-8555-555555555552",
+            "display_name": "Retired", "slug": null, "avatar_url": null,
+            "is_default": false, "lifecycle_revision": 1, "identity_revision": 1, "definition_revision": 1,
+            "status": "retired", "answering": "cloud", "matrixUser": "@retired:test"
+          },
+          {
+            "id": "66666666-6666-4666-8666-666666666661", "identity_id": null,
+            "principal": "66666666-6666-4666-8666-666666666662",
+            "display_name": "CompanyCos", "slug": null, "avatar_url": null,
+            "is_default": false, "lifecycle_revision": 1, "identity_revision": 1, "definition_revision": 1,
+            "status": "active", "answering": "cloud", "matrixUser": "@cos:test"
+          }
+        ]
+        """.utf8)).agents
+
+        let rooms: [CaptureDestinationRoomCandidate] = [
+            .init(roomID: "!nova:test", roomType: "io.atum.assistant", memberCount: 2,
+                  memberUserIDs: ["@nova:test"], latestSenderID: nil, latestTimestamp: 100,
+                  isPersonalOrUnknown: true, isExcluded: false),
+            .init(roomID: "!local:test", roomType: "io.atum.assistant", memberCount: 2,
+                  memberUserIDs: ["@local:test"], latestSenderID: nil, latestTimestamp: 100,
+                  isPersonalOrUnknown: true, isExcluded: false),
+            .init(roomID: "!atum:test", roomType: "io.atum.assistant", memberCount: 2,
+                  memberUserIDs: ["@atum:test"], latestSenderID: nil, latestTimestamp: 200,
+                  isPersonalOrUnknown: true, isExcluded: false),
+            .init(roomID: "!raymond:test", roomType: "io.atum.assistant", memberCount: 2,
+                  memberUserIDs: ["@raymond:test"], latestSenderID: nil, latestTimestamp: 150,
+                  isPersonalOrUnknown: true, isExcluded: false),
+            .init(roomID: "!retired:test", roomType: "io.atum.assistant", memberCount: 2,
+                  memberUserIDs: ["@retired:test"], latestSenderID: nil, latestTimestamp: 100,
+                  isPersonalOrUnknown: true, isExcluded: false),
+            .init(roomID: "!cos:test", roomType: "io.atum.assistant", memberCount: 2,
+                  memberUserIDs: ["@cos:test"], latestSenderID: nil, latestTimestamp: 100,
+                  isPersonalOrUnknown: false, isExcluded: false),
+        ]
+
+        let resolved = CaptureDestination.resolve(agents: agents, rooms: rooms)
+        XCTAssertEqual(resolved, [
+            CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test", name: "Atum", isPrimary: true),
+            CaptureDestination(assistantUserID: "@nova:test", roomID: "!nova:test", name: "Nova", isPrimary: false),
+            CaptureDestination(assistantUserID: "@raymond:test", roomID: "!raymond:test", name: "Raymond", isPrimary: false),
+        ])
+    }
+
+    func testConsentWithdrawalDuringUploadAbortsBeforeSend() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = CaptureContractFixture.id
+        _ = try enqueue(id, in: queue, target: primary)
+        var revision: UInt64 = 1
+        var consentAllowed = true
+        var sends = 0
+
+        let ops = CaptureDelivery.AssistantDeliveryOperations(
+            resolveTarget: { _ in .resolved(self.primary) },
+            admitsAIConsent: { _ in consentAllowed },
+            consentRevision: { revision },
+            checkTranscriptionConsent: { _ in .allowed(.openai) },
+            verifyAssistantRoom: { _ in true },
+            upload: { _, _ in
+                // User withdraws account-wide AI consent while the encrypted upload is in flight.
+                consentAllowed = false
+                revision += 1
+                return "mxc://test/uploadedBeforeWithdraw"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, _, _, _, willSubmit in
+                try willSubmit()
+                sends += 1
+                return "$shouldNeverSend"
+            },
+            reconcile: { _, _, _ in .absent }
+        )
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                       isCurrent: { true }, now: { self.start })
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+
+        XCTAssertEqual(sends, 0)
+        let item = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertNotEqual(item.state, .intakeAccepted)
+        XCTAssertNil(item.eventID)
+    }
+
+    private func enqueue(_ id: UUID, in queue: CaptureQueue, target: CaptureDestination?) throws -> CaptureQueue.Files {
+        let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control,
+                                  targetAssistantUserID: target?.assistantUserID, targetRoomID: target?.roomID)
+        try Data([1]).write(to: caf)
+        let files = try queue.files(id: id, owner: owner)
+        try CaptureContractFixture.oggHeader.write(to: files.ogg)
+        try queue.markEncoding(id)
+        try queue.enqueue(id, metadata: XCTUnwrap(VoiceNoteMetadata(duration: 1_500, waveform: [12, 24])))
+        return files
+    }
+}

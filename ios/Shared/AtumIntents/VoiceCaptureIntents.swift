@@ -18,8 +18,15 @@ enum StopTrigger: String, Codable, Sendable {
     case inAppOverlay, timeout, audioInterruption, activityDismissed
 }
 
+enum VoiceCaptureToggleOutcome: Equatable, Sendable {
+    case started
+    case stopped
+    case needsAttention
+    case ignored
+}
+
 protocol VoiceCaptureControlling: Sendable {
-    @MainActor func toggle(source: CaptureSource) async
+    @MainActor @discardableResult func toggle(source: CaptureSource) async -> VoiceCaptureToggleOutcome
     @MainActor func stopAndSend(captureID: UUID, trigger: StopTrigger) async
 }
 
@@ -46,7 +53,11 @@ struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
     @MainActor func perform() async throws -> some IntentResult {
         #if !ATUM_WIDGET_EXTENSION
         captureIntentLog.info("VoiceCaptureToggleIntent.perform")
-        await controller.toggle(source: isShortcut ? .shortcut : .control)
+        let outcome = await controller.toggle(source: isShortcut ? .shortcut : .control)
+        if (outcome == .started || outcome == .needsAttention),
+           systemContext.currentMode.canContinueInForeground {
+            try? await continueInForeground(alwaysConfirm: false)
+        }
         #endif
         return .result()
     }

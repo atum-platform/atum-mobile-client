@@ -148,12 +148,57 @@ enum CaptureReconcile {
                     && message.receipt?.capture_id == id.uuidString.lowercased() && message.receipt?.revision == revision
             }
         }
+
+        func matchesPlaintext(_ message: Entry.PlaintextContent) -> Bool {
+            switch self {
+            case let .capture(id):
+                return message.msgtype == "m.audio" && message.capture?.v == 1
+                    && message.capture?.id == id.uuidString.lowercased()
+            case let .receipt(id, revision):
+                return message.msgtype == "m.text" && message.receipt?.v == 1
+                    && message.receipt?.capture_id == id.uuidString.lowercased() && message.receipt?.revision == revision
+            }
+        }
     }
 
     struct Entry: Decodable, Sendable {
+        struct PlaintextContent: Decodable, Sendable {
+            struct Capture: Decodable, Sendable { let v: Int; let id: String }
+            struct Receipt: Decodable, Sendable { let v: Int; let capture_id: String; let revision: Int64 }
+            let msgtype: String?
+            let capture: Capture?
+            let receipt: Receipt?
+
+            enum CodingKeys: String, CodingKey {
+                case msgtype
+                case capture = "io.atum.capture"
+                case receipt = "io.atum.capture_receipt"
+            }
+        }
+
         let event_id: String
         let sender: String
         let type: String
+        let plaintextContent: PlaintextContent?
+
+        enum CodingKeys: String, CodingKey { case event_id, sender, type, content }
+
+        init(event_id: String, sender: String, type: String, plaintextContent: PlaintextContent? = nil) {
+            self.event_id = event_id
+            self.sender = sender
+            self.type = type
+            self.plaintextContent = plaintextContent
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            event_id = try container.decode(String.self, forKey: .event_id)
+            sender = try container.decode(String.self, forKey: .sender)
+            type = try container.decode(String.self, forKey: .type)
+            plaintextContent = type == "m.room.message"
+                ? try? container.decodeIfPresent(PlaintextContent.self, forKey: .content)
+                : nil
+        }
     }
 
     struct Page: Decodable, Sendable {
@@ -176,7 +221,12 @@ enum CaptureReconcile {
             let page = try await read(token)
             for entry in page.chunk {
                 if entry.event_id == boundary { return unresolved ? .incomplete : .absent }
-                guard entry.sender == sender, entry.type == "m.room.encrypted" else { continue }
+                guard entry.sender == sender,
+                      entry.type == "m.room.encrypted" || entry.type == "m.room.message" else { continue }
+                if entry.type == "m.room.message", let content = entry.plaintextContent {
+                    if match.matchesPlaintext(content) { return .found(entry.event_id) }
+                    continue
+                }
                 switch try await decrypt(entry.event_id) {
                 case .message(let content):
                     if try match.matches(content) { return .found(entry.event_id) }

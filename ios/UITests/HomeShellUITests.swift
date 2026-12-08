@@ -807,6 +807,147 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertEqual(element(app, "home.scripted.destination.title").label, opened)
     }
 
+    // MARK: Slice C: the voice capture hero in the bar
+
+    /// Four destinations: the hero is the true centre of five slots. A tap
+    /// runs the capture once and leaves the bar where it was: from a scrolled
+    /// Home root (no scroll to top), twice in a row (no navigation claimed),
+    /// from Team Space (still selected, its mention mark intact), and from
+    /// Store with a chat left open on Home (that chat is still there on
+    /// return). A pushed chat takes the hero away with the bar.
+    @MainActor
+    func testVoiceHeroCentresFourTabsAndCapturesWithoutSelecting() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+            + probeArguments
+        app.launch()
+
+        let list = element(app, "home.list")
+        XCTAssertTrue(list.waitForExistence(timeout: 15), "Home list did not appear")
+        let homeTab = phoneTab(app, "chats")
+        let driveTab = phoneTab(app, "drive")
+        let hero = phoneTab(app, "voiceCapture")
+        let storeTab = phoneTab(app, "store")
+        let teamSpaceTab = phoneTab(app, "team_space")
+        XCTAssertTrue(hero.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertTrue(homeTab.exists && driveTab.exists && storeTab.exists && teamSpaceTab.exists)
+        XCTAssertEqual(hero.label, "Ghi âm nhanh")
+        let centres = [homeTab, driveTab, hero, storeTab, teamSpaceTab].map(\.frame.midX)
+        XCTAssertEqual(centres, centres.sorted(), "slot order is Home · Drive · hero · Store · Team Space")
+        XCTAssertEqual(hero.frame.midX, (homeTab.frame.midX + teamSpaceTab.frame.midX) / 2, accuracy: 12,
+                       "the hero is the bar's centre")
+        XCTAssertTrue(homeTab.isSelected)
+        XCTAssertFalse(hero.isSelected)
+        XCTAssertTrue((teamSpaceTab.value as? String ?? "").contains("7"))
+
+        // A scrolled Home root: a Home re-tap would scroll back to the top.
+        let atum = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Atum'")).firstMatch
+        XCTAssertTrue(atum.exists)
+        list.swipeUp()
+        list.swipeUp()
+        XCTAssertTrue(waitFor(2) { !atum.exists }, "Atum never moved offscreen")
+        hero.tap()
+        XCTAssertTrue(waitFor(3) { self.voiceCaptures().count == 1 }, "\(voiceCaptures())")
+        XCTAssertTrue(homeTab.isSelected)
+        XCTAssertFalse(hero.isSelected, "the hero was selected")
+        XCTAssertTrue(list.exists, "the hero replaced Home")
+        XCTAssertFalse(atum.exists, "the hero scrolled Home to its top")
+        hero.tap()
+        XCTAssertTrue(waitFor(3) { self.voiceCaptures().count == 2 }, "\(voiceCaptures())")
+        let homeTaps = voiceCaptures()
+        XCTAssertTrue(homeTaps[0].hasPrefix("voiceCapture tab=home home=0 drive=0 store=0 team=0 nav="),
+                      homeTaps[0])
+        XCTAssertEqual(homeTaps[1], homeTaps[0], "the first tap moved a stack or claimed navigation")
+
+        // A non-Home tab stays selected, with its content and mark.
+        teamSpaceTab.tap()
+        XCTAssertTrue(waitFor(2) { teamSpaceTab.isSelected })
+        XCTAssertTrue(element(app, "teamSpace.screen").waitForExistence(timeout: 3))
+        hero.tap()
+        XCTAssertTrue(waitFor(3) { self.voiceCaptures().count == 3 }, "\(voiceCaptures())")
+        XCTAssertTrue(voiceCaptures()[2].hasPrefix("voiceCapture tab=teamSpace "), voiceCaptures()[2])
+        XCTAssertTrue(teamSpaceTab.isSelected)
+        XCTAssertFalse(hero.isSelected)
+        XCTAssertTrue(element(app, "teamSpace.screen").exists)
+        XCTAssertTrue((teamSpaceTab.value as? String ?? "").contains("7"), "the mention mark went away")
+
+        // A pushed chat hides the hero with the bar; Store brings both back.
+        // Re-tap Home once returned so Luna is scrolled back below the sticky
+        // root header instead of asking XCTest to drag-scroll mid-tap.
+        homeTab.tap()
+        XCTAssertTrue(waitFor(2) { homeTab.isSelected })
+        homeTab.tap()
+        XCTAssertTrue(atum.waitForExistence(timeout: 3), "Home re-tap did not scroll back to top")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Luna'")).firstMatch.tap()
+        let destination = element(app, "home.scripted.destination")
+        XCTAssertTrue(destination.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(waitFor(5) { !hero.exists || !hero.isHittable }, "the hero stayed over a chat")
+        let opened = element(app, "home.scripted.destination.title").label
+        element(app, "home.scripted.destination.store").tap()
+        XCTAssertTrue(waitFor(3) { storeTab.isSelected })
+        XCTAssertTrue(hero.waitForExistence(timeout: 3) && hero.isHittable, boundedHierarchy(app))
+        hero.tap()
+        XCTAssertTrue(waitFor(3) { self.voiceCaptures().count == 4 }, "\(voiceCaptures())")
+        XCTAssertTrue(voiceCaptures()[3].hasPrefix("voiceCapture tab=store home=1 "), voiceCaptures()[3])
+        XCTAssertTrue(storeTab.isSelected)
+        XCTAssertTrue(element(app, "store.catalog").exists)
+        homeTab.tap()
+        XCTAssertTrue(destination.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertEqual(element(app, "home.scripted.destination.title").label, opened,
+                       "the hero lost Home's open chat")
+        XCTAssertEqual(voiceCaptures().count, 4, "a tap captured more than once")
+    }
+
+    /// Three destinations (no beta features): no centre, so the hero closes
+    /// the bar as a trailing end-cap. A tap from Store keeps Store.
+    @MainActor
+    func testVoiceHeroEndCapsThreeTabsWithoutBetaFeatures() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+               "-AtumScriptedBetaFeatures", "NO"]
+            + probeArguments
+        app.launch()
+
+        XCTAssertTrue(element(app, "home.list").waitForExistence(timeout: 15), "Home list did not appear")
+        let homeTab = phoneTab(app, "chats")
+        let driveTab = phoneTab(app, "drive")
+        let storeTab = phoneTab(app, "store")
+        let hero = phoneTab(app, "voiceCapture")
+        XCTAssertTrue(hero.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertFalse(phoneTab(app, "team_space").exists)
+        XCTAssertTrue(homeTab.exists && driveTab.exists && storeTab.exists)
+        let centres = [homeTab, driveTab, storeTab, hero].map(\.frame.midX)
+        XCTAssertEqual(centres, centres.sorted(), "slot order is Home · Drive · Store · hero")
+
+        storeTab.tap()
+        XCTAssertTrue(waitFor(2) { storeTab.isSelected })
+        XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 3))
+        hero.tap()
+        XCTAssertTrue(waitFor(3) { self.voiceCaptures().count == 1 }, "\(voiceCaptures())")
+        XCTAssertTrue(voiceCaptures()[0].hasPrefix("voiceCapture tab=store "), voiceCaptures()[0])
+        XCTAssertTrue(storeTab.isSelected)
+        XCTAssertFalse(hero.isSelected)
+        XCTAssertTrue(element(app, "store.catalog").exists)
+        for identifier in ["chats", "drive", "store", "voiceCapture"] {
+            XCTAssertTrue(phoneTab(app, identifier).exists, "phone.tab.\(identifier) stopped resolving")
+        }
+    }
+
+    @MainActor
+    private func phoneTab(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+        app.buttons.matching(identifier: "phone.tab." + identifier).firstMatch
+    }
+
+    /// The scripted host's hero taps (`ScriptedHomeHost.scriptedVoiceCapture`).
+    @MainActor
+    private func voiceCaptures() -> [String] {
+        probeLines("home-actions.txt").map(\.text).filter { $0.hasPrefix("voiceCapture ") }
+    }
+
     /// Messaging slice 2: a request sits in the Requests inbox, and tapping it
     /// opens the safe invite preview. Nothing joins until Accept.
     @MainActor

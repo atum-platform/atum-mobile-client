@@ -1,6 +1,7 @@
 import AtumChat
 import AtumVoiceNote
 import AVFoundation
+import Combine
 import Foundation
 import Observation
 import OSLog
@@ -15,16 +16,51 @@ final class CaptureController: VoiceCaptureControlling {
         case ready(CaptureQueue.Owner)
         case signedOut
         case needsSetup
+        case roomUnavailable
     }
 
-    enum StartUnavailable {
-        case signedOut, needsSetup, microphoneDenied, liveActivitiesDisabled
+    enum MicrophoneStatus: Equatable, Sendable {
+        case allowed
+        case undetermined
+        case denied
     }
+
+    enum StartUnavailable: Equatable, Sendable {
+        case signedOut
+        case needsSetup
+        case microphoneUndetermined
+        case microphoneDenied
+        case roomUnavailable
+        case liveActivitiesDisabled
+        case activityStartFailed
+    }
+
+    struct Attention: Equatable, Identifiable, Sendable {
+        let id: UUID
+        let reason: StartUnavailable
+        let source: CaptureSource
+
+        init(id: UUID = UUID(), reason: StartUnavailable, source: CaptureSource) {
+            self.id = id
+            self.reason = reason
+            self.source = source
+        }
+    }
+
+    enum HapticEvent: Equatable, Sendable {
+        case started, stopped, cancelled
+        case completed(CaptureActivityState.Phase)
+    }
+
+    /// User-initiated in-app stops are disarmed for this long after recording
+    /// actually starts so an accidental double-tap never sends a clip.
+    static let userStopArmDelay: Duration = .milliseconds(600)
 
     struct Capture: Equatable {
         let id: UUID
         let owner: CaptureQueue.Owner
         let startedAt: Date
+        var destination: CaptureDestination? = nil
 
         var endsAt: Date {
             startedAt + Double(VoiceCaptureFormat.maximumMilliseconds) / 1000
@@ -44,9 +80,34 @@ final class CaptureController: VoiceCaptureControlling {
     }
 
     private(set) var state: State = .idle
+    private(set) var attention: Attention?
+    private(set) var revealToken: UInt64 = 0
+    private(set) var lastCaptureSource: CaptureSource = .control
+    private(set) var completedHasLocalCopy = false
+    private(set) var audioLevel: Double = 0
     var recordingID: UUID? {
         guard case let .recording(capture) = state else { return nil }
         return capture.id
+    }
+    var activeCapture: Capture? {
+        switch state {
+        case let .starting(capture), let .recording(capture): capture
+        default: nil
+        }
+    }
+    /// The exact destination committed to the active, saving, or just-completed capture.
+    var displayedDestination: CaptureDestination? {
+        switch state {
+        case let .starting(capture), let .recording(capture), let .saving(capture), let .completed(capture, _):
+            capture.destination
+        case .idle:
+            nil
+        }
+    }
+    var activeCaptureID: UUID? { activeCapture?.id }
+    var canUserStop: Bool {
+        guard case .recording = state, let started = recordingStartedMonotonic else { return false }
+        return started.duration(to: nowMonotonic()) >= Self.userStopArmDelay
     }
 
     typealias MakeRecording = @MainActor (URL, @escaping @MainActor () -> Bool,
@@ -55,12 +116,17 @@ final class CaptureController: VoiceCaptureControlling {
     private let queue: CaptureQueue
     private let activity: any CaptureActivityDriving
     private let access: @MainActor () -> Access
+    private let initialTarget: @MainActor () -> CaptureDestination?
     private let onUnavailable: @MainActor (StartUnavailable) -> Void
     private let onQueued: @MainActor (UUID, CaptureQueue.Owner) -> Void
     private let makeRecording: MakeRecording
-    private let microphoneAllowed: @MainActor () -> Bool
+    private let microphoneStatus: @MainActor () -> MicrophoneStatus
+    private let nowMonotonic: @MainActor () -> ContinuousClock.Instant
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let haptic: @MainActor (HapticEvent) -> Void
     private var recorder: (any CaptureRecording)?
+    private var liveActivityID: UUID?
+    private var recordingStartedMonotonic: ContinuousClock.Instant?
     private var pendingSystemStop: StopTrigger?
     private var cutoff: Task<Void, Never>?
     private var feedback: Task<Void, Never>?
@@ -69,67 +135,271 @@ final class CaptureController: VoiceCaptureControlling {
 
     init(queue: CaptureQueue, activity: any CaptureActivityDriving,
          access: @escaping @MainActor () -> Access,
+         initialTarget: @escaping @MainActor () -> CaptureDestination? = { nil },
          onUnavailable: @escaping @MainActor (StartUnavailable) -> Void = { _ in },
          onQueued: @escaping @MainActor (UUID, CaptureQueue.Owner) -> Void = { _, _ in },
-         microphoneAllowed: @escaping @MainActor () -> Bool = {
-             AVAudioApplication.shared.recordPermission == .granted
+         microphoneStatus: @escaping @MainActor () -> MicrophoneStatus = {
+             switch AVAudioApplication.shared.recordPermission {
+             case .granted: .allowed
+             case .denied: .denied
+             default: .undetermined
+             }
          },
+         nowMonotonic: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         haptic: @escaping @MainActor (HapticEvent) -> Void = CaptureHaptics.play,
          makeRecording: @escaping MakeRecording = { url, current, stop in
              EngineCaptureRecording(url: url, isCurrent: current, stop: stop)
          }) {
         self.queue = queue
         self.activity = activity
         self.access = access
+        self.initialTarget = initialTarget
         self.onUnavailable = onUnavailable
         self.onQueued = onQueued
-        self.microphoneAllowed = microphoneAllowed
+        self.microphoneStatus = microphoneStatus
+        self.nowMonotonic = nowMonotonic
         self.sleep = sleep
+        self.haptic = haptic
         self.makeRecording = makeRecording
     }
 
-    func toggle(source: CaptureSource) async {
+    @discardableResult
+    func toggle(source: CaptureSource) async -> VoiceCaptureToggleOutcome {
         switch state {
-        case .idle, .completed: await start(source: source)
-        case let .recording(capture): await stopAndSend(captureID: capture.id, trigger: .actionButton)
-        case .starting, .saving: break
+        case .idle, .completed:
+            return await start(source: source, requiresLiveActivity: source != .inApp)
+        case let .recording(capture):
+            await stopAndSend(captureID: capture.id, trigger: .actionButton)
+            return .stopped
+        case .starting, .saving:
+            return .ignored
         }
+    }
+
+    /// Explicit in-app hero entry point: reveals an active capture without
+    /// toggling it off, or starts a foreground recording without requiring a
+    /// Live Activity.
+    @discardableResult
+    func startOrRevealFromApp() async -> VoiceCaptureToggleOutcome {
+        switch state {
+        case .starting, .recording, .saving:
+            attention = nil
+            revealToken &+= 1
+            return .started
+        case .idle, .completed:
+            return await start(source: .inApp, requiresLiveActivity: false)
+        }
+    }
+
+    func dismissAttention() {
+        attention = nil
+    }
+
+    func dismissCompleted() {
+        guard case .completed = state else { return }
+        state = .idle
+        completedHasLocalCopy = false
+    }
+
+    /// Re-evaluates setup after an in-place step completes; starts recording
+    /// only if the same attention request is still current and setup is ready.
+    func resumeAfterSetup(attentionID: UUID) async {
+        guard attention?.id == attentionID else { return }
+        _ = await startOrRevealFromApp()
+    }
+
+    /// Persists a new destination for the active capture before updating the
+    /// controller's displayed destination so the chip and queue never diverge.
+    @discardableResult
+    func selectDestination(_ destination: CaptureDestination) -> Bool {
+        switch state {
+        case var .starting(capture):
+            do {
+                try queue.setTarget(id: capture.id, owner: capture.owner,
+                                    assistantUserID: destination.assistantUserID,
+                                    roomID: destination.roomID)
+            } catch {
+                return false
+            }
+            capture.destination = destination
+            state = .starting(capture)
+            return true
+        case var .recording(capture):
+            do {
+                try queue.setTarget(id: capture.id, owner: capture.owner,
+                                    assistantUserID: destination.assistantUserID,
+                                    roomID: destination.roomID)
+            } catch {
+                return false
+            }
+            capture.destination = destination
+            state = .recording(capture)
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Stops any active recorder, finalizes retained audio under its original
+    /// owner, and immediately clears overlay/attention state so an invalidated
+    /// session can never keep recording or cover recovery UI.
+    func clearForAccountChange() {
+        attention = nil
+        pendingSystemStop = nil
+        recordingStartedMonotonic = nil
+        audioLevel = 0
+        cutoff?.cancel()
+        cutoff = nil
+        feedback?.cancel()
+        feedback = nil
+        intakeDeadline = nil
+        completedHasLocalCopy = false
+
+        let priorState = state
+        let activeRecorder = recorder
+        recorder = nil
+        activeRecorder?.onLevel = nil
+        let activeActivityID = liveActivityID
+        liveActivityID = nil
+        let work = backgroundWork
+        backgroundWork = nil
+        state = .idle
+
+        switch priorState {
+        case let .recording(capture):
+            let finalizeWork = work ?? CaptureBackgroundWork()
+            try? queue.markEncoding(capture.id)
+            Task { [queue, activity] in
+                if let activeRecorder {
+                    let result = await activeRecorder.stop()
+                    switch result {
+                    case let .encoded(metadata):
+                        if metadata.duration < CaptureQueue.minimumDurationMilliseconds {
+                            try? queue.discardLive(capture.id)
+                        } else if (try? queue.enqueue(capture.id, metadata: metadata)) == nil {
+                            _ = await queue.retryEncoding(capture.id)
+                        }
+                    case .tooShort:
+                        try? queue.discardLive(capture.id)
+                    case .failed:
+                        _ = await queue.retryEncoding(capture.id)
+                    }
+                }
+                if activeActivityID == capture.id {
+                    await activity.cancel(capture.id)
+                }
+                finalizeWork.end()
+            }
+        case let .starting(capture):
+            activeRecorder?.cancel()
+            try? queue.discardLive(capture.id)
+            if activeActivityID == capture.id {
+                Task { [activity] in
+                    await activity.cancel(capture.id)
+                    work?.end()
+                }
+            } else {
+                work?.end()
+            }
+        case let .saving(capture):
+            if activeActivityID == capture.id {
+                Task { [activity] in
+                    await activity.cancel(capture.id)
+                    work?.end()
+                }
+            } else {
+                work?.end()
+            }
+        case .completed, .idle:
+            work?.end()
+        }
+    }
+
+    /// User-initiated stop from the full-screen overlay (Stop pill, backdrop
+    /// tap, VoiceOver Stop). Guarded by `userStopArmDelay` so an accidental
+    /// double-tap immediately after start cannot send a clip.
+    @discardableResult
+    func stopFromUser(captureID: UUID, trigger: StopTrigger) async -> Bool {
+        guard case let .recording(capture) = state, capture.id == captureID, canUserStop else {
+            return false
+        }
+        await stopAndSend(captureID: captureID, trigger: trigger)
+        return true
     }
 
     func stopAndSend(captureID: UUID, trigger: StopTrigger) async {
         guard case let .recording(capture) = state, capture.id == captureID, let recorder else { return }
         // Win the stop before awaiting ActivityKit, encoding, or delivery.
         state = .saving(capture)
+        recordingStartedMonotonic = nil
+        audioLevel = 0
+        recorder.onLevel = nil
         self.recorder = nil
         cutoff?.cancel()
         cutoff = nil
+        haptic(.stopped)
         Self.logger.debug("Stopped capture via \(trigger.rawValue, privacy: .public)")
         let deadline = ContinuousClock.now + .seconds(8)
-        backgroundWork = CaptureBackgroundWork()
+        let stopWork = CaptureBackgroundWork()
+        backgroundWork = stopWork
         try? queue.markEncoding(capture.id)
-        let saving = Task { await activity.update(capture.activity(.saving)) }
+        let hasActivity = liveActivityID == capture.id
+        let saving = Task {
+            if hasActivity { await activity.update(capture.activity(.saving)) }
+        }
         let result = await recorder.stop()
         await saving.value
 
+        var earlyPhase: CaptureActivityState.Phase?
         switch result {
         case let .encoded(metadata):
-            do {
-                try queue.enqueue(capture.id, metadata: metadata)
-            } catch {
-                guard await queue.retryEncoding(capture.id) else {
-                    await complete(capture, phase: .failed)
-                    return
+            if metadata.duration < CaptureQueue.minimumDurationMilliseconds {
+                try? queue.discardLive(capture.id)
+                earlyPhase = .tooShort
+            } else {
+                do {
+                    try queue.enqueue(capture.id, metadata: metadata)
+                } catch {
+                    switch await queue.retryEncoding(capture.id) {
+                    case .queued:
+                        break
+                    case .tooShort:
+                        earlyPhase = .tooShort
+                    case .failed:
+                        earlyPhase = .failed
+                    }
                 }
             }
         case .tooShort:
             try? queue.discardLive(capture.id)
-            await complete(capture, phase: .tooShort)
-            return
+            earlyPhase = .tooShort
         case .failed:
-            guard await queue.retryEncoding(capture.id) else {
-                await complete(capture, phase: .failed)
-                return
+            switch await queue.retryEncoding(capture.id) {
+            case .queued:
+                break
+            case .tooShort:
+                earlyPhase = .tooShort
+            case .failed:
+                earlyPhase = .failed
             }
+        }
+
+        guard case let .saving(current) = state, current.id == capture.id else {
+            if liveActivityID == capture.id {
+                liveActivityID = nil
+                await activity.cancel(capture.id)
+            }
+            if backgroundWork === stopWork {
+                backgroundWork = nil
+            }
+            stopWork.end()
+            return
+        }
+
+        if let earlyPhase {
+            await complete(current, phase: earlyPhase)
+            return
         }
 
         intakeDeadline = deadline
@@ -138,10 +408,13 @@ final class CaptureController: VoiceCaptureControlling {
             catch { return }
             guard !Task.isCancelled, let self, self.intakeDeadline == deadline else { return }
             self.feedback = nil
-            await self.complete(capture, phase: .savedOnPhone)
+            let phase: CaptureActivityState.Phase = self.queue.hasDeliveryItem(id: current.id, owner: current.owner)
+                ? .savedOnPhone
+                : .failed
+            await self.complete(current, phase: phase)
         }
-        if access() == .ready(capture.owner) {
-            onQueued(capture.id, capture.owner)
+        if access() == .ready(current.owner) {
+            onQueued(current.id, current.owner)
         }
     }
 
@@ -152,64 +425,179 @@ final class CaptureController: VoiceCaptureControlling {
         await complete(capture, phase: .sent)
     }
 
-    private func start(source: CaptureSource) async {
+    func cancel(captureID: UUID) async {
+        let capture: Capture
+        switch state {
+        case let .starting(current) where current.id == captureID:
+            capture = current
+        case let .recording(current) where current.id == captureID:
+            capture = current
+        default:
+            return
+        }
+        // Stop recording and attempt durable discard before acknowledging cancel.
+        recordingStartedMonotonic = nil
+        audioLevel = 0
+        pendingSystemStop = nil
+        cutoff?.cancel()
+        cutoff = nil
+        feedback?.cancel()
+        feedback = nil
+        intakeDeadline = nil
+        let activeRecorder = recorder
+        recorder = nil
+        activeRecorder?.onLevel = nil
+        activeRecorder?.cancel()
+        try? queue.discardLive(capture.id)
+        guard queue.isDurablyDiscarded(capture.id) else {
+            // Both tombstone write and deletion failed: never falsely dismiss
+            // while live audio remains recoverable on disk.
+            await complete(capture, phase: .failed)
+            return
+        }
+        state = .idle
+        completedHasLocalCopy = false
+        haptic(.cancelled)
+        Self.logger.debug("Cancelled capture")
+        if liveActivityID == capture.id {
+            liveActivityID = nil
+            await activity.cancel(capture.id)
+        }
+        let work = backgroundWork
+        backgroundWork = nil
+        work?.end()
+    }
+
+    private func start(source: CaptureSource, requiresLiveActivity: Bool) async -> VoiceCaptureToggleOutcome {
         let owner: CaptureQueue.Owner
         switch access() {
-        case let .ready(value): owner = value
-        case .signedOut: onUnavailable(.signedOut); return
-        case .needsSetup: onUnavailable(.needsSetup); return
+        case .signedOut:
+            return reportUnavailable(.signedOut, source: source)
+        case .roomUnavailable:
+            return reportUnavailable(.roomUnavailable, source: source)
+        case .needsSetup:
+            switch microphoneStatus() {
+            case .denied: return reportUnavailable(.microphoneDenied, source: source)
+            case .undetermined: return reportUnavailable(.microphoneUndetermined, source: source)
+            case .allowed: return reportUnavailable(.needsSetup, source: source)
+            }
+        case let .ready(value):
+            switch microphoneStatus() {
+            case .denied: return reportUnavailable(.microphoneDenied, source: source)
+            case .undetermined: return reportUnavailable(.microphoneUndetermined, source: source)
+            case .allowed: owner = value
+            }
         }
-        guard microphoneAllowed() else { onUnavailable(.microphoneDenied); return }
-        guard activity.isEnabled else { onUnavailable(.liveActivitiesDisabled); return }
-        let capture = Capture(id: UUID(), owner: owner, startedAt: .now)
+
+        if requiresLiveActivity && !activity.isEnabled {
+            return reportUnavailable(.liveActivitiesDisabled, source: source)
+        }
+
+        attention = nil
+        completedHasLocalCopy = false
+        lastCaptureSource = source
+        let target = initialTarget()
+        let capture = Capture(id: UUID(), owner: owner, startedAt: .now, destination: target)
         state = .starting(capture)
+        recordingStartedMonotonic = nil
+        audioLevel = 0
+        liveActivityID = nil
         let url: URL
         do {
             url = try queue.begin(id: capture.id, owner: owner, recordedAt: capture.startedAt,
-                                  timeZone: .current, source: source)
+                                  timeZone: .current, source: source,
+                                  targetAssistantUserID: target?.assistantUserID,
+                                  targetRoomID: target?.roomID)
         } catch {
             await complete(capture, phase: .failed)
-            return
+            return .needsAttention
         }
-        do {
-            try activity.start(capture.activity(.recording)) { [weak self] in
-                self?.systemStop(capture.id, trigger: .activityDismissed)
+
+        if requiresLiveActivity {
+            do {
+                try activity.start(capture.activity(.recording)) { [weak self] in
+                    self?.systemStop(capture.id, trigger: .activityDismissed)
+                }
+                liveActivityID = capture.id
+            } catch {
+                try? queue.discardLive(capture.id)
+                state = .idle
+                return reportUnavailable(.activityStartFailed, source: source)
             }
-        } catch {
-            try? queue.discardLive(capture.id)
-            await complete(capture, phase: .failed)
-            return
+        } else if activity.isEnabled {
+            // In-app foreground capture treats Live Activities as a best-effort
+            // background companion so disabling them never blocks recording.
+            do {
+                try activity.start(capture.activity(.recording)) { [weak self] in
+                    self?.systemStop(capture.id, trigger: .activityDismissed)
+                }
+                liveActivityID = capture.id
+            } catch {
+                Self.logger.debug("Live Activity start skipped for in-app capture")
+            }
         }
 
         let recorder = makeRecording(url, { [weak self] in self?.access() == .ready(owner) },
                                      { [weak self] trigger in self?.systemStop(capture.id, trigger: trigger) })
-        switch await recorder.start() {
+        recorder.onLevel = { [weak self] level in
+            guard let self, case let .recording(current) = self.state, current.id == capture.id else { return }
+            self.audioLevel = min(1, max(0, level))
+        }
+        self.recorder = recorder
+        let startResult = await recorder.start()
+        guard case let .starting(current) = state, current.id == capture.id else {
+            recorder.onLevel = nil
+            recorder.cancel()
+            return .ignored
+        }
+        switch startResult {
         case .recording:
-            self.recorder = recorder
-            state = .recording(capture)
+            state = .recording(current)
+            recordingStartedMonotonic = nowMonotonic()
+            haptic(.started)
             if let trigger = pendingSystemStop {
                 pendingSystemStop = nil
-                await stopAndSend(captureID: capture.id, trigger: trigger)
+                await stopAndSend(captureID: current.id, trigger: trigger)
             } else {
                 cutoff = Task { [weak self, sleep] in
                     do { try await sleep(.milliseconds(VoiceCaptureFormat.maximumMilliseconds)) }
                     catch { return }
-                    guard !Task.isCancelled, let self, self.recordingID == capture.id else { return }
+                    guard !Task.isCancelled, let self, self.recordingID == current.id else { return }
                     self.cutoff = nil
-                    await self.stopAndSend(captureID: capture.id, trigger: .timeout)
+                    await self.stopAndSend(captureID: current.id, trigger: .timeout)
                 }
             }
+            return .started
         case .microphoneBusy:
-            try? queue.discardLive(capture.id)
-            await complete(capture, phase: .micBusy)
+            self.recorder = nil
+            recorder.onLevel = nil
+            try? queue.discardLive(current.id)
+            await complete(current, phase: .micBusy)
+            return .needsAttention
         case .microphoneDenied:
-            try? queue.discardLive(capture.id)
-            onUnavailable(.microphoneDenied)
-            await complete(capture, phase: .failed)
+            self.recorder = nil
+            recorder.onLevel = nil
+            try? queue.discardLive(current.id)
+            state = .idle
+            if liveActivityID == current.id {
+                liveActivityID = nil
+                await activity.cancel(current.id)
+            }
+            return reportUnavailable(.microphoneDenied, source: source)
         case .cancelled, .failed:
-            try? queue.discardLive(capture.id)
-            await complete(capture, phase: .failed)
+            self.recorder = nil
+            recorder.onLevel = nil
+            try? queue.discardLive(current.id)
+            await complete(current, phase: .failed)
+            return .needsAttention
         }
+    }
+
+    private func reportUnavailable(_ reason: StartUnavailable, source: CaptureSource) -> VoiceCaptureToggleOutcome {
+        lastCaptureSource = source
+        attention = Attention(reason: reason, source: source)
+        onUnavailable(reason)
+        return .needsAttention
     }
 
     private func systemStop(_ id: UUID, trigger: StopTrigger) {
@@ -222,22 +610,62 @@ final class CaptureController: VoiceCaptureControlling {
 
     private func complete(_ capture: Capture, phase: CaptureActivityState.Phase) async {
         pendingSystemStop = nil
+        recordingStartedMonotonic = nil
         intakeDeadline = nil
+        audioLevel = 0
         feedback?.cancel()
         feedback = nil
         let work = backgroundWork
         backgroundWork = nil
+        completedHasLocalCopy = (phase == .failed && queue.hasRetainedItem(id: capture.id, owner: capture.owner))
+            || (phase == .savedOnPhone && queue.hasStoredItem(id: capture.id, owner: capture.owner))
         state = .completed(capture, phase)
-        await activity.end(capture.activity(phase))
+        haptic(.completed(phase))
+        if liveActivityID == capture.id {
+            liveActivityID = nil
+            await activity.end(capture.activity(phase))
+        }
         work?.end()
     }
 
 }
 
 @MainActor
+private enum CaptureHaptics {
+    static func play(_ event: CaptureController.HapticEvent) {
+        switch event {
+        case .started:
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .stopped:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .cancelled:
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        case let .completed(phase):
+            let generator = UINotificationFeedbackGenerator()
+            switch phase {
+            case .sent, .savedOnPhone: generator.notificationOccurred(.success)
+            case .tooShort: generator.notificationOccurred(.warning)
+            case .micBusy, .failed: generator.notificationOccurred(.error)
+            case .recording, .saving: break
+            }
+        }
+    }
+}
+
+@MainActor
 protocol CaptureRecording: AnyObject {
     func start() async -> CaptureRecordingStart
     func stop() async -> CaptureRecordingResult
+    func cancel()
+    var onLevel: (@MainActor (Double) -> Void)? { get set }
+}
+
+extension CaptureRecording {
+    func cancel() {}
+    var onLevel: (@MainActor (Double) -> Void)? {
+        get { nil }
+        set {}
+    }
 }
 
 enum CaptureRecordingStart {
@@ -252,6 +680,8 @@ enum CaptureRecordingResult {
 @MainActor
 private final class EngineCaptureRecording: CaptureRecording {
     private let engine: VoiceNoteEngine
+    private var levelSubscription: AnyCancellable?
+    var onLevel: (@MainActor (Double) -> Void)?
 
     init(url: URL, isCurrent: @escaping @MainActor () -> Bool,
          stop: @escaping @MainActor (StopTrigger) -> Void) {
@@ -269,16 +699,29 @@ private final class EngineCaptureRecording: CaptureRecording {
     func start() async -> CaptureRecordingStart {
         // The engine takes this same lease before it first suspends.
         guard !MicrophoneLease.shared.isHeld else { return .microphoneBusy }
+        levelSubscription = engine.$livePeaks.sink { [weak self] peaks in
+            guard let peak = peaks.last else { return }
+            let normalized = min(1.0, max(0.0, Double(peak) / 1024.0))
+            // Gentle perceptual curve so everyday speech visibly drives the halo.
+            self?.onLevel?(min(1.0, sqrt(normalized) * 1.15))
+        }
         await engine.start()
         switch engine.state {
         case .recording: return .recording
-        case .idle: return .cancelled
-        case .error(.microphoneDenied, _): return .microphoneDenied
-        default: return .failed
+        case .idle:
+            levelSubscription = nil
+            return .cancelled
+        case .error(.microphoneDenied, _):
+            levelSubscription = nil
+            return .microphoneDenied
+        default:
+            levelSubscription = nil
+            return .failed
         }
     }
 
     func stop() async -> CaptureRecordingResult {
+        levelSubscription = nil
         await engine.stop()
         defer { engine.cancel() }
         switch engine.state {
@@ -286,6 +729,11 @@ private final class EngineCaptureRecording: CaptureRecording {
         case .error(.tooShort, _): return .tooShort
         default: return .failed
         }
+    }
+
+    func cancel() {
+        levelSubscription = nil
+        engine.cancel()
     }
 }
 
