@@ -595,7 +595,8 @@ struct AppRoot: View {
             ),
             badges: PhoneTabBadges(
                 teamSpace: model.companyWorkspace.tabBadge(signals: companySignals)),
-            teamSpaceGate: teamSpaceGate
+            teamSpaceGate: teamSpaceGate,
+            onVoiceCapture: { Task { await model.startVoiceCaptureFromHero() } }
         ) {
             HomeScreen(design: design, router: router,
                        accountName: accountPresentation.name(unnamed: PeopleNameWords.unnamed),
