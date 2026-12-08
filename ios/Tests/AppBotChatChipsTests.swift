@@ -527,4 +527,77 @@ final class AppBotChatChipsControllerTests: XCTestCase {
         XCTAssertFalse(AppBotChatChipsController.defaultIsOffline(NativeDomainClientFailure.invalidResponse))
         XCTAssertFalse(AppBotChatChipsController.defaultIsOffline(NativeDomainClientFailure.cancelled))
     }
+
+    @MainActor
+    func testDelayedInFlightGetDoesNotUndoConfirmedDismissal() async throws {
+        let scope = AppBotChatChipsController.Scope(accountGeneration: 1, slug: "demo", roomID: "!r:example.com")
+        let chip = AppBotChatChip(
+            instanceID: "chip_1111111111111111", chipID: "c1", label: "Ask",
+            tone: .neutral, icon: nil, expiresAt: 9_999_999_999_000, dismissible: true,
+            kind: .reply(text: "Ask now")
+        )
+        let rev7 = AppBotChatChipsResponse(revision: 7, cleared: false, chips: [chip])
+        var resumeDelayedGet: CheckedContinuation<AppBotChatChipsResponse, any Error>?
+        var fetchCalls = 0
+        let controller = AppBotChatChipsController(
+            accountGeneration: 1,
+            transport: .init(
+                fetch: { _ in
+                    fetchCalls += 1
+                    if fetchCalls == 1 { return rev7 }
+                    return try await withCheckedThrowingContinuation { cont in
+                        resumeDelayedGet = cont
+                    }
+                },
+                dismiss: { _, _ in .dismissed(revision: 8) }
+            )
+        )
+
+        await controller.refresh(scope)
+        XCTAssertEqual(controller.state(for: scope)?.response.revision, 7)
+
+        // Start a second GET that stays in flight while a POST dismiss completes at revision 8.
+        let delayedGetTask = Task { await controller.refresh(scope) }
+        for _ in 0..<50 where resumeDelayedGet == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await controller.dismiss(scope, instanceID: chip.instanceID)
+        XCTAssertEqual(controller.state(for: scope)?.response.revision, 8)
+        XCTAssertEqual(controller.state(for: scope)?.response.chips.count, 0)
+
+        // Complete the delayed GET returning stale rev 7; it MUST be fenced and ignored.
+        resumeDelayedGet?.resume(returning: rev7)
+        await delayedGetTask.value
+        XCTAssertEqual(controller.state(for: scope)?.response.revision, 8)
+        XCTAssertEqual(controller.state(for: scope)?.response.chips.count, 0)
+    }
+
+    @MainActor
+    func testNotDismissedNoOpReconcilesWithFreshRead() async throws {
+        let scope = AppBotChatChipsController.Scope(accountGeneration: 1, slug: "demo", roomID: "!r:example.com")
+        let chip = AppBotChatChip(
+            instanceID: "chip_2222222222222222", chipID: "c2", label: "Ask",
+            tone: .neutral, icon: nil, expiresAt: 9_999_999_999_000, dismissible: true,
+            kind: .reply(text: "Ask now")
+        )
+        let initial = AppBotChatChipsResponse(revision: 3, cleared: false, chips: [chip])
+        let refreshed = AppBotChatChipsResponse(revision: 4, cleared: false, chips: [chip])
+        var fetchCalls = 0
+        let controller = AppBotChatChipsController(
+            accountGeneration: 1,
+            transport: .init(
+                fetch: { _ in
+                    fetchCalls += 1
+                    return fetchCalls == 1 ? initial : refreshed
+                },
+                dismiss: { _, _ in .notDismissed(revision: 3) }
+            )
+        )
+
+        await controller.refresh(scope)
+        await controller.dismiss(scope, instanceID: chip.instanceID)
+        XCTAssertEqual(fetchCalls, 2)
+        XCTAssertEqual(controller.state(for: scope)?.response.revision, 4)
+        XCTAssertEqual(controller.state(for: scope)?.hidden.count, 0)
+    }
 }

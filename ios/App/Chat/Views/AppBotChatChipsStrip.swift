@@ -103,7 +103,7 @@ struct AppBotChatChipsStrip: View {
         let state = context.controller.state(for: context.scope)
         return AppBotChatChipsPolicy.chips(
             response: state?.response, hidden: state?.hidden ?? [], starters: context.starters,
-            hasUserMessages: store.hasOwnMessages, gate: context.gate,
+            hasUserMessages: !store.confirmedZeroOwnMessages, gate: context.gate,
             nowMs: Int64((now.timeIntervalSince1970 * 1000).rounded(.down)), locale: design.locale)
     }
 

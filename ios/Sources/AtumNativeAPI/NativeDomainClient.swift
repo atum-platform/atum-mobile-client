@@ -500,7 +500,8 @@ public struct AgentsRead: Sendable {
         if result.status == 409 {
             return .revisionMismatch(revision: try decode(AppBotChatChipsRevisionMismatch.self, data: result.body).revision)
         }
-        return .dismissed(revision: try decode(AppBotChatChipsDismissResponse.self, data: result.body).revision)
+        let decoded = try decode(AppBotChatChipsDismissResponse.self, data: result.body)
+        return decoded.dismissed ? .dismissed(revision: decoded.revision) : .notDismissed(revision: decoded.revision)
     }
 
     private func appBotChatChipsURL(slug: String, roomID: String) throws -> URL {

@@ -753,9 +753,13 @@ final class LiveConversationStore: ConversationStore {
         isClosed ? nil : confirmedOneToOneBotUserID
     }
 
-    /// Bot API 1.3 starter chips: whether the loaded transcript holds anything I wrote.
-    var hasOwnMessages: Bool {
-        snapshot.rows.contains { $0.item.isOwn }
+    /// Bot API 1.3 starter chips: positive evidence that the timeline is
+    /// attached, loaded back to the start of history, has no pending sends,
+    /// and contains no messages written by me.
+    var confirmedZeroOwnMessages: Bool {
+        guard !isClosed, core.isAttached, core.reachedTimelineStart,
+              core.pendingSends.isEmpty else { return false }
+        return !snapshot.rows.contains { $0.item.isOwn }
     }
 
     /// Bot API 1.3: the newest loaded row from the confirmed bot; a change

@@ -221,12 +221,15 @@ public struct AppBotChatChipsDismissRequest: Encodable, Equatable, Sendable {
 
 public enum AppBotChatChipsDismissOutcome: Equatable, Sendable {
     case dismissed(revision: Int64)
+    /// `200 { dismissed: false, revision }`: server no-op requiring fresh reconciliation.
+    case notDismissed(revision: Int64)
     /// `409 { error: "revision_mismatch", revision }`.
     case revisionMismatch(revision: Int64)
 }
 
 struct AppBotChatChipsDismissResponse: Decodable {
     let revision: Int64
+    let dismissed: Bool
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
         try c.closed(["profile", "revision", "dismissed", "duplicate"])
@@ -234,7 +237,7 @@ struct AppBotChatChipsDismissResponse: Decodable {
             throw ContractViolation.invalidValue
         }
         revision = try c.integer("revision")
-        _ = try c.value("dismissed", as: Bool.self)
+        dismissed = try c.value("dismissed", as: Bool.self)
         _ = try c.optional("duplicate", as: Bool.self)
     }
 }
@@ -655,11 +658,18 @@ public final class AppBotChatChipsController {
             pendingDismissals.remove(intent)
             switch outcome {
             case let .dismissed(newRevision):
+                // Fence any in-flight GET that started before this accepted dismissal
+                // so a delayed stale read can never restore the dismissed chip.
+                nextToken &+= 1
+                requestTokens[scope] = nextToken
                 if var state = states[scope] {
                     state.response = state.response.removing(instanceID, revision: newRevision)
                     state.hidden.remove(instanceID)
                     states[scope] = state
                 }
+            case .notDismissed:
+                unhide(instanceID, in: scope)
+                await refresh(scope)
             case .revisionMismatch:
                 await refresh(scope)
                 guard scope.accountGeneration == accountGeneration,
