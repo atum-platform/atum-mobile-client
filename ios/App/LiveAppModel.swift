@@ -4887,7 +4887,7 @@ final class LiveAppModel {
     /// dismissals verify the current canonical room via Shell's `appBotStatus`
     /// on every request (never caching a stale room or `nil` across room
     /// replacement or initial binding) and invalidate noncanonical scopes.
-    @ObservationIgnored private(set) lazy var appBotChatChips = AppBotChatChipsController(
+    @ObservationIgnored private(set) lazy var appBotChatChips: AppBotChatChipsController = AppBotChatChipsController(
         accountGeneration: appAccountGeneration,
         transport: .init(
             fetch: { [weak self] scope in
