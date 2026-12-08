@@ -686,6 +686,7 @@ enum LiveRosterRows {
         var agents: [AgentsResponse.Agent]
         var retiredAgentUsers = Set<String>()
         var retiredAgentRoomIDs = Set<String>()
+        var retiredCaptureRoomIDs = Set<String>()
         var departedAssistantIDs = Set<String>()
         /// Positive platform bindings, before any personal bot/agent choice.
         var privateCosBindings = CompanyPrivateCosBindings()
@@ -753,6 +754,15 @@ enum LiveRosterRows {
         }
     }
 
+    /// Applied after cache merging too, so a retired `io.atum.capture_room`
+    /// cached from v1.0.7 never re-enters Home, badges, or widgets.
+    static func isRetiredCaptureHomeRow(_ room: ChatListSnapshot.Room,
+                                        retiredCaptureRoomIDs: Set<String>) -> Bool {
+        guard !retiredCaptureRoomIDs.isEmpty else { return false }
+        if let roomID = room.previewRoomID, retiredCaptureRoomIDs.contains(roomID) { return true }
+        return retiredCaptureRoomIDs.contains(room.roomID) || retiredCaptureRoomIDs.contains(room.id)
+    }
+
     static func rows(_ input: Input) -> Output {
         struct IndexedAgent {
             let value: AgentsResponse.Agent
@@ -778,12 +788,17 @@ enum LiveRosterRows {
         // invitation guard below: a retired agent's lingering task-room invite
         // must not turn into a person row.
         let agentSenders = Set(input.agents.compactMap { $0.matrixUser?.rawValue }).union(input.retiredAgentUsers)
-        // Agent task rooms and the desktop's notes-to-self rooms are never Chats
-        // rows (the notes room has only its owner, so the SDK calls it "Empty Room").
+        // Agent task rooms, retired Voice capture rooms (`io.atum.capture_room`),
+        // and the desktop's notes-to-self rooms are never Chats rows.
         let rooms = input.rooms.filter {
-            !MobileRoomTypePolicy.isHiddenFromChats($0.roomType) || input.notesSelfRoomIDs.contains($0.roomID)
+            !$0.isCaptureRoom
+                && !input.retiredCaptureRoomIDs.contains($0.roomID)
+                && (!MobileRoomTypePolicy.isHiddenFromChats($0.roomType) || input.notesSelfRoomIDs.contains($0.roomID))
         }
-        let invites = input.invites.filter { !MobileRoomTypePolicy.isHiddenFromChats($0.roomType) }
+        let invites = input.invites.filter {
+            !MobileRoomTypePolicy.isHiddenFromChats($0.roomType)
+                && !input.retiredCaptureRoomIDs.contains($0.roomID)
+        }
         // A room or invitation that claims the company conversation type is never a bot's or an
         // agent's: the choosers below see only these. The claim still rides on the plain row, so
         // Home leaves it out and only the directory can open it.

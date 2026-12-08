@@ -247,10 +247,45 @@ final class CaptureLifecycleTests: XCTestCase {
 
     func testActivityStaleDateUsesWarningThresholdOnlyForRecording() async {
         let id = UUID()
-        let recording = CaptureActivityState(captureID: id, startedAt: start, endsAt: start + 600, phase: .recording)
-        let saving = CaptureActivityState(captureID: id, startedAt: start, endsAt: start + 600, phase: .saving)
-        XCTAssertEqual(recording.staleDate, start + 570)
+        let recording = CaptureActivityState(captureID: id, startedAt: start, endsAt: start + 1_800, phase: .recording)
+        let saving = CaptureActivityState(captureID: id, startedAt: start, endsAt: start + 1_800, phase: .saving)
+        XCTAssertEqual(recording.staleDate, start + 1_770)
         XCTAssertNil(saving.staleDate)
+    }
+
+    func testForegroundContinuationPolicyNeverPromptsUnlockOnLockedStart() {
+        let cases: [(VoiceCaptureToggleOutcome, Bool, Bool, Bool)] = [
+            // .started: foreground only when already unlocked AND mode allows foreground
+            (.started, true, true, true),
+            (.started, false, true, false),
+            (.started, true, false, false),
+            (.started, false, false, false),
+            // .needsAttention: foreground whenever mode allows so user sees setup/error
+            (.needsAttention, true, true, true),
+            (.needsAttention, false, true, true),
+            (.needsAttention, true, false, false),
+            (.needsAttention, false, false, false),
+            // .stopped & .ignored: never continue in foreground
+            (.stopped, true, true, false),
+            (.stopped, false, true, false),
+            (.stopped, true, false, false),
+            (.stopped, false, false, false),
+            (.ignored, true, true, false),
+            (.ignored, false, true, false),
+            (.ignored, true, false, false),
+            (.ignored, false, false, false),
+        ]
+        for (outcome, unlocked, canContinue, expected) in cases {
+            XCTAssertEqual(
+                VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+                    outcome: outcome,
+                    isProtectedDataAvailable: unlocked,
+                    canContinueInForeground: canContinue
+                ),
+                expected,
+                "outcome=\(outcome) unlocked=\(unlocked) canContinue=\(canContinue)"
+            )
+        }
     }
 
     func testCompactStopURLAcceptsOnlyAnExactCaptureID() async {

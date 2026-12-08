@@ -3,10 +3,10 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-/// Capture limits (action-button-voice.md §3.3). The warning colour starts at 570 s.
+/// Capture limits (action-button-voice.md §3.3). The warning colour starts at 1,770 s (29:30).
 enum VoiceCaptureTiming {
-    static let limit: TimeInterval = 600
-    static let warningAfter: TimeInterval = 570
+    static let limit: TimeInterval = 1_800
+    static let warningAfter: TimeInterval = 1_770
 
     /// The app should request the activity with `staleDate = warningDate(startedAt:)`: WidgetKit
     /// re-renders a stale activity, which is how the timer turns to the warning colour with no
@@ -118,7 +118,7 @@ struct VoiceCaptureLiveActivity: Widget {
                 VoiceCaptureCompactGlyph(phase: state.phase)
             } compactTrailing: {
                 if presentation.showsTimer {
-                    // `10:00` and larger Dynamic Type scale down rather than truncate.
+                    // `30:00` and larger Dynamic Type scale down rather than truncate.
                     VoiceCaptureTimerText(state: state, isStale: context.isStale)
                         .minimumScaleFactor(VoiceCaptureMetrics.compactTimerScale)
                         .frame(maxWidth: VoiceCaptureMetrics.compactTimerWidth)

@@ -249,7 +249,7 @@ final class CaptureDelivery {
                           consentRevision() == rev else {
                         throw Failure.admission
                     }
-                    let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 60)
+                    let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 180)
                     guard isCurrent(), consentRevision() == rev else { throw Failure.admission }
                     let url = try await Self.uploadMedia(bytes, request: request)
                     guard Self.isLocalMedia(url, userID: owner.account.userID) else { throw Failure.invalidUpload }
@@ -299,7 +299,7 @@ final class CaptureDelivery {
                 guard UInt64(bytes.count) <= limit else { throw Failure.mediaTooLarge }
                 try matrix.runtime.requireCurrent()
                 guard isCurrent() else { throw Failure.admission }
-                let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 60)
+                let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 180)
                 let url = try await Self.uploadMedia(bytes, request: request)
                 guard Self.isLocalMedia(url, userID: owner.account.userID) else { throw Failure.invalidUpload }
                 return url

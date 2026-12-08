@@ -72,7 +72,9 @@ final class VoiceNoteStreamingTests: XCTestCase {
     func testStreamRejectsFrameLimitExceededAcrossAppends() throws {
         let file = try XCTUnwrap(tmpfile())
         defer { fclose(file) }
-        XCTAssertNil(atum_voice_note_stream_open(file, 600 * 48_000 + 1))
+        XCTAssertNil(atum_voice_note_stream_open(file, 1_800 * 48_000 + 1))
+        let maxStream = try XCTUnwrap(atum_voice_note_stream_open(file, 1_800 * 48_000))
+        atum_voice_note_stream_abort(maxStream)
         let stream = try XCTUnwrap(atum_voice_note_stream_open(file, 960))
         let pcm = Array(repeating: Float(0), count: 960)
         pcm.withUnsafeBufferPointer { pointer in
@@ -104,11 +106,13 @@ final class VoiceNoteStreamingTests: XCTestCase {
 
     func testPoliciesKeepTheirOwnDurationAndBackgroundBehavior() {
         let capture = VoiceNoteRecordingPolicy.capture(url: URL(fileURLWithPath: "/capture.caf"))
-        XCTAssertEqual(capture.maximumMilliseconds, 600_000)
+        XCTAssertEqual(capture.maximumMilliseconds, 1_800_000)
         XCTAssertFalse(capture.stopsOnBackground)
         XCTAssertEqual(VoiceNoteRecordingPolicy.composer.maximumMilliseconds, 120_000)
         XCTAssertTrue(VoiceNoteRecordingPolicy.composer.stopsOnBackground)
-        XCTAssertNil(VoiceNoteMetadata(duration: 600_001, waveform: [], maximumMilliseconds: 600_000))
+        XCTAssertNotNil(VoiceNoteMetadata(duration: 1_800_000, waveform: [], maximumMilliseconds: 1_800_000))
+        XCTAssertNil(VoiceNoteMetadata(duration: 1_800_001, waveform: [], maximumMilliseconds: 1_800_000))
+        XCTAssertNil(VoiceNoteMetadata(duration: 120_001, waveform: []))
     }
 
     private func makeCapture(totalFrames: Int, toneEndingAt toneEnd: Int) throws -> VoiceNoteFile {

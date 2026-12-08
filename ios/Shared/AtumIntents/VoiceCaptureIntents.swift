@@ -1,6 +1,9 @@
 import AppIntents
 import Foundation
 import OSLog
+#if !ATUM_WIDGET_EXTENSION && canImport(UIKit)
+import UIKit
+#endif
 
 #if !ATUM_WIDGET_EXTENSION
 private let captureIntentLog = Logger(subsystem: "com.atum.mobile", category: "capture")
@@ -23,6 +26,31 @@ enum VoiceCaptureToggleOutcome: Equatable, Sendable {
     case stopped
     case needsAttention
     case ignored
+}
+
+/// Decides whether `VoiceCaptureToggleIntent` should continue into the
+/// foreground app UI after toggling capture.
+///
+/// On a locked phone (`isProtectedDataAvailable == false`), continuing in
+/// foreground on `.started` can prompt for Face ID / passcode instead of
+/// recording quietly via the Lock Screen Live Activity + haptic. Pressing the
+/// Action Button again stops and sends with zero unlock.
+enum VoiceCaptureForegroundPolicy {
+    static func shouldContinueInForeground(
+        outcome: VoiceCaptureToggleOutcome,
+        isProtectedDataAvailable: Bool,
+        canContinueInForeground: Bool
+    ) -> Bool {
+        guard canContinueInForeground else { return false }
+        switch outcome {
+        case .started:
+            return isProtectedDataAvailable
+        case .needsAttention:
+            return true
+        case .stopped, .ignored:
+            return false
+        }
+    }
 }
 
 protocol VoiceCaptureControlling: Sendable {
@@ -54,8 +82,16 @@ struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
         #if !ATUM_WIDGET_EXTENSION
         captureIntentLog.info("VoiceCaptureToggleIntent.perform")
         let outcome = await controller.toggle(source: isShortcut ? .shortcut : .control)
-        if (outcome == .started || outcome == .needsAttention),
-           systemContext.currentMode.canContinueInForeground {
+        #if canImport(UIKit)
+        let isUnlocked = UIApplication.shared.isProtectedDataAvailable
+        #else
+        let isUnlocked = true
+        #endif
+        if VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: outcome,
+            isProtectedDataAvailable: isUnlocked,
+            canContinueInForeground: systemContext.currentMode.canContinueInForeground
+        ) {
             try? await continueInForeground(alwaysConfirm: false)
         }
         #endif

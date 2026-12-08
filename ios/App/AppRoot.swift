@@ -1069,7 +1069,7 @@ struct AppRoot: View {
             let matrix = model.liveMatrix
             let joined = Set((matrix?.rooms ?? []).map(\.roomID))
             return model.cachedChatList.compactMap { row in
-                guard !model.isPrivateCosHomeRow(row) else { return nil }
+                guard !model.isPrivateCosHomeRow(row), !model.isRetiredCaptureRoom(row) else { return nil }
                 guard let roomID = row.previewRoomKey else {
                     // Older app rows do not prove which room supplied the history.
                     var shortcut = row
@@ -1115,7 +1115,7 @@ struct AppRoot: View {
                 $0[$1.roomID] = $1.memberUserIDs[0]
             }
         }
-        let listed = rows.filter { !model.isPrivateCosHomeRow($0.snapshotRow) }
+        let listed = rows.filter { !model.isPrivateCosHomeRow($0.snapshotRow) && !model.isRetiredCaptureRoom($0.snapshotRow) }
         var home = HomePresentation(
             state: state,
             rows: HomeRow.applyingLive(listed,

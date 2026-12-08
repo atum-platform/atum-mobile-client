@@ -1,4 +1,5 @@
 import ActivityKit
+import AtumChat
 import Foundation
 
 struct CaptureActivityState: Equatable, Sendable {
@@ -9,7 +10,13 @@ struct CaptureActivityState: Equatable, Sendable {
     let endsAt: Date
     let phase: Phase
 
-    var staleDate: Date? { phase == .recording ? startedAt + 570 : nil }
+    static let warningLeadSeconds: TimeInterval = 30
+
+    var staleDate: Date? {
+        phase == .recording
+            ? startedAt + TimeInterval(VoiceCaptureFormat.maximumMilliseconds) / 1000 - Self.warningLeadSeconds
+            : nil
+    }
 
     fileprivate var dismissalDelay: TimeInterval {
         switch phase {
