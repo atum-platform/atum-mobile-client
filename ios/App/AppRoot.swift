@@ -1872,7 +1872,11 @@ struct AppRoot: View {
             revealToken: controller.revealToken,
             controller: controller,
             design: design,
-            exampleAgent: model.captureExampleAgent,
+            destinations: model.captureDestinations,
+            selectedDestination: model.selectedCaptureDestination,
+            onSelectDestination: { [weak model] assistantUserID in
+                model?.selectCaptureDestination(assistantUserID)
+            },
             onAllowMicrophone: { [weak model] attentionID in
                 await model?.allowCaptureMicrophoneInPlace(attentionID: attentionID)
             },
@@ -2017,7 +2021,9 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
         let revealToken: UInt64
         let controller: CaptureController
         let design: LiveDesign
-        let exampleAgent: String?
+        let destinations: [CaptureDestination]
+        let selectedDestination: CaptureDestination?
+        let onSelectDestination: @MainActor (String) -> Void
         let onAllowMicrophone: @MainActor (UUID) async -> Void
         let onCompleteSetup: @MainActor (UUID) async -> Bool
         let onOpenVoiceCaptureSettings: @MainActor () -> Void
@@ -2135,7 +2141,11 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                         design: request.design,
                         phase: phase,
                         audioLevel: request.controller.audioLevel,
-                        exampleAgent: request.exampleAgent,
+                        destinations: request.destinations,
+                        selectedDestination: request.selectedDestination,
+                        onSelectDestination: { assistantUserID in
+                            request.onSelectDestination(assistantUserID)
+                        },
                         showsActionButtonHint: request.controller.lastCaptureSource != .inApp,
                         stop: { id in
                             Task { await request.controller.stopFromUser(captureID: id, trigger: .inAppOverlay) }

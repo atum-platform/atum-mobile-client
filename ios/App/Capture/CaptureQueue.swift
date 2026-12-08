@@ -4,6 +4,77 @@ import AtumVoiceNote
 import CryptoKit
 import Foundation
 
+/// A cloud assistant destination that can receive Hermes-native voice captures.
+struct CaptureDestination: Codable, Identifiable, Equatable, Sendable {
+    let assistantUserID: String
+    let roomID: String
+    let name: String
+    let isPrimary: Bool
+
+    var id: String { assistantUserID }
+}
+
+/// Minimal room metadata needed to resolve active cloud assistant destinations.
+struct CaptureDestinationRoomCandidate: Equatable, Sendable {
+    let roomID: String
+    let roomType: String?
+    let memberCount: UInt64
+    let memberUserIDs: [String]
+    let latestSenderID: String?
+    let latestTimestamp: UInt64?
+    let isPersonalOrUnknown: Bool
+    let isExcluded: Bool
+}
+
+extension CaptureDestination {
+    /// Resolves active cloud assistants that have a joined personal
+    /// `io.atum.assistant` room, ordered with primary (`isDefault == true`)
+    /// first followed by remaining active cloud assistants in roster order.
+    static func resolve(
+        agents: [AgentsResponse.Agent],
+        rooms: [CaptureDestinationRoomCandidate]
+    ) -> [CaptureDestination] {
+        let eligibleRooms = rooms.filter { room in
+            room.roomType == "io.atum.assistant"
+                && room.isPersonalOrUnknown
+                && !room.isExcluded
+                && room.memberCount <= 2
+        }
+        var primary: [CaptureDestination] = []
+        var others: [CaptureDestination] = []
+        for agent in agents {
+            guard agent.status == .active,
+                  agent.answering == .cloud,
+                  let userID = agent.matrixUser?.rawValue else { continue }
+            let matching = eligibleRooms.filter { room in
+                MobileAgentRoomPolicy.candidateUserIDs(
+                    memberCount: room.memberCount,
+                    heroes: room.memberUserIDs,
+                    latestSenderID: room.latestSenderID
+                ).contains(userID)
+            }
+            guard let chosen = matching.max(by: { lhs, rhs in
+                let lts = lhs.latestTimestamp ?? 0
+                let rts = rhs.latestTimestamp ?? 0
+                if lts != rts { return lts < rts }
+                return lhs.roomID > rhs.roomID
+            }) else { continue }
+            let destination = CaptureDestination(
+                assistantUserID: userID,
+                roomID: chosen.roomID,
+                name: agent.displayName,
+                isPrimary: agent.isDefault
+            )
+            if agent.isDefault {
+                primary.append(destination)
+            } else {
+                others.append(destination)
+            }
+        }
+        return primary + others
+    }
+}
+
 /// The app process is the only writer. Intents that record run in that process.
 @MainActor
 final class CaptureQueue {
@@ -53,6 +124,8 @@ final class CaptureQueue {
         private(set) var recovered = false
         private(set) var recoveredAt: Date?
         var unrecoverableAt: Date?
+        var targetAssistantUserID: String? = nil
+        var targetRoomID: String? = nil
 
         var owner: Owner {
             Owner(account: ShareAccount(userID: userID, generation: generation), deviceID: startDeviceId)
@@ -61,7 +134,10 @@ final class CaptureQueue {
         var isHeld: Bool {
             switch state {
             case .unrecoverable: true
-            case .queued, .uploading, .sent: lastError == "mediaTooLarge" || lastError == "roomChanged"
+            case .queued, .uploading, .sent:
+                lastError == "mediaTooLarge"
+                    || lastError == "roomChanged"
+                    || lastError == "transcriptionConsentRequired"
             default: false
             }
         }
@@ -116,17 +192,32 @@ final class CaptureQueue {
         self.init(root: group.appendingPathComponent("CaptureQueue", isDirectory: true))
     }
 
-    func begin(id: UUID, owner: Owner, recordedAt: Date, timeZone: TimeZone, source: CaptureSource) throws -> URL {
+    func begin(id: UUID, owner: Owner, recordedAt: Date, timeZone: TimeZone, source: CaptureSource,
+               targetAssistantUserID: String? = nil, targetRoomID: String? = nil) throws -> URL {
         let paths = files(id)
         guard !owner.account.userID.isEmpty, !owner.deviceID.isEmpty,
               !fm.fileExists(atPath: paths.directory.path) else { throw Failure.invalidState }
         try prepareDirectory(root, intermediates: true)
         try prepareDirectory(paths.directory, intermediates: false)
         let item = Item(id: id, userID: owner.account.userID, generation: owner.account.generation,
-                        startDeviceId: owner.deviceID, recordedAt: recordedAt, tz: timeZone.identifier, source: source)
+                        startDeviceId: owner.deviceID, recordedAt: recordedAt, tz: timeZone.identifier, source: source,
+                        targetAssistantUserID: targetAssistantUserID, targetRoomID: targetRoomID)
         try write(item)
         live.insert(id)
         return paths.caf
+    }
+
+    /// Persists the chosen cloud assistant target atomically on disk while a
+    /// capture is active or queued before delivery starts.
+    func setTarget(id: UUID, owner: Owner, assistantUserID: String, roomID: String) throws {
+        guard !assistantUserID.isEmpty, !roomID.isEmpty else { throw Failure.invalidState }
+        var item = try ownedItem(id, owner: owner)
+        guard item.state == .recording || item.state == .encoding || item.state == .queued else {
+            throw Failure.invalidState
+        }
+        item.targetAssistantUserID = assistantUserID
+        item.targetRoomID = roomID
+        try write(item)
     }
 
     func markEncoding(_ id: UUID) throws {

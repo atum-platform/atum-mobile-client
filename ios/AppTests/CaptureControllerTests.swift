@@ -298,6 +298,45 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertEqual(controller.state, .idle)
     }
 
+    func testInitialTargetAndLiveSetTargetPersistAcrossRecordingAndDecodeLegacyMeta() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let primary = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                         name: "Atum", isPrimary: true)
+        let secondary = CaptureDestination(assistantUserID: "@raymond:test", roomID: "!raymond:test",
+                                           name: "Raymond", isPrimary: false)
+        fixture.initialTarget = primary
+        let controller = fixture.controller()
+
+        let started = await controller.startOrRevealFromApp()
+        XCTAssertEqual(started, .started)
+        let active = try XCTUnwrap(controller.activeCapture)
+        XCTAssertEqual(try fixture.queue.items(owner: fixture.owner).first?.targetAssistantUserID, "@atum:test")
+        XCTAssertEqual(try fixture.queue.items(owner: fixture.owner).first?.targetRoomID, "!atum:test")
+
+        // Switching destination chip mid-recording updates meta.json atomically before stop/encode.
+        try fixture.queue.setTarget(id: active.id, owner: active.owner,
+                                    assistantUserID: secondary.assistantUserID, roomID: secondary.roomID)
+        await controller.stopAndSend(captureID: active.id, trigger: .inAppOverlay)
+        let queued = try XCTUnwrap(fixture.queue.items(owner: fixture.owner).first)
+        XCTAssertEqual(queued.state, .queued)
+        XCTAssertEqual(queued.targetAssistantUserID, "@raymond:test")
+        XCTAssertEqual(queued.targetRoomID, "!raymond:test")
+
+        // Legacy serialized meta.json without targetAssistantUserID / targetRoomID decodes cleanly as nil.
+        let legacyID = UUID()
+        let legacyCAF = try fixture.queue.begin(id: legacyID, owner: fixture.owner, recordedAt: Date(),
+                                                timeZone: .gmt, source: .control)
+        let metaURL = legacyCAF.deletingLastPathComponent().appendingPathComponent("meta.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: metaURL)) as? [String: Any])
+        json.removeValue(forKey: "targetAssistantUserID")
+        json.removeValue(forKey: "targetRoomID")
+        try JSONSerialization.data(withJSONObject: json).write(to: metaURL)
+        let decoded = try XCTUnwrap(fixture.queue.items(owner: fixture.owner).first { $0.id == legacyID })
+        XCTAssertNil(decoded.targetAssistantUserID)
+        XCTAssertNil(decoded.targetRoomID)
+    }
+
     @MainActor
     private final class Fixture {
         let root = captureTestDirectory()
@@ -307,6 +346,7 @@ final class CaptureControllerTests: XCTestCase {
         lazy var queue = CaptureQueue(root: root)
         lazy var access = CaptureController.Access.ready(owner)
         var microphoneStatus = CaptureController.MicrophoneStatus.allowed
+        var initialTarget: CaptureDestination?
         var monotonicNow = ContinuousClock.now
         var frames = 48_000
         var queued: [UUID] = []
@@ -323,6 +363,7 @@ final class CaptureControllerTests: XCTestCase {
         func controller(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                         didQueue: @escaping () -> Void = {}) -> CaptureController {
             CaptureController(queue: queue, activity: activity, access: { [unowned self] in self.access },
+                              initialTarget: { [unowned self] in self.initialTarget },
                               onUnavailable: { [unowned self] in self.unavailable.append($0) },
                               onQueued: { [unowned self] id, _ in self.queued.append(id); didQueue() },
                               microphoneStatus: { [unowned self] in self.microphoneStatus },

@@ -161,6 +161,55 @@ struct CaptureCopy {
     var overlayTryAgain: String { CaptureOverlayExtraCopy.text("overlay.tryAgain", locale: design.locale) }
     var overlayAnnouncementThirtySeconds: String { CaptureOverlayExtraCopy.text("overlay.announcement.thirtySeconds", locale: design.locale) }
 
+    // MARK: Hermes-native destination chip, setup & settings copy (5 locales)
+
+    func overlayDestinationGoesTo(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.destination.goesTo", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    func overlaySentTo(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.sentTo", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    func overlaySentToDetail(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.sentToDetail", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    var overlaySetupTranscriptionTitle: String {
+        CaptureOverlayExtraCopy.text("overlay.setup.transcriptionTitle", locale: design.locale)
+    }
+
+    var overlaySetupTranscriptionBody: String {
+        CaptureOverlayExtraCopy.text("overlay.setup.transcriptionBody", locale: design.locale)
+    }
+
+    var overlaySetupNoCloudAssistant: String {
+        CaptureOverlayExtraCopy.text("overlay.setup.noCloudAssistant", locale: design.locale)
+    }
+
+    func hermesIntro(agent: String?) -> String {
+        if let agent, !agent.isEmpty {
+            return CaptureOverlayExtraCopy.text("settings.hermes.intro", locale: design.locale, arguments: ["agent": agent])
+        }
+        return CaptureOverlayExtraCopy.text("settings.hermes.intro.none", locale: design.locale)
+    }
+
+    func hermesOpenChat(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("settings.hermes.openChat", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    var hermesPrivacy: String {
+        CaptureOverlayExtraCopy.text("settings.hermes.privacy", locale: design.locale)
+    }
+
+    var hermesHeldConsent: String {
+        CaptureOverlayExtraCopy.text("settings.hermes.heldConsent", locale: design.locale)
+    }
+
+    var hermesAllowTranscription: String {
+        CaptureOverlayExtraCopy.text("settings.hermes.allowTranscription", locale: design.locale)
+    }
+
     func overlayGuideAgentPhrase(_ agent: String) -> String {
         CaptureOverlayExtraCopy.text("overlay.guide.agent.phrase", locale: design.locale, arguments: ["agent": agent])
     }
@@ -982,6 +1031,90 @@ enum CaptureOverlayExtraCopy {
             "ja": "残り30秒",
             "zh": "还剩 30 秒",
             "zh-Hant": "還剩 30 秒",
+        ],
+        "overlay.destination.goesTo": [
+            "en": "Goes to {agent}",
+            "vi": "Gửi tới {agent}",
+            "ja": "{agent}に送信",
+            "zh": "发送给 {agent}",
+            "zh-Hant": "傳送給 {agent}",
+        ],
+        "overlay.sentTo": [
+            "en": "Sent to {agent}",
+            "vi": "Đã gửi tới {agent}",
+            "ja": "{agent}に送信しました",
+            "zh": "已发送给 {agent}",
+            "zh-Hant": "已傳送給 {agent}",
+        ],
+        "overlay.sentToDetail": [
+            "en": "Replies appear in {agent}’s chat",
+            "vi": "Phản hồi hiện trong cuộc trò chuyện với {agent}",
+            "ja": "返信は{agent}のチャットに届きます",
+            "zh": "回复会显示在 {agent} 的聊天中",
+            "zh-Hant": "回覆會顯示在 {agent} 的聊天中",
+        ],
+        "overlay.setup.transcriptionTitle": [
+            "en": "Allow voice transcription",
+            "vi": "Cho phép chép lời giọng nói",
+            "ja": "音声の文字起こしを許可",
+            "zh": "允许语音转文字",
+            "zh-Hant": "允許語音轉文字",
+        ],
+        "overlay.setup.transcriptionBody": [
+            "en": "Voice captures are sent directly to your cloud assistant and transcribed so they can read and reply.",
+            "vi": "Bản ghi âm được gửi trực tiếp cho trợ lý đám mây của bạn và chuyển thành chữ để trợ lý đọc và trả lời.",
+            "ja": "録音はクラウドのアシスタントに直接送信され、内容を読んで返信できるよう文字起こしされます。",
+            "zh": "语音录音会直接发送给你的云端助手并转成文字，以便助手阅读和回复。",
+            "zh-Hant": "語音錄音會直接傳送給你的雲端助理並轉成文字，以便助理閱讀與回覆。",
+        ],
+        "overlay.setup.noCloudAssistant": [
+            "en": "Voice capture needs an active cloud assistant on this account.",
+            "vi": "Ghi âm nhanh cần một trợ lý đám mây đang hoạt động trên tài khoản này.",
+            "ja": "クイック録音を使うには、このアカウントに有効なクラウドのアシスタントが必要です。",
+            "zh": "快速录音需要此账号上有一个启用中的云端助手。",
+            "zh-Hant": "快速錄音需要此帳號上有一個啟用中的雲端助理。",
+        ],
+        "settings.hermes.intro": [
+            "en": "Hold the Action button or tap the mic to record up to 10 minutes. Tap anywhere to stop and send directly to {agent}.",
+            "vi": "Nhấn giữ nút Tác vụ hoặc chạm micrô để ghi âm tối đa 10 phút. Chạm bất kỳ đâu để dừng và gửi thẳng cho {agent}.",
+            "ja": "アクションボタンを長押しするかマイクをタップして最長10分まで録音できます。どこかをタップすると停止して{agent}に直接送信します。",
+            "zh": "按住操作按钮或轻点麦克风即可录音，最长 10 分钟。轻点任意位置即可停止并直接发送给 {agent}。",
+            "zh-Hant": "按住動作按鈕或輕點麥克風即可錄音，最長 10 分鐘。輕點任意位置即可停止並直接傳送給 {agent}。",
+        ],
+        "settings.hermes.intro.none": [
+            "en": "Hold the Action button or tap the mic to record up to 10 minutes. Tap anywhere to stop and send directly to your cloud assistant.",
+            "vi": "Nhấn giữ nút Tác vụ hoặc chạm micrô để ghi âm tối đa 10 phút. Chạm bất kỳ đâu để dừng và gửi thẳng cho trợ lý đám mây của bạn.",
+            "ja": "アクションボタンを長押しするかマイクをタップして最長10分まで録音できます。どこかをタップすると停止してクラウドのアシスタントに直接送信します。",
+            "zh": "按住操作按钮或轻点麦克风即可录音，最长 10 分钟。轻点任意位置即可停止并直接发送给你的云端助手。",
+            "zh-Hant": "按住動作按鈕或輕點麥克風即可錄音，最長 10 分鐘。輕點任意位置即可停止並直接傳送給你的雲端助理。",
+        ],
+        "settings.hermes.openChat": [
+            "en": "Open {agent} chat",
+            "vi": "Mở trò chuyện với {agent}",
+            "ja": "{agent}のチャットを開く",
+            "zh": "打开 {agent} 聊天",
+            "zh-Hant": "開啟 {agent} 聊天",
+        ],
+        "settings.hermes.privacy": [
+            "en": "Voice captures are sent directly to your chosen cloud assistant’s private chat. Audio is transcribed only after you allow transcription for that assistant.",
+            "vi": "Bản ghi âm được gửi trực tiếp vào cuộc trò chuyện riêng với trợ lý đám mây bạn chọn. Âm thanh chỉ được chuyển thành chữ sau khi bạn cho phép với trợ lý đó.",
+            "ja": "録音は選択したクラウドのアシスタントとのプライベートチャットに直接送信されます。音声は、そのアシスタントの文字起こしを許可したあとにのみ文字起こしされます。",
+            "zh": "语音录音会直接发送到你选择的云端助手的私密聊天中。只有在你允许该助手进行转写后，音频才会被转成文字。",
+            "zh-Hant": "語音錄音會直接傳送到你選擇的雲端助理的私密聊天中。只有在你允許該助理進行轉寫後，音訊才會被轉成文字。",
+        ],
+        "settings.hermes.heldConsent": [
+            "en": "Allow voice transcription to send this recording.",
+            "vi": "Cho phép chép lời giọng nói để gửi bản ghi này.",
+            "ja": "この録音を送信するには音声の文字起こしを許可してください。",
+            "zh": "允许语音转文字以发送这条录音。",
+            "zh-Hant": "允許語音轉文字以傳送這則錄音。",
+        ],
+        "settings.hermes.allowTranscription": [
+            "en": "Allow transcription",
+            "vi": "Cho phép chép lời",
+            "ja": "文字起こしを許可",
+            "zh": "允许转写",
+            "zh-Hant": "允許轉寫",
         ],
     ]
 }

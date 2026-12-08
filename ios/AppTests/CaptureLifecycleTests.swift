@@ -124,6 +124,27 @@ final class CaptureLifecycleTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: otherKey), "!other:test")
     }
 
+    func testPrimaryAssistantCacheIsScopedToInstallationGeneration() throws {
+        let suite = "CaptureLifecycleTests.Primary." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let genA = owner.account.generation
+        let genB = UUID()
+        let destA = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                       name: "Atum", isPrimary: true)
+        let destB = CaptureDestination(assistantUserID: "@nova:test", roomID: "!nova:test",
+                                       name: "Nova", isPrimary: true)
+
+        CapturePrimaryAssistantCache.save(destA, generation: genA, defaults: defaults)
+        CapturePrimaryAssistantCache.save(destB, generation: genB, defaults: defaults)
+        XCTAssertEqual(CapturePrimaryAssistantCache.load(generation: genA, defaults: defaults), destA)
+        XCTAssertEqual(CapturePrimaryAssistantCache.load(generation: genB, defaults: defaults), destB)
+
+        CapturePrimaryAssistantCache.clear(generation: genA, defaults: defaults)
+        XCTAssertNil(CapturePrimaryAssistantCache.load(generation: genA, defaults: defaults))
+        XCTAssertEqual(CapturePrimaryAssistantCache.load(generation: genB, defaults: defaults), destB)
+    }
+
     func testQueuedNotificationStopCallsCancelEndpointOnce() async throws {
         let id = UUID()
         let parsed = try XCTUnwrap(CaptureNotificationStop.captureID(

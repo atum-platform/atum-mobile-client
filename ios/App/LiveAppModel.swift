@@ -100,11 +100,14 @@ final class LiveAppModel {
     @ObservationIgnored private var captureRecovery: Task<Void, Never>?
     @ObservationIgnored private var captureSession: LiveCaptureSession?
     @ObservationIgnored private var captureRegistration: (owner: CaptureQueue.Owner, roomID: String)?
+    @ObservationIgnored private var cachedPrimaryCaptureDestination: (owner: CaptureQueue.Owner, destination: CaptureDestination)?
     @ObservationIgnored private var captureWork: Task<Bool, Never>?
     @ObservationIgnored private var captureWorkRequested = false
     @ObservationIgnored private var captureWake: Task<Void, Never>?
     @ObservationIgnored private let captureNotificationStop = CaptureNotificationStop()
     private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
+    private(set) var selectedCaptureAssistantUserID: String?
+    private var captureStateRevision: UInt64 = 0
     private(set) var captureSetupRequest: UInt64 = 0
     struct CaptureChatRequest: Equatable {
         let id = UUID()
@@ -115,6 +118,8 @@ final class LiveAppModel {
         guard let queue = captureQueue else { return nil }
         return CaptureController(queue: queue, activity: captureActivity, access: { [weak self] in
             self?.captureAccess ?? .signedOut
+        }, initialTarget: { [weak self] in
+            self?.selectedCaptureDestination
         }, onUnavailable: { [weak self] in self?.captureUnavailable($0) }, onQueued: { [weak self] id, owner in
             guard let self, let session = self.captureSession, session.owner == owner else { return }
             session.captureAwaitingIntake = id
@@ -1296,6 +1301,7 @@ final class LiveAppModel {
                                     code: receipt.purgePending ? "purge_pending" : "purged")
             }
             CaptureRegistrationCache.clear(generation: current.installation.generation)
+            CapturePrimaryAssistantCache.clear(generation: current.installation.generation)
             replayPendingOIDCRevocations()
             recoverySavedStore.clear(installationID: current.installation.id)
             context = nil
@@ -1425,6 +1431,7 @@ final class LiveAppModel {
             replayPendingOIDCRevocations()
             if let installation {
                 CaptureRegistrationCache.clear(generation: installation.generation)
+                CapturePrimaryAssistantCache.clear(generation: installation.generation)
                 recoverySavedStore.clear(installationID: installation.id)
             }
             ownerTimeZone.end(clearStoredValue: true)
@@ -8482,7 +8489,10 @@ final class LiveAppModel {
         if nextInstallationID == nil || appAccountInstallationID != nil {
             retireCaptureWork()
             captureRegistration = nil
+            cachedPrimaryCaptureDestination = nil
+            selectedCaptureAssistantUserID = nil
             voiceCaptureSettings = nil
+            captureStateRevision &+= 1
         }
         if nextInstallationID == nil || appAccountInstallationID != nil || nativeDisplay.generation != nil {
             retireDisplayScopes(clear: !preserveChatList, clearNative: true)
@@ -10090,6 +10100,8 @@ final class LiveAppModel {
             if let liveMatrix { invalidateCachedRosterPreviews(using: liveMatrix, rooms: liveMatrix.rooms) }
             agentsRead.receive(response)
             assistantTurnStopUnavailable.removeAll()
+            syncPrimaryCaptureDestinationCache()
+            if captureSession != nil { wakeCaptureWork() }
         case .failure(.denied):
             withdrawRosterDisplay()
             agentsRead.fail(.unavailable)
@@ -10341,8 +10353,147 @@ final class LiveAppModel {
     }
 
     var captureExampleAgent: String? {
+        if let name = primaryCaptureDestination?.name, !name.isEmpty { return name }
         if let name = voiceCaptureSettings?.state.exampleAgent, !name.isEmpty { return name }
-        return (agentsRead.value?.agents ?? []).first { $0.status == .active && $0.matrixUser != nil }?.displayName
+        return (agentsRead.value?.agents ?? []).first {
+            $0.status == .active && $0.answering == .cloud && $0.matrixUser != nil
+        }?.displayName
+    }
+
+    /// Active cloud assistants that have a joined personal `io.atum.assistant`
+    /// room, ordered with primary (`isDefault == true`) first, falling back to
+    /// the cached primary assistant on cold launch before `agentsRead` settles.
+    var captureDestinations: [CaptureDestination] {
+        _ = captureStateRevision
+        guard let owner = currentCaptureOwner else { return [] }
+        let live = liveCaptureDestinations()
+        if !live.isEmpty { return live }
+        if !captureRosterSettledWithoutCloudAssistant,
+           let cached = cachedPrimaryCaptureDestination, cached.owner == owner {
+            return [cached.destination]
+        }
+        return []
+    }
+
+    var primaryCaptureDestination: CaptureDestination? {
+        captureDestinations.first
+    }
+
+    var selectedCaptureDestination: CaptureDestination? {
+        let destinations = captureDestinations
+        if let selectedID = selectedCaptureAssistantUserID,
+           let match = destinations.first(where: { $0.assistantUserID == selectedID }) {
+            return match
+        }
+        return destinations.first
+    }
+
+    func selectCaptureDestination(_ assistantUserID: String) {
+        guard let destination = captureDestinations.first(where: { $0.assistantUserID == assistantUserID }) else {
+            return
+        }
+        selectedCaptureAssistantUserID = destination.assistantUserID
+        if let active = captureController?.activeCapture {
+            try? captureQueue?.setTarget(
+                id: active.id,
+                owner: active.owner,
+                assistantUserID: destination.assistantUserID,
+                roomID: destination.roomID
+            )
+        }
+    }
+
+    private func liveCaptureDestinations() -> [CaptureDestination] {
+        guard !rosterAccessWithdrawn, !signOutInProgress,
+              let agents = agentsRead.value?.agents, !agents.isEmpty,
+              let matrix = liveMatrix else { return [] }
+        let matrixRooms = matrix.rooms
+        let assistantRoomIDs = Set(matrixRooms.compactMap { room -> String? in
+            guard room.roomType == "io.atum.assistant", room.memberCount <= 2 else { return nil }
+            return room.roomID
+        })
+        let predecessors = matrix.hiddenUpgradePredecessors(visibleRoomIDs: assistantRoomIDs)
+        let candidates = matrixRooms.map { room in
+            let personalOrUnknown: Bool = switch companyWorkspace.roomClassification(room.roomID) {
+            case .personal, .unknown: true
+            default: false
+            }
+            let excluded = predecessors.contains(room.roomID)
+                || retiredAssistantRoomIDs.contains(room.roomID)
+                || companyWorkspace.privateCosBindings.roomIDs.contains(room.roomID)
+                || hiddenRooms.isHidden(roomID: room.roomID, latestTimestamp: room.latestTimestamp)
+            return CaptureDestinationRoomCandidate(
+                roomID: room.roomID,
+                roomType: room.roomType,
+                memberCount: room.memberCount,
+                memberUserIDs: room.memberUserIDs,
+                latestSenderID: room.latestSenderID,
+                latestTimestamp: room.latestTimestamp,
+                isPersonalOrUnknown: personalOrUnknown,
+                isExcluded: excluded
+            )
+        }
+        return CaptureDestination.resolve(agents: agents, rooms: candidates)
+    }
+
+    private var captureRosterSettledWithoutCloudAssistant: Bool {
+        guard agentsRead.condition == .fresh else { return false }
+        let hasActiveCloudAgent = (agentsRead.value?.agents ?? []).contains {
+            $0.status == .active && $0.answering == .cloud && $0.matrixUser != nil
+        }
+        if !hasActiveCloudAgent { return true }
+        return liveMatrix?.roomRosterProvenance == .synced && liveCaptureDestinations().isEmpty
+    }
+
+    private func syncPrimaryCaptureDestinationCache() {
+        guard let owner = currentCaptureOwner else { return }
+        let live = liveCaptureDestinations()
+        if let primary = live.first {
+            if cachedPrimaryCaptureDestination?.owner != owner
+                || cachedPrimaryCaptureDestination?.destination != primary {
+                cachedPrimaryCaptureDestination = (owner, primary)
+                CapturePrimaryAssistantCache.save(primary, generation: owner.account.generation)
+                captureStateRevision &+= 1
+            }
+        } else if captureRosterSettledWithoutCloudAssistant {
+            if cachedPrimaryCaptureDestination != nil {
+                cachedPrimaryCaptureDestination = nil
+                CapturePrimaryAssistantCache.clear(generation: owner.account.generation)
+                captureStateRevision &+= 1
+            }
+        }
+    }
+
+    private func resolveHermesCaptureTarget(for item: CaptureQueue.Item,
+                                            owner: CaptureQueue.Owner) -> CaptureDelivery.TargetResolution {
+        syncPrimaryCaptureDestinationCache()
+        let live = liveCaptureDestinations()
+        let rosterSettled = agentsRead.condition == .fresh && liveMatrix?.roomRosterProvenance == .synced
+        if let targetAssistantID = item.targetAssistantUserID {
+            if let match = live.first(where: { $0.assistantUserID == targetAssistantID }) {
+                return .resolved(match)
+            }
+            if !rosterSettled {
+                if let cached = cachedPrimaryCaptureDestination,
+                   cached.owner == owner,
+                   cached.destination.assistantUserID == targetAssistantID,
+                   item.targetRoomID == nil || item.targetRoomID == cached.destination.roomID {
+                    return .resolved(cached.destination)
+                }
+                return .pendingHydration
+            }
+            return .unavailable
+        }
+        if let primary = live.first {
+            return .resolved(primary)
+        }
+        if captureRosterSettledWithoutCloudAssistant {
+            return .unavailable
+        }
+        if let cached = cachedPrimaryCaptureDestination, cached.owner == owner {
+            return .resolved(cached.destination)
+        }
+        return .pendingHydration
     }
 
     func openVoiceCaptureSettings() {
@@ -10370,34 +10521,89 @@ final class LiveAppModel {
               controller.attention?.id == attentionID, let settings = voiceCaptureSettings else {
             return false
         }
-        if !settings.state.routingConsent {
-            await settings.allowRouting()
-            guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
-            if settings.lastActionFailed { return false }
-        }
-        if settings.state.room == .needed {
-            await settings.createRoom()
-            guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
-            if settings.state.room == .unavailable {
-                await controller.resumeAfterSetup(attentionID: attentionID)
-                return true
-            }
-            if settings.lastActionFailed { return false }
-        }
-        guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
-        guard captureAccess == .ready(owner) else {
+        syncPrimaryCaptureDestinationCache()
+        if captureRosterSettledWithoutCloudAssistant {
             await controller.resumeAfterSetup(attentionID: attentionID)
             return true
         }
+        await settings.allowRouting()
+        guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
+        if settings.lastActionFailed { return false }
         await controller.resumeAfterSetup(attentionID: attentionID)
         return true
     }
 
+    private func grantCaptureTranscriptionConsent(for destination: CaptureDestination,
+                                                  owner: CaptureQueue.Owner) async throws {
+        guard currentCaptureOwner == owner,
+              let session = captureSession,
+              session.owner == owner,
+              session.isCurrent() else {
+            throw CancellationError()
+        }
+        if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
+            setAIProviderConsent(.allowed)
+        }
+        let room = try session.matrix.room(id: destination.roomID)
+        let decision = try await session.matrix.voiceNoteConsent(
+            room: room,
+            assistantID: destination.assistantUserID,
+            confirmed: nil,
+            isCurrent: session.isCurrent
+        )
+        switch decision {
+        case .allowed:
+            break
+        case let .required(provider):
+            let granted = try await session.matrix.voiceNoteConsent(
+                room: room,
+                assistantID: destination.assistantUserID,
+                confirmed: provider,
+                isCurrent: session.isCurrent
+            )
+            guard case .allowed = granted else { throw VoiceNoteMatrixError.unavailable }
+        case .unavailable:
+            throw VoiceNoteMatrixError.unavailable
+        }
+        guard session.isCurrent() else { throw CancellationError() }
+        VoiceCaptureTranscriptionConsentCache.grant(
+            userID: owner.account.userID,
+            assistantUserID: destination.assistantUserID
+        )
+        session.checkedTranscriptionConsent = true
+        captureStateRevision &+= 1
+        releaseTranscriptionConsentHolds(for: destination, owner: owner)
+        wakeCaptureWork()
+    }
+
+    private func releaseTranscriptionConsentHolds(for destination: CaptureDestination,
+                                                  owner: CaptureQueue.Owner) {
+        guard let queue = captureQueue,
+              let items = try? queue.items(accountUserID: owner.account.userID) else { return }
+        let primaryID = primaryCaptureDestination?.assistantUserID
+        for item in items where item.lastError == "transcriptionConsentRequired" && item.state.isDeliveryState {
+            let matchesTarget = item.targetAssistantUserID == destination.assistantUserID
+                || (item.targetAssistantUserID == nil
+                    && (destination.isPrimary || destination.assistantUserID == primaryID))
+            guard matchesTarget else { continue }
+            _ = try? queue.updateDelivery(id: item.id, owner: item.owner) {
+                $0.lastError = nil
+            }
+        }
+    }
+
     private var captureAccess: CaptureController.Access {
+        _ = captureStateRevision
         guard let owner = currentCaptureOwner else { return .signedOut }
-        if captureSession?.roomUnavailable == true { return .roomUnavailable }
-        guard captureRegistration?.owner == owner,
-              VoiceCaptureConsent.version(for: owner.account.userID) == VoiceCaptureConsent.current else { return .needsSetup }
+        if captureRosterSettledWithoutCloudAssistant { return .roomUnavailable }
+        guard let primary = primaryCaptureDestination else { return .needsSetup }
+        guard AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent),
+              VoiceCaptureTranscriptionConsentCache.isGranted(
+                  userID: owner.account.userID,
+                  assistantUserID: primary.assistantUserID
+              ) else {
+            return .needsSetup
+        }
         return .ready(owner)
     }
 
@@ -10421,11 +10627,15 @@ final class LiveAppModel {
         guard let owner = currentCaptureOwner, let captureQueue else {
             voiceCaptureSettings = nil
             captureRegistration = nil
+            cachedPrimaryCaptureDestination = nil
+            selectedCaptureAssistantUserID = nil
+            captureStateRevision &+= 1
             return
         }
-        if captureRegistration?.owner != owner {
-            let roomID = UserDefaults.standard.string(forKey: CaptureRegistrationCache.key(for: owner.account.generation))
-            captureRegistration = roomID.flatMap { CaptureRoom.isRoomID($0) ? (owner, $0) : nil }
+        if cachedPrimaryCaptureDestination?.owner != owner {
+            cachedPrimaryCaptureDestination = CapturePrimaryAssistantCache
+                .load(generation: owner.account.generation)
+                .map { (owner, $0) }
         }
         let isCurrent: NativeDispatchGate = { [weak self, weak matrix] in
             guard let self, let matrix else { return false }
@@ -10450,18 +10660,40 @@ final class LiveAppModel {
             })
         })
         let room = CaptureRoom(matrix: matrix, intake: intake)
-        let delivery = CaptureDelivery(queue: captureQueue, root: captureQueue.root, owner: owner, matrix: matrix,
-                                       room: room, intake: intake, isCurrent: {
-            isCurrent() && VoiceCaptureConsent.version(for: owner.account.userID) == VoiceCaptureConsent.current
-        })
+        let delivery = CaptureDelivery(
+            queue: captureQueue,
+            root: captureQueue.root,
+            owner: owner,
+            matrix: matrix,
+            resolveTarget: { [weak self] item in
+                guard let self else { return .pendingHydration }
+                return self.resolveHermesCaptureTarget(for: item, owner: owner)
+            },
+            admitsAIConsent: { [weak self] roomID in
+                guard let self else { return false }
+                guard self.aiProviderConsent == .allowed else { return false }
+                return await self.aiConsentAdmitsDispatch(roomID: roomID)
+            },
+            onTranscriptionConsentAllowed: { [weak self] destination in
+                VoiceCaptureTranscriptionConsentCache.grant(
+                    userID: owner.account.userID,
+                    assistantUserID: destination.assistantUserID
+                )
+                self?.captureStateRevision &+= 1
+            },
+            isCurrent: isCurrent
+        )
         captureSession = LiveCaptureSession(owner: owner, matrix: matrix, intake: intake, room: room,
                                             delivery: delivery, isCurrent: isCurrent)
         if previous != owner {
+            selectedCaptureAssistantUserID = nil
             captureController?.clearForAccountChange()
         }
+        syncPrimaryCaptureDestinationCache()
         if previous != owner || voiceCaptureSettings == nil {
             voiceCaptureSettings = makeCaptureSettings(owner: owner)
         }
+        captureStateRevision &+= 1
     }
 
     private func retireCaptureWork() {
@@ -10473,6 +10705,8 @@ final class LiveAppModel {
         captureSession = nil
         captureChatRequest = nil
         if currentCaptureOwner == nil {
+            selectedCaptureAssistantUserID = nil
+            cachedPrimaryCaptureDestination = nil
             captureController?.clearForAccountChange()
         }
     }
@@ -10483,65 +10717,42 @@ final class LiveAppModel {
             refresh: { [weak self] in self?.captureSettingsState(owner: owner) ?? .init(signedIn: false) },
             allowMicrophone: { _ = await AVAudioApplication.requestRecordPermission() },
             allowRouting: { [weak self] in
-                guard self?.currentCaptureOwner == owner else { throw CancellationError() }
-                VoiceCaptureConsent.grant(for: userID)
-                self?.wakeCaptureWork()
+                guard let self, self.currentCaptureOwner == owner else { throw CancellationError() }
+                self.syncPrimaryCaptureDestinationCache()
+                guard let primary = self.primaryCaptureDestination else {
+                    throw VoiceNoteMatrixError.unavailable
+                }
+                try await self.grantCaptureTranscriptionConsent(for: primary, owner: owner)
             },
             createRoom: { [weak self] in
-                guard let self, let session = self.captureSession, session.owner == owner,
-                      session.isCurrent(), VoiceCaptureConsent.version(for: userID) == VoiceCaptureConsent.current else {
-                    throw CancellationError()
-                }
-                do {
-                    let roomID = try await session.room.ensure()
-                    guard session.isCurrent() else { throw CancellationError() }
-                    self.bindCaptureRegistration(roomID, owner: owner)
-                    session.roomUnavailable = false
-                    session.delivery.resumeStatusPolling()
-                    self.wakeCaptureWork()
-                } catch let error as CaptureIntakeClient.Failure
-                    where error.status == 404 && error.code == "capture_unavailable" {
-                    if session.isCurrent() { session.roomUnavailable = true }
-                    throw error
-                }
+                guard let self, self.currentCaptureOwner == owner else { throw CancellationError() }
+                self.syncPrimaryCaptureDestinationCache()
+                guard self.primaryCaptureDestination != nil else { throw VoiceNoteMatrixError.unavailable }
             },
-            cancel: { [weak self] id in
-                guard let self, let session = self.captureSession, session.owner == owner, session.isCurrent() else {
-                    throw CancellationError()
-                }
-                let outcome = try await session.intake.cancel(captureID: id)
-                session.delivery.resumeStatusPolling()
-                self.wakeCaptureWork()
-                return outcome
-            },
-            decide: { [weak self] id, decision in
-                guard let self, let session = self.captureSession, session.owner == owner, session.isCurrent() else {
-                    throw CancellationError()
-                }
-                let job = try await session.intake.decide(captureID: id, decision)
-                try session.delivery.recordDecision(job)
-                self.wakeCaptureWork()
-            },
-            setAliases: { [weak self] agent, aliases in
-                guard let session = self?.captureSession, session.owner == owner, session.isCurrent() else {
-                    throw CancellationError()
-                }
-                try await session.intake.setAliases(agentUserID: agent, aliases: aliases)
-                guard session.isCurrent() else { throw CancellationError() }
-                var saved = Self.captureAliases(userID: userID)
-                saved[agent] = aliases
-                UserDefaults.standard.set(saved, forKey: Self.captureAliasesKey(userID: userID))
-            },
+            cancel: { _ in throw CancellationError() },
+            decide: { _, _ in throw CancellationError() },
+            setAliases: { _, _ in throw CancellationError() },
             retryNow: { [weak self] in
                 guard let self, self.currentCaptureOwner == owner else { return }
+                self.syncPrimaryCaptureDestinationCache()
                 if let session = self.captureSession, session.isCurrent() {
-                    session.delivery.resumeStatusPolling()
-                    if session.roomUnavailable {
-                        session.roomUnavailable = false
-                        session.checkedRegistration = false
-                    }
+                    session.checkedTranscriptionConsent = false
                 }
                 _ = await self.wakeCaptureWork()?.value
+            },
+            allowHeldTranscription: { [weak self] id in
+                guard let self, self.currentCaptureOwner == owner, let queue = self.captureQueue,
+                      let item = try queue.items(accountUserID: userID).first(where: { $0.id == id }) else {
+                    throw CaptureQueue.Failure.accountChanged
+                }
+                self.syncPrimaryCaptureDestinationCache()
+                let target: CaptureDestination? = if let assistantID = item.targetAssistantUserID {
+                    self.captureDestinations.first(where: { $0.assistantUserID == assistantID })
+                } else {
+                    self.primaryCaptureDestination
+                }
+                guard let target else { throw CaptureDelivery.Failure.roomChanged }
+                try await self.grantCaptureTranscriptionConsent(for: target, owner: owner)
             },
             deleteHeld: { [weak self] id in
                 guard let self, self.currentCaptureOwner == owner, let queue = self.captureQueue,
@@ -10552,9 +10763,9 @@ final class LiveAppModel {
             },
             openChat: { [weak self] in
                 guard let self, self.currentCaptureOwner == owner,
-                      let registration = self.captureRegistration, registration.owner == owner,
-                      self.canOpenPushedRoom(registration.roomID) else { return }
-                self.captureChatRequest = CaptureChatRequest(roomID: registration.roomID)
+                      let primary = self.primaryCaptureDestination,
+                      self.canOpenPushedRoom(primary.roomID) else { return }
+                self.captureChatRequest = CaptureChatRequest(roomID: primary.roomID)
             },
             openSystemSettings: {
                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
@@ -10563,10 +10774,10 @@ final class LiveAppModel {
     }
 
     private func captureSettingsState(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsState {
-        guard currentCaptureOwner == owner, let queue = captureQueue, let session = captureSession else {
+        guard currentCaptureOwner == owner, let queue = captureQueue, captureSession != nil else {
             return .init(signedIn: false)
         }
-        let jobs = VoiceCaptureSettingsState.project(jobs: (try? session.delivery.jobs()) ?? [])
+        syncPrimaryCaptureDestinationCache()
         let userID = owner.account.userID
         let local = VoiceCaptureSettingsState.project(queue: (try? queue.items(accountUserID: userID)) ?? [], file: { item in
             guard item.state != .unrecoverable, let ogg = try? queue.files(id: item.id, owner: item.owner).ogg,
@@ -10578,15 +10789,37 @@ final class LiveAppModel {
         case .denied: .denied
         default: .undetermined
         }
-        let aliases = Self.captureAliases(userID: userID)
-        let agents = (agentsRead.value?.agents ?? []).compactMap { agent -> VoiceCaptureSettingsState.Agent? in
-            guard agent.status == .active, let id = agent.matrixUser?.rawValue else { return nil }
-            return .init(userID: id, name: agent.displayName, aliases: aliases[id] ?? [])
+        let destinations = captureDestinations
+        let primary = destinations.first
+        let hasConsent = primary.map {
+            AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent)
+                && VoiceCaptureTranscriptionConsentCache.isGranted(
+                    userID: userID,
+                    assistantUserID: $0.assistantUserID
+                )
+        } ?? false
+        let roomState: VoiceCaptureSettingsState.Room = if captureRosterSettledWithoutCloudAssistant {
+            .unavailable
+        } else if primary != nil {
+            .ready
+        } else {
+            .needed
         }
-        return .init(microphone: microphone, routingConsent: VoiceCaptureConsent.version(for: userID) == VoiceCaptureConsent.current,
-                     room: session.roomUnavailable ? .unavailable : captureRegistration?.owner == owner ? .ready : .needed,
-                     liveActivitiesEnabled: captureActivity.isEnabled, agents: agents, commands: jobs.commands,
-                     confirmations: jobs.confirmations, waiting: local.waiting, recovered: local.recovered, held: local.held)
+        let agents = destinations.map {
+            VoiceCaptureSettingsState.Agent(userID: $0.assistantUserID, name: $0.name, aliases: [])
+        }
+        return .init(
+            microphone: microphone,
+            routingConsent: hasConsent,
+            room: roomState,
+            liveActivitiesEnabled: captureActivity.isEnabled,
+            agents: agents,
+            commands: [],
+            confirmations: [],
+            waiting: local.waiting,
+            recovered: local.recovered,
+            held: local.held
+        )
     }
 
     private func bindCaptureRegistration(_ roomID: String?, owner: CaptureQueue.Owner) {
@@ -10599,40 +10832,56 @@ final class LiveAppModel {
         return "capture.aliases." + digest
     }
 
-    private static func captureAliases(userID: String) -> [String: [String]] {
-        UserDefaults.standard.dictionary(forKey: captureAliasesKey(userID: userID)) as? [String: [String]] ?? [:]
-    }
-
-    /// Restore an existing registration without creating a room on launch.
-    private func restoreCaptureRegistration(_ session: LiveCaptureSession) async {
-        guard !session.checkedRegistration, !session.roomUnavailable else { return }
+    /// Checks whether the primary cloud assistant already has MSC4133
+    /// transcription consent in Matrix global account data and warms the local
+    /// cache so accounts that already sent a voice note are immediately ready.
+    private func restoreCaptureAssistantReady(_ session: LiveCaptureSession) async {
+        syncPrimaryCaptureDestinationCache()
+        guard let primary = primaryCaptureDestination else { return }
+        if session.checkedTranscriptionConsent,
+           session.checkedAssistantUserID == primary.assistantUserID {
+            return
+        }
+        let userID = session.owner.account.userID
+        if VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                           assistantUserID: primary.assistantUserID) {
+            session.checkedTranscriptionConsent = true
+            session.checkedAssistantUserID = primary.assistantUserID
+            return
+        }
+        guard let room = try? session.matrix.room(id: primary.roomID) else { return }
         do {
-            guard let raw = try await session.matrix.serverGlobalAccountData(eventType: CaptureRoom.marker),
-                  let pointer = try? JSONDecoder().decode(LiveCaptureSession.Pointer.self, from: Data(raw.utf8)),
-                  CaptureRoom.isRoomID(pointer.roomId),
-                  try await session.matrix.captureJoinedRooms().contains(pointer.roomId) else {
-                guard session.isCurrent() else { return }
-                bindCaptureRegistration(nil, owner: session.owner)
-                session.checkedRegistration = true
-                return
+            let decision = try await session.matrix.voiceNoteConsent(
+                room: room,
+                assistantID: primary.assistantUserID,
+                confirmed: nil,
+                isCurrent: session.isCurrent
+            )
+            guard session.isCurrent() else { return }
+            switch decision {
+            case .allowed:
+                VoiceCaptureTranscriptionConsentCache.grant(
+                    userID: userID,
+                    assistantUserID: primary.assistantUserID
+                )
+                session.checkedTranscriptionConsent = true
+                session.checkedAssistantUserID = primary.assistantUserID
+                captureStateRevision &+= 1
+            case .required:
+                session.checkedTranscriptionConsent = true
+                session.checkedAssistantUserID = primary.assistantUserID
+            case .unavailable:
+                break
             }
-            try await session.intake.register(roomID: pointer.roomId)
-            guard session.isCurrent() else { return }
-            bindCaptureRegistration(pointer.roomId, owner: session.owner)
-            session.checkedRegistration = true
-        } catch let error as CaptureIntakeClient.Failure
-            where error.status == 404 && error.code == "capture_unavailable" {
-            guard session.isCurrent() else { return }
-            bindCaptureRegistration(nil, owner: session.owner)
-            session.roomUnavailable = true
         } catch {
-            Self.captureLog.debug("Existing capture registration could not be restored")
+            Self.captureLog.debug("Existing assistant voice transcription consent could not be checked")
         }
     }
 
     private func captureSyncObserved(_ matrix: LiveMatrixSession) {
         guard let session = captureSession, session.matrix === matrix, session.isCurrent() else { return }
         if matrix.roomRosterProvenance == .synced { session.syncObservedAt = .now }
+        syncPrimaryCaptureDestinationCache()
         wakeCaptureWork()
     }
 
@@ -10665,60 +10914,40 @@ final class LiveAppModel {
     private func runCaptureWork(_ session: LiveCaptureSession) async -> Bool {
         await recoverCaptureAtLaunch()
         guard !Task.isCancelled, session.isCurrent() else { return false }
-        await restoreCaptureRegistration(session)
-        let consent = VoiceCaptureConsent.version(for: session.owner.account.userID)
-        guard !Task.isCancelled, session.isCurrent(), consent == VoiceCaptureConsent.current else {
-            await voiceCaptureSettings?.refresh()
-            return false
-        }
+        await restoreCaptureAssistantReady(session)
+        guard !Task.isCancelled, session.isCurrent() else { return false }
 
-        // An authenticated catch-up read of this room supplies a fresh checkpoint
-        // when the room list had no new publication. C2 still proves the complete
-        // history boundary and decrypts every candidate before any resend.
-        if let registration = captureRegistration, registration.owner == session.owner,
+        // An authenticated catch-up read of the primary assistant room supplies
+        // a fresh checkpoint when the room list had no new publication.
+        if let primary = primaryCaptureDestination,
            Date().timeIntervalSince(session.syncObservedAt ?? .distantPast) >= 120,
-           (try? await session.matrix.captureHistory(roomID: registration.roomID, from: nil, limit: 1)) != nil {
+           (try? await session.matrix.captureHistory(roomID: primary.roomID, from: nil, limit: 1)) != nil {
             session.syncObservedAt = .now
         }
         let observedAt = session.syncObservedAt
         var success = true
         do {
-            try await session.delivery.deliver(consentVersion: consent, locale: appLanguage, syncObservedAt: observedAt)
+            try await session.delivery.deliverToAssistant(syncObservedAt: observedAt)
             if let id = session.captureAwaitingIntake, let queue = captureQueue,
                (try? queue.items(owner: session.owner).contains { $0.id == id && $0.state == .intakeAccepted }) == true {
                 session.captureAwaitingIntake = nil
                 await captureController?.intakeAccepted(captureID: id)
             }
         } catch { success = false }
-        do { try await session.delivery.pollStatus() }
-        catch { success = false }
         if session.isCurrent() { await voiceCaptureSettings?.refresh() }
-        do {
-            try await session.delivery.postReceipts(syncObservedAt: observedAt) { receipt in
-                receipt.localizedBody(agentName: receipt.mentionedAgent.flatMap { id in
-                    self.voiceCaptureSettings?.state.agentName(id)
-                })
-            }
-        } catch { success = false }
         return success
     }
 
     private func scheduleCaptureWake(_ session: LiveCaptureSession) {
-        guard session.isCurrent(), let queue = captureQueue,
-              VoiceCaptureConsent.version(for: session.owner.account.userID) == VoiceCaptureConsent.current else { return }
+        guard session.isCurrent(), let queue = captureQueue else { return }
         let retry = try? session.delivery.nextDeliveryRetry()
-        let status = (try? session.delivery.nextStatusPollDelay()).map { Date.now + $0 }
         let hasQueued = (try? queue.items(accountUserID: session.owner.account.userID).contains {
             !$0.isHeld && [.queued, .uploading, .sent].contains($0.state)
         }) ?? false
-        let receipts = CaptureStatusStore(root: queue.root, owner: session.owner)
-        let hasReceipts = (try? receipts.records().contains { record in
-            record.receipts.contains { $0.send.state != .posted }
-        }) ?? false
-        let catchUp: Date? = hasQueued || hasReceipts ? .now + 120 : nil
-        let backgroundStatus = status.map { max($0, .now + 10) }
-        LiveCaptureRuntime.scheduleDelivery(at: [retry, backgroundStatus, catchUp].compactMap { $0 }.min())
-        guard isSceneActive, let next = [retry, status, catchUp].compactMap({ $0 }).min() else { return }
+        let catchUp: Date? = hasQueued ? .now + 120 : nil
+        let next = [retry, catchUp].compactMap { $0 }.min()
+        LiveCaptureRuntime.scheduleDelivery(at: next)
+        guard isSceneActive, let next else { return }
         captureWake = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(max(1, next.timeIntervalSinceNow))) } catch { return }
             self?.captureWake = nil
@@ -10730,8 +10959,8 @@ final class LiveAppModel {
         if captureController?.recordingID != nil { return }
         await recoverCaptureAtLaunch()
         await bootstrap()
-        if let session = captureSession, session.isCurrent(), captureRegistration?.owner != session.owner {
-            await restoreCaptureRegistration(session)
+        if let session = captureSession, session.isCurrent() {
+            await restoreCaptureAssistantReady(session)
         }
     }
 
@@ -10762,7 +10991,11 @@ final class LiveAppModel {
         }
         try captureQueue?.deleteAccount(userID: userID)
         bindCaptureRegistration(nil, owner: owner)
+        CapturePrimaryAssistantCache.clear(generation: owner.account.generation)
+        cachedPrimaryCaptureDestination = nil
+        selectedCaptureAssistantUserID = nil
         VoiceCaptureConsent.withdraw(for: userID)
+        VoiceCaptureTranscriptionConsentCache.clear(for: userID)
         UserDefaults.standard.removeObject(forKey: Self.captureAliasesKey(userID: userID))
     }
 
@@ -11262,7 +11495,9 @@ final class LiveAppModel {
                 assistantProjections.revokeWorkAccess()
             } else {
                 modelBootstrapStore.invalidateAccount()
+                wakeCaptureWork()
             }
+            captureStateRevision &+= 1
             liveMatrix?.lifecycle?.reevaluateSendQueues(answerChanged: true)
         }
         guard aiConsentInputsTask == nil else { return }
@@ -11862,6 +12097,32 @@ enum CaptureRegistrationCache {
     }
 }
 
+enum CapturePrimaryAssistantCache {
+    static func key(for generation: UUID) -> String {
+        "capture.primaryAssistant." + WidgetSnapshot.generation(for: generation)
+    }
+
+    static func load(generation: UUID, defaults: UserDefaults = .standard) -> CaptureDestination? {
+        guard let data = defaults.data(forKey: key(for: generation)),
+              let decoded = try? JSONDecoder().decode(CaptureDestination.self, from: data),
+              !decoded.assistantUserID.isEmpty,
+              CaptureRoom.isRoomID(decoded.roomID) else {
+            return nil
+        }
+        return decoded
+    }
+
+    static func save(_ destination: CaptureDestination, generation: UUID,
+                     defaults: UserDefaults = .standard) {
+        guard let data = try? JSONEncoder().encode(destination) else { return }
+        defaults.set(data, forKey: key(for: generation))
+    }
+
+    static func clear(generation: UUID, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(for: generation))
+    }
+}
+
 /// Background execution time for one short operation. Ended explicitly, or by
 /// the system's expiration callback; never held past either.
 @MainActor
@@ -11876,6 +12137,8 @@ private final class LiveCaptureSession {
     let isCurrent: NativeDispatchGate
     var roomUnavailable = false
     var checkedRegistration = false
+    var checkedTranscriptionConsent = false
+    var checkedAssistantUserID: String?
     var syncObservedAt: Date?
     var captureAwaitingIntake: UUID?
 

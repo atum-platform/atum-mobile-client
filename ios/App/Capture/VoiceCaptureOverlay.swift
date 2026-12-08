@@ -7,8 +7,10 @@ import SwiftUI
 ///
 /// Layout and interaction boundaries:
 /// - Opaque ground background (no underlying screen bleed-through).
-/// - Top header band owns Discard (top-leading, glass) and is completely inert
-///   so a near-miss never triggers stop-and-send.
+/// - Top header band owns Discard (top-leading, glass) and the cloud assistant
+///   destination chip (top-trailing, glass Menu when multiple assistants exist,
+///   quiet capsule when one exists), and is completely inert so a near-miss
+///   never triggers stop-and-send.
 /// - Everything below the top header band is a tap-anywhere stop-and-send
 ///   surface, paired with a real Stop pill button in the thumb zone for Switch
 ///   Control, Voice Control, keyboard, and VoiceOver.
@@ -59,16 +61,18 @@ struct VoiceCaptureOverlay: View {
     static let warningSeconds: TimeInterval = 570
     /// Discard confirms from this many seconds of audio onwards.
     static let discardConfirmSeconds: TimeInterval = 10
-    /// The routing guide stays full strength for the first 6 seconds, then dims.
-    static let guideFadeSeconds: TimeInterval = 6
     static let maximumSeconds = TimeInterval(VoiceCaptureFormat.maximumMilliseconds) / 1000
 
     let design: LiveDesign
     let phase: Phase
     /// Live normalized microphone level in `0...1` while recording.
     var audioLevel: Double = 0
-    /// First owned assistant name for the routing guide, if any.
-    var exampleAgent: String? = nil
+    /// Active cloud assistant destinations available for direct Hermes-native delivery.
+    var destinations: [CaptureDestination] = []
+    /// Currently selected cloud assistant destination (defaults to `destinations.first`).
+    var selectedDestination: CaptureDestination? = nil
+    /// Updates the live capture destination without interrupting recording.
+    var onSelectDestination: ((String) -> Void)? = nil
     /// Whether to show the secondary Action button cue below the Stop pill.
     var showsActionButtonHint = true
     /// Clock used to evaluate the 10-second Discard confirmation boundary.
@@ -85,8 +89,8 @@ struct VoiceCaptureOverlay: View {
     var onOpenVoiceCaptureSettings: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var timerSize: CGFloat = 56
     @ScaledMetric(relativeTo: .largeTitle) private var finishBadgeSide: CGFloat = 88
@@ -98,8 +102,8 @@ struct VoiceCaptureOverlay: View {
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var copy: CaptureCopy { CaptureCopy(design: design) }
     private var canDiscard: Bool { cancel != nil && phase.activeCaptureID != nil }
-    private var guideSecondaryColor: Color {
-        contrast == .increased ? atum.color(.ink, scheme: scheme) : atum.color(.soft, scheme: scheme)
+    private var activeDestination: CaptureDestination? {
+        selectedDestination ?? destinations.first
     }
 
     var body: some View {
@@ -152,7 +156,10 @@ struct VoiceCaptureOverlay: View {
     /// Inert header band strictly above the tap-anywhere stop region.
     /// Tapping anywhere here never triggers stop-and-send.
     private var topHeaderBand: some View {
-        HStack(spacing: kit.space(.s3)) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: kit.space(.s2)))
+            : AnyLayout(HStackLayout(spacing: kit.space(.s3)))
+        return layout {
             if canDiscard {
                 Button {
                     requestDiscard()
@@ -164,7 +171,12 @@ struct VoiceCaptureOverlay: View {
                 .accessibilityIdentifier("capture.overlay.discard")
                 .accessibilitySortPriority(2)
             }
-            Spacer(minLength: 0)
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: kit.space(.s2))
+            }
+            if phase.activeCaptureID != nil, let current = activeDestination {
+                destinationChip(current)
+            }
         }
         .frame(minHeight: kit.phoneControlHeight(.regular))
         .padding(.horizontal, kit.space(.s4))
@@ -175,6 +187,71 @@ struct VoiceCaptureOverlay: View {
         .onTapGesture {}
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("capture.overlay.topBand")
+    }
+
+    @ViewBuilder
+    private func destinationChip(_ current: CaptureDestination) -> some View {
+        let labelText = copy.overlayDestinationGoesTo(current.name)
+        if destinations.count > 1, let onSelectDestination {
+            Menu {
+                ForEach(destinations) { destination in
+                    Button {
+                        onSelectDestination(destination.assistantUserID)
+                    } label: {
+                        if destination.assistantUserID == current.assistantUserID {
+                            Label(destination.name, image: atum.symbol(.check))
+                        } else {
+                            Text(destination.name)
+                        }
+                    }
+                    .accessibilityIdentifier("capture.overlay.destination.option.\(destination.assistantUserID)")
+                }
+            } label: {
+                HStack(spacing: kit.space(.s1)) {
+                    Text(labelText)
+                        .font(kit.font(.callout))
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .minimumScaleFactor(0.85)
+                    Image(atum.symbol(.chevronDown))
+                        .font(kit.font(.caption))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(kit.color(.ink, scheme: scheme))
+                .padding(.horizontal, kit.space(.s4))
+                .frame(minHeight: kit.phoneControlHeight(.regular))
+                .background { destinationChipBackground(interactive: true) }
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel(labelText)
+            .accessibilityIdentifier("capture.overlay.destination")
+            .accessibilitySortPriority(2)
+        } else {
+            Text(labelText)
+                .font(kit.font(.callout))
+                .foregroundStyle(atum.color(.soft, scheme: scheme))
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, kit.space(.s4))
+                .frame(minHeight: kit.phoneControlHeight(.regular))
+                .background { destinationChipBackground(interactive: false) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(labelText)
+                .accessibilityIdentifier("capture.overlay.destination")
+                .accessibilitySortPriority(1)
+        }
+    }
+
+    @ViewBuilder
+    private func destinationChipBackground(interactive: Bool) -> some View {
+        if interactive {
+            if opaque {
+                Capsule().fill(kit.color(.raised, scheme: scheme))
+            } else {
+                Capsule().fill(.clear).glassEffect(.regular.interactive(), in: Capsule())
+            }
+        } else {
+            Capsule().fill(kit.color(.fillQuiet, scheme: scheme))
+        }
     }
 
     private var stopRegion: some View {
@@ -215,17 +292,11 @@ struct VoiceCaptureOverlay: View {
     private func recordingView(captureID: UUID, elapsed: TimeInterval) -> some View {
         let shown = min(elapsed, Self.maximumSeconds)
         let warns = shown >= Self.warningSeconds
-        let guideDimmed = elapsed >= Self.guideFadeSeconds
         return ViewThatFits(in: .vertical) {
-            recordingBody(shown: shown, warns: warns, showOrb: true, showGuide: true,
-                          guideDimmed: guideDimmed, fillsHeight: true)
-            recordingBody(shown: shown, warns: warns, showOrb: true, showGuide: false,
-                          guideDimmed: guideDimmed, fillsHeight: true)
-            recordingBody(shown: shown, warns: warns, showOrb: false, showGuide: false,
-                          guideDimmed: guideDimmed, fillsHeight: true)
+            recordingBody(shown: shown, warns: warns, showOrb: true, fillsHeight: true)
+            recordingBody(shown: shown, warns: warns, showOrb: false, fillsHeight: true)
             ScrollView(.vertical, showsIndicators: false) {
-                recordingBody(shown: shown, warns: warns, showOrb: false, showGuide: false,
-                              guideDimmed: guideDimmed, fillsHeight: false)
+                recordingBody(shown: shown, warns: warns, showOrb: false, fillsHeight: false)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -237,7 +308,7 @@ struct VoiceCaptureOverlay: View {
     }
 
     private func recordingBody(shown: TimeInterval, warns: Bool, showOrb: Bool,
-                               showGuide: Bool, guideDimmed: Bool, fillsHeight: Bool) -> some View {
+                               fillsHeight: Bool) -> some View {
         let spacing = dynamicTypeSize.isAccessibilitySize ? kit.space(.s3) : kit.space(.s5)
         return VStack(spacing: spacing) {
             if fillsHeight { Spacer(minLength: kit.space(.s2)) }
@@ -263,10 +334,6 @@ struct VoiceCaptureOverlay: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
-            if showGuide {
-                routingGuide(dimmed: guideDimmed)
-                    .allowsHitTesting(false)
-            }
             if fillsHeight { Spacer(minLength: kit.space(.s3)) }
             stopControls
         }
@@ -277,16 +344,15 @@ struct VoiceCaptureOverlay: View {
 
     private var startingView: some View {
         ViewThatFits(in: .vertical) {
-            startingBody(showOrb: true, showGuide: true, fillsHeight: true)
-            startingBody(showOrb: true, showGuide: false, fillsHeight: true)
+            startingBody(showOrb: true, fillsHeight: true)
             ScrollView(.vertical, showsIndicators: false) {
-                startingBody(showOrb: false, showGuide: false, fillsHeight: false)
+                startingBody(showOrb: false, fillsHeight: false)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func startingBody(showOrb: Bool, showGuide: Bool, fillsHeight: Bool) -> some View {
+    private func startingBody(showOrb: Bool, fillsHeight: Bool) -> some View {
         let spacing = dynamicTypeSize.isAccessibilitySize ? kit.space(.s3) : kit.space(.s5)
         return VStack(spacing: spacing) {
             if fillsHeight { Spacer(minLength: kit.space(.s2)) }
@@ -309,9 +375,6 @@ struct VoiceCaptureOverlay: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("capture.overlay.status")
                 }
-            }
-            if showGuide {
-                routingGuide(dimmed: false)
             }
             if fillsHeight { Spacer(minLength: kit.space(.s3)) }
             HStack(spacing: kit.space(.s2)) {
@@ -414,42 +477,6 @@ struct VoiceCaptureOverlay: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func routingGuide(dimmed: Bool) -> some View {
-        VStack(spacing: kit.space(.s2)) {
-            if let agent = exampleAgent, !agent.isEmpty {
-                guideRow(phrase: copy.overlayGuideAgentPhrase(agent), dest: copy.overlayGuideAgentDest(agent))
-            }
-            guideRow(phrase: copy.overlayGuideDrivePhrase, dest: copy.overlayGuideDriveDest)
-            guideRow(phrase: copy.overlayGuideInboxPhrase, dest: copy.overlayGuideInboxDest)
-        }
-        .padding(.horizontal, kit.space(.s4))
-        .padding(.vertical, kit.space(.s3))
-        .background(
-            kit.color(.fillQuiet, scheme: scheme),
-            in: RoundedRectangle(cornerRadius: kit.phoneRadius(.sm), style: .continuous)
-        )
-        .opacity(dimmed ? 0.45 : 1)
-        .motion(.quick, value: dimmed)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("capture.overlay.guide")
-        .accessibilitySortPriority(1)
-    }
-
-    private func guideRow(phrase: String, dest: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: kit.space(.s3)) {
-            Text(phrase)
-                .font(kit.font(.callout))
-                .foregroundStyle(atum.color(.ink, scheme: scheme))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: kit.space(.s2))
-            Text(dest)
-                .font(kit.font(.caption))
-                .foregroundStyle(guideSecondaryColor)
-                .multilineTextAlignment(.trailing)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
     private var stopControls: some View {
         VStack(spacing: kit.space(.s2)) {
             Button {
@@ -550,7 +577,12 @@ struct VoiceCaptureOverlay: View {
         switch phase {
         case .recording: copy.recording
         case .saving: copy.saving
-        case .sent: copy.sent
+        case .sent:
+            if let name = activeDestination?.name, !name.isEmpty {
+                copy.overlaySentTo(name)
+            } else {
+                copy.sent
+            }
         case .savedOnPhone: copy.savedOnPhone
         case .tooShort: copy.tooShort
         case .micBusy: copy.micBusy
@@ -560,7 +592,12 @@ struct VoiceCaptureOverlay: View {
 
     private func finishedDetail(_ phase: CaptureActivityState.Phase, hasLocalCopy: Bool) -> String? {
         switch phase {
-        case .sent: copy.sentDetail
+        case .sent:
+            if let name = activeDestination?.name, !name.isEmpty {
+                copy.overlaySentToDetail(name)
+            } else {
+                copy.sentDetail
+            }
         case .savedOnPhone: copy.savedOnPhoneDetail
         case .failed: hasLocalCopy ? copy.overlayFailedKept : nil
         default: nil
@@ -771,6 +808,7 @@ struct VoiceCaptureAttentionOverlay: View {
 
     private var heading: String {
         switch attention.reason {
+        case .needsSetup: copy.overlaySetupTranscriptionTitle
         case .roomUnavailable: copy.roomUnavailable
         default: copy.title
         }
@@ -781,8 +819,8 @@ struct VoiceCaptureAttentionOverlay: View {
         case .signedOut: copy.signedOut
         case .microphoneUndetermined: copy.overlaySetupMicPrompt
         case .microphoneDenied: copy.micDenied
-        case .needsSetup: copy.consentBody
-        case .roomUnavailable: copy.overlaySetupRoomUnavailable
+        case .needsSetup: copy.overlaySetupTranscriptionBody
+        case .roomUnavailable: copy.overlaySetupNoCloudAssistant
         case .liveActivitiesDisabled, .activityStartFailed: copy.overlaySetupLiveActivities
         }
     }

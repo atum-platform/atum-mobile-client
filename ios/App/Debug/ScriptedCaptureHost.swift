@@ -83,6 +83,8 @@ final class ScriptedCaptureWorld {
     }
 
     var state: VoiceCaptureSettingsState
+    var destinations: [CaptureDestination]
+    var selectedAssistantUserID: String?
     /// The overlay's phase; nil when nothing is recording.
     var overlay: VoiceCaptureOverlay.Phase?
     /// In-place setup / unavailable attention state, if any.
@@ -97,8 +99,22 @@ final class ScriptedCaptureWorld {
 
     @ObservationIgnored weak var model: VoiceCaptureSettingsModel?
 
+    var selectedDestination: CaptureDestination? {
+        if let id = selectedAssistantUserID,
+           let match = destinations.first(where: { $0.assistantUserID == id }) {
+            return match
+        }
+        return destinations.first
+    }
+
     init(_ scenario: ScriptedCaptureState, elapsed: TimeInterval) {
         state = Self.state(scenario)
+        destinations = scenario == .attentionRoomUnavailable || scenario == .signedOut ? [] : [
+            CaptureDestination(assistantUserID: Self.raymond, roomID: "!raymond:atum.test",
+                               name: "Raymond", isPrimary: true),
+            CaptureDestination(assistantUserID: Self.linh, roomID: "!linh:atum.test",
+                               name: "Linh", isPrimary: false),
+        ]
         switch scenario {
         case .recording:
             overlay = .recording(captureID: UUID(), startedAt: Date().addingTimeInterval(-elapsed))
@@ -134,14 +150,14 @@ final class ScriptedCaptureWorld {
         case .fresh:
             state.microphone = .undetermined
             state.routingConsent = false
-            state.room = .needed
+            state.room = .ready
         case .micDenied:
             state.microphone = .denied
             state.routingConsent = false
-            state.room = .needed
+            state.room = .ready
         case .consentPending:
             state.routingConsent = false
-            state.room = .needed
+            state.room = .ready
         case .liveActivitiesOff:
             state.liveActivitiesEnabled = false
         case .ready, .recording, .overlayStarting, .overlaySaving,
@@ -151,11 +167,12 @@ final class ScriptedCaptureWorld {
             state.microphone = .undetermined
         case .attentionNeedsSetup:
             state.routingConsent = false
-            state.room = .needed
+            state.room = .ready
         case .attentionLiveActivitiesOff:
             state.liveActivitiesEnabled = false
         case .attentionRoomUnavailable:
             state.room = .unavailable
+            state.agents = []
         case .waiting:
             state.waiting = 2
         case .needsOK:
@@ -194,6 +211,7 @@ final class ScriptedCaptureWorld {
             },
             setAliases: { [unowned self] userID, aliases in try self.setAliases(userID, aliases) },
             retryNow: { [unowned self] in self.state.waiting = 0 },
+            allowHeldTranscription: { [unowned self] id in self.state.held.removeAll { $0.id == id } },
             deleteHeld: { [unowned self] id in self.state.held.removeAll { $0.id == id } },
             openChat: { [unowned self] in self.openedChat += 1 },
             openSystemSettings: { [unowned self] in self.openedSettings += 1 })
@@ -255,6 +273,11 @@ final class ScriptedCaptureWorld {
         overlay = nil
     }
 
+    func selectDestination(_ assistantUserID: String) {
+        guard destinations.contains(where: { $0.assistantUserID == assistantUserID }) else { return }
+        selectedAssistantUserID = assistantUserID
+    }
+
     func startScriptedRecording() {
         attention = nil
         overlay = .recording(captureID: UUID(), startedAt: .now)
@@ -297,7 +320,9 @@ struct ScriptedCaptureHost: View {
             Group {
                 if let phase = world.overlay {
                     VoiceCaptureOverlay(design: design, phase: phase,
-                                        exampleAgent: world.state.exampleAgent,
+                                        destinations: world.destinations,
+                                        selectedDestination: world.selectedDestination,
+                                        onSelectDestination: { world.selectDestination($0) },
                                         stop: { world.stop($0) },
                                         cancel: { world.cancelOverlay($0) },
                                         onFinished: { world.overlay = nil },
@@ -353,6 +378,10 @@ struct ScriptedCaptureHost: View {
                 .accessibilityElement()
                 .accessibilityLabel(world.decisions.joined(separator: ","))
                 .accessibilityIdentifier("capture.scripted.decisions")
+            Color.clear.frame(width: 1, height: 1)
+                .accessibilityElement()
+                .accessibilityLabel(world.selectedDestination?.assistantUserID ?? "")
+                .accessibilityIdentifier("capture.scripted.selectedDestination")
         }
         .allowsHitTesting(false)
     }

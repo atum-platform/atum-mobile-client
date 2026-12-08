@@ -3,8 +3,9 @@ import XCTest
 
 /// Full-screen voice capture overlay tests (`REQ-W5A-ACTION-BUTTON-FULLSCREEN-01` /
 /// `REQ-W5A-NAV-HERO-FABLE-UX-01`) on the scripted host. Verifies the 3-element
-/// accessibility structure (Stop button, top-leading Discard button, combined
-/// guide), inert top header band, tap-anywhere stop below the top band, and
+/// accessibility structure (Stop button, top-leading Discard button,
+/// top-trailing cloud assistant destination chip), inert top header band,
+/// tap-anywhere stop below the top band, destination switching, and
 /// immediate vs >= 10s confirmed Discard.
 final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
     @MainActor
@@ -13,7 +14,7 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
     }
 
     /// VoiceOver sees three structured elements: Stop and send button, top-leading
-    /// Discard button, and the routing guide combined into one text element.
+    /// Discard button, and the top-trailing assistant destination chip.
     @MainActor
     func testOverlayAccessibilityStructure() {
         let app = launchCapture("recording")
@@ -21,18 +22,19 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(cover.waitForExistence(timeout: 10))
         let stopButton = app.buttons["capture.overlay.stop"]
         let discardButton = app.buttons["capture.overlay.discard"]
-        let guide = element(app, "capture.overlay.guide")
+        let destination = element(app, "capture.overlay.destination")
         XCTAssertTrue(stopButton.waitForExistence(timeout: 3))
         XCTAssertTrue(discardButton.waitForExistence(timeout: 3))
-        XCTAssertTrue(guide.waitForExistence(timeout: 3))
+        XCTAssertTrue(destination.waitForExistence(timeout: 3))
         XCTAssertEqual(stopButton.label, "Stop and send")
         XCTAssertEqual(discardButton.label, "Discard")
-        assertNoPriceText([stopButton.label, discardButton.label, guide.label])
+        XCTAssertEqual(destination.label, "Goes to Raymond")
+        assertNoPriceText([stopButton.label, discardButton.label, destination.label])
         keepScreenshot("c3-overlay-recording", of: app)
     }
 
-    /// Tapping inside the top header band never triggers stop-and-send, while
-    /// tapping anywhere below the top band stops and sends once.
+    /// Tapping inside the inert area of the top header band never triggers
+    /// stop-and-send, while tapping anywhere below the top band stops and sends once.
     @MainActor
     func testTopBandIsInertAndTapBelowStopsOnce() {
         let app = launchCapture("recording", extra: ["-AtumScriptedCaptureElapsed", "2"])
@@ -41,23 +43,51 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
         let topBand = element(app, "capture.overlay.topBand")
         XCTAssertTrue(topBand.waitForExistence(timeout: 3))
 
-        // Tap trailing side of the top header band: must stay recording.
-        topBand.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        // Tap the inert gap inside the top header band: must stay recording.
+        topBand.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
         XCTAssertEqual(probe(app, "stops"), "0")
         XCTAssertTrue(app.buttons["capture.overlay.stop"].exists)
 
         // Tap in the lower canvas below the top band: stops and sends once.
         cover.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.72)).tap()
         let status = element(app, "capture.overlay.status")
-        let sent = NSPredicate(format: "label BEGINSWITH 'Sent'")
+        let sent = NSPredicate(format: "label BEGINSWITH 'Sent to Raymond'")
         expectation(for: sent, evaluatedWith: status)
         waitForExpectations(timeout: 3)
-        XCTAssertEqual(status.label, "Sent, Results appear in Voice capture")
+        XCTAssertEqual(status.label, "Sent to Raymond, Replies appear in Raymond’s chat")
         XCTAssertEqual(probe(app, "stops"), "1")
 
         let gone = NSPredicate(format: "exists == false")
         expectation(for: gone, evaluatedWith: cover)
         waitForExpectations(timeout: 4)
+    }
+
+    /// Switching the cloud assistant destination chip updates the live target
+    /// without interrupting recording, and completion confirms the chosen assistant.
+    @MainActor
+    func testDestinationChipSwitchesAssistantWithoutStopping() {
+        let app = launchCapture("recording", extra: ["-AtumScriptedCaptureElapsed", "2"])
+        let cover = overlay(app)
+        XCTAssertTrue(cover.waitForExistence(timeout: 10))
+        let destination = element(app, "capture.overlay.destination")
+        XCTAssertTrue(destination.waitForExistence(timeout: 3))
+        XCTAssertEqual(destination.label, "Goes to Raymond")
+        destination.tap()
+
+        let linh = app.buttons["Linh"]
+        XCTAssertTrue(linh.waitForExistence(timeout: 3))
+        linh.tap()
+
+        XCTAssertEqual(probe(app, "stops"), "0")
+        XCTAssertEqual(probe(app, "selectedDestination"), "@linh:atum.test")
+        XCTAssertEqual(destination.label, "Goes to Linh")
+
+        app.buttons["capture.overlay.stop"].tap()
+        let status = element(app, "capture.overlay.status")
+        let sent = NSPredicate(format: "label BEGINSWITH 'Sent to Linh'")
+        expectation(for: sent, evaluatedWith: status)
+        waitForExpectations(timeout: 3)
+        XCTAssertEqual(status.label, "Sent to Linh, Replies appear in Linh’s chat")
     }
 
     /// Activating the Stop pill button stops and sends once, and hides the Stop button.

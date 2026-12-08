@@ -88,12 +88,13 @@ final class CaptureController: VoiceCaptureControlling {
         guard case let .recording(capture) = state else { return nil }
         return capture.id
     }
-    var activeCaptureID: UUID? {
+    var activeCapture: Capture? {
         switch state {
-        case let .starting(capture), let .recording(capture): capture.id
+        case let .starting(capture), let .recording(capture): capture
         default: nil
         }
     }
+    var activeCaptureID: UUID? { activeCapture?.id }
     var canUserStop: Bool {
         guard case .recording = state, let started = recordingStartedMonotonic else { return false }
         return started.duration(to: nowMonotonic()) >= Self.userStopArmDelay
@@ -105,6 +106,7 @@ final class CaptureController: VoiceCaptureControlling {
     private let queue: CaptureQueue
     private let activity: any CaptureActivityDriving
     private let access: @MainActor () -> Access
+    private let initialTarget: @MainActor () -> CaptureDestination?
     private let onUnavailable: @MainActor (StartUnavailable) -> Void
     private let onQueued: @MainActor (UUID, CaptureQueue.Owner) -> Void
     private let makeRecording: MakeRecording
@@ -123,6 +125,7 @@ final class CaptureController: VoiceCaptureControlling {
 
     init(queue: CaptureQueue, activity: any CaptureActivityDriving,
          access: @escaping @MainActor () -> Access,
+         initialTarget: @escaping @MainActor () -> CaptureDestination? = { nil },
          onUnavailable: @escaping @MainActor (StartUnavailable) -> Void = { _ in },
          onQueued: @escaping @MainActor (UUID, CaptureQueue.Owner) -> Void = { _, _ in },
          microphoneStatus: @escaping @MainActor () -> MicrophoneStatus = {
@@ -141,6 +144,7 @@ final class CaptureController: VoiceCaptureControlling {
         self.queue = queue
         self.activity = activity
         self.access = access
+        self.initialTarget = initialTarget
         self.onUnavailable = onUnavailable
         self.onQueued = onQueued
         self.microphoneStatus = microphoneStatus
@@ -369,10 +373,13 @@ final class CaptureController: VoiceCaptureControlling {
         recordingStartedMonotonic = nil
         audioLevel = 0
         liveActivityID = nil
+        let target = initialTarget()
         let url: URL
         do {
             url = try queue.begin(id: capture.id, owner: owner, recordedAt: capture.startedAt,
-                                  timeZone: .current, source: source)
+                                  timeZone: .current, source: source,
+                                  targetAssistantUserID: target?.assistantUserID,
+                                  targetRoomID: target?.roomID)
         } catch {
             await complete(capture, phase: .failed)
             return .needsAttention
