@@ -382,8 +382,14 @@ final class VoiceCaptureSettingsModel {
             await refresh()
             lastActionFailed = false
         } catch {
-            failed = key
-            lastActionFailed = true
+            await refresh()
+            if key == .room && state.room == .unavailable {
+                if failed == .room { failed = nil }
+                lastActionFailed = false
+            } else {
+                failed = key
+                lastActionFailed = true
+            }
         }
     }
 }

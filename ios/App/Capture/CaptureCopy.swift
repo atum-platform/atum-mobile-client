@@ -135,6 +135,18 @@ struct CaptureCopy {
 
     var errorGeneric: String { design.text("src.matrix.chat-copy.copies.errorGeneric") }
     var dismiss: String { design.text("src.matrix.chat-copy.copies.dismiss") }
+    var cancel: String { design.text("src.matrix.chat-copy.copies.cancel") }
+
+    // MARK: Full-screen overlay guidance (5-locale local table until K0 export carries them)
+
+    var overlayStarting: String { CaptureOverlayExtraCopy.text("overlay.starting", locale: design.locale) }
+    var overlayActionButtonHint: String { CaptureOverlayExtraCopy.text("overlay.actionButtonHint", locale: design.locale) }
+    func overlayRoutingHint(agent: String?) -> String {
+        if let agent, !agent.isEmpty {
+            return CaptureOverlayExtraCopy.text("overlay.routingHint", locale: design.locale, arguments: ["agent": agent])
+        }
+        return CaptureOverlayExtraCopy.text("overlay.routingHint.none", locale: design.locale)
+    }
 }
 
 // GENERATED from atum-desktop a5168b76 (`feat/phone-widget-capture-copy`,
@@ -749,6 +761,52 @@ enum CapturePendingCopy {
             "ja": "今すぐ試す",
             "zh": "立即重试",
             "zh-Hant": "立即重試",
+        ],
+    ]
+}
+
+/// Additional 5-locale copy for the full-screen voice capture experience
+/// (`REQ-W5A-ACTION-BUTTON-FULLSCREEN-01`). Kept separate from the generated
+/// `CapturePendingCopy` table so desktop export checks remain exact.
+enum CaptureOverlayExtraCopy {
+    nonisolated static func text(_ suffix: String, locale: String,
+                                 arguments: KeyValuePairs<String, String> = [:]) -> String {
+        let row = tables[suffix]
+        var value = row?[CapturePendingCopy.tableLocale(locale)] ?? row?["en"] ?? suffix
+        for (name, word) in arguments {
+            value = value.replacingOccurrences(of: "{\(name)}", with: word)
+        }
+        return value
+    }
+
+    nonisolated static let tables: [String: [String: String]] = [
+        "overlay.starting": [
+            "en": "Starting…",
+            "vi": "Đang bắt đầu…",
+            "ja": "開始中…",
+            "zh": "正在开始…",
+            "zh-Hant": "正在開始…",
+        ],
+        "overlay.actionButtonHint": [
+            "en": "or press and hold the Action Button again",
+            "vi": "hoặc nhấn giữ nút Tác vụ lần nữa",
+            "ja": "またはアクションボタンをもう一度長押し",
+            "zh": "或再次按住操作按钮",
+            "zh-Hant": "或再次按住動作按鈕",
+        ],
+        "overlay.routingHint": [
+            "en": "“{agent}, …” · “Drive, …” · or speak for Inbox",
+            "vi": "“{agent}, …” · “Drive, …” · hoặc nói để lưu Inbox",
+            "ja": "「{agent}、…」·「Drive、…」· その他はInboxへ",
+            "zh": "“{agent}，…” · “Drive，…” · 或直接说存入 Inbox",
+            "zh-Hant": "「{agent}，…」·「Drive，…」· 或直接說存入 Inbox",
+        ],
+        "overlay.routingHint.none": [
+            "en": "“Drive, …” · or speak for Inbox",
+            "vi": "“Drive, …” · hoặc nói để lưu Inbox",
+            "ja": "「Drive、…」· その他はInboxへ",
+            "zh": "“Drive，…” · 或直接说存入 Inbox",
+            "zh-Hant": "「Drive，…」· 或直接說存入 Inbox",
         ],
     ]
 }

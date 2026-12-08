@@ -24,6 +24,8 @@ final class CaptureLifecycleTests: XCTestCase {
     func testForegroundCompletionStaysPresentedUntilFinished() async {
         let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
         var overlay = CaptureOverlayPresentation()
+        overlay.update(.starting(capture), isBackground: false)
+        XCTAssertEqual(overlay.presentedID, capture.id)
         overlay.update(.recording(capture), isBackground: false)
         XCTAssertEqual(overlay.presentedID, capture.id)
         overlay.update(.saving(capture), isBackground: false)
@@ -33,6 +35,18 @@ final class CaptureLifecycleTests: XCTestCase {
         overlay.end()
         XCTAssertNil(overlay.presentedID)
         overlay.update(.completed(capture, .sent), isBackground: false)
+        XCTAssertNil(overlay.presentedID)
+    }
+
+    func testOverlayPresentsFromStartingAndClearsOnCancel() async {
+        let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
+        XCTAssertEqual(VoiceCaptureOverlay.Phase(.starting(capture)), .starting)
+        XCTAssertNil(VoiceCaptureOverlay.Phase(.idle))
+
+        var overlay = CaptureOverlayPresentation()
+        overlay.update(.starting(capture), isBackground: false)
+        XCTAssertEqual(overlay.presentedID, capture.id)
+        overlay.update(.idle, isBackground: false)
         XCTAssertNil(overlay.presentedID)
     }
 

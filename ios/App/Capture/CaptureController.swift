@@ -1,6 +1,7 @@
 import AtumChat
 import AtumVoiceNote
 import AVFoundation
+import Combine
 import Foundation
 import Observation
 import OSLog
@@ -15,10 +16,16 @@ final class CaptureController: VoiceCaptureControlling {
         case ready(CaptureQueue.Owner)
         case signedOut
         case needsSetup
+        case roomUnavailable
     }
 
-    enum StartUnavailable {
-        case signedOut, needsSetup, microphoneDenied, liveActivitiesDisabled
+    enum StartUnavailable: Equatable, Sendable {
+        case signedOut, needsSetup, microphoneDenied, roomUnavailable
+    }
+
+    enum HapticEvent: Equatable, Sendable {
+        case started, stopped, cancelled
+        case completed(CaptureActivityState.Phase)
     }
 
     struct Capture: Equatable {
@@ -44,9 +51,16 @@ final class CaptureController: VoiceCaptureControlling {
     }
 
     private(set) var state: State = .idle
+    private(set) var audioLevel: Double = 0
     var recordingID: UUID? {
         guard case let .recording(capture) = state else { return nil }
         return capture.id
+    }
+    var activeCaptureID: UUID? {
+        switch state {
+        case let .starting(capture), let .recording(capture): capture.id
+        default: nil
+        }
     }
 
     typealias MakeRecording = @MainActor (URL, @escaping @MainActor () -> Bool,
@@ -60,7 +74,9 @@ final class CaptureController: VoiceCaptureControlling {
     private let makeRecording: MakeRecording
     private let microphoneAllowed: @MainActor () -> Bool
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let haptic: @MainActor (HapticEvent) -> Void
     private var recorder: (any CaptureRecording)?
+    private var liveActivityID: UUID?
     private var pendingSystemStop: StopTrigger?
     private var cutoff: Task<Void, Never>?
     private var feedback: Task<Void, Never>?
@@ -75,6 +91,7 @@ final class CaptureController: VoiceCaptureControlling {
              AVAudioApplication.shared.recordPermission == .granted
          },
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         haptic: @escaping @MainActor (HapticEvent) -> Void = CaptureHaptics.play,
          makeRecording: @escaping MakeRecording = { url, current, stop in
              EngineCaptureRecording(url: url, isCurrent: current, stop: stop)
          }) {
@@ -85,6 +102,7 @@ final class CaptureController: VoiceCaptureControlling {
         self.onQueued = onQueued
         self.microphoneAllowed = microphoneAllowed
         self.sleep = sleep
+        self.haptic = haptic
         self.makeRecording = makeRecording
     }
 
@@ -100,14 +118,20 @@ final class CaptureController: VoiceCaptureControlling {
         guard case let .recording(capture) = state, capture.id == captureID, let recorder else { return }
         // Win the stop before awaiting ActivityKit, encoding, or delivery.
         state = .saving(capture)
+        audioLevel = 0
+        recorder.onLevel = nil
         self.recorder = nil
         cutoff?.cancel()
         cutoff = nil
+        haptic(.stopped)
         Self.logger.debug("Stopped capture via \(trigger.rawValue, privacy: .public)")
         let deadline = ContinuousClock.now + .seconds(8)
         backgroundWork = CaptureBackgroundWork()
         try? queue.markEncoding(capture.id)
-        let saving = Task { await activity.update(capture.activity(.saving)) }
+        let hasActivity = liveActivityID == capture.id
+        let saving = Task {
+            if hasActivity { await activity.update(capture.activity(.saving)) }
+        }
         let result = await recorder.stop()
         await saving.value
 
@@ -152,17 +176,54 @@ final class CaptureController: VoiceCaptureControlling {
         await complete(capture, phase: .sent)
     }
 
+    func cancel(captureID: UUID) async {
+        let capture: Capture
+        switch state {
+        case let .starting(current) where current.id == captureID:
+            capture = current
+        case let .recording(current) where current.id == captureID:
+            capture = current
+        default:
+            return
+        }
+        // Win the cancel before awaiting ActivityKit cleanup.
+        state = .idle
+        audioLevel = 0
+        pendingSystemStop = nil
+        cutoff?.cancel()
+        cutoff = nil
+        feedback?.cancel()
+        feedback = nil
+        intakeDeadline = nil
+        let activeRecorder = recorder
+        recorder = nil
+        activeRecorder?.onLevel = nil
+        activeRecorder?.cancel()
+        try? queue.discardLive(capture.id)
+        haptic(.cancelled)
+        Self.logger.debug("Cancelled capture")
+        if liveActivityID == capture.id {
+            liveActivityID = nil
+            await activity.cancel(capture.id)
+        }
+        let work = backgroundWork
+        backgroundWork = nil
+        work?.end()
+    }
+
     private func start(source: CaptureSource) async {
         let owner: CaptureQueue.Owner
         switch access() {
         case let .ready(value): owner = value
         case .signedOut: onUnavailable(.signedOut); return
         case .needsSetup: onUnavailable(.needsSetup); return
+        case .roomUnavailable: onUnavailable(.roomUnavailable); return
         }
         guard microphoneAllowed() else { onUnavailable(.microphoneDenied); return }
-        guard activity.isEnabled else { onUnavailable(.liveActivitiesDisabled); return }
         let capture = Capture(id: UUID(), owner: owner, startedAt: .now)
         state = .starting(capture)
+        audioLevel = 0
+        liveActivityID = nil
         let url: URL
         do {
             url = try queue.begin(id: capture.id, owner: owner, recordedAt: capture.startedAt,
@@ -171,22 +232,36 @@ final class CaptureController: VoiceCaptureControlling {
             await complete(capture, phase: .failed)
             return
         }
-        do {
-            try activity.start(capture.activity(.recording)) { [weak self] in
-                self?.systemStop(capture.id, trigger: .activityDismissed)
+        // Live Activities are a best-effort background companion; foreground
+        // full-screen capture proceeds cleanly even when they are off or fail.
+        if activity.isEnabled {
+            do {
+                try activity.start(capture.activity(.recording)) { [weak self] in
+                    self?.systemStop(capture.id, trigger: .activityDismissed)
+                }
+                liveActivityID = capture.id
+            } catch {
+                Self.logger.debug("Live Activity start skipped for foreground capture")
             }
-        } catch {
-            try? queue.discardLive(capture.id)
-            await complete(capture, phase: .failed)
-            return
         }
 
         let recorder = makeRecording(url, { [weak self] in self?.access() == .ready(owner) },
                                      { [weak self] trigger in self?.systemStop(capture.id, trigger: trigger) })
-        switch await recorder.start() {
+        recorder.onLevel = { [weak self] level in
+            guard let self, case let .recording(current) = self.state, current.id == capture.id else { return }
+            self.audioLevel = min(1, max(0, level))
+        }
+        self.recorder = recorder
+        let startResult = await recorder.start()
+        guard case let .starting(current) = state, current.id == capture.id else {
+            recorder.onLevel = nil
+            recorder.cancel()
+            return
+        }
+        switch startResult {
         case .recording:
-            self.recorder = recorder
             state = .recording(capture)
+            haptic(.started)
             if let trigger = pendingSystemStop {
                 pendingSystemStop = nil
                 await stopAndSend(captureID: capture.id, trigger: trigger)
@@ -200,13 +275,19 @@ final class CaptureController: VoiceCaptureControlling {
                 }
             }
         case .microphoneBusy:
+            self.recorder = nil
+            recorder.onLevel = nil
             try? queue.discardLive(capture.id)
             await complete(capture, phase: .micBusy)
         case .microphoneDenied:
+            self.recorder = nil
+            recorder.onLevel = nil
             try? queue.discardLive(capture.id)
             onUnavailable(.microphoneDenied)
             await complete(capture, phase: .failed)
         case .cancelled, .failed:
+            self.recorder = nil
+            recorder.onLevel = nil
             try? queue.discardLive(capture.id)
             await complete(capture, phase: .failed)
         }
@@ -223,21 +304,58 @@ final class CaptureController: VoiceCaptureControlling {
     private func complete(_ capture: Capture, phase: CaptureActivityState.Phase) async {
         pendingSystemStop = nil
         intakeDeadline = nil
+        audioLevel = 0
         feedback?.cancel()
         feedback = nil
         let work = backgroundWork
         backgroundWork = nil
         state = .completed(capture, phase)
-        await activity.end(capture.activity(phase))
+        haptic(.completed(phase))
+        if liveActivityID == capture.id {
+            liveActivityID = nil
+            await activity.end(capture.activity(phase))
+        }
         work?.end()
     }
 
 }
 
 @MainActor
+private enum CaptureHaptics {
+    static func play(_ event: CaptureController.HapticEvent) {
+        switch event {
+        case .started:
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .stopped:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .cancelled:
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        case let .completed(phase):
+            let generator = UINotificationFeedbackGenerator()
+            switch phase {
+            case .sent, .savedOnPhone: generator.notificationOccurred(.success)
+            case .tooShort: generator.notificationOccurred(.warning)
+            case .micBusy, .failed: generator.notificationOccurred(.error)
+            case .recording, .saving: break
+            }
+        }
+    }
+}
+
+@MainActor
 protocol CaptureRecording: AnyObject {
     func start() async -> CaptureRecordingStart
     func stop() async -> CaptureRecordingResult
+    func cancel()
+    var onLevel: (@MainActor (Double) -> Void)? { get set }
+}
+
+extension CaptureRecording {
+    func cancel() {}
+    var onLevel: (@MainActor (Double) -> Void)? {
+        get { nil }
+        set {}
+    }
 }
 
 enum CaptureRecordingStart {
@@ -252,6 +370,8 @@ enum CaptureRecordingResult {
 @MainActor
 private final class EngineCaptureRecording: CaptureRecording {
     private let engine: VoiceNoteEngine
+    private var levelSubscription: AnyCancellable?
+    var onLevel: (@MainActor (Double) -> Void)?
 
     init(url: URL, isCurrent: @escaping @MainActor () -> Bool,
          stop: @escaping @MainActor (StopTrigger) -> Void) {
@@ -269,16 +389,29 @@ private final class EngineCaptureRecording: CaptureRecording {
     func start() async -> CaptureRecordingStart {
         // The engine takes this same lease before it first suspends.
         guard !MicrophoneLease.shared.isHeld else { return .microphoneBusy }
+        levelSubscription = engine.$livePeaks.sink { [weak self] peaks in
+            guard let peak = peaks.last else { return }
+            let normalized = min(1.0, max(0.0, Double(peak) / 1024.0))
+            // Gentle perceptual curve so everyday speech visibly drives the halo.
+            self?.onLevel?(min(1.0, sqrt(normalized) * 1.15))
+        }
         await engine.start()
         switch engine.state {
         case .recording: return .recording
-        case .idle: return .cancelled
-        case .error(.microphoneDenied, _): return .microphoneDenied
-        default: return .failed
+        case .idle:
+            levelSubscription = nil
+            return .cancelled
+        case .error(.microphoneDenied, _):
+            levelSubscription = nil
+            return .microphoneDenied
+        default:
+            levelSubscription = nil
+            return .failed
         }
     }
 
     func stop() async -> CaptureRecordingResult {
+        levelSubscription = nil
         await engine.stop()
         defer { engine.cancel() }
         switch engine.state {
@@ -286,6 +419,11 @@ private final class EngineCaptureRecording: CaptureRecording {
         case .error(.tooShort, _): return .tooShort
         default: return .failed
         }
+    }
+
+    func cancel() {
+        levelSubscription = nil
+        engine.cancel()
     }
 }
 

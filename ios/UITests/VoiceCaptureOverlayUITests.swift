@@ -90,4 +90,22 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
         waitForExpectations(timeout: 3)
         XCTAssertEqual(probe(app, "stops"), "1")
     }
+
+    /// Tapping the separated Cancel button discards the live recording without
+    /// triggering the full-screen stop-and-send backdrop.
+    @MainActor
+    func testCancelButtonDiscardsWithoutStopping() {
+        let app = launchCapture("recording")
+        let cover = overlay(app)
+        XCTAssertTrue(cover.waitForExistence(timeout: 10))
+        let cancel = app.buttons["capture.overlay.cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 3))
+        XCTAssertTrue(cancel.isHittable)
+        cancel.tap()
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: cover)
+        waitForExpectations(timeout: 3)
+        XCTAssertEqual(probe(app, "stops"), "0")
+        XCTAssertEqual(probe(app, "overlayCancels"), "1")
+    }
 }

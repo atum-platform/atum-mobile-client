@@ -360,6 +360,23 @@ struct AppRoot: View {
                 AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
                     .ignoresSafeArea()
             }
+            .atumFullScreenCover(item: Binding(
+                get: { model.captureUnavailableNotice },
+                set: { if $0 == nil { model.dismissCaptureUnavailableNotice() } }
+            )) { notice in
+                VoiceCaptureUnavailableOverlay(
+                    design: design,
+                    reason: notice.reason,
+                    onDismiss: { model.dismissCaptureUnavailableNotice() },
+                    onOpenSettings: {
+                        model.dismissCaptureUnavailableNotice()
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                )
+                .atumDesign(design)
+            }
             .atumSheet(item: Binding(
                 get: { model.appOnboarding },
                 set: { if $0 == nil { model.cancelAppOnboarding() } }
@@ -1865,7 +1882,8 @@ struct AppRoot: View {
 
     private var captureOverlayRequest: CaptureOverlayAnchor.Request? {
         guard scenePhase != .background, let controller = model.captureController else { return nil }
-        return .init(state: controller.state, controller: controller, design: design)
+        return .init(state: controller.state, controller: controller, design: design,
+                     exampleAgent: model.captureExampleAgent)
     }
 
     private func routePendingWidget() {
@@ -1932,18 +1950,19 @@ struct AppRoot: View {
 
 }
 
-/// Completion can finish an existing cover. Only an in-flight capture can open one.
+/// Completion can finish an existing cover. An in-flight capture opens one
+/// immediately from `.starting` so the underlying screen never flashes.
 struct CaptureOverlayPresentation {
     private(set) var presentedID: UUID?
 
     mutating func update(_ state: CaptureController.State, isBackground: Bool) {
         guard !isBackground else { end(); return }
         switch state {
-        case let .recording(capture), let .saving(capture):
+        case let .starting(capture), let .recording(capture), let .saving(capture):
             presentedID = capture.id
         case let .completed(capture, _) where capture.id == presentedID:
             break
-        case .idle, .starting, .completed:
+        case .idle, .completed:
             end()
         }
     }
@@ -1958,6 +1977,7 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
         let state: CaptureController.State
         let controller: CaptureController
         let design: LiveDesign
+        let exampleAgent: String?
     }
 
     var request: Request?
@@ -2041,10 +2061,22 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                 .task { presented = true }
                 .atumFullScreenCover(isPresented: $presented) {
                     if let phase = VoiceCaptureOverlay.Phase(request.controller.state) {
-                        VoiceCaptureOverlay(design: request.design, phase: phase, stop: {
-                            guard let id = request.controller.recordingID else { return }
-                            Task { await request.controller.stopAndSend(captureID: id, trigger: .inAppOverlay) }
-                        }, onFinished: onFinished)
+                        VoiceCaptureOverlay(
+                            design: request.design,
+                            phase: phase,
+                            audioLevel: request.controller.audioLevel,
+                            exampleAgent: request.exampleAgent,
+                            stop: {
+                                guard let id = request.controller.recordingID else { return }
+                                Task { await request.controller.stopAndSend(captureID: id, trigger: .inAppOverlay) }
+                            },
+                            cancel: {
+                                guard let id = request.controller.activeCaptureID else { return }
+                                Task { await request.controller.cancel(captureID: id) }
+                            },
+                            onFinished: onFinished
+                        )
+                        .atumDesign(request.design)
                         .interactiveDismissDisabled()
                     }
                 }

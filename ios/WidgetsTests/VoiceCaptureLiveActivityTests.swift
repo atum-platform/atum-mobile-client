@@ -92,5 +92,9 @@ final class VoiceCaptureLiveActivityTests: XCTestCase {
         _ = VoiceCaptureLiveActivity().body
         XCTAssertEqual(AskAtumIntent().target, .askAtum, "Ask Atum opens; it never records or sends")
         XCTAssertFalse(VoiceCaptureToggleIntent().isShortcut, "the control starts capture as a control")
+        XCTAssertEqual(VoiceCaptureToggleIntent.supportedModes, .foreground(.immediate),
+                       "Action Button / Control / Shortcut capture opens Atum immediately into full screen")
+        XCTAssertEqual(VoiceCaptureStopIntent.supportedModes, .background,
+                       "Live Activity stop stays runnable in background")
     }
 }

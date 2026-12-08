@@ -26,6 +26,11 @@ protocol CaptureActivityDriving: AnyObject {
     func start(_ state: CaptureActivityState, onDismissed: @escaping @MainActor () -> Void) throws
     func update(_ state: CaptureActivityState) async
     func end(_ state: CaptureActivityState) async
+    func cancel(_ captureID: UUID) async
+}
+
+extension CaptureActivityDriving {
+    func cancel(_ captureID: UUID) async {}
 }
 
 @MainActor
@@ -66,6 +71,12 @@ final class CaptureActivityDriver: CaptureActivityDriving {
         entry.dismissal.cancel()
         await Self.end(Call(activity: entry.activity, content: content(state)),
                        policy: .after(.now + state.dismissalDelay))
+    }
+
+    func cancel(_ captureID: UUID) async {
+        guard let entry = running.removeValue(forKey: captureID) else { return }
+        entry.dismissal.cancel()
+        await Self.end(Call(activity: entry.activity, content: nil), policy: .immediate)
     }
 
     /// Call at launch before enabling capture, to clear an activity left by a killed recorder.

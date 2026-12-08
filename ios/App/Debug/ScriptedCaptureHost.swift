@@ -78,6 +78,7 @@ final class ScriptedCaptureWorld {
     var overlay: VoiceCaptureOverlay.Phase?
     /// Counters a UI test reads through `capture.scripted.*`.
     private(set) var stops = 0
+    private(set) var overlayCancels = 0
     private(set) var cancels = 0
     private(set) var decisions: [String] = []
     private(set) var openedChat = 0
@@ -202,6 +203,17 @@ final class ScriptedCaptureWorld {
             self?.overlay = .finished(.sent)
         }
     }
+
+    /// The overlay's cancel: discards immediately without stopping or sending.
+    func cancelOverlay() {
+        switch overlay {
+        case .starting, .recording:
+            overlayCancels += 1
+            overlay = nil
+        default:
+            break
+        }
+    }
 }
 
 struct ScriptedCaptureHost: View {
@@ -234,7 +246,10 @@ struct ScriptedCaptureHost: View {
         .atumFullScreenCover(isPresented: Binding(get: { world.overlay != nil },
                                                   set: { if !$0 { world.overlay = nil } })) {
             if let phase = world.overlay {
-                VoiceCaptureOverlay(design: design, phase: phase, stop: { world.stop() },
+                VoiceCaptureOverlay(design: design, phase: phase,
+                                    exampleAgent: world.state.exampleAgent,
+                                    stop: { world.stop() },
+                                    cancel: { world.cancelOverlay() },
                                     onFinished: { world.overlay = nil })
                     .frame(maxWidth: ScriptedCaptureLaunch.width ?? .infinity)
                     .atumDesign(design)
@@ -248,6 +263,7 @@ struct ScriptedCaptureHost: View {
     private var probes: some View {
         HStack(spacing: 0) {
             probe("capture.scripted.stops", world.stops)
+            probe("capture.scripted.overlayCancels", world.overlayCancels)
             probe("capture.scripted.cancels", world.cancels)
             probe("capture.scripted.openedChat", world.openedChat)
             probe("capture.scripted.openedSettings", world.openedSettings)

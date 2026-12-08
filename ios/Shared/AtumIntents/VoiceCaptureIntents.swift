@@ -25,7 +25,7 @@ protocol VoiceCaptureControlling: Sendable {
 
 struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title = LocalizedStringResource("capture.intent.title", table: "CaptureLocalizable")
-    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    static let supportedModes: IntentModes = .foreground(.immediate)
     static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @Parameter(title: "Shortcut", default: false)

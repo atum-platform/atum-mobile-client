@@ -101,6 +101,93 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertEqual(fixture.queued, [id])
     }
 
+    func testForegroundRecordingProceedsWhenLiveActivitiesDisabledOrStartThrows() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        fixture.activity.isEnabled = false
+        let controller = fixture.controller()
+        await controller.toggle(source: .control)
+        let firstID = try XCTUnwrap(controller.recordingID)
+        XCTAssertTrue(fixture.unavailable.isEmpty)
+        XCTAssertTrue(fixture.activity.phases.isEmpty)
+        await controller.stopAndSend(captureID: firstID, trigger: .inAppOverlay)
+        await controller.intakeAccepted(captureID: firstID)
+        XCTAssertEqual(fixture.queued, [firstID])
+        XCTAssertTrue(fixture.activity.phases.isEmpty)
+
+        // When Live Activities are enabled but Activity.request throws, foreground capture still succeeds.
+        fixture.activity.isEnabled = true
+        fixture.activity.failStart = true
+        await controller.toggle(source: .control)
+        let secondID = try XCTUnwrap(controller.recordingID)
+        XCTAssertTrue(fixture.unavailable.isEmpty)
+        await controller.stopAndSend(captureID: secondID, trigger: .inAppOverlay)
+        await controller.intakeAccepted(captureID: secondID)
+        XCTAssertEqual(fixture.queued, [firstID, secondID])
+        XCTAssertTrue(fixture.activity.phases.isEmpty)
+    }
+
+    func testCancelDuringRecordingDiscardsLiveFileAndNeverQueues() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let controller = fixture.controller()
+        await controller.toggle(source: .control)
+        let id = try XCTUnwrap(controller.recordingID)
+        fixture.recorder?.onLevel?(0.65)
+        XCTAssertEqual(controller.audioLevel, 0.65, accuracy: 0.001)
+
+        await controller.cancel(captureID: id)
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(controller.audioLevel, 0)
+        XCTAssertEqual(fixture.recorder?.cancels, 1)
+        XCTAssertEqual(fixture.recorder?.stops, 0)
+        XCTAssertTrue(try fixture.queue.items(owner: fixture.owner).isEmpty)
+        XCTAssertTrue(fixture.queued.isEmpty)
+        XCTAssertEqual(fixture.activity.cancelled, [id])
+        XCTAssertEqual(fixture.haptics, [.started, .cancelled])
+    }
+
+    func testCancelDuringStartingAbortsBeforeRecording() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let gate = StartGate()
+        fixture.startGate = gate
+        let controller = fixture.controller()
+        let toggleTask = Task { await controller.toggle(source: .control) }
+        await gate.waitUntilEntered()
+        let id = try XCTUnwrap(controller.activeCaptureID)
+        XCTAssertNil(controller.recordingID)
+
+        await controller.cancel(captureID: id)
+        await gate.release()
+        await toggleTask.value
+
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertGreaterThanOrEqual(fixture.recorder?.cancels ?? 0, 1)
+        XCTAssertTrue(try fixture.queue.items(owner: fixture.owner).isEmpty)
+        XCTAssertTrue(fixture.queued.isEmpty)
+        XCTAssertEqual(fixture.activity.cancelled, [id])
+    }
+
+    func testUnavailableAccessReportsExactReason() async {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let controller = fixture.controller()
+
+        fixture.access = .signedOut
+        await controller.toggle(source: .control)
+        fixture.access = .needsSetup
+        await controller.toggle(source: .control)
+        fixture.access = .roomUnavailable
+        await controller.toggle(source: .control)
+        fixture.access = .ready(fixture.owner)
+        fixture.microphoneAllowed = false
+        await controller.toggle(source: .control)
+
+        XCTAssertEqual(fixture.unavailable, [.signedOut, .needsSetup, .roomUnavailable, .microphoneDenied])
+        XCTAssertEqual(controller.state, .idle)
+    }
+
     @MainActor
     private final class Fixture {
         let root = captureTestDirectory()
@@ -109,19 +196,26 @@ final class CaptureControllerTests: XCTestCase {
         let activity = FakeActivity()
         lazy var queue = CaptureQueue(root: root)
         lazy var access = CaptureController.Access.ready(owner)
+        var microphoneAllowed = true
         var frames = 48_000
         var queued: [UUID] = []
+        var unavailable: [CaptureController.StartUnavailable] = []
+        var haptics: [CaptureController.HapticEvent] = []
         var recorder: FakeRecorder?
         var systemStop: (@MainActor (StopTrigger) -> Void)?
+        var startGate: StartGate?
 
         func controller(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                         didQueue: @escaping () -> Void = {}) -> CaptureController {
             CaptureController(queue: queue, activity: activity, access: { [unowned self] in self.access },
+                              onUnavailable: { [unowned self] in self.unavailable.append($0) },
                               onQueued: { [unowned self] id, _ in self.queued.append(id); didQueue() },
-                              microphoneAllowed: { true }, sleep: sleep,
+                              microphoneAllowed: { [unowned self] in self.microphoneAllowed },
+                              sleep: sleep,
+                              haptic: { [unowned self] in self.haptics.append($0) },
                               makeRecording: { [unowned self] url, _, stop in
                 self.systemStop = stop
-                let recorder = FakeRecorder(url: url, frames: self.frames)
+                let recorder = FakeRecorder(url: url, frames: self.frames, startGate: self.startGate)
                 self.recorder = recorder
                 return recorder
             })
@@ -133,11 +227,16 @@ final class CaptureControllerTests: XCTestCase {
 
 @MainActor
 private final class FakeActivity: CaptureActivityDriving {
+    struct StartFailure: Error {}
+
     var isEnabled = true
+    var failStart = false
     var phases: [CaptureActivityState.Phase] = []
+    var cancelled: [UUID] = []
     var didEnd: (() -> Void)?
     var onDismissed: (@MainActor () -> Void)?
     func start(_ state: CaptureActivityState, onDismissed: @escaping @MainActor () -> Void) throws {
+        if failStart { throw StartFailure() }
         self.onDismissed = onDismissed
         phases.append(state.phase)
     }
@@ -146,20 +245,28 @@ private final class FakeActivity: CaptureActivityDriving {
         phases.append(state.phase)
         didEnd?()
     }
+    func cancel(_ captureID: UUID) async {
+        cancelled.append(captureID)
+    }
 }
 
 @MainActor
 private final class FakeRecorder: CaptureRecording {
     let url: URL
     let frames: Int
+    let startGate: StartGate?
     var stops = 0
+    var cancels = 0
+    var onLevel: (@MainActor (Double) -> Void)?
 
-    init(url: URL, frames: Int) {
+    init(url: URL, frames: Int, startGate: StartGate? = nil) {
         self.url = url
         self.frames = frames
+        self.startGate = startGate
     }
 
     func start() async -> CaptureRecordingStart {
+        if let startGate { await startGate.enterAndWait() }
         do {
             try writeCaptureCAF(to: url, frames: frames)
             return .recording
@@ -179,6 +286,36 @@ private final class FakeRecorder: CaptureRecording {
         } catch {
             return .failed
         }
+    }
+
+    func cancel() {
+        cancels += 1
+    }
+}
+
+private actor StartGate {
+    private var entered = false
+    private var entryWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func enterAndWait() async {
+        entered = true
+        entryWaiter?.resume()
+        entryWaiter = nil
+        if released { return }
+        await withCheckedContinuation { releaseWaiter = $0 }
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { entryWaiter = $0 }
+    }
+
+    func release() {
+        released = true
+        releaseWaiter?.resume()
+        releaseWaiter = nil
     }
 }
 
