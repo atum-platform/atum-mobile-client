@@ -1250,6 +1250,7 @@ struct AppRoot: View {
                 loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },
                 appBotComposerReadKey: model.appComposerReadKey(roomID: roomID),
                 appBotCatalog: model.appBotCatalogPresentation(),
+                appBotChatChips: model.appBotChatChipsContext(roomID: roomID),
                 onOpenAppBot: { router.open(app: $0) },
                 // A first-party board link stays in Atum (desktop `openMatrixMarkdownLink`):
                 // Team space → that company → Board, and the card.

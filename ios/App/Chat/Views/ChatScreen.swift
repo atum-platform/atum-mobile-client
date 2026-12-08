@@ -54,6 +54,8 @@ struct ChatScreen: View {
     /// Nil: no read.
     var appBotComposerReadKey: AppComposerReadKey? = nil
     var appBotCatalog = AppBotCatalogPresentation.empty
+    /// Bot API 1.3: this app chat's composer chips; nil draws none.
+    var appBotChatChips: AppBotChatChipsContext? = nil
     var onOpenAppBot: @MainActor @Sendable (String) -> Void = { _ in }
     /// A tapped `#atum-board/…` link: Team space → that company → Board (and card).
     var onOpenCompanyBoard: @MainActor (CompanyBoardLinkTarget) -> Void = { _ in }
@@ -358,6 +360,7 @@ struct ChatScreen: View {
             .environment(\.chatLoadMatrixThumbnail, loadMatrixThumbnail)
             .environment(\.appBotPresentation, appBot)
             .environment(\.appBotPresenter, appBotPresenter)
+            .environment(\.appBotChatChips, appBotChatChips)
             .environment(\.appBotNoticeDisplays, appBotNoticeDisplays)
             .environment(\.chatMediaAccess, mediaAccess)
             .environment(\.chatAttachmentsClosedReason,

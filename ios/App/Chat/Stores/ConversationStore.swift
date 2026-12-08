@@ -746,6 +746,25 @@ final class LiveConversationStore: ConversationStore {
         return bot
     }
 
+    /// Bot API 1.3 composer chips: the catalog bot this open, non-thread
+    /// room is a confirmed one-to-one chat with (nil otherwise, and once the
+    /// store is closed). Encryption is judged separately (`roomIsEncrypted`).
+    var chatChipsBotUserID: String? {
+        isClosed ? nil : confirmedOneToOneBotUserID
+    }
+
+    /// Bot API 1.3 starter chips: whether the loaded transcript holds anything I wrote.
+    var hasOwnMessages: Bool {
+        snapshot.rows.contains { $0.item.isOwn }
+    }
+
+    /// Bot API 1.3: the newest loaded row from the confirmed bot; a change
+    /// asks for one coalesced chips read.
+    var latestChatChipsBotRowID: String? {
+        guard let bot = chatChipsBotUserID else { return nil }
+        return snapshot.rows.last { !$0.item.isOwn && $0.item.sender == bot }?.id
+    }
+
     func botReplyRowID(in rows: [ChatRow]) -> String? {
         guard let bot = confirmedOneToOneBotUserID else { return nil }
         return BotAPIRichMessage.replyRowID(
