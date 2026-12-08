@@ -454,6 +454,34 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertFalse(haptics.contains(.cancelled))
     }
 
+    func testHasActiveCaptureAndInFlightOwnerTrackLifecycleStates() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let gate = StartGate()
+        fixture.startGate = gate
+        let controller = fixture.controller()
+
+        XCTAssertFalse(controller.hasActiveCapture)
+        XCTAssertNil(controller.inFlightCaptureOwner)
+
+        let startTask = Task { await controller.toggle(source: .control) }
+        await gate.waitUntilEntered()
+        XCTAssertTrue(controller.hasActiveCapture)
+        XCTAssertEqual(controller.inFlightCaptureOwner, fixture.owner)
+
+        await gate.release()
+        let outcome = await startTask.value
+        XCTAssertEqual(outcome, .started)
+        XCTAssertTrue(controller.hasActiveCapture)
+        XCTAssertEqual(controller.inFlightCaptureOwner, fixture.owner)
+
+        let id = try XCTUnwrap(controller.recordingID)
+        await controller.stopAndSend(captureID: id, trigger: .actionButton)
+        await controller.intakeAccepted(captureID: id)
+        XCTAssertFalse(controller.hasActiveCapture)
+        XCTAssertNil(controller.inFlightCaptureOwner)
+    }
+
     @MainActor
     private final class Fixture {
         let root = captureTestDirectory()

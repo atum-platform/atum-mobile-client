@@ -1,6 +1,7 @@
 import AtumChat
 import Combine
 import Foundation
+import OSLog
 
 public struct VoiceNoteDraft: Sendable {
     public let preview: VoiceNoteFile
@@ -40,6 +41,8 @@ enum VoiceNoteCaptureUpdate {
 
 @MainActor
 public final class VoiceNoteEngine: ObservableObject {
+    private static let logger = Logger(subsystem: "com.atum.mobile", category: "capture")
+
     /// Raw values are the suffixes of the desktop design export's copy keys.
     public enum Failure: String, Equatable, Sendable {
         case microphoneDenied, tooShort, recordFailed, sendFailed, transcriptionUnavailable
@@ -84,6 +87,7 @@ public final class VoiceNoteEngine: ObservableObject {
         }
         guard canStart() else { return }
         guard let token = microphone.acquire() else {
+            Self.logger.error("VoiceNoteEngine.start failed reason=microphone_lease_held")
             state = .error(.recordFailed, draft: nil)
             return
         }
@@ -101,6 +105,7 @@ public final class VoiceNoteEngine: ObservableObject {
             return
         }
         guard allowed else {
+            Self.logger.error("VoiceNoteEngine.start failed reason=microphone_permission_denied")
             releaseMicrophone()
             state = .error(.microphoneDenied, draft: nil)
             return
@@ -113,6 +118,10 @@ public final class VoiceNoteEngine: ObservableObject {
             }
             state = .recording
         } catch {
+            let nsError = error as NSError
+            Self.logger.error(
+                "VoiceNoteEngine.start recorder threw domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+            )
             releaseMicrophone()
             state = .error(.recordFailed, draft: nil)
         }

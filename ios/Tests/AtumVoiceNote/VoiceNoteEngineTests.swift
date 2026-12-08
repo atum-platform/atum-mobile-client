@@ -5,6 +5,24 @@ import XCTest
 
 @MainActor
 final class VoiceNoteEngineTests: XCTestCase {
+    func testRecorderStartThrowReleasesMicrophoneLeaseAndReportsRecordFailed() async {
+        let microphone = MicrophoneLease()
+        let recorder = TestRecorder()
+        recorder.startError = TestError.refused
+        let engine = VoiceNoteEngine(recorder: recorder, microphone: microphone) { _, _ in
+            XCTFail("Unexpected send")
+            return .sent
+        }
+
+        await engine.start()
+        guard case .error(.recordFailed, draft: nil) = engine.state else {
+            return XCTFail("Expected .error(.recordFailed), got \(engine.state)")
+        }
+        XCTAssertEqual(recorder.startCount, 1)
+        XCTAssertEqual(recorder.cancelCount, 1)
+        XCTAssertNotNil(microphone.acquire())
+    }
+
     func testOverlappingPermissionAndStaleTeardownDoNotTouchAnotherOwner() async throws {
         let microphone = MicrophoneLease()
         let recorder = TestRecorder()
@@ -187,6 +205,7 @@ private enum TestError: Error { case refused }
 @MainActor
 private final class TestRecorder: VoiceNoteRecording {
     var allowed = true
+    var startError: (any Error)?
     var onPermission: (() async -> Void)?
     var file: VoiceNoteFile?
     var update: (@MainActor (VoiceNoteCaptureUpdate) -> Void)?
@@ -202,6 +221,7 @@ private final class TestRecorder: VoiceNoteRecording {
 
     func start(update: @escaping @MainActor (VoiceNoteCaptureUpdate) -> Void) throws {
         startCount += 1
+        if let startError { throw startError }
         self.update = update
     }
 

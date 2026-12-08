@@ -20,6 +20,7 @@ public enum VoiceNoteRecordingPolicy: Sendable {
 
 #if os(iOS)
 import AVFoundation
+import OSLog
 import UIKit
 
 public enum VoiceNoteCaptureStop: Sendable {
@@ -44,6 +45,7 @@ public extension VoiceNoteEngine {
 
 @MainActor
 private final class AVVoiceNoteRecorder: NSObject, VoiceNoteRecording, AVAudioRecorderDelegate {
+    private static let logger = Logger(subsystem: "com.atum.mobile", category: "capture")
     private let policy: VoiceNoteRecordingPolicy
     private let onCaptureStop: @MainActor (VoiceNoteCaptureStop) -> Void
     private let session = AVAudioSession.sharedInstance()
@@ -68,22 +70,36 @@ private final class AVVoiceNoteRecorder: NSObject, VoiceNoteRecording, AVAudioRe
 
     func start(update: @escaping @MainActor (VoiceNoteCaptureUpdate) -> Void) throws {
         previousCategory = (session.category, session.mode, session.categoryOptions)
-        try session.setCategory(.record, mode: .measurement, options: [])
-        try session.setActive(true)
+        try configureAndActivateAudioSession()
         let file: VoiceNoteFile
         switch policy {
         case .composer: file = try VoiceNoteFile(extension: "caf")
         case let .capture(url): file = VoiceNoteFile(captureURL: url)
         }
-        let recorder = try AVAudioRecorder(url: file.url, settings: VoiceNoteAudio.captureSettings)
+        let recorder: AVAudioRecorder
+        do {
+            recorder = try AVAudioRecorder(url: file.url, settings: VoiceNoteAudio.captureSettings)
+        } catch {
+            logCaptureFailure("recorder_init", error: error)
+            throw error
+        }
         recorder.delegate = self
         recorder.isMeteringEnabled = true
         if case .capture = policy {
-            guard recorder.prepareToRecord() else { throw VoiceNoteAudioError.invalidAudio }
-            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
-                                                   .posixPermissions: 0o600], ofItemAtPath: file.url.path)
+            guard recorder.prepareToRecord() else {
+                logCaptureFailure("prepare_to_record", error: VoiceNoteAudioError.invalidAudio)
+                throw VoiceNoteAudioError.invalidAudio
+            }
+            do {
+                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
+                                                       .posixPermissions: 0o600], ofItemAtPath: file.url.path)
+            } catch {
+                logCaptureFailure("file_attributes", error: error)
+                throw error
+            }
         }
         guard recorder.record(forDuration: Double(policy.maximumMilliseconds) / 1000) else {
+            logCaptureFailure("record_start", error: VoiceNoteAudioError.invalidAudio)
             throw VoiceNoteAudioError.invalidAudio
         }
         self.recorder = recorder
@@ -97,6 +113,41 @@ private final class AVVoiceNoteRecorder: NSObject, VoiceNoteRecording, AVAudioRe
                 self.sample()
             }
         }
+    }
+
+    private func configureAndActivateAudioSession() throws {
+        switch policy {
+        case .composer:
+            try session.setCategory(.record, mode: .measurement, options: [])
+            try session.setActive(true)
+        case .capture:
+            // Primary: .record + .default + .allowBluetoothHFP supports built-in
+            // and Bluetooth HFP mics without passing playAndRecord-only options.
+            // Fallback: plain .record + .default + [] if HFP route activation fails.
+            do {
+                try session.setCategory(.record, mode: .default, options: [.allowBluetoothHFP])
+                try session.setActive(true)
+            } catch {
+                logCaptureFailure("audio_session_primary", error: error)
+                do {
+                    try session.setCategory(.record, mode: .default, options: [])
+                    try session.setActive(true)
+                } catch let fallbackError {
+                    logCaptureFailure("audio_session_fallback", error: fallbackError)
+                    throw fallbackError
+                }
+            }
+        }
+    }
+
+    private func logCaptureFailure(_ stage: StaticString, error: any Error) {
+        guard case .capture = policy else { return }
+        let nsError = error as NSError
+        let appState = UIApplication.shared.applicationState.rawValue
+        let protectedData = UIApplication.shared.isProtectedDataAvailable
+        Self.logger.error(
+            "AVVoiceNoteRecorder.start failed stage=\(stage, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public) appState=\(appState, privacy: .public) protectedData=\(protectedData, privacy: .public)"
+        )
     }
 
     func stop() {

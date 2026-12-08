@@ -4,6 +4,25 @@ import Security
 
 final class LocalSignOutTests: XCTestCase {
     @MainActor
+    func testNonDestructivePendingJournalAndInstallationFileExistenceChecks() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        XCTAssertFalse(fixture.coordinator.hasPendingJournal)
+        XCTAssertFalse(fixture.marker.hasActiveInstallationFile())
+
+        let installed = try fixture.marker.createForExplicitSignIn(generation: UUID())
+        XCTAssertTrue(fixture.marker.hasActiveInstallationFile())
+        try fixture.marker.remove(installed)
+        XCTAssertFalse(fixture.marker.hasActiveInstallationFile())
+
+        let journal = fixture.value(domain: false, recovery: false)
+        try fixture.journal.save(journal)
+        XCTAssertTrue(fixture.coordinator.hasPendingJournal)
+        try fixture.journal.clear()
+        XCTAssertFalse(fixture.coordinator.hasPendingJournal)
+    }
+
+    @MainActor
     func testConfirmedRecoverySaveReceiptIsStagedAndPurgedWithItsGeneration() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

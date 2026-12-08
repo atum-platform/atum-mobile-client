@@ -160,7 +160,7 @@ public struct OIDCInstallation: Sendable, Equatable {
         } catch { throw OIDCGrantFailure.storageUnavailable }
     }
 
-    func hasActiveInstallationFile() -> Bool {
+    public func hasActiveInstallationFile() -> Bool {
         FileManager.default.fileExists(atPath: file.path)
     }
 

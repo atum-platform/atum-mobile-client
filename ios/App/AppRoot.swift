@@ -1871,7 +1871,7 @@ struct AppRoot: View {
     }
 
     private var captureOverlayRequest: CaptureOverlayAnchor.Request? {
-        guard scenePhase != .background, let controller = model.captureController else { return nil }
+        guard let controller = model.captureController else { return nil }
         switch model.stage {
         case .recoveryRequired, .unavailable:
             return nil
@@ -1981,6 +1981,7 @@ struct CaptureOverlayPresentation {
 
     private(set) var target: Target?
     private var lastRevealToken: UInt64 = 0
+    private var dismissedCaptureID: UUID?
 
     var presentedID: UUID? {
         switch target {
@@ -1991,36 +1992,61 @@ struct CaptureOverlayPresentation {
 
     var isPresented: Bool { target != nil }
 
+    private static func requiresForegroundAttention(_ phase: CaptureActivityState.Phase) -> Bool {
+        switch phase {
+        case .failed, .micBusy:
+            true
+        case .recording, .saving, .sent, .savedOnPhone, .tooShort:
+            false
+        }
+    }
+
     mutating func update(_ state: CaptureController.State,
                          attention: CaptureController.Attention? = nil,
                          revealToken: UInt64 = 0,
                          isBackground: Bool) {
-        guard !isBackground else { end(); return }
+        guard !isBackground else { suspendForBackground(); return }
         let revealed = revealToken != lastRevealToken
         lastRevealToken = revealToken
         switch state {
         case let .starting(capture), let .recording(capture), let .saving(capture):
+            if dismissedCaptureID != capture.id {
+                dismissedCaptureID = nil
+            }
             target = .capture(capture.id)
-        case let .completed(capture, _):
+        case let .completed(capture, phase):
             if case .capture(capture.id) = target {
                 break
             } else if revealed {
+                dismissedCaptureID = nil
+                target = .capture(capture.id)
+            } else if Self.requiresForegroundAttention(phase), dismissedCaptureID != capture.id {
                 target = .capture(capture.id)
             } else if let attention {
                 target = .attention(attention.id)
             } else {
-                end()
+                target = nil
             }
         case .idle:
+            dismissedCaptureID = nil
             if let attention {
                 target = .attention(attention.id)
             } else {
-                end()
+                target = nil
             }
         }
     }
 
-    mutating func end() { target = nil }
+    mutating func suspendForBackground() {
+        target = nil
+    }
+
+    mutating func end() {
+        if case let .capture(id) = target {
+            dismissedCaptureID = id
+        }
+        target = nil
+    }
 }
 
 /// A single scene-local window owns the recorder, in-place setup, and error
@@ -2046,8 +2072,13 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Anchor {
         let view = Anchor()
-        NotificationCenter.default.addObserver(view, selector: #selector(Anchor.sceneDidEnterBackground(_:)),
-                                               name: UIScene.didEnterBackgroundNotification, object: nil)
+        let center = NotificationCenter.default
+        center.addObserver(view, selector: #selector(Anchor.sceneDidEnterBackground(_:)),
+                           name: UIScene.didEnterBackgroundNotification, object: nil)
+        center.addObserver(view, selector: #selector(Anchor.sceneDidReturnToForeground(_:)),
+                           name: UIScene.willEnterForegroundNotification, object: nil)
+        center.addObserver(view, selector: #selector(Anchor.sceneDidReturnToForeground(_:)),
+                           name: UIScene.didActivateNotification, object: nil)
         return view
     }
 
@@ -2057,7 +2088,10 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: Anchor, coordinator: Void) {
-        NotificationCenter.default.removeObserver(view, name: UIScene.didEnterBackgroundNotification, object: nil)
+        let center = NotificationCenter.default
+        center.removeObserver(view, name: UIScene.didEnterBackgroundNotification, object: nil)
+        center.removeObserver(view, name: UIScene.willEnterForegroundNotification, object: nil)
+        center.removeObserver(view, name: UIScene.didActivateNotification, object: nil)
         view.endPresentation()
     }
 
@@ -2076,15 +2110,24 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
         @objc func sceneDidEnterBackground(_ notification: Notification) {
             guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
             // UIKit can background the scene before SwiftUI updates the anchor.
-            endPresentation()
+            suspendPresentation()
         }
 
-        func updatePresentation() {
-            guard let request, let scene = window?.windowScene else { endPresentation(); return }
+        @objc func sceneDidReturnToForeground(_ notification: Notification) {
+            guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
+            // Re-evaluate on both willEnterForeground and didActivate so a SwiftUI
+            // scenePhase vs UIWindowScene.activationState race never strands an
+            // active capture or actionable error overlay unshown.
+            updatePresentation(forceForeground: true)
+        }
+
+        func updatePresentation(forceForeground: Bool = false) {
+            guard let request, let scene = window?.windowScene else { suspendPresentation(); return }
+            let isBackground = forceForeground ? false : (scene.activationState == .background)
             presentation.update(request.controller.state,
                                 attention: request.controller.attention,
                                 revealToken: request.controller.revealToken,
-                                isBackground: scene.activationState == .background)
+                                isBackground: isBackground)
             guard let target = presentation.target else {
                 hideOverlayWindow()
                 return
@@ -2120,6 +2163,11 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
             hostController = host
             overlayWindow = overlay
             overlay.makeKeyAndVisible()
+        }
+
+        func suspendPresentation() {
+            presentation.suspendForBackground()
+            hideOverlayWindow()
         }
 
         func endPresentation() {

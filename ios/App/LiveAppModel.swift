@@ -99,6 +99,7 @@ final class LiveAppModel {
     @ObservationIgnored private let captureActivity = CaptureActivityDriver()
     @ObservationIgnored private var captureRecovery: Task<Void, Never>?
     @ObservationIgnored private var captureSession: LiveCaptureSession?
+    @ObservationIgnored private var lockedCaptureOwner: CaptureQueue.Owner?
     @ObservationIgnored private var captureRegistration: (owner: CaptureQueue.Owner, roomID: String)?
     @ObservationIgnored private var cachedPrimaryCaptureDestination: (owner: CaptureQueue.Owner, destination: CaptureDestination)?
     @ObservationIgnored private var captureWork: Task<Bool, Never>?
@@ -122,10 +123,7 @@ final class LiveAppModel {
         }, initialTarget: { [weak self] in
             self?.selectedCaptureDestination
         }, onUnavailable: { [weak self] in self?.captureUnavailable($0) }, onQueued: { [weak self] id, owner in
-            guard let self, let session = self.captureSession, session.owner == owner else { return }
-            session.captureAwaitingIntake = id
-            LiveCaptureRuntime.scheduleDelivery(at: .now)
-            self.wakeCaptureWork()
+            self?.handleQueuedCapture(id: id, owner: owner)
         })
     }()
 
@@ -1317,6 +1315,8 @@ final class LiveAppModel {
             CaptureRegistrationCache.clear(generation: current.installation.generation)
             RetiredCaptureRoomStore.clear(generation: current.installation.generation)
             CapturePrimaryAssistantCache.clear(generation: current.installation.generation)
+            CaptureOwnerCache.clear()
+            lockedCaptureOwner = nil
             resetRetiredCaptureState()
             VoiceCaptureTranscriptionConsentCache.clear(for: current.runtime.ticket.session.userID)
             replayPendingOIDCRevocations()
@@ -1356,6 +1356,9 @@ final class LiveAppModel {
             ModelNameMemory.clear(accountID: current.runtime.ticket.session.userID)
             modelBootstrapStore.reset(clearDurableCache: true, accountID: current.runtime.ticket.session.userID)
             RetiredCaptureRoomStore.clear(generation: current.installation.generation)
+            CapturePrimaryAssistantCache.clear(generation: current.installation.generation)
+            CaptureOwnerCache.clear()
+            lockedCaptureOwner = nil
             resetRetiredCaptureState()
             clearChatListSnapshot()
             roomCreation.clear()
@@ -1454,6 +1457,8 @@ final class LiveAppModel {
                 CapturePrimaryAssistantCache.clear(generation: installation.generation)
                 recoverySavedStore.clear(installationID: installation.id)
             }
+            CaptureOwnerCache.clear()
+            lockedCaptureOwner = nil
             resetRetiredCaptureState()
             ownerTimeZone.end(clearStoredValue: true)
             clearAssistantLifecycle()
@@ -8078,6 +8083,9 @@ final class LiveAppModel {
                 LiveFlowLog.session(.continuity, outcome: "sign_out_local_resumed",
                                     code: receipt.purgePending ? "purge_pending" : "purged")
                 RetiredCaptureRoomStore.clearAll()
+                CaptureOwnerCache.clear()
+                lockedCaptureOwner = nil
+                retireCaptureWork()
                 bindWidgetPublisher(nil)
                 await shareIntake.clearAccount()
             }
@@ -8095,6 +8103,9 @@ final class LiveAppModel {
         var launchCustody: MatrixSessionKeychain?
         do {
             guard let installation = try marker.load() else {
+                CaptureOwnerCache.clear()
+                lockedCaptureOwner = nil
+                retireCaptureWork()
                 bindWidgetPublisher(nil)
                 await shareIntake.clearAccount()
                 failurePhase = "bootstrap_empty_inventory"
@@ -8456,6 +8467,7 @@ final class LiveAppModel {
         bindWidgetPublisher(current.installation.generation)
         widgetRouter.widgetSessionReady(WidgetSnapshot.generation(for: current.installation.generation))
         stage = .signedIn(fallback)
+        lockedCaptureOwner = nil
         launchFailureOutcome = nil
         renewalRetry = MobileSessionContinuityPolicy.RenewalRetry()
         #if DEBUG
@@ -10688,24 +10700,61 @@ final class LiveAppModel {
         }
     }
 
-    private var captureAccess: CaptureController.Access {
+    var captureAccess: CaptureController.Access {
+        resolveCaptureAccess(
+            aiConsentChoice: { owner in captureAIProviderConsent(for: owner) },
+            transcriptionConsentGranted: { userID, assistantUserID in
+                VoiceCaptureTranscriptionConsentCache.isGranted(
+                    userID: userID,
+                    assistantUserID: assistantUserID
+                )
+            }
+        )
+    }
+
+    func resolveCaptureAccess(
+        aiConsentChoice: (CaptureQueue.Owner) -> AIProviderConsentChoice?,
+        transcriptionConsentGranted: (String, String) -> Bool
+    ) -> CaptureController.Access {
         _ = captureStateRevision
         guard let owner = currentCaptureOwner else { return .signedOut }
         if captureRosterSettledWithoutCloudAssistant { return .roomUnavailable }
         guard let primary = primaryCaptureDestination else { return .needsSetup }
-        guard AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent),
-              VoiceCaptureTranscriptionConsentCache.isGranted(
-                  userID: owner.account.userID,
-                  assistantUserID: primary.assistantUserID
-              ) else {
+        guard AIProviderConsentPolicy.allowsAssistantContent(aiConsentChoice(owner)),
+              transcriptionConsentGranted(owner.account.userID, primary.assistantUserID) else {
             return .needsSetup
         }
         return .ready(owner)
     }
 
+    private func captureAIProviderConsent(for owner: CaptureQueue.Owner) -> AIProviderConsentChoice? {
+        if case .signedIn = stage {
+            return aiProviderConsent
+        }
+        guard stage == .booting, lockedCaptureOwner == owner else { return nil }
+        return aiConsentStore.choice(accountID: owner.account.userID)
+    }
+
+    func handleQueuedCapture(
+        id: UUID,
+        owner: CaptureQueue.Owner,
+        scheduleDelivery: (Date?) -> Void = LiveCaptureRuntime.scheduleDelivery
+    ) {
+        if let session = captureSession, session.owner == owner {
+            session.captureAwaitingIntake = id
+            scheduleDelivery(.now)
+            wakeCaptureWork()
+        } else if currentCaptureOwner == owner {
+            scheduleDelivery(.now)
+        }
+    }
+
     private var currentCaptureOwner: CaptureQueue.Owner? {
-        guard let shareAccount, let ticket = context?.runtime.ticket else { return nil }
-        return .init(account: shareAccount, deviceID: ticket.session.deviceID)
+        if let shareAccount, let ticket = context?.runtime.ticket {
+            return .init(account: shareAccount, deviceID: ticket.session.deviceID)
+        }
+        guard stage == .booting, !signOutInProgress else { return nil }
+        return lockedCaptureOwner
     }
 
     private func captureUnavailable(_ reason: CaptureController.StartUnavailable) {
@@ -10728,6 +10777,7 @@ final class LiveAppModel {
             captureStateRevision &+= 1
             return
         }
+        CaptureOwnerCache.save(owner)
         if cachedPrimaryCaptureDestination?.owner != owner {
             cachedPrimaryCaptureDestination = CapturePrimaryAssistantCache
                 .load(generation: owner.account.generation)
@@ -10786,9 +10836,16 @@ final class LiveAppModel {
         )
         captureSession = LiveCaptureSession(owner: owner, matrix: matrix, intake: intake, room: room,
                                             delivery: delivery, isCurrent: isCurrent)
+        let shouldClearCapture = CaptureSessionContinuity.shouldClearActiveCapture(
+            previousSessionOwner: previous,
+            activeCaptureOwner: captureController?.inFlightCaptureOwner,
+            nextOwner: owner
+        )
         if previous != owner {
-            selectedCaptureAssistantUserID = nil
             resetRetiredCaptureState()
+        }
+        if shouldClearCapture {
+            selectedCaptureAssistantUserID = nil
             captureController?.clearForAccountChange()
         }
         _ = retiredCaptureRoomCache.absorbPersistedConfirmed(
@@ -10806,9 +10863,11 @@ final class LiveAppModel {
             voiceCaptureSettings = makeCaptureSettings(owner: owner)
         }
         captureStateRevision &+= 1
+        wakeCaptureWork()
     }
 
     private func retireCaptureWork() {
+        lockedCaptureOwner = nil
         captureWake?.cancel()
         captureWake = nil
         captureWork?.cancel()
@@ -11201,9 +11260,59 @@ final class LiveAppModel {
     func prepareForCaptureIntent() async {
         if captureController?.recordingID != nil { return }
         await recoverCaptureAtLaunch()
+        if hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: CaptureDeviceLockState.shared.isProtectedDataUnavailableOrLocking,
+            isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
+        ) {
+            return
+        }
+        lockedCaptureOwner = nil
         await bootstrap()
         if let session = captureSession, session.isCurrent() {
             await restoreCaptureAssistantReady(session)
+        }
+    }
+
+    @discardableResult
+    func hydrateLockedColdLaunchCaptureIfEligible(
+        isProtectedDataUnavailableOrLocking: Bool,
+        isProtectedDataAvailable: Bool,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        let hasPendingSignOut = localSignOut?.hasPendingJournal ?? false
+        let cachedOwner = CaptureOwnerCache.load(defaults: defaults)
+        let installation = installationCheckForLockedCapture(isProtectedDataAvailable: isProtectedDataAvailable)
+        guard let owner = CaptureSessionContinuity.validatedLockedColdLaunchOwner(
+            stageIsBooting: stage == .booting,
+            isProtectedDataUnavailableOrLocking: isProtectedDataUnavailableOrLocking,
+            hasPendingLocalSignOut: hasPendingSignOut,
+            cachedOwner: cachedOwner,
+            installation: installation
+        ) else {
+            return false
+        }
+        lockedCaptureOwner = owner
+        cachedPrimaryCaptureDestination = CapturePrimaryAssistantCache
+            .load(generation: owner.account.generation, defaults: defaults)
+            .map { (owner, $0) }
+        captureStateRevision &+= 1
+        Self.captureLog.info("Admitted locked cold-launch capture owner from cache")
+        return true
+    }
+
+    private func installationCheckForLockedCapture(
+        isProtectedDataAvailable: Bool
+    ) -> CaptureSessionContinuity.InstallationCheck {
+        do {
+            if let installation = try marker.load() {
+                return .matched(installation.generation)
+            }
+            return .missing
+        } catch {
+            if !isProtectedDataAvailable {
+                return .unreadableWhileLocked(hasActiveFile: marker.hasActiveInstallationFile())
+            }
+            return .unreadableWhileUnlocked
         }
     }
 
@@ -11236,6 +11345,8 @@ final class LiveAppModel {
         bindCaptureRegistration(nil, owner: owner)
         RetiredCaptureRoomStore.clear(generation: owner.account.generation)
         CapturePrimaryAssistantCache.clear(generation: owner.account.generation)
+        CaptureOwnerCache.clear()
+        lockedCaptureOwner = nil
         resetRetiredCaptureState()
         cachedPrimaryCaptureDestination = nil
         selectedCaptureAssistantUserID = nil
@@ -12381,6 +12492,100 @@ enum CapturePrimaryAssistantCache {
 
     static func clear(generation: UUID, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: key(for: generation))
+    }
+}
+
+/// Non-secret verified capture owner persisted in `UserDefaults.standard`
+/// (`AfterFirstUnlock`) so a locked cold-launch Action Button press can admit
+/// capture without reading `WhenUnlocked` Keychain items or awaiting network auth.
+enum CaptureOwnerCache {
+    static let key = "capture.owner.v1"
+
+    private struct Record: Codable, Equatable {
+        let userID: String
+        let generation: UUID
+        let deviceID: String
+    }
+
+    static func load(defaults: UserDefaults = .standard) -> CaptureQueue.Owner? {
+        guard let data = defaults.data(forKey: key),
+              let record = try? JSONDecoder().decode(Record.self, from: data),
+              !record.userID.isEmpty,
+              !record.deviceID.isEmpty else {
+            return nil
+        }
+        return CaptureQueue.Owner(
+            account: ShareAccount(userID: record.userID, generation: record.generation),
+            deviceID: record.deviceID
+        )
+    }
+
+    static func save(_ owner: CaptureQueue.Owner, defaults: UserDefaults = .standard) {
+        guard !owner.account.userID.isEmpty, !owner.deviceID.isEmpty,
+              let data = try? JSONEncoder().encode(Record(
+                  userID: owner.account.userID,
+                  generation: owner.account.generation,
+                  deviceID: owner.deviceID
+              )) else { return }
+        defaults.set(data, forKey: key)
+    }
+
+    static func clear(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key)
+    }
+}
+
+enum CaptureSessionContinuity {
+    enum InstallationCheck: Equatable {
+        case matched(UUID)
+        case missing
+        case unreadableWhileLocked(hasActiveFile: Bool)
+        case unreadableWhileUnlocked
+    }
+
+    /// Decides whether installing `nextOwner` should clear an in-flight capture.
+    ///
+    /// On a locked cold-launch, recording starts before `captureSession` attaches
+    /// (`previousSessionOwner == nil`). When the phone unlocks and `installCaptureSession`
+    /// attaches for the same owner, returning `false` keeps the recording alive.
+    /// Any owner mismatch always clears.
+    static func shouldClearActiveCapture(
+        previousSessionOwner: CaptureQueue.Owner?,
+        activeCaptureOwner: CaptureQueue.Owner?,
+        nextOwner: CaptureQueue.Owner
+    ) -> Bool {
+        if let previousSessionOwner, previousSessionOwner != nextOwner {
+            return true
+        }
+        if let activeCaptureOwner, activeCaptureOwner != nextOwner {
+            return true
+        }
+        return false
+    }
+
+    /// Validates whether a locked cold-launch may admit `cachedOwner` without
+    /// touching `WhenUnlocked` Keychain items or running blocking network bootstrap.
+    static func validatedLockedColdLaunchOwner(
+        stageIsBooting: Bool,
+        isProtectedDataUnavailableOrLocking: Bool,
+        hasPendingLocalSignOut: Bool,
+        cachedOwner: CaptureQueue.Owner?,
+        installation: InstallationCheck
+    ) -> CaptureQueue.Owner? {
+        guard stageIsBooting,
+              isProtectedDataUnavailableOrLocking,
+              !hasPendingLocalSignOut,
+              let cachedOwner else {
+            return nil
+        }
+        switch installation {
+        case let .matched(generation):
+            return generation == cachedOwner.account.generation ? cachedOwner : nil
+        case let .unreadableWhileLocked(hasActiveFile):
+            return hasActiveFile ? cachedOwner : nil
+        case .missing, .unreadableWhileUnlocked:
+            return nil
+        }
     }
 }
 

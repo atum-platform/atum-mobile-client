@@ -95,6 +95,13 @@ final class CaptureController: VoiceCaptureControlling {
         default: nil
         }
     }
+    var hasActiveCapture: Bool { activeCapture != nil }
+    var inFlightCaptureOwner: CaptureQueue.Owner? {
+        switch state {
+        case let .starting(capture), let .recording(capture), let .saving(capture): capture.owner
+        case .idle, .completed: nil
+        }
+    }
     /// The exact destination committed to the active, saving, or just-completed capture.
     var displayedDestination: CaptureDestination? {
         switch state {
@@ -509,6 +516,10 @@ final class CaptureController: VoiceCaptureControlling {
                                   targetAssistantUserID: target?.assistantUserID,
                                   targetRoomID: target?.roomID)
         } catch {
+            let nsError = error as NSError
+            Self.logger.error(
+                "CaptureController.start queue.begin failed source=\(source.rawValue, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public) appState=\(UIApplication.shared.applicationState.rawValue, privacy: .public) protectedData=\(UIApplication.shared.isProtectedDataAvailable, privacy: .public)"
+            )
             await complete(capture, phase: .failed)
             return .needsAttention
         }
@@ -520,6 +531,10 @@ final class CaptureController: VoiceCaptureControlling {
                 }
                 liveActivityID = capture.id
             } catch {
+                let nsError = error as NSError
+                Self.logger.error(
+                    "CaptureController.start LiveActivity failed source=\(source.rawValue, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public) appState=\(UIApplication.shared.applicationState.rawValue, privacy: .public) protectedData=\(UIApplication.shared.isProtectedDataAvailable, privacy: .public)"
+                )
                 try? queue.discardLive(capture.id)
                 state = .idle
                 return reportUnavailable(.activityStartFailed, source: source)
@@ -533,7 +548,10 @@ final class CaptureController: VoiceCaptureControlling {
                 }
                 liveActivityID = capture.id
             } catch {
-                Self.logger.debug("Live Activity start skipped for in-app capture")
+                let nsError = error as NSError
+                Self.logger.debug(
+                    "Live Activity start skipped for in-app capture domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+                )
             }
         }
 
@@ -569,12 +587,18 @@ final class CaptureController: VoiceCaptureControlling {
             }
             return .started
         case .microphoneBusy:
+            Self.logger.error(
+                "CaptureController.start failed outcome=microphoneBusy source=\(source.rawValue, privacy: .public) appState=\(UIApplication.shared.applicationState.rawValue, privacy: .public) protectedData=\(UIApplication.shared.isProtectedDataAvailable, privacy: .public)"
+            )
             self.recorder = nil
             recorder.onLevel = nil
             try? queue.discardLive(current.id)
             await complete(current, phase: .micBusy)
             return .needsAttention
         case .microphoneDenied:
+            Self.logger.error(
+                "CaptureController.start failed outcome=microphoneDenied source=\(source.rawValue, privacy: .public) appState=\(UIApplication.shared.applicationState.rawValue, privacy: .public) protectedData=\(UIApplication.shared.isProtectedDataAvailable, privacy: .public)"
+            )
             self.recorder = nil
             recorder.onLevel = nil
             try? queue.discardLive(current.id)
@@ -585,6 +609,10 @@ final class CaptureController: VoiceCaptureControlling {
             }
             return reportUnavailable(.microphoneDenied, source: source)
         case .cancelled, .failed:
+            let outcomeLabel = startResult == .cancelled ? "cancelled" : "failed"
+            Self.logger.error(
+                "CaptureController.start failed outcome=\(outcomeLabel, privacy: .public) source=\(source.rawValue, privacy: .public) appState=\(UIApplication.shared.applicationState.rawValue, privacy: .public) protectedData=\(UIApplication.shared.isProtectedDataAvailable, privacy: .public)"
+            )
             self.recorder = nil
             recorder.onLevel = nil
             try? queue.discardLive(current.id)
@@ -594,6 +622,9 @@ final class CaptureController: VoiceCaptureControlling {
     }
 
     private func reportUnavailable(_ reason: StartUnavailable, source: CaptureSource) -> VoiceCaptureToggleOutcome {
+        Self.logger.error(
+            "CaptureController unavailable reason=\(String(describing: reason), privacy: .public) source=\(source.rawValue, privacy: .public) appState=\(UIApplication.shared.applicationState.rawValue, privacy: .public) protectedData=\(UIApplication.shared.isProtectedDataAvailable, privacy: .public)"
+        )
         lastCaptureSource = source
         attention = Attention(reason: reason, source: source)
         onUnavailable(reason)

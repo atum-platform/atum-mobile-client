@@ -29,13 +29,21 @@ enum VoiceCaptureToggleOutcome: Equatable, Sendable {
 }
 
 /// Decides whether `VoiceCaptureToggleIntent` should continue into the
-/// foreground app UI after toggling capture.
+/// foreground app UI before starting or after toggling capture.
 ///
 /// On a locked (or locking) phone (`isUnlocked == false`), continuing in
-/// foreground on either `.started` or `.needsAttention` would trigger a
-/// Face ID / passcode unlock prompt instead of staying quiet on the Lock
-/// Screen. Both outcomes therefore require `isUnlocked && canContinueInForeground`.
+/// foreground would trigger a Face ID / passcode unlock prompt instead of
+/// staying quiet on the Lock Screen. Both foreground checks therefore require
+/// `isUnlocked && canContinueInForeground`.
 enum VoiceCaptureForegroundPolicy {
+    static func shouldContinueInForegroundBeforeStart(
+        hasActiveCapture: Bool,
+        isUnlocked: Bool,
+        canContinueInForeground: Bool
+    ) -> Bool {
+        !hasActiveCapture && isUnlocked && canContinueInForeground
+    }
+
     static func shouldContinueInForeground(
         outcome: VoiceCaptureToggleOutcome,
         isUnlocked: Bool,
@@ -128,8 +136,13 @@ final class CaptureDeviceLockState: NSObject {
 #endif
 
 protocol VoiceCaptureControlling: Sendable {
+    @MainActor var hasActiveCapture: Bool { get }
     @MainActor @discardableResult func toggle(source: CaptureSource) async -> VoiceCaptureToggleOutcome
     @MainActor func stopAndSend(captureID: UUID, trigger: StopTrigger) async
+}
+
+extension VoiceCaptureControlling {
+    @MainActor var hasActiveCapture: Bool { false }
 }
 
 struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
@@ -154,22 +167,52 @@ struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
 
     @MainActor func perform() async throws -> some IntentResult {
         #if !ATUM_WIDGET_EXTENSION
-        captureIntentLog.info("VoiceCaptureToggleIntent.perform")
         #if canImport(UIKit)
         CaptureDeviceLockState.shared.startObserving()
-        #endif
-        let outcome = await controller.toggle(source: isShortcut ? .shortcut : .control)
-        #if canImport(UIKit)
-        let isUnlocked = UIApplication.shared.isProtectedDataAvailable && !CaptureDeviceLockState.shared.isLocking
+        let isUnlocked = CaptureDeviceLockState.shared.isUnlocked
         #else
         let isUnlocked = true
         #endif
-        if VoiceCaptureForegroundPolicy.shouldContinueInForeground(
-            outcome: outcome,
+        let hasActiveCapture = controller.hasActiveCapture
+        let canContinueBeforeStart = systemContext.currentMode.canContinueInForeground
+        captureIntentLog.info(
+            "VoiceCaptureToggleIntent.perform unlocked=\(isUnlocked, privacy: .public) active=\(hasActiveCapture, privacy: .public) canContinue=\(canContinueBeforeStart, privacy: .public)"
+        )
+        var continuedInForeground = false
+        if VoiceCaptureForegroundPolicy.shouldContinueInForegroundBeforeStart(
+            hasActiveCapture: hasActiveCapture,
             isUnlocked: isUnlocked,
+            canContinueInForeground: canContinueBeforeStart
+        ) {
+            do {
+                try await continueInForeground(alwaysConfirm: false)
+                continuedInForeground = true
+            } catch {
+                let nsError = error as NSError
+                captureIntentLog.error(
+                    "VoiceCaptureToggleIntent pre-start continueInForeground failed domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+                )
+            }
+        }
+        let outcome = await controller.toggle(source: isShortcut ? .shortcut : .control)
+        #if canImport(UIKit)
+        let isUnlockedAfterToggle = CaptureDeviceLockState.shared.isUnlocked
+        #else
+        let isUnlockedAfterToggle = true
+        #endif
+        if !continuedInForeground && VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: outcome,
+            isUnlocked: isUnlockedAfterToggle,
             canContinueInForeground: systemContext.currentMode.canContinueInForeground
         ) {
-            try? await continueInForeground(alwaysConfirm: false)
+            do {
+                try await continueInForeground(alwaysConfirm: false)
+            } catch {
+                let nsError = error as NSError
+                captureIntentLog.error(
+                    "VoiceCaptureToggleIntent post-toggle continueInForeground failed domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+                )
+            }
         }
         #endif
         return .result()

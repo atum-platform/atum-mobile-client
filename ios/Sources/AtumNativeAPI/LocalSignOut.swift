@@ -108,6 +108,12 @@ public final class LocalSignOutCoordinator {
         }
     }
 
+    /// Non-destructive check for a pending local sign-out journal file. Safe
+    /// to query while the device is locked because it only tests file existence.
+    public var hasPendingJournal: Bool {
+        journalStore.hasFile
+    }
+
     /// Called before bootstrap. An interrupted user-authorized sign-out is
     /// completed; active credentials are never silently reactivated.
     public func resumePending() throws -> LocalSignOutReceipt? {
@@ -510,6 +516,10 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
 struct LocalSignOutJournalStore {
     let directory: URL
     private var file: URL { directory.appendingPathComponent("transaction-v1.json") }
+
+    var hasFile: Bool {
+        FileManager.default.fileExists(atPath: file.path)
+    }
 
     func load(ignoringCorruptContents: Bool = false) throws -> LocalSignOutJournal? {
         let data: Data
