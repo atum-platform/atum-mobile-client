@@ -112,7 +112,7 @@ launches and notifies the same way.
 
 ## Tests
 
-- **`ios/Tests/AtumChat/BotAPIRichMessageTests.swift` (27 tests).**
+- **`ios/Tests/AtumChat/BotAPIRichMessageTests.swift` (24 tests).**
   - **Shared vectors.** Every `reader_vectors` case in the shared
     `Tests/AtumChat/Fixtures/bot-api-rich-v1.json` is checked against its golden render model, both
     directly and through the app parser.
@@ -134,11 +134,26 @@ launches and notifies the same way.
 
 ## Verification
 
-See the commit message and the coordinator report for exact commands and counts. The summary:
+- **Swift tests:** `swift test --package-path ios -j 2` exited 0 with 2,827 tests and 0 failures:
+  AtumDesign 1,546, AtumChat 1,194, Drive 51, VoiceNote 20 and Telemetry 16.
+- **Simulator build:** this `xcodebuild` command reached `** TEST BUILD SUCCEEDED **` and exited 0:
 
-- **Swift tests.** `swift test --package-path ios -j 2` passed with 0 failures.
-- **Lint and project.** `python3 scripts/design_lint.py` is OK. `project.pbxproj` gains only the new
-  view file, as XcodeGen generates it. The worktree-named `LICENSE` group churn was reverted.
+  ```sh
+  xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile -configuration Debug \
+    -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+    CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build-for-testing
+  ```
+
+  It compiled the app, its embedded `AtumNotifications` extension and `AtumMobileTests`. No
+  simulator runtime is installed on this MacBook Air, so no tests were run.
+- **Not built here:** the `AtumNotificationsTests` bundle (scheme `AtumNotifications`). Disk fell
+  to 840 MiB after the app build, so it was skipped. Its three new tests passed only
+  `swiftc -swift-version 6 -parse`. Hosted lane-check should run `AtumNotifications:AtumNotificationsTests`.
+- **Lint and project:**
+  - `python3 scripts/design_lint.py` is OK, with no new findings over the baseline.
+  - `git diff --check` is clean.
+  - `project.pbxproj` gains only the new view file's four entries, as XcodeGen 2.46.0 generates
+    them. The worktree-named `LICENSE` group churn from `xcodegen generate` was not kept.
 
 ## Risks and follow-ups
 
