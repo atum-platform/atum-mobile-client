@@ -63,12 +63,21 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         // (interactive swipe-back included). The bar sits behind the
         // keyboard, and content scrolls beneath its Liquid Glass.
         //
-        // The tabs are drawn in `slots` order, the same list that pins the
-        // `phone.tab.*` identifiers and finds the hero's index, so the bar,
-        // the identifiers and the refusal can never disagree.
+        // The tabs are declared statically in `slots` order (matching
+        // `RootTabSlot.slotOrder`), rather than through `ForEach`, so iOS 26
+        // preserves each tab's `NavigationStack` identity and tab-bar
+        // visibility across tab switches.
         TabView(selection: selection) {
-            ForEach(slots, id: \.self) { slot in
-                slotTab(slot)
+            tab(.home) { NavigationStack(path: $router.homePath) { home() } }
+            tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
+            if !teamSpaceGate.isHidden, onVoiceCapture != nil {
+                voiceHeroTab()
+            }
+            tab(.store) { NavigationStack(path: $router.storePath) { store() } }
+            if !teamSpaceGate.isHidden {
+                tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
+            } else if onVoiceCapture != nil {
+                voiceHeroTab()
             }
         }
         .atumDesign(design)
@@ -128,24 +137,23 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         voiceHeroTap.fire(onVoiceCapture)
     }
 
-    /// What `TabBarItemIdentifiers` pins and refuses, from `slots`.
+    /// Whether the currently selected tab has a pushed chat route that must
+    /// hide the root tab bar (and voice hero).
+    private var activeTabHidesBar: Bool {
+        switch router.selectedTab {
+        case .home: !router.homePath.isEmpty
+        case .teamSpace: !router.teamSpacePath.isEmpty
+        case .drive, .store: false
+        }
+    }
+
+    /// What `TabBarItemIdentifiers` pins, refuses and syncs, from `slots`.
     private var barBridge: TabBarItemIdentifiers {
         let slots = slots
         return TabBarItemIdentifiers(identifiers: slots.map { "phone.tab." + $0.identifier },
                                      voiceHeroIndex: slots.firstIndex(of: .voiceCapture),
+                                     hidesTabBar: activeTabHidesBar,
                                      onVoiceHero: fireVoiceCapture)
-    }
-
-    @TabContentBuilder<RootTabSlot>
-    private func slotTab(_ slot: RootTabSlot) -> some TabContent<RootTabSlot> {
-        switch slot {
-        case .destination(.home): tab(.home) { NavigationStack(path: $router.homePath) { home() } }
-        case .destination(.drive): tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
-        case .destination(.store): tab(.store) { NavigationStack(path: $router.storePath) { store() } }
-        case .destination(.teamSpace):
-            tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
-        case .voiceCapture: voiceHeroTab()
-        }
     }
 
     /// The hero (plan Part 2): a plain system tab, so the bar stays wholly
@@ -370,6 +378,7 @@ enum PhoneTabCopy {
 private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
     let identifiers: [String]
     var voiceHeroIndex: Int?
+    var hidesTabBar = false
     var onVoiceHero: @MainActor () -> Void = {}
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
@@ -377,6 +386,7 @@ private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.identifiers = identifiers
         controller.voiceHeroIndex = voiceHeroIndex
+        controller.hidesTabBar = hidesTabBar
         controller.onVoiceHero = onVoiceHero
         // After SwiftUI has applied this pass's tab item changes.
         DispatchQueue.main.async { controller.apply() }
@@ -385,6 +395,7 @@ private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
     final class Controller: UIViewController {
         var identifiers: [String] = []
         var voiceHeroIndex: Int?
+        var hidesTabBar = false
         var onVoiceHero: @MainActor () -> Void = {}
 
         override func loadView() {
@@ -407,6 +418,9 @@ private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
             guard let tabBarController else { return }
             VoiceHeroTabBarDelegate.install(on: tabBarController, slotCount: identifiers.count,
                                             heroIndex: voiceHeroIndex, action: onVoiceHero)
+            if isInSelectedTab(of: tabBarController) {
+                TabBarVisibilityFallback.sync(on: tabBarController, hidesTabBar: hidesTabBar)
+            }
             guard let items = tabBarController.tabBar.items, items.count == identifiers.count else { return }
             for (index, (item, identifier)) in zip(items, identifiers).enumerated() {
                 if item.accessibilityIdentifier != identifier {
@@ -417,9 +431,46 @@ private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
                 // them; the bar may still count it as a tab ("3 of 5"),
                 // which the plan accepts (Part 2.4).
                 if index == voiceHeroIndex {
-                    item.accessibilityTraits = item.accessibilityTraits.union(.button).subtracting(.selected)
+                    let desired = item.accessibilityTraits.union(.button).subtracting(.selected)
+                    if item.accessibilityTraits != desired {
+                        item.accessibilityTraits = desired
+                    }
                 }
             }
+        }
+
+        private func isInSelectedTab(of tabBarController: UITabBarController) -> Bool {
+            guard let selected = tabBarController.selectedViewController else { return false }
+            var current: UIViewController? = self
+            while let controller = current {
+                if controller === selected { return true }
+                current = controller.parent
+            }
+            return false
+        }
+    }
+}
+
+/// iOS 26.2 fallback for pushed chats whose `.toolbarVisibility(.hidden, for: .tabBar)`
+/// stops hiding the root bar after a tab switch (`Home -> Team Space -> Home -> chat`).
+/// Only intervenes when the bar is still visible on a pushed chat, and only unhides when
+/// this fallback hid it, so independent hidden states (such as Home search) stay intact.
+@MainActor
+private enum TabBarVisibilityFallback {
+    private static var key: UInt8 = 0
+
+    static func sync(on controller: UITabBarController, hidesTabBar: Bool) {
+        let forced = (objc_getAssociatedObject(controller, &key) as? NSNumber)?.boolValue ?? false
+        if hidesTabBar {
+            let alreadyHidden = controller.isTabBarHidden
+                || controller.tabBar.isHidden
+                || controller.tabBar.alpha < 0.01
+            guard !alreadyHidden else { return }
+            objc_setAssociatedObject(controller, &key, NSNumber(value: true), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            controller.setTabBarHidden(true, animated: false)
+        } else if forced {
+            objc_setAssociatedObject(controller, &key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            controller.setTabBarHidden(false, animated: false)
         }
     }
 }
