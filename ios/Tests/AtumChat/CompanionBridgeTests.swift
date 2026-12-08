@@ -204,7 +204,23 @@ final class CompanionBridgeTests: XCTestCase {
         XCTAssertFalse(Policy.hasCompletedFirstReply([ChatItem](), agent: F.agent), "an empty chat")
         XCTAssertFalse(Policy.hasCompletedFirstReply([answer], agent: F.agent), "a greeting, no question")
         XCTAssertFalse(Policy.hasCompletedFirstReply([question], agent: F.agent), "no answer yet")
+        let greeting = F.text("g", from: F.agent)
+        XCTAssertFalse(Policy.hasCompletedFirstReply([greeting, question], agent: F.agent),
+                       "greeting before unanswered user message is not a completed reply")
+        var sendingQuestion = F.mine("sq")
+        sendingQuestion.delivery = .sending()
+        XCTAssertFalse(Policy.hasCompletedFirstReply([sendingQuestion, F.text("a2", from: F.agent)], agent: F.agent),
+                       "unsettled sending message does not satisfy first win")
+        var failedQuestion = F.mine("fq")
+        failedQuestion.delivery = .failed(isRecoverable: true)
+        XCTAssertFalse(Policy.hasCompletedFirstReply([failedQuestion, F.text("a3", from: F.agent)], agent: F.agent),
+                       "failed user message does not satisfy first win")
+        let replyToGreeting = F.text("ag", from: F.agent, replyTo: "$g")
+        XCTAssertFalse(Policy.hasCompletedFirstReply([greeting, question, replyToGreeting], agent: F.agent),
+                       "reply linked to greeting instead of own message does not count")
         XCTAssertTrue(Policy.hasCompletedFirstReply([question, answer], agent: F.agent))
+        XCTAssertTrue(Policy.hasCompletedFirstReply([greeting, question, F.text("a4", from: F.agent)], agent: F.agent),
+                      "plain chronological reply after settled user message counts")
         XCTAssertFalse(Policy.hasCompletedFirstReply([question, answer], agent: nil))
         XCTAssertFalse(Policy.hasCompletedFirstReply([question, F.text("a", from: F.other)], agent: F.agent),
                        "another sender")

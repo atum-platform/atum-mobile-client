@@ -25,8 +25,13 @@ public enum MacPairingPresence: Equatable, Sendable {
         public var accountConnectionsDegraded: Bool
         public var chatGPTEnabled: Bool
         public var chatGPTState: PhoneModelPickerReadState?
+        public var chatGPTDegraded: Bool
         public var planMachines: [AccountPlan: [WorkPlanMachine]]
         public var planMachineStates: [AccountPlan: PhoneModelPickerReadState]
+        public var planMachinesDegraded: Bool
+        public var expectedPlans: Set<AccountPlan>
+        public var readsInFlight: Bool
+        public var isOffline: Bool
         /// Some assistant's home or plan machines name a Mac.
         public var agentOnMac: Bool
 
@@ -36,8 +41,13 @@ public enum MacPairingPresence: Equatable, Sendable {
                     accountConnectionsDegraded: Bool = false,
                     chatGPTEnabled: Bool = false,
                     chatGPTState: PhoneModelPickerReadState? = nil,
+                    chatGPTDegraded: Bool = false,
                     planMachines: [AccountPlan: [WorkPlanMachine]] = [:],
                     planMachineStates: [AccountPlan: PhoneModelPickerReadState] = [:],
+                    planMachinesDegraded: Bool = false,
+                    expectedPlans: Set<AccountPlan> = [],
+                    readsInFlight: Bool = false,
+                    isOffline: Bool = false,
                     agentOnMac: Bool = false) {
             self.scopeCurrent = scopeCurrent
             self.accountConnections = accountConnections
@@ -45,8 +55,13 @@ public enum MacPairingPresence: Equatable, Sendable {
             self.accountConnectionsDegraded = accountConnectionsDegraded
             self.chatGPTEnabled = chatGPTEnabled
             self.chatGPTState = chatGPTState
+            self.chatGPTDegraded = chatGPTDegraded
             self.planMachines = planMachines
             self.planMachineStates = planMachineStates
+            self.planMachinesDegraded = planMachinesDegraded
+            self.expectedPlans = expectedPlans
+            self.readsInFlight = readsInFlight
+            self.isOffline = isOffline
             self.agentOnMac = agentOnMac
         }
     }
@@ -62,10 +77,19 @@ public enum MacPairingPresence: Equatable, Sendable {
             return .paired
         }
         let unsettled: (PhoneModelPickerReadState) -> Bool = { $0 == .loading || $0 == .failed }
-        guard inputs.accountConnectionsState == .ready, inputs.accountConnections != nil,
+        let missingExpectedPlan = inputs.expectedPlans.contains { plan in
+            guard let state = inputs.planMachineStates[plan] else { return true }
+            return unsettled(state)
+        }
+        guard !inputs.isOffline,
+              !inputs.readsInFlight,
+              inputs.accountConnectionsState == .ready, inputs.accountConnections != nil,
               !inputs.accountConnectionsDegraded,
+              !inputs.chatGPTDegraded,
+              !inputs.planMachinesDegraded,
               let chatGPTState = inputs.chatGPTState, !unsettled(chatGPTState),
-              !inputs.planMachineStates.values.contains(where: unsettled)
+              !inputs.planMachineStates.values.contains(where: unsettled),
+              !missingExpectedPlan
         else { return .unknown }
         return .confirmedNone
     }
@@ -74,12 +98,21 @@ public enum MacPairingPresence: Equatable, Sendable {
 @available(macOS 14.0, *)
 public extension LiveModelBootstrapStore {
     /// The resolver's facts from this store's live, account-scoped state.
-    var macPairingInputs: MacPairingPresence.Inputs {
+    func macPairingInputs(isOffline offlineOverride: Bool = false) -> MacPairingPresence.Inputs {
         guard accountID != nil, isBoundScopeCurrent else { return .init(scopeCurrent: false) }
         let account = accountState.value
         let agentOnMac = entries.values.contains { entry in
             entry.homePlacementSummary?.deviceServiceID != nil
                 || entry.planMachines.values.contains { !$0.isEmpty }
+        }
+        let entryPlanMachinesDegraded = entries.values.contains { entry in
+            entry.degradedDomains.contains { domain in
+                if case .planMachines = domain { return true }
+                return false
+            }
+        }
+        let entryPlanMachinesUnsettled = entries.values.contains { entry in
+            entry.planMachineStates.values.contains { $0 == .loading || $0 == .failed }
         }
         return .init(scopeCurrent: true,
                      accountConnections: account?.accountConnections,
@@ -87,14 +120,25 @@ public extension LiveModelBootstrapStore {
                      accountConnectionsDegraded: accountState.degradedSources.contains(.accountConnections),
                      chatGPTEnabled: account?.chatGPT?.state == .enabled,
                      chatGPTState: account?.chatGPTState,
+                     chatGPTDegraded: accountState.degradedSources.contains(.chatGPT),
                      planMachines: accountPlanMachines,
                      planMachineStates: accountPlanMachineStates,
+                     planMachinesDegraded: !degradedAccountPlans.isEmpty || entryPlanMachinesDegraded,
+                     expectedPlans: isWorkReadsAllowed ? Set(AccountPlan.allCases) : [],
+                     readsInFlight: isPairingReadInFlight || entryPlanMachinesUnsettled,
+                     isOffline: isOffline || offlineOverride,
                      agentOnMac: agentOnMac)
     }
+
+    var macPairingInputs: MacPairingPresence.Inputs { macPairingInputs(isOffline: false) }
 
     /// Observable: reading it in a view body redraws when a Mac pairs, the
     /// account read settles or the account changes.
     var macPairingPresence: MacPairingPresence { MacPairingPresence.resolve(macPairingInputs) }
+
+    func macPairingPresence(isOffline: Bool) -> MacPairingPresence {
+        MacPairingPresence.resolve(macPairingInputs(isOffline: isOffline))
+    }
 
     /// A routine can run without a Mac: a Mac is linked, or OpenCode Go is
     /// connected in the cloud. The routines bridge shows only when this is

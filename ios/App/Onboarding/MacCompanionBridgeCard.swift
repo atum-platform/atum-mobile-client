@@ -62,7 +62,11 @@ struct MacCompanionBridgeCard: View {
     let surface: MacCompanionBridgeSurface
     /// Not now; nil draws none.
     var dismiss: (() -> Void)? = nil
-    /// The person shared or copied the link (Surface 4 retires on it).
+    /// Custom native share sheet trigger owned by an enclosing view (Surface 4
+    /// keeps the sheet alive independently of card retirement). When nil, uses
+    /// SwiftUI's native `ShareLink` directly.
+    var onShare: (() -> Void)? = nil
+    /// The person copied the link (Surface 4 retires on it).
     var onHandedOff: (() -> Void)? = nil
     /// Inside a `List` row: no outer margins, the row draws the inset.
     var inList = false
@@ -89,7 +93,8 @@ struct MacCompanionBridgeCard: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(surface.identifier + ".body")
-            MacCompanionBridgeActions(design: design, surface: surface, dismiss: dismiss, onHandedOff: onHandedOff)
+            MacCompanionBridgeActions(design: design, surface: surface, dismiss: dismiss,
+                                      onShare: onShare, onHandedOff: onHandedOff)
         }
         .padding(kit.space(.s4))
         .frame(maxWidth: .infinity)
@@ -111,38 +116,43 @@ struct MacCompanionBridgeActions: View {
     let design: LiveDesign
     let surface: MacCompanionBridgeSurface
     var dismiss: (() -> Void)? = nil
+    var onShare: (() -> Void)? = nil
     var onHandedOff: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
-    @State private var shared = false
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
 
     var body: some View {
         VStack(spacing: kit.space(.s1)) {
+            shareControl
+                .buttonStyle(AtumPrimaryButtonStyle(atum: atum, scheme: scheme))
+                .accessibilityLabel(CompanionBridgeText.text(design, .a11ySendMacLinkLabel))
+                .accessibilityHint(CompanionBridgeText.text(design, .a11ySendMacLinkHint))
+                .accessibilityIdentifier(surface.identifier + ".share")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: kit.space(.s4)) { quietButtons }
+                VStack(spacing: 0) { quietButtons }
+            }
+        }
+    }
+
+    @ViewBuilder private var shareControl: some View {
+        if let onShare {
+            Button(action: onShare) {
+                Text(CompanionBridgeText.text(design, .sendMacLink))
+                    .frame(maxWidth: .infinity)
+            }
+        } else {
             ShareLink(item: CompanionBridgePendingCopy.downloadURL,
                       subject: Text(CompanionBridgeText.text(design, .shareSubject)),
                       message: Text(CompanionBridgeText.text(design, .shareMessage))) {
                 Text(CompanionBridgeText.text(design, .sendMacLink))
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(AtumPrimaryButtonStyle(atum: atum, scheme: scheme))
-            // The sheet presents from this card, so the card stays while it is
-            // up; a hand-off by share counts once the card leaves.
-            .simultaneousGesture(TapGesture().onEnded { shared = true })
-            .accessibilityLabel(CompanionBridgeText.text(design, .a11ySendMacLinkLabel))
-            .accessibilityHint(CompanionBridgeText.text(design, .a11ySendMacLinkHint))
-            .accessibilityIdentifier(surface.identifier + ".share")
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: kit.space(.s4)) { quietButtons }
-                VStack(spacing: 0) { quietButtons }
-            }
-        }
-        .onDisappear {
-            if shared { onHandedOff?() }
         }
     }
 
@@ -178,5 +188,53 @@ struct MacCompanionBridgeActions: View {
             withMotion(.quick, reduceMotion: reduceMotion) { copied = false }
             onHandedOff?()
         }
+    }
+}
+
+/// Native iOS share sheet hosted by an enclosing view (`ChatScreen`) so Surface
+/// 4 can retire cleanly the moment sharing finishes, without closing the share
+/// sheet underneath the user or relying on gestures VoiceOver skips.
+struct MacCompanionShareSheet: UIViewControllerRepresentable {
+    let subject: String
+    let message: String
+    let url: URL
+    let onComplete: @MainActor @Sendable (Bool) -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let source = MacCompanionShareItemSource(url: url, subject: subject, message: message)
+        let controller = UIActivityViewController(activityItems: [source], applicationActivities: nil)
+        let finish = onComplete
+        controller.completionWithItemsHandler = { _, completed, _, _ in
+            Task { @MainActor in finish(completed) }
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+private final class MacCompanionShareItemSource: NSObject, UIActivityItemSource {
+    let url: URL
+    let subject: String
+    let message: String
+
+    init(url: URL, subject: String, message: String) {
+        self.url = url
+        self.subject = subject
+        self.message = message
+    }
+
+    func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any {
+        url
+    }
+
+    func activityViewController(_ activityViewController: UIActivityViewController,
+                                itemForActivityType activityType: UIActivity.ActivityType?) -> Any? {
+        "\(message)\n\(url.absoluteString)"
+    }
+
+    func activityViewController(_ activityViewController: UIActivityViewController,
+                                subjectForActivityType activityType: UIActivity.ActivityType?) -> String {
+        subject
     }
 }

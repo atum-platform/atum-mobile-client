@@ -121,6 +121,7 @@ struct ChatScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.showsConnectionGlyph) private var showsConnectionGlyph
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.protonTopUp) private var protonTopUp
     @State private var links = ChatLinkRouter()
     @State private var chrome = ChatChrome()
     @State private var haptics = ChatHaptics()
@@ -143,6 +144,12 @@ struct ChatScreen: View {
     /// Bridge latches retired while this chat is open, so the card leaves at
     /// once (the durable latch is `MacCompanionBridgeLatch`).
     @State private var retiredBridges: Set<String> = []
+    /// Event ID of the Work consent notice whose card finished checking/showing
+    /// and reached `.gone`, freeing the single composer card slot.
+    @State private var workConsentGoneEventID: String?
+    /// Native share sheet hosted at the ChatScreen level so Surface 4 can
+    /// retire immediately once sharing completes without tearing down the sheet.
+    @State private var macCompanionSharePresented = false
 
     var body: some View {
         let theme = ChatTheme(design: design)
@@ -152,7 +159,7 @@ struct ChatScreen: View {
         let covered = links.presented != nil || links.showsHeld || presenter.covers || infoPresented
             || composerModelPresented
             || appBotPresenter.covers || appOnboardingPresented || mediaPresenter.covers
-            || threadPanelPresented || agentScreenPresented
+            || threadPanelPresented || agentScreenPresented || macCompanionSharePresented
         let appBotProjection = AppBotNoticeProjectionInput(rows: store.snapshot.rows,
                                                            catalog: appBotCatalog,
                                                            roomID: store.roomID,
@@ -511,6 +518,30 @@ struct ChatScreen: View {
                 let key = MacCompanionBridgeLatch.firstWinKey(accountID: store.ownUserID)
                 if !isBridgeRetired(key) { retireBridge(key) }
             }
+            .sheet(isPresented: $macCompanionSharePresented) {
+                MacCompanionShareSheet(
+                    subject: CompanionBridgeText.text(design, .shareSubject),
+                    message: CompanionBridgeText.text(design, .shareMessage),
+                    url: CompanionBridgePendingCopy.downloadURL
+                ) { completed in
+                    macCompanionSharePresented = false
+                    if completed {
+                        retireBridge(MacCompanionBridgeLatch.firstWinKey(accountID: store.ownUserID))
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
+    }
+
+    private var showsProtonTopUpNotice: Bool {
+        guard store.kind == .assistant, conversationChat?.banner == nil,
+              let protonTopUp, let balance = protonTopUp.balance() else { return false }
+        return ProtonTopUpPresentation.isOut(balance)
+    }
+
+    private var workConsentOccupiesComposerSlot: Bool {
+        guard workConsent != nil, let notice = store.workConsentNotice else { return false }
+        return workConsentGoneEventID != notice.eventID
     }
 
     /// The composer's place: REL-B2's consent card in an unconsented
@@ -528,10 +559,14 @@ struct ChatScreen: View {
             // REQ-WORK-CONSENT-UX-01: the latest consent notice from this
             // chat's own assistant, as one calm card above the composer.
             if let workConsent, let notice = store.workConsentNotice {
-                WorkConsentCard(design: design, notice: notice, actions: workConsent)
-                    .id(notice.eventID)
-            } else {
-                // REQ-NF4B-COMPANION-BRIDGES-01: at most one card above the composer.
+                WorkConsentCard(design: design, notice: notice, actions: workConsent) { occupied in
+                    if !occupied { workConsentGoneEventID = notice.eventID }
+                }
+                .id(notice.eventID)
+            }
+            // REQ-NF4B-COMPANION-BRIDGES-01: at most one card above the composer,
+            // driven by actual visibility of top-up and Work consent cards.
+            if !showsProtonTopUpNotice && !workConsentOccupiesComposerSlot {
                 macCompanionBridge
             }
             if let banner = conversationChat?.banner {
@@ -601,6 +636,7 @@ struct ChatScreen: View {
                                                           retired: isBridgeRetired(key)) {
                 MacCompanionBridgeCard(design: design, surface: .firstWin,
                                        dismiss: { retireBridge(key) },
+                                       onShare: { macCompanionSharePresented = true },
                                        onHandedOff: { retireBridge(key) })
                     .motionTransition(.move(edge: .bottom).combined(with: .opacity))
             }

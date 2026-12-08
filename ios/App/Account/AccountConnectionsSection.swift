@@ -47,6 +47,7 @@ struct AccountPlanPoll {
 
     func follow(_ request: AccountPlanConnectRequest,
                 onReadiness: @MainActor (WorkPlanReadiness) -> Void = { _ in },
+                onRegistry: @MainActor (AccountConnections) -> Void = { _ in },
                 latestReadiness: @MainActor (WorkPlanReadiness?) -> WorkPlanReadiness? = { $0 },
                 onLanded: @MainActor (AccountPlanLanding) -> Bool) async -> Bool {
         guard isCurrent(), !Task.isCancelled else { return false }
@@ -58,6 +59,7 @@ struct AccountPlanPoll {
         let observedReady = AccountConnectionsView.connectLanded(result.snapshot, plan: request.plan)
         let registry = await registryRead
         guard isCurrent(), !Task.isCancelled else { return false }
+        if let registry { onRegistry(registry) }
         let latest = latestReadiness(result.snapshot)
         let stillReady = AccountConnectionsView.connectLanded(latest, plan: request.plan)
         switch result {

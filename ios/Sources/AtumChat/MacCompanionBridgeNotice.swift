@@ -87,27 +87,48 @@ public extension RoomContext {
 /// account, only after the person's first completed exchange with their
 /// assistant on iPhone (never on an empty chat or mid-turn: zero Minute-0 wall).
 public enum FirstWinCompanionBridgePolicy {
-    /// At least one of my own messages and one finished reply from `agent`
-    /// (not a working line, interim text, outcome notice, folded notice or a
-    /// deleted message), with the assistant no longer working.
+    /// At least one settled own message followed by a finished reply from
+    /// `agent` (not a greeting before the person spoke, not a working line,
+    /// interim text, outcome notice, folded notice or deleted message), with
+    /// the assistant no longer working. When the reply carries an explicit
+    /// `replyTo`, it must link to a settled own message (or an older paginated
+    /// message not known to be from someone else).
     public static func hasCompletedFirstReply<Items: Sequence>(_ items: Items, agent: String?) -> Bool
         where Items.Element == ChatItem {
         guard let agent else { return false }
-        var asked = false
+        var sawSettledUserMessage = false
+        var ownSettledEventIDs: Set<String> = []
+        var nonOwnEventIDs: Set<String> = []
         var answered = false
         for item in items {
             if case .typing = item.kind { return false }
             guard item.kind.isEventContent, !item.isRedacted, !item.redactedAsEndedTurn else { continue }
             if item.isOwn {
-                if item.kind == .message || item.kind == .notice { asked = true }
+                let settled: Bool
+                switch item.delivery {
+                case .remote, .sent: settled = true
+                case .sending, .failed: settled = false
+                }
+                if settled, item.kind == .message || item.kind == .notice {
+                    sawSettledUserMessage = true
+                    if let eventID = item.eventID { ownSettledEventIDs.insert(eventID) }
+                }
                 continue
             }
+            if let eventID = item.eventID { nonOwnEventIDs.insert(eventID) }
             if item.sender == agent, item.kind == .message, !item.interim, !item.isProgressLine,
                item.turnStatus == nil, !item.isFoldedNotice, item.macCompanionPrompt == nil {
-                answered = true
+                if let replyTo = item.replyTo {
+                    if ownSettledEventIDs.contains(replyTo)
+                        || (sawSettledUserMessage && !nonOwnEventIDs.contains(replyTo)) {
+                        answered = true
+                    }
+                } else if sawSettledUserMessage {
+                    answered = true
+                }
             }
         }
-        return asked && answered
+        return answered
     }
 
     /// The card shows only on a verified zero-Mac account (`allowed`), after

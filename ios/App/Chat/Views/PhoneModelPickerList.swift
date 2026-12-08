@@ -259,7 +259,7 @@ struct PhoneModelPickerList: View {
             AccountPlanConnectSheet(design: design, request: request,
                                     makePoll: request.handoff ? nil : makeConnectionsPoll,
                                     macPresence: macPresence) { poll, request, announce in
-                await poll.follow(request) { landing in
+                await poll.follow(request, onRegistry: onConnectionsChanged) { landing in
                     if let registry = landing.registry { onConnectionsChanged(registry) }
                     announce()
                     return true

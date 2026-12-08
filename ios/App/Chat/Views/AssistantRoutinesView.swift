@@ -146,6 +146,7 @@ struct AssistantRoutinesView: View {
                                     AssistantRoutineEditor(
                                         design: design, actions: actions, routine: nil,
                                         seedInstruction: cardCopy.polish(.routineSuggestBriefInstruction),
+                                        showsMacCompanionBridge: showsMacCompanionBridge,
                                         onChanged: apply)
                                 } label: {
                                     Text(cardCopy.polish(.routineSuggestBrief))
@@ -165,6 +166,7 @@ struct AssistantRoutinesView: View {
                                 } else {
                                     NavigationLink {
                                         AssistantRoutineEditor(design: design, actions: actions, routine: routine,
+                                                               showsMacCompanionBridge: showsMacCompanionBridge,
                                                                onChanged: apply)
                                     } label: {
                                         routineRow(routine)
@@ -210,6 +212,7 @@ struct AssistantRoutinesView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     NavigationLink {
                         AssistantRoutineEditor(design: design, actions: actions, routine: nil,
+                                               showsMacCompanionBridge: showsMacCompanionBridge,
                                                onChanged: apply)
                     } label: {
                         atum.barIcon(.plus)
@@ -322,6 +325,7 @@ struct AssistantRoutinesView: View {
 private struct AssistantRoutineEditor: View {
     let design: LiveDesign
     let actions: AssistantRoutineActions
+    let showsMacCompanionBridge: Bool
     let onChanged: (AgentRoutinesSnapshot) -> Void
 
     @State private var base: AgentRoutine?
@@ -368,8 +372,11 @@ private struct AssistantRoutineEditor: View {
 
     init(design: LiveDesign, actions: AssistantRoutineActions, routine: AgentRoutine?,
          seedInstruction: String? = nil,
+         showsMacCompanionBridge: Bool = false,
          onChanged: @escaping (AgentRoutinesSnapshot) -> Void) {
-        self.design = design; self.actions = actions; self.onChanged = onChanged
+        self.design = design; self.actions = actions
+        self.showsMacCompanionBridge = showsMacCompanionBridge
+        self.onChanged = onChanged
         _base = State(initialValue: routine)
         _title = State(initialValue: routine?.title ?? "")
         _instruction = State(initialValue: routine?.instruction ?? seedInstruction ?? "")
@@ -459,6 +466,13 @@ private struct AssistantRoutineEditor: View {
                 }
                 .disabled(!aiConsentAllowed)
                 .accessibilityIdentifier("assistant.routine.enabled")
+            }
+            if aiConsentAllowed, enabled, showsMacCompanionBridge {
+                Section {
+                    MacCompanionBridgeCard(design: design, surface: .routines, inList: true)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
             }
             Section { status }
             if let base {

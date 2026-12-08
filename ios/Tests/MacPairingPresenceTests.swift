@@ -64,6 +64,35 @@ import XCTest
         degraded.accountConnectionsDegraded = true
         XCTAssertEqual(MacPairingPresence.resolve(degraded), .unknown, "a stale refresh never claims zero Macs")
 
+        var degradedChatGPT = zeroMacs()
+        degradedChatGPT.chatGPTDegraded = true
+        XCTAssertEqual(MacPairingPresence.resolve(degradedChatGPT), .unknown, "degraded ChatGPT read")
+
+        var degradedMachines = zeroMacs()
+        degradedMachines.planMachinesDegraded = true
+        XCTAssertEqual(MacPairingPresence.resolve(degradedMachines), .unknown, "degraded cached empty plan machines")
+
+        var inFlight = zeroMacs()
+        inFlight.readsInFlight = true
+        XCTAssertEqual(MacPairingPresence.resolve(inFlight), .unknown, "reads still in flight")
+
+        var missingExpected = zeroMacs()
+        missingExpected.planMachineStates = [.codex: .ready, .claude: .ready]
+        missingExpected.expectedPlans = Set(AccountPlan.allCases)
+        XCTAssertEqual(MacPairingPresence.resolve(missingExpected), .unknown, "missing expected plan read")
+
+        var offline = zeroMacs()
+        offline.isOffline = true
+        XCTAssertEqual(MacPairingPresence.resolve(offline), .unknown, "offline never confirms zero Macs")
+
+        var pairedWhileOfflineAndDegraded = zeroMacs()
+        pairedWhileOfflineAndDegraded.accountConnections = registry(claudeDevices: [device(stale: true)])
+        pairedWhileOfflineAndDegraded.isOffline = true
+        pairedWhileOfflineAndDegraded.readsInFlight = true
+        pairedWhileOfflineAndDegraded.planMachinesDegraded = true
+        XCTAssertEqual(MacPairingPresence.resolve(pairedWhileOfflineAndDegraded), .paired,
+                       "paired short-circuit survives offline, in-flight, and degraded states")
+
         for state in [PhoneModelPickerReadState.loading, .failed] {
             var chatGPT = zeroMacs()
             chatGPT.chatGPTState = state
@@ -188,5 +217,52 @@ import XCTest
                    allowsWorkReads: { true }, isCurrent: { true })
         await store.warmAccount()
         XCTAssertEqual(store.macPairingPresence, .unknown, "offline on a cold start never nags")
+    }
+
+    func testDegradedCachedEmptyPlanMachinesAndOfflineFailClosedInLiveStore() async throws {
+        let suite = "MacPairingPresence.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var now = ContinuousClock().now
+        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults),
+                                            now: { now }, retryPolicy: .disabled)
+        var failClaudeMachines = false
+        let customTransport = ModelBootstrapTransport(
+            readOffer: { _ in .failed },
+            readDestination: { _ in .failed },
+            readWorkSelection: { _, _ in throw TransientNetworkError() },
+            readWorkEligibility: { _, _ in throw TransientNetworkError() },
+            readWorkMachines: { plan, _ in
+                if plan == .claude && failClaudeMachines { throw TransientNetworkError() }
+                return []
+            },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil },
+                                              accountConnections: { self.registry() })
+            },
+            fetchBootstrap: nil
+        )
+        store.bind(accountID: "@alice:atum.test", transport: customTransport,
+                   allowsWorkReads: { true }, isCurrent: { true })
+        await store.warmAccount()
+        XCTAssertEqual(store.macPairingPresence, .confirmedNone)
+
+        // Advance past TTL and fail a non-forced planMachines refresh: SWR keeps
+        // `.ready` on the cached empty list, but degradedAccountPlans must fail closed.
+        now = now.advanced(by: .seconds(60))
+        failClaudeMachines = true
+        _ = await store.planMachines(for: .claude, force: false)
+        XCTAssertEqual(store.accountPlanMachineStates[.claude], .ready, "SWR preserves cached empty state")
+        XCTAssertEqual(store.macPairingPresence, .unknown, "degraded cached empty plan machines never confirm zero Macs")
+
+        // Recover, then test offline flag fails closed while paired still wins.
+        failClaudeMachines = false
+        _ = await store.planMachines(for: .claude, force: true)
+        XCTAssertEqual(store.macPairingPresence, .confirmedNone)
+        store.isOffline = true
+        XCTAssertEqual(store.macPairingPresence, .unknown)
+        store.isOffline = false
+        XCTAssertEqual(store.macPairingPresence, .confirmedNone)
     }
 }
