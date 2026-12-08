@@ -434,12 +434,32 @@ final class BotAPIRichMessageTests: XCTestCase {
         var core = ConversationCore(context: RoomContext(kind: .appBot, ownUserID: F.me, agentUserIDs: [botUserID]))
         _ = core.attached(now: F.at(0))
         core.draft = "half-typed"
-        XCTAssertEqual(core.sendBotReply("  Explain this  "), [.send(text: "Explain this", replyToEventID: nil)])
+        XCTAssertEqual(core.sendBotReply("  Explain this  "), [.sendBotReply(text: "Explain this")])
         XCTAssertEqual(core.draft, "half-typed")
         XCTAssertEqual(core.sendBotReply("   "), [])
         core.detached()
         XCTAssertEqual(core.sendBotReply("Later", now: F.at(1)), [])
         XCTAssertEqual(core.pendingSends.map(\.text), ["Later"], "held like any send while detached")
+        XCTAssertEqual(core.pendingSends.map(\.isBotReply), [true], "bot-reply constraint survives holding")
+        XCTAssertEqual(core.attached(now: F.at(2)), [.sendBotReply(text: "Later")],
+                       "reattach in the same bot DM keeps .sendBotReply for dispatch re-verification")
+    }
+
+    func testDetachedBotReplyIsDroppedWhenRoomTransitionsToGroupBeforeReattach() {
+        var core = ConversationCore(context: RoomContext(kind: .appBot, ownUserID: F.me, agentUserIDs: [botUserID]))
+        _ = core.attached(now: F.at(0))
+        core.draft = "my draft"
+        core.detached()
+        XCTAssertEqual(core.sendBotReply("Private bot prompt", now: F.at(1)), [])
+        XCTAssertEqual(core.pendingSends.count, 1)
+
+        // Room membership refresh reclassifies the former DM as a group before reattach.
+        core.updateContext(RoomContext(kind: .group, ownUserID: F.me), replacingMapping: true)
+        XCTAssertTrue(core.pendingSends.isEmpty, "held bot replies are purged on group transition")
+        XCTAssertEqual(core.attached(now: F.at(2)), [], "reattach must never flush a held bot reply into a group")
+        XCTAssertEqual(core.draft, "my draft", "sensitive bot reply text must not leak into a group composer")
+        XCTAssertEqual(core.requeue(text: "Private bot prompt", replyToEventID: nil, isBotReply: true, now: F.at(3)), [],
+                       "in-flight bot reply requeue after group transition is also dropped")
     }
 
     // MARK: R6 push controls

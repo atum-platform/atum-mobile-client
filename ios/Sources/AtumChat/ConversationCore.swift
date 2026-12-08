@@ -31,6 +31,9 @@ public enum ConversationEffect: Equatable, Sendable {
     /// `Timeline.send` (plain text, `formatted: nil`), or `sendReply` when
     /// `replyToEventID` is set.
     case send(text: String, replyToEventID: String?)
+    /// A Bot API 1.2 `reply` button send: stays constrained to a confirmed
+    /// one-to-one catalog-bot chat all the way to SDK dispatch.
+    case sendBotReply(text: String)
     /// `Timeline.edit(eventOrTransactionId:newContent:)` with plain text.
     case edit(ChatEventRef, text: String)
     /// `Timeline.redactEvent(eventOrTransactionId:reason: nil)`.
@@ -199,6 +202,7 @@ public struct ConversationCore: Sendable {
         public var text: String
         public var replyToEventID: String?
         public var timestamp: Date
+        public var isBotReply: Bool = false
     }
 
     public init(context: RoomContext, draft: String = "", history: HistoryLoading = .onScroll) {
@@ -215,6 +219,12 @@ public struct ConversationCore: Sendable {
         let lostPrivateCos = self.context.isCompanyPrivateCos && !context.isCompanyPrivateCos
         if self.context.companyTurnScope != context.companyTurnScope || lostPrivateCos {
             revokeCompanyTurnPresentation(removeGreeting: lostPrivateCos)
+        }
+        let lostBotDM = self.context.kind == .appBot
+            && (context.kind != .appBot || context.agentUserIDs != self.context.agentUserIDs)
+        if lostBotDM {
+            pendingSends.removeAll(where: \.isBotReply)
+            handing.removeAll(where: \.isBotReply)
         }
         self.context = context
         replacesIdentityProjection = true
@@ -463,12 +473,15 @@ public struct ConversationCore: Sendable {
         prefetchedPages = 0
         requeueIndex = 0
         guard !pendingSends.isEmpty else { return [] }
-        let flushed = pendingSends
+        let flushed = pendingSends.filter { !$0.isBotReply || context.kind == .appBot }
         pendingSends.removeAll()
+        guard !flushed.isEmpty else { return [] }
         if handing.isEmpty { knownEchoIDs = Set(displayRows.filter(\.item.isLocalEcho).map(\.id)) }
         handing += flushed
         handingSince = now
-        return flushed.map { .send(text: $0.text, replyToEventID: $0.replyToEventID) }
+        return flushed.map {
+            $0.isBotReply ? .sendBotReply(text: $0.text) : .send(text: $0.text, replyToEventID: $0.replyToEventID)
+        }
     }
 
     /// The session is being replaced: the timeline is gone until `attached`.
@@ -496,10 +509,20 @@ public struct ConversationCore: Sendable {
     /// A send handed to the store lost its timeline before reaching the SDK
     /// (the session was replaced mid-flight): it is held again, before
     /// sends tapped later. If a timeline is attached by now, it goes out.
-    public mutating func requeue(text: String, replyToEventID: String?, now: Date) -> [ConversationEffect] {
-        if isAttached { return [.send(text: text, replyToEventID: replyToEventID)] }
-        var held = newHeld(text: text, replyToEventID: replyToEventID, now: now)
-        if let index = handing.firstIndex(where: { $0.text == text }) { held = handing.remove(at: index) }
+    public mutating func requeue(text: String, replyToEventID: String?,
+                                 isBotReply: Bool = false, now: Date) -> [ConversationEffect] {
+        if isBotReply && context.kind != .appBot {
+            handing.removeAll { $0.text == text && $0.isBotReply }
+            localChange = .inPlace
+            return []
+        }
+        if isAttached {
+            return [isBotReply ? .sendBotReply(text: text) : .send(text: text, replyToEventID: replyToEventID)]
+        }
+        var held = newHeld(text: text, replyToEventID: replyToEventID, isBotReply: isBotReply, now: now)
+        if let index = handing.firstIndex(where: { $0.text == text && $0.isBotReply == isBotReply }) {
+            held = handing.remove(at: index)
+        }
         pendingSends.insert(held, at: min(requeueIndex, pendingSends.count))
         requeueIndex += 1
         localChange = .inPlace
@@ -511,9 +534,17 @@ public struct ConversationCore: Sendable {
     /// loading). The send stays as my own row with a clock, after earlier
     /// held sends, until `releaseHeldSends` asks the fence again. Leaving
     /// the chat puts it back in the composer, like any held send.
-    public mutating func holdSend(text: String, replyToEventID: String?, now: Date) {
-        var held = newHeld(text: text, replyToEventID: replyToEventID, now: now)
-        if let index = handing.firstIndex(where: { $0.text == text }) { held = handing.remove(at: index) }
+    public mutating func holdSend(text: String, replyToEventID: String?,
+                                  isBotReply: Bool = false, now: Date) {
+        if isBotReply && context.kind != .appBot {
+            handing.removeAll { $0.text == text && $0.isBotReply }
+            localChange = .inPlace
+            return
+        }
+        var held = newHeld(text: text, replyToEventID: replyToEventID, isBotReply: isBotReply, now: now)
+        if let index = handing.firstIndex(where: { $0.text == text && $0.isBotReply == isBotReply }) {
+            held = handing.remove(at: index)
+        }
         pendingSends.append(held)
         localChange = .inPlace
     }
@@ -522,13 +553,19 @@ public struct ConversationCore: Sendable {
     /// (each meets the dispatch fence again).
     public mutating func releaseHeldSends(now: Date) -> [ConversationEffect] {
         guard isAttached, !pendingSends.isEmpty else { return [] }
-        let flushed = pendingSends
+        let flushed = pendingSends.filter { !$0.isBotReply || context.kind == .appBot }
         pendingSends.removeAll()
+        guard !flushed.isEmpty else {
+            localChange = .inPlace
+            return []
+        }
         if handing.isEmpty { knownEchoIDs = Set(displayRows.filter(\.item.isLocalEcho).map(\.id)) }
         handing += flushed
         handingSince = now
         localChange = .inPlace
-        return flushed.map { .send(text: $0.text, replyToEventID: $0.replyToEventID) }
+        return flushed.map {
+            $0.isBotReply ? .sendBotReply(text: $0.text) : .send(text: $0.text, replyToEventID: $0.replyToEventID)
+        }
     }
 
     /// The SDK refused a send and the store put its text back in the
@@ -649,15 +686,16 @@ public struct ConversationCore: Sendable {
     /// the same send effect (or held row) as the composer, without touching
     /// the draft, the reply target or an edit in progress.
     public mutating func sendBotReply(_ raw: String, now: Date = Date()) -> [ConversationEffect] {
+        guard context.kind == .appBot else { return [] }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return [] }
         guard isAttached else {
-            pendingSends.append(newHeld(text: text, replyToEventID: nil, now: now))
+            pendingSends.append(newHeld(text: text, replyToEventID: nil, isBotReply: true, now: now))
             localChange = .appendedAtEnd(count: 0, localEcho: true)
             apply(follow.handle(.appended(count: 0, localEcho: true)))
             return []
         }
-        return [.send(text: text, replyToEventID: nil)]
+        return [.sendBotReply(text: text)]
     }
 
     /// S4: the composer owns the attachment values, while the pure core owns
@@ -772,10 +810,11 @@ public struct ConversationCore: Sendable {
         }
     }
 
-    private mutating func newHeld(text: String, replyToEventID: String?, now: Date) -> PendingSend {
+    private mutating func newHeld(text: String, replyToEventID: String?,
+                                  isBotReply: Bool = false, now: Date) -> PendingSend {
         heldSequence &+= 1
         return PendingSend(id: Self.heldRowPrefix + String(heldSequence), text: text,
-                           replyToEventID: replyToEventID, timestamp: now)
+                           replyToEventID: replyToEventID, timestamp: now, isBotReply: isBotReply)
     }
 
     private mutating func removeHeld(_ itemID: String) -> Bool {
@@ -789,14 +828,16 @@ public struct ConversationCore: Sendable {
     /// before the pre-edit draft while an edit is open).
     private mutating func returnHeldSends() {
         guard !pendingSends.isEmpty else { return }
-        let texts = pendingSends.map(\.text)
+        let restorable = context.kind == .appBot ? pendingSends : pendingSends.filter { !$0.isBotReply }
+        let texts = restorable.map(\.text)
         // F6: a held reply keeps its target (when the composer has none).
         if editTarget == nil, replyTarget == nil,
-           let reply = pendingSends.lazy.compactMap(\.replyToEventID).first {
+           let reply = restorable.lazy.compactMap(\.replyToEventID).first {
             replyTarget = reply
         }
         pendingSends.removeAll()
         localChange = .inPlace
+        guard !texts.isEmpty else { return }
         if editTarget != nil {
             draftBeforeEdit = Self.joined(texts + [draftBeforeEdit ?? ""])
         } else {

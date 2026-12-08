@@ -1325,7 +1325,9 @@ final class LiveConversationStore: ConversationStore {
     private func perform(_ effect: ConversationEffect) {
         switch effect {
         case let .send(text, replyToEventID):
-            enqueueSend(text: text, replyToEventID: replyToEventID)
+            enqueueSend(text: text, replyToEventID: replyToEventID, isBotReply: false)
+        case let .sendBotReply(text):
+            enqueueSend(text: text, replyToEventID: nil, isBotReply: true)
         case let .edit(ref, text):
             // F2: an edit reaches whoever reads the room, so it meets the
             // fence too; a refused edit's text goes back to the composer.
@@ -1407,42 +1409,53 @@ final class LiveConversationStore: ConversationStore {
     /// away (a session renewal) is held again in the core and goes out on
     /// the next timeline; one the SDK refused puts its text back in the
     /// composer (the hotfix rule), or in the room's draft after Back.
-    private func enqueueSend(text: String, replyToEventID: String?) {
+    private func enqueueSend(text: String, replyToEventID: String?, isBotReply: Bool = false) {
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
         let fence = aiConsentDispatch
-        let context = info.context
         sendTail = Task { @MainActor [self] in
             await previous?.value
+            if isBotReply && confirmedOneToOneBotUserID == nil {
+                LiveFlowLog.send(outcome: "bot_reply_audience_changed", roomKind: info.context.kind.rawValue, roomID: roomID)
+                core.sendRefused(text: text)
+                sync()
+                return
+            }
             // A send whose timeline went away is held for the next one,
             // where it meets the fence again.
             if let fence, controller ?? closingController != nil {
                 // F4: a send never overtakes one the fence still holds.
                 var decision = AIProviderConsentDispatch.hold
-                if isClosed || !core.isAttached || core.pendingSends.isEmpty { decision = await fence(context) }
+                if isClosed || !core.isAttached || core.pendingSends.isEmpty { decision = await fence(info.context) }
                 switch decision {
                 case .admit:
                     break
                 case .restore:
                     LiveFlowLog.send(outcome: "consent_held", roomKind: roomKind, roomID: roomID)
-                    sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind)
+                    sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
                     return
                 case .hold:
                     guard !isClosed else {
-                        sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind)
+                        sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
                         return
                     }
                     LiveFlowLog.send(outcome: "consent_unresolved_held", roomKind: roomKind, roomID: roomID)
-                    core.holdSend(text: text, replyToEventID: replyToEventID, now: clock())
+                    core.holdSend(text: text, replyToEventID: replyToEventID, isBotReply: isBotReply, now: clock())
                     sync()
                     scheduleHeldRetry()
                     return
                 }
                 if core.pendingSends.isEmpty { heldRetryAttempt = 0 }
             }
+            if isBotReply && confirmedOneToOneBotUserID == nil {
+                LiveFlowLog.send(outcome: "bot_reply_audience_changed", roomKind: info.context.kind.rawValue, roomID: roomID)
+                core.sendRefused(text: text)
+                sync()
+                return
+            }
             guard let controller = controller ?? closingController else {
-                sendLostTimeline(text, replyToEventID: replyToEventID, roomKind: roomKind)
+                sendLostTimeline(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
                 return
             }
             // Desktop decides room intent from the sent text and the channel's
@@ -1458,9 +1471,9 @@ final class LiveConversationStore: ConversationStore {
                                  roomID: roomID)
             } catch {
                 if !isClosed, self.controller !== controller {
-                    sendLostTimeline(text, replyToEventID: replyToEventID, roomKind: roomKind)
+                    sendLostTimeline(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
                 } else {
-                    sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind)
+                    sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
                 }
             }
         }
@@ -1538,17 +1551,25 @@ final class LiveConversationStore: ConversationStore {
                          roomID: roomID)
     }
 
-    private func sendLostTimeline(_ text: String, replyToEventID: String?, roomKind: String) {
+    private func sendLostTimeline(_ text: String, replyToEventID: String?, roomKind: String,
+                                  isBotReply: Bool = false) {
         guard !isClosed else {
-            sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind)
+            sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
             return
         }
         LiveFlowLog.send(outcome: "held_after_renewal", roomKind: roomKind, roomID: roomID)
-        run(core.requeue(text: text, replyToEventID: replyToEventID, now: clock()))
+        run(core.requeue(text: text, replyToEventID: replyToEventID, isBotReply: isBotReply, now: clock()))
         sync()
     }
 
-    private func sendRefused(_ text: String, replyToEventID: String?, roomKind: String) {
+    private func sendRefused(_ text: String, replyToEventID: String?, roomKind: String,
+                             isBotReply: Bool = false) {
+        if isBotReply && confirmedOneToOneBotUserID == nil {
+            LiveFlowLog.send(outcome: "bot_reply_refused_dropped", roomKind: info.context.kind.rawValue, roomID: roomID)
+            core.sendRefused(text: text)
+            sync()
+            return
+        }
         guard !isClosed else {
             LiveFlowLog.send(outcome: "refused_kept_in_draft", roomKind: roomKind, roomID: roomID)
             onUnsentAfterClose?(UnsentSend(text: text, replyToEventID: replyToEventID))
