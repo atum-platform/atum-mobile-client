@@ -117,13 +117,12 @@ struct VoiceCaptureOverlay: View {
         .accessibilityIdentifier("capture.overlay")
         .accessibilityAction(.magicTap) { stopIfRecording() }
         .accessibilityAction(.escape) { requestDiscard() }
-        .confirmationDialog(
+        .alert(
             copy.overlayDiscardTitle,
             isPresented: Binding(
                 get: { pendingDiscardCaptureID != nil },
                 set: { if !$0 { pendingDiscardCaptureID = nil } }
-            ),
-            titleVisibility: .visible
+            )
         ) {
             Button(copy.overlayDiscardConfirm, role: .destructive) {
                 let targetID = pendingDiscardCaptureID

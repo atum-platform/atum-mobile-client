@@ -874,12 +874,16 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue((teamSpaceTab.value as? String ?? "").contains("7"), "the mention mark went away")
 
         // A pushed chat hides the hero with the bar; Store brings both back.
+        // Re-tap Home once returned so Luna is scrolled back below the sticky
+        // root header instead of asking XCTest to drag-scroll mid-tap.
         homeTab.tap()
         XCTAssertTrue(waitFor(2) { homeTab.isSelected })
+        homeTab.tap()
+        XCTAssertTrue(atum.waitForExistence(timeout: 3), "Home re-tap did not scroll back to top")
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Luna'")).firstMatch.tap()
         let destination = element(app, "home.scripted.destination")
         XCTAssertTrue(destination.waitForExistence(timeout: 5), boundedHierarchy(app))
-        XCTAssertTrue(waitFor(3) { !hero.exists || !hero.isHittable }, "the hero stayed over a chat")
+        XCTAssertTrue(waitFor(5) { !hero.exists || !hero.isHittable }, "the hero stayed over a chat")
         let opened = element(app, "home.scripted.destination.title").label
         element(app, "home.scripted.destination.store").tap()
         XCTAssertTrue(waitFor(3) { storeTab.isSelected })

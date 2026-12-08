@@ -235,6 +235,10 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         let reasons = app.descendants(matching: .any).matching(identifier: "capture.held.reason")
         let share = element(app, "capture.held.share")
         XCTAssertTrue(reveal(share, in: app))
+        // Scroll to the button below both held rows so the lazy List materializes
+        // the second held row even after the shorter 3-step setup section.
+        XCTAssertTrue(reveal(element(app, "capture.status.openChat"), in: app))
+        XCTAssertTrue(reveal(share, in: app))
         XCTAssertEqual(share.label, "Share recording")
         XCTAssertTrue(share.isEnabled)
         XCTAssertEqual(reasons.firstMatch.label, "Too large to send")

@@ -151,14 +151,17 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(discard.waitForExistence(timeout: 3))
         discard.tap()
 
-        let keep = app.buttons["Keep recording"]
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        let keep = alert.buttons["Keep recording"].firstMatch
         XCTAssertTrue(keep.waitForExistence(timeout: 3))
         keep.tap()
         XCTAssertTrue(app.buttons["capture.overlay.stop"].exists)
         XCTAssertEqual(probe(app, "overlayCancels"), "0")
 
         discard.tap()
-        let confirm = app.sheets.buttons["Discard"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        let confirm = alert.buttons["Discard"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 3))
         confirm.tap()
         let gone = NSPredicate(format: "exists == false")
