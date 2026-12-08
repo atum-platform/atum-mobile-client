@@ -3254,7 +3254,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         async let createState = roomCreate(from: room)
         async let captureMarker = previous?.isCaptureRoom == true
             ? true
-            : (info.activeMembersCount <= 1 ? Self.hasCaptureRoomMarker(from: room) : false)
+            : (info.activeMembersCount <= 1 ? LiveMatrixSession.hasCaptureRoomMarker(from: room) : false)
         async let botData = appBotAccountDataIfChatCandidate(from: room, isChatCandidate: isChatCandidate)
         async let privateTitleData = try? await room.accountDataRaw(eventType: ChatPrivateTitle.eventType)
         async let tagData = info.isFavourite ? (try? await room.accountDataRaw(eventType: "m.tag")) : nil
@@ -3343,15 +3343,6 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
 
     nonisolated private static func roomCreate(from room: Room) async -> RoomStateEvent? {
         (try? await room.stateEvents(eventType: .roomCreate))?.first { $0.stateKey.isEmpty }
-    }
-
-    nonisolated static func hasCaptureRoomMarker(from room: Room) async -> Bool {
-        guard let events = try? await room.stateEvents(
-            eventType: stateEventTypeFromString(s: CaptureRoom.marker)
-        ) else { return false }
-        return events.contains {
-            $0.stateKey.isEmpty && RetiredCaptureRoomClassifier.isCaptureRoomStateContent($0.contentJson)
-        }
     }
 
     nonisolated private static func encrypted(_ state: EncryptionState) -> Bool? {

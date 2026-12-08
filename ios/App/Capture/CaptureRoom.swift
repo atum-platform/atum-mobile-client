@@ -170,6 +170,17 @@ extension LiveMatrixSession {
         return RetiredCaptureRoomClassifier.roomID(fromAccountDataJSON: raw)
     }
 
+    /// Checks whether the SDK's local room state cache already holds the
+    /// `io.atum.capture_room` marker state event (zero network cost).
+    nonisolated static func hasCaptureRoomMarker(from room: Room) async -> Bool {
+        guard let events = try? await room.stateEvents(
+            eventType: stateEventTypeFromString(s: CaptureRoom.marker)
+        ) else { return false }
+        return events.contains {
+            $0.stateKey.isEmpty && RetiredCaptureRoomClassifier.isCaptureRoomStateContent($0.contentJson)
+        }
+    }
+
     /// Authoritatively checks whether a room carries the `io.atum.capture_room`
     /// state event, checking the local SDK state store before issuing a single
     /// lightweight homeserver state lookup.
