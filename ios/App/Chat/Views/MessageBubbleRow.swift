@@ -47,6 +47,8 @@ struct MessageBubbleRow: View {
     @Environment(\.chatRowInteractions) private var interactions
     /// W4-AH2: a look's bubbles (desktop PR #188); nil keeps the phone's own.
     @Environment(\.chatBubbleLook) private var bubbleLook
+    /// Bot API 1.2: the chat's catalog app, for a rich message's routes.
+    @Environment(\.appBotPresentation) private var appBot
     /// Bumped by the fold toggle: the session's fold book is not observed.
     @State private var foldTick = 0
 
@@ -97,6 +99,8 @@ struct MessageBubbleRow: View {
                         ChatFaceView(face: face, size: Self.avatarSize)
                     }
                 }
+                // Bot API 1.2: a rich message's cards, under its bubble.
+                BotAPIRichCardsAttachment(row: row, kind: kind, leading: avatarSlot)
                 // Chat parity S11: a plain room's link card, on the message's side.
                 LinkPreviewAttachment(row: row, leading: avatarSlot, trailing: trailing)
                 if !row.item.reactions.isEmpty {
@@ -158,6 +162,7 @@ struct MessageBubbleRow: View {
                 flatContent(theme)
                     .chatRowMenu(row, kind: kind, roomTitle: roomTitle, parsedBody: parsedBody)
                     .modifier(LinkPreviewLoading(item: row.item))
+                BotAPIRichCardsAttachment(row: row, kind: kind)
                 LinkPreviewAttachment(row: row)
                 if !row.item.reactions.isEmpty {
                     ReactionChips(row: row, trailing: false)
@@ -462,7 +467,19 @@ struct MessageBubbleRow: View {
         hasKeyboard ? 8 : fold.showsToggle ? 0 : 9
     }
 
-    private var hasKeyboard: Bool { !(row.item.botAPI?.keyboard?.isEmpty ?? true) }
+    private var hasKeyboard: Bool {
+        guard let botAPI = row.item.botAPI else { return false }
+        if botAPI.rich != nil { return !richKeyboardRows.isEmpty }
+        return !(botAPI.keyboard?.isEmpty ?? true)
+    }
+
+    /// A rich message's typed keyboard rows that may be drawn: held purchase
+    /// pages and commerce routes are gone (`LinkPolicy`). Which reply row
+    /// sends does not change what is drawn, only what is enabled.
+    private var richKeyboardRows: [[BotAPIRichMessage.VisibleButton]] {
+        guard let rich = row.item.botAPI?.rich else { return [] }
+        return rich.visibleKeyboard(in: BotAPIRichTaps(row: row, kind: kind, app: appBot).context)
+    }
 
     /// The content with the meta in its corner. The layout is always there,
     /// so the content keeps its identity when the corner changes.
@@ -525,7 +542,14 @@ struct MessageBubbleRow: View {
     /// metadata. The contract's nested arrays are kept as rows; every tap
     /// goes through the same LinkPolicy/in-app Safari router as body links.
     @ViewBuilder private func botAPIKeyboard(_ theme: ChatTheme) -> some View {
-        if let keyboard = row.item.botAPI?.keyboard, !keyboard.isEmpty {
+        if row.item.botAPI?.rich != nil {
+            // Bot API 1.2: the rich block's typed keyboard replaces the v1.1
+            // one (which repeats it as URL buttons for older clients).
+            let rows = richKeyboardRows
+            if !rows.isEmpty {
+                BotAPIRichKeyboard(row: row, kind: kind, rows: rows)
+            }
+        } else if let keyboard = row.item.botAPI?.keyboard, !keyboard.isEmpty {
             VStack(spacing: 6) {
                 ForEach(Array(keyboard.enumerated()), id: \.offset) { rowIndex, buttons in
                     HStack(spacing: 6) {

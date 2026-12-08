@@ -73,9 +73,10 @@ actor MatrixNotificationFetcher {
             // Shell revocation runs ahead of the Matrix ban: a Team Space room's name and
             // text need current authority the app wrote, else the alert stays generic
             // (and an already-decoded cold invite stays passive/silent generic).
+            let directory = (try? NotificationSharedStore())?.readDirectory()
             let allowsRichContent = TeamSpacePushAuthority.allowsRichContent(
                 roomID: roomID, claimsTeamSpaceType: TeamNotificationPolicy.applies(toRoomType: roomType),
-                directory: (try? NotificationSharedStore())?.readDirectory(), ownUserID: session.userId, now: .now
+                directory: directory, ownUserID: session.userId, now: .now
             )
             let result: RichPushPresentation.Result
             if allowsRichContent, await Self.suppressesTeamNotification(
@@ -93,7 +94,9 @@ actor MatrixNotificationFetcher {
                         accountDataJSON: try? await client.accountData(eventType: Self.ignoredUserListType))
                     : []
                 result = try Self.presentation(status, eventID: eventID, ownUserID: session.userId, copy: copy,
-                                               ignoredUserIDs: ignored, allowsRichContent: allowsRichContent)
+                                               ignoredUserIDs: ignored, allowsRichContent: allowsRichContent,
+                                               expectedCatalogBotUserID: directory?.catalogBotUserID(
+                                                   roomID: roomID, ownUserID: session.userId))
             }
             // The big image is best effort: any failure here keeps the rich text.
             // A cold invitation never downloads the inviter's (untrusted) avatar:
@@ -209,10 +212,15 @@ actor MatrixNotificationFetcher {
     /// a remote avatar (only an app-drawn face or a cached thumbnail).
     static func allowsRemoteFaceImage(_ status: NotificationStatus) -> Bool { !isInvite(status) }
 
+    /// `expectedCatalogBotUserID` is the room's catalog bot as the app
+    /// recorded it (`NotificationRoomDirectory.catalogBotUserID`): only that
+    /// sender's Bot API push controls, read from the SDK's raw event in a
+    /// room the SDK reports unencrypted, can quiet the alert or set its text.
     static func presentation(_ status: NotificationStatus, eventID: String, ownUserID: String,
                              copy: RichPushPresentation.Copy,
                              ignoredUserIDs: Set<String> = [],
-                             allowsRichContent: Bool = true) throws -> RichPushPresentation.Result {
+                             allowsRichContent: Bool = true,
+                             expectedCatalogBotUserID: String? = nil) throws -> RichPushPresentation.Result {
         if !allowsRichContent {
             if case let .event(item) = status, case let .invite(sender) = item.event {
                 return RichPushPresentation.map(
@@ -231,6 +239,7 @@ actor MatrixNotificationFetcher {
         case let .event(item):
             let sender: String
             let kind: RichPushItem.Kind
+            var botControls: BotAPIPushControls?
             switch item.event {
             case let .invite(userID): sender = userID; kind = .invite
             case let .timeline(event):
@@ -257,11 +266,20 @@ actor MatrixNotificationFetcher {
                     }
                 case .state: kind = .unsupported
                 }
+                switch kind {
+                case .text, .notice, .image:
+                    botControls = BotAPIPushControls.verified(
+                        eventJSON: item.rawEvent, sender: sender,
+                        expectedCatalogBotUserID: expectedCatalogBotUserID,
+                        roomIsEncrypted: item.roomInfo.isEncrypted)
+                default:
+                    break
+                }
             }
             let result = RichPushPresentation.map(RichPushItem(senderID: sender,
                 senderName: item.senderInfo.displayName, roomName: item.roomInfo.displayName,
                 isDirect: item.roomInfo.isDirect, kind: kind), ownUserID: ownUserID, copy: copy,
-                ignoredUserIDs: ignoredUserIDs)
+                ignoredUserIDs: ignoredUserIDs, botControls: botControls)
             if case .generic = result { throw NotificationFallbackReason.presentationUnavailable }
             return result
         }

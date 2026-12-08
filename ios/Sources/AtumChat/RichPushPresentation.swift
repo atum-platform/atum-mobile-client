@@ -73,9 +73,34 @@ public enum RichPushPresentation {
     /// When `allowsRichContent` is false (e.g. Team Space authority denial),
     /// an invitation stays `.passiveGeneric` (`.passive`, no sound) rather
     /// than falling back to a loud generic alert.
+    ///
+    /// `botControls` are a verified catalog bot's own push controls for this
+    /// event (`BotAPIPushControls.verified`). They apply only when their
+    /// sender is the item's: `silent` makes the alert passive and soundless,
+    /// and `preview` replaces the body of an alert that would show content.
+    /// A suppressed alert stays suppressed and a generic one never gains text.
     public static func map(_ item: RichPushItem, ownUserID: String, copy: Copy,
                            ignoredUserIDs: Set<String> = [],
-                           allowsRichContent: Bool = true) -> Result {
+                           allowsRichContent: Bool = true,
+                           botControls: BotAPIPushControls? = nil) -> Result {
+        let result = mapEvent(item, ownUserID: ownUserID, copy: copy, ignoredUserIDs: ignoredUserIDs,
+                              allowsRichContent: allowsRichContent)
+        guard let controls = botControls, controls.senderID == item.senderID else { return result }
+        switch result {
+        case .suppress, .passiveGeneric:
+            return result
+        case .generic:
+            return controls.silent ? .passiveGeneric : .generic
+        case let .content(content):
+            let body = allowsRichContent ? controls.preview ?? content.body : content.body
+            return .content(Content(title: content.title, subtitle: content.subtitle, body: body,
+                                    senderName: content.senderName, roomName: content.roomName,
+                                    interruption: controls.silent ? .passive : content.interruption))
+        }
+    }
+
+    private static func mapEvent(_ item: RichPushItem, ownUserID: String, copy: Copy,
+                                 ignoredUserIDs: Set<String>, allowsRichContent: Bool) -> Result {
         guard item.senderID != ownUserID else { return .suppress }
         guard !ignoredUserIDs.contains(item.senderID) else { return .suppress }
         let interruption = interruption(for: item.kind)
@@ -145,5 +170,43 @@ public enum RichPushPresentation {
               !name.contains("@"), !name.hasPrefix("!"), !name.hasPrefix("#"),
               !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
         return name
+    }
+}
+
+/// A catalog bot's push controls for one fetched event (`io.atum.bot_api.rich`
+/// `notify` and `push_preview`, bot API 1.2). Built only from the SDK's raw
+/// event (never the push payload), only in a room the app recorded as that
+/// bot's chat, only when the room is known to be unencrypted, and only after
+/// the full `BotAPIMessage.parse` authority checks: the raw event's sender is
+/// the expected catalog bot, an edit is read from `m.new_content` alone, and
+/// the rich block binds to the v1 block.
+public struct BotAPIPushControls: Equatable, Sendable {
+    /// Bounds the raw event the extension parses (Matrix's event size limit).
+    public static let maximumEventBytes = 65_536
+
+    public let senderID: String
+    public let silent: Bool
+    public let preview: String?
+
+    public init(senderID: String, silent: Bool, preview: String?) {
+        self.senderID = senderID
+        self.silent = silent
+        self.preview = preview
+    }
+
+    /// Nil unless every check passes and the block asks for something.
+    /// `roomIsEncrypted` must be a known `false`; an unknown state is refused.
+    public static func verified(eventJSON: String, sender: String, expectedCatalogBotUserID: String?,
+                                roomIsEncrypted: Bool?) -> BotAPIPushControls? {
+        guard let expected = expectedCatalogBotUserID, !expected.isEmpty, sender == expected,
+              roomIsEncrypted == false, eventJSON.utf8.count <= maximumEventBytes,
+              let message = BotAPIMessage.parse(
+                  latestJSON: eventJSON,
+                  authorization: .init(expectedCatalogBotUserID: expected, itemSender: sender,
+                                       roomIsEncrypted: false)),
+              let rich = message.rich else { return nil }
+        let silent = rich.notify == .silent
+        guard silent || rich.pushPreview != nil else { return nil }
+        return BotAPIPushControls(senderID: sender, silent: silent, preview: rich.pushPreview)
     }
 }

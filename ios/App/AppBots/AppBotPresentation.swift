@@ -199,6 +199,10 @@ final class AppBotPresenter {
     @ObservationIgnored var openApp: @MainActor @Sendable (String) -> Void = { _ in }
     @ObservationIgnored var beginSetup: @MainActor @Sendable (AppBotPresentation, AppBotSetupNotice?) -> Bool = { _, _ in false }
     @ObservationIgnored var openRoute: @MainActor @Sendable (AppBotPresentation, String) -> Bool = { _, _ in false }
+    /// A Bot API 1.2 route button: the route's signed launch, with its
+    /// `start_param` carried as the client-side `#atum_start_param` fragment.
+    @ObservationIgnored var openRouteWithStartParam:
+        @MainActor @Sendable (AppBotPresentation, String, String?) -> Bool = { _, _, _ in false }
     @ObservationIgnored var openTerms: @MainActor @Sendable (URL) -> Void = { _ in }
     var covers: Bool { continueRequest != nil }
 
