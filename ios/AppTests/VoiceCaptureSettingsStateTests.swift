@@ -84,6 +84,202 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         XCTAssertEqual(VoiceCaptureSettingsPage.sentences("No terminator"), ["No terminator"])
     }
 
+    func testCreateRoom404TransitionsToUnavailableAndSuppressesGenericError() async {
+        var roomState = VoiceCaptureSettingsState.Room.needed
+        let initial = VoiceCaptureSettingsState(microphone: .allowed, routingConsent: true, room: .needed)
+        let model = VoiceCaptureSettingsModel(state: initial, operations: .init(
+            refresh: {
+                var next = initial
+                next.room = roomState
+                return next
+            },
+            allowMicrophone: {},
+            allowRouting: {},
+            createRoom: {
+                roomState = .unavailable
+                throw CaptureIntakeClient.Failure(status: 404, code: "capture_unavailable")
+            },
+            cancel: { _ in .cancelled },
+            decide: { _, _ in },
+            setAliases: { _, _ in },
+            retryNow: {},
+            deleteHeld: { _ in },
+            openChat: {},
+            openSystemSettings: {}
+        ))
+
+        await model.createRoom()
+
+        XCTAssertEqual(model.state.room, .unavailable)
+        XCTAssertNil(model.failed, "unavailable feature flag should show 'Not available yet', not generic error")
+        XCTAssertFalse(model.lastActionFailed)
+    }
+
+    func testCreateRoomTransientErrorKeepsRoomNeededAndReportsFailure() async {
+        let initial = VoiceCaptureSettingsState(microphone: .allowed, routingConsent: true, room: .needed)
+        let model = VoiceCaptureSettingsModel(state: initial, operations: .init(
+            refresh: { initial },
+            allowMicrophone: {},
+            allowRouting: {},
+            createRoom: {
+                throw CaptureIntakeClient.Failure(status: 500, code: "server_error")
+            },
+            cancel: { _ in .cancelled },
+            decide: { _, _ in },
+            setAliases: { _, _ in },
+            retryNow: {},
+            deleteHeld: { _ in },
+            openChat: {},
+            openSystemSettings: {}
+        ))
+
+        await model.createRoom()
+
+        XCTAssertEqual(model.state.room, .needed)
+        XCTAssertEqual(model.failed, .room)
+        XCTAssertTrue(model.lastActionFailed)
+    }
+
+    func testCreateRoomNonCaptureUnavailable404StaysRetryable() async {
+        let initial = VoiceCaptureSettingsState(microphone: .allowed, routingConsent: true, room: .needed)
+        let model = VoiceCaptureSettingsModel(state: initial, operations: .init(
+            refresh: { initial },
+            allowMicrophone: {},
+            allowRouting: {},
+            createRoom: {
+                throw CaptureIntakeClient.Failure(status: 404, code: "not_found")
+            },
+            cancel: { _ in .cancelled },
+            decide: { _, _ in },
+            setAliases: { _, _ in },
+            retryNow: {},
+            deleteHeld: { _ in },
+            openChat: {},
+            openSystemSettings: {}
+        ))
+
+        await model.createRoom()
+
+        XCTAssertEqual(model.state.room, .needed)
+        XCTAssertEqual(model.failed, .room)
+        XCTAssertTrue(model.lastActionFailed)
+    }
+
+    func testOverlayExtraCopyCoversAllFiveLocales() {
+        let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
+        for (key, row) in CaptureOverlayExtraCopy.tables {
+            for locale in locales {
+                let raw = row[locale]
+                XCTAssertNotNil(raw, "missing \(locale) entry for \(key)")
+                XCTAssertFalse(raw?.isEmpty ?? true, "empty \(locale) entry for \(key)")
+                let rendered = CaptureOverlayExtraCopy.text(key, locale: locale, arguments: ["agent": "Raymond"])
+                XCTAssertFalse(rendered.contains("{agent}"), "unreplaced placeholder in \(key)/\(locale)")
+                XCTAssertFalse(rendered.lowercased().contains("proton"), "forbidden word in \(key)/\(locale)")
+            }
+        }
+    }
+
+    func testTranscriptionConsentHoldProjectsAsRecoverableHeldRecording() throws {
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = try enqueue(UUID(), in: queue)
+        try queue.setTarget(id: id, owner: owner, assistantUserID: "@raymond:test", roomID: "!raymond:test")
+        try queue.updateDelivery(id: id, owner: owner) { $0.lastError = "transcriptionConsentRequired" }
+
+        let items = try queue.items(owner: owner)
+        let projected = VoiceCaptureSettingsState.project(queue: items) { item in
+            try? queue.files(id: item.id, owner: self.owner).ogg
+        }
+        XCTAssertEqual(projected.waiting, 0, "consent-held recording must not count as waiting")
+        XCTAssertEqual(projected.held.count, 1)
+        XCTAssertEqual(projected.held.first?.id, id)
+        XCTAssertEqual(projected.held.first?.reason, .transcriptionConsentRequired)
+        XCTAssertEqual(projected.held.first?.targetAssistantUserID, "@raymond:test")
+        XCTAssertEqual(projected.held.first?.file, try queue.files(id: id, owner: owner).ogg)
+    }
+
+    func testHermesChecklistStepsAndOpenChat() async throws {
+        XCTAssertEqual(VoiceCaptureSettingsState.Step.allCases, [.microphone, .consent, .button])
+
+        let needsConsent = VoiceCaptureSettingsState(
+            microphone: .allowed,
+            routingConsent: false,
+            room: .ready,
+            agents: [.init(userID: "@atum:test", name: "Atum", aliases: [])]
+        )
+        XCTAssertFalse(needsConsent.isSetUp)
+        XCTAssertEqual(needsConsent.mark(.microphone), .done)
+        XCTAssertEqual(needsConsent.mark(.consent), .next)
+        XCTAssertEqual(needsConsent.mark(.button), .later)
+        XCTAssertEqual(needsConsent.summary, .setUp)
+
+        let noCloud = VoiceCaptureSettingsState(microphone: .allowed, routingConsent: false, room: .unavailable)
+        XCTAssertFalse(noCloud.isSetUp)
+        XCTAssertFalse(noCloud.isDone(.consent))
+
+        let ready = VoiceCaptureSettingsState(
+            microphone: .allowed,
+            routingConsent: true,
+            room: .ready,
+            agents: [.init(userID: "@atum:test", name: "Atum", aliases: [])]
+        )
+        XCTAssertTrue(ready.isSetUp)
+        XCTAssertEqual(ready.mark(.microphone), .done)
+        XCTAssertEqual(ready.mark(.consent), .done)
+        XCTAssertEqual(ready.mark(.button), .done)
+        XCTAssertEqual(ready.summary, .on)
+
+        var opened = 0
+        var allowedHeld: [UUID] = []
+        let heldID = UUID()
+        var current = VoiceCaptureSettingsState(
+            microphone: .allowed,
+            routingConsent: true,
+            room: .ready,
+            agents: [.init(userID: "@atum:test", name: "Atum", aliases: [])],
+            held: [.init(id: heldID, reason: .transcriptionConsentRequired, file: nil, targetAssistantUserID: "@nova:test")]
+        )
+        let model = VoiceCaptureSettingsModel(state: current, operations: .init(
+            refresh: { current },
+            allowMicrophone: {},
+            allowRouting: {},
+            createRoom: {},
+            cancel: { _ in .cancelled },
+            decide: { _, _ in },
+            setAliases: { _, _ in },
+            retryNow: {},
+            allowHeldTranscription: { id in
+                allowedHeld.append(id)
+                current.held.removeAll { $0.id == id }
+            },
+            deleteHeld: { _ in },
+            openChat: { opened += 1 },
+            openSystemSettings: {}
+        ))
+        model.openChat()
+        XCTAssertEqual(opened, 1)
+        await model.allowHeldTranscription(heldID)
+        XCTAssertEqual(allowedHeld, [heldID])
+        XCTAssertTrue(model.state.held.isEmpty)
+        XCTAssertFalse(model.lastActionFailed)
+    }
+
+    func testTranscriptionConsentCacheIsScopedPerUserAndAssistant() throws {
+        let suite = "VoiceCaptureSettingsStateTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@a:test", assistantUserID: "@atum:test", defaults: defaults))
+        VoiceCaptureTranscriptionConsentCache.grant(userID: "@a:test", assistantUserID: "@atum:test", defaults: defaults)
+        XCTAssertTrue(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@a:test", assistantUserID: "@atum:test", defaults: defaults))
+        XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@a:test", assistantUserID: "@nova:test", defaults: defaults))
+        XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@b:test", assistantUserID: "@atum:test", defaults: defaults))
+
+        VoiceCaptureTranscriptionConsentCache.clear(for: "@a:test", defaults: defaults)
+        XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@a:test", assistantUserID: "@atum:test", defaults: defaults))
+    }
+
     private func enqueue(_ id: UUID, in queue: CaptureQueue) throws -> UUID {
         let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control)
         try Data([1]).write(to: caf)

@@ -4,6 +4,77 @@ import AtumVoiceNote
 import CryptoKit
 import Foundation
 
+/// A cloud assistant destination that can receive Hermes-native voice captures.
+struct CaptureDestination: Codable, Identifiable, Equatable, Sendable {
+    let assistantUserID: String
+    let roomID: String
+    let name: String
+    let isPrimary: Bool
+
+    var id: String { assistantUserID }
+}
+
+/// Minimal room metadata needed to resolve active cloud assistant destinations.
+struct CaptureDestinationRoomCandidate: Equatable, Sendable {
+    let roomID: String
+    let roomType: String?
+    let memberCount: UInt64
+    let memberUserIDs: [String]
+    let latestSenderID: String?
+    let latestTimestamp: UInt64?
+    let isPersonalOrUnknown: Bool
+    let isExcluded: Bool
+}
+
+extension CaptureDestination {
+    /// Resolves active cloud assistants that have a joined personal
+    /// `io.atum.assistant` room, ordered with primary (`isDefault == true`)
+    /// first followed by remaining active cloud assistants in roster order.
+    static func resolve(
+        agents: [AgentsResponse.Agent],
+        rooms: [CaptureDestinationRoomCandidate]
+    ) -> [CaptureDestination] {
+        let eligibleRooms = rooms.filter { room in
+            room.roomType == "io.atum.assistant"
+                && room.isPersonalOrUnknown
+                && !room.isExcluded
+                && room.memberCount <= 2
+        }
+        var primary: [CaptureDestination] = []
+        var others: [CaptureDestination] = []
+        for agent in agents {
+            guard agent.status == .active,
+                  agent.answering == .cloud,
+                  let userID = agent.matrixUser?.rawValue else { continue }
+            let matching = eligibleRooms.filter { room in
+                MobileAgentRoomPolicy.candidateUserIDs(
+                    memberCount: room.memberCount,
+                    heroes: room.memberUserIDs,
+                    latestSenderID: room.latestSenderID
+                ).contains(userID)
+            }
+            guard let chosen = matching.max(by: { lhs, rhs in
+                let lts = lhs.latestTimestamp ?? 0
+                let rts = rhs.latestTimestamp ?? 0
+                if lts != rts { return lts < rts }
+                return lhs.roomID > rhs.roomID
+            }) else { continue }
+            let destination = CaptureDestination(
+                assistantUserID: userID,
+                roomID: chosen.roomID,
+                name: agent.displayName,
+                isPrimary: agent.isDefault
+            )
+            if agent.isDefault {
+                primary.append(destination)
+            } else {
+                others.append(destination)
+            }
+        }
+        return primary + others
+    }
+}
+
 /// The app process is the only writer. Intents that record run in that process.
 @MainActor
 final class CaptureQueue {
@@ -13,15 +84,24 @@ final class CaptureQueue {
     }
 
     enum State: String, Codable, Sendable {
-        case recording, encoding, queued, uploading, sent, intakeAccepted, unrecoverable
+        case recording, encoding, queued, uploading, sent, intakeAccepted, unrecoverable, discarded
 
         var isDeliveryState: Bool {
             switch self {
             case .queued, .uploading, .sent, .intakeAccepted: true
-            case .recording, .encoding, .unrecoverable: false
+            case .recording, .encoding, .unrecoverable, .discarded: false
             }
         }
     }
+
+    enum RecoveryOutcome: Equatable, Sendable {
+        case queued
+        case tooShort
+        case failed
+    }
+
+    /// Captures shorter than one second are discarded cleanly as too short.
+    static let minimumDurationMilliseconds = 1_000
 
     struct Item: Codable, Identifiable, Sendable {
         private(set) var v = 2
@@ -44,6 +124,8 @@ final class CaptureQueue {
         private(set) var recovered = false
         private(set) var recoveredAt: Date?
         var unrecoverableAt: Date?
+        var targetAssistantUserID: String? = nil
+        var targetRoomID: String? = nil
 
         var owner: Owner {
             Owner(account: ShareAccount(userID: userID, generation: generation), deviceID: startDeviceId)
@@ -52,7 +134,10 @@ final class CaptureQueue {
         var isHeld: Bool {
             switch state {
             case .unrecoverable: true
-            case .queued, .uploading, .sent: lastError == "mediaTooLarge" || lastError == "roomChanged"
+            case .queued, .uploading, .sent:
+                lastError == "mediaTooLarge"
+                    || lastError == "roomChanged"
+                    || lastError == "transcriptionConsentRequired"
             default: false
             }
         }
@@ -89,13 +174,21 @@ final class CaptureQueue {
     private static let retention: TimeInterval = 7 * 24 * 60 * 60
     let root: URL
     private let now: () -> Date
+    private let removeItem: (URL) throws -> Void
+    private let writeMetadata: (Data, URL) throws -> Void
     private let fm = FileManager.default
     private var live: Set<UUID> = []
     private var recovering: Set<UUID> = []
 
-    init(root: URL, now: @escaping () -> Date = Date.init) {
+    init(root: URL, now: @escaping () -> Date = Date.init,
+         removeItem: @escaping (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
+         writeMetadata: @escaping (Data, URL) throws -> Void = {
+             try $0.write(to: $1, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+         }) {
         self.root = root
         self.now = now
+        self.removeItem = removeItem
+        self.writeMetadata = writeMetadata
     }
 
     convenience init() throws {
@@ -104,17 +197,32 @@ final class CaptureQueue {
         self.init(root: group.appendingPathComponent("CaptureQueue", isDirectory: true))
     }
 
-    func begin(id: UUID, owner: Owner, recordedAt: Date, timeZone: TimeZone, source: CaptureSource) throws -> URL {
+    func begin(id: UUID, owner: Owner, recordedAt: Date, timeZone: TimeZone, source: CaptureSource,
+               targetAssistantUserID: String? = nil, targetRoomID: String? = nil) throws -> URL {
         let paths = files(id)
         guard !owner.account.userID.isEmpty, !owner.deviceID.isEmpty,
               !fm.fileExists(atPath: paths.directory.path) else { throw Failure.invalidState }
         try prepareDirectory(root, intermediates: true)
         try prepareDirectory(paths.directory, intermediates: false)
         let item = Item(id: id, userID: owner.account.userID, generation: owner.account.generation,
-                        startDeviceId: owner.deviceID, recordedAt: recordedAt, tz: timeZone.identifier, source: source)
+                        startDeviceId: owner.deviceID, recordedAt: recordedAt, tz: timeZone.identifier, source: source,
+                        targetAssistantUserID: targetAssistantUserID, targetRoomID: targetRoomID)
         try write(item)
         live.insert(id)
         return paths.caf
+    }
+
+    /// Persists the chosen cloud assistant target atomically on disk while a
+    /// capture is active or queued before delivery starts.
+    func setTarget(id: UUID, owner: Owner, assistantUserID: String, roomID: String) throws {
+        guard !assistantUserID.isEmpty, !roomID.isEmpty else { throw Failure.invalidState }
+        var item = try ownedItem(id, owner: owner)
+        guard item.state == .recording || item.state == .encoding || item.state == .queued else {
+            throw Failure.invalidState
+        }
+        item.targetAssistantUserID = assistantUserID
+        item.targetRoomID = roomID
+        try write(item)
     }
 
     func markEncoding(_ id: UUID) throws {
@@ -131,29 +239,52 @@ final class CaptureQueue {
         live.remove(id)
     }
 
-    /// Only used before the recorder starts or when the live encode proves the clip is too short.
+    /// Durably marks a live capture as discarded before deleting its directory so
+    /// a failed deletion can never be resurrected or sent on a later launch. If
+    /// writing the tombstone fails (e.g. a full disk), falls back to deleting the
+    /// directory directly and only throws when both fail.
     func discardLive(_ id: UUID) throws {
-        guard live.remove(id) != nil else { throw Failure.invalidState }
-        try fm.removeItem(at: files(id).directory)
+        guard live.contains(id) else { throw Failure.invalidState }
+        do {
+            try writeDiscardTombstone(id)
+        } catch {
+            // Tombstone write failed (e.g. ENOSPC): deleting the directory can
+            // still succeed and erase the recording cleanly.
+            try removeDirectory(id)
+            live.remove(id)
+            return
+        }
+        live.remove(id)
+        try removeDirectory(id)
+    }
+
+    /// True iff `id` cannot be recovered on relaunch because either its
+    /// directory is gone or its persisted manifest carries `.discarded`.
+    func isDurablyDiscarded(_ id: UUID) -> Bool {
+        let paths = files(id)
+        if !fm.fileExists(atPath: paths.directory.path) { return true }
+        return (try? read(id).state == .discarded) == true
     }
 
     /// Gives a failed live encode one local retry without reporting a crash recovery.
-    func retryEncoding(_ id: UUID) async -> Bool {
-        guard live.remove(id) != nil else { return false }
+    func retryEncoding(_ id: UUID) async -> RecoveryOutcome {
+        guard live.remove(id) != nil else { return .failed }
         return await recoverRecording(id, afterRelaunch: false)
     }
 
     func recover() async throws {
-        for snapshot in try allItems() {
+        for snapshot in try allStoredItems() {
             guard let item = try? read(snapshot.id) else { continue }
             switch item.state {
+            case .discarded:
+                try? removeDirectory(item.id)
             case .unrecoverable:
                 if let since = item.unrecoverableAt, now().timeIntervalSince(since) >= Self.retention {
-                    try fm.removeItem(at: files(item.id).directory)
+                    try removeDirectory(item.id)
                 }
             case .intakeAccepted:
                 if let since = item.terminalReceiptAt, now().timeIntervalSince(since) >= Self.retention {
-                    try fm.removeItem(at: files(item.id).directory)
+                    try removeDirectory(item.id)
                 } else {
                     try removeAcceptedMedia(item.id)
                 }
@@ -161,6 +292,26 @@ final class CaptureQueue {
                 _ = await recoverRecording(item.id, afterRelaunch: true)
             }
         }
+    }
+
+    /// True only when a non-discarded capture exists in the queue for this owner
+    /// (queued/delivering or held as unrecoverable).
+    func hasStoredItem(id: UUID, owner: Owner) -> Bool {
+        guard let item = try? ownedItem(id, owner: owner) else { return false }
+        return item.state.isDeliveryState || item.state == .unrecoverable
+    }
+
+    /// True when any non-discarded capture manifest (including `.recording` or
+    /// `.encoding` left on disk after a failed discard) still exists for this owner.
+    func hasRetainedItem(id: UUID, owner: Owner) -> Bool {
+        guard let item = try? ownedItem(id, owner: owner) else { return false }
+        return item.state != .discarded
+    }
+
+    /// True only when a non-discarded capture is queued or delivering for this owner.
+    func hasDeliveryItem(id: UUID, owner: Owner) -> Bool {
+        guard let item = try? ownedItem(id, owner: owner) else { return false }
+        return item.state.isDeliveryState
     }
 
     func items(owner: Owner) throws -> [Item] {
@@ -245,17 +396,17 @@ final class CaptureQueue {
     }
 
     func deleteAccount(userID: String) throws {
-        for item in try allItems() where item.userID == userID {
-            try fm.removeItem(at: files(item.id).directory)
+        for item in try allStoredItems() where item.userID == userID {
+            try removeDirectory(item.id)
             live.remove(item.id)
         }
-        do { try fm.removeItem(at: statusDirectory(userID: userID)) }
+        do { try removeItem(statusDirectory(userID: userID)) }
         catch CocoaError.fileNoSuchFile {}
     }
 
-    private func recoverRecording(_ id: UUID, afterRelaunch: Bool) async -> Bool {
+    private func recoverRecording(_ id: UUID, afterRelaunch: Bool) async -> RecoveryOutcome {
         guard !live.contains(id), !recovering.contains(id), var item = try? read(id),
-              item.state == .recording || item.state == .encoding else { return false }
+              item.state == .recording || item.state == .encoding else { return .failed }
         recovering.insert(id)
         defer { recovering.remove(id) }
         let paths = files(id)
@@ -267,12 +418,19 @@ final class CaptureQueue {
                                                    maximumMilliseconds: VoiceCaptureFormat.maximumMilliseconds,
                                                    output: paths.ogg)
             }.value
+            guard metadata.duration >= Self.minimumDurationMilliseconds else {
+                throw VoiceNoteAudioError.tooShort
+            }
             try commitEncoding(id, metadata: metadata, recoveredAt: afterRelaunch ? now() : nil)
-            return true
+            return .queued
+        } catch VoiceNoteAudioError.tooShort {
+            try? writeDiscardTombstone(id)
+            try? removeDirectory(id)
+            return .tooShort
         } catch {
-            guard var current = try? read(id), current.state == .encoding else { return false }
+            guard var current = try? read(id), current.state == .encoding else { return .failed }
             switch error {
-            case VoiceNoteAudioError.invalidAudio, VoiceNoteAudioError.tooShort,
+            case VoiceNoteAudioError.invalidAudio,
                  CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile:
                 current.state = .unrecoverable
                 current.unrecoverableAt = now()
@@ -282,8 +440,26 @@ final class CaptureQueue {
                 current.lastError = "encodingFailed"
             }
             try? write(current)
-            return false
+            return .failed
         }
+    }
+
+    private func writeDiscardTombstone(_ id: UUID) throws {
+        var item: Item
+        do {
+            item = try read(id)
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            return
+        }
+        if item.state != .discarded {
+            item.state = .discarded
+            try write(item)
+        }
+    }
+
+    private func removeDirectory(_ id: UUID) throws {
+        do { try removeItem(files(id).directory) }
+        catch CocoaError.fileNoSuchFile {}
     }
 
     private func commitEncoding(_ id: UUID, metadata: VoiceNoteMetadata, recoveredAt: Date?) throws {
@@ -297,6 +473,7 @@ final class CaptureQueue {
 
     private func ownedItem(_ id: UUID, owner: Owner) throws -> Item {
         let item = try read(id)
+        guard item.state != .discarded else { throw Failure.invalidState }
         guard item.owner == owner else { throw Failure.accountChanged }
         return item
     }
@@ -332,10 +509,14 @@ final class CaptureQueue {
     private func write(_ item: Item) throws {
         let url = files(item.id).metadata
         let data = try JSONEncoder().encode(item)
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try writeMetadata(data, url)
     }
 
     private func allItems() throws -> [Item] {
+        try allStoredItems().filter { $0.state != .discarded }
+    }
+
+    private func allStoredItems() throws -> [Item] {
         let directories: [URL]
         do {
             directories = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)

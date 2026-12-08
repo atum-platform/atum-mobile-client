@@ -125,7 +125,7 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(element(app, "account.settings.voiceCapture").waitForExistence(timeout: 10))
         XCTAssertEqual(element(app, "account.settings.voiceCapture").label, "Voice capture, Set up")
         openPage(app)
-        XCTAssertTrue(element(app, "capture.settings.intro").label.contains("“Raymond, …” asks that assistant"))
+        XCTAssertTrue(element(app, "capture.settings.intro").label.contains("send directly to Raymond"))
 
         let allowMic = element(app, "capture.setup.microphone.allow")
         XCTAssertTrue(allowMic.waitForExistence(timeout: 2))
@@ -137,16 +137,7 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(reveal(consent, in: app))
         consent.tap()
         XCTAssertTrue(waitForAbsence(consent))
-
-        let room = element(app, "capture.setup.room.create")
-        XCTAssertTrue(reveal(room, in: app))
-        XCTAssertEqual(room.label, "Turn on")
-        room.tap()
-        XCTAssertTrue(waitForAbsence(room))
-        let roomBody = element(app, "capture.setup.room.body")
-        XCTAssertTrue(roomBody.waitForExistence(timeout: 2))
-        XCTAssertEqual(roomBody.label, "Your recordings and their results appear in this chat.")
-        XCTAssertEqual(element(app, "capture.setup.room.title").value as? String, "On")
+        XCTAssertFalse(element(app, "capture.setup.room.create").exists, "Hermes-native setup creates no separate capture room")
         keepScreenshot("c3-fresh-done", of: app)
 
         app.navigationBars.buttons.firstMatch.tap()
@@ -175,10 +166,9 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(consent.waitForExistence(timeout: 10))
         XCTAssertFalse(element(app, "capture.setup.microphone.allow").exists, "the microphone is already allowed")
         let body = element(app, "capture.setup.consent.body")
-        XCTAssertTrue(body.label.hasPrefix("Atum transcribes each recording"))
-        XCTAssertTrue(body.label.contains("Jev, Atum’s router run through OpenRouter"))
-        XCTAssertEqual(element(app, "capture.setup.consent.title").label, "Let Atum route your recordings")
-        XCTAssertTrue(element(app, "capture.setup.room.create").exists, "the chat comes after consent")
+        XCTAssertTrue(body.label.hasPrefix("Voice captures are sent directly to your cloud assistant"))
+        XCTAssertEqual(element(app, "capture.setup.consent.title").label, "Allow voice transcription")
+        XCTAssertFalse(element(app, "capture.setup.room.create").exists, "Hermes-native setup has no separate room step")
         keepScreenshot("c3-consent-pending", of: app)
     }
 
@@ -202,16 +192,9 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(element(app, "account.settings.voiceCapture").waitForExistence(timeout: 10))
         XCTAssertEqual(element(app, "account.settings.voiceCapture").label, "Voice capture, On")
         openPage(app)
-        // The footer sits below the three rules: once it is on screen every
-        // rule cell has been materialised by the lazy list.
-        XCTAssertTrue(reveal(element(app, "capture.rules.queued"), in: app))
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "capture.rules.row").count, 3)
-        XCTAssertEqual(element(app, "capture.rules.queued").label,
-                       "Tasks wait 10 seconds before they start, so you can stop them.")
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'locked'")).firstMatch.exists,
-                       "rules.locked is removed in r3")
         let chat = element(app, "capture.status.openChat")
         XCTAssertTrue(reveal(chat, in: app))
+        XCTAssertEqual(chat.label, "Open Raymond chat")
         chat.tap()
         XCTAssertEqual(probe(app, "openedChat"), "1")
         XCTAssertTrue(reveal(element(app, "capture.privacy.0"), in: app))
@@ -251,6 +234,10 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         let app = launchCapture("held", page: true)
         let reasons = app.descendants(matching: .any).matching(identifier: "capture.held.reason")
         let share = element(app, "capture.held.share")
+        XCTAssertTrue(reveal(share, in: app))
+        // Scroll to the button below both held rows so the lazy List materializes
+        // the second held row even after the shorter 3-step setup section.
+        XCTAssertTrue(reveal(element(app, "capture.status.openChat"), in: app))
         XCTAssertTrue(reveal(share, in: app))
         XCTAssertEqual(share.label, "Share recording")
         XCTAssertTrue(share.isEnabled)
@@ -343,41 +330,6 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertFalse(element(app, "capture.command.stop").exists)
     }
 
-    // MARK: Spoken names (§3.5 item 7, §2.5)
-
-    @MainActor
-    func testSpokenNamesAddAndConflict() {
-        let app = launchCapture("ready", page: true)
-        let agent = app.descendants(matching: .any).matching(identifier: "capture.aliases.agent").firstMatch
-        XCTAssertTrue(reveal(agent, in: app))
-        XCTAssertTrue(agent.label.hasPrefix("Raymond"))
-        agent.tap()
-        XCTAssertTrue(element(app, "capture.aliases.field").waitForExistence(timeout: 3))
-        let rows = app.descendants(matching: .any).matching(identifier: "capture.aliases.row")
-        XCTAssertEqual(rows.count, 1, "Ray is registered")
-
-        let field = element(app, "capture.aliases.field")
-        field.tap()
-        field.typeText("Boss")
-        element(app, "capture.aliases.add").tap()
-        let two = NSPredicate(format: "count == 2")
-        expectation(for: two, evaluatedWith: rows)
-        waitForExpectations(timeout: 3)
-
-        field.tap()
-        field.typeText("Linh")
-        element(app, "capture.aliases.add").tap()
-        let conflict = element(app, "capture.aliases.conflict")
-        XCTAssertTrue(conflict.waitForExistence(timeout: 3))
-        XCTAssertEqual(conflict.label, "Another assistant already uses this name.")
-        XCTAssertEqual(rows.count, 2, "a conflict keeps the saved names")
-        keepScreenshot("c3-aliases-conflict", of: app)
-
-        element(app, "capture.aliases.done").tap()
-        XCTAssertTrue(waitForAbsence(element(app, "capture.aliases.sheet")))
-        XCTAssertTrue(agent.label.contains("Ray, Boss"))
-    }
-
     // MARK: Words, width and size
 
     @MainActor
@@ -399,8 +351,8 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertLessThanOrEqual(page.frame.width, 320 + Self.framePoints)
         // The privacy note is one text per sentence: the whole paragraph is
         // taller than the screen at AX3, every sentence must fit on it.
-        let sentences = (0..<4).map { "capture.privacy.\($0)" }
-        for id in ["capture.command.stop", "capture.setup.button", "capture.rules.queued"] + sentences {
+        let sentences = (0..<2).map { "capture.privacy.\($0)" }
+        for id in ["capture.command.stop", "capture.setup.button"] + sentences {
             let target = element(app, id)
             XCTAssertTrue(revealFully(target, in: app), id)
             assertFullyInside(target, page)
