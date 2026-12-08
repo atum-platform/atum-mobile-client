@@ -10946,20 +10946,12 @@ final class LiveAppModel {
     }
 
     private func retiredScrubbedAppIconCount(excluding retired: Set<String>) -> Int? {
-        if let home = lastAuthoritativeHome {
-            return Badge.appIconCount(home.rows.compactMap { row -> Badge.AppIconRow? in
-                guard !retired.contains(row.roomID), !retired.contains(row.id) else { return nil }
-                return Badge.AppIconRow(input: row.badgeInput, isListed: true,
-                                        isJoined: !row.isInvitation, isHidden: false)
-            } + home.companyAppIconRows)
-        }
-        if let cached = savedChatList {
-            let filtered = cached.rooms.filter {
-                !LiveRosterRows.isRetiredCaptureHomeRow($0, retiredCaptureRoomIDs: retired)
-            }
-            return HomePresentation(state: .ready, rows: filtered.map { HomeRow(snapshot: $0) }).appIconCount
-        }
-        return nil
+        guard let home = lastAuthoritativeHome else { return nil }
+        return Badge.appIconCount(home.rows.compactMap { row -> Badge.AppIconRow? in
+            guard !retired.contains(row.roomID), !retired.contains(row.id) else { return nil }
+            return Badge.AppIconRow(input: row.badgeInput, isListed: true,
+                                    isJoined: !row.isInvitation, isHidden: false)
+        } + home.companyAppIconRows)
     }
 
     private func handleConfirmedRetiredCaptureRooms(_ newlyConfirmed: Set<String>) {
