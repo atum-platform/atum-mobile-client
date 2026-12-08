@@ -899,11 +899,27 @@ final class CaptureLifecycleTests: XCTestCase {
         guard case .accepted = deletionModel.step else {
             return XCTFail("Expected account deletion to reach .accepted, got \(deletionModel.step)")
         }
-        // Even BEFORE async sign-out runs (installation file still on disk), locked admission is fenced.
+        // Even BEFORE async sign-out runs (installation file still on disk), both warm and cold admission are fenced.
         XCTAssertTrue(marker.hasActiveInstallationFile())
         XCTAssertNil(CaptureOwnerCache.load(defaults: defaults))
         XCTAssertNil(CaptureOwnerCache.activeGeneration(defaults: defaults))
         XCTAssertNil(CapturePrimaryAssistantCache.load(generation: owner.account.generation, defaults: defaults))
+        XCTAssertFalse(model.hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: true,
+            isProtectedDataAvailable: false,
+            defaults: defaults
+        ))
+        XCTAssertEqual(
+            model.resolveCaptureAccess(
+                aiConsentChoice: { aiStore.choice(accountID: $0.account.userID) },
+                transcriptionConsentGranted: { userID, assistantID in
+                    VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                                    assistantUserID: assistantID,
+                                                                    defaults: defaults)
+                }
+            ),
+            .signedOut
+        )
 
         let coldModel = LiveAppModel(
             marker: marker,

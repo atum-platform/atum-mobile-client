@@ -110,6 +110,7 @@ final class LiveAppModel {
     private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
     private(set) var selectedCaptureAssistantUserID: String?
     private(set) var aiConsentPromptRequested = false
+    private var captureAccessFenced = false
     private var captureStateRevision: UInt64 = 0
     private(set) var captureSetupRequest: UInt64 = 0
     struct CaptureChatRequest: Equatable {
@@ -8184,6 +8185,7 @@ final class LiveAppModel {
                 do {
                     combinedAccount = try await sessionStore.restoreCombinedAccount(matrix: ticket, marker: marker, using: transport)
                 } catch MASHTTPFailure.authenticationRefused {
+                    fenceCaptureAccessForRevokedOrDeletedAccount()
                     let rejected = MatrixBearerRejection(accessToken: ticket.session.accessToken)
                     rejectedCombinedBearer = (installation, recovery == nil ? .refresh(rejected) : .reuseSuccessor(rejected))
                     throw MASHTTPFailure.authenticationRefused
@@ -8503,6 +8505,7 @@ final class LiveAppModel {
         bindWidgetPublisher(current.installation.generation)
         widgetRouter.widgetSessionReady(WidgetSnapshot.generation(for: current.installation.generation))
         stage = .signedIn(fallback)
+        captureAccessFenced = false
         lockedCaptureOwner = nil
         launchFailureOutcome = nil
         renewalRetry = MobileSessionContinuityPolicy.RenewalRetry()
@@ -10786,6 +10789,7 @@ final class LiveAppModel {
     }
 
     private var currentCaptureOwner: CaptureQueue.Owner? {
+        guard !captureAccessFenced else { return nil }
         if let shareAccount, let ticket = context?.runtime.ticket {
             return .init(account: shareAccount, deviceID: ticket.session.deviceID)
         }
@@ -11319,6 +11323,7 @@ final class LiveAppModel {
             ?? captureSession?.owner.account.generation
             ?? CaptureOwnerCache.load(defaults: resolvedDefaults)?.account.generation
             ?? CaptureOwnerCache.activeGeneration(defaults: resolvedDefaults)
+        captureAccessFenced = true
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: resolvedDefaults)
         if let knownGeneration {
@@ -11336,6 +11341,7 @@ final class LiveAppModel {
         isProtectedDataAvailable: Bool,
         defaults: UserDefaults? = nil
     ) -> Bool {
+        guard !captureAccessFenced else { return false }
         let resolvedDefaults = defaults ?? captureDefaults
         let hasPendingSignOut = localSignOut?.hasPendingJournal ?? false
         let cachedOwner = CaptureOwnerCache.load(defaults: resolvedDefaults)
