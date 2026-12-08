@@ -573,6 +573,17 @@ public final class AppBotChatChipsController {
         scope.accountGeneration == accountGeneration ? states[scope] : nil
     }
 
+    /// Drop cached chip state and pending dismissals for a scope that is no longer canonical.
+    public func invalidate(_ scope: Scope) {
+        guard scope.accountGeneration == accountGeneration else { return }
+        coalesced[scope]?.cancel()
+        coalesced[scope] = nil
+        nextToken &+= 1
+        requestTokens[scope] = nextToken
+        states.removeValue(forKey: scope)
+        pendingDismissals = pendingDismissals.filter { $0.scope != scope }
+    }
+
     /// Read the room's chips now. A failed read keeps the last good state.
     public func refresh(_ scope: Scope) async {
         guard scope.accountGeneration == accountGeneration else { return }

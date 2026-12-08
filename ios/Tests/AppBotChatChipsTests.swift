@@ -600,4 +600,33 @@ final class AppBotChatChipsControllerTests: XCTestCase {
         XCTAssertEqual(controller.state(for: scope)?.response.revision, 4)
         XCTAssertEqual(controller.state(for: scope)?.hidden.count, 0)
     }
+
+    @MainActor
+    func testInvalidateDropsReplacedRoomStateWhileKeepingReplacementReachable() async throws {
+        let oldScope = AppBotChatChipsController.Scope(accountGeneration: 1, slug: "demo", roomID: "!old:example.com")
+        let newScope = AppBotChatChipsController.Scope(accountGeneration: 1, slug: "demo", roomID: "!new:example.com")
+        let chip = AppBotChatChip(
+            instanceID: "chip_3333333333333333", chipID: "c3", label: "Check",
+            tone: .accent, icon: nil, expiresAt: 9_999_999_999_000, dismissible: true,
+            kind: .reply(text: "Check now")
+        )
+        let loaded = AppBotChatChipsResponse(revision: 2, cleared: false, chips: [chip])
+        let controller = AppBotChatChipsController(
+            accountGeneration: 1,
+            transport: .init(
+                fetch: { _ in loaded },
+                dismiss: { _, _ in .dismissed(revision: 3) }
+            )
+        )
+
+        await controller.refresh(oldScope)
+        XCTAssertNotNil(controller.state(for: oldScope))
+
+        // Simulates canonical room replacement: old room invalidated, replacement room loads cleanly.
+        controller.invalidate(oldScope)
+        XCTAssertNil(controller.state(for: oldScope))
+
+        await controller.refresh(newScope)
+        XCTAssertEqual(controller.state(for: newScope)?.response.revision, 2)
+    }
 }

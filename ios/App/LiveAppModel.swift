@@ -4882,14 +4882,11 @@ final class LiveAppModel {
 
     // MARK: Bot API 1.3 composer chips (`atum.chat-chips/1`)
 
-    /// Verified canonical room IDs returned by Shell's `app_bot_status` per app slug
-    /// for the current account generation; purged on account change/sign-out.
-    @ObservationIgnored private var canonicalAppBotRooms = [String: String?]()
-
     /// One chips state for the app run, purged with every account change
     /// (`beginAccount` beside `appAccountGeneration &+= 1`). Reads and
-    /// dismissals run only for the signed-in account whose generation the
-    /// scope carries, and only after positive canonical-room verification.
+    /// dismissals verify the current canonical room via Shell's `appBotStatus`
+    /// on every request (never caching a stale room or `nil` across room
+    /// replacement or initial binding) and invalidate noncanonical scopes.
     @ObservationIgnored private(set) lazy var appBotChatChips = AppBotChatChipsController(
         accountGeneration: appAccountGeneration,
         transport: .init(
@@ -4898,23 +4895,14 @@ final class LiveAppModel {
                       self.appAccountGeneration == scope.accountGeneration else {
                     throw NativeDomainClientFailure.cancelled
                 }
-                let alreadyCanonical: Bool
-                if case .some(.some(let known)) = self.canonicalAppBotRooms[scope.slug], known == scope.roomID {
-                    alreadyCanonical = true
-                } else {
-                    alreadyCanonical = false
+                let status = try await client.appBotStatus(slug: scope.slug)
+                guard case .signedIn = self.stage,
+                      self.appAccountGeneration == scope.accountGeneration else {
+                    throw NativeDomainClientFailure.cancelled
                 }
-                if !alreadyCanonical {
-                    let status = try await client.appBotStatus(slug: scope.slug)
-                    guard case .signedIn = self.stage,
-                          self.appAccountGeneration == scope.accountGeneration else {
-                        throw NativeDomainClientFailure.cancelled
-                    }
-                    let canonical = status.roomID?.rawValue
-                    self.canonicalAppBotRooms[scope.slug] = canonical
-                    guard canonical == scope.roomID else {
-                        throw NativeDomainClientFailure.cancelled
-                    }
+                guard status.roomID?.rawValue == scope.roomID else {
+                    self.appBotChatChips.invalidate(scope)
+                    throw NativeDomainClientFailure.cancelled
                 }
                 return try await client.appBotChatChips(slug: scope.slug, roomID: scope.roomID,
                                                         locale: self.appLanguage)
@@ -4922,6 +4910,15 @@ final class LiveAppModel {
             dismiss: { [weak self] scope, request in
                 guard let self, let client = self.domainClient, case .signedIn = self.stage,
                       self.appAccountGeneration == scope.accountGeneration else {
+                    throw NativeDomainClientFailure.cancelled
+                }
+                let status = try await client.appBotStatus(slug: scope.slug)
+                guard case .signedIn = self.stage,
+                      self.appAccountGeneration == scope.accountGeneration else {
+                    throw NativeDomainClientFailure.cancelled
+                }
+                guard status.roomID?.rawValue == scope.roomID else {
+                    self.appBotChatChips.invalidate(scope)
                     throw NativeDomainClientFailure.cancelled
                 }
                 return try await client.dismissAppBotChatChip(slug: scope.slug, value: request)
@@ -4938,9 +4935,6 @@ final class LiveAppModel {
     func appBotChatChipsContext(roomID: String) -> AppBotChatChipsContext? {
         guard case .signedIn = stage, conversation?.roomID == roomID,
               let descriptor = appDescriptor(roomID: roomID), let bot = descriptor.bot else { return nil }
-        if let knownCanonical = canonicalAppBotRooms[descriptor.app], knownCanonical != roomID {
-            return nil
-        }
         let workspace = appWorkspaceReads.workspace(for: descriptor)
         let launches = bot.consent == .accepted && descriptor.link.state == .linked
         let gate = launches
@@ -8611,7 +8605,6 @@ final class LiveAppModel {
         appOnboardingReadyRoomID = nil
         appRouteFailed = false
         appAccountGeneration &+= 1
-        canonicalAppBotRooms.removeAll()
         appBotChatChips.beginAccount(appAccountGeneration)
         appAccountInstallationID = nextInstallationID
         lookGalleryTask?.cancel()
