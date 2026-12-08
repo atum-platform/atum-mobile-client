@@ -720,6 +720,85 @@ final class SettingsRouteTests: XCTestCase {
         XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: true), [.home, .drive, .store, .teamSpace])
     }
 
+    /// Slice C: one ordered source for the drawn slots and their pinned
+    /// `phone.tab.*` identifiers. The hero is the true centre of four
+    /// destinations, the trailing end-cap of three, and absent without a
+    /// capture action (exactly `barOrder`).
+    func testSlotOrderPlacesTheVoiceHeroForBothTeamSpaceGates() {
+        XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: true, showingVoiceHero: true),
+                       [.destination(.home), .destination(.drive), .voiceCapture,
+                        .destination(.store), .destination(.teamSpace)])
+        XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: true),
+                       [.destination(.home), .destination(.drive), .destination(.store), .voiceCapture])
+        for showingTeamSpace in [false, true] {
+            XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: showingTeamSpace, showingVoiceHero: false),
+                           Router.Tab.barOrder(showingTeamSpace: showingTeamSpace).map(RootTabSlot.destination),
+                           "no hero leaves the bar as it was")
+        }
+        XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: true, showingVoiceHero: true).map(\.identifier),
+                       ["chats", "drive", "voiceCapture", "store", "team_space"])
+        XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: true).map(\.identifier),
+                       ["chats", "drive", "store", "voiceCapture"])
+        // `Router.Tab` stays destination-only: the hero is never a tab.
+        XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: true).count, 4)
+    }
+
+    /// Slice C: a hero tap runs the capture and leaves `Router` alone. No
+    /// selection, no pop, no Home scroll-to-top, no claimed navigation (an
+    /// in-flight room open survives), no tab callback.
+    @MainActor
+    func testVoiceHeroSelectionNeverTouchesTheRouter() {
+        let router = Router()
+        var userSelections: [Router.Tab] = []
+        var homeRetaps = 0
+        router.onUserSelectedTab = { userSelections.append($0) }
+        router.onHomeRootRetap = { homeRetaps += 1 }
+        var captures = 0
+
+        // Home at its root: a re-tap would scroll the roster to its top.
+        let generation = router.navigationGeneration
+        RootTabSelection.select(.voiceCapture, router: router) { captures += 1 }
+        XCTAssertEqual(captures, 1)
+        XCTAssertEqual(router.selectedTab, .home)
+        XCTAssertEqual(homeRetaps, 0, "the hero scrolled Home to its top")
+        XCTAssertEqual(router.navigationGeneration, generation, "the hero claimed navigation")
+
+        // Store with a pushed page: a re-tap would pop it.
+        router.openStorePurchasedFromSettings()
+        XCTAssertEqual(router.selectedTab, .store)
+        XCTAssertEqual(router.storePath.count, 1)
+        userSelections.removeAll()
+        let pushed = router.navigationGeneration
+        RootTabSelection.select(.voiceCapture, router: router) { captures += 1 }
+        XCTAssertEqual(captures, 2)
+        XCTAssertEqual(router.selectedTab, .store)
+        XCTAssertEqual(router.storePath.count, 1, "the hero popped the selected tab")
+        XCTAssertEqual(router.navigationGeneration, pushed)
+        XCTAssertEqual(userSelections, [])
+
+        // A destination still goes through `Router.select(tab:)`.
+        RootTabSelection.select(.destination(.home), router: router) { captures += 1 }
+        XCTAssertEqual(router.selectedTab, .home)
+        XCTAssertEqual(userSelections, [.home])
+        XCTAssertEqual(captures, 2)
+    }
+
+    /// Slice C: one tap, one capture, even when the UIKit refusal and the
+    /// binding guard both report it in the same run-loop turn.
+    @MainActor
+    func testVoiceHeroTapFiresOncePerTurn() async {
+        let tap = VoiceHeroTap()
+        var captures = 0
+        tap.fire { captures += 1 }
+        tap.fire { captures += 1 }
+        XCTAssertEqual(captures, 1)
+        tap.fire(nil)
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(50))
+        tap.fire { captures += 1 }
+        XCTAssertEqual(captures, 2, "a later tap fires again")
+    }
+
     func testDiscoverPurchasedClosesSettingsOnDiscoversOwnList() {
         let router = Router()
         router.presentSettings(entrance: .discover)
