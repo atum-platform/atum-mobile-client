@@ -29,6 +29,10 @@ public struct ChatActions: Sendable {
     /// "Báo cáo" on someone else's message, with the person's optional
     /// reason (`ReportPolicy`). True once the homeserver took the report.
     public var report: @MainActor @Sendable (_ itemID: String, _ reason: String?) async -> Bool
+    /// A Bot API reply button (`io.atum.bot_api.rich` `reply`): sends its
+    /// text as my ordinary message through the chat's send path, leaving
+    /// the draft, reply chip and edit untouched.
+    public var sendBotReply: @MainActor @Sendable (_ text: String) -> Void
 
     public init(retrySend: @escaping @MainActor @Sendable (String) -> Void = { _ in },
                 deleteSend: @escaping @MainActor @Sendable (String) -> Void = { _ in },
@@ -38,7 +42,8 @@ public struct ChatActions: Sendable {
                 openLink: @escaping @MainActor @Sendable (String) -> Void = { _ in },
                 delete: @escaping @MainActor @Sendable (String) -> Void = { _ in },
                 edit: @escaping @MainActor @Sendable (String) -> Void = { _ in },
-                report: @escaping @MainActor @Sendable (String, String?) async -> Bool = { _, _ in false }) {
+                report: @escaping @MainActor @Sendable (String, String?) async -> Bool = { _, _ in false },
+                sendBotReply: @escaping @MainActor @Sendable (String) -> Void = { _ in }) {
         self.retrySend = retrySend
         self.deleteSend = deleteSend
         self.copy = copy
@@ -48,6 +53,7 @@ public struct ChatActions: Sendable {
         self.delete = delete
         self.edit = edit
         self.report = report
+        self.sendBotReply = sendBotReply
     }
 
     public static let none = ChatActions()

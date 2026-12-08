@@ -645,6 +645,21 @@ public struct ConversationCore: Sendable {
         return [.send(text: text, replyToEventID: reply)]
     }
 
+    /// A Bot API reply button's text goes out as a new plain message through
+    /// the same send effect (or held row) as the composer, without touching
+    /// the draft, the reply target or an edit in progress.
+    public mutating func sendBotReply(_ raw: String, now: Date = Date()) -> [ConversationEffect] {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return [] }
+        guard isAttached else {
+            pendingSends.append(newHeld(text: text, replyToEventID: nil, now: now))
+            localChange = .appendedAtEnd(count: 0, localEcho: true)
+            apply(follow.handle(.appended(count: 0, localEcho: true)))
+            return []
+        }
+        return [.send(text: text, replyToEventID: nil)]
+    }
+
     /// S4: the composer owns the attachment values, while the pure core owns
     /// the draft/reply semantics. Consume them atomically so the first
     /// attachment receives both and no separate text event is produced.

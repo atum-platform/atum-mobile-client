@@ -1210,6 +1210,7 @@ enum LiveRosterRows {
             isPinned: room.isFavourite,
             isMuted: room.isMuted,
             isAppBotRoom: isBotRoom,
+            appBotUserID: isBotRoom ? app?.bot?.userID.rawValue : nil,
             claimsConversationType: TeamSpaceRoomType.isClaimed(room.roomType),
             previewState: room.previewState, previewIdentity: room.previewIdentity,
             localPreviewFallbackState: room.localPreviewFallbackState

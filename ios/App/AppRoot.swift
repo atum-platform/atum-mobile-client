@@ -1258,6 +1258,7 @@ struct AppRoot: View {
                 },
                 onBeginAppBotSetup: model.beginAppOnboarding,
                 onOpenAppBotRoute: model.openAppRoute,
+                onOpenAppBotRouteWithStartParam: { model.openAppRoute($0, routeID: $1, startParam: $2) },
                 onOpenAppBotTerms: model.openAppTerms,
                 appOnboardingPresented: model.appOnboarding != nil,
                 mediaAccess: .live { [model] in model },

@@ -36,13 +36,16 @@ public struct NotificationRoomEntry: Codable, Equatable, Sendable {
     public var companyID: String?
     /// A private channel: its rich content needs a recent admitted read.
     public var isPrivate: Bool?
+    /// An app chat's catalog bot (its signed catalog `bot.user_id`): the only
+    /// sender whose Bot API push controls the extension honours in this room.
+    public var botUserID: String?
 
     public init(kind: Kind, groupName: String? = nil, companyLogoURI: String? = nil,
                 companyName: String? = nil, faceFile: String? = nil, faceName: String? = nil,
-                companyID: String? = nil, isPrivate: Bool? = nil) {
+                companyID: String? = nil, isPrivate: Bool? = nil, botUserID: String? = nil) {
         self.kind = kind; self.groupName = groupName; self.companyLogoURI = companyLogoURI
         self.companyName = companyName; self.faceFile = faceFile; self.faceName = faceName
-        self.companyID = companyID; self.isPrivate = isPrivate
+        self.companyID = companyID; self.isPrivate = isPrivate; self.botUserID = botUserID
     }
 }
 
@@ -71,6 +74,16 @@ public struct NotificationRoomDirectory: Codable, Equatable, Sendable {
         self.rooms = rooms
         self.withheldRoomIDs = withheldRoomIDs
         self.teamSpaceVerifiedAt = teamSpaceVerifiedAt
+    }
+
+    /// The catalog bot the app recorded for `roomID`, for this account only:
+    /// an app chat's `botUserID`, else nil (any other room, an earlier
+    /// account's file, or an unknown version).
+    public func catalogBotUserID(roomID: String, ownUserID: String) -> String? {
+        guard version == Self.currentVersion, self.ownUserID == ownUserID,
+              let entry = rooms[roomID], entry.kind == .appBot,
+              let bot = entry.botUserID, bot.hasPrefix("@"), bot.contains(":") else { return nil }
+        return bot
     }
 }
 

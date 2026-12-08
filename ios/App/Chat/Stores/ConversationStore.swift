@@ -588,7 +588,8 @@ final class LiveConversationStore: ConversationStore {
             // its `LinkPolicy` gate into the actions the rows read.
             delete: { [weak self] id in self?.delete(id) },
             edit: { [weak self] id in self?.beginEdit(id) },
-            report: { [weak self] id, reason in await self?.report(id, reason: reason) ?? false }
+            report: { [weak self] id, reason in await self?.report(id, reason: reason) ?? false },
+            sendBotReply: { [weak self] text in self?.sendBotReply(text) }
         )
         turnStop.onScheduleSettled = { [weak self] execution in
             guard let controller = self?.controller else { return }
@@ -718,6 +719,17 @@ final class LiveConversationStore: ConversationStore {
     }
 
     // MARK: Composer and row actions (the protocol's, and `ChatActions`')
+
+    /// A Bot API reply button (bot API 1.2 `reply`): its text goes out as my
+    /// ordinary message through the same send effect as the composer (held
+    /// while detached, then the store's consent fence and SDK queue), in an
+    /// app's bot chat only. The draft, reply chip and edit stay as they are.
+    func sendBotReply(_ text: String) {
+        guard !isClosed, kind == .appBot, info.threadRootID == nil else { return }
+        let effects = core.sendBotReply(text, now: clock())
+        sync()
+        run(effects)
+    }
 
     func reply(to itemID: String) {
         core.reply(to: itemID)
