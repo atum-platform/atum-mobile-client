@@ -463,6 +463,7 @@ public struct AgentsRead: Sendable {
         var headers = [
             AppPanelContract.negotiationHeader: AppPanelContract.profile,
             LookPackContract.negotiationHeader: LookPackContract.negotiationValue,
+            AppBotChatChipsContract.negotiationHeader: AppBotChatChipsContract.profile,
         ]
         if intakeDispatchGate != nil { headers[ProviderDirectIntake.negotiationHeader] = ProviderDirectIntake.profile }
         let snapshot = try await requestWithHeaders(
@@ -473,6 +474,51 @@ public struct AgentsRead: Sendable {
         guard snapshot.slug == slug else { throw NativeDomainClientFailure.invalidResponse }
         return snapshot
     }
+
+    /// Bot API 1.3: the app bot's composer chips for this one-to-one chat
+    /// (`GET /apps/{slug}/bot/chips?room_id=`). `Accept-Language` picks the
+    /// operator-reviewed route labels' language.
+    public func appBotChatChips(slug: String, roomID: String, locale: String) async throws -> AppBotChatChipsResponse {
+        try await requestWithHeaders(
+            AppBotChatChipsResponse.self, url: try appBotChatChipsURL(slug: slug, roomID: roomID),
+            method: "GET", body: nil, acceptsAssistantNameRefusal: false,
+            maximumResponseBodyBytes: 32_768,
+            extraHeaders: ["Accept-Language": AppBotChatChipsContract.language(locale)]
+        ).value
+    }
+
+    /// Bot API 1.3: dismiss one chip (`POST /apps/{slug}/bot/chips/dismiss`).
+    /// A `409 revision_mismatch` is an answer, not an error.
+    public func dismissAppBotChatChip(slug: String,
+                                      value: AppBotChatChipsDismissRequest) async throws -> AppBotChatChipsDismissOutcome {
+        let body: Data
+        do { body = try JSONEncoder().encode(value) }
+        catch { throw NativeDomainClientFailure.invalidRequest }
+        let result = try await response(url: try appURL(slug, suffix: "bot/chips/dismiss"), method: "POST", body: body,
+                                        maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096,
+                                        acceptedStatuses: [200, 409])
+        if result.status == 409 {
+            return .revisionMismatch(revision: try decode(AppBotChatChipsRevisionMismatch.self, data: result.body).revision)
+        }
+        let decoded = try decode(AppBotChatChipsDismissResponse.self, data: result.body)
+        return decoded.dismissed ? .dismissed(revision: decoded.revision) : .notDismissed(revision: decoded.revision)
+    }
+
+    private func appBotChatChipsURL(slug: String, roomID: String) throws -> URL {
+        guard AppBotChatChipsContract.isRoomID(roomID),
+              var components = URLComponents(url: try appURL(slug, suffix: "bot/chips"), resolvingAgainstBaseURL: false),
+              let encoded = roomID.addingPercentEncoding(withAllowedCharacters: Self.queryValueCharacters) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        components.percentEncodedQuery = "room_id=" + encoded
+        guard let url = components.url else { throw NativeDomainClientFailure.invalidRequest }
+        return url
+    }
+
+    /// RFC 3986 unreserved characters only: everything else in a room ID is
+    /// percent-encoded.
+    private static let queryValueCharacters = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
     public func appBotStatus(slug: String) async throws -> AppBotSetupStatus {
         try await read(AppBotSetupStatus.self, url: try appURL(slug, suffix: "bot"))
@@ -2367,6 +2413,8 @@ public struct AgentsRead: Sendable {
                          isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
         guard isApprovedURL(url), isBearerToken(token), ["DELETE", "GET", "POST", "PUT"].contains(method),
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
+              appPathSuffix(url.path) != "bot/chips" || (method == "GET" && body == nil),
+              appPathSuffix(url.path) != "bot/chips/dismiss" || method == "POST",
               maximumRequestBodyBytes >= 0, (body?.count ?? 0) <= maximumRequestBodyBytes,
               (0...4_500_000).contains(maximumResponseBodyBytes),
               (method == "GET") == (body == nil),
@@ -2408,6 +2456,14 @@ public struct AgentsRead: Sendable {
                   if name == ProviderDirectIntake.negotiationHeader {
                       return value == ProviderDirectIntake.profile && method == "GET"
                           && isAppPath(url.path) && url.path.hasSuffix("/manifest")
+                  }
+                  if name == AppBotChatChipsContract.negotiationHeader {
+                      return value == AppBotChatChipsContract.profile && method == "GET"
+                          && isAppPath(url.path) && url.path.hasSuffix("/manifest")
+                  }
+                  if name == "Accept-Language" {
+                      return ["vi", "en"].contains(value) && method == "GET"
+                          && appPathSuffix(url.path) == "bot/chips"
                   }
                   if name == LookPackContract.negotiationHeader {
                       return value == LookPackContract.negotiationValue && method == "GET"
@@ -2530,7 +2586,7 @@ public struct AgentsRead: Sendable {
         _ = try checkedString(slug, minimum: 1, maximum: 64, pattern: "[a-z][a-z0-9_-]{0,63}")
         let tail = suffix.map { "/" + $0 } ?? ""
         guard [nil, "bot", "bot/consent", "bot/intake", "bot/intake/setup", "bot/intake/authority", "bot/intake/complete",
-               "bot/start", "connection", "connect",
+               "bot/start", "bot/chips", "bot/chips/dismiss", "connection", "connect",
                "connect/confirm", "launch", "manifest"].contains(suffix),
               let url = URL(string: Self.appsURL.absoluteString + "/" + slug + tail) else {
             throw NativeDomainClientFailure.invalidRequest
@@ -2577,6 +2633,11 @@ public struct AgentsRead: Sendable {
         else { return false }
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let query = components.queryItems ?? []
+        // Bot API 1.3 chips: exactly one `room_id`, a Matrix room ID.
+        if dynamicAppPath, appPathSuffix(url.path) == "bot/chips" {
+            guard query.count == 1, query[0].name == "room_id", let roomID = query[0].value else { return false }
+            return AppBotChatChipsContract.isRoomID(roomID)
+        }
         if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath { return url.query == nil }
         // `/agents` takes exactly one fixed query: the open catalog (0535).
         if url.path == Self.agentsURL.path, url.query != nil { return url.query == "catalog=open" }
@@ -2710,17 +2771,23 @@ public struct AgentsRead: Sendable {
     }
 
     private func isAppPath(_ path: String) -> Bool {
+        guard let suffix = appPathSuffix(path) else { return false }
+        return ["", "bot", "bot/consent", "bot/intake", "bot/intake/setup", "bot/intake/authority", "bot/intake/complete",
+                "bot/start", "bot/chips", "bot/chips/dismiss", "connection", "connect",
+                "connect/confirm", "launch", "manifest"].contains(suffix)
+    }
+
+    /// The path after `/apps/{slug}/` for a well-formed app slug; nil for any
+    /// other path.
+    private func appPathSuffix(_ path: String) -> String? {
         let prefix = Self.appsURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
+        guard path.hasPrefix(prefix) else { return nil }
         let parts = path.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
             .map(String.init)
         guard let slug = parts.first,
               (try? checkedString(slug, minimum: 1, maximum: 64,
-                                  pattern: "[a-z][a-z0-9_-]{0,63}")) != nil else { return false }
-        let suffix = parts.dropFirst().joined(separator: "/")
-        return ["", "bot", "bot/consent", "bot/intake", "bot/intake/setup", "bot/intake/authority", "bot/intake/complete",
-                "bot/start", "connection", "connect",
-                "connect/confirm", "launch", "manifest"].contains(suffix)
+                                  pattern: "[a-z][a-z0-9_-]{0,63}")) != nil else { return nil }
+        return parts.dropFirst().joined(separator: "/")
     }
 
     private func isBearerToken(_ value: String) -> Bool {

@@ -61,6 +61,7 @@ struct ChatComposer: View {
     @Environment(\.chatAttachmentsClosedReason) private var attachmentsClosedReason
     @Environment(\.appBotPresentation) private var appBot
     @Environment(\.appBotPresenter) private var appBotPresenter
+    @Environment(\.appBotChatChips) private var appBotChatChips
     @State private var photoSelection = [PhotosPickerItem]()
     @State private var dictation: ComposerDictation
     /// R17 VN2: the voice-note engine's phase (`VoiceNotePhaseReader`).
@@ -109,8 +110,14 @@ struct ChatComposer: View {
                 turnNotice(line)
             }
             ComposerMentionPicker(store: store, design: design)
+            // Bot API 1.3: the app bot's suggestions, directly above the pill.
+            if let chips = appBotChatChips {
+                AppBotChatChipsStrip(context: chips, store: store, design: design,
+                                     facts: chatChipFacts(chips))
+            }
             composerSurface
         }
+        .modifier(AppBotChatChipsLifecycle(context: appBotChatChips, store: store))
         // Polish P3 (audit issue 2): the lines above the pill (a refusal, the
         // stop notice, the @ picker) come and go with a quick
         // fade instead of popping.
@@ -219,6 +226,19 @@ struct ChatComposer: View {
                                          showsTurnStop: showsStopButton,
                                          dictationActive: dictation.isActive,
                                          sending: store.hasSendInFlight)
+    }
+
+    /// What can hide the Bot API 1.3 chips strip (`AppBotChatChipsPolicy.stripVisible`).
+    private func chatChipFacts(_ chips: AppBotChatChipsContext) -> AppBotChatChipsPolicy.StripFacts {
+        AppBotChatChipsPolicy.StripFacts(
+            verifiedOneToOneAppBot: store.chatChipsBotUserID == chips.botUserID,
+            roomIsEncrypted: store.roomIsEncrypted,
+            composerReady: store.mediaComposer.refusal == nil && dictationRefusalLine == nil
+                && !(mediaPresenter?.covers ?? false),
+            replyOrEditActive: store.replyTarget != nil || store.editTarget != nil,
+            voiceActive: dictation.isActive || voiceNoteLedgeShown,
+            draft: store.draft,
+            hasAttachments: !store.mediaComposer.items.isEmpty)
     }
 
     /// The voice-note ledge replaces the pill (recording, review or send).
