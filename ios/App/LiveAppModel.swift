@@ -8069,6 +8069,7 @@ final class LiveAppModel {
             if let receipt = try localSignOut?.resumePending() {
                 LiveFlowLog.session(.continuity, outcome: "sign_out_local_resumed",
                                     code: receipt.purgePending ? "purge_pending" : "purged")
+                RetiredCaptureRoomStore.clearAll()
                 bindWidgetPublisher(nil)
                 await shareIntake.clearAccount()
             }
@@ -10404,7 +10405,11 @@ final class LiveAppModel {
         if let generation {
             let retired = retiredCaptureRoomIDs.union(RetiredCaptureRoomStore.load(for: generation))
             if !retired.isEmpty {
-                widgetPublisher?.pruneRetiredRooms(retired, accountGeneration: generation)
+                widgetPublisher?.pruneRetiredRooms(
+                    retired,
+                    accountGeneration: generation,
+                    recomputedAppIconCount: retiredScrubbedAppIconCount(excluding: retired)
+                )
             }
         }
     }
@@ -10940,11 +10945,32 @@ final class LiveAppModel {
         retiredCaptureRoomIDs.removeAll()
     }
 
+    private func retiredScrubbedAppIconCount(excluding retired: Set<String>) -> Int? {
+        if let home = lastAuthoritativeHome {
+            return Badge.appIconCount(home.rows.compactMap { row -> Badge.AppIconRow? in
+                guard !retired.contains(row.roomID), !retired.contains(row.id) else { return nil }
+                return Badge.AppIconRow(input: row.badgeInput, isListed: true,
+                                        isJoined: !row.isInvitation, isHidden: false)
+            } + home.companyAppIconRows)
+        }
+        if let cached = savedChatList {
+            let filtered = cached.rooms.filter {
+                !LiveRosterRows.isRetiredCaptureHomeRow($0, retiredCaptureRoomIDs: retired)
+            }
+            return HomePresentation(state: .ready, rows: filtered.map { HomeRow(snapshot: $0) }).appIconCount
+        }
+        return nil
+    }
+
     private func handleConfirmedRetiredCaptureRooms(_ newlyConfirmed: Set<String>) {
         guard !newlyConfirmed.isEmpty else { return }
         if let generation = shareAccount?.generation ?? context?.installation.generation {
             RetiredCaptureRoomStore.record(newlyConfirmed, for: generation)
-            widgetPublisher?.pruneRetiredRooms(retiredCaptureRoomIDs, accountGeneration: generation)
+            widgetPublisher?.pruneRetiredRooms(
+                retiredCaptureRoomIDs,
+                accountGeneration: generation,
+                recomputedAppIconCount: retiredScrubbedAppIconCount(excluding: retiredCaptureRoomIDs)
+            )
             if chatListIsAuthoritative, let lastAuthoritativeHome {
                 widgetPublisher?.observe(lastAuthoritativeHome, accountGeneration: generation,
                                          isAuthoritative: true,

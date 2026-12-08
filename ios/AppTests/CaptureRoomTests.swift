@@ -401,7 +401,11 @@ final class CaptureRoomTests: XCTestCase {
             reloader: reloader
         )
         try publisher.setAccountGeneration(generationA)
-        XCTAssertTrue(publisher.pruneRetiredRooms(coldCache.retiredRoomIDs, accountGeneration: generationA))
+        XCTAssertTrue(publisher.pruneRetiredRooms(
+            coldCache.retiredRoomIDs,
+            accountGeneration: generationA,
+            recomputedAppIconCount: coldHome.appIconCount
+        ))
 
         let scrubbed = try XCTUnwrap(widgetStore.readSnapshot())
         XCTAssertEqual(scrubbed.identity?.chats.map(\.roomID), ["!dm:test"])
@@ -409,6 +413,47 @@ final class CaptureRoomTests: XCTestCase {
         XCTAssertEqual(scrubbed.counts.marks[dmKey], .count(2))
         XCTAssertEqual(scrubbed.counts.appIconCount, 2)
         XCTAssertEqual(reloader.kinds, ["com.atum.mobile.widget.chats", "com.atum.mobile.widget.chat"])
+
+        // P1 case A: muted retired room with 5 mentions + 2 unrelated unreads stays 2 (never 0).
+        let mutedCounts = WidgetSnapshot.Counts(
+            state: .signedIn,
+            generation: widgetGenA,
+            observedAt: now + 40,
+            writtenAt: now + 40,
+            appIconCount: 2,
+            marks: [captureKey: .mention(5), dmKey: .count(2)],
+            atumRoomKey: nil
+        )
+        let mutedTicket = try widgetStore.ticket(for: widgetGenA, observedAt: now + 40)
+        XCTAssertTrue(try widgetStore.commit(mutedCounts, initialIdentity, faces: [:], ticket: mutedTicket))
+        XCTAssertTrue(publisher.pruneRetiredRooms(
+            coldCache.retiredRoomIDs,
+            accountGeneration: generationA,
+            recomputedAppIconCount: coldHome.appIconCount
+        ))
+        XCTAssertEqual(try XCTUnwrap(widgetStore.readSnapshot()).counts.appIconCount, 2)
+
+        // P1 case B: retired room with 5 unreads outside the widget's 24-chat cap still scrubs 7 -> 2.
+        let overflowIdentity = WidgetSnapshot.Identity(generation: widgetGenA, chats: [
+            .init(id: dmKey, roomID: "!dm:test", kind: .person, name: "Minh", isAtum: false),
+        ])
+        let overflowCounts = WidgetSnapshot.Counts(
+            state: .signedIn,
+            generation: widgetGenA,
+            observedAt: now + 50,
+            writtenAt: now + 50,
+            appIconCount: 7,
+            marks: [dmKey: .count(2)],
+            atumRoomKey: nil
+        )
+        let overflowTicket = try widgetStore.ticket(for: widgetGenA, observedAt: now + 50)
+        XCTAssertTrue(try widgetStore.commit(overflowCounts, overflowIdentity, faces: [:], ticket: overflowTicket))
+        XCTAssertTrue(publisher.pruneRetiredRooms(
+            coldCache.retiredRoomIDs,
+            accountGeneration: generationA,
+            recomputedAppIconCount: coldHome.appIconCount
+        ))
+        XCTAssertEqual(try XCTUnwrap(widgetStore.readSnapshot()).counts.appIconCount, 2)
 
         // Draft generation also excludes confirmed retired rooms and omits their badge counts.
         let unfilteredHome = HomePresentation(state: .ready, rows: [
@@ -423,10 +468,12 @@ final class CaptureRoomTests: XCTestCase {
         XCTAssertEqual(draft.rows.map(\.chat.roomID), ["!dm:test"])
         XCTAssertEqual(draft.appIconCount, 2)
 
-        // Clearing generationA leaves generationB untouched (sign-out / account isolation).
+        // Clearing generationA leaves generationB untouched; clearAll removes every retired-room key.
         RetiredCaptureRoomStore.clear(generation: generationA, defaults: defaults)
         XCTAssertTrue(RetiredCaptureRoomStore.load(for: generationA, defaults: defaults).isEmpty)
         XCTAssertEqual(RetiredCaptureRoomStore.load(for: generationB, defaults: defaults), ["!otherAccountCap:test"])
+        RetiredCaptureRoomStore.clearAll(defaults: defaults)
+        XCTAssertTrue(RetiredCaptureRoomStore.load(for: generationB, defaults: defaults).isEmpty)
     }
 
     func testRetiredCaptureRoomsAreExcludedFromRosterBadgesAndWidgetSnapshotsWhileNormalRoomsStay() throws {

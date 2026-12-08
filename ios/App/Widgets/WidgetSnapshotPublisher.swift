@@ -165,9 +165,14 @@ final class WidgetSnapshotPublisher {
     /// Synchronously scrubs confirmed retired capture rooms and their badge
     /// contributions from an existing same-generation snapshot on disk, so
     /// offline cold launches and mid-session confirmations never leave a
-    /// retired capture row or unread badge visible in widgets.
+    /// retired capture row or stale unread badge visible in widgets.
+    ///
+    /// Pass `recomputedAppIconCount` computed via `Badge.appIconCount` over
+    /// all surviving rows (never derived by subtracting display marks) so muted
+    /// mentions and rooms beyond the widget's 24-chat cap stay exact.
     @discardableResult
-    func pruneRetiredRooms(_ roomIDs: Set<String>, accountGeneration: UUID) -> Bool {
+    func pruneRetiredRooms(_ roomIDs: Set<String>, accountGeneration: UUID,
+                           recomputedAppIconCount: Int? = nil) -> Bool {
         guard !roomIDs.isEmpty, account == .bound(accountGeneration) else { return false }
         let generation = WidgetSnapshot.generation(for: accountGeneration)
         let retiredKeys = Set(roomIDs.map { WidgetSnapshot.roomKey(generation: generation, roomID: $0) })
@@ -181,34 +186,29 @@ final class WidgetSnapshotPublisher {
               snapshot.counts.generation == generation,
               let identity = snapshot.identity else { return false }
 
+        let exactAppIconCount = recomputedAppIconCount.map { max(0, $0) }
         let hasRetiredChat = identity.chats.contains {
             roomIDs.contains($0.roomID) || retiredKeys.contains($0.id)
         }
         let hasRetiredMark = snapshot.counts.marks.keys.contains(where: { retiredKeys.contains($0) })
         let hasRetiredAtumKey = snapshot.counts.atumRoomKey.map(retiredKeys.contains) == true
-        guard hasRetiredChat || hasRetiredMark || hasRetiredAtumKey else { return false }
+        let hasCountMismatch = exactAppIconCount.map { $0 != snapshot.counts.appIconCount } ?? false
+        guard hasRetiredChat || hasRetiredMark || hasRetiredAtumKey || hasCountMismatch else { return false }
 
         if renderTask != nil { cancelPublication() }
 
-        var removedBadge = 0
-        for key in retiredKeys {
-            switch snapshot.counts.marks[key] {
-            case let .mention(value), let .count(value): removedBadge += max(0, value)
-            case .dot: removedBadge += 1
-            case .quietDot, .none, nil: break
-            }
-        }
         let filteredChats = identity.chats.filter {
             !roomIDs.contains($0.roomID) && !retiredKeys.contains($0.id)
         }
         let filteredMarks = snapshot.counts.marks.filter { !retiredKeys.contains($0.key) }
+        let nextAppIconCount = exactAppIconCount ?? (filteredChats.isEmpty ? 0 : snapshot.counts.appIconCount)
         let updatedIdentity = WidgetSnapshot.Identity(generation: generation, chats: filteredChats)
         let updatedCounts = WidgetSnapshot.Counts(
             state: .signedIn,
             generation: generation,
             observedAt: snapshot.counts.observedAt,
             writtenAt: clock.now,
-            appIconCount: max(0, snapshot.counts.appIconCount - removedBadge),
+            appIconCount: nextAppIconCount,
             marks: filteredMarks,
             atumRoomKey: filteredChats.first(where: \.isAtum)?.id
         )

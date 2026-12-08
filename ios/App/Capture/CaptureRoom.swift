@@ -351,8 +351,10 @@ enum RetiredCaptureRoomClassifier {
 /// so offline cold launches immediately hide confirmed retired rooms from
 /// cached `ChatListSnapshot` rows, live rows, badges, and widgets.
 enum RetiredCaptureRoomStore {
+    private static let keyPrefix = "capture.retiredRooms."
+
     static func key(for generation: UUID) -> String {
-        "capture.retiredRooms." + WidgetSnapshot.generation(for: generation)
+        keyPrefix + WidgetSnapshot.generation(for: generation)
     }
 
     static func load(for generation: UUID, defaults: UserDefaults = .standard) -> Set<String> {
@@ -380,6 +382,12 @@ enum RetiredCaptureRoomStore {
 
     static func clear(generation: UUID, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: key(for: generation))
+    }
+
+    static func clearAll(defaults: UserDefaults = .standard) {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(keyPrefix) {
+            defaults.removeObject(forKey: key)
+        }
     }
 }
 
