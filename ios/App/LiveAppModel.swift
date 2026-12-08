@@ -1411,7 +1411,7 @@ final class LiveAppModel {
                 stage = .unavailable
             } else {
                 context = remaining
-                publishSignedIn(remaining)
+                publishSignedIn(remaining, clearingCaptureFence: false)
             }
             if let interruption = error as? RecoverySignOutInterruption { return .interrupted(interruption) }
             signOutFailureToken &+= 1
@@ -8487,7 +8487,8 @@ final class LiveAppModel {
     }
 
     private func publishSignedIn(_ current: Context, betaFeatures: Bool? = nil,
-                                 restoredAccount: OIDCRestoredAccount? = nil) {
+                                 restoredAccount: OIDCRestoredAccount? = nil,
+                                 clearingCaptureFence: Bool = true) {
         rejectedCombinedBearer = nil
         personalChatRestoreSession.begin(installationID: current.installation.id)
         if appAccountInstallationID != current.installation.id {
@@ -8505,7 +8506,9 @@ final class LiveAppModel {
         bindWidgetPublisher(current.installation.generation)
         widgetRouter.widgetSessionReady(WidgetSnapshot.generation(for: current.installation.generation))
         stage = .signedIn(fallback)
-        captureAccessFenced = false
+        if clearingCaptureFence {
+            captureAccessFenced = false
+        }
         lockedCaptureOwner = nil
         launchFailureOutcome = nil
         renewalRetry = MobileSessionContinuityPolicy.RenewalRetry()
