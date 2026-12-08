@@ -265,4 +265,83 @@ import XCTest
         store.isOffline = false
         XCTAssertEqual(store.macPairingPresence, .confirmedNone)
     }
+
+    func testConsolidatedIncludeAccountRefreshFailsClosedWhileSuspended() async throws {
+        let suite = "MacPairingPresence.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let agentID = try NativeID("11111111-1111-4111-8111-1111111111a1")
+        var now = ContinuousClock().now
+        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults),
+                                            now: { now }, retryPolicy: .disabled)
+
+        var suspendContinuation: CheckedContinuation<ModelBootstrapFetchOutcome, Never>?
+        var startedConsolidated = false
+        let batchTransport = ModelBootstrapTransport(
+            readOffer: { _ in .failed },
+            readDestination: { _ in .failed },
+            readWorkSelection: { _, _ in throw TransientNetworkError() },
+            readWorkEligibility: { _, _ in throw TransientNetworkError() },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil },
+                                              accountConnections: { self.registry() })
+            },
+            fetchBootstrap: { principals, includeAccount, _, _, _ in
+                if !principals.isEmpty && includeAccount {
+                    startedConsolidated = true
+                    return await withCheckedContinuation { continuation in
+                        suspendContinuation = continuation
+                    }
+                }
+                let emptyAccount = PhoneSubscriptionAccount(
+                    chatGPT: nil, openCodeGo: nil,
+                    accountConnections: self.registry()
+                )
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [],
+                    account: emptyAccount,
+                    planMachines: [.codex: [], .claude: [], .antigravity: []],
+                    planMachineStates: [.codex: .ready, .claude: .ready, .antigravity: .ready],
+                    snapshotRevision: 1
+                ))
+            }
+        )
+        store.bind(accountID: "@alice:atum.test", transport: batchTransport,
+                   allowsWorkReads: { true }, isCurrent: { true })
+        await store.warmAccount()
+        XCTAssertEqual(store.macPairingPresence, .confirmedNone)
+
+        // Age the empty snapshot past TTL, then start an agent bootstrap that
+        // fetches fresh account + plan-machine facts (`includeAccount: true`).
+        now = now.advanced(by: .seconds(60))
+        let refreshTask = Task { @MainActor in
+            await store.bootstrap(for: agentID)
+        }
+        for _ in 0..<200 where !startedConsolidated {
+            await Task.yield()
+        }
+        XCTAssertTrue(startedConsolidated, "consolidated bootstrap should have started")
+        XCTAssertTrue(store.isPairingReadInFlight, "consolidated includeAccount refresh must mark reads in flight")
+        XCTAssertEqual(store.macPairingPresence, .unknown,
+                       "stale empty snapshot must not stay .confirmedNone while consolidated refresh is pending")
+
+        // Resume with a batch that discovers a Mac on Claude.
+        let pairedAccount = PhoneSubscriptionAccount(
+            chatGPT: nil, openCodeGo: nil,
+            accountConnections: registry(claudeDevices: [device(stale: false)])
+        )
+        let batch = ModelBootstrapBatchResponse(
+            agents: [],
+            account: pairedAccount,
+            planMachines: [.codex: [], .claude: [], .antigravity: []],
+            planMachineStates: [.codex: .ready, .claude: .ready, .antigravity: .ready],
+            snapshotRevision: 2
+        )
+        suspendContinuation?.resume(returning: .batch(batch))
+        _ = await refreshTask.value
+        XCTAssertFalse(store.isPairingReadInFlight)
+        XCTAssertEqual(store.macPairingPresence, .paired)
+    }
 }

@@ -518,7 +518,7 @@ struct ChatScreen: View {
                 let key = MacCompanionBridgeLatch.firstWinKey(accountID: store.ownUserID)
                 if !isBridgeRetired(key) { retireBridge(key) }
             }
-            .sheet(isPresented: $macCompanionSharePresented) {
+            .atumSheet(isPresented: $macCompanionSharePresented) {
                 MacCompanionShareSheet(
                     subject: CompanionBridgeText.text(design, .shareSubject),
                     message: CompanionBridgeText.text(design, .shareMessage),
