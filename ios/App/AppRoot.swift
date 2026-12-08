@@ -360,23 +360,6 @@ struct AppRoot: View {
                 AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
                     .ignoresSafeArea()
             }
-            .atumFullScreenCover(item: Binding(
-                get: { model.captureUnavailableNotice },
-                set: { if $0 == nil { model.dismissCaptureUnavailableNotice() } }
-            )) { notice in
-                VoiceCaptureUnavailableOverlay(
-                    design: design,
-                    reason: notice.reason,
-                    onDismiss: { model.dismissCaptureUnavailableNotice() },
-                    onOpenSettings: {
-                        model.dismissCaptureUnavailableNotice()
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
-                    }
-                )
-                .atumDesign(design)
-            }
             .atumSheet(item: Binding(
                 get: { model.appOnboarding },
                 set: { if $0 == nil { model.cancelAppOnboarding() } }
@@ -1882,8 +1865,28 @@ struct AppRoot: View {
 
     private var captureOverlayRequest: CaptureOverlayAnchor.Request? {
         guard scenePhase != .background, let controller = model.captureController else { return nil }
-        return .init(state: controller.state, controller: controller, design: design,
-                     exampleAgent: model.captureExampleAgent)
+        return .init(
+            state: controller.state,
+            attention: controller.attention,
+            revealToken: controller.revealToken,
+            controller: controller,
+            design: design,
+            exampleAgent: model.captureExampleAgent,
+            onAllowMicrophone: { [weak model] attentionID in
+                await model?.allowCaptureMicrophoneInPlace(attentionID: attentionID)
+            },
+            onCompleteSetup: { [weak model] attentionID in
+                await model?.completeCaptureSetupInPlace(attentionID: attentionID) ?? false
+            },
+            onOpenVoiceCaptureSettings: { [weak model] in
+                model?.openVoiceCaptureSettings()
+            },
+            onOpenSystemSettings: {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+        )
     }
 
     private func routePendingWidget() {
@@ -1950,34 +1953,74 @@ struct AppRoot: View {
 
 }
 
-/// Completion can finish an existing cover. An in-flight capture opens one
-/// immediately from `.starting` so the underlying screen never flashes.
+/// Single presentation state machine for the scene-local capture window.
+/// Opens immediately from `.starting` or `.attention` so the underlying screen
+/// never flashes and setup transitions straight into recording in one window.
 struct CaptureOverlayPresentation {
-    private(set) var presentedID: UUID?
+    enum Target: Equatable {
+        case capture(UUID)
+        case attention(UUID)
+    }
 
-    mutating func update(_ state: CaptureController.State, isBackground: Bool) {
-        guard !isBackground else { end(); return }
-        switch state {
-        case let .starting(capture), let .recording(capture), let .saving(capture):
-            presentedID = capture.id
-        case let .completed(capture, _) where capture.id == presentedID:
-            break
-        case .idle, .completed:
-            end()
+    private(set) var target: Target?
+    private var lastRevealToken: UInt64 = 0
+
+    var presentedID: UUID? {
+        switch target {
+        case let .capture(id), let .attention(id): id
+        case nil: nil
         }
     }
 
-    mutating func end() { presentedID = nil }
+    var isPresented: Bool { target != nil }
+
+    mutating func update(_ state: CaptureController.State,
+                         attention: CaptureController.Attention? = nil,
+                         revealToken: UInt64 = 0,
+                         isBackground: Bool) {
+        guard !isBackground else { end(); return }
+        let revealed = revealToken != lastRevealToken
+        lastRevealToken = revealToken
+        switch state {
+        case let .starting(capture), let .recording(capture), let .saving(capture):
+            target = .capture(capture.id)
+        case let .completed(capture, _):
+            if case .capture(capture.id) = target {
+                break
+            } else if revealed {
+                target = .capture(capture.id)
+            } else if let attention {
+                target = .attention(attention.id)
+            } else {
+                end()
+            }
+        case .idle:
+            if let attention {
+                target = .attention(attention.id)
+            } else {
+                end()
+            }
+        }
+    }
+
+    mutating func end() { target = nil }
 }
 
-/// A scene-local window lets the recording cover stay reachable over chat
-/// sheets and browsers without dismissing those presentations.
+/// A single scene-local window owns the recorder, in-place setup, and error
+/// states directly as its `UIHostingController` root view so there is no
+/// intermediate cover delay, flash, or conflict with underlying sheets.
 private struct CaptureOverlayAnchor: UIViewRepresentable {
     struct Request {
         let state: CaptureController.State
+        let attention: CaptureController.Attention?
+        let revealToken: UInt64
         let controller: CaptureController
         let design: LiveDesign
         let exampleAgent: String?
+        let onAllowMicrophone: @MainActor (UUID) async -> Void
+        let onCompleteSetup: @MainActor (UUID) async -> Bool
+        let onOpenVoiceCaptureSettings: @MainActor () -> Void
+        let onOpenSystemSettings: @MainActor () -> Void
     }
 
     var request: Request?
@@ -1991,7 +2034,7 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
 
     func updateUIView(_ view: Anchor, context: Context) {
         view.request = request
-        view.updatePresentation(state: request?.state)
+        view.updatePresentation()
     }
 
     static func dismantleUIView(_ view: Anchor, coordinator: Void) {
@@ -2002,12 +2045,13 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
     final class Anchor: UIView {
         var request: Request?
         private var overlayWindow: UIWindow?
+        private var hostController: UIHostingController<WindowRoot>?
         private weak var previousKeyWindow: UIWindow?
         private var presentation = CaptureOverlayPresentation()
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            updatePresentation(state: request?.controller.state)
+            updatePresentation()
         }
 
         @objc func sceneDidEnterBackground(_ notification: Notification) {
@@ -2016,23 +2060,45 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
             endPresentation()
         }
 
-        func updatePresentation(state: CaptureController.State?) {
-            guard let request, let state, let scene = window?.windowScene else { endPresentation(); return }
-            let previousID = presentation.presentedID
-            presentation.update(state, isBackground: scene.activationState == .background)
-            guard previousID != presentation.presentedID else { return }
-            hideOverlayWindow()
-            guard let id = presentation.presentedID else { return }
+        func updatePresentation() {
+            guard let request, let scene = window?.windowScene else { endPresentation(); return }
+            presentation.update(request.controller.state,
+                                attention: request.controller.attention,
+                                revealToken: request.controller.revealToken,
+                                isBackground: scene.activationState == .background)
+            guard let target = presentation.target else {
+                hideOverlayWindow()
+                return
+            }
+            let root = WindowRoot(
+                request: request,
+                onFinished: { [weak self] in
+                    guard let self, self.presentation.target == target else { return }
+                    self.endPresentation()
+                },
+                onDismissAttention: { [weak self] in
+                    guard let self, self.presentation.target == target else { return }
+                    self.endPresentation()
+                }
+            )
+            if let hostController, let overlayWindow {
+                overlayWindow.overrideUserInterfaceStyle = window?.overrideUserInterfaceStyle
+                    ?? AtumAppearance.current().interfaceStyle
+                hostController.rootView = root
+                if overlayWindow.isHidden {
+                    overlayWindow.makeKeyAndVisible()
+                }
+                return
+            }
             previousKeyWindow = scene.keyWindow
             let overlay = UIWindow(windowScene: scene)
             overlay.windowLevel = .alert
-            overlay.overrideUserInterfaceStyle = window?.overrideUserInterfaceStyle ?? AtumAppearance.current().interfaceStyle
-            let host = UIHostingController(rootView: Cover(request: request, onFinished: { [weak self] in
-                guard let self, self.presentation.presentedID == id else { return }
-                self.endPresentation()
-            }))
+            overlay.overrideUserInterfaceStyle = window?.overrideUserInterfaceStyle
+                ?? AtumAppearance.current().interfaceStyle
+            let host = UIHostingController(rootView: root)
             host.view.backgroundColor = .clear
             overlay.rootViewController = host
+            hostController = host
             overlayWindow = overlay
             overlay.makeKeyAndVisible()
         }
@@ -2045,41 +2111,76 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
         private func hideOverlayWindow() {
             let wasKey = overlayWindow?.isKeyWindow == true
             overlayWindow?.isHidden = true
+            overlayWindow?.rootViewController = nil
+            hostController = nil
             overlayWindow = nil
             if wasKey { previousKeyWindow?.makeKey() }
             previousKeyWindow = nil
         }
     }
 
-    private struct Cover: View {
+    private struct WindowRoot: View {
         let request: Request
         let onFinished: () -> Void
-        @State private var presented = false
+        let onDismissAttention: () -> Void
 
         var body: some View {
-            Color.clear
-                .task { presented = true }
-                .atumFullScreenCover(isPresented: $presented) {
-                    if let phase = VoiceCaptureOverlay.Phase(request.controller.state) {
-                        VoiceCaptureOverlay(
-                            design: request.design,
-                            phase: phase,
-                            audioLevel: request.controller.audioLevel,
-                            exampleAgent: request.exampleAgent,
-                            stop: {
-                                guard let id = request.controller.recordingID else { return }
-                                Task { await request.controller.stopAndSend(captureID: id, trigger: .inAppOverlay) }
+            Group {
+                if let phase = VoiceCaptureOverlay.Phase(
+                    request.controller.state,
+                    hasLocalCopy: request.controller.completedHasLocalCopy
+                ) {
+                    VoiceCaptureOverlay(
+                        design: request.design,
+                        phase: phase,
+                        audioLevel: request.controller.audioLevel,
+                        exampleAgent: request.exampleAgent,
+                        showsActionButtonHint: request.controller.lastCaptureSource != .inApp,
+                        stop: { id in
+                            Task { await request.controller.stopFromUser(captureID: id, trigger: .inAppOverlay) }
+                        },
+                        cancel: { id in
+                            Task { await request.controller.cancel(captureID: id) }
+                        },
+                        onFinished: {
+                            request.controller.dismissCompleted()
+                            onFinished()
+                        },
+                        onRetry: {
+                            Task { await request.controller.startOrRevealFromApp() }
+                        },
+                        onOpenVoiceCaptureSettings: {
+                            request.controller.dismissCompleted()
+                            onFinished()
+                            request.onOpenVoiceCaptureSettings()
+                        }
+                    )
+                } else if let attention = request.controller.attention {
+                    VoiceCaptureAttentionOverlay(
+                        design: request.design,
+                        attention: attention,
+                        actions: .init(
+                            allowMicrophone: {
+                                await request.onAllowMicrophone(attention.id)
                             },
-                            cancel: {
-                                guard let id = request.controller.activeCaptureID else { return }
-                                Task { await request.controller.cancel(captureID: id) }
+                            completeSetup: {
+                                await request.onCompleteSetup(attention.id)
                             },
-                            onFinished: onFinished
+                            recordNow: {
+                                await request.controller.startOrRevealFromApp()
+                            },
+                            openSystemSettings: {
+                                request.onOpenSystemSettings()
+                            },
+                            dismiss: {
+                                request.controller.dismissAttention()
+                                onDismissAttention()
+                            }
                         )
-                        .atumDesign(request.design)
-                        .interactiveDismissDisabled()
-                    }
+                    )
                 }
+            }
+            .atumDesign(request.design)
         }
     }
 }

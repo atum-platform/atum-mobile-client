@@ -141,6 +141,34 @@ struct CaptureCopy {
 
     var overlayStarting: String { CaptureOverlayExtraCopy.text("overlay.starting", locale: design.locale) }
     var overlayActionButtonHint: String { CaptureOverlayExtraCopy.text("overlay.actionButtonHint", locale: design.locale) }
+    var overlayDiscard: String { CaptureOverlayExtraCopy.text("overlay.discard", locale: design.locale) }
+    var overlayDiscardTitle: String { CaptureOverlayExtraCopy.text("overlay.discard.title", locale: design.locale) }
+    var overlayDiscardConfirm: String { CaptureOverlayExtraCopy.text("overlay.discard.confirm", locale: design.locale) }
+    var overlayDiscardKeep: String { CaptureOverlayExtraCopy.text("overlay.discard.keep", locale: design.locale) }
+    var overlayWarning: String { CaptureOverlayExtraCopy.text("overlay.warning", locale: design.locale) }
+    var overlayGuideDrivePhrase: String { CaptureOverlayExtraCopy.text("overlay.guide.drive.phrase", locale: design.locale) }
+    var overlayGuideDriveDest: String { CaptureOverlayExtraCopy.text("overlay.guide.drive.dest", locale: design.locale) }
+    var overlayGuideInboxPhrase: String { CaptureOverlayExtraCopy.text("overlay.guide.inbox.phrase", locale: design.locale) }
+    var overlayGuideInboxDest: String { CaptureOverlayExtraCopy.text("overlay.guide.inbox.dest", locale: design.locale) }
+    var overlaySetupMicPrompt: String { CaptureOverlayExtraCopy.text("overlay.setup.micPrompt", locale: design.locale) }
+    var overlaySetupAllowAndStart: String { CaptureOverlayExtraCopy.text("overlay.setup.allowAndStart", locale: design.locale) }
+    var overlaySetupLiveActivities: String { CaptureOverlayExtraCopy.text("overlay.setup.liveActivities", locale: design.locale) }
+    var overlaySetupRecordNow: String { CaptureOverlayExtraCopy.text("overlay.setup.recordNow", locale: design.locale) }
+    var overlaySetupRoomUnavailable: String { CaptureOverlayExtraCopy.text("overlay.setup.roomUnavailable", locale: design.locale) }
+    var overlayFailedStart: String { CaptureOverlayExtraCopy.text("overlay.failed.start", locale: design.locale) }
+    var overlayFailedKept: String { CaptureOverlayExtraCopy.text("overlay.failed.kept", locale: design.locale) }
+    var overlayFailedOpenVoiceCapture: String { CaptureOverlayExtraCopy.text("overlay.failed.openVoiceCapture", locale: design.locale) }
+    var overlayTryAgain: String { CaptureOverlayExtraCopy.text("overlay.tryAgain", locale: design.locale) }
+    var overlayAnnouncementThirtySeconds: String { CaptureOverlayExtraCopy.text("overlay.announcement.thirtySeconds", locale: design.locale) }
+
+    func overlayGuideAgentPhrase(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.guide.agent.phrase", locale: design.locale, arguments: ["agent": agent])
+    }
+
+    func overlayGuideAgentDest(_ agent: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.guide.agent.dest", locale: design.locale, arguments: ["agent": agent])
+    }
+
     func overlayRoutingHint(agent: String?) -> String {
         if let agent, !agent.isEmpty {
             return CaptureOverlayExtraCopy.text("overlay.routingHint", locale: design.locale, arguments: ["agent": agent])
@@ -807,6 +835,153 @@ enum CaptureOverlayExtraCopy {
             "ja": "「Drive、…」· その他はInboxへ",
             "zh": "“Drive，…” · 或直接说存入 Inbox",
             "zh-Hant": "「Drive，…」· 或直接說存入 Inbox",
+        ],
+        "overlay.discard": [
+            "en": "Discard",
+            "vi": "Hủy",
+            "ja": "破棄",
+            "zh": "丢弃",
+            "zh-Hant": "捨棄",
+        ],
+        "overlay.discard.title": [
+            "en": "Discard recording?",
+            "vi": "Hủy bản ghi này?",
+            "ja": "録音を破棄しますか？",
+            "zh": "丢弃这条录音？",
+            "zh-Hant": "捨棄這則錄音？",
+        ],
+        "overlay.discard.confirm": [
+            "en": "Discard",
+            "vi": "Hủy bản ghi",
+            "ja": "破棄",
+            "zh": "丢弃",
+            "zh-Hant": "捨棄",
+        ],
+        "overlay.discard.keep": [
+            "en": "Keep recording",
+            "vi": "Tiếp tục ghi",
+            "ja": "録音を続ける",
+            "zh": "继续录音",
+            "zh-Hant": "繼續錄音",
+        ],
+        "overlay.warning": [
+            "en": "Stops and sends at 10:00",
+            "vi": "Tự dừng và gửi ở 10:00",
+            "ja": "10:00で自動停止して送信します",
+            "zh": "将在 10:00 自动停止并发送",
+            "zh-Hant": "將在 10:00 自動停止並傳送",
+        ],
+        "overlay.guide.agent.phrase": [
+            "en": "“{agent}, …”",
+            "vi": "“{agent}, …”",
+            "ja": "「{agent}、…」",
+            "zh": "“{agent}，…”",
+            "zh-Hant": "「{agent}，…」",
+        ],
+        "overlay.guide.agent.dest": [
+            "en": "asks {agent}",
+            "vi": "hỏi {agent}",
+            "ja": "{agent}に依頼",
+            "zh": "发给 {agent}",
+            "zh-Hant": "交給 {agent}",
+        ],
+        "overlay.guide.drive.phrase": [
+            "en": "“Drive, …”",
+            "vi": "“Drive, …”",
+            "ja": "「Drive、…」",
+            "zh": "“Drive，…”",
+            "zh-Hant": "「Drive，…」",
+        ],
+        "overlay.guide.drive.dest": [
+            "en": "saves to Drive",
+            "vi": "lưu vào Drive",
+            "ja": "Driveに保存",
+            "zh": "保存到 Drive",
+            "zh-Hant": "儲存到 Drive",
+        ],
+        "overlay.guide.inbox.phrase": [
+            "en": "Just talk",
+            "vi": "Chỉ cần nói",
+            "ja": "そのまま話す",
+            "zh": "直接开口说",
+            "zh-Hant": "直接開口說",
+        ],
+        "overlay.guide.inbox.dest": [
+            "en": "Brain Inbox",
+            "vi": "Brain Inbox",
+            "ja": "Brain Inbox",
+            "zh": "Brain Inbox",
+            "zh-Hant": "Brain Inbox",
+        ],
+        "overlay.setup.micPrompt": [
+            "en": "Atum needs the microphone to record.",
+            "vi": "Atum cần quyền micro để ghi âm.",
+            "ja": "録音するにはAtumのマイクへのアクセスが必要です。",
+            "zh": "Atum 需要麦克风权限才能录音。",
+            "zh-Hant": "Atum 需要麥克風權限才能錄音。",
+        ],
+        "overlay.setup.allowAndStart": [
+            "en": "Allow and start",
+            "vi": "Cho phép và bắt đầu",
+            "ja": "許可して開始",
+            "zh": "允许并开始",
+            "zh-Hant": "允許並開始",
+        ],
+        "overlay.setup.liveActivities": [
+            "en": "Turn on Live Activities to record from the Action button or Lock Screen.",
+            "vi": "Bật Hoạt động trực tiếp để ghi âm từ nút Tác vụ hoặc Màn hình khóa.",
+            "ja": "アクションボタンやロック画面から録音するにはライブアクティビティをオンにしてください。",
+            "zh": "开启实时活动后，即可通过操作按钮或锁定屏幕录音。",
+            "zh-Hant": "開啟即時動態後，即可透過動作按鈕或鎖定畫面錄音。",
+        ],
+        "overlay.setup.recordNow": [
+            "en": "Record now",
+            "vi": "Ghi âm ngay",
+            "ja": "今すぐ録音",
+            "zh": "立即录音",
+            "zh-Hant": "立即錄音",
+        ],
+        "overlay.setup.roomUnavailable": [
+            "en": "Voice capture isn’t available on this account yet.",
+            "vi": "Tính năng ghi âm nhanh chưa khả dụng trên tài khoản này.",
+            "ja": "このアカウントではまだクイック録音を利用できません。",
+            "zh": "此账号暂不可使用快速录音。",
+            "zh-Hant": "此帳號暫時無法使用快速錄音。",
+        ],
+        "overlay.failed.start": [
+            "en": "Couldn’t start recording.",
+            "vi": "Không thể bắt đầu ghi âm.",
+            "ja": "録音を開始できませんでした。",
+            "zh": "无法开始录音。",
+            "zh-Hant": "無法開始錄音。",
+        ],
+        "overlay.failed.kept": [
+            "en": "It’s kept on this iPhone in Settings › Voice capture.",
+            "vi": "Bản ghi vẫn được giữ trên iPhone này trong Cài đặt › Ghi âm nhanh.",
+            "ja": "このiPhoneの「設定 › クイック録音」に残っています。",
+            "zh": "录音仍保留在这台 iPhone 的「设置 › 快速录音」中。",
+            "zh-Hant": "錄音仍保留在這台 iPhone 的「設定 › 快速錄音」中。",
+        ],
+        "overlay.failed.openVoiceCapture": [
+            "en": "Open Voice capture",
+            "vi": "Mở Ghi âm nhanh",
+            "ja": "クイック録音を開く",
+            "zh": "打开快速录音",
+            "zh-Hant": "開啟快速錄音",
+        ],
+        "overlay.tryAgain": [
+            "en": "Try again",
+            "vi": "Thử lại",
+            "ja": "もう一度試す",
+            "zh": "重试",
+            "zh-Hant": "再試一次",
+        ],
+        "overlay.announcement.thirtySeconds": [
+            "en": "30 seconds left",
+            "vi": "Còn 30 giây",
+            "ja": "残り30秒",
+            "zh": "还剩 30 秒",
+            "zh-Hant": "還剩 30 秒",
         ],
     ]
 }

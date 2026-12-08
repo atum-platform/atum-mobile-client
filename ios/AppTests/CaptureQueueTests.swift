@@ -148,6 +148,45 @@ final class CaptureQueueTests: XCTestCase {
         XCTAssertGreaterThan(peak, 0.1)
     }
 
+    func testDiscardLiveDeletionFailureNeverResurrectsOnRelaunch() async throws {
+        struct SimulatedDeleteError: Error {}
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        let failingQueue = CaptureQueue(root: root, removeItem: { _ in throw SimulatedDeleteError() })
+        let cafURL = try failingQueue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control)
+        try writeCaptureCAF(to: cafURL, frames: 96_000)
+
+        XCTAssertThrowsError(try failingQueue.discardLive(id))
+        // The CAF survived the failed directory removal, but the tombstone is persisted.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cafURL.path))
+        XCTAssertTrue(try failingQueue.items(owner: owner).isEmpty)
+
+        // Relaunch with normal file removal: recovery must NEVER encode or enqueue
+        // the discarded capture, and must clean up the leftover directory.
+        let relaunched = CaptureQueue(root: root, now: { self.start + 60 })
+        try await relaunched.recover()
+        XCTAssertTrue(try relaunched.items(owner: owner).isEmpty)
+        XCTAssertFalse(relaunched.hasStoredItem(id: id, owner: owner))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cafURL.deletingLastPathComponent().path))
+    }
+
+    func testRecoveryDiscardsSubOneSecondCaptureCleanly() async throws {
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        let original = CaptureQueue(root: root)
+        let cafURL = try original.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control)
+        // 750 ms at 48 kHz: above VoiceNoteAudio's 500 ms threshold, below the 1000 ms capture minimum.
+        try writeCaptureCAF(to: cafURL, frames: 36_000)
+
+        let relaunched = CaptureQueue(root: root, now: { self.start + 60 })
+        try await relaunched.recover()
+        XCTAssertTrue(try relaunched.items(owner: owner).isEmpty)
+        XCTAssertFalse(relaunched.hasStoredItem(id: id, owner: owner))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cafURL.deletingLastPathComponent().path))
+    }
+
     private func makeOpenEndedCAF(_ url: URL) throws {
         var bytes = try Data(contentsOf: url)
         var cursor = 8

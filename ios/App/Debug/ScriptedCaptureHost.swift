@@ -35,6 +35,15 @@ enum ScriptedCaptureState: String, CaseIterable, Sendable {
     case held
     case signedOut = "signed-out"
     case recording
+    case overlayStarting = "overlay-starting"
+    case overlaySaving = "overlay-saving"
+    case overlayFailedKept = "overlay-failed-kept"
+    case overlayFailedStart = "overlay-failed-start"
+    case overlayMicBusy = "overlay-mic-busy"
+    case attentionMicPrompt = "attention-mic-prompt"
+    case attentionNeedsSetup = "attention-needs-setup"
+    case attentionLiveActivitiesOff = "attention-la-off"
+    case attentionRoomUnavailable = "attention-room-unavailable"
 }
 
 @MainActor
@@ -76,6 +85,8 @@ final class ScriptedCaptureWorld {
     var state: VoiceCaptureSettingsState
     /// The overlay's phase; nil when nothing is recording.
     var overlay: VoiceCaptureOverlay.Phase?
+    /// In-place setup / unavailable attention state, if any.
+    var attention: CaptureController.Attention?
     /// Counters a UI test reads through `capture.scripted.*`.
     private(set) var stops = 0
     private(set) var overlayCancels = 0
@@ -88,7 +99,30 @@ final class ScriptedCaptureWorld {
 
     init(_ scenario: ScriptedCaptureState, elapsed: TimeInterval) {
         state = Self.state(scenario)
-        if scenario == .recording { overlay = .recording(startedAt: Date().addingTimeInterval(-elapsed)) }
+        switch scenario {
+        case .recording:
+            overlay = .recording(captureID: UUID(), startedAt: Date().addingTimeInterval(-elapsed))
+        case .overlayStarting:
+            overlay = .starting(captureID: UUID())
+        case .overlaySaving:
+            overlay = .saving(captureID: UUID())
+        case .overlayFailedKept:
+            overlay = .finished(.failed, hasLocalCopy: true)
+        case .overlayFailedStart:
+            overlay = .finished(.failed, hasLocalCopy: false)
+        case .overlayMicBusy:
+            overlay = .finished(.micBusy, hasLocalCopy: false)
+        case .attentionMicPrompt:
+            attention = CaptureController.Attention(reason: .microphoneUndetermined, source: .inApp)
+        case .attentionNeedsSetup:
+            attention = CaptureController.Attention(reason: .needsSetup, source: .inApp)
+        case .attentionLiveActivitiesOff:
+            attention = CaptureController.Attention(reason: .liveActivitiesDisabled, source: .control)
+        case .attentionRoomUnavailable:
+            attention = CaptureController.Attention(reason: .roomUnavailable, source: .inApp)
+        default:
+            break
+        }
     }
 
     static func state(_ scenario: ScriptedCaptureState) -> VoiceCaptureSettingsState {
@@ -110,8 +144,18 @@ final class ScriptedCaptureWorld {
             state.room = .needed
         case .liveActivitiesOff:
             state.liveActivitiesEnabled = false
-        case .ready, .recording:
+        case .ready, .recording, .overlayStarting, .overlaySaving,
+             .overlayFailedKept, .overlayFailedStart, .overlayMicBusy:
             break
+        case .attentionMicPrompt:
+            state.microphone = .undetermined
+        case .attentionNeedsSetup:
+            state.routingConsent = false
+            state.room = .needed
+        case .attentionLiveActivitiesOff:
+            state.liveActivitiesEnabled = false
+        case .attentionRoomUnavailable:
+            state.room = .unavailable
         case .waiting:
             state.waiting = 2
         case .needsOK:
@@ -194,25 +238,30 @@ final class ScriptedCaptureWorld {
     }
 
     /// The overlay's stop: saving, then sent after the scripted intake answers.
-    func stop() {
-        guard case .recording = overlay else { return }
+    func stop(_ captureID: UUID) {
+        guard case let .recording(activeID, _) = overlay, activeID == captureID else { return }
         stops += 1
-        overlay = .saving
+        overlay = .saving(captureID: activeID)
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
-            self?.overlay = .finished(.sent)
+            self?.overlay = .finished(.sent, hasLocalCopy: false)
         }
     }
 
     /// The overlay's cancel: discards immediately without stopping or sending.
-    func cancelOverlay() {
-        switch overlay {
-        case .starting, .recording:
-            overlayCancels += 1
-            overlay = nil
-        default:
-            break
-        }
+    func cancelOverlay(_ captureID: UUID) {
+        guard overlay?.activeCaptureID == captureID else { return }
+        overlayCancels += 1
+        overlay = nil
+    }
+
+    func startScriptedRecording() {
+        attention = nil
+        overlay = .recording(captureID: UUID(), startedAt: .now)
+    }
+
+    func openSystemSettings() {
+        openedSettings += 1
     }
 }
 
@@ -243,19 +292,52 @@ struct ScriptedCaptureHost: View {
         .frame(maxWidth: ScriptedCaptureLaunch.width ?? .infinity)
         .atumDesign(design)
         .overlay(alignment: .topLeading) { probes }
-        .atumFullScreenCover(isPresented: Binding(get: { world.overlay != nil },
-                                                  set: { if !$0 { world.overlay = nil } })) {
-            if let phase = world.overlay {
-                VoiceCaptureOverlay(design: design, phase: phase,
-                                    exampleAgent: world.state.exampleAgent,
-                                    stop: { world.stop() },
-                                    cancel: { world.cancelOverlay() },
-                                    onFinished: { world.overlay = nil })
-                    .frame(maxWidth: ScriptedCaptureLaunch.width ?? .infinity)
-                    .atumDesign(design)
-                    // The cover hides the host from accessibility, so it carries its own probes.
-                    .overlay(alignment: .topLeading) { probes }
+        .atumFullScreenCover(isPresented: Binding(get: { world.overlay != nil || world.attention != nil },
+                                                  set: { if !$0 { world.overlay = nil; world.attention = nil } })) {
+            Group {
+                if let phase = world.overlay {
+                    VoiceCaptureOverlay(design: design, phase: phase,
+                                        exampleAgent: world.state.exampleAgent,
+                                        stop: { world.stop($0) },
+                                        cancel: { world.cancelOverlay($0) },
+                                        onFinished: { world.overlay = nil },
+                                        onRetry: { world.startScriptedRecording() },
+                                        onOpenVoiceCaptureSettings: {
+                                            world.overlay = nil
+                                            path = ["voiceCapture"]
+                                        })
+                } else if let attention = world.attention {
+                    VoiceCaptureAttentionOverlay(
+                        design: design,
+                        attention: attention,
+                        actions: .init(
+                            allowMicrophone: {
+                                world.state.microphone = .allowed
+                                world.startScriptedRecording()
+                            },
+                            completeSetup: {
+                                world.state.routingConsent = true
+                                world.state.room = .ready
+                                world.startScriptedRecording()
+                                return true
+                            },
+                            recordNow: {
+                                world.startScriptedRecording()
+                            },
+                            openSystemSettings: {
+                                world.openSystemSettings()
+                            },
+                            dismiss: {
+                                world.attention = nil
+                            }
+                        )
+                    )
+                }
             }
+            .frame(maxWidth: ScriptedCaptureLaunch.width ?? .infinity)
+            .atumDesign(design)
+            // The cover hides the host from accessibility, so it carries its own probes.
+            .overlay(alignment: .topLeading) { probes }
         }
     }
 

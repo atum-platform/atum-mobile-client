@@ -40,7 +40,7 @@ final class CaptureLifecycleTests: XCTestCase {
 
     func testOverlayPresentsFromStartingAndClearsOnCancel() async {
         let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
-        XCTAssertEqual(VoiceCaptureOverlay.Phase(.starting(capture)), .starting)
+        XCTAssertEqual(VoiceCaptureOverlay.Phase(.starting(capture)), .starting(captureID: capture.id))
         XCTAssertNil(VoiceCaptureOverlay.Phase(.idle))
 
         var overlay = CaptureOverlayPresentation()
@@ -48,6 +48,30 @@ final class CaptureLifecycleTests: XCTestCase {
         XCTAssertEqual(overlay.presentedID, capture.id)
         overlay.update(.idle, isBackground: false)
         XCTAssertNil(overlay.presentedID)
+    }
+
+    func testOverlayPresentsInPlaceAttentionAndTransitionsIntoCapture() async {
+        let attention = CaptureController.Attention(reason: .needsSetup, source: .inApp)
+        let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
+        var overlay = CaptureOverlayPresentation()
+
+        // While backgrounded, attention waits until the scene is foreground.
+        overlay.update(.idle, attention: attention, isBackground: true)
+        XCTAssertNil(overlay.presentedID)
+        overlay.update(.idle, attention: attention, isBackground: false)
+        XCTAssertEqual(overlay.target, .attention(attention.id))
+
+        // Completing in-place setup transitions directly into capture in the same window.
+        overlay.update(.starting(capture), attention: nil, isBackground: false)
+        XCTAssertEqual(overlay.target, .capture(capture.id))
+        XCTAssertTrue(overlay.isPresented)
+
+        // Actionable finished errors stay presented without auto-dismissing; sent/saved/tooShort auto-dismiss.
+        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.sent).autoDismisses)
+        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.savedOnPhone, hasLocalCopy: true).autoDismisses)
+        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.tooShort).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.failed, hasLocalCopy: false).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.micBusy, hasLocalCopy: false).autoDismisses)
     }
 
     func testBackgroundingDuringSavingOrCompletionEndsPresentation() async {

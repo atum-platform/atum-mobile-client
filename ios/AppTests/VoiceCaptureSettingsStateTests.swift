@@ -140,14 +140,42 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         XCTAssertTrue(model.lastActionFailed)
     }
 
+    func testCreateRoomNonCaptureUnavailable404StaysRetryable() async {
+        let initial = VoiceCaptureSettingsState(microphone: .allowed, routingConsent: true, room: .needed)
+        let model = VoiceCaptureSettingsModel(state: initial, operations: .init(
+            refresh: { initial },
+            allowMicrophone: {},
+            allowRouting: {},
+            createRoom: {
+                throw CaptureIntakeClient.Failure(status: 404, code: "not_found")
+            },
+            cancel: { _ in .cancelled },
+            decide: { _, _ in },
+            setAliases: { _, _ in },
+            retryNow: {},
+            deleteHeld: { _ in },
+            openChat: {},
+            openSystemSettings: {}
+        ))
+
+        await model.createRoom()
+
+        XCTAssertEqual(model.state.room, .needed)
+        XCTAssertEqual(model.failed, .room)
+        XCTAssertTrue(model.lastActionFailed)
+    }
+
     func testOverlayExtraCopyCoversAllFiveLocales() {
-        for locale in ["en", "vi", "ja", "zh", "zh-Hant"] {
-            XCTAssertFalse(CaptureOverlayExtraCopy.text("overlay.starting", locale: locale).isEmpty)
-            XCTAssertFalse(CaptureOverlayExtraCopy.text("overlay.actionButtonHint", locale: locale).isEmpty)
-            let named = CaptureOverlayExtraCopy.text("overlay.routingHint", locale: locale, arguments: ["agent": "Raymond"])
-            XCTAssertTrue(named.contains("Raymond"), "missing agent substitution in \(locale)")
-            XCTAssertFalse(named.contains("{agent}"), "unreplaced placeholder in \(locale)")
-            XCTAssertFalse(CaptureOverlayExtraCopy.text("overlay.routingHint.none", locale: locale).isEmpty)
+        let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
+        for (key, row) in CaptureOverlayExtraCopy.tables {
+            for locale in locales {
+                let raw = row[locale]
+                XCTAssertNotNil(raw, "missing \(locale) entry for \(key)")
+                XCTAssertFalse(raw?.isEmpty ?? true, "empty \(locale) entry for \(key)")
+                let rendered = CaptureOverlayExtraCopy.text(key, locale: locale, arguments: ["agent": "Raymond"])
+                XCTAssertFalse(rendered.contains("{agent}"), "unreplaced placeholder in \(key)/\(locale)")
+                XCTAssertFalse(rendered.lowercased().contains("proton"), "forbidden word in \(key)/\(locale)")
+            }
         }
     }
 

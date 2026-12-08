@@ -394,9 +394,11 @@ final class LiveCaptureRuntime: VoiceCaptureControlling {
         catch { LiveAuthDiagnostics.record(phase: "capture_background_schedule", error: error) }
     }
 
-    func toggle(source: CaptureSource) async {
+    @discardableResult
+    func toggle(source: CaptureSource) async -> VoiceCaptureToggleOutcome {
         await model.prepareForCaptureIntent()
-        await model.captureController?.toggle(source: source)
+        guard let controller = model.captureController else { return .ignored }
+        return await controller.toggle(source: source)
     }
 
     func stopAndSend(captureID: UUID, trigger: StopTrigger) async {

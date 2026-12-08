@@ -110,12 +110,7 @@ final class LiveAppModel {
         let id = UUID()
         let roomID: String
     }
-    struct CaptureUnavailableNotice: Equatable, Identifiable {
-        let id = UUID()
-        let reason: CaptureController.StartUnavailable
-    }
     private(set) var captureChatRequest: CaptureChatRequest?
-    private(set) var captureUnavailableNotice: CaptureUnavailableNotice?
     @ObservationIgnored private(set) lazy var captureController: CaptureController? = {
         guard let queue = captureQueue else { return nil }
         return CaptureController(queue: queue, activity: captureActivity, access: { [weak self] in
@@ -10350,8 +10345,52 @@ final class LiveAppModel {
         return (agentsRead.value?.agents ?? []).first { $0.status == .active && $0.matrixUser != nil }?.displayName
     }
 
-    func dismissCaptureUnavailableNotice() {
-        captureUnavailableNotice = nil
+    func openVoiceCaptureSettings() {
+        captureSetupRequest &+= 1
+        Task { await voiceCaptureSettings?.refresh() }
+    }
+
+    func startVoiceCaptureFromHero() async {
+        await captureController?.startOrRevealFromApp()
+    }
+
+    func allowCaptureMicrophoneInPlace(attentionID: UUID) async {
+        guard let controller = captureController, controller.attention?.id == attentionID else { return }
+        if let settings = voiceCaptureSettings {
+            await settings.allowMicrophone()
+        } else {
+            _ = await AVAudioApplication.requestRecordPermission()
+        }
+        guard controller.attention?.id == attentionID else { return }
+        await controller.resumeAfterSetup(attentionID: attentionID)
+    }
+
+    func completeCaptureSetupInPlace(attentionID: UUID) async -> Bool {
+        guard let owner = currentCaptureOwner, let controller = captureController,
+              controller.attention?.id == attentionID, let settings = voiceCaptureSettings else {
+            return false
+        }
+        if !settings.state.routingConsent {
+            await settings.allowRouting()
+            guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
+            if settings.lastActionFailed { return false }
+        }
+        if settings.state.room == .needed {
+            await settings.createRoom()
+            guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
+            if settings.state.room == .unavailable {
+                await controller.resumeAfterSetup(attentionID: attentionID)
+                return true
+            }
+            if settings.lastActionFailed { return false }
+        }
+        guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
+        guard captureAccess == .ready(owner) else {
+            await controller.resumeAfterSetup(attentionID: attentionID)
+            return true
+        }
+        await controller.resumeAfterSetup(attentionID: attentionID)
+        return true
     }
 
     private var captureAccess: CaptureController.Access {
@@ -10368,12 +10407,10 @@ final class LiveAppModel {
     }
 
     private func captureUnavailable(_ reason: CaptureController.StartUnavailable) {
-        switch reason {
-        case .signedOut:
-            captureUnavailableNotice = CaptureUnavailableNotice(reason: .signedOut)
-        case .needsSetup, .microphoneDenied, .roomUnavailable:
-            captureUnavailableNotice = nil
-            captureSetupRequest &+= 1
+        // In-place capture attention is owned by CaptureController.attention and
+        // presented inside the single scene-local capture window; keep Settings
+        // state fresh without hijacking navigation.
+        if reason != .signedOut {
             Task { await voiceCaptureSettings?.refresh() }
         }
     }
@@ -10419,7 +10456,9 @@ final class LiveAppModel {
         })
         captureSession = LiveCaptureSession(owner: owner, matrix: matrix, intake: intake, room: room,
                                             delivery: delivery, isCurrent: isCurrent)
-        captureUnavailableNotice = nil
+        if previous != owner {
+            captureController?.clearForAccountChange()
+        }
         if previous != owner || voiceCaptureSettings == nil {
             voiceCaptureSettings = makeCaptureSettings(owner: owner)
         }
@@ -10433,6 +10472,9 @@ final class LiveAppModel {
         captureWorkRequested = false
         captureSession = nil
         captureChatRequest = nil
+        if currentCaptureOwner == nil {
+            captureController?.clearForAccountChange()
+        }
     }
 
     private func makeCaptureSettings(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsModel {
@@ -10457,7 +10499,8 @@ final class LiveAppModel {
                     session.roomUnavailable = false
                     session.delivery.resumeStatusPolling()
                     self.wakeCaptureWork()
-                } catch let error as CaptureIntakeClient.Failure where error.status == 404 {
+                } catch let error as CaptureIntakeClient.Failure
+                    where error.status == 404 && error.code == "capture_unavailable" {
                     if session.isCurrent() { session.roomUnavailable = true }
                     throw error
                 }
@@ -10577,7 +10620,8 @@ final class LiveAppModel {
             guard session.isCurrent() else { return }
             bindCaptureRegistration(pointer.roomId, owner: session.owner)
             session.checkedRegistration = true
-        } catch let error as CaptureIntakeClient.Failure where error.status == 404 {
+        } catch let error as CaptureIntakeClient.Failure
+            where error.status == 404 && error.code == "capture_unavailable" {
             guard session.isCurrent() else { return }
             bindCaptureRegistration(nil, owner: session.owner)
             session.roomUnavailable = true
