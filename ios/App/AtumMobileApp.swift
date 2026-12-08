@@ -13,11 +13,22 @@ struct AtumMobileApp: App {
     private let disablesAnimations: Bool
 
     init() {
+        let environment = ProcessInfo.processInfo.environment
+        let arguments = ProcessInfo.processInfo.arguments
+        let isPreview = environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+        #if DEBUG
+        let isScripted = arguments.contains("-AtumScripted")
+        #else
+        let isScripted = false
+        #endif
+        CaptureDeviceLockState.shared.startObserving()
+        if !isPreview && !isScripted {
+            LiveCaptureRuntime.shared.registerAppDependencies()
+        }
         LiveReporting.shared.start()
         VoiceNoteFile.cleanForLaunch()
         Task { await AttachmentPreparer.shared.cleanForLaunch() }
         #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
         disablesAnimations = AtumDebugLaunch.configure(arguments: arguments)
         AtumDebugLaunch.configureS6(arguments: arguments)
         AtumScriptedLaunch.configure(arguments: arguments)
@@ -276,6 +287,7 @@ final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return true }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-AtumScripted") { return true }
         #endif
@@ -330,6 +342,8 @@ final class LiveCaptureRuntime: VoiceCaptureControlling {
 
     let model: LiveAppModel
     let design: LiveDesign
+    private var dependenciesRegistered = false
+    private var runtimeRegistered = false
 
     private init() {
         design = try! LiveDesign()
@@ -337,11 +351,20 @@ final class LiveCaptureRuntime: VoiceCaptureControlling {
         model.configureWidgetPublisher(design: design)
     }
 
-    func register() {
+    func registerAppDependencies() {
+        guard !dependenciesRegistered else { return }
+        dependenciesRegistered = true
+        CaptureDeviceLockState.shared.startObserving()
         let navigation: any AtumWidgetNavigating = LiveWidgetNavigation(model: model)
         let controller: any VoiceCaptureControlling = self
         AppDependencyManager.shared.add(dependency: navigation)
         AppDependencyManager.shared.add(dependency: controller)
+    }
+
+    func register() {
+        registerAppDependencies()
+        guard !runtimeRegistered else { return }
+        runtimeRegistered = true
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.deliveryTaskID, using: .main) { task in
             MainActor.assumeIsolated {
                 let completion = DeliveryTaskCompletion(task)
@@ -392,6 +415,10 @@ final class LiveCaptureRuntime: VoiceCaptureControlling {
         request.requiresNetworkConnectivity = true
         do { try scheduler.submit(request) }
         catch { LiveAuthDiagnostics.record(phase: "capture_background_schedule", error: error) }
+    }
+
+    var intentPrecheck: VoiceCaptureIntentPrecheck {
+        model.captureController?.intentPrecheck ?? .start
     }
 
     @discardableResult

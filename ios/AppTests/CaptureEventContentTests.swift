@@ -29,8 +29,8 @@ final class CaptureEventContentTests: XCTestCase {
         let intake = try JSONDecoder().decode(CaptureIntake.self, from: CaptureContractFixture.payload("intake"))
         let descriptor = VoiceNoteMatrixSend.Descriptor(key: intake.media.key, iv: intake.media.iv,
                                                         sha256: intake.media.sha256, bytes: intake.media.bytes)
-        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 600_000, waveform: [0, 1024],
-                                                       maximumMilliseconds: 600_000))
+        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 1_800_000, waveform: [0, 1024],
+                                                       maximumMilliseconds: 1_800_000))
         let json = try VoiceNoteMatrixSend.content(prepared: descriptor, metadata: metadata, filename: "capture.ogg",
                                                    url: intake.media.mxc,
                                                    extra: [CaptureEventContent.key: ["v": 1, "id": intake.captureId],
@@ -38,7 +38,7 @@ final class CaptureEventContentTests: XCTestCase {
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         XCTAssertEqual(fields["msgtype"] as? String, "m.audio")
         XCTAssertEqual(fields["filename"] as? String, "capture.ogg")
-        XCTAssertEqual((fields["info"] as? [String: Any])?["duration"] as? Int, 600_000)
+        XCTAssertEqual((fields["info"] as? [String: Any])?["duration"] as? Int, 1_800_000)
         XCTAssertEqual((fields["file"] as? [String: Any])?["url"] as? String, intake.media.mxc)
         XCTAssertNotNil(fields["org.matrix.msc3245.voice"])
         XCTAssertNil(fields["url"])

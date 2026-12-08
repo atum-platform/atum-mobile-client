@@ -73,7 +73,7 @@ static int write_audio_packet(atum_voice_note_stream *stream, bool last) {
 }
 
 atum_voice_note_stream *atum_voice_note_stream_open(FILE *output, int max_frames) {
-    if (!output || max_frames <= 0 || max_frames > 600 * sample_rate) {
+    if (!output || max_frames <= 0 || max_frames > 1800 * sample_rate) {
         return NULL;
     }
 

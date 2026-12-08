@@ -3,6 +3,7 @@ import AtumChat
 import AtumDesign
 import AtumDrive
 import AtumNativeAPI
+import UIKit
 import XCTest
 
 final class AccountSettingsStateTests: XCTestCase {
@@ -741,6 +742,93 @@ final class SettingsRouteTests: XCTestCase {
                        ["chats", "drive", "store", "voiceCapture"])
         // `Router.Tab` stays destination-only: the hero is never a tab.
         XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: true).count, 4)
+    }
+
+    /// REQ-HERO-ATUM-MARK-GLASS-01: the hero's face is the Eclipse medallion
+    /// at its full side in every cut, original-rendered so the bar never tints
+    /// it, and its core is the brand tile, not a flat ink disc. The mark (and
+    /// the spark at its upper right) stays inside the body for every cut,
+    /// renders contrasting ivory & dark eclipse pixels inside the medallion,
+    /// and returns nil (never a blank medallion) when the mark asset is missing.
+    func testVoiceHeroMedallionIsTheOriginalRenderedEclipseInEveryCut() throws {
+        let side: CGFloat = 36
+        for dark in [false, true] {
+            for solid in [false, true] {
+                XCTAssertNil(
+                    AtumBrandTile.heroMedallion(side: side, dark: dark, solid: solid, markImage: nil),
+                    "missing AtumEclipseMark must return nil instead of a blank medallion (dark \(dark) solid \(solid))"
+                )
+                let image = try XCTUnwrap(
+                    AtumBrandTile.heroMedallion(side: side, dark: dark, solid: solid),
+                    "dark \(dark) solid \(solid)"
+                )
+                XCTAssertEqual(image.size, CGSize(width: side, height: side), "dark \(dark) solid \(solid)")
+                XCTAssertEqual(image.renderingMode, .alwaysOriginal, "dark \(dark) solid \(solid)")
+                let body = AtumBrandTile.heroBodyRadius(side: side, dark: dark, solid: solid)
+                XCTAssertLessThan(body, side / 2)
+                // The spark reaches 29.5 of the mark's 32 half-side.
+                XCTAssertLessThan(body * AtumBrandTile.heroMarkScale * 29.5 / 32, body)
+
+                // Verify real rasterized interior pixels contain both bright ivory crescent/spark
+                // and dark obsidian eclipse pixels strictly inside the medallion body (excluding rim/corona).
+                let cgImage = try XCTUnwrap(image.cgImage, "dark \(dark) solid \(solid)")
+                let width = cgImage.width
+                let height = cgImage.height
+                XCTAssertGreaterThan(width, 0)
+                XCTAssertGreaterThan(height, 0)
+                var pixels = [UInt8](repeating: 0, count: width * height * 4)
+                let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+                let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+                guard let context = CGContext(
+                    data: &pixels,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                ) else {
+                    XCTFail("Could not create sRGB RGBA bitmap context")
+                    return
+                }
+                context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+                let scale = CGFloat(width) / side
+                let centerX = CGFloat(width) / 2
+                let centerY = CGFloat(height) / 2
+                let interiorRadius = body * 0.82 * scale
+                let interiorRadiusSquared = interiorRadius * interiorRadius
+                var brightIvoryPixels = 0
+                var darkEclipsePixels = 0
+
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let dx = (CGFloat(x) + 0.5) - centerX
+                        let dy = (CGFloat(y) + 0.5) - centerY
+                        guard dx * dx + dy * dy <= interiorRadiusSquared else { continue }
+                        let offset = (y * width + x) * 4
+                        let r = pixels[offset]
+                        let g = pixels[offset + 1]
+                        let b = pixels[offset + 2]
+                        let a = pixels[offset + 3]
+                        guard a >= 200 else { continue }
+                        if r >= 180 && g >= 180 && b >= 180 {
+                            brightIvoryPixels += 1
+                        } else if r <= 75 && g <= 75 && b <= 75 {
+                            darkEclipsePixels += 1
+                        }
+                    }
+                }
+                XCTAssertGreaterThan(
+                    brightIvoryPixels, 0,
+                    "AtumEclipseMark ivory crescent/spark missing inside medallion (dark \(dark) solid \(solid))"
+                )
+                XCTAssertGreaterThan(
+                    darkEclipsePixels, 0,
+                    "AtumEclipseMark obsidian eclipse core missing inside medallion (dark \(dark) solid \(solid))"
+                )
+            }
+        }
     }
 
     /// Slice C: a hero tap runs the capture and leaves `Router` alone. No

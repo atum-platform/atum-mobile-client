@@ -177,6 +177,20 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
                 XCTAssertFalse(rendered.lowercased().contains("proton"), "forbidden word in \(key)/\(locale)")
             }
         }
+        for locale in locales {
+            XCTAssertTrue(CapturePendingCopy.text("overlay.limit", locale: locale).contains("30:00"), locale)
+            XCTAssertTrue(CaptureOverlayExtraCopy.text("overlay.warning", locale: locale).contains("30:00"), locale)
+            for key in ["settings.intro", "settings.intro.none"] {
+                let text = CapturePendingCopy.text(key, locale: locale, arguments: ["agent": "Raymond"])
+                XCTAssertTrue(text.contains("30"), "\(key)/\(locale)")
+                XCTAssertFalse(text.contains("10"), "\(key)/\(locale)")
+            }
+            for key in ["settings.hermes.intro", "settings.hermes.intro.none"] {
+                let text = CaptureOverlayExtraCopy.text(key, locale: locale, arguments: ["agent": "Raymond"])
+                XCTAssertTrue(text.contains("30"), "\(key)/\(locale)")
+                XCTAssertFalse(text.contains("10"), "\(key)/\(locale)")
+            }
+        }
     }
 
     func testTranscriptionConsentHoldProjectsAsRecoverableHeldRecording() throws {

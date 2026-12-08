@@ -30,6 +30,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// SwiftUI binding see it.
     @State private var voiceHeroTap = VoiceHeroTap()
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     init(router: Router, design: LiveDesign,
          availability: PhoneTabAvailability = .none,
@@ -173,38 +175,23 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         .accessibilityIdentifier("phone.tab." + RootTabSlot.voiceCapture.identifier)
     }
 
-    /// The Kit microphone on an ink disc in the on-ink colour, the
-    /// `VoiceCaptureMicBadge` mark, pre-sized and drawn with original
-    /// rendering so the bar never tints it as a selected or unselected tab.
-    /// The disc is `icon.xl` + half of `icon.sm` (32 pt) around an `icon.sm`
-    /// (16 pt) glyph: larger than the 24 pt destination glyphs, so it reads
-    /// as the one action, but inside the bar item's image area so the glass
-    /// pill never clips it (Astra P2; Fable's 36 pt is device check V-4).
-    /// Ink and on-ink invert with the scheme, which this view reads, so the
-    /// image is redrawn for Light and Dark. A missing symbol falls back to
-    /// the bare template glyph, which the bar tints like the other tabs.
+    /// The hero's face (REQ-HERO-ATUM-MARK-GLASS-01): the real Atum Eclipse
+    /// mark in an obsidian glass medallion (`AtumBrandTile.heroMedallion`),
+    /// not a microphone on a flat disc. VoiceOver still says what it does
+    /// (`CaptureCopy.title`). It is `icon.xl` × 1.5 (36 pt), half again the
+    /// 24 pt destination glyphs, so it reads as the bar's one action. It is
+    /// pre-drawn with original rendering so the bar never tints it, and
+    /// redrawn when the scheme, Reduce Transparency or Increased Contrast
+    /// changes (both of those get the flat, opaque cut). The bar around it
+    /// stays system-drawn: Liquid Glass, the press lens, the Large Content
+    /// Viewer and hiding on a chat push all come from UIKit, as before.
     private func voiceHeroIcon() -> Image {
-        let kit = design.kit
-        let glyph = CGFloat(kit.tokens.icon["sm"] ?? 16)
-        let side = CGFloat(kit.tokens.icon["xl"] ?? 24) + glyph / 2
-        let name = design.symbol("Mic")
-        let ink = UIColor(kit.color(.ink, scheme: scheme))
-        let onInk = UIColor(kit.color(.onInk, scheme: scheme))
-        guard let mic = UIImage(named: name)?
-            .applyingSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: glyph, weight: .regular))?
-            .withTintColor(onInk, renderingMode: .alwaysOriginal) else {
-            return Image(name)
+        let side = CGFloat(design.kit.tokens.icon["xl"] ?? 24) * 1.5
+        if let medallion = AtumBrandTile.heroMedallion(side: side, dark: scheme == .dark,
+                                                       solid: reduceTransparency || contrast == .increased) {
+            return Image(uiImage: medallion).renderingMode(.original)
         }
-        let canvas = CGSize(width: side, height: side)
-        let fit = min(glyph / max(mic.size.width, 1), glyph / max(mic.size.height, 1), 1)
-        let drawn = CGSize(width: mic.size.width * fit, height: mic.size.height * fit)
-        let disc = UIGraphicsImageRenderer(size: canvas).image { _ in
-            ink.setFill()
-            UIBezierPath(ovalIn: CGRect(origin: .zero, size: canvas)).fill()
-            mic.draw(in: CGRect(x: (side - drawn.width) / 2, y: (side - drawn.height) / 2,
-                                width: drawn.width, height: drawn.height))
-        }
-        return Image(uiImage: disc.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
+        return tabIcon(design.symbol("Mic")).renderingMode(.template)
     }
 
     /// One icon-only system tab. The Kit's Phosphor glyphs stay the images

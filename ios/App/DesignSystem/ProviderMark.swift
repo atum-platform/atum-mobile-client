@@ -1,5 +1,6 @@
 import AtumNativeAPI
 import SwiftUI
+import UIKit
 
 /// A provider's real mark, as the desktop picker draws it
 /// (atum-desktop `src/matrix/model-picker-provider-mark.tsx`, #119): the same
@@ -190,5 +191,161 @@ struct AtumBrandTile: View {
                 shape.strokeBorder(design.kit.color(.line2, scheme: scheme), lineWidth: 0.5)
             }
         }
+    }
+}
+
+/// The voice capture hero in the bottom bar (REQ-HERO-ATUM-MARK-GLASS-01):
+/// the real Eclipse mark (`AtumEclipseMark`, never a redrawn crescent) set in
+/// an obsidian glass medallion on the brand tile, pre-drawn so the system bar
+/// keeps its own Liquid Glass, press lens and hide-on-push around it.
+///
+/// - Light: the dark tile reads as a jewel on the bright glass. Obsidian depth
+///   (lit from the top left), a faint specular dome over the mark, a lit top
+///   rim and a soft contact shadow give it depth instead of a flat disc.
+/// - Dark: the same core, slightly smaller, inside a soft ivory corona, the
+///   mark's own halo, plus a brighter rim, so it glows on the dark glass
+///   instead of sinking into it.
+/// - Solid (Reduce Transparency or Increased Contrast): a flat opaque tile with
+///   no glow, sheen or shadow. Dark adds a solid ivory ring so the edge holds
+///   on the opaque dark bar.
+///
+/// The colours are the mark's own two (`tile`, `markIvory`), so the medallion
+/// reads as the logo at every size. The drawing is plain Core Graphics.
+extension AtumBrandTile {
+    /// The mark's ivory (`eclipse.svg`'s `#EFEEEA`: the crescent, spark and halo).
+    static let markIvory = Color(.sRGB, red: 0xEF / 255, green: 0xEE / 255, blue: 0xEA / 255, opacity: 1)
+    /// The mark over the medallion's body diameter: larger than the avatar's
+    /// 70% because the hero is the bar's one brand moment. The spark still
+    /// clears the rim (it reaches 29.5 of the mark's 32 radius, 79% of the body).
+    static let heroMarkScale: CGFloat = 0.86
+
+    /// The hero image, `side` × `side` points, rendered at the screen scale
+    /// with original rendering, so the bar never tints it as a selected or
+    /// unselected tab. Returns `nil` when `AtumEclipseMark` cannot be loaded
+    /// so callers can fall back cleanly instead of drawing a blank medallion.
+    static func heroMedallion(
+        side: CGFloat,
+        dark: Bool,
+        solid: Bool,
+        markImage: UIImage? = UIImage(named: "AtumEclipseMark")
+    ) -> UIImage? {
+        guard let mark = markImage else { return nil }
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
+            drawHeroMedallion(in: context.cgContext, side: side, dark: dark, solid: solid,
+                              tile: UIColor(tile).cgColor, ivory: UIColor(markIvory).cgColor) { rect in
+                mark.draw(in: rect)
+            }
+        }
+        return image.withRenderingMode(.alwaysOriginal)
+    }
+
+    /// The body's radius: the light medallion leaves room for its shadow, the
+    /// dark one for its corona, the solid one for its 1 pt ring.
+    static func heroBodyRadius(side: CGFloat, dark: Bool, solid: Bool) -> CGFloat {
+        let radius = side / 2
+        if solid { return radius - 1 }
+        return dark ? radius - side * 0.07 : radius - side * 0.055
+    }
+
+    /// Draws the medallion into a `side` × `side` context with a top-left
+    /// origin. `drawMark` draws the Eclipse mark into the rect it's given.
+    static func drawHeroMedallion(in ctx: CGContext, side: CGFloat, dark: Bool, solid: Bool,
+                                  tile: CGColor, ivory: CGColor, drawMark: (CGRect) -> Void) {
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let centre = CGPoint(x: side / 2, y: side / 2)
+        let body = heroBodyRadius(side: side, dark: dark, solid: solid)
+        let bodyRect = CGRect(x: centre.x - body, y: centre.y - body, width: body * 2, height: body * 2)
+        let tileRGB = rgb(tile)
+        let ivoryRGB = rgb(ivory)
+        func color(_ c: [CGFloat], _ alpha: CGFloat) -> CGColor {
+            CGColor(colorSpace: space, components: [c[0], c[1], c[2], alpha]) ?? tile
+        }
+        func gradient(_ stops: [(CGColor, CGFloat)]) -> CGGradient? {
+            CGGradient(colorsSpace: space, colors: stops.map(\.0) as CFArray, locations: stops.map(\.1))
+        }
+        let lit = mix(tileRGB, ivoryRGB, dark ? 0.16 : 0.12)
+        let deep = mix(tileRGB, [0, 0, 0], 0.45)
+
+        // Corona (dark, translucent): the mark's halo, from the body's edge out.
+        if dark, !solid, let corona = gradient([(color(ivoryRGB, 0.34), 0), (color(ivoryRGB, 0.10), 0.45),
+                                                (color(ivoryRGB, 0), 1)]) {
+            ctx.drawRadialGradient(corona, startCenter: centre, startRadius: body - 0.5,
+                                   endCenter: centre, endRadius: side / 2, options: [])
+        }
+
+        // Body, with a soft contact shadow on light glass.
+        ctx.saveGState()
+        if !dark, !solid {
+            ctx.setShadow(offset: CGSize(width: 0, height: side * 0.02), blur: side * 0.07,
+                          color: color([0, 0, 0], 0.32))
+        }
+        ctx.setFillColor(tile)
+        ctx.fillEllipse(in: bodyRect)
+        ctx.restoreGState()
+
+        if !solid {
+            ctx.saveGState()
+            ctx.addEllipse(in: bodyRect)
+            ctx.clip()
+            // Obsidian depth: lit from the top left, deep at the lower edge.
+            if let depth = gradient([(color(lit, 1), 0), (tile, 0.55), (color(deep, 1), 1)]) {
+                let light = CGPoint(x: centre.x - body * 0.35, y: centre.y - body * 0.45)
+                ctx.drawRadialGradient(depth, startCenter: light, startRadius: 0,
+                                       endCenter: centre, endRadius: body, options: [.drawsAfterEndLocation])
+            }
+            ctx.restoreGState()
+        }
+
+        // The real mark.
+        let markSide = body * 2 * heroMarkScale
+        drawMark(CGRect(x: centre.x - markSide / 2, y: centre.y - markSide / 2, width: markSide, height: markSide))
+
+        // Specular dome: one faint sheen over the upper half, mark included,
+        // so the whole medallion reads as glass.
+        if !solid {
+            ctx.saveGState()
+            ctx.addEllipse(in: bodyRect)
+            ctx.clip()
+            if let sheen = gradient([(color(ivoryRGB, dark ? 0.1 : 0.13), 0), (color(ivoryRGB, 0.03), 0.42),
+                                     (color(ivoryRGB, 0), 0.6)]) {
+                ctx.drawLinearGradient(sheen, start: CGPoint(x: centre.x, y: bodyRect.minY),
+                                       end: CGPoint(x: centre.x, y: bodyRect.maxY), options: [])
+            }
+            ctx.restoreGState()
+        }
+
+        // Rim: a lit hairline, bright at the top and fading round the bottom.
+        if solid {
+            if dark {
+                ctx.setStrokeColor(ivory)
+                ctx.setLineWidth(1)
+                ctx.strokeEllipse(in: bodyRect.insetBy(dx: 0.5, dy: 0.5))
+            }
+            return
+        }
+        let width: CGFloat = dark ? 0.75 : 0.6
+        ctx.saveGState()
+        ctx.setLineWidth(width)
+        ctx.addEllipse(in: bodyRect.insetBy(dx: width / 2, dy: width / 2))
+        ctx.replacePathWithStrokedPath()
+        ctx.clip()
+        if let rim = gradient([(color(ivoryRGB, dark ? 0.8 : 0.62), 0), (color(ivoryRGB, dark ? 0.22 : 0.1), 0.6),
+                               (color(ivoryRGB, dark ? 0.34 : 0.2), 1)]) {
+            ctx.drawLinearGradient(rim, start: CGPoint(x: centre.x, y: bodyRect.minY),
+                                   end: CGPoint(x: centre.x, y: bodyRect.maxY), options: [])
+        }
+        ctx.restoreGState()
+    }
+
+    private static func rgb(_ color: CGColor) -> [CGFloat] {
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let c = color.converted(to: space, intent: .defaultIntent, options: nil)?.components ?? [0, 0, 0, 1]
+        return c.count >= 3 ? Array(c.prefix(3)) : [c[0], c[0], c[0]]
+    }
+
+    private static func mix(_ a: [CGFloat], _ b: [CGFloat], _ t: CGFloat) -> [CGFloat] {
+        zip(a, b).map { $0 + ($1 - $0) * t }
     }
 }

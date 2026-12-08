@@ -5,7 +5,7 @@ import WidgetKit
 import XCTest
 
 /// action-button-voice.md §3.2–§3.3: the Live Activity's per-phase presentation, the Stop
-/// affordances, the 570 s warning boundary, and that every widget, control and the activity
+/// affordances, the 1,770 s warning boundary, and that every widget, control and the activity
 /// configuration instantiate with their registered kinds.
 @MainActor
 final class VoiceCaptureLiveActivityTests: XCTestCase {
@@ -32,16 +32,17 @@ final class VoiceCaptureLiveActivityTests: XCTestCase {
         XCTAssertFalse(VoiceCapturePresentation.stopNeedsUnlock, "flips only on Gate V1 row 6 evidence")
     }
 
-    func testWarningStartsAt570SecondsOrWhenStale() {
+    func testWarningStartsAt1770SecondsOrWhenStale() {
         let state = WidgetFixtures.activeRecording
         let start = state.startedAt
         XCTAssertEqual(state.endsAt.timeIntervalSince(start), VoiceCaptureTiming.limit)
-        XCTAssertFalse(VoiceCaptureTiming.isWarning(state, isStale: false, now: start.addingTimeInterval(569)))
-        XCTAssertTrue(VoiceCaptureTiming.isWarning(state, isStale: false, now: start.addingTimeInterval(570)))
+        XCTAssertEqual(VoiceCaptureTiming.limit, 1_800)
+        XCTAssertFalse(VoiceCaptureTiming.isWarning(state, isStale: false, now: start.addingTimeInterval(1_769)))
+        XCTAssertTrue(VoiceCaptureTiming.isWarning(state, isStale: false, now: start.addingTimeInterval(1_770)))
         XCTAssertTrue(VoiceCaptureTiming.isWarning(state, isStale: true, now: start))
         XCTAssertFalse(VoiceCaptureTiming.isWarning(WidgetFixtures.captureState(.saving), isStale: true,
-                                                    now: start.addingTimeInterval(590)))
-        XCTAssertEqual(VoiceCaptureTiming.warningDate(startedAt: start), start.addingTimeInterval(570))
+                                                    now: start.addingTimeInterval(1_790)))
+        XCTAssertEqual(VoiceCaptureTiming.warningDate(startedAt: start), start.addingTimeInterval(1_770))
     }
 
     func testTimerRangeIsAlwaysOrdered() {
@@ -50,7 +51,7 @@ final class VoiceCaptureLiveActivityTests: XCTestCase {
                                                            endsAt: start.addingTimeInterval(-5))
         XCTAssertEqual(VoiceCaptureTiming.timerRange(inverted), start...start)
         XCTAssertEqual(VoiceCaptureTiming.timerRange(WidgetFixtures.activeRecording),
-                       start...start.addingTimeInterval(600))
+                       start...start.addingTimeInterval(1_800))
     }
 
     func testCompactStopURLCarriesOnlyTheCaptureID() throws {

@@ -134,7 +134,8 @@ final class WidgetSnapshotPublisher {
     /// The caller checks its live session and Home scope before admitting the observation.
     @discardableResult
     func observe(_ home: HomePresentation, accountGeneration: UUID,
-                 isAuthoritative: Bool) -> Task<Void, Never>? {
+                 isAuthoritative: Bool,
+                 excludingRoomIDs: Set<String> = []) -> Task<Void, Never>? {
         guard isAuthoritative, home.rowsProvenance == .live,
               account == .bound(accountGeneration) else { return nil }
 
@@ -143,7 +144,10 @@ final class WidgetSnapshotPublisher {
         cancelPublication()
         let generation = WidgetSnapshot.generation(for: accountGeneration)
         guard let ticket = try? store.ticket(for: generation, observedAt: observedAt) else { return nil }
-        let publication = Publication(ticket: ticket, draft: Self.draft(from: home, generation: generation))
+        let publication = Publication(
+            ticket: ticket,
+            draft: Self.draft(from: home, generation: generation, excludingRoomIDs: excludingRoomIDs)
+        )
         pending = publication
         let task = Task { [weak self, scheduler, id = publication.id] in
             do {
@@ -158,18 +162,88 @@ final class WidgetSnapshotPublisher {
         return task
     }
 
+    /// Synchronously scrubs confirmed retired capture rooms and their badge
+    /// contributions from an existing same-generation snapshot on disk, so
+    /// offline cold launches and mid-session confirmations never leave a
+    /// retired capture row or stale unread badge visible in widgets.
+    ///
+    /// Pass `recomputedAppIconCount` computed via `Badge.appIconCount` over
+    /// all surviving rows (never derived by subtracting display marks) so muted
+    /// mentions and rooms beyond the widget's 24-chat cap stay exact.
+    @discardableResult
+    func pruneRetiredRooms(_ roomIDs: Set<String>, accountGeneration: UUID,
+                           recomputedAppIconCount: Int? = nil) -> Bool {
+        guard !roomIDs.isEmpty, account == .bound(accountGeneration) else { return false }
+        let generation = WidgetSnapshot.generation(for: accountGeneration)
+        let retiredKeys = Set(roomIDs.map { WidgetSnapshot.roomKey(generation: generation, roomID: $0) })
+
+        if let pending,
+           pending.draft.rows.contains(where: { roomIDs.contains($0.chat.roomID) || retiredKeys.contains($0.chat.id) }) {
+            cancelPublication()
+        }
+
+        guard let snapshot = store.readSnapshot(),
+              snapshot.counts.generation == generation,
+              let identity = snapshot.identity else { return false }
+
+        let exactAppIconCount = recomputedAppIconCount.map { max(0, $0) }
+        let hasRetiredChat = identity.chats.contains {
+            roomIDs.contains($0.roomID) || retiredKeys.contains($0.id)
+        }
+        let hasRetiredMark = snapshot.counts.marks.keys.contains(where: { retiredKeys.contains($0) })
+        let hasRetiredAtumKey = snapshot.counts.atumRoomKey.map(retiredKeys.contains) == true
+        let hasCountMismatch = exactAppIconCount.map { $0 != snapshot.counts.appIconCount } ?? false
+        guard hasRetiredChat || hasRetiredMark || hasRetiredAtumKey || hasCountMismatch else { return false }
+
+        if renderTask != nil { cancelPublication() }
+
+        let filteredChats = identity.chats.filter {
+            !roomIDs.contains($0.roomID) && !retiredKeys.contains($0.id)
+        }
+        let filteredMarks = snapshot.counts.marks.filter { !retiredKeys.contains($0.key) }
+        let nextAppIconCount = exactAppIconCount ?? (filteredChats.isEmpty ? 0 : snapshot.counts.appIconCount)
+        let updatedIdentity = WidgetSnapshot.Identity(generation: generation, chats: filteredChats)
+        let updatedCounts = WidgetSnapshot.Counts(
+            state: .signedIn,
+            generation: generation,
+            observedAt: snapshot.counts.observedAt,
+            writtenAt: clock.now,
+            appIconCount: nextAppIconCount,
+            marks: filteredMarks,
+            atumRoomKey: filteredChats.first(where: \.isAtum)?.id
+        )
+        guard let ticket = try? store.ticket(for: generation, observedAt: snapshot.counts.observedAt ?? clock.now),
+              (try? store.commit(updatedCounts, updatedIdentity, faces: [:], ticket: ticket)) == true else {
+            return false
+        }
+        reloadWidgets()
+        return true
+    }
+
     /// Flush pending work immediately so the scene owner can keep it alive in the background.
     @discardableResult
     func sceneEnteredBackground() -> Task<Void, Never>? {
         startPendingPublication() ?? renderTask
     }
 
-    static func draft(from home: HomePresentation, generation: String) -> Draft {
-        let total = home.appIconCount
+    static func draft(from home: HomePresentation, generation: String,
+                      excludingRoomIDs: Set<String> = []) -> Draft {
+        let total: Int = if excludingRoomIDs.isEmpty {
+            home.appIconCount
+        } else {
+            Badge.appIconCount(home.rows.compactMap { row -> Badge.AppIconRow? in
+                guard !excludingRoomIDs.contains(row.roomID),
+                      !excludingRoomIDs.contains(row.id) else { return nil }
+                return Badge.AppIconRow(input: row.badgeInput, isListed: true,
+                                        isJoined: !row.isInvitation, isHidden: false)
+            } + home.companyAppIconRows)
+        }
         var rows = [Draft.Row]()
         var seenRoomIDs = Set<String>()
         for row in home.rows {
             guard let kind = snapshotKind(row.kind), row.canOpen,
+                  !excludingRoomIDs.contains(row.roomID),
+                  !excludingRoomIDs.contains(row.id),
                   !home.hiddenUpgradePredecessors.contains(row.roomID),
                   row.roomID.first == "!", row.roomID.utf8.count > 1,
                   seenRoomIDs.insert(row.roomID).inserted else { continue }

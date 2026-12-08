@@ -1,5 +1,8 @@
 import ActivityKit
+import AtumChat
 import Foundation
+import OSLog
+import UIKit
 
 struct CaptureActivityState: Equatable, Sendable {
     typealias Phase = VoiceCaptureAttributes.ContentState.Phase
@@ -9,7 +12,13 @@ struct CaptureActivityState: Equatable, Sendable {
     let endsAt: Date
     let phase: Phase
 
-    var staleDate: Date? { phase == .recording ? startedAt + 570 : nil }
+    static let warningLeadSeconds: TimeInterval = 30
+
+    var staleDate: Date? {
+        phase == .recording
+            ? startedAt + TimeInterval(VoiceCaptureFormat.maximumMilliseconds) / 1000 - Self.warningLeadSeconds
+            : nil
+    }
 
     fileprivate var dismissalDelay: TimeInterval {
         switch phase {
@@ -35,6 +44,7 @@ extension CaptureActivityDriving {
 
 @MainActor
 final class CaptureActivityDriver: CaptureActivityDriving {
+    private static let logger = Logger(subsystem: "com.atum.mobile", category: "capture")
     private typealias Attributes = VoiceCaptureAttributes
 
     private struct Running {
@@ -47,8 +57,19 @@ final class CaptureActivityDriver: CaptureActivityDriving {
     var isEnabled: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
 
     func start(_ state: CaptureActivityState, onDismissed: @escaping @MainActor () -> Void) throws {
-        let activity = try Activity.request(attributes: Attributes(captureID: state.captureID.uuidString),
+        let activity: Activity<Attributes>
+        do {
+            activity = try Activity.request(attributes: Attributes(captureID: state.captureID.uuidString),
                                             content: content(state))
+        } catch {
+            let nsError = error as NSError
+            let appState = UIApplication.shared.applicationState.rawValue
+            let protectedData = UIApplication.shared.isProtectedDataAvailable
+            Self.logger.error(
+                "LiveActivity start failed domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public) enabled=\(self.isEnabled, privacy: .public) appState=\(appState, privacy: .public) protectedData=\(protectedData, privacy: .public)"
+            )
+            throw error
+        }
         let dismissal = Task {
             for await activityState in activity.activityStateUpdates {
                 guard !Task.isCancelled else { return }

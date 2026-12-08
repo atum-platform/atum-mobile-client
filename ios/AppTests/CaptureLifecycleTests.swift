@@ -1,7 +1,8 @@
 import AtumChat
-import AtumNativeAPI
+@testable import AtumNativeAPI
 import CryptoKit
 @testable import AtumMobile
+import UIKit
 import XCTest
 
 @MainActor
@@ -12,13 +13,53 @@ final class CaptureLifecycleTests: XCTestCase {
 
     func testBackgroundCompletionStaysHiddenOnReturn() async {
         let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
-        var overlay = CaptureOverlayPresentation()
-        overlay.update(.recording(capture), isBackground: true)
-        XCTAssertNil(overlay.presentedID)
-        overlay.update(.completed(capture, .savedOnPhone), isBackground: true)
-        XCTAssertNil(overlay.presentedID)
-        overlay.update(.completed(capture, .savedOnPhone), isBackground: false)
-        XCTAssertNil(overlay.presentedID)
+        for quietPhase in [CaptureActivityState.Phase.sent, .savedOnPhone, .tooShort] {
+            var overlay = CaptureOverlayPresentation()
+            overlay.update(.recording(capture), isBackground: true)
+            XCTAssertNil(overlay.presentedID)
+            overlay.update(.completed(capture, quietPhase), isBackground: true)
+            XCTAssertNil(overlay.presentedID)
+            overlay.update(.completed(capture, quietPhase), isBackground: false)
+            XCTAssertNil(overlay.presentedID, "quiet phase \(quietPhase) must not pop up retroactively")
+        }
+    }
+
+    func testBackgroundFailureAndMicBusyPresentOnForegroundUntilDismissed() async {
+        for failurePhase in [CaptureActivityState.Phase.failed, .micBusy] {
+            let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
+            var overlay = CaptureOverlayPresentation()
+
+            // Start fails in background before the app enters foreground.
+            overlay.update(.starting(capture), isBackground: true)
+            XCTAssertNil(overlay.presentedID)
+            overlay.update(.completed(capture, failurePhase), isBackground: true)
+            XCTAssertNil(overlay.presentedID)
+
+            // Returning to foreground must surface the actionable error screen.
+            overlay.update(.completed(capture, failurePhase), isBackground: false)
+            XCTAssertEqual(overlay.target, .capture(capture.id), "phase \(failurePhase) must present on foreground")
+
+            // Backgrounding without dismissing hides the window, then foreground restores it.
+            overlay.update(.completed(capture, failurePhase), isBackground: true)
+            XCTAssertNil(overlay.presentedID)
+            overlay.update(.completed(capture, failurePhase), isBackground: false)
+            XCTAssertEqual(overlay.target, .capture(capture.id))
+
+            // Explicit user dismissal suppresses re-presentation across updates and background/foreground cycles.
+            overlay.end()
+            XCTAssertNil(overlay.presentedID)
+            overlay.update(.completed(capture, failurePhase), isBackground: false)
+            XCTAssertNil(overlay.presentedID)
+            overlay.update(.completed(capture, failurePhase), isBackground: true)
+            overlay.update(.completed(capture, failurePhase), isBackground: false)
+            XCTAssertNil(overlay.presentedID)
+
+            // A subsequent new capture clears dismissal and can present again if it fails.
+            let nextCapture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
+            overlay.update(.completed(nextCapture, failurePhase), isBackground: true)
+            overlay.update(.completed(nextCapture, failurePhase), isBackground: false)
+            XCTAssertEqual(overlay.target, .capture(nextCapture.id))
+        }
     }
 
     func testForegroundCompletionStaysPresentedUntilFinished() async {
@@ -247,11 +288,746 @@ final class CaptureLifecycleTests: XCTestCase {
 
     func testActivityStaleDateUsesWarningThresholdOnlyForRecording() async {
         let id = UUID()
-        let recording = CaptureActivityState(captureID: id, startedAt: start, endsAt: start + 600, phase: .recording)
-        let saving = CaptureActivityState(captureID: id, startedAt: start, endsAt: start + 600, phase: .saving)
-        XCTAssertEqual(recording.staleDate, start + 570)
+        let recording = CaptureActivityState(captureID: id, startedAt: start, endsAt: start + 1_800, phase: .recording)
+        let saving = CaptureActivityState(captureID: id, startedAt: start, endsAt: start + 1_800, phase: .saving)
+        XCTAssertEqual(recording.staleDate, start + 1_770)
         XCTAssertNil(saving.staleDate)
     }
+
+    func testPreStartForegroundPolicySequencingMatchesLockAndPrecheckState() {
+        let cases: [(precheck: VoiceCaptureIntentPrecheck, confirmedUnlocked: Bool, canContinue: Bool, expected: Bool)] = [
+            // Confirmed unlocked + .start + foreground-capable -> foreground BEFORE starting audio/activity.
+            (.start, true, true, true),
+            // Confirmed unlocked + .stop (already recording) -> stay in background to stop & send quietly.
+            (.stop, true, true, false),
+            // Confirmed unlocked + .ignore (.starting / .saving) -> NEVER foreground.
+            (.ignore, true, true, false),
+            // Locked or unconfirmed cold background launch -> NEVER foreground (would prompt Face ID / passcode).
+            (.start, false, true, false),
+            (.stop, false, true, false),
+            (.ignore, false, true, false),
+            // Mode cannot continue in foreground -> false.
+            (.start, true, false, false),
+            (.stop, true, false, false),
+            (.ignore, true, false, false),
+            (.start, false, false, false),
+            (.stop, false, false, false),
+            (.ignore, false, false, false),
+        ]
+        for (precheck, confirmedUnlocked, canContinue, expected) in cases {
+            XCTAssertEqual(
+                VoiceCaptureForegroundPolicy.shouldContinueInForegroundBeforeStart(
+                    precheck: precheck,
+                    isConfirmedUnlocked: confirmedUnlocked,
+                    canContinueInForeground: canContinue
+                ),
+                expected,
+                "precheck=\(precheck) confirmedUnlocked=\(confirmedUnlocked) canContinue=\(canContinue)"
+            )
+        }
+    }
+
+    func testForegroundContinuationPolicyNeverPromptsUnlockOnLockedStartOrAttention() {
+        let cases: [(VoiceCaptureToggleOutcome, Bool, Bool, Bool)] = [
+            // .started: foreground only when confirmed unlocked AND mode allows foreground
+            (.started, true, true, true),
+            (.started, false, true, false),
+            (.started, true, false, false),
+            (.started, false, false, false),
+            // .needsAttention: also requires confirmed unlocked AND mode allows foreground (never prompt Face ID while locked)
+            (.needsAttention, true, true, true),
+            (.needsAttention, false, true, false),
+            (.needsAttention, true, false, false),
+            (.needsAttention, false, false, false),
+            // .stopped & .ignored: never continue in foreground
+            (.stopped, true, true, false),
+            (.stopped, false, true, false),
+            (.stopped, true, false, false),
+            (.stopped, false, false, false),
+            (.ignored, true, true, false),
+            (.ignored, false, true, false),
+            (.ignored, true, false, false),
+            (.ignored, false, false, false),
+        ]
+        for (outcome, confirmedUnlocked, canContinue, expected) in cases {
+            XCTAssertEqual(
+                VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+                    outcome: outcome,
+                    isConfirmedUnlocked: confirmedUnlocked,
+                    canContinueInForeground: canContinue
+                ),
+                expected,
+                "outcome=\(outcome) confirmedUnlocked=\(confirmedUnlocked) canContinue=\(canContinue)"
+            )
+        }
+    }
+
+    func testDeviceLockStateColdLaunchDuringLockGraceNeverRequestsForeground() {
+        let center = NotificationCenter()
+        let lockState = CaptureDeviceLockState(
+            notificationCenter: center,
+            isProtectedDataAvailable: { true },
+            applicationState: { .background }
+        )
+        lockState.startObserving()
+
+        // Cold background launch during Apple's ~10s lock grace period:
+        // isProtectedDataAvailable still reports true, and the lock notification
+        // fired before this process existed. hasConfirmedUnlockedInProcess MUST be false.
+        XCTAssertFalse(lockState.isLocking)
+        XCTAssertTrue(lockState.isUnlocked)
+        XCTAssertFalse(lockState.hasConfirmedUnlockedInProcess)
+        XCTAssertFalse(lockState.isConfirmedUnlockedForForeground)
+
+        XCTAssertFalse(VoiceCaptureForegroundPolicy.shouldContinueInForegroundBeforeStart(
+            precheck: .start,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+        XCTAssertFalse(VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: .started,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+        XCTAssertFalse(VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: .needsAttention,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+    }
+
+    func testDeviceLockStateWarmUnlockedAndLockTransitionGating() {
+        let center = NotificationCenter()
+        var protectedDataAvailable = true
+        let appState: UIApplication.State = .background
+        let lockState = CaptureDeviceLockState(
+            notificationCenter: center,
+            isProtectedDataAvailable: { protectedDataAvailable },
+            applicationState: { appState }
+        )
+        lockState.startObserving()
+        XCTAssertFalse(lockState.isConfirmedUnlockedForForeground)
+
+        // Warm process becomes active while unlocked -> confirmed unlocked for foreground.
+        center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertTrue(lockState.isUnlocked)
+        XCTAssertTrue(lockState.hasConfirmedUnlockedInProcess)
+        XCTAssertTrue(lockState.isConfirmedUnlockedForForeground)
+        XCTAssertTrue(VoiceCaptureForegroundPolicy.shouldContinueInForegroundBeforeStart(
+            precheck: .start,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+        XCTAssertFalse(VoiceCaptureForegroundPolicy.shouldContinueInForegroundBeforeStart(
+            precheck: .stop,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+        XCTAssertFalse(VoiceCaptureForegroundPolicy.shouldContinueInForegroundBeforeStart(
+            precheck: .ignore,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+
+        // Lock button pressed: protectedDataWillBecomeUnavailable fires ~10s BEFORE
+        // UIApplication.isProtectedDataAvailable turns false. Gate must lock immediately.
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        XCTAssertTrue(protectedDataAvailable)
+        XCTAssertTrue(lockState.isLocking)
+        XCTAssertTrue(lockState.isProtectedDataUnavailableOrLocking)
+        XCTAssertFalse(lockState.isUnlocked)
+        XCTAssertFalse(lockState.hasConfirmedUnlockedInProcess)
+        XCTAssertFalse(lockState.isConfirmedUnlockedForForeground)
+        // A stray didBecomeActive while isLocking == true must NOT confirm unlock.
+        center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertFalse(lockState.isConfirmedUnlockedForForeground)
+        XCTAssertFalse(VoiceCaptureForegroundPolicy.shouldContinueInForegroundBeforeStart(
+            precheck: .start,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+        XCTAssertFalse(VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: .started,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+        XCTAssertFalse(VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: .needsAttention,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+
+        // Keys discarded ~10s later: remains locked.
+        protectedDataAvailable = false
+        XCTAssertFalse(lockState.isUnlocked)
+        XCTAssertFalse(lockState.isConfirmedUnlockedForForeground)
+
+        // Device unlocked: protectedDataDidBecomeAvailable clears locking state and confirms unlock.
+        protectedDataAvailable = true
+        center.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        XCTAssertFalse(lockState.isLocking)
+        XCTAssertFalse(lockState.isProtectedDataUnavailableOrLocking)
+        XCTAssertTrue(lockState.isUnlocked)
+        XCTAssertTrue(lockState.hasConfirmedUnlockedInProcess)
+        XCTAssertTrue(lockState.isConfirmedUnlockedForForeground)
+        XCTAssertTrue(VoiceCaptureForegroundPolicy.shouldContinueInForegroundBeforeStart(
+            precheck: .start,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+        XCTAssertTrue(VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: .started,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+        XCTAssertTrue(VoiceCaptureForegroundPolicy.shouldContinueInForeground(
+            outcome: .needsAttention,
+            isConfirmedUnlocked: lockState.isConfirmedUnlockedForForeground,
+            canContinueInForeground: true
+        ))
+
+        // Cold initialization while already locked starts locked and confirms unlock on notification.
+        protectedDataAvailable = false
+        let coldLocked = CaptureDeviceLockState(
+            notificationCenter: center,
+            isProtectedDataAvailable: { protectedDataAvailable },
+            applicationState: { .background }
+        )
+        coldLocked.startObserving()
+        XCTAssertTrue(coldLocked.isLocking)
+        XCTAssertFalse(coldLocked.isUnlocked)
+        XCTAssertFalse(coldLocked.isConfirmedUnlockedForForeground)
+        protectedDataAvailable = true
+        center.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        XCTAssertTrue(coldLocked.isUnlocked)
+        XCTAssertTrue(coldLocked.isConfirmedUnlockedForForeground)
+
+        // Foreground initialization while already active & unlocked starts confirmed unlocked.
+        let activeInit = CaptureDeviceLockState(
+            notificationCenter: center,
+            isProtectedDataAvailable: { true },
+            applicationState: { .active }
+        )
+        XCTAssertTrue(activeInit.isConfirmedUnlockedForForeground)
+    }
+
+    func testCaptureOwnerCacheRoundTripsActiveGenerationBindingAndRejectsEmptyFields() throws {
+        let suite = "CaptureLifecycleTests.Owner." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertNil(CaptureOwnerCache.load(defaults: defaults))
+        XCTAssertNil(CaptureOwnerCache.activeGeneration(defaults: defaults))
+        CaptureOwnerCache.save(owner, defaults: defaults)
+        XCTAssertEqual(CaptureOwnerCache.load(defaults: defaults), owner)
+        XCTAssertEqual(CaptureOwnerCache.activeGeneration(defaults: defaults), owner.account.generation)
+
+        // Missing or mismatched active-generation key must invalidate cached owner.
+        defaults.set(UUID().uuidString, forKey: CaptureOwnerCache.activeGenerationKey)
+        XCTAssertNil(CaptureOwnerCache.load(defaults: defaults))
+        defaults.removeObject(forKey: CaptureOwnerCache.activeGenerationKey)
+        XCTAssertNil(CaptureOwnerCache.load(defaults: defaults))
+
+        CaptureOwnerCache.save(owner, defaults: defaults)
+        XCTAssertEqual(CaptureOwnerCache.load(defaults: defaults), owner)
+        CaptureOwnerCache.clear(defaults: defaults)
+        XCTAssertNil(CaptureOwnerCache.load(defaults: defaults))
+        XCTAssertNil(CaptureOwnerCache.activeGeneration(defaults: defaults))
+
+        let emptyUser = CaptureQueue.Owner(account: ShareAccount(userID: "", generation: UUID()),
+                                           deviceID: "DEV")
+        let emptyDevice = CaptureQueue.Owner(account: ShareAccount(userID: "@owner:test", generation: UUID()),
+                                             deviceID: "")
+        CaptureOwnerCache.save(emptyUser, defaults: defaults)
+        XCTAssertNil(CaptureOwnerCache.load(defaults: defaults))
+        CaptureOwnerCache.save(emptyDevice, defaults: defaults)
+        XCTAssertNil(CaptureOwnerCache.load(defaults: defaults))
+    }
+
+    func testLockedColdLaunchValidationAndSessionContinuityRules() {
+        let otherOwner = CaptureQueue.Owner(account: ShareAccount(userID: "@other:test", generation: UUID()),
+                                            deviceID: "OTHER-DEV")
+
+        // Valid cache + matching installation generation -> admitted.
+        XCTAssertEqual(
+            CaptureSessionContinuity.validatedLockedColdLaunchOwner(
+                stageIsBooting: true,
+                isProtectedDataUnavailableOrLocking: true,
+                hasPendingLocalSignOut: false,
+                cachedOwner: owner,
+                installation: .matched(owner.account.generation)
+            ),
+            owner
+        )
+
+        // Truly locked device where Class A installation file exists but contents are encrypted -> admitted.
+        XCTAssertEqual(
+            CaptureSessionContinuity.validatedLockedColdLaunchOwner(
+                stageIsBooting: true,
+                isProtectedDataUnavailableOrLocking: true,
+                hasPendingLocalSignOut: false,
+                cachedOwner: owner,
+                installation: .unreadableWhileLocked(hasActiveFile: true)
+            ),
+            owner
+        )
+
+        // Signed out while locked (no active installation file) -> rejected.
+        XCTAssertNil(
+            CaptureSessionContinuity.validatedLockedColdLaunchOwner(
+                stageIsBooting: true,
+                isProtectedDataUnavailableOrLocking: true,
+                hasPendingLocalSignOut: false,
+                cachedOwner: owner,
+                installation: .unreadableWhileLocked(hasActiveFile: false)
+            )
+        )
+
+        // Mismatched generation, missing marker, corrupt unlocked marker, pending sign-out, or unlocked -> rejected.
+        XCTAssertNil(CaptureSessionContinuity.validatedLockedColdLaunchOwner(
+            stageIsBooting: true, isProtectedDataUnavailableOrLocking: true,
+            hasPendingLocalSignOut: false, cachedOwner: owner, installation: .matched(UUID())
+        ))
+        XCTAssertNil(CaptureSessionContinuity.validatedLockedColdLaunchOwner(
+            stageIsBooting: true, isProtectedDataUnavailableOrLocking: true,
+            hasPendingLocalSignOut: false, cachedOwner: owner, installation: .missing
+        ))
+        XCTAssertNil(CaptureSessionContinuity.validatedLockedColdLaunchOwner(
+            stageIsBooting: true, isProtectedDataUnavailableOrLocking: true,
+            hasPendingLocalSignOut: false, cachedOwner: owner, installation: .unreadableWhileUnlocked
+        ))
+        XCTAssertNil(CaptureSessionContinuity.validatedLockedColdLaunchOwner(
+            stageIsBooting: true, isProtectedDataUnavailableOrLocking: true,
+            hasPendingLocalSignOut: true, cachedOwner: owner, installation: .matched(owner.account.generation)
+        ))
+        XCTAssertNil(CaptureSessionContinuity.validatedLockedColdLaunchOwner(
+            stageIsBooting: false, isProtectedDataUnavailableOrLocking: true,
+            hasPendingLocalSignOut: false, cachedOwner: owner, installation: .matched(owner.account.generation)
+        ))
+        XCTAssertNil(CaptureSessionContinuity.validatedLockedColdLaunchOwner(
+            stageIsBooting: true, isProtectedDataUnavailableOrLocking: false,
+            hasPendingLocalSignOut: false, cachedOwner: owner, installation: .matched(owner.account.generation)
+        ))
+
+        // Session attachment continuity: same owner preserves an active locked cold-launch recording;
+        // any different owner (previous session or in-flight capture) clears it.
+        XCTAssertFalse(CaptureSessionContinuity.shouldClearActiveCapture(
+            previousSessionOwner: nil, activeCaptureOwner: owner, nextOwner: owner
+        ))
+        XCTAssertFalse(CaptureSessionContinuity.shouldClearActiveCapture(
+            previousSessionOwner: owner, activeCaptureOwner: owner, nextOwner: owner
+        ))
+        XCTAssertFalse(CaptureSessionContinuity.shouldClearActiveCapture(
+            previousSessionOwner: nil, activeCaptureOwner: nil, nextOwner: owner
+        ))
+        XCTAssertTrue(CaptureSessionContinuity.shouldClearActiveCapture(
+            previousSessionOwner: nil, activeCaptureOwner: otherOwner, nextOwner: owner
+        ))
+        XCTAssertTrue(CaptureSessionContinuity.shouldClearActiveCapture(
+            previousSessionOwner: otherOwner, activeCaptureOwner: nil, nextOwner: owner
+        ))
+    }
+
+    #if DEBUG
+    func testLockedColdLaunchModelAdmitsReadyAccessAndSchedulesDeliveryBeforeSessionAttaches() throws {
+        let root = scratchRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "CaptureLifecycleTests.LockedModel." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let marker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("identity"))
+        let installation = try marker.createForExplicitSignIn(generation: owner.account.generation)
+        XCTAssertEqual(installation.generation, owner.account.generation)
+
+        let destination = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                             name: "Atum", isPrimary: true)
+        CaptureOwnerCache.save(owner, defaults: defaults)
+        CapturePrimaryAssistantCache.save(destination, generation: owner.account.generation, defaults: defaults)
+        let aiStore = AIProviderConsentStore(defaults: defaults)
+        aiStore.record(.allowed, accountID: owner.account.userID)
+        VoiceCaptureTranscriptionConsentCache.grant(userID: owner.account.userID,
+                                                    assistantUserID: destination.assistantUserID,
+                                                    defaults: defaults)
+
+        let archive = StrandedSessionArchive(marker: marker)
+        let model = LiveAppModel(
+            marker: marker,
+            recovery: MatrixRecoveryKeychain(),
+            localSignOut: nil,
+            strandedArchive: archive
+        )
+
+        // Before hydration, model is .booting with no owner.
+        XCTAssertEqual(
+            model.resolveCaptureAccess(
+                aiConsentChoice: { aiStore.choice(accountID: $0.account.userID) },
+                transcriptionConsentGranted: { userID, assistantID in
+                    VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                                    assistantUserID: assistantID,
+                                                                    defaults: defaults)
+                }
+            ),
+            .signedOut
+        )
+
+        // Locked cold launch admits verified cached owner & primary destination without network bootstrap.
+        XCTAssertTrue(model.hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: true,
+            isProtectedDataAvailable: true,
+            defaults: defaults
+        ))
+        XCTAssertEqual(
+            model.resolveCaptureAccess(
+                aiConsentChoice: { aiStore.choice(accountID: $0.account.userID) },
+                transcriptionConsentGranted: { userID, assistantID in
+                    VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                                    assistantUserID: assistantID,
+                                                                    defaults: defaults)
+                }
+            ),
+            .ready(owner)
+        )
+
+        // onQueued schedules delivery even while captureSession is still nil.
+        var scheduled: [Date?] = []
+        model.handleQueuedCapture(id: UUID(), owner: owner, scheduleDelivery: { scheduled.append($0) })
+        XCTAssertEqual(scheduled.count, 1)
+        XCTAssertNotNil(scheduled[0])
+
+        // Different owner does not schedule delivery.
+        let otherOwner = CaptureQueue.Owner(account: ShareAccount(userID: "@other:test", generation: UUID()),
+                                            deviceID: "OTHER")
+        model.handleQueuedCapture(id: UUID(), owner: otherOwner, scheduleDelivery: { scheduled.append($0) })
+        XCTAssertEqual(scheduled.count, 1)
+
+        // Mismatched installation generation or missing marker rejects hydration.
+        let missingMarker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("missing"))
+        let missingModel = LiveAppModel(
+            marker: missingMarker,
+            recovery: MatrixRecoveryKeychain(),
+            localSignOut: nil,
+            strandedArchive: StrandedSessionArchive(marker: missingMarker)
+        )
+        XCTAssertFalse(missingModel.hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: true,
+            isProtectedDataAvailable: true,
+            defaults: defaults
+        ))
+
+        let mismatchedMarker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("mismatch"))
+        _ = try mismatchedMarker.createForExplicitSignIn(generation: UUID())
+        let mismatchedModel = LiveAppModel(
+            marker: mismatchedMarker,
+            recovery: MatrixRecoveryKeychain(),
+            localSignOut: nil,
+            strandedArchive: StrandedSessionArchive(marker: mismatchedMarker)
+        )
+        XCTAssertFalse(mismatchedModel.hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: true,
+            isProtectedDataAvailable: true,
+            defaults: defaults
+        ))
+    }
+
+    func testBackgroundCaptureDeliveryWhileLockedDefersWithoutPoisoningBootingStage() async throws {
+        let root = scratchRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "CaptureLifecycleTests.LockedDelivery." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let marker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("identity"))
+        _ = try marker.createForExplicitSignIn(generation: owner.account.generation)
+        let destination = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                             name: "Atum", isPrimary: true)
+        CaptureOwnerCache.save(owner, defaults: defaults)
+        CapturePrimaryAssistantCache.save(destination, generation: owner.account.generation, defaults: defaults)
+        let aiStore = AIProviderConsentStore(defaults: defaults)
+        aiStore.record(.allowed, accountID: owner.account.userID)
+        VoiceCaptureTranscriptionConsentCache.grant(userID: owner.account.userID,
+                                                    assistantUserID: destination.assistantUserID,
+                                                    defaults: defaults)
+
+        let keychain = FixtureSignOutKeychain()
+        let model = LiveAppModel(
+            marker: marker,
+            recovery: MatrixRecoveryKeychain(operations: keychain),
+            localSignOut: nil,
+            strandedArchive: StrandedSessionArchive(marker: marker, operations: keychain,
+                                                    refreshLockURL: root.appendingPathComponent("refresh.lock")),
+            captureDefaults: defaults
+        )
+        XCTAssertEqual(model.stage, .booting)
+
+        var rescheduled: [Date?] = []
+        let delivered = await model.runBackgroundCaptureDelivery(
+            isProtectedDataUnavailableOrLocking: { true },
+            scheduleDelivery: { rescheduled.append($0) }
+        )
+
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(model.stage, .booting, "Locked BGProcessingTask must not poison stage into .recoveryRequired")
+        XCTAssertEqual(rescheduled.count, 1)
+        XCTAssertNotNil(rescheduled[0])
+
+        // Subsequent locked Action Button capture still passes admission.
+        XCTAssertTrue(model.hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: true,
+            isProtectedDataAvailable: true,
+            defaults: defaults
+        ))
+        XCTAssertEqual(
+            model.resolveCaptureAccess(
+                aiConsentChoice: { aiStore.choice(accountID: $0.account.userID) },
+                transcriptionConsentGranted: { userID, assistantID in
+                    VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                                    assistantUserID: assistantID,
+                                                                    defaults: defaults)
+                }
+            ),
+            .ready(owner)
+        )
+    }
+
+    func testEndStrandedSessionFencesLockedColdLaunchAdmissionWhileInstallationFileSurvives() async throws {
+        let root = scratchRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "CaptureLifecycleTests.EndStranded." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let marker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("identity"))
+        _ = try marker.createForExplicitSignIn(generation: owner.account.generation)
+        let destination = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                             name: "Atum", isPrimary: true)
+        CaptureOwnerCache.save(owner, defaults: defaults)
+        CapturePrimaryAssistantCache.save(destination, generation: owner.account.generation, defaults: defaults)
+        let aiStore = AIProviderConsentStore(defaults: defaults)
+        aiStore.record(.allowed, accountID: owner.account.userID)
+        VoiceCaptureTranscriptionConsentCache.grant(userID: owner.account.userID,
+                                                    assistantUserID: destination.assistantUserID,
+                                                    defaults: defaults)
+
+        let keychain = FixtureSignOutKeychain()
+        let model = LiveAppModel(
+            marker: marker,
+            recovery: MatrixRecoveryKeychain(operations: keychain),
+            localSignOut: nil,
+            strandedArchive: StrandedSessionArchive(marker: marker, operations: keychain,
+                                                    refreshLockURL: root.appendingPathComponent("refresh.lock")),
+            captureDefaults: defaults
+        )
+        model.setStageForTesting(.signedIn(.init(matrixUserID: owner.account.userID, displayName: "Owner")))
+
+        await model.endStrandedSessionForTesting()
+
+        XCTAssertEqual(model.stage, .recoveryRequired)
+        XCTAssertTrue(marker.hasActiveInstallationFile(), "Installation file stays on disk until explicit sign-out")
+        XCTAssertNil(CaptureOwnerCache.load(defaults: defaults))
+        XCTAssertNil(CaptureOwnerCache.activeGeneration(defaults: defaults))
+        XCTAssertNil(CapturePrimaryAssistantCache.load(generation: owner.account.generation, defaults: defaults))
+
+        // A subsequent locked cold launch must refuse admission even while the installation file still exists.
+        let coldModel = LiveAppModel(
+            marker: marker,
+            recovery: MatrixRecoveryKeychain(),
+            localSignOut: nil,
+            strandedArchive: StrandedSessionArchive(marker: marker),
+            captureDefaults: defaults
+        )
+        XCTAssertFalse(coldModel.hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: true,
+            isProtectedDataAvailable: false,
+            defaults: defaults
+        ))
+        XCTAssertFalse(coldModel.hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: true,
+            isProtectedDataAvailable: true,
+            defaults: defaults
+        ))
+        XCTAssertEqual(
+            coldModel.resolveCaptureAccess(
+                aiConsentChoice: { aiStore.choice(accountID: $0.account.userID) },
+                transcriptionConsentGranted: { userID, assistantID in
+                    VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                                    assistantUserID: assistantID,
+                                                                    defaults: defaults)
+                }
+            ),
+            .signedOut
+        )
+    }
+
+    func testAccountDeletionAcceptanceSynchronouslyFencesLockedColdLaunchAdmission() async throws {
+        let root = scratchRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "CaptureLifecycleTests.DeletionFence." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let marker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("identity"))
+        _ = try marker.createForExplicitSignIn(generation: owner.account.generation)
+        let destination = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                             name: "Atum", isPrimary: true)
+        CaptureOwnerCache.save(owner, defaults: defaults)
+        CapturePrimaryAssistantCache.save(destination, generation: owner.account.generation, defaults: defaults)
+        let aiStore = AIProviderConsentStore(defaults: defaults)
+        aiStore.record(.allowed, accountID: owner.account.userID)
+        VoiceCaptureTranscriptionConsentCache.grant(userID: owner.account.userID,
+                                                    assistantUserID: destination.assistantUserID,
+                                                    defaults: defaults)
+
+        let model = LiveAppModel(
+            marker: marker,
+            recovery: MatrixRecoveryKeychain(),
+            localSignOut: nil,
+            strandedArchive: StrandedSessionArchive(marker: marker),
+            captureDefaults: defaults
+        )
+        let deletionModel = AccountDeletionModel(
+            service: ScriptedAccountDeletionService(switchedOff: false),
+            custody: nil,
+            accountID: owner.account.userID,
+            onAccepted: { model.fenceCaptureAccessForRevokedOrDeletedAccount() }
+        )
+
+        await deletionModel.load()
+        deletionModel.proceed()
+        await deletionModel.confirm()
+
+        guard case .accepted = deletionModel.step else {
+            return XCTFail("Expected account deletion to reach .accepted, got \(deletionModel.step)")
+        }
+        // Even BEFORE async sign-out runs (installation file still on disk), both warm and cold admission are fenced.
+        XCTAssertTrue(marker.hasActiveInstallationFile())
+        XCTAssertNil(CaptureOwnerCache.load(defaults: defaults))
+        XCTAssertNil(CaptureOwnerCache.activeGeneration(defaults: defaults))
+        XCTAssertNil(CapturePrimaryAssistantCache.load(generation: owner.account.generation, defaults: defaults))
+        XCTAssertFalse(model.hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: true,
+            isProtectedDataAvailable: false,
+            defaults: defaults
+        ))
+        XCTAssertEqual(
+            model.resolveCaptureAccess(
+                aiConsentChoice: { aiStore.choice(accountID: $0.account.userID) },
+                transcriptionConsentGranted: { userID, assistantID in
+                    VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                                    assistantUserID: assistantID,
+                                                                    defaults: defaults)
+                }
+            ),
+            .signedOut
+        )
+
+        let coldModel = LiveAppModel(
+            marker: marker,
+            recovery: MatrixRecoveryKeychain(),
+            localSignOut: nil,
+            strandedArchive: StrandedSessionArchive(marker: marker),
+            captureDefaults: defaults
+        )
+        XCTAssertFalse(coldModel.hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: true,
+            isProtectedDataAvailable: false,
+            defaults: defaults
+        ))
+        XCTAssertEqual(
+            coldModel.resolveCaptureAccess(
+                aiConsentChoice: { aiStore.choice(accountID: $0.account.userID) },
+                transcriptionConsentGranted: { userID, assistantID in
+                    VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                                    assistantUserID: assistantID,
+                                                                    defaults: defaults)
+                }
+            ),
+            .signedOut
+        )
+    }
+
+    func testContextlessSignOutFromStatusStopsActiveLockedLaunchRecording() async throws {
+        let root = scratchRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "CaptureLifecycleTests.ContextlessSignOut." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let marker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("identity"))
+        _ = try marker.createForExplicitSignIn(generation: owner.account.generation)
+        let destination = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                             name: "Atum", isPrimary: true)
+        CaptureOwnerCache.save(owner, defaults: defaults)
+        CapturePrimaryAssistantCache.save(destination, generation: owner.account.generation, defaults: defaults)
+        let aiStore = AIProviderConsentStore(defaults: defaults)
+        aiStore.record(.allowed, accountID: owner.account.userID)
+        VoiceCaptureTranscriptionConsentCache.grant(userID: owner.account.userID,
+                                                    assistantUserID: destination.assistantUserID,
+                                                    defaults: defaults)
+
+        let keychain = FixtureSignOutKeychain()
+        let model = LiveAppModel(
+            marker: marker,
+            recovery: MatrixRecoveryKeychain(operations: keychain),
+            localSignOut: nil,
+            strandedArchive: StrandedSessionArchive(marker: marker, operations: keychain,
+                                                    refreshLockURL: root.appendingPathComponent("refresh.lock")),
+            captureDefaults: defaults
+        )
+        XCTAssertTrue(model.hydrateLockedColdLaunchCaptureIfEligible(
+            isProtectedDataUnavailableOrLocking: true,
+            isProtectedDataAvailable: true,
+            defaults: defaults
+        ))
+
+        let queue = CaptureQueue(root: root.appendingPathComponent("capture-queue"))
+        let activity = StubCaptureActivity()
+        var createdRecorder: StubCaptureRecorder?
+        let controller = CaptureController(
+            queue: queue,
+            activity: activity,
+            access: { [weak model] in
+                model?.resolveCaptureAccess(
+                    aiConsentChoice: { aiStore.choice(accountID: $0.account.userID) },
+                    transcriptionConsentGranted: { userID, assistantID in
+                        VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                                        assistantUserID: assistantID,
+                                                                        defaults: defaults)
+                    }
+                ) ?? .signedOut
+            },
+            microphoneStatus: { .allowed },
+            haptic: { _ in },
+            makeRecording: { _, _, _ in
+                let recorder = StubCaptureRecorder()
+                createdRecorder = recorder
+                return recorder
+            }
+        )
+        model.installTestCaptureController(controller)
+
+        let startOutcome = await controller.toggle(source: .control)
+        XCTAssertEqual(startOutcome, .started)
+        XCTAssertNotNil(controller.recordingID)
+        let recorder = try XCTUnwrap(createdRecorder)
+        XCTAssertEqual(recorder.stopCount, 0)
+
+        // Transition into contextless recovery status while the locked-launch capture is still recording.
+        model.setStageForTesting(.recoveryRequired)
+        let signOutResult = await model.signOutFromStatus(confirmedRecoverySaved: true)
+
+        guard case .signedOut = signOutResult else {
+            return XCTFail("Expected contextless signOutFromStatus to succeed, got \(signOutResult)")
+        }
+        XCTAssertEqual(model.stage, .signedOut(nil))
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertNil(controller.recordingID)
+        XCTAssertNil(CaptureOwnerCache.load(defaults: defaults))
+        XCTAssertNil(CaptureOwnerCache.activeGeneration(defaults: defaults))
+        await recorder.waitUntilStopped()
+        XCTAssertEqual(recorder.stopCount, 1)
+    }
+    #endif
 
     func testCompactStopURLAcceptsOnlyAnExactCaptureID() async {
         let id = UUID()
@@ -274,5 +1050,41 @@ final class CaptureLifecycleTests: XCTestCase {
         let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 600, waveform: [5]))
         try queue.enqueue(id, metadata: metadata)
         return id
+    }
+}
+
+@MainActor
+private final class StubCaptureActivity: CaptureActivityDriving {
+    var isEnabled = true
+    var cancelled: [UUID] = []
+
+    func start(_ state: CaptureActivityState, onDismissed: @escaping @MainActor () -> Void) throws {}
+    func update(_ state: CaptureActivityState) async {}
+    func end(_ state: CaptureActivityState) async {}
+    func cancel(_ captureID: UUID) async { cancelled.append(captureID) }
+}
+
+@MainActor
+private final class StubCaptureRecorder: CaptureRecording {
+    var stopCount = 0
+    var cancelCount = 0
+    var onLevel: (@MainActor (Double) -> Void)?
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func start() async -> CaptureRecordingStart { .recording }
+
+    func stop() async -> CaptureRecordingResult {
+        stopCount += 1
+        let waiters = stopWaiters
+        stopWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+        return .tooShort
+    }
+
+    func cancel() { cancelCount += 1 }
+
+    func waitUntilStopped() async {
+        if stopCount > 0 { return }
+        await withCheckedContinuation { stopWaiters.append($0) }
     }
 }
