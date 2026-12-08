@@ -397,12 +397,37 @@ final class BotAPIRichMessageTests: XCTestCase {
         }
         let rows = Projection.rows([bot("a", rich: true, minute: 1), bot("b", rich: true, minute: 2),
                                     F.mine("m", minute: 3)], context: context, options: .s1)
-        XCTAssertEqual(BotAPIRichMessage.replyRowID(in: rows, kind: .appBot), "b",
+        XCTAssertEqual(BotAPIRichMessage.replyRowID(in: rows, kind: .appBot, ownUserID: F.me,
+                                                    expectedBotUserID: botUserID,
+                                                    confirmedMemberUserIDs: [F.me, botUserID]), "b",
                        "my own later message does not retire the bot's prompt")
-        XCTAssertNil(BotAPIRichMessage.replyRowID(in: rows, kind: .group), "only a one-to-one bot chat")
+        XCTAssertEqual(BotAPIRichMessage.replyRowID(in: rows, kind: .appBot, ownUserID: F.me,
+                                                    expectedBotUserID: botUserID,
+                                                    confirmedMemberUserIDs: [botUserID]), "b",
+                       "peer-only confirmed hero list is accepted when it contains only the exact bot")
+        XCTAssertNil(BotAPIRichMessage.replyRowID(in: rows, kind: .appBot, ownUserID: F.me,
+                                                  expectedBotUserID: botUserID,
+                                                  confirmedMemberUserIDs: nil),
+                     "fail closed while room membership is unconfirmed")
+        XCTAssertNil(BotAPIRichMessage.replyRowID(in: rows, kind: .appBot, ownUserID: F.me,
+                                                  expectedBotUserID: botUserID,
+                                                  confirmedMemberUserIDs: [F.me, botUserID, "@third:example.invalid"]),
+                     "a former DM with a third member never enables reply buttons")
+        XCTAssertNil(BotAPIRichMessage.replyRowID(in: rows, kind: .appBot, ownUserID: F.me,
+                                                  expectedBotUserID: botUserID,
+                                                  confirmedMemberUserIDs: [F.me, botUserID],
+                                                  isThread: true),
+                     "threads never enable reply buttons")
+        XCTAssertNil(BotAPIRichMessage.replyRowID(in: rows, kind: .group, ownUserID: F.me,
+                                                  expectedBotUserID: botUserID,
+                                                  confirmedMemberUserIDs: [F.me, botUserID]),
+                     "only a one-to-one bot chat")
         let later = Projection.rows([bot("a", rich: true, minute: 1), bot("c", rich: false, minute: 2)],
                                     context: context, options: .s1)
-        XCTAssertNil(BotAPIRichMessage.replyRowID(in: later, kind: .appBot), "a newer bot message retires replies")
+        XCTAssertNil(BotAPIRichMessage.replyRowID(in: later, kind: .appBot, ownUserID: F.me,
+                                                  expectedBotUserID: botUserID,
+                                                  confirmedMemberUserIDs: [F.me, botUserID]),
+                     "a newer bot message retires replies")
     }
 
     func testABotReplySendsWithoutTouchingTheDraftOrReplyTarget() {

@@ -720,12 +720,41 @@ final class LiveConversationStore: ConversationStore {
 
     // MARK: Composer and row actions (the protocol's, and `ChatActions`')
 
+    /// The catalog bot user ID when this store has confirmed one-to-one
+    /// membership with exactly that catalog bot (non-thread `.appBot` room).
+    private var confirmedOneToOneBotUserID: String? {
+        guard info.context.agentUserIDs.count == 1,
+              let bot = info.context.agentUserIDs.first,
+              info.catalogBotUserIDs.contains(bot) else { return nil }
+        guard BotAPIRichMessage.isConfirmedOneToOneBotRoom(
+            kind: kind,
+            ownUserID: info.context.ownUserID,
+            expectedBotUserID: bot,
+            confirmedMemberUserIDs: info.confirmedMemberUserIDs,
+            isThread: info.threadRootID != nil
+        ) else { return nil }
+        return bot
+    }
+
+    func botReplyRowID(in rows: [ChatRow]) -> String? {
+        guard let bot = confirmedOneToOneBotUserID else { return nil }
+        return BotAPIRichMessage.replyRowID(
+            in: rows,
+            kind: kind,
+            ownUserID: info.context.ownUserID,
+            expectedBotUserID: bot,
+            confirmedMemberUserIDs: info.confirmedMemberUserIDs,
+            isThread: info.threadRootID != nil
+        )
+    }
+
     /// A Bot API reply button (bot API 1.2 `reply`): its text goes out as my
     /// ordinary message through the same send effect as the composer (held
-    /// while detached, then the store's consent fence and SDK queue), in an
-    /// app's bot chat only. The draft, reply chip and edit stay as they are.
+    /// while detached, then the store's consent fence and SDK queue), strictly
+    /// in a confirmed one-to-one catalog-bot chat. The draft, reply chip and
+    /// edit stay as they are.
     func sendBotReply(_ text: String) {
-        guard !isClosed, kind == .appBot, info.threadRootID == nil else { return }
+        guard !isClosed, botReplyRowID(in: core.snapshot.rows) != nil else { return }
         let effects = core.sendBotReply(text, now: clock())
         sync()
         run(effects)

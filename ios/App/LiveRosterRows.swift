@@ -1098,6 +1098,7 @@ enum LiveRosterRows {
         MobileAppBotRoomPolicy.botUserID(heroes: room.memberUserIDs,
                                          latestSenderID: room.latestSenderID,
                                          isDirect: room.isDirect,
+                                         memberCount: room.memberCount,
                                          catalogBotUserIDs: catalogBotUserIDs)
     }
 

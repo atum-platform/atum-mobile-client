@@ -645,12 +645,42 @@ extension BotAPIRichMessage {
         return URL(string: absolute + "#" + startParamFragmentKey + "=" + startParam)
     }
 
+    /// Confirmed one-to-one membership with the exact catalog bot. Fails closed
+    /// while membership is unknown (`confirmedMemberUserIDs == nil`), in a
+    /// thread, or whenever any third member is present so reply buttons can
+    /// never post into a group room.
+    public static func isConfirmedOneToOneBotRoom(kind: RoomKind,
+                                                  ownUserID: String,
+                                                  expectedBotUserID: String?,
+                                                  confirmedMemberUserIDs: Set<String>?,
+                                                  isThread: Bool = false) -> Bool {
+        guard kind == .appBot, !isThread,
+              !ownUserID.isEmpty,
+              let expectedBotUserID, !expectedBotUserID.isEmpty,
+              expectedBotUserID != ownUserID,
+              let members = confirmedMemberUserIDs else { return false }
+        let others = members.subtracting([ownUserID])
+        return others == [expectedBotUserID]
+    }
+
     /// The row whose reply buttons send: the newest incoming event in a
-    /// one-to-one catalog-bot chat, when it is a rich Bot API message. Any
-    /// later bot message (rich or not) retires the earlier replies.
-    public static func replyRowID(in rows: [ChatRow], kind: RoomKind) -> String? {
-        guard kind == .appBot,
+    /// confirmed one-to-one catalog-bot chat, when it is a rich Bot API message
+    /// from that exact bot. Any later bot message (rich or not) retires the
+    /// earlier replies.
+    public static func replyRowID(in rows: [ChatRow],
+                                  kind: RoomKind,
+                                  ownUserID: String,
+                                  expectedBotUserID: String?,
+                                  confirmedMemberUserIDs: Set<String>?,
+                                  isThread: Bool = false) -> String? {
+        guard isConfirmedOneToOneBotRoom(kind: kind,
+                                         ownUserID: ownUserID,
+                                         expectedBotUserID: expectedBotUserID,
+                                         confirmedMemberUserIDs: confirmedMemberUserIDs,
+                                         isThread: isThread),
+              let expectedBotUserID,
               let newest = rows.last(where: { !$0.item.isOwn && $0.item.eventID != nil && !$0.item.isRedacted }),
+              newest.item.sender == expectedBotUserID,
               newest.item.botAPI?.rich != nil else { return nil }
         return newest.id
     }

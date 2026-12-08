@@ -6365,9 +6365,10 @@ final class LiveAppModel {
             context.companyTurnScope = .channel(threadRoot: nil, binding: nil)
         } else if let agent = candidates.first(where: { agentByUser[$0] != nil }) {
             context = RoomContext(kind: .assistant, ownUserID: ownUserID, agentUserIDs: [agent])
-        } else if let bot = MobileAppBotRoomPolicy.botUserID(
+        } else if room.memberCount <= 2,
+                  let bot = MobileAppBotRoomPolicy.botUserID(
             heroes: room.memberUserIDs, latestSenderID: room.provisionalPeer(ownUserID: ownUserID),
-            isDirect: room.isDirect, catalogBotUserIDs: catalogBotUserIDs
+            isDirect: room.isDirect, memberCount: room.memberCount, catalogBotUserIDs: catalogBotUserIDs
         ) ?? candidates.first(where: { catalogBotUserIDs.contains($0) }) {
             context = RoomContext(kind: .appBot, ownUserID: ownUserID, agentUserIDs: [bot])
         } else {

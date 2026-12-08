@@ -21,7 +21,9 @@ public enum MobileAppBotRoomPolicy {
     public static func botUserID(heroes: [String],
                                  latestSenderID: String?,
                                  isDirect: Bool,
+                                 memberCount: UInt64? = nil,
                                  catalogBotUserIDs: Set<String>) -> String? {
+        if let memberCount, memberCount > 2 { return nil }
         if heroes.count == 1, let only = heroes.first,
            isAppBotUser(only, catalogBotUserIDs: catalogBotUserIDs) {
             return only
