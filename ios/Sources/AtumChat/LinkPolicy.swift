@@ -69,30 +69,207 @@ public enum LinkPolicy {
         commerceRouteIDs.contains(routeID.lowercased().replacingOccurrences(of: "_", with: "-"))
     }
 
-    /// What a navigation inside a third-party app's page does (REL-B4). The
-    /// page is the app's own web content in Atum's in-app browser
-    /// (`AppContentBrowser`): its signed launch, its terms, and every link
-    /// and redirect it follows.
+    /// An exact HTTPS origin (`https`, lowercased host preserving any trailing
+    /// dot per WHATWG URL host semantics, without IPv6 brackets, explicit or
+    /// default 443 port, and no userinfo). Used to pin top-level documents in
+    /// `AppContentBrowser` so a page cannot escape to another origin,
+    /// browser-distinct dotted host, subdomain, port, or non-HTTPS scheme.
+    public struct HTTPSOrigin: Equatable, Hashable, Sendable {
+        public let host: String
+        public let port: Int
+
+        /// Trailing-dot-stripped host for payment-host denylist and registered
+        /// commerce-path lookups (`payos.vn.` -> `payos.vn`). Never used for
+        /// exact origin equality (`==` compares `host` verbatim).
+        var normalizedDenylistHost: String {
+            var value = host
+            while value.hasSuffix(".") { value.removeLast() }
+            return value
+        }
+
+        public init?(url: URL) {
+            guard let scheme = url.scheme?.lowercased(), scheme == "https",
+                  let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+                  components.user == nil, components.password == nil,
+                  let host = LinkPolicy.exactOriginHost(of: url), !host.isEmpty else {
+                return nil
+            }
+            let port = components.port ?? 443
+            guard (1...65535).contains(port) else { return nil }
+            self.host = host
+            self.port = port
+            guard !normalizedDenylistHost.isEmpty else { return nil }
+        }
+
+        public init?(host: String, port: Int = 443) {
+            var normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if normalized.hasPrefix("["), normalized.hasSuffix("]") {
+                normalized = String(normalized.dropFirst().dropLast())
+            }
+            guard !normalized.isEmpty, (1...65535).contains(port) else { return nil }
+            self.host = normalized
+            self.port = port
+            guard !normalizedDenylistHost.isEmpty else { return nil }
+        }
+    }
+
+    /// Classification of a URL's fragment for app-sheet and app-link policy.
+    public enum FragmentClassification: Equatable, Hashable, Sendable {
+        /// No fragment or an empty `#`.
+        case none
+        /// Client-side launch start parameter (`#atum_start_param=<token>`).
+        case startParam
+        /// Ordinary non-commerce in-page document anchor (`#top`, `#section-2`).
+        case anchor
+        /// Non-commerce hash route (`#/readings`, `#!/settings`).
+        case hashRoute(String)
+        /// Commerce hash route or commerce/registered-purchase fragment
+        /// (`#/checkout`, `#top-up`, `#pricing`, or a host's registered purchase path).
+        case commerceHashRoute(String)
+
+        public var isCommerce: Bool {
+            if case .commerceHashRoute = self { return true }
+            return false
+        }
+    }
+
+    /// Extracts an exact HTTPS origin from `url`, or `nil` when `url` is not a
+    /// valid userinfo-free `https` URL with a non-empty host and valid port.
+    public static func httpsOrigin(of url: URL) -> HTTPSOrigin? {
+        HTTPSOrigin(url: url)
+    }
+
+    /// Whether `url` matches `allowedOrigin` on exact `https` scheme, normalized
+    /// lowercase host (no subdomain creep), and explicit/default port.
+    public static func matchesExactHTTPSOrigin(_ url: URL, allowedOrigin: HTTPSOrigin) -> Bool {
+        HTTPSOrigin(url: url) == allowedOrigin
+    }
+
+    /// Classifies `url`'s fragment separately into launch start parameters,
+    /// ordinary document anchors, non-commerce hash routes, and commerce hash
+    /// routes (including any registered purchase path for `host`).
+    public static func classifyFragment(of url: URL, host: String? = nil) -> FragmentClassification {
+        let resolvedHost = host ?? normalizedHost(of: url)
+        let rawFragment: String?
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: true) {
+            rawFragment = components.percentEncodedFragment
+        } else {
+            rawFragment = url.fragment
+        }
+        return classifyFragment(rawFragment, host: resolvedHost)
+    }
+
+    /// Classifies a raw URL fragment string (without the leading `#`).
+    public static func classifyFragment(_ rawFragment: String?, host: String? = nil) -> FragmentClassification {
+        guard let rawFragment else { return .none }
+        let decoded = rawFragment.removingPercentEncoding ?? rawFragment
+        let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .none }
+
+        let startParamPrefix = BotAPIRichMessage.startParamFragmentKey + "="
+        if decoded.hasPrefix(startParamPrefix) {
+            let value = String(decoded.dropFirst(startParamPrefix.count))
+            if BotAPIRichMessage.isStartParam(value) {
+                return .startParam
+            }
+        }
+
+        // Inspect each `#`-separated sub-fragment so chained fragments such as
+        // `#top#/checkout` or `#top#pricing` cannot hide a commerce route.
+        let subFragments = decoded.split(separator: "#", omittingEmptySubsequences: true).map(String.init)
+        for part in subFragments {
+            if let commercePath = commerceHashRoutePath(in: part, host: host) {
+                return .commerceHashRoute(commercePath)
+            }
+        }
+
+        let withoutBang = decoded.hasPrefix("!/") ? String(decoded.dropFirst()) : decoded
+        let routeBody = String(withoutBang.prefix { $0 != "?" })
+        if withoutBang.hasPrefix("/") || routeBody.contains("/") {
+            let normalized = resolveNormalizedRoutePath(routeBody) ?? "/"
+            return .hashRoute(normalized)
+        }
+        return .anchor
+    }
+
+    /// What a navigation inside a third-party app's page does (REL-B4 / A4-S0).
+    /// Top-level app-sheet documents require an exact approved `https` origin
+    /// and are checked on both path and fragment/hash route. Subframes stay
+    /// scoped to non-main-frame checks and still reject payment hosts, commerce
+    /// paths/fragments, and non-HTTPS external schemes.
     public enum AppContentDecision: Equatable, Sendable {
         case allow
-        /// A checkout, payment or pricing page: cancelled silently. No text
-        /// says where else to buy (guideline 3.1.1 anti-steering).
+        /// A disallowed origin, scheme, checkout, payment, or pricing target:
+        /// cancelled and held natively with no anti-steering language.
         case block
     }
 
-    /// The decision for one navigation inside a third-party app's page.
-    /// Web pages open unless their host takes payments or their path names
-    /// a commerce page; `about:`, `blob:` and `data:` frames the page builds
-    /// itself stay allowed; any other scheme (mail, phone, store or custom
-    /// app links) never leaves the page.
-    public static func appContentDecision(for url: URL) -> AppContentDecision {
+    /// The decision for one navigation inside an app-content browser sheet,
+    /// separating top-level document navigation (`isMainFrame == true`) from
+    /// subframe navigation (`isMainFrame == false`).
+    ///
+    /// Top-level documents MUST match `allowedOrigin` on exact `https` scheme,
+    /// normalized host, and explicit/default port; `http`, `about`, `blob`,
+    /// `data`, `javascript`, and custom schemes are always blocked at top level.
+    /// Fails closed whenever `allowedOrigin` is `nil`.
+    public static func appContentDecision(
+        for url: URL,
+        isMainFrame: Bool,
+        allowedOrigin: HTTPSOrigin?
+    ) -> AppContentDecision {
+        guard let allowedOrigin,
+              !isPurchaseHost(allowedOrigin.normalizedDenylistHost) else { return .block }
+
+        if isMainFrame {
+            guard let origin = HTTPSOrigin(url: url),
+                  origin == allowedOrigin else {
+                return .block
+            }
+            let denylistHost = origin.normalizedDenylistHost
+            if isPurchaseHost(denylistHost) { return .block }
+            if isCommercePath(of: url, host: denylistHost) { return .block }
+            if classifyFragment(of: url, host: denylistHost).isCommerce { return .block }
+            return .allow
+        }
+
         guard let scheme = url.scheme?.lowercased() else { return .block }
-        if ["about", "blob", "data"].contains(scheme) { return .allow }
-        guard scheme == "https" || scheme == "http", let host = normalizedHost(of: url), !host.isEmpty,
-              !isPurchaseHost(host) else { return .block }
-        let segments = url.path.split(separator: "/").map { String($0) }
-        if segments.contains(where: isCommerceRoute) { return .block }
-        return appOrigins.isCommerceRoutePath(url.path, host: host) ? .block : .allow
+        switch scheme {
+        case "about":
+            let normalized = url.absoluteString.lowercased()
+            return (normalized == "about:blank" || normalized == "about:srcdoc") ? .allow : .block
+        case "blob":
+            let inner = String(url.absoluteString.dropFirst("blob:".count))
+            guard let innerURL = URL(string: inner),
+                  let innerOrigin = HTTPSOrigin(url: innerURL),
+                  innerOrigin == allowedOrigin,
+                  !isPurchaseHost(innerOrigin.normalizedDenylistHost) else {
+                return .block
+            }
+            return .allow
+        case "data":
+            return .allow
+        case "https":
+            guard let origin = HTTPSOrigin(url: url) else {
+                return .block
+            }
+            let denylistHost = origin.normalizedDenylistHost
+            if isPurchaseHost(denylistHost) { return .block }
+            if isCommercePath(of: url, host: denylistHost) { return .block }
+            if classifyFragment(of: url, host: denylistHost).isCommerce { return .block }
+            return .allow
+        default:
+            return .block
+        }
+    }
+
+    /// Entry-URL top-level admissibility check when no prior app-sheet origin
+    /// is pinned yet (for example, gating a tapped link in an app chat before
+    /// presenting `AppContentBrowser`). Requires a valid `https` origin,
+    /// rejects payment hosts, and blocks commerce paths and commerce hash
+    /// routes.
+    public static func appContentDecision(for url: URL) -> AppContentDecision {
+        guard let origin = HTTPSOrigin(url: url) else { return .block }
+        return appContentDecision(for: url, isMainFrame: true, allowedOrigin: origin)
     }
 
     /// The decision for a tapped URL, from any link source and in any room
@@ -115,20 +292,69 @@ public enum LinkPolicy {
     /// Whether `url` is a known Atum app's commerce page: its host is
     /// first-party (`firstPartyAppDomains`) or a catalog app's declared
     /// `web_origin` (`appOrigins`, recorded when the app's workspace is read),
-    /// and its path has a commerce segment (`commerceRouteIDs`) or is one of
-    /// that app's commerce route paths (a commerce route ID or the catalog's
-    /// `purchase_route_id`, whatever path the manifest gives it).
+    /// and its path or hash route has a commerce segment (`commerceRouteIDs`)
+    /// or is one of that app's commerce route paths (a commerce route ID or the
+    /// catalog's `purchase_route_id`, whatever path the manifest gives it).
     public static func isAppCommerceLink(_ url: URL) -> Bool {
         guard let host = normalizedHost(of: url), !host.isEmpty else { return false }
         return isAppCommerceLink(url, host: host)
     }
 
     static func isAppCommerceLink(_ url: URL, host: String) -> Bool {
-        if isAppOrigin(host: host),
-           url.path.split(separator: "/").contains(where: { isCommerceRoute(String($0)) }) {
-            return true
+        guard isAppOrigin(host: host) else { return false }
+        if isCommercePath(of: url, host: host) { return true }
+        return classifyFragment(of: url, host: host).isCommerce
+    }
+
+    static func isCommercePath(of url: URL, host: String) -> Bool {
+        let rawSegments = url.path.split(separator: "/").map(String.init)
+        if rawSegments.contains(where: isCommerceRoute) { return true }
+        if let resolved = resolveNormalizedRoutePath(url.path) {
+            let resolvedSegments = resolved.split(separator: "/").map(String.init)
+            if resolvedSegments.contains(where: isCommerceRoute) { return true }
+            if appOrigins.isCommerceRoutePath(resolved, host: host) { return true }
         }
         return appOrigins.isCommerceRoutePath(url.path, host: host)
+    }
+
+    private static func commerceHashRoutePath(in rawPart: String, host: String?) -> String? {
+        let withoutBang = rawPart.hasPrefix("!") ? String(rawPart.dropFirst()) : rawPart
+        let body = String(withoutBang.prefix { $0 != "?" })
+        let rawSegments = body.split(separator: "/").map(String.init)
+        let resolvedPath = resolveNormalizedRoutePath(body)
+        let resolvedSegments = resolvedPath?.split(separator: "/").map(String.init) ?? []
+
+        if rawSegments.contains(where: isCommerceRoute) || resolvedSegments.contains(where: isCommerceRoute) {
+            if let resolvedPath { return resolvedPath }
+            return "/" + rawSegments.joined(separator: "/").lowercased()
+        }
+
+        if let host, !host.isEmpty {
+            if let resolvedPath, appOrigins.isCommerceRoutePath(resolvedPath, host: host) {
+                return resolvedPath
+            }
+            if appOrigins.isCommerceRoutePath(body, host: host) {
+                return AppOrigins.normalizedPath(body) ?? "/" + body.lowercased()
+            }
+        }
+        return nil
+    }
+
+    static func resolveNormalizedRoutePath(_ raw: String) -> String? {
+        var path = String(raw.prefix { $0 != "?" && $0 != "#" }).lowercased()
+        path = path.removingPercentEncoding ?? path
+        var stack: [String] = []
+        for segment in path.split(separator: "/") {
+            switch segment {
+            case "", ".": continue
+            case "..":
+                if !stack.isEmpty { stack.removeLast() }
+            default:
+                stack.append(String(segment))
+            }
+        }
+        guard !stack.isEmpty else { return nil }
+        return "/" + stack.joined(separator: "/")
     }
 
     /// Whether `url` is on a known Atum app origin (first-party or a recorded
@@ -186,14 +412,11 @@ public enum LinkPolicy {
             return paths.contains { path == $0 || path.hasPrefix($0 + "/") }
         }
 
-        /// Lowercased, without query or fragment, without a trailing slash,
-        /// always with a leading one; `/` itself is never a commerce path.
+        /// Lowercased, dot-segment-resolved, without query or fragment, without
+        /// a trailing slash, always with a leading one; `/` itself is never a
+        /// commerce path.
         static func normalizedPath(_ raw: String) -> String? {
-            var path = String(raw.prefix { $0 != "?" && $0 != "#" }).lowercased()
-            path = path.removingPercentEncoding ?? path
-            while path.hasSuffix("/") { path.removeLast() }
-            if !path.hasPrefix("/") { path = "/" + path }
-            return path == "/" ? nil : path
+            LinkPolicy.resolveNormalizedRoutePath(raw)
         }
     }
 
@@ -221,17 +444,26 @@ public enum LinkPolicy {
         purchaseHosts.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    /// The host as a browser would resolve it: percent-decoded, lowercased,
-    /// with a trailing dot and IPv6 brackets removed. `URLComponents` keeps
-    /// user info apart, so `https://payos.vn@example.com` is example.com and
-    /// `https://example.com@pay.payos.vn` is pay.payos.vn.
-    static func normalizedHost(of url: URL) -> String? {
+    /// Exact origin host matching WHATWG URL / WebKit origin comparison:
+    /// percent-decoded, lowercased, IPv6 brackets removed, trailing dot
+    /// preserved so `app.example` and `app.example.` remain distinct origins.
+    private static func exactOriginHost(of url: URL) -> String? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
               var host = components.percentEncodedHost else { return nil }
         host = host.removingPercentEncoding ?? host
         host = host.lowercased()
-        while host.hasSuffix(".") { host.removeLast() }
         if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
-        return host
+        return host.isEmpty ? nil : host
+    }
+
+    /// Denylist host normalization: percent-decoded, lowercased, with trailing
+    /// dots and IPv6 brackets removed so `payos.vn.` still hits the purchase
+    /// denylist. `URLComponents` keeps user info apart, so
+    /// `https://payos.vn@example.com` is `example.com` and
+    /// `https://example.com@pay.payos.vn` is `pay.payos.vn`.
+    static func normalizedHost(of url: URL) -> String? {
+        guard var host = exactOriginHost(of: url) else { return nil }
+        while host.hasSuffix(".") { host.removeLast() }
+        return host.isEmpty ? nil : host
     }
 }

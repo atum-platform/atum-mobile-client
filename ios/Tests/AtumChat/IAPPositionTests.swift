@@ -55,9 +55,24 @@ final class IAPPositionTests: XCTestCase {
     func testAppPageNavigationKeepsTheAppsOwnPages() {
         for text in ["https://moon.atum.example/readings", "https://moon.atum.example/launch?t=signed",
                      "https://moon.atum.example/terms", "https://andy.atum.example/chat/123",
-                     "https://moon.atum.example/readings?ref=pricing", "about:blank", "blob:https://moon.atum.example/x",
-                     "data:text/html,hi"] {
+                     "https://moon.atum.example/readings?ref=pricing",
+                     "https://app.example/readings#section-2",
+                     "https://app.example/launch?code=abc#atum_start_param=rep_1"] {
             XCTAssertEqual(LinkPolicy.appContentDecision(for: url(text)), .allow, text)
+        }
+        // Top-level app sheets never admit non-HTTPS schemes (Stage A4-S0).
+        for text in ["http://app.example/readings", "about:blank",
+                     "blob:https://app.example/x", "data:text/html,hi"] {
+            XCTAssertEqual(LinkPolicy.appContentDecision(for: url(text)), .block, text)
+        }
+        // Subframes may still use `about:blank`, same-origin `blob:`, and `data:`.
+        let origin = LinkPolicy.HTTPSOrigin(host: "app.example")
+        for text in ["about:blank", "blob:https://app.example/x", "data:text/html,hi"] {
+            XCTAssertEqual(
+                LinkPolicy.appContentDecision(for: url(text), isMainFrame: false, allowedOrigin: origin),
+                .allow,
+                text
+            )
         }
     }
 

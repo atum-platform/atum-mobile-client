@@ -111,96 +111,427 @@ struct SafariView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
 
-/// REL-B4 (App Store 3.1.1 / 3.1.3(b), owner decision 1 Dec 2026): a
-/// third-party Atum app's own pages (Moon, Andy or any catalog app: a signed
-/// route launch, a panel page, the app's terms). `SFSafariViewController`
-/// cannot refuse a navigation, and an app's page may link to its own web
-/// checkout, so these pages open in a `WKWebView` whose every navigation,
-/// redirect and new window passes `LinkPolicy.appContentDecision`: payment
-/// hosts and commerce paths (top-up, pricing, checkout, billing…) are
-/// cancelled silently, with no words about buying elsewhere (3.1.1
-/// anti-steering), and no page can hand off to another app or Safari. The
-/// store is non-persistent: each signed launch is its own session, as before.
-/// Message links and Atum's own legal pages keep `SafariView`.
+/// Pinned copy keys reused by `AppContentBrowser` (no new copy keys and no
+/// anti-steering language).
+private enum AppContentBrowserCopy {
+    static let linkHeld = "src.matrix.mobile-copy.mobileChatCopy.linkHeld"
+    static let close = "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.close"
+    static let back = "desktop.common.back"
+}
+
+@MainActor
+@Observable
+private final class AppContentBrowserSession {
+    var policy: AppContentBrowserPolicy
+    var title: String = ""
+
+    @ObservationIgnored private var loggedInitialHold = false
+
+    init(initialURL: URL, allowsDirectReturn: Bool = false) {
+        self.policy = AppContentBrowserPolicy(
+            initialURL: initialURL,
+            allowsDirectReturn: allowsDirectReturn
+        )
+    }
+
+    func reset(for newURL: URL, allowsDirectReturn: Bool = false) {
+        policy = AppContentBrowserPolicy(
+            initialURL: newURL,
+            allowsDirectReturn: allowsDirectReturn
+        )
+        title = ""
+        loggedInitialHold = false
+    }
+
+    func logInitialHoldIfNeeded() {
+        guard policy.isHeld, !loggedInitialHold else { return }
+        loggedInitialHold = true
+        LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+    }
+
+    func returnToInitialEntry() {
+        title = ""
+        policy.returnToInitialEntry()
+    }
+}
+
+/// REL-B4 / Stage A4-S0 (App Store 3.1.1 / 3.1.3(b)): in-app browser sheet for
+/// an integrated app's own pages (a signed route launch, a panel page, or the
+/// app's terms). `SFSafariViewController` cannot refuse navigation, so these
+/// pages open in a non-persistent `WKWebView` pinned to the entry URL's exact
+/// `https` origin across three authoritative layers:
+/// 1. `decidePolicyFor navigationAction` and `createWebViewWith` (new window),
+/// 2. `decidePolicyFor navigationResponse` (before commit, blocking redirects),
+/// 3. `WKWebView.url` KVO on the active document (plus a cooperative
+///    document-start History/hash observer for SPA `pushState`/`replaceState`
+///    and hash-route transitions).
+///
+/// Any top-level violation immediately switches to an opaque native hold
+/// (reusing `linkHeld` verbatim, with no anti-steering language), stops loading,
+/// disables interaction and accessibility on the held web view, and discards
+/// the compromised `WKWebView`. Explicit return is only via Close or loading
+/// the fresh known-allowed initial entry in a brand-new non-persistent
+/// `WKWebView` (no blind `goBack()`, no reload of offending URLs, no timeout
+/// auto-reveal).
+///
+/// Residual boundary: URL-only gating cannot prevent URL-less in-page commerce,
+/// so reviewed non-commerce app surfaces remain required.
 struct AppContentBrowser: View {
     let url: URL
     let design: LiveDesign
+    let allowsDirectReturn: Bool
     let close: () -> Void
 
-    @State private var title = ""
+    @Environment(\.colorScheme) private var scheme
+    @State private var session: AppContentBrowserSession
+
+    init(
+        url: URL,
+        design: LiveDesign,
+        allowsDirectReturn: Bool = false,
+        close: @escaping () -> Void
+    ) {
+        self.url = url
+        self.design = design
+        self.allowsDirectReturn = allowsDirectReturn
+        self.close = close
+        _session = State(
+            initialValue: AppContentBrowserSession(
+                initialURL: url,
+                allowsDirectReturn: allowsDirectReturn
+            )
+        )
+    }
 
     var body: some View {
         NavigationStack {
-            AppContentWebView(url: url, title: $title)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(action: close) {
-                            AtumVisualSystem(design: design).barIcon(.close)
-                        }
-                        .accessibilityLabel(design.text("shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.close"))
-                        .accessibilityIdentifier("app-content.close")
-                    }
+            ZStack {
+                if case let .active(sessionID) = session.policy.state {
+                    AppContentWebView(
+                        url: session.policy.initialURL,
+                        sessionID: sessionID,
+                        session: session
+                    )
+                    .id(sessionID)
+                    .ignoresSafeArea(edges: .bottom)
                 }
+                if session.policy.isHeld {
+                    opaqueHoldView
+                }
+            }
+            .navigationTitle(session.policy.isHeld ? "" : session.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: close) {
+                        AtumVisualSystem(design: design).barIcon(.close)
+                    }
+                    .accessibilityLabel(design.text(AppContentBrowserCopy.close))
+                    .accessibilityIdentifier("app-content.close")
+                }
+            }
+        }
+        .atumDesign(design)
+        .onAppear { session.logInitialHoldIfNeeded() }
+        .onChange(of: url) { _, newURL in
+            session.reset(for: newURL, allowsDirectReturn: allowsDirectReturn)
+            session.logInitialHoldIfNeeded()
         }
         .accessibilityIdentifier("app-content.browser")
+    }
+
+    private var opaqueHoldView: some View {
+        let kit = design.kit
+        return VStack(spacing: kit.space(.s4)) {
+            AtumNotice(
+                glyph: .info,
+                title: design.text(AppContentBrowserCopy.linkHeld)
+            ) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: kit.space(.s2)) {
+                        holdActions
+                    }
+                    VStack(alignment: .leading, spacing: kit.space(.s2)) {
+                        holdActions
+                    }
+                }
+            }
+            .accessibilityIdentifier("app-content.hold.notice")
+        }
+        .padding(.horizontal, kit.space(.s5))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AtumVisualSystem(design: design).color(.ground, scheme: scheme).ignoresSafeArea())
+        .accessibilityIdentifier("app-content.hold")
+    }
+
+    @ViewBuilder
+    private var holdActions: some View {
+        if session.policy.canReturnToInitialEntry {
+            Button(design.text(AppContentBrowserCopy.back)) {
+                session.returnToInitialEntry()
+            }
+            .buttonStyle(.atumSecondary)
+            .accessibilityIdentifier("app-content.hold.return")
+        }
+        Button(design.text(AppContentBrowserCopy.close), action: close)
+            .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .regular))
+            .accessibilityIdentifier("app-content.hold.close")
     }
 }
 
 private struct AppContentWebView: UIViewRepresentable {
     let url: URL
-    @Binding var title: String
+    let sessionID: Int
+    let session: AppContentBrowserSession
 
-    func makeCoordinator() -> Coordinator { Coordinator(title: $title) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(session: session, sessionID: sessionID)
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+
+        let userContentController = configuration.userContentController
+        let cooperativeScript = WKUserScript(
+            source: AppContentBrowserPolicy.cooperativeNavigationObserverScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true,
+            in: .page
+        )
+        userContentController.addUserScript(cooperativeScript)
+        userContentController.add(
+            WeakScriptMessageHandler(coordinator: context.coordinator),
+            name: AppContentBrowserPolicy.cooperativeHandlerName
+        )
+
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.allowsLinkPreview = false
-        if LinkPolicy.appContentDecision(for: url) == .allow {
+        context.coordinator.attach(to: view)
+
+        if LinkPolicy.appContentDecision(
+            for: url,
+            isMainFrame: true,
+            allowedOrigin: session.policy.allowedOrigin
+        ) == .allow {
             view.load(URLRequest(url: url))
+        } else {
+            view.isHidden = true
+            view.isUserInteractionEnabled = false
+            view.accessibilityElementsHidden = true
+            context.coordinator.teardown(view)
+            let coordinator = context.coordinator
+            let session = self.session
+            let targetURL = self.url
+            let activeSessionID = self.sessionID
+            Task { @MainActor in
+                if case let .holdTopLevel(newlyHeld) = session.policy.evaluateNavigationAction(
+                    url: targetURL,
+                    isMainFrame: true,
+                    sessionID: activeSessionID
+                ) {
+                    coordinator.quarantine(nil, newlyHeld: newlyHeld)
+                }
+            }
         }
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {}
 
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.teardown(view)
+    }
+
+    @MainActor
+    private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+        private weak var coordinator: Coordinator?
+
+        init(coordinator: Coordinator) {
+            self.coordinator = coordinator
+        }
+
+        func userContentController(_ userContentController: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            coordinator?.handleCooperativeScriptMessage(message)
+        }
+    }
+
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        private let title: Binding<String>
+        private let session: AppContentBrowserSession
+        private let sessionID: Int
+        private weak var webView: WKWebView?
+        private var urlObservation: NSKeyValueObservation?
 
-        init(title: Binding<String>) { self.title = title }
+        init(session: AppContentBrowserSession, sessionID: Int) {
+            self.session = session
+            self.sessionID = sessionID
+        }
 
+        func attach(to view: WKWebView) {
+            webView = view
+            urlObservation?.invalidate()
+            urlObservation = view.observe(\.url, options: [.new]) { [weak self] _, change in
+                let observedURL: URL? = change.newValue ?? nil
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        self?.handleObservedURL(observedURL)
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        self?.handleObservedURL(observedURL)
+                    }
+                }
+            }
+        }
+
+        func teardown(_ view: WKWebView?) {
+            urlObservation?.invalidate()
+            urlObservation = nil
+            guard let target = view ?? webView else { return }
+            target.stopLoading()
+            target.navigationDelegate = nil
+            target.uiDelegate = nil
+            let controller = target.configuration.userContentController
+            controller.removeScriptMessageHandler(forName: AppContentBrowserPolicy.cooperativeHandlerName)
+            controller.removeAllUserScripts()
+            target.configuration.websiteDataStore.removeData(
+                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                modifiedSince: .distantPast
+            ) {}
+            if webView === target {
+                webView = nil
+            }
+        }
+
+        func quarantine(_ view: WKWebView?, newlyHeld: Bool) {
+            if let target = view ?? webView {
+                target.isHidden = true
+                target.isUserInteractionEnabled = false
+                target.accessibilityElementsHidden = true
+                teardown(target)
+            } else {
+                teardown(nil)
+            }
+            session.title = ""
+            if newlyHeld {
+                LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+            }
+        }
+
+        /// Layer 1: precheck every navigation action against top-level exact
+        /// origin + path + fragment policy (or subframe policy for non-main
+        /// frames).
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let target = navigationAction.request.url,
-                  LinkPolicy.appContentDecision(for: target) == .allow else {
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            switch session.policy.evaluateNavigationAction(
+                url: navigationAction.request.url,
+                isMainFrame: isMainFrame,
+                sessionID: sessionID
+            ) {
+            case .allow:
+                return .allow
+            case .blockSubframe:
                 LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
                 return .cancel
+            case let .holdTopLevel(newlyHeld):
+                quarantine(webView, newlyHeld: newlyHeld)
+                return .cancel
             }
-            return .allow
+        }
+
+        /// Layer 2: validate the final response URL before commit so server
+        /// redirects cannot bypass Layer 1 preflight.
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            switch session.policy.evaluateNavigationResponse(
+                url: navigationResponse.response.url,
+                isForMainFrame: navigationResponse.isForMainFrame,
+                sessionID: sessionID
+            ) {
+            case .allow:
+                return .allow
+            case .blockSubframe:
+                LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+                return .cancel
+            case let .holdTopLevel(newlyHeld):
+                quarantine(webView, newlyHeld: newlyHeld)
+                return .cancel
+            }
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            handleObservedURL(webView.url)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            title.wrappedValue = webView.title ?? ""
+            handleObservedURL(webView.url)
+            guard session.policy.state == .active(sessionID: sessionID) else { return }
+            session.title = webView.title ?? ""
         }
 
-        /// A new window (`target=_blank`, `window.open`) opens in this page,
-        /// through the same decision; nothing leaves for Safari.
+        /// Layer 1b: a new window (`target=_blank`, `window.open`) passes the
+        /// exact same top-level policy; nothing leaves for Safari.
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if let target = navigationAction.request.url, LinkPolicy.appContentDecision(for: target) == .allow {
-                webView.load(URLRequest(url: target))
-            } else {
+            switch session.policy.evaluateNewWindow(
+                url: navigationAction.request.url,
+                sessionID: sessionID
+            ) {
+            case .allow:
+                if let target = navigationAction.request.url {
+                    webView.load(URLRequest(url: target))
+                }
+            case .blockSubframe:
                 LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+            case let .holdTopLevel(newlyHeld):
+                quarantine(webView, newlyHeld: newlyHeld)
             }
             return nil
+        }
+
+        /// Layer 3: authoritative `WKWebView.url` KVO re-validation for SPA
+        /// `history.pushState` / `replaceState` and `location.hash` changes.
+        func handleObservedURL(_ observedURL: URL?) {
+            switch session.policy.evaluateObservedDocumentURL(observedURL, sessionID: sessionID) {
+            case .allow:
+                if let currentURL = webView?.url, currentURL != observedURL {
+                    if case let .holdTopLevel(newlyHeld) = session.policy.evaluateObservedDocumentURL(
+                        currentURL,
+                        sessionID: sessionID
+                    ) {
+                        quarantine(webView, newlyHeld: newlyHeld)
+                    }
+                }
+            case .blockSubframe:
+                LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+            case let .holdTopLevel(newlyHeld):
+                quarantine(webView, newlyHeld: newlyHeld)
+            }
+        }
+
+        /// Layer 3b: optional cooperative JS preflight notification from the
+        /// main frame. Never grants permission; only triggers native policy
+        /// enforcement early.
+        func handleCooperativeScriptMessage(_ message: WKScriptMessage) {
+            let candidate = message.body as? String
+            switch session.policy.evaluateCooperativePreflight(
+                urlString: candidate,
+                isMainFrame: message.frameInfo.isMainFrame,
+                sessionID: sessionID
+            ) {
+            case .allow:
+                handleObservedURL(webView?.url)
+            case .blockSubframe:
+                LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+            case let .holdTopLevel(newlyHeld):
+                quarantine(webView, newlyHeld: newlyHeld)
+            }
         }
     }
 }
