@@ -437,6 +437,22 @@ final class AppContentBrowserLoadTests: XCTestCase {
         XCTAssertFalse(state.isDismissing)
         XCTAssertEqual(state.phase, .loading)
 
+        // Starting dismissal after mintFinished() set .loading but BEFORE SwiftUI
+        // mounts WKWebView invalidates the unmounted signed launch and resumes
+        // with a fresh mint if the swipe is canceled.
+        var unmounted = AppContentLoadState.minting()
+        XCTAssertTrue(unmounted.mintFinished(generation: 1, launched: true))
+        XCTAssertEqual(unmounted.phase, .loading)
+        let preDismissGen = unmounted.generation
+        unmounted.beginDismissal(invalidateUnmountedLoad: true)
+        XCTAssertTrue(unmounted.isDismissing)
+        XCTAssertNotEqual(unmounted.generation, preDismissGen)
+        XCTAssertEqual(unmounted.phase, .minting)
+        XCTAssertTrue(unmounted.cancelDismissal(), "canceled swipe after discarding unmounted launch must mint afresh")
+        let freshAfterCancel = unmounted.beginMint()
+        XCTAssertTrue(unmounted.mintFinished(generation: freshAfterCancel, launched: true))
+        XCTAssertEqual(unmounted.phase, .loading)
+
         state.beginDismissal()
         state.close()
         XCTAssertTrue(state.isClosed)

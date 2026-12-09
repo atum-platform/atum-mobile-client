@@ -201,9 +201,11 @@ private final class AppContentBrowserSession {
 
     /// The live web view's identity: a new launch, reopen or hold return is
     /// always a brand-new non-persistent `WKWebView`, tied to this presentation.
+    /// Never mount a new web view while an interactive dismissal is in flight.
     var webViewKey: AppContentWebViewKey? {
         guard !isClosed, load.phase == .loading, let policy,
               case let .active(sessionID) = policy.state else { return nil }
+        if isDismissing, webView == nil { return nil }
         return AppContentWebViewKey(presentationID: presentationID,
                                     generation: load.generation,
                                     sessionID: sessionID)
@@ -301,13 +303,20 @@ private final class AppContentBrowserSession {
     }
 
     /// Interactive sheet dismissal started (swipe down). Synchronously cancels
-    /// any in-flight mint and bumps its generation so no launch URL can be
-    /// installed into a departing sheet; a canceled swipe resumes cleanly.
+    /// any in-flight mint and discards any unmounted signed launch so no URL
+    /// can be installed or loaded into a departing sheet; a canceled swipe
+    /// resumes cleanly.
     func beginDismissal() {
         guard !isClosed, !isDismissing else { return }
         mintTask?.cancel()
         mintTask = nil
-        load.beginDismissal()
+        let unmountedSignedLaunch = launch != nil && load.phase == .loading && webView == nil
+        if unmountedSignedLaunch {
+            policy = nil
+            launchURL = nil
+            loggedInitialHold = false
+        }
+        load.beginDismissal(invalidateUnmountedLoad: unmountedSignedLaunch)
     }
 
     /// Interactive sheet dismissal was canceled and the sheet sprang back.
@@ -806,6 +815,7 @@ private struct AppContentWebView: UIViewRepresentable {
         view.allowsBackForwardNavigationGestures = true
 
         guard !session.isClosed,
+              !session.isDismissing,
               session.presentationID == key.presentationID,
               session.load.generation == key.generation else {
             view.isHidden = true

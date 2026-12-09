@@ -207,14 +207,25 @@ public struct AppContentLoadState: Equatable, Sendable {
     }
 
     /// Interactive sheet dismissal started (for example, a swipe-down gesture).
-    /// Immediately invalidates any in-flight mint so its continuation cannot
-    /// install a launch URL into the departing sheet while allowing a canceled
-    /// swipe to resume cleanly via `cancelDismissal()`.
-    public mutating func beginDismissal() {
+    /// Immediately invalidates any in-flight mint or unmounted launch load so
+    /// no signed URL can be installed or loaded into the departing sheet while
+    /// allowing a canceled swipe to resume cleanly via `cancelDismissal()`.
+    public mutating func beginDismissal(invalidateUnmountedLoad: Bool = false) {
         guard phase != .closed, !isDismissing else { return }
         isDismissing = true
         if phase == .minting {
             generation &+= 1
+        } else if invalidateUnmountedLoad, phase == .loading {
+            generation &+= 1
+            phase = .minting
+            progress = 0
+            revealed = false
+            finished = false
+            awaitingLaunchResponse = true
+            hasProvisionalNavigation = false
+            committedURL = nil
+            committedInitialURL = nil
+            hasObservedNonGETMainFrameNavigation = false
         }
     }
 
