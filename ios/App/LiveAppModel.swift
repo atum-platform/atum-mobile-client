@@ -173,7 +173,10 @@ final class LiveAppModel {
     private(set) var phoneApprovals: PhoneApprovalSettingsModel?
     private(set) var liveMatrix: LiveMatrixSession? {
         didSet {
-            if oldValue !== liveMatrix { oldValue?.stopObservingRoomLook() }
+            guard oldValue !== liveMatrix else { return }
+            oldValue?.stopObservingRoomLook()
+            // A replaced session's rows are never served from the memo.
+            productRoomsMemo.reset()
         }
     }
     /// True while the Matrix runtime is being replaced with a renewed token.
@@ -373,6 +376,7 @@ final class LiveAppModel {
             let nextAccountID = context?.runtime.ticket.session.userID
             let accountChanged = previousAccountID != nextAccountID
             if accountChanged {
+                productRoomsMemo.reset()
                 if let previousAccountID, let nextAccountID, previousAccountID != nextAccountID {
                     ModelNameMemory.clear(accountID: previousAccountID)
                 }
@@ -905,7 +909,7 @@ final class LiveAppModel {
     /// the catalog, wallet and app reads are tracked, and the shelf is built,
     /// only while such a view is mounted.
     func presentation() -> LiveProductPresentation {
-        let rows = productRooms()
+        let rows = cachedProductRooms()
         return LiveProductPresentation(
             rooms: LiveProductRoomList(availability: roomAvailability(rows: rows),
                                        rooms: rows),
@@ -2874,7 +2878,7 @@ final class LiveAppModel {
         guard !companyWorkspace.isConversationRoom(roomID) else { return nil }
         guard conversation?.roomID == roomID,
               let matrixRoom = liveMatrix?.rooms.first(where: { $0.roomID == roomID }) else { return nil }
-        guard let room = productRooms().first(where: { $0.id == roomID })
+        guard let room = cachedProductRooms().first(where: { $0.id == roomID })
             ?? conversationOpenedRoom.flatMap({ $0.id == roomID ? $0 : nil }) else { return nil }
         let appVerification = ChatInfoAppTier.presentation(room.appVerification)
         let company = companyChatInfo(roomID: roomID)
@@ -12226,6 +12230,17 @@ final class LiveAppModel {
         store.remember(roomID)
     }
 
+    /// S3: `productRooms()`, built once per change of what it reads and shared
+    /// by every view that draws from the chat list (the Home, Team Space and
+    /// Store tabs, Settings, the open chat's info and the room classification
+    /// observer). Always equal to `productRooms()` now; a view that reads it
+    /// re-runs only when the rows differ.
+    @ObservationIgnored private lazy var productRoomsMemo = ObservedMemo<[LiveProductRoom]> { [weak self] in
+        self?.productRooms() ?? []
+    }
+
+    func cachedProductRooms() -> [LiveProductRoom] { productRoomsMemo.value }
+
     /// The chat list's rows (`LiveRosterRows`, pure) from the live values.
     func productRooms() -> [LiveProductRoom] {
         guard !rosterAccessWithdrawn, !signOutInProgress else { return [] }
@@ -12415,7 +12430,7 @@ final class LiveAppModel {
     }
 
     /// The Store shelf and wallet, for `StoreTabHost` and `AccountSheetHost`,
-    /// over the rows `presentation()` returned.
+    /// over `cachedProductRooms()`.
     func storePresentation(rooms: [LiveProductRoom]) -> LiveProductStoreRead {
         let openableRooms = Set(rooms.lazy.filter {
             $0.canOpen && !$0.isInvitation && !$0.id.hasPrefix("app:")

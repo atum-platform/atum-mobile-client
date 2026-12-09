@@ -1,3 +1,4 @@
+import AtumChat
 import Foundation
 
 /// The server count includes spaces, while the SDK adapter filters them out.
@@ -67,6 +68,9 @@ struct RoomListPublication<Value: Sendable>: Sendable {
 actor RoomListController<Value: Sendable> {
     typealias RoomReader = @Sendable (String) async -> Value?
 
+    /// M-C4: how many rooms one batch reads at a time.
+    static var readConcurrency: Int { 6 }
+
     private let readRoom: RoomReader
     private var roomIDs = [String]()
     private var valuesByID = [String: Value]()
@@ -105,16 +109,17 @@ actor RoomListController<Value: Sendable> {
             return publication(generation: expectedGeneration)
         }
 
-        var refreshed = [(roomID: String, value: Value?)]()
-        refreshed.reserveCapacity(rereadIDs.count)
-        for roomID in rereadIDs {
-            refreshed.append((roomID, await readRoom(roomID)))
+        // M-C4: a catch-up batch reads a few rooms at a time instead of one
+        // after another. The values come back in `rereadIDs` order.
+        let readRoom = readRoom
+        let values = await BoundedConcurrency.map(rereadIDs, limit: Self.readConcurrency) { roomID in
+            await readRoom(roomID)
         }
 
         // `await readRoom` made this actor re-entrant.  A later update owns
         // the state and publication if it advanced the counter meanwhile.
         guard generation == expectedGeneration else { return nil }
-        for (roomID, value) in refreshed {
+        for (roomID, value) in zip(rereadIDs, values) {
             valuesByID[roomID] = value
         }
         pruneValuesToCurrentIDs()

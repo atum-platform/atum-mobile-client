@@ -98,968 +98,85 @@ private struct HomeRosterSubscriptions: Equatable {
     }
 }
 
-/// The Store tab's content (S2a). Its body, not `AppRoot`'s, reads the Store
-/// presentation, so the catalog, wallet and app reads are tracked, and the
-/// shelf is built, only once the tab has been shown. `rooms` are the rows the
-/// shell already built for this pass.
-private struct StoreTabHost<Content: View>: View {
-    let model: LiveAppModel
-    let rooms: [LiveProductRoom]
-    @ViewBuilder let content: (LiveProductStoreRead) -> Content
-
-    var body: some View { content(model.storePresentation(rooms: rooms)) }
+/// What the shell shows and counts from the chat list (S3), built once per
+/// change and shared by Home, Team Space, Settings and the roster observer.
+private struct ShellHome: Equatable {
+    let home: HomePresentation
+    /// The projection input the rows were ordered from; a change validates a
+    /// held notification and retries a pending chat restore.
+    let roster: RosterSnapshot
 }
 
-/// The Account sheet's content, likewise: Settings reads the Store
-/// presentation only while the sheet is up.
-private struct AccountSheetHost<Content: View>: View {
-    let model: LiveAppModel
-    let rooms: [LiveProductRoom]
-    @ViewBuilder let content: (LiveProductStoreRead) -> Content
-
-    var body: some View { content(model.storePresentation(rooms: rooms)) }
+/// The two pieces of shell state a route writes and a view reads.
+@MainActor
+@Observable
+private final class RootShellState {
+    var dismissChatPresentationRequest: UInt64 = 0
+    var roomlessAppFallback: AppBotContinueRequest?
 }
 
-struct AppRoot: View {
-    @State private var model: LiveAppModel
-    @State private var reporting = LiveReporting.shared
-    @State private var router: Router
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var rosterStore = RosterStore()
+/// The signed-in shell's stable references and its routing (S3). `AppRoot`
+/// holds one. Each tab's host, the pushed chat and the roster observers take
+/// it instead of values `AppRoot.body` built, so the model reads that draw a
+/// tab are tracked by that tab's own body and a room-list publication no
+/// longer re-runs the root. It holds references only: two copies are equal.
+@MainActor
+private struct RootShell {
+    let model: LiveAppModel
+    let router: Router
+    let design: LiveDesign
+    let state = RootShellState()
     /// HC-3: my assistants' typing, for Home's working atom.
-    @State private var assistantActivity = HomeAssistantActivity()
+    let assistantActivity: HomeAssistantActivity
     /// A listing hire outlives the New assistant sheet (desktop D9).
-    @State private var listingHire = ListingHireFlow()
-    @State private var dismissChatPresentationRequest: UInt64 = 0
-    @State private var signInAttempt = SignInAttemptGate()
-    /// The Welcome way in that started the running sign-in, so its button
-    /// keeps the wait through every busy stage. Nil for re-authentication.
-    @State private var signInEntry: SignInEntry?
-    @State private var confirmsStatusSignOut = false
-    @State private var statusRecoverySheet = false
-    @State private var statusPendingRecoverySave: PendingRecoverySave?
-    @State private var statusSavedPendingKey = false
-    @State private var statusRecoverySignOutTimedOut = false
-    @State private var statusSavedLegacyKey = false
-    @State private var statusAllowUnfinishedAfterLegacySave = false
-    @State private var statusSignOutError = false
-    @State private var legalLinks = ChatLinkRouter()
-    @State private var roomlessAppFallback: AppBotContinueRequest?
-    /// REL-B2: the account whose post-sign-in AI question closed this session
-    /// without an answer; it is not presented again until the next launch.
-    @State private var aiConsentDismissedAccount: String?
-    @State private var appliedAccountScopeGeneration: UInt64?
-    /// The account the applied scope belongs to; nil before the first one.
-    @State private var appliedAccountScopeID: String?
+    let listingHire = ListingHireFlow()
     /// TS-6b: the one company thread panel.
-    @State private var companyThreads = CompanyThreadsCoordinator()
+    let companyThreads = CompanyThreadsCoordinator()
     /// Chat parity S4/S5: pushed group threads and shared pins (`GroupThreadsHost`).
-    @State private var groupThreads = GroupThreadsCoordinator()
-    private let design: LiveDesign
-    @Environment(\.colorScheme) private var scheme
+    let groupThreads = GroupThreadsCoordinator()
+    let legalLinks = ChatLinkRouter()
+    let home: ObservedMemo<ShellHome>
+    /// Its own memo: the bar re-runs when a badge changes, not on every row change.
+    let tabBadges: ObservedMemo<PhoneTabBadges>
 
-    init(model: LiveAppModel? = nil) {
-        design = model == nil ? LiveCaptureRuntime.shared.design : try! LiveDesign()
-        let model = model ?? LiveCaptureRuntime.shared.model
-        _model = State(initialValue: model)
-        _router = State(initialValue: model.widgetRouter)
-    }
-
-    var body: some View {
-        withRootAlertsAndAccountBindings(
-            withRootSheetPresentations(
-                withRootLifecycleBindings(
-                    withWidgetAndCaptureBindings(
-                        withRootEnvironment(stageContent)
-                    )
-                )
-            )
-        )
-    }
-
-    @ViewBuilder
-    private var stageContent: some View {
-        ZStack {
-            design.color("ground", scheme: scheme).ignoresSafeArea()
-            switch model.stage {
-            case .booting:
-                S6BootWait(design: design)
-            case let .signedOut(notice):
-                S6WelcomeScreen(design: design,
-                                presentation: signInAttempt.isInProgress
-                                    ? .busy : (notice?.welcomePresentation ?? .idle),
-                                busyEntry: signInEntry,
-                                onSignIn: beginSignIn,
-                                onOpenLegal: openLegal,
-                                usageDataEnabled: reporting.usageDataEnabled,
-                                setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
-                // REL-DEL: a signed-out deletion receipt's progress.
-                .accountDeletionReceiptEntry(design: design)
-            case .authorizingMatrix, .preparingDevice, .authorizingDomain:
-                S6WelcomeScreen(design: design, presentation: .busy, busyEntry: signInEntry,
-                                onSignIn: { _ in }, onOpenLegal: openLegal,
-                                usageDataEnabled: reporting.usageDataEnabled,
-                                setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
-            case let .domainRequired(notice):
-                S6StatusScreen(design: design, kind: .domain(notice),
-                               busy: signInAttempt.isInProgress,
-                               retry: beginDomainSignIn, signOut: beginStatusSignOut)
-            case let .signedIn(account):
-                if router.pendingDeepLinkIsCold {
-                    // A cold notification holds the boot screen no longer
-                    // than a launch restore. Past it the shell mounts at its
-                    // roster; the notification stays held and the mounted
-                    // shell's validation still routes it once it is known.
-                    S6BootWait(design: design)
-                        .task {
-                            do { try await Task.sleep(for: Router.coldDeepLinkHold) } catch { return }
-                            router.releaseColdDeepLinkHold()
-                        }
-                } else {
-                    // W4-V2: launch keeps the boot screen up while the last
-                    // chat can still be restored, so the person lands
-                    // straight in it instead of seeing the roster first.
-                    let coversLaunch = router.chatRestoreIntent?.entry == .launch
-                        && router.coversChatsRootForRestore
-                    // REL-B2: the third-party AI question, once per account,
-                    // only after sign-in has succeeded and the launch cover is
-                    // gone. It never gates the shell: both answers close it.
-                    // Finalize (c): it waits for the account's copy (Matrix
-                    // account data), so an answer given on another device is
-                    // never asked again; after 8 s the device cache decides.
-                    let asksAIConsent = (!coversLaunch && AIProviderConsentPolicy.promptsAfterSignIn(
-                        model.aiProviderConsent,
-                        dismissedThisSession: aiConsentDismissedAccount == account.matrixUserID,
-                        accountRecordSettled: model.aiProviderConsentSettled))
-                        || model.aiConsentPromptRequested
-                    product(account)
-                        // ML5: another own device's emoji request, as one quiet banner.
-                        .deviceVerificationRequests(
-                            design: design, actions: securityActions,
-                            ready: model.liveMatrix?.hasCompletedInitialSync == true)
-                        .accessibilityHidden(coversLaunch)
-                        .overlay {
-                            if coversLaunch { S6BootWait(design: design) }
-                        }
-                        .task(id: account.matrixUserID) {
-                            try? await Task.sleep(for: .seconds(8))
-                            guard !Task.isCancelled else { return }
-                            model.settleAIProviderConsent()
-                        }
-                        .atumSheet(isPresented: Binding(get: { asksAIConsent }, set: { presented in
-                            // Closed without an answer: wait for the next launch.
-                            if !presented {
-                                model.dismissAIProviderConsentPrompt()
-                                if model.aiProviderConsent == nil {
-                                    aiConsentDismissedAccount = account.matrixUserID
-                                }
-                            }
-                        })) {
-                            AIProviderConsentSheet(design: design) { model.setAIProviderConsent($0) }
-                        }
-                }
-            case .recoveryRequired, .unavailable:
-                if model.launchSessionExpired {
-                    S6StatusScreen(design: design, kind: .expired,
-                                   busy: signInAttempt.isInProgress,
-                                   retry: beginSignInAgain, signOut: beginStatusSignOut)
-                } else {
-                    S6StatusScreen(design: design, kind: .cannotConnect,
-                                   busy: signInAttempt.isInProgress,
-                                   retry: {
-                                       guard signInAttempt.begin() else { return }
-                                       Task {
-                                           let needsConfirmation = await model.retryFromStatus()
-                                           signInAttempt.finish(signInOutcome)
-                                           if needsConfirmation { beginStatusSignOut() }
-                                       }
-                                   },
-                                   signOut: beginStatusSignOut)
-                }
-            }
+    init(model: LiveAppModel, router: Router, design: LiveDesign) {
+        let assistantActivity = HomeAssistantActivity()
+        self.model = model
+        self.router = router
+        self.design = design
+        self.assistantActivity = assistantActivity
+        // The model does not hold the shell, so these closures close no cycle.
+        home = ObservedMemo {
+            Self.homeRead(model: model, design: design, assistantActivity: assistantActivity)
+        }
+        tabBadges = ObservedMemo {
+            let workspace = model.companyWorkspace
+            return PhoneTabBadges(
+                teamSpace: workspace.tabBadge(signals: workspace.roomSignals(from: model.cachedProductRooms())))
         }
     }
 
-    private func withRootEnvironment<Content: View>(_ content: Content) -> some View {
-        content
-            .foregroundStyle(design.color("ink", scheme: scheme))
-            .tint(design.color("ink", scheme: scheme))
-            .atumDesign(design)
-            // The account's beta features for every Store under the shell (W4-Z2).
-            .environment(\.atumBetaFeatures, model.betaFeatures)
-            // REL-B2 / OPT-3: propagate third-party AI provider consent to every
-            // assistant management surface under the shell (persona, handle,
-            // routines, model picker, Desk).
-            .environment(\.atumAIProviderConsentAllowed,
-                         AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent))
-            .environment(\.atumAllowAIProviderConsent, { model.setAIProviderConsent(.allowed) })
-            .environment(\.voiceCaptureSettings, model.voiceCaptureSettings)
-            .focusEffectDisabled()
-    }
-
-    private func withWidgetAndCaptureBindings<Content: View>(_ content: Content) -> some View {
-        content
-            .onOpenURL { url in
-                if let route = WidgetRoute(url: url) {
-                    model.holdWidgetActivation(.route(route))
-                    routePendingWidget()
-                } else if let id = CaptureStopURL.captureID(from: url), let controller = model.captureController {
-                    Task { await controller.stopAndSend(captureID: id, trigger: .islandCompactTap) }
-                }
-            }
-            .onChange(of: router.widgetArrival) { _, _ in routePendingWidget() }
-            .onChange(of: scenePhase) { _, _ in routePendingWidget() }
-            .onChange(of: model.widgetGeneration) { _, _ in routePendingWidget() }
-            .onChange(of: model.widgetRosterReady) { _, _ in routePendingWidget() }
-            .onChange(of: model.chatListIsAuthoritative) { _, _ in routePendingWidget() }
-            .onChange(of: model.chatListHoldExpired) { _, _ in routePendingWidget() }
-            .onChange(of: model.stage) { _, stage in
-                if case .signedOut = stage { router.cancelWidgetAction(reason: .signedOut) }
-            }
-            .background {
-                CaptureOverlayAnchor(request: captureOverlayRequest)
-            }
-    }
-
-    private func withRootLifecycleBindings<Content: View>(_ content: Content) -> some View {
-        content
-            .task {
-                configureRouter()
-                LiveRemoteNotificationRelay.shared.attach(
-                    onToken: { token in Task { await model.receiveRemoteNotificationToken(token) } },
-                    onFailure: { error in model.remoteNotificationRegistrationFailed(error) },
-                    onRoomIntent: { roomID in router.receivePushIntent(roomID: roomID) }
-                )
-                LiveRemoteNotificationRelay.shared.presents = { model.presentsNotification(roomID: $0) }
-                LiveRemoteNotificationRelay.shared.update(screen: router.pushScreen)
-                model.appLanguage = design.locale
-                model.configureCompanyWorkspace(copy: CompanyCopy(design: design))
-                // The scene phase reaches the model through the relay, so this
-                // body never depends on it.
-                model.observeScenePhase()
-                await model.bootstrap()
-            }
-            .onChange(of: router.pushIntentGeneration, initial: true) { _, _ in
-                guard let roomID = router.latestPushIntentRoomID else { return }
-                handlePushRoomIntent(roomID)
-            }
-            .onChange(of: router.pushScreen, initial: true) { _, screen in
-                LiveRemoteNotificationRelay.shared.update(screen: screen)
-            }
-            .onChange(of: model.pushRoutingReady) { _, _ in
-                validatePendingPush()
-                routePendingWidget()
-            }
-            .onChange(of: model.captureSetupRequest, initial: true) { _, request in
-                router.presentCaptureSetup(request: request)
-            }
-            .onChange(of: model.captureChatRequest) { _, request in
-                guard let request else { return }
-                router.dismissAccount()
-                requestRoomOpen(request.roomID)
-            }
-            // Room classification runs whether or not the shell is mounted: a cold
-            // notification is validated behind the boot screen, before the shell.
-            .task(id: roomClassificationInput) {
-                reconcileRoomClassification()
-                validatePendingPush()
-                routePendingWidget()
-                attemptChatRestore()
-            }
-            .onChange(of: model.companyWorkspace.classificationRevision) { _, _ in
-                validatePendingPush()
-                routePendingWidget()
-            }
-    }
-
-    private func withRootSheetPresentations<Content: View>(_ content: Content) -> some View {
-        content
-            .atumFullScreenCover(item: $legalLinks.presented) { page in
-                SafariView(url: page.url).ignoresSafeArea()
-            }
-            .atumFullScreenCover(item: Binding(
-                get: { model.appContentPage },
-                set: { if $0 == nil { model.dismissAppContent() } }
-            )) { page in
-                // REL-B4: a third-party app's own page, in the browser that never
-                // reaches a checkout (`LinkPolicy.appContentDecision`).
-                AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
-                    .ignoresSafeArea()
-            }
-            .atumSheet(item: Binding(
-                get: { model.appOnboarding },
-                set: { if $0 == nil { model.cancelAppOnboarding() } }
-            )) { item in
-                AppOnboardingSheet(
-                    presentation: model.appOnboarding ?? item,
-                    design: design,
-                    start: model.continueAppOnboarding,
-                    retry: model.retryAppOnboarding,
-                    update: model.updateAppIntake,
-                    submit: model.submitAppIntake,
-                    dismiss: model.cancelAppOnboarding
-                )
-                .atumDesign(design)
-            }
-            .atumSheet(item: $roomlessAppFallback) { request in
-                ContinueOnMacSheet(request: request, design: design) {
-                    roomlessAppFallback = nil
-                }
-                .atumDesign(design)
-            }
-            .atumSheet(isPresented: $statusRecoverySheet, onDismiss: {
-                let allowUnfinished = statusAllowUnfinishedAfterLegacySave
-                statusAllowUnfinishedAfterLegacySave = false
-                guard statusSavedLegacyKey else { return }
-                statusSavedLegacyKey = false
-                Task { await performStatusSignOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: allowUnfinished) }
-            }) {
-                RecoveryKeySheet(design: design, mode: .saveBeforeSignOut,
-                                 load: {
-                                     model.currentRecoveryKey().map(RecoveryKeyLoadResult.value)
-                                         ?? .unavailable
-                                 },
-                                 primary: {
-                                     model.markRecoveryKeySaved()
-                                     statusSavedLegacyKey = true
-                                     return true
-                                 })
-            }
-            .atumSheet(item: $statusPendingRecoverySave, onDismiss: {
-                guard statusSavedPendingKey else { return }
-                statusSavedPendingKey = false
-                if model.statusRequiresRecoverySave { statusRecoverySheet = true }
-                else { Task { await performStatusSignOut() } }
-            }) { pending in
-                if let security = securityActions {
-                    NavigationStack {
-                        RecoveryKeySaveView(design: design, id: pending.id, actions: security,
-                                            mode: .beforeSignOut(signOut: {
-                                                statusSavedPendingKey = true
-                                                return true
-                                            }),
-                                            onSaved: {},
-                                            close: { statusPendingRecoverySave = nil },
-                                            keepRecoveryAndSignOut: { await model.signOutKeepingRecovery(pending.id) })
-                    }
-                    .atumDesign(design)
-                }
-            }
-    }
-
-    private func withRootAlertsAndAccountBindings<Content: View>(_ content: Content) -> some View {
-        content
-            .confirmationDialog(
-                design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
-                isPresented: $confirmsStatusSignOut,
-                titleVisibility: .visible
-            ) {
-                Button(design.text("desktop.dm.signOut"), role: .destructive) {
-                    Task { await performStatusSignOut() }
-                }
-                Button(design.text("src.matrix.chat-copy.copies.cancel")) {}
-            } message: {
-                Text(design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutBody"))
-            }
-            .recoverySignOutTimeoutAlert(design: design, isPresented: $statusRecoverySignOutTimedOut,
-                                        wait: { Task { await performStatusSignOut() } }, signOut: {
-                if model.statusRequiresRecoverySave {
-                    statusAllowUnfinishedAfterLegacySave = true
-                    statusRecoverySheet = true
-                } else {
-                    Task { await performStatusSignOut(allowUnfinishedRecovery: true) }
-                }
-            })
-            .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
-                   isPresented: $statusSignOutError) {
-                Button(design.text("src.matrix.chat-copy.copies.retry")) { beginStatusSignOut() }
-                Button(design.text("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
-            }
-            .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
-                   isPresented: Binding(get: { model.appRouteFailed },
-                                        set: { if !$0 { model.dismissAppRouteFailure() } })) {
-                Button(design.text("src.matrix.chat-copy.copies.dismiss"), role: .cancel) {
-                    model.dismissAppRouteFailure()
-                }
-            }
-            .onChange(of: model.appOnboardingReadyRoomID) { _, roomID in
-                guard roomID != nil, let canonical = model.consumeAppOnboardingReadyRoom() else { return }
-                Task { _ = await openRoomAndRoute(canonical) }
-            }
-            .onChange(of: model.accountScopeGeneration, initial: true) { _, _ in
-                guard appliedAccountScopeGeneration != model.accountScopeGeneration else { return }
-                appliedAccountScopeGeneration = model.accountScopeGeneration
-                // Only a scope that replaces a signed-in account discards its
-                // routes. The first account after none keeps a notification
-                // tapped while booting; each scope then reopens its last chat.
-                let replacesAccount = appliedAccountScopeID != nil
-                appliedAccountScopeID = model.accountScopeID
-                router.applyAccountScope(replacesAccount: replacesAccount)
-            }
-            // A listing hire belongs to the account it was picked under: a new
-            // (or no) account lets it go, mid-hire included.
-            .onChange(of: model.listingHireAccount, initial: true) { _, account in
-                listingHire.accountChanged(to: account)
-            }
-    }
-
-    private func beginSignIn(_ entry: SignInEntry) {
-        guard signInAttempt.begin() else { return }
-        signInEntry = entry
-        Task {
-            await model.signIn(entry: entry)
-            signInAttempt.finish(signInOutcome)
-            signInEntry = nil
-        }
-    }
-
-    private func beginSignInAgain() {
-        if model.statusRequiresRecoverySave {
-            beginStatusSignOut()
-            return
-        }
-        guard signInAttempt.begin() else { return }
-        Task {
-            await model.signInAgain()
-            signInAttempt.finish(signInOutcome)
-        }
-    }
-
-    private func beginDomainSignIn() {
-        guard !model.signOutInProgress, signInAttempt.begin() else { return }
-        Task {
-            await model.continueDomainSignIn()
-            signInAttempt.finish(signInOutcome)
-        }
-    }
-
-    private var signInOutcome: SignInAttemptGate.Outcome {
-        switch model.stage {
-        case .signedIn:
-            .succeeded
-        case let .signedOut(notice):
-            notice == .cancelled ? .cancelled : .failed
-        case let .domainRequired(notice):
-            notice == .cancelled ? .cancelled : .failed
-        default:
-            .failed
-        }
-    }
-
-    private func openLegal(_ url: URL) {
-        legalLinks.open(url.absoluteString)
-    }
-
-    private func homeActivityKey(rows: [HomeRow]) -> HomeAssistantActivityKey {
-        let matrix = model.liveMatrix
-        let joinedIDs = Set((matrix?.rooms ?? []).map(\.roomID))
-        let candidates = rows.filter { $0.canOpen && !$0.isInvitation && !$0.isWaitingForRoom && !$0.awaitsStart }
-            .map { row in
-                RosterTyping.Room(id: row.roomID, kind: row.kind.roomKind, latestEventAt: row.latestEventAt,
-                                  isJoined: joinedIDs.contains(row.roomID)
-                                      || (row.kind.isAssistant && matrix?.roomMembership(row.roomID) == .joined))
-            }
-        return HomeAssistantActivityKey(scope: matrix.map { .init($0) }, ready: matrix?.isReady == true,
-                                        rooms: RosterTyping.watchedRooms(candidates),
-                                        knownNames: model.knownAgentAndBotNames)
-    }
-
-    private func beginStatusSignOut() {
-        guard !signInAttempt.isInProgress, !model.signOutInProgress else { return }
-        if model.statusRequiresRecoverySave {
-            statusRecoverySheet = true
-        } else {
-            confirmsStatusSignOut = true
-        }
-    }
-
-    private func performStatusSignOut(confirmedRecoverySaved: Bool = false, allowUnfinishedRecovery: Bool = false) async {
-        switch await model.signOutFromStatus(confirmedRecoverySaved: confirmedRecoverySaved,
-                                            allowUnfinishedRecovery: allowUnfinishedRecovery) {
-        case .signedOut: break
-        case .interrupted(.pendingSave(let id)): statusPendingRecoverySave = PendingRecoverySave(id: id)
-        case .interrupted(.operationTimedOut): statusRecoverySignOutTimedOut = true
-        case .failed: statusSignOutError = model.stage != .domainRequired(.phoneApprovalCleanupRequired)
-        }
-    }
-
-    /// The S2 signed-in shell. Each tab keeps an independent navigation path;
-    /// Home still pushes S1's chat; Store and Workplace are distinct roots,
-    /// while Account keeps its existing avatar-triggered sheet.
-    private func product(_ account: LiveAccountSummary) -> some View {
+    private static func homeRead(model: LiveAppModel, design: LiveDesign,
+                                 assistantActivity: HomeAssistantActivity) -> ShellHome {
         let presentation = model.presentation()
         // The Founder's local draft is a row, never a room: it never reaches a Matrix call.
         let founderDraft = model.founderDraftRow
         let homeRooms = presentation.rooms.rooms + (founderDraft.map { [$0] } ?? [])
-        let rosterSnapshot = Self.rosterSnapshot(from: homeRooms,
-                                                 founderRoomID: model.founderRoomID ?? founderDraft?.id)
-        let companySignals = model.companyWorkspace.roomSignals(from: presentation.rooms.rooms)
-        let roomActivity = presentation.rooms.rooms.reduce(into: [String: Date]()) { result, room in
-            if let date = room.latestEventAt { result[room.id] = date }
-        }
-        let home = homePresentation(from: presentation, extraRoom: founderDraft,
-                                    snapshot: rosterSnapshot, companySignals: companySignals)
-        let activityKey = homeActivityKey(rows: home.rows)
-        let snapshotScope = model.chatListSnapshotScope
-        // Settings > Assistants lists the assistants Home lists, in Home's order.
-        let accountPresentation = accountPresentation(
-            account,
-            assistants: AccountAssistantRoster.summaries(
-                readyRoomIDs: home.rows.filter(\.kind.isAssistant).map(\.roomID),
-                rooms: presentation.rooms.rooms,
-                titles: model.assistantTitles,
-                cached: model.assistantDisplayRoster.entry?.value ?? []
-            )
-        )
-        let teamSpaceGate = self.teamSpaceGate
-        return RootTabs(
-            router: router,
-            design: design,
-            availability: PhoneTabAvailability(
-                drive: true,
-                teamSpace: model.companyWorkspace.isVisible
-            ),
-            badges: PhoneTabBadges(
-                teamSpace: model.companyWorkspace.tabBadge(signals: companySignals)),
-            teamSpaceGate: teamSpaceGate,
-            onVoiceCapture: { Task { await model.startVoiceCaptureFromHero() } }
-        ) {
-            HomeScreen(design: design, router: router,
-                       accountName: accountPresentation.name(unnamed: PeopleNameWords.unnamed),
-                       accountAvatarURL: accountPresentation.avatarURL,
-                       presentation: home,
-                       actions: homeActions,
-                       dismissPresentationRequest: dismissChatPresentationRequest,
-                       onPresentationChanged: { active in
-                           if router.selectedTab == .home, router.homeRoomID == nil {
-                               router.presentationChanged(active)
-                           }
-                       })
-                .onChange(of: HomeSnapshotPublication(scope: snapshotScope,
-                                                      authoritative: model.chatListIsAuthoritative,
-                                                      rows: home.rows, appIconCount: home.appIconCount),
-                          initial: true) { _, publication in
-                    model.recordChatListSnapshot(scope: publication.scope, rows: publication.rows, home: home)
-                }
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if let count = model.voiceCaptureSettings?.confirmations.count, count > 0 {
-                        Button(CaptureCopy(design: design).confirmBanner(count)) {
-                            router.presentSettings(.legacy("voiceCapture"))
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(design.color("cell", scheme: scheme))
-                        .accessibilityIdentifier("capture.home.confirmations")
-                    }
-                }
-                .onChange(of: HomeRosterSubscriptions(session: model.liveMatrix, rows: home.rows), initial: true) {
-                    _, subscriptions in
-                    subscriptions.session?.updateRosterSubscriptions(top: subscriptions.roomIDs)
-                }
-                .navigationDestination(for: String.self) { roomID in
-                    chatHost(account, roomID: roomID)
-                        .toolbarVisibility(.hidden, for: .tabBar)
-                }
-        } drive: {
-            DriveScreen(design: design, router: router, model: model.drive)
-        } store: {
-            StoreTabHost(model: model, rooms: presentation.rooms.rooms) { store in
-                StoreScreen(
-                    design: design,
-                    store: store,
-                    onRefresh: { await model.refreshProduct() },
-                    onOpenRoom: { routeFromRootDestination($0) },
-                    onStartApp: { startAppChat($0) },
-                    commerce: model.storeCommerce,
-                    shelfRequest: router.storeShelfRequest,
-                    onShelfShown: { router.storeShelfShown() },
-                    onOpenPurchased: { router.openStorePurchased() }
-                )
-            }
-        } teamSpace: {
-            TeamSpaceScreen(
-                design: design,
-                presentation: TeamSpacePresentation(
-                    isLoading: model.companyWorkspace.phase == .idle
-                        || model.companyWorkspace.phase == .probing,
-                    isUnavailable: model.companyWorkspace.phase == .unavailable,
-                    invitations: model.companyWorkspace.invitationRows(),
-                    workspace: model.companyWorkspace.activeCompanyID.flatMap {
-                        model.companyWorkspace.workspace(companyID: $0, signals: companySignals,
-                                                         activity: roomActivity,
-                                                         favourites: model.companyWorkspace.favouriteChannelRooms(
-                                                             from: presentation.rooms.rooms))
-                    },
-                    switcher: model.companyWorkspace.switcherEntries(signals: companySignals),
-                    canCreate: model.companyWorkspace.canCreate,
-                    appIconCount: home.appIconCount,
-                    logos: model.companyWorkspace.logoURIs(from: presentation.rooms.rooms),
-                    menu: model.companyWorkspace.menuAllowed(
-                        companyID: model.companyWorkspace.activeCompanyID,
-                        inviteAvailable: model.companyWorkspace.inviteAbilities(
-                            companyID: model.companyWorkspace.activeCompanyID).invite),
-                    viewerRole: model.companyWorkspace.activeCompanyID.flatMap {
-                        model.companyWorkspace.viewerRole(companyID: $0)
-                    },
-                    inviteAbilities: model.companyWorkspace.inviteAbilities(
-                        companyID: model.companyWorkspace.activeCompanyID),
-                    canCreateChannel: model.companyWorkspace.channelCreationAllowed(
-                        companyID: model.companyWorkspace.activeCompanyID),
-                    sectionsChannels: model.companyWorkspace.teamSpaceProfile.channels,
-                    boardLinkRequest: model.companyWorkspace.boardLinkRequest,
-                    activeRoomID: router.teamSpaceRoomID,
-                    settingsRequest: router.teamSpaceSettingsRequest
-                ),
-                actions: TeamSpaceActions(
-                    refresh: { await model.refreshCompanyWorkspace() },
-                    selectCompany: { model.companyWorkspace.selectCompany($0) },
-                    openRoom: { roomID in
-                        if case let .privateCos(companyID) = model.companyWorkspace.roomClassification(roomID) {
-                            guard model.companyWorkspace.activeCompanyID == companyID else { return }
-                            requestRoomOpen(roomID, requiringCompany: companyID)
-                        } else {
-                            routeFromRootDestination(roomID)
-                        }
-                    },
-                    acceptInvitation: { invitationID in
-                        guard let roomID = await model.companyWorkspace.accept(
-                            invitationID: invitationID
-                        ) else { return false }
-                        return await openRoomAndRoute(roomID)
-                    },
-                    declineInvitation: { model.companyWorkspace.declineInvitation($0) },
-                    leave: { await model.companyWorkspace.leave(companyID: $0) },
-                    setMuted: { model.setRoomMuted($0, isMuted: $1) },
-                    createCompany: { await createCompany(named: $0) },
-                    createNameEdited: { model.companyWorkspace.abandonPendingCreate() },
-                    setAppIconBadge: { count in
-                        try? await UNUserNotificationCenter.current().setBadgeCount(count)
-                    },
-                    conversations: conversationListActions,
-                    loadMatrixThumbnail: { uri, side in
-                        await model.avatarThumbnail(uri: uri, pixelSide: side)
-                    },
-                    directMessages: directMessagesActions,
-                    loadActivity: { await model.companyActivity(companyID: $0) },
-                    loadSavedPointers: { await model.companySavedPointers() },
-                    loadSavedRows: { await model.companySavedRows($0) },
-                    invites: companyInviteActions,
-                    clearBoardLink: { model.companyWorkspace.clearBoardLink($0) },
-                    threads: CompanyThreadsActions(
-                        load: { await model.companyThreadRows(companyID: $0) },
-                        follow: { thread, followed in
-                            await model.setCompanyThreadFollow(roomID: thread.roomID, rootID: thread.root.eventID,
-                                                               followed: followed)
-                        },
-                        markRead: { await model.readCompanyThread($0) },
-                        open: { roomID, rootID in
-                            // Desktop `onOpenCompanyThread`: the room opens with its thread on top.
-                            companyThreads.pending = CompanyThreadRoute(roomID: roomID, rootID: rootID)
-                            routeFromRootDestination(roomID)
-                        }),
-                    messageSearch: model.liveMatrix == nil ? nil : TeamSpaceMessageSearchActions(
-                        search: { await model.teamSpaceCompanySearch(companyID: $0, term: $1, continuation: $2) },
-                        eligibility: { _ in model.homeSearchEligibility() },
-                        open: { await openTeamSpaceSearchResult($0) },
-                        observeMembership: { rooms, onChange in
-                            model.liveMatrix?.observeCompanySearchMembership(rooms, onChange: onChange)
-                        }),
-                    openChannel: { roomID, companyID in await openTeamSpaceChannel(roomID, companyID: companyID) },
-                    settingsRequestShown: { router.teamSpaceSettingsShown($0) },
-                    channelAdmission: model.companyWorkspace.channelListHooks
-                )
-            )
-            .navigationDestination(for: String.self) { roomID in
-                chatHost(account, roomID: roomID)
-                    .toolbarVisibility(.hidden, for: .tabBar)
-            }
-        } account: {
-            AccountSheetHost(model: model, rooms: presentation.rooms.rooms) { store in
-                AccountScreen(design: design,
-                              presentation: accountPresentation,
-                              actions: accountActions,
-                              store: store,
-                              storeCommerce: model.storeCommerce,
-                              refreshStore: { await model.refreshProduct() },
-                              openStoreRoom: { roomID in
-                                  router.dismissAccount()
-                                  requestRoomOpen(roomID)
-                              },
-                              shareActivity: model.shareActivity,
-                              setShareActivity: { await model.setShareActivity($0) },
-                              crashReportsEnabled: reporting.crashReportsEnabled,
-                              setCrashReportsEnabled: { reporting.setCrashReportsEnabled($0) },
-                              usageDataEnabled: reporting.usageDataEnabled,
-                              setUsageDataEnabled: { reporting.setUsageDataEnabled($0) },
-                              founderContactAvailable: model.founderContactAvailable,
-                              founderContactTitle: model.founderContactTitle,
-                              founderDraft: founderDraftActions(dismissAccountOnSent: true),
-                              contactFounder: { await model.contactFounder() },
-                              openFounderRoom: { roomID in
-                                  router.dismissAccount()
-                                  requestRoomOpen(roomID)
-                              },
-                              assistantCard: { assistant in
-                                  // The chat's own assistant card, with the same
-                                  // per-assistant actions the chat info sheet gives it.
-                                  AnyView(AssistantCard(
-                                      design: design,
-                                      identity: AssistantCardIdentity(
-                                          roomID: assistant.roomID,
-                                          name: assistant.name,
-                                          title: assistant.title,
-                                          botHandle: assistant.botHandle,
-                                          isPrimary: assistant.isPrimary,
-                                          avatar: assistant.avatarURL.map {
-                                              .photo(url: $0, fallback: assistant.name)
-                                          },
-                                          matrixAvatarURI: assistant.matrixAvatarURL,
-                                          avatarSHA256: assistant.avatarSHA256
-                                      ),
-                                      entry: .settingsRoster,
-                                      definition: model.assistantDefinitionActions(roomID: assistant.roomID),
-                                      models: model.assistantModelActions(roomID: assistant.roomID),
-                                      home: model.assistantHomeActions(roomID: assistant.roomID),
-                                      modelDestinations: model.assistantModelDestinationActions(roomID: assistant.roomID),
-                                      avatar: model.assistantAvatarActions(roomID: assistant.roomID),
-                                      routines: model.assistantRoutineActions(roomID: assistant.roomID),
-                                      loadMatrixThumbnail: { uri, side in
-                                          await model.avatarThumbnail(uri: uri, pixelSide: side)
-                                      },
-                                      onMessage: {
-                                          router.dismissAccount()
-                                          requestRoomOpen(assistant.roomID)
-                                      },
-                                      onOpenStore: { shelf in
-                                          router.dismissAccount()
-                                          router.openStore(shelf: shelf)
-                                      },
-                                      handles: model.assistantHandleActions(roomID: assistant.roomID),
-                                      retire: model.assistantRetireActions(roomID: assistant.roomID),
-                                      onRetired: { router.dismissAccount() }
-                                  ))
-                              },
-                              route: router.settingsRoute,
-                              routeGeneration: router.settingsRouteGeneration,
-                              // Settings › Chat: Home's own muted rows, opened by
-                              // normal room routing once Settings closes.
-                              mutedChats: AccountMutedChat.from(home.rows),
-                              openRoom: { roomID in
-                                  router.dismissAccount()
-                                  requestRoomOpen(roomID)
-                              },
-                              teamSpace: AccountTeamSpaceSummary.make(
-                                  companyName: model.companyWorkspace.switcherEntries(signals: companySignals)
-                                      .first(where: \.isActive)?.title,
-                                  menu: model.companyWorkspace.menuAllowed(
-                                      companyID: model.companyWorkspace.activeCompanyID))
-                                  .gated(by: teamSpaceGate),
-                              // The hand-off is bound to the company the section shows.
-                              openTeamSpace: { tab in
-                                  router.openTeamSpaceSettings(tab, companyID: model.companyWorkspace.activeCompanyID)
-                              },
-                              openStorePurchased: StoreScreen.showsPurchasedEntry(model.storeCommerce)
-                                  ? { router.openStorePurchasedFromSettings() } : nil)
-            }
-        }
-        .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
-        .environment(\.protonTopUp, model.protonTopUp)
-        // W4-AK2: the place icon beside each assistant's name.
-        .environment(\.assistantPlaces, model.assistantPlaceReads)
-        .task(id: activityKey) {
-            guard !Task.isCancelled else { return }
-            assistantActivity.watch(activityKey, session: model.liveMatrix)
-        }
-        .onDisappear { assistantActivity.stopAll() }
-        .task(id: rosterSnapshot) {
-            rosterStore.apply(rosterSnapshot)
-            validatePendingPush()
-            attemptChatRestore()
-        }
-        // A pending restore retries under the same intent ID whenever an
-        // input it reads changes.
-        .onChange(of: ChatRestoreSignals(
-            intentID: router.chatRestoreIntent?.id,
-            matrixReady: model.personalChatRestoreMatrixReady,
-            roomPublication: model.personalChatRestoreRoomPublication,
-            claimRevision: model.personalChatRestoreRevision,
-            hasAgentRoster: model.hasPersonalChatAgentRoster,
-            classificationRevision: model.companyWorkspace.classificationRevision,
-            preparedTimeline: model.preparedChatRestoreTimeline,
-            waiting: model.personalChatRestoreIsWaiting
-        ), initial: true) { _, _ in attemptChatRestore() }
-        // The hold is bounded: past it the roster shows and the intent ends.
-        .task(id: router.chatRestoreIntent?.id) {
-            guard let intent = router.chatRestoreIntent else { return }
-            do { try await Task.sleep(for: Router.chatRestoreHold(for: intent.entry)) } catch { return }
-            router.endChatRestore(intent.id)
-            model.discardPreparedChatRestore(keeping: router.chatRestoreIntent?.id)
-        }
-        .onChange(of: [router.homeRoomID, router.teamSpaceRoomID].compactMap { $0 }
-            .filter { model.roomRouteIsUnavailable($0) }) { _, removed in
-            for roomID in removed { router.removeUnavailableRoom(roomID) }
-        }
-        .onChange(of: model.shareIntakeInput(rooms: presentation.rooms.rooms), initial: true) { _, input in
-            model.updateShareIntake(input)
-        }
-        // Communication notifications: what only the app knows about a room
-        // (assistant/app faces, Team Space names and logos) for the extension.
-        .task(id: NotificationRoomPublisher.input(ownUserID: model.notificationOwnUserID,
-                                                  rooms: presentation.rooms.rooms,
-                                                  workspace: model.companyWorkspace)) {
-            guard let input = NotificationRoomPublisher.input(ownUserID: model.notificationOwnUserID,
-                                                              rooms: presentation.rooms.rooms,
-                                                              workspace: model.companyWorkspace) else { return }
-            // Coalesce bursts of roster updates into one write.
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            await NotificationRoomPublisher.publish(input, design: design) { uri, side in
-                await model.avatarThumbnail(uri: uri, pixelSide: side)
-            }
-        }
-        .onChange(of: router.homePath.count) { _, count in
-            if count == 0 { router.didPopHomeRoom() }
-        }
-        .onChange(of: router.teamSpacePath.count) { _, count in
-            if count == 0 { router.didPopTeamSpaceRoom() }
-        }
-        .onChange(of: router.homeRoomID) { _, roomID in
-            if roomID == nil, router.selectedTab == .home { model.closeConversation() }
-        }
-        .onChange(of: router.teamSpaceRoomID) { _, roomID in
-            if roomID == nil, router.selectedTab == .teamSpace {
-                if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
-                model.closeConversation()
-            }
-        }
-        // REL-B1: beta features turned off (another account, a /me answer)
-        // take an open company room off the screen and Team Space out of the
-        // bar; turned on, the tab returns on the next render.
-        .onChange(of: model.betaFeatures, initial: true) { _, _ in
-            if teamSpaceGate.closesOpenRoom(teamSpaceRoomID: router.teamSpaceRoomID) {
-                if let roomID = router.teamSpaceRoomID, model.conversation?.roomID == roomID {
-                    model.closeConversation()
-                }
-                router.popTeamSpaceToRoot()
-            }
-            router.setTeamSpaceHidden(teamSpaceGate.isHidden)
-        }
-        .onChange(of: model.companyLeftToken) { _, _ in
-            if CompanyRoomRemovalFence.closes(
-                openRoomID: router.teamSpaceRoomID,
-                removedRoomIDs: model.companyLeftRooms
-            ) {
-                router.popTeamSpaceToRoot()
-            }
-        }
+        let roster = AppRoot.rosterSnapshot(from: homeRooms,
+                                            founderRoomID: model.founderRoomID ?? founderDraft?.id)
+        let home = homePresentation(
+            model: model, design: design, assistantActivity: assistantActivity,
+            from: presentation, extraRoom: founderDraft, snapshot: roster,
+            companySignals: model.companyWorkspace.roomSignals(from: presentation.rooms.rooms))
+        return ShellHome(home: home, roster: roster)
     }
 
-    /// The model's verified-handle cache, for the lists that show people.
-    private var personHandles: PersonHandleLookup {
-        PersonHandleLookup(handle: { model.handle(for: $0) },
-                           request: { model.requestHandles(for: $0) })
-    }
-
-    private func accountPresentation(_ account: LiveAccountSummary,
-                                     assistants: [AccountAssistantSummary]) -> AccountPresentation {
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
-        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
-        return AccountPresentation(
-            matrixUserID: account.matrixUserID,
-            displayName: account.displayName,
-            offersHistoryRecovery: model.offersHistoryRecovery,
-            holdsRecoveryKey: model.holdsRecoveryKey,
-            recoveryKeySavedOnThisPhone: model.recoveryKeySavedOnThisPhone,
-            signOutInProgress: model.signOutInProgress,
-            signOutFailureToken: model.signOutFailureToken,
-            version: build.isEmpty ? version : version + " (" + build + ")",
-            assistants: assistants,
-            founderContactAvailable: model.founderContactAvailable,
-            founderContactTitle: model.founderContactTitle,
-            avatarURL: account.avatarURL,
-            connection: model.accountConnection,
-            // The owner's own @handle (desktop account menu and settings).
-            directoryHandle: model.ownHandle,
-            recoveryStatus: model.accountRecoveryStatus
-        )
-    }
-
-    private var accountActions: AccountActions {
-        AccountActions(
-            readNotificationState: {
-                let settings = await UNUserNotificationCenter.current().notificationSettings()
-                return Self.notificationState(settings.authorizationStatus)
-            },
-            requestNotifications: {
-                _ = try? await UNUserNotificationCenter.current()
-                    .requestAuthorization(options: [.alert, .badge, .sound])
-                let settings = await UNUserNotificationCenter.current().notificationSettings()
-                if settings.authorizationStatus == .authorized
-                    || settings.authorizationStatus == .provisional
-                    || settings.authorizationStatus == .ephemeral {
-                    UIApplication.shared.registerForRemoteNotifications()
-                }
-                return Self.notificationState(settings.authorizationStatus)
-            },
-            openNotificationSettings: {
-                UIApplication.shared.open(URL(string: UIApplication.openNotificationSettingsURLString)!)
-            },
-            openAppSettings: {
-                UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
-            },
-            loadRecoveryKey: {
-                model.currentRecoveryKey().map(RecoveryKeyLoadResult.value) ?? .unavailable
-            },
-            markRecoveryKeySaved: { model.markRecoveryKeySaved() },
-            restoreMessages: { await model.restoreMessages(using: $0) },
-            signOut: { await model.signOut(confirmedRecoverySaved: $0, allowUnfinishedRecovery: $1) },
-            openWebPage: openLegal,
-            saveProfileName: { await model.saveProfileName($0) },
-            saveProfilePhoto: { await model.saveProfilePhoto($0) },
-            loadAvatarThumbnail: { uri, pixelSide in
-                await model.avatarThumbnail(uri: uri, pixelSide: pixelSide)
-            },
-            ignoredPeople: { await model.ignoredPeople() },
-            setIgnored: { await model.setIgnored(userID: $0, ignored: $1) },
-            loadDevices: { await model.ownDevices() },
-            deviceSignOutURL: { await model.deviceSignOutURL(deviceID: $0) },
-            phoneApprovals: model.phoneApprovals,
-            accountConnections: model.accountConnectionsActions(),
-            security: securityActions,
-            signOutKeepingRecovery: { await model.signOutKeepingRecovery($0) },
-            aiProviderConsent: AccountAIProviderConsent(
-                allowed: AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent),
-                set: { model.setAIProviderConsent($0 ? .allowed : .declined) }),
-            accountDeletion: AccountDeletionActions(
-                makeService: { model.accountDeletionService() },
-                // The server ended every session at acceptance; the recovery
-                // key belongs to an account that is going away.
-                signOut: { await model.signOutAfterAccountDeletion() },
-                open: { UIApplication.shared.open($0) },
-                onAccepted: { model.fenceCaptureAccessForRevokedOrDeletedAccount() })
-        )
-    }
-
-    /// ML5 trust UI: one live runtime's verification, recovery key and
-    /// Private readiness. Nil while no session is live hides every entry.
-    private var securityActions: SecurityActions? {
-        model.securityRuntime.map { runtime in
-            SecurityActions.live(runtime: runtime, restore: { await model.restoreMessages(using: $0) })
-        }
-    }
-
-    private static func notificationState(_ status: UNAuthorizationStatus) -> AccountNotificationState {
-        switch status {
-        case .authorized, .provisional, .ephemeral: .on
-        case .denied: .off
-        case .notDetermined: .notDetermined
-        @unknown default: .unknown
-        }
-    }
-
-    private func homePresentation(from source: LiveProductPresentation,
-                                  extraRoom: LiveProductRoom? = nil,
-                                  snapshot: RosterSnapshot,
-                                  companySignals: CompanyRoomSignals) -> HomePresentation {
+    private static func homePresentation(model: LiveAppModel, design: LiveDesign,
+                                         assistantActivity: HomeAssistantActivity,
+                                         from source: LiveProductPresentation,
+                                         extraRoom: LiveProductRoom? = nil,
+                                         snapshot: RosterSnapshot,
+                                         companySignals: CompanyRoomSignals) -> HomePresentation {
         var state: HomeLoadState = switch source.rooms.availability {
         case .loading: .loading
         case .ready: source.rooms.rooms.isEmpty && extraRoom == nil ? .empty : .ready
@@ -1070,9 +187,7 @@ struct AppRoot: View {
         var roomsByID = [String: LiveProductRoom]()
         for room in source.rooms.rooms where roomsByID[room.id] == nil { roomsByID[room.id] = room }
         if let extraRoom, roomsByID[extraRoom.id] == nil { roomsByID[extraRoom.id] = extraRoom }
-        let projection = rosterStore.snapshot == snapshot
-            ? rosterStore.output
-            : RosterProjection.project(snapshot.projectionInput)
+        let projection = RosterProjection.project(snapshot.projectionInput)
         // A company channel opens from its company, not from the ordinary
         // chat list; the room itself stays in `productRooms()` so the
         // existing chat can open it. Requests (invitations) follow the chats;
@@ -1165,317 +280,38 @@ struct AppRoot: View {
         return home
     }
 
-    static func rosterSnapshot(from rooms: [LiveProductRoom],
-                               founderRoomID: String? = nil) -> RosterSnapshot {
-        var projectedRooms = [RosterProjection.Room]()
-        var assistants = [RosterProjection.Assistant]()
-        var apps = [RosterProjection.App]()
-        for (index, room) in rooms.enumerated() {
-            switch room.kind {
-            case .agent where room.isAppBotRoom || room.id.hasPrefix("app:"):
-                let appID = room.id.hasPrefix("app:") ? String(room.id.dropFirst(4)) : room.id
-                projectedRooms.append(.init(id: room.id, kind: .app(appID: appID),
-                                            latestEventAt: room.latestEventAt,
-                                            isFavourite: room.isPinned))
-                apps.append(.init(id: appID, rosterOrder: index,
-                                  conversationRoomID: room.canOpen ? room.id : nil,
-                                  hasChat: !room.awaitsStart))
-            case .agent:
-                // A room classified as an assistant chat must stay visible even
-                // if `/agents` did not carry its metadata. The fallback keeps
-                // the room's own ID and sorts it after the server's agents.
-                let assistant = room.assistant
-                    ?? LiveProductAssistantMetadata(id: room.id, isDefault: false, order: .max)
-                projectedRooms.append(.init(id: room.id, kind: .assistant(agentID: assistant.id),
-                                            latestEventAt: room.latestEventAt,
-                                            isFavourite: room.isPinned))
-                assistants.append(.init(id: assistant.id,
-                                        conversationRoomID: room.canOpen ? room.id : nil,
-                                        isPrimary: assistant.isDefault,
-                                        agentOrder: assistant.order))
-            case .people:
-                projectedRooms.append(.init(id: room.id, kind: .person,
-                                            membership: room.isInvitation ? .invited : .joined,
-                                            latestEventAt: room.latestEventAt,
-                                            isFavourite: room.isPinned,
-                                            isLowPriority: room.isLowPriority))
-            case .group:
-                projectedRooms.append(.init(id: room.id, kind: .group,
-                                            membership: room.isInvitation ? .invited : .joined,
-                                            latestEventAt: room.latestEventAt,
-                                            isFavourite: room.isPinned,
-                                            isLowPriority: room.isLowPriority))
+    func homeActivityKey(rows: [HomeRow]) -> HomeAssistantActivityKey {
+        let matrix = model.liveMatrix
+        let joinedIDs = Set((matrix?.rooms ?? []).map(\.roomID))
+        let candidates = rows.filter { $0.canOpen && !$0.isInvitation && !$0.isWaitingForRoom && !$0.awaitsStart }
+            .map { row in
+                RosterTyping.Room(id: row.roomID, kind: row.kind.roomKind, latestEventAt: row.latestEventAt,
+                                  isJoined: joinedIDs.contains(row.roomID)
+                                      || (row.kind.isAssistant && matrix?.roomMembership(row.roomID) == .joined))
             }
-        }
-        return RosterSnapshot(rooms: projectedRooms, assistants: assistants, apps: apps,
-                              founderRoomID: founderRoomID)
+        return HomeAssistantActivityKey(scope: matrix.map { .init($0) }, ready: matrix?.isReady == true,
+                                        rooms: RosterTyping.watchedRooms(candidates),
+                                        knownNames: model.knownAgentAndBotNames)
     }
 
-    /// The pushed chat (B31): `ChatScreen` on the open chat's own store, with
-    /// the system navigation bar (back button and edge swipe). Popping it
-    /// closes the chat when Router observes the pop.
-    @ViewBuilder private func chatHost(_ account: LiveAccountSummary, roomID: String) -> some View {
-        if let store = model.conversation, store.roomID == roomID {
-            ChatScreen(
-                store: store, design: design, avatar: model.conversationAvatar,
-                info: model.chatInfoPresentation(roomID: roomID),
-                infoActions: ChatInfoActions(
-                    setPinned: { model.setRoomPinned($0, isPinned: $1) },
-                    setMuted: { model.setRoomMuted($0, isMuted: $1) },
-                    deleteAppRoom: { roomID in
-                        model.hideAppRoom(roomID)
-                        router.popHomeToRoot()
-                    },
-                    leaveCompany: { companyID in
-                        Task { await model.companyWorkspace.leave(companyID: companyID) }
-                    },
-                    assistantDefinition: model.assistantDefinitionActions(roomID: roomID),
-                    assistantModels: model.assistantModelActions(roomID: roomID),
-                    assistantModelDestinations: model.assistantModelDestinationActions(roomID: roomID),
-                    assistantHome: model.assistantHomeActions(roomID: roomID),
-                    assistantAvatar: model.assistantAvatarActions(roomID: roomID),
-                    assistantPresentation: model.assistantPresentationActions(roomID: roomID),
-                    assistantRoutines: model.assistantRoutineActions(roomID: roomID),
-                    assistantHandles: model.assistantHandleActions(roomID: roomID),
-                    assistantRetire: model.assistantRetireActions(roomID: roomID),
-                    onAssistantRetired: { router.popHomeToRoot() },
-                    openStore: { router.openStore(shelf: $0) },
-                    // The Chief of Staff and "You" offer no Delete chat, Leave or Ignore (lane 2 D5).
-                    exitRoom: model.offersPersonalExits(roomID: roomID) ? { roomID, action in
-                        model.exitRoom(roomID, action)
-                        router.popHomeToRoot()
-                    } : nil,
-                    setIgnored: model.offersPersonalExits(roomID: roomID)
-                        ? { await model.setIgnored(userID: $0, ignored: $1) } : nil,
-                    viewerIsFounder: model.isFounderAccount,
-                    setLowPriority: { model.setRoomLowPriority($0, isLowPriority: $1) },
-                    loadDetails: { await model.chatPanelDetails(roomID: $0) },
-                    moderateMember: { await model.moderateMember(roomID: $0, userID: $1, action: $2) },
-                    assistantTurnStop: model.assistantTurnStopActions(roomID: roomID),
-                    sharedCollections: model.sharedCollectionsOpener(roomID: roomID),
-                    companyChannel: CompanyChannelActions(
-                        loadFacts: { await model.companyChannelFacts(roomID: $0) },
-                        loadPinned: { await model.companyPinnedRows(roomID: $0) },
-                        // Wave 1: the channel's admission controls; leaving closes the channel.
-                        admission: model.companyWorkspace.channelHooks(
-                            roomID: roomID,
-                            openRoom: { routeFromRootDestination($0) },
-                            onExit: { router.popHomeToRoot() })),
-                    appPanel: model.appPanelActions(roomID: roomID),
-                    agentDesk: model.agentDeskActions(roomID: roomID),
-                    // HC-7: Rename from the panel (desktop conversation menu).
-                    rename: model.offersPersonalExits(roomID: roomID)
-                        ? ChatRenameActions(request: { await model.renameRequest(roomID: $0) },
-                                            save: { await model.rename($0, to: $1) }) : nil,
-                    // S3: the four-choice room notification menu.
-                    notifications: model.chatNotificationActions,
-                    handles: personHandles,
-                    groupThreads: groupThreads.panelThreads(roomID: roomID),
-                    roomPins: groupThreads.panelPins(roomID: roomID)
-                ),
-                appBot: model.appBotPresentation(roomID: roomID),
-                loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },
-                appBotComposerReadKey: model.appComposerReadKey(roomID: roomID),
-                appBotCatalog: model.appBotCatalogPresentation(),
-                appBotChatChips: model.appBotChatChipsContext(roomID: roomID),
-                onOpenAppBot: { router.open(app: $0) },
-                // A first-party board link stays in Atum (desktop `openMatrixMarkdownLink`):
-                // Team space → that company → Board, and the card.
-                onOpenCompanyBoard: { target in
-                    // REL-B1: without beta features Team Space is hidden, so a board
-                    // link opens nothing and no board request waits for a later account.
-                    guard !teamSpaceGate.isHidden else { return }
-                    if model.companyWorkspace.requestBoardLink(target) {
-                        router.showTeamSpaceRoot()
-                    }
-                },
-                onBeginAppBotSetup: model.beginAppOnboarding,
-                onOpenAppBotRoute: model.openAppRoute,
-                onOpenAppBotRouteWithStartParam: { model.openAppRoute($0, routeID: $1, startParam: $2) },
-                onOpenAppBotTerms: model.openAppTerms,
-                appOnboardingPresented: model.appOnboarding != nil,
-                mediaAccess: .live { [model] in model },
-                voiceNotes: ChatVoiceNotes(available: { model.admitsVoiceNotes(for: $0) },
-                                           engine: { model.voiceNoteEngine(for: $0) }),
-                loadMatrixThumbnail: { uri, pixelSide in
-                    await model.avatarThumbnail(uri: uri, pixelSide: pixelSide)
-                },
-                firstRunContext: model.firstRunContext(roomID: roomID),
-                founderIntro: model.founderIntroPresentation(roomID: roomID),
-                companyNotice: model.companyChatNotice(roomID: roomID),
-                conversationChat: model.conversationChat(roomID: roomID),
-                conversationActions: conversationChatActions,
-                dismissPresentationRequest: dismissChatPresentationRequest,
-                onPresentationChanged: { active in
-                    if router.activeRoomID == roomID { router.presentationChanged(active) }
-                },
-                openThreads: model.offersCompanyThreads(roomID: roomID)
-                    ? { rootID in companyThreads.open(roomID: roomID, rootID: rootID) }
-                    : groupThreads.panelThreads(roomID: roomID) == nil ? nil : { rootID in
-                        groupThreads.open(rootID.map { .thread(roomID: roomID, rootID: $0, focusEventID: nil) }
-                            ?? .list(roomID: roomID))
-                    },
-                threadPanelPresented: companyThreads.panel?.roomID == roomID,
-                lookActions: model.chatLookActions(roomID: roomID),
-                agentScreen: model.agentScreenEntry(roomID: roomID),
-                headerSeed: model.chatHeaderSeed(roomID: roomID),
-                transcriptAvailability: store.initialTimelineState == .unavailable ? .unavailable : .automatic,
-                // REL-B2: any chat an assistant reads (its own chat, a group
-                // or team room with an assistant member) asks before anything
-                // reaches it.
-                aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext)
-                    ? { model.setAIProviderConsent(.allowed) } : nil,
-                macPairingPresence: model.macPairingPresence
-            )
-            .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
-                                             roomID: roomID))
-            .modifier(GroupThreadsHost(model: model, design: design, coordinator: groupThreads, roomID: roomID))
-            // Chat parity ML6: Forward, link cards and the room-upgrade band.
-            .modifier(ChatActionsHost(model: model, design: design, roomID: roomID,
-                                      openRoom: { await openRoomAndRoute($0) }))
-            .task(id: model.privateCosTurnKey(roomID: roomID)) {
-                await model.refreshPrivateCosTurnPresentation(roomID: roomID)
-            }
-        } else if let opening = model.appBotRoomOpening, opening.roomID == roomID {
-            AppBotRoomOpeningView(opening: opening, design: design) {
-                model.retryAppBotJoin(roomID: roomID)
-            }
-        } else {
-            design.color("ground", scheme: scheme).ignoresSafeArea()
-        }
+    /// The model's verified-handle cache, for the lists that show people.
+    var personHandles: PersonHandleLookup {
+        PersonHandleLookup(handle: { model.handle(for: $0) },
+                           request: { model.requestHandles(for: $0) })
     }
 
-    private var homeActions: HomeActions {
-        var actions = HomeActions(
-            openRoom: { requestRoomOpen($0) },
-            joinInvitation: { await openRoomAndRoute($0) },
-            refresh: { await model.refreshProduct() },
-            rowsShown: {
-                Task { await model.chatListDidAppear() }
-            },
-            setAppIconBadge: { count in
-                try? await UNUserNotificationCenter.current().setBadgeCount(count)
-            },
-            loadMatrixThumbnail: { uri, pixelSide in
-                await model.avatarThumbnail(uri: uri, pixelSide: pixelSide)
-            },
-            answerNotificationPrompt: { allow in
-                Task { await model.answerNotificationPrompt(allow: allow) }
-            },
-            reauthenticateDomain: {
-                Task { await model.reauthenticateDomain() }
-            },
-            setUnread: { model.setRoomUnread($0, isUnread: $1) },
-            setPinned: { model.setRoomPinned($0, isPinned: $1) },
-            setMuted: { model.setRoomMuted($0, isMuted: $1) },
-            deleteAppRoom: { model.hideAppRoom($0) },
-            declineInvitation: { model.declineInvitation($0) },
-            addFriend: model.canAddFriend ? { handle in
-                await model.addFriend(handle)
-            } : nil,
-            peopleDiscovery: model.canAddFriend ? HomePeopleDiscoveryActions(
-                search: { await model.searchPeople($0) },
-                open: { await model.openPerson($0) },
-                loadMatrixThumbnail: { await model.avatarThumbnail(uri: $0, pixelSide: $1) },
-                // Desktop `directRoomWith`: a one-to-one room whose other
-                // member is that person (`memberUserIDs` leaves this account out).
-                directRoom: { userID in
-                    model.liveMatrix?.rooms.first {
-                        $0.isDirect && $0.memberCount <= 2 && $0.memberUserIDs == [userID]
-                    }?.roomID
-                },
-                handles: personHandles
-            ) : nil,
-            newGroup: model.canCreateGroup ? HomeGroupActions(
-                candidates: model.groupCandidates,
-                lookup: { handle in await model.lookupGroupPerson(handle) },
-                create: { name, members in await model.createGroup(name, selected: members) },
-                search: { await model.searchPeople($0) },
-                loadMatrixThumbnail: { await model.avatarThumbnail(uri: $0, pixelSide: $1) },
-                handles: personHandles
-            ) : nil,
-            newAssistant: model.canCreateAssistant ? HomeAssistantActions(
-                pending: model.hasPendingAssistantLifecycle,
-                create: { name in await model.createAssistant(name) },
-                names: model.assistantNames,
-                checkHandle: model.newAssistantHandleCheck,
-                followUp: { model.assistantCreateFollowUp(roomID: $0) },
-                listings: { await model.openAgentListings() },
-                hire: { await model.hireListing($0, name: $1, hireConfirmed: $2, account: $3) },
-                hireFlow: listingHire,
-                hireAccount: model.listingHireAccount,
-                appNames: model.appCatalogNames,
-                chatReady: { model.hiredAssistantChatReady($0) }
-            ) : nil,
-            founderDraft: founderDraftActions(dismissAccountOnSent: false),
-            exitRoom: { model.exitRoom($0, $1) },
-            viewerIsFounder: model.isFounderAccount,
-            appInfo: { model.appCardPresentation(rowID: $0) }
-        )
-        // HC-7: the long-press's Low priority, Rename and Block.
-        actions.setLowPriority = { model.setRoomLowPriority($0, isLowPriority: $1) }
-        actions.rename = ChatRenameActions(request: { await model.renameRequest(roomID: $0) },
-                                           save: { await model.rename($0, to: $1) })
-        actions.handles = personHandles
-        actions.blockablePeer = { model.blockablePeer(roomID: $0) }
-        actions.blockedUserIDs = { await model.blockedUserIDs() }
-        actions.setBlocked = { await model.setIgnored(userID: $0, ignored: $1) }
-        // Messaging slice 2: the safe invite preview. Accept joins and waits
-        // for the joined room before routing/dismissing the sheet.
-        actions.invitePreview = HomeInvitePreviewActions(
-            load: { await model.invitePreview($0) },
-            accept: { await acceptInviteAndRoute($0) },
-            decline: { await model.declineInvitationAndWait($0) },
-            declineAndBlock: { roomID, inviterID, onBlocked in
-                await model.declineInvitationAndWait(roomID, blocking: inviterID, onBlocked: onBlocked)
-            }
-        )
-        // Home search's Channels, Messages and Files (desktop roster global search).
-        if let matrix = model.liveMatrix {
-            actions.globalSearch = HomeGlobalSearchActions(
-                channels: model.homeSearchChannels(),
-                eligibility: model.homeSearchEligibility(),
-                search: { term, tab in
-                    guard model.liveMatrix === matrix else { return CompanySearchBatch() }
-                    return await model.homeCompanySearch(term, tab: tab)
-                },
-                open: { result, navigation, isCurrent in
-                    let eligible: HomeSearchSources.IsCurrent = {
-                        isCurrent() && model.liveMatrix === matrix && model.homeSearchEligibility().allows(result)
-                    }
-                    // ML3: placed at the exact event, as Team Space search does.
-                    return await HomeSearchRoute.open(
-                        result, workspace: model.companyWorkspace, router: router, navigation: navigation,
-                        isCurrent: eligible,
-                        confirm: { await model.openHomeSearchResult(result) },
-                        route: { roomID, company in
-                            await routeRoom(roomID, requiringCompany: company,
-                                            message: ChatSearchEventTarget(roomID: roomID, eventID: result.eventID,
-                                                                           threadRootID: result.threadRootID),
-                                            isCurrent: eligible)
-                                == .opened
-                        })
-                })
+    /// ML5 trust UI: one live runtime's verification, recovery key and
+    /// Private readiness. Nil while no session is live hides every entry.
+    var securityActions: SecurityActions? {
+        model.securityRuntime.map { runtime in
+            SecurityActions.live(runtime: runtime, restore: { await model.restoreMessages(using: $0) })
         }
-        // ML3 S1/S2 hook (`HomeSearchLive.swift`): personal and device-only
-        // message search, routed to the exact event.
-        actions.messageSearch = model.homeMessageSearchActions(router: router) { target, company, isCurrent in
-            await routeRoom(target.roomID, requiringCompany: company, message: target, isCurrent: isCurrent) == .opened
-        }
-        // S9 Private at creation (ML5): hidden until this phone is ready.
-        if model.liveMatrix != nil {
-            actions.privateChat = PrivateChatActions(
-                readiness: { await model.privateChatReady() },
-                createDirect: { await model.createPrivateDirect($0) },
-                createGroup: { await model.createPrivateGroup($0, selected: $1, requestID: $2) })
-        }
-        return actions
     }
 
     /// The Founder draft's one send: its first message makes the chat (or finds the one another
     /// device made) and opens it. From Settings the account stays up until the send lands, so a
     /// failure keeps the draft and its words; a success dismisses Settings to the chat behind it.
-    private func founderDraftActions(dismissAccountOnSent: Bool) -> FounderDraftActions? {
+    func founderDraftActions(dismissAccountOnSent: Bool) -> FounderDraftActions? {
         model.founderDraftPresentation.map { copy in
             FounderDraftActions(
                 name: copy.name,
@@ -1493,89 +329,7 @@ struct AppRoot: View {
         }
     }
 
-    /// TS-11/TS-13: the invite sheet, invite links, join with a link and channel create.
-    private var companyInviteActions: CompanyInviteActions {
-        let company = model.companyWorkspace
-        return CompanyInviteActions(
-            standing: { company.inviteStanding(companyID: $0, handle: $1) },
-            invite: { await company.invite(companyID: $0, handle: $1) },
-            loadLinks: { await company.inviteLinks(companyID: $0) },
-            createLink: { await company.createInviteLink(companyID: $0) },
-            revokeLink: { await company.revokeInviteLink(companyID: $0, linkID: $1) },
-            preview: { await company.previewInviteLink($0) },
-            redeem: { await company.redeemInviteLink($0, requestID: $1, preview: $2) },
-            createChannel: { await company.createChannel(companyID: $0, named: $1) },
-            inviteEmail: { await company.inviteByEmail(companyID: $0, email: $1) },
-            offersDirectory: { company.offersDirectoryInvitations(companyID: $0) },
-            searchPeople: { await model.searchPeople($0) },
-            inviteMatrixUser: { await company.invite(companyID: $0, matrixUserID: $1) })
-    }
-
-    /// Direct messages on the Workplace list. Every call goes to the company
-    /// authority through the model's conversation store.
-    private var conversationListActions: ConversationListActions {
-        let store = model.companyWorkspace.conversations
-        return ConversationListActions(
-            people: { model.companyWorkspace.conversationPeople(companyID: $0) },
-            start: { companyID, others in
-                await model.companyWorkspace.startConversation(companyID: companyID, others: others)
-            },
-            open: { companyID, item in
-                // The company is the one the person tapped in; every await below can outlive it.
-                guard model.companyWorkspace.activeCompanyID == companyID else { return }
-                // A hidden conversation is shown again by opening it.
-                await store.prepareToOpen(companyID: companyID, conversationID: item.id)
-                guard let roomID = item.row.roomID else { return }
-                _ = await openRoomAndRoute(roomID, requiringCompany: companyID)
-            },
-            hide: { companyID, conversationID, hidden in
-                _ = await store.setHidden(companyID: companyID, conversationID: conversationID, hidden: hidden)
-            },
-            routeToRoom: { companyID, roomID in requestRoomOpen(roomID, requiringCompany: companyID) })
-    }
-
-    /// "You" and the Chief of Staff in Direct messages. Each is fenced to the company tapped in.
-    private var directMessagesActions: DirectMessagesActions {
-        DirectMessagesActions(
-            openNotes: { companyID in
-                guard model.companyWorkspace.activeCompanyID == companyID,
-                      let roomID = await model.companyNotesSelfRoom(companyID: companyID) else { return false }
-                return await openRoomAndRoute(roomID, requiringCompany: companyID)
-            },
-            openChiefOfStaff: { companyID in
-                guard model.companyWorkspace.activeCompanyID == companyID,
-                      let roomID = await model.companyWorkspace.privateCosRoomToOpen(companyID: companyID)
-                else { return false }
-                return await openRoomAndRoute(roomID, requiringCompany: companyID)
-            },
-            retryChiefOfStaff: { companyID in
-                await model.companyWorkspace.retryPrivateCos(companyID: companyID)
-            })
-    }
-
-    /// Add people and Hide from inside an open conversation.
-    private var conversationChatActions: ConversationChatActions {
-        let store = model.companyWorkspace.conversations
-        return ConversationChatActions(
-            people: { companyID, kept in model.companyWorkspace.conversationPeople(companyID: companyID, excluding: kept) },
-            addPeople: { companyID, sourceID, others in
-                await model.companyWorkspace.addConversationPeople(
-                    companyID: companyID, sourceConversationID: sourceID, others: others)
-            },
-            convert: { companyID, conversationID, memberRef, name in
-                await model.companyWorkspace.convertGroupConversation(
-                    companyID: companyID, conversationID: conversationID, memberRef: memberRef, name: name)
-            },
-            hide: { companyID, conversationID in
-                if await store.setHidden(companyID: companyID, conversationID: conversationID, hidden: true),
-                   model.companyWorkspace.activeCompanyID == companyID {
-                    router.popTeamSpaceToRoot()
-                }
-            },
-            routeToRoom: { companyID, roomID in requestRoomOpen(roomID, requiringCompany: companyID) })
-    }
-
-    private func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil) {
+    func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil) {
         let request = router.claimNavigation()
         Task {
             guard request == router.navigationGeneration else { return }
@@ -1583,14 +337,14 @@ struct AppRoot: View {
         }
     }
 
-    private func openTeamSpaceChannel(_ roomID: String, companyID: String) async -> RoomOpenResult {
+    func openTeamSpaceChannel(_ roomID: String, companyID: String) async -> RoomOpenResult {
         guard router.selectedTab == .teamSpace, model.companyWorkspace.activeCompanyID == companyID else {
             return .superseded
         }
         return await routeRoom(roomID, requiringCompany: companyID)
     }
 
-    private func openTeamSpaceSearchResult(_ result: CompanySearchResult) async -> RoomOpenResult {
+    func openTeamSpaceSearchResult(_ result: CompanySearchResult) async -> RoomOpenResult {
         guard let matrix = model.liveMatrix else { return .failed }
         let generation = router.claimNavigation()
         let confirmed = await model.openHomeSearchResult(result)
@@ -1603,14 +357,14 @@ struct AppRoot: View {
                                isCurrent: { model.liveMatrix === matrix && model.homeSearchEligibility().allows(result) })
     }
 
-    private func routeFromRootDestination(_ roomID: String) {
+    func routeFromRootDestination(_ roomID: String) {
         requestRoomOpen(roomID)
     }
 
     /// Workplace's "Create company": nil once the company exists and its
     /// #general is open (like the desktop; while the channel is still being
     /// prepared the list says so), else why it was not created.
-    private func createCompany(named name: String) async -> CompanyCreateFailure? {
+    func createCompany(named name: String) async -> CompanyCreateFailure? {
         switch await model.companyWorkspace.createCompany(named: name) {
         case let .created(roomID):
             if let roomID { _ = await openRoomAndRoute(roomID) }
@@ -1624,8 +378,8 @@ struct AppRoot: View {
     /// BEFORE calling `openRoomAndRoute` (`router.showHomeRoot()`), so a failed
     /// join stays inline inside the preview sheet with Retry and never triggers
     /// premature sheet dismissal.
-    private func acceptInviteAndRoute(_ roomID: String) async -> Bool {
-        await Self.acceptInviteAndRoute(
+    func acceptInviteAndRoute(_ roomID: String) async -> Bool {
+        await AppRoot.acceptInviteAndRoute(
             roomID: roomID,
             router: router,
             join: { id, stillCurrent in await model.acceptInvitationAndWait(id, stillCurrent: stillCurrent) },
@@ -1633,29 +387,14 @@ struct AppRoot: View {
         )
     }
 
-    static func acceptInviteAndRoute(
-        roomID: String,
-        router: Router,
-        join: @escaping @MainActor (_ roomID: String, _ stillCurrent: @escaping @MainActor () -> Bool) async -> Bool,
-        route: @escaping @MainActor (String) async -> Bool
-    ) async -> Bool {
-        let startGeneration = router.navigationGeneration
-        let startTab = router.selectedTab
-        let stillCurrent: @MainActor () -> Bool = {
-            !Task.isCancelled && router.navigationGeneration == startGeneration && router.selectedTab == startTab
-        }
-        guard await join(roomID, stillCurrent), stillCurrent() else { return false }
-        return await route(roomID)
-    }
-
-    private func openRoomAndRoute(_ roomID: String, stagedCold: Bool = false,
+    func openRoomAndRoute(_ roomID: String, stagedCold: Bool = false,
                                   requiringCompany: String? = nil) async -> Bool {
         await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany) == .opened
     }
 
     /// The company a tap started in must still be selected and own the room
     /// before staging, during the open and at navigation.
-    private func routeRoom(_ roomID: String, stagedCold: Bool = false,
+    func routeRoom(_ roomID: String, stagedCold: Bool = false,
                            requiringCompany: String? = nil,
                            message: ChatSearchEventTarget? = nil,
                            clearsNotifications: Bool = true,
@@ -1738,7 +477,7 @@ struct AppRoot: View {
     }
 
     /// The Team Space beta gate for the signed-in account.
-    private var teamSpaceGate: TeamSpaceBetaGate {
+    var teamSpaceGate: TeamSpaceBetaGate {
         TeamSpaceBetaGate(betaFeatures: model.betaFeatures)
     }
 
@@ -1747,14 +486,14 @@ struct AppRoot: View {
     /// since Team Space is hidden; no transcript or composer. It falls back
     /// to Chats at its root, the safe landing for a room that cannot open
     /// (S2), and callers report no error.
-    private func landOnHiddenTeamSpace() -> RoomOpenResult {
+    func landOnHiddenTeamSpace() -> RoomOpenResult {
         // showHomeRoot claims navigation, which supersedes in-flight opens.
         if companyThreads.pending != nil { companyThreads.pending = nil }
         router.showHomeRoot()
         return .opened
     }
 
-    private func roomDestination(for roomID: String) -> RoomRootDestination? {
+    func roomDestination(for roomID: String) -> RoomRootDestination? {
         guard let room = model.productRooms().first(where: { $0.id == roomID }) else {
             return nil
         }
@@ -1764,7 +503,7 @@ struct AppRoot: View {
         )
     }
 
-    private func prepareRoot(_ destination: RoomRootDestination,
+    func prepareRoot(_ destination: RoomRootDestination,
                              roomID: String,
                              stagedCold: Bool) {
         switch (destination, stagedCold) {
@@ -1775,28 +514,28 @@ struct AppRoot: View {
         }
     }
 
-    private func open(_ roomID: String, in destination: RoomRootDestination) {
+    func open(_ roomID: String, in destination: RoomRootDestination) {
         switch destination {
         case .personal: router.open(roomId: roomID)
         case .teamSpace: router.openTeamSpace(roomId: roomID)
         }
     }
 
-    private func openRoomID(for destination: RoomRootDestination) -> String? {
+    func openRoomID(for destination: RoomRootDestination) -> String? {
         switch destination {
         case .personal: router.homeRoomID
         case .teamSpace: router.teamSpaceRoomID
         }
     }
 
-    private func popRoot(_ destination: RoomRootDestination) {
+    func popRoot(_ destination: RoomRootDestination) {
         switch destination {
         case .personal: router.popHomeToRoot()
         case .teamSpace: router.popTeamSpaceToRoot()
         }
     }
 
-    private func configureRouter() {
+    func configureRouter() {
         router.onValidatedRoom = { roomID in requestRoomOpen(roomID) }
         router.onValidatedColdRoom = { roomID in
             requestRoomOpen(roomID, stagedCold: true)
@@ -1815,7 +554,7 @@ struct AppRoot: View {
             }
         }
         router.dismissPresentation = {
-            dismissChatPresentationRequest &+= 1
+            state.dismissChatPresentationRequest &+= 1
         }
     }
 
@@ -1823,14 +562,14 @@ struct AppRoot: View {
     /// disclosure flow (guest or linked, by its catalog and status), whose
     /// finished chat the `appOnboardingReadyRoomID` handler opens on Home. An
     /// app the phone cannot start keeps the continue-on-computer sheet.
-    private func startAppChat(_ slug: String) {
+    func startAppChat(_ slug: String) {
         if !model.beginRoomlessAppOnboarding(slug),
            let app = model.appBotPresentation(slug: slug) {
-            roomlessAppFallback = AppBotContinueRequest(app: app, kind: .setup)
+            state.roomlessAppFallback = AppBotContinueRequest(app: app, kind: .setup)
         }
     }
 
-    private func requestAppOpen(_ slug: String) {
+    func requestAppOpen(_ slug: String) {
         let request = router.claimNavigation()
         Task {
             guard request == router.navigationGeneration, router.selectedTab == .home else { return }
@@ -1842,7 +581,7 @@ struct AppRoot: View {
                 router.open(roomId: openedRoomID)
             } else if !model.beginRoomlessAppOnboarding(slug),
                       let app = model.appBotPresentation(slug: slug) {
-                roomlessAppFallback = AppBotContinueRequest(app: app, kind: .setup)
+                state.roomlessAppFallback = AppBotContinueRequest(app: app, kind: .setup)
             }
         }
     }
@@ -1850,7 +589,7 @@ struct AppRoot: View {
     /// One try of the pending restore intent. The model opens the room and
     /// Router publishes it to Chats' path in the same turn. When nothing can
     /// apply any more, the intent ends and the roster shows.
-    private func attemptChatRestore() {
+    func attemptChatRestore() {
         model.discardPreparedChatRestore(keeping: router.chatRestoreIntent?.id)
         let roomID = router.attemptChatRestore(
             hasExplicitRoute: model.appOnboardingReadyRoomID != nil
@@ -1867,7 +606,7 @@ struct AppRoot: View {
         }
     }
 
-    private func handlePushRoomIntent(_ roomID: String) {
+    func handlePushRoomIntent(_ roomID: String) {
         if router.activeRoomID == roomID {
             model.scrollConversationToLatest()
             Task { await LivePushRouting.removeDeliveredNotifications(for: roomID) }
@@ -1879,9 +618,9 @@ struct AppRoot: View {
     }
 
     /// The signed-in room list's classification input; nil without an account.
-    private var roomClassificationInput: RoomClassificationInput? {
+    fileprivate var roomClassificationInput: RoomClassificationInput? {
         guard case .signedIn = model.stage else { return nil }
-        let rooms = model.productRooms()
+        let rooms = model.cachedProductRooms()
         return RoomClassificationInput(
             roomIDs: rooms.map(\.id).sorted(),
             typeClaims: rooms.filter(\.claimsConversationType).map(\.id).sorted(),
@@ -1892,49 +631,14 @@ struct AppRoot: View {
     /// Registers the rooms and their conversation-type claims with the
     /// company workspace. Idempotent; it bumps the classification revision
     /// only when something changed.
-    private func reconcileRoomClassification() {
+    func reconcileRoomClassification() {
         guard let input = roomClassificationInput else { return }
         model.companyWorkspace.reconcileMatrixRooms(Set(input.roomIDs),
                                                     conversationTypeClaims: Set(input.typeClaims))
     }
 
-    private var captureOverlayRequest: CaptureOverlayAnchor.Request? {
-        guard let controller = model.captureController else { return nil }
-        switch model.stage {
-        case .recoveryRequired, .unavailable:
-            return nil
-        default:
-            break
-        }
-        return .init(
-            state: controller.state,
-            attention: controller.attention,
-            revealToken: controller.revealToken,
-            controller: controller,
-            design: design,
-            destinations: model.captureDestinations,
-            selectedDestination: model.selectedCaptureDestination,
-            onSelectDestination: { [weak model] assistantUserID in
-                model?.selectCaptureDestination(assistantUserID)
-            },
-            onAllowMicrophone: { [weak model] attentionID in
-                await model?.allowCaptureMicrophoneInPlace(attentionID: attentionID)
-            },
-            onCompleteSetup: { [weak model] attentionID in
-                await model?.completeCaptureSetupInPlace(attentionID: attentionID) ?? false
-            },
-            onOpenVoiceCaptureSettings: { [weak model] in
-                model?.openVoiceCaptureSettings()
-            },
-            onOpenSystemSettings: {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
-            }
-        )
-    }
-
-    private func routePendingWidget() {
+    /// `scenePhase` is the caller's: a widget tap routes only while its scene is active.
+    func routePendingWidget(scenePhase: ScenePhase) {
         guard scenePhase == .active, model.widgetRosterReady,
               let generation = model.widgetGeneration,
               let action = router.widgetAction(generation: generation, adapter: model.widgetRouteAdapter) else { return }
@@ -1977,7 +681,7 @@ struct AppRoot: View {
         }
     }
 
-    private func pendingRoomDecision(_ roomID: String) -> Router.PendingRoomDecision {
+    func pendingRoomDecision(_ roomID: String) -> Router.PendingRoomDecision {
         RoomPushDecision.decide(
             canOpen: model.canOpenPushedRoom(roomID),
             destination: roomDestination(for: roomID),
@@ -1985,7 +689,7 @@ struct AppRoot: View {
         )
     }
 
-    private func validatePendingPush() {
+    func validatePendingPush() {
         // The claims are registered before the decision reads them, so a
         // company-typed DM is never classified before its claim is known
         // (a cold notification can validate before the classification task
@@ -1995,7 +699,1508 @@ struct AppRoot: View {
             sessionAndRosterAreReady: model.pushRoutingReady
         ) { pendingRoomDecision($0) }
     }
+}
 
+struct AppRoot: View {
+    @State private var model: LiveAppModel
+    @State private var reporting = LiveReporting.shared
+    @State private var router: Router
+    /// S3: the stable references the hosts below take. This body reads the
+    /// stage, the launch cover, the consent prompt and its own sheets; nothing
+    /// in it reads the room list.
+    @State private var shell: RootShell
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var signInAttempt = SignInAttemptGate()
+    /// The Welcome way in that started the running sign-in, so its button
+    /// keeps the wait through every busy stage. Nil for re-authentication.
+    @State private var signInEntry: SignInEntry?
+    @State private var confirmsStatusSignOut = false
+    @State private var statusRecoverySheet = false
+    @State private var statusPendingRecoverySave: PendingRecoverySave?
+    @State private var statusSavedPendingKey = false
+    @State private var statusRecoverySignOutTimedOut = false
+    @State private var statusSavedLegacyKey = false
+    @State private var statusAllowUnfinishedAfterLegacySave = false
+    @State private var statusSignOutError = false
+    /// REL-B2: the account whose post-sign-in AI question closed this session
+    /// without an answer; it is not presented again until the next launch.
+    @State private var aiConsentDismissedAccount: String?
+    @State private var appliedAccountScopeGeneration: UInt64?
+    /// The account the applied scope belongs to; nil before the first one.
+    @State private var appliedAccountScopeID: String?
+    private let design: LiveDesign
+    @Environment(\.colorScheme) private var scheme
+
+    init(model: LiveAppModel? = nil) {
+        let design = model == nil ? LiveCaptureRuntime.shared.design : try! LiveDesign()
+        let model = model ?? LiveCaptureRuntime.shared.model
+        self.design = design
+        _model = State(initialValue: model)
+        _router = State(initialValue: model.widgetRouter)
+        _shell = State(initialValue: RootShell(model: model, router: model.widgetRouter, design: design))
+    }
+
+    var body: some View {
+        withRootAlertsAndAccountBindings(
+            withRootSheetPresentations(
+                withRootLifecycleBindings(
+                    withWidgetAndCaptureBindings(
+                        withRootEnvironment(stageContent)
+                    )
+                )
+            )
+        )
+    }
+
+    @ViewBuilder
+    private var stageContent: some View {
+        ZStack {
+            design.color("ground", scheme: scheme).ignoresSafeArea()
+            switch model.stage {
+            case .booting:
+                S6BootWait(design: design)
+            case let .signedOut(notice):
+                S6WelcomeScreen(design: design,
+                                presentation: signInAttempt.isInProgress
+                                    ? .busy : (notice?.welcomePresentation ?? .idle),
+                                busyEntry: signInEntry,
+                                onSignIn: beginSignIn,
+                                onOpenLegal: openLegal,
+                                usageDataEnabled: reporting.usageDataEnabled,
+                                setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
+                // REL-DEL: a signed-out deletion receipt's progress.
+                .accountDeletionReceiptEntry(design: design)
+            case .authorizingMatrix, .preparingDevice, .authorizingDomain:
+                S6WelcomeScreen(design: design, presentation: .busy, busyEntry: signInEntry,
+                                onSignIn: { _ in }, onOpenLegal: openLegal,
+                                usageDataEnabled: reporting.usageDataEnabled,
+                                setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
+            case let .domainRequired(notice):
+                S6StatusScreen(design: design, kind: .domain(notice),
+                               busy: signInAttempt.isInProgress,
+                               retry: beginDomainSignIn, signOut: beginStatusSignOut)
+            case let .signedIn(account):
+                if router.pendingDeepLinkIsCold {
+                    // A cold notification holds the boot screen no longer
+                    // than a launch restore. Past it the shell mounts at its
+                    // roster; the notification stays held and the mounted
+                    // shell's validation still routes it once it is known.
+                    S6BootWait(design: design)
+                        .task {
+                            do { try await Task.sleep(for: Router.coldDeepLinkHold) } catch { return }
+                            router.releaseColdDeepLinkHold()
+                        }
+                } else {
+                    // W4-V2: launch keeps the boot screen up while the last
+                    // chat can still be restored, so the person lands
+                    // straight in it instead of seeing the roster first.
+                    let coversLaunch = router.chatRestoreIntent?.entry == .launch
+                        && router.coversChatsRootForRestore
+                    // REL-B2: the third-party AI question, once per account,
+                    // only after sign-in has succeeded and the launch cover is
+                    // gone. It never gates the shell: both answers close it.
+                    // Finalize (c): it waits for the account's copy (Matrix
+                    // account data), so an answer given on another device is
+                    // never asked again; after 8 s the device cache decides.
+                    let asksAIConsent = (!coversLaunch && AIProviderConsentPolicy.promptsAfterSignIn(
+                        model.aiProviderConsent,
+                        dismissedThisSession: aiConsentDismissedAccount == account.matrixUserID,
+                        accountRecordSettled: model.aiProviderConsentSettled))
+                        || model.aiConsentPromptRequested
+                    SignedInShell(shell: shell, account: account)
+                        // ML5: another own device's emoji request, as one quiet banner.
+                        .deviceVerificationRequests(
+                            design: design, actions: shell.securityActions,
+                            ready: model.liveMatrix?.hasCompletedInitialSync == true)
+                        .accessibilityHidden(coversLaunch)
+                        .overlay {
+                            if coversLaunch { S6BootWait(design: design) }
+                        }
+                        .task(id: account.matrixUserID) {
+                            try? await Task.sleep(for: .seconds(8))
+                            guard !Task.isCancelled else { return }
+                            model.settleAIProviderConsent()
+                        }
+                        .atumSheet(isPresented: Binding(get: { asksAIConsent }, set: { presented in
+                            // Closed without an answer: wait for the next launch.
+                            if !presented {
+                                model.dismissAIProviderConsentPrompt()
+                                if model.aiProviderConsent == nil {
+                                    aiConsentDismissedAccount = account.matrixUserID
+                                }
+                            }
+                        })) {
+                            AIProviderConsentSheet(design: design) { model.setAIProviderConsent($0) }
+                        }
+                }
+            case .recoveryRequired, .unavailable:
+                if model.launchSessionExpired {
+                    S6StatusScreen(design: design, kind: .expired,
+                                   busy: signInAttempt.isInProgress,
+                                   retry: beginSignInAgain, signOut: beginStatusSignOut)
+                } else {
+                    S6StatusScreen(design: design, kind: .cannotConnect,
+                                   busy: signInAttempt.isInProgress,
+                                   retry: {
+                                       guard signInAttempt.begin() else { return }
+                                       Task {
+                                           let needsConfirmation = await model.retryFromStatus()
+                                           signInAttempt.finish(signInOutcome)
+                                           if needsConfirmation { beginStatusSignOut() }
+                                       }
+                                   },
+                                   signOut: beginStatusSignOut)
+                }
+            }
+        }
+    }
+
+    private func withRootEnvironment<Content: View>(_ content: Content) -> some View {
+        content
+            .foregroundStyle(design.color("ink", scheme: scheme))
+            .tint(design.color("ink", scheme: scheme))
+            .atumDesign(design)
+            // The account's beta features for every Store under the shell (W4-Z2).
+            .environment(\.atumBetaFeatures, model.betaFeatures)
+            // REL-B2 / OPT-3: propagate third-party AI provider consent to every
+            // assistant management surface under the shell (persona, handle,
+            // routines, model picker, Desk).
+            .environment(\.atumAIProviderConsentAllowed,
+                         AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent))
+            .environment(\.atumAllowAIProviderConsent, { model.setAIProviderConsent(.allowed) })
+            .environment(\.voiceCaptureSettings, model.voiceCaptureSettings)
+            .focusEffectDisabled()
+    }
+
+    private func withWidgetAndCaptureBindings<Content: View>(_ content: Content) -> some View {
+        content
+            .onOpenURL { url in
+                if let route = WidgetRoute(url: url) {
+                    model.holdWidgetActivation(.route(route))
+                    routePendingWidget()
+                } else if let id = CaptureStopURL.captureID(from: url), let controller = model.captureController {
+                    Task { await controller.stopAndSend(captureID: id, trigger: .islandCompactTap) }
+                }
+            }
+            .onChange(of: router.widgetArrival) { _, _ in routePendingWidget() }
+            .onChange(of: scenePhase) { _, _ in routePendingWidget() }
+            .onChange(of: model.widgetGeneration) { _, _ in routePendingWidget() }
+            .onChange(of: model.widgetRosterReady) { _, _ in routePendingWidget() }
+            .onChange(of: model.chatListIsAuthoritative) { _, _ in routePendingWidget() }
+            .onChange(of: model.chatListHoldExpired) { _, _ in routePendingWidget() }
+            .onChange(of: model.stage) { _, stage in
+                if case .signedOut = stage { router.cancelWidgetAction(reason: .signedOut) }
+            }
+            .background {
+                CaptureOverlayHost(model: model, design: design)
+            }
+    }
+
+    private func withRootLifecycleBindings<Content: View>(_ content: Content) -> some View {
+        content
+            .task {
+                shell.configureRouter()
+                LiveRemoteNotificationRelay.shared.attach(
+                    onToken: { token in Task { await model.receiveRemoteNotificationToken(token) } },
+                    onFailure: { error in model.remoteNotificationRegistrationFailed(error) },
+                    onRoomIntent: { roomID in router.receivePushIntent(roomID: roomID) }
+                )
+                LiveRemoteNotificationRelay.shared.presents = { model.presentsNotification(roomID: $0) }
+                LiveRemoteNotificationRelay.shared.update(screen: router.pushScreen)
+                model.appLanguage = design.locale
+                model.configureCompanyWorkspace(copy: CompanyCopy(design: design))
+                // The scene phase reaches the model through the relay, so this
+                // body never depends on it.
+                model.observeScenePhase()
+                await model.bootstrap()
+            }
+            .onChange(of: router.pushIntentGeneration, initial: true) { _, _ in
+                guard let roomID = router.latestPushIntentRoomID else { return }
+                shell.handlePushRoomIntent(roomID)
+            }
+            .onChange(of: router.pushScreen, initial: true) { _, screen in
+                LiveRemoteNotificationRelay.shared.update(screen: screen)
+            }
+            .onChange(of: model.pushRoutingReady) { _, _ in
+                shell.validatePendingPush()
+                routePendingWidget()
+            }
+            .onChange(of: model.captureSetupRequest, initial: true) { _, request in
+                router.presentCaptureSetup(request: request)
+            }
+            .onChange(of: model.captureChatRequest) { _, request in
+                guard let request else { return }
+                router.dismissAccount()
+                shell.requestRoomOpen(request.roomID)
+            }
+            // Room classification runs whether or not the shell is mounted: a cold
+            // notification is validated behind the boot screen, before the shell.
+            // It reads the room list in its own body (S3), not in this one.
+            .background { RoomClassificationObserver(shell: shell) }
+            .onChange(of: model.companyWorkspace.classificationRevision) { _, _ in
+                shell.validatePendingPush()
+                routePendingWidget()
+            }
+    }
+
+    private func withRootSheetPresentations<Content: View>(_ content: Content) -> some View {
+        content
+            .atumFullScreenCover(item: Bindable(shell.legalLinks).presented) { page in
+                SafariView(url: page.url).ignoresSafeArea()
+            }
+            .atumFullScreenCover(item: Binding(
+                get: { model.appContentPage },
+                set: { if $0 == nil { model.dismissAppContent() } }
+            )) { page in
+                // REL-B4: a third-party app's own page, in the browser that never
+                // reaches a checkout (`LinkPolicy.appContentDecision`).
+                AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
+                    .ignoresSafeArea()
+            }
+            .atumSheet(item: Binding(
+                get: { model.appOnboarding },
+                set: { if $0 == nil { model.cancelAppOnboarding() } }
+            )) { item in
+                AppOnboardingSheet(
+                    presentation: model.appOnboarding ?? item,
+                    design: design,
+                    start: model.continueAppOnboarding,
+                    retry: model.retryAppOnboarding,
+                    update: model.updateAppIntake,
+                    submit: model.submitAppIntake,
+                    dismiss: model.cancelAppOnboarding
+                )
+                .atumDesign(design)
+            }
+            .atumSheet(item: Bindable(shell.state).roomlessAppFallback) { request in
+                ContinueOnMacSheet(request: request, design: design) {
+                    shell.state.roomlessAppFallback = nil
+                }
+                .atumDesign(design)
+            }
+            .atumSheet(isPresented: $statusRecoverySheet, onDismiss: {
+                let allowUnfinished = statusAllowUnfinishedAfterLegacySave
+                statusAllowUnfinishedAfterLegacySave = false
+                guard statusSavedLegacyKey else { return }
+                statusSavedLegacyKey = false
+                Task { await performStatusSignOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: allowUnfinished) }
+            }) {
+                RecoveryKeySheet(design: design, mode: .saveBeforeSignOut,
+                                 load: {
+                                     model.currentRecoveryKey().map(RecoveryKeyLoadResult.value)
+                                         ?? .unavailable
+                                 },
+                                 primary: {
+                                     model.markRecoveryKeySaved()
+                                     statusSavedLegacyKey = true
+                                     return true
+                                 })
+            }
+            .atumSheet(item: $statusPendingRecoverySave, onDismiss: {
+                guard statusSavedPendingKey else { return }
+                statusSavedPendingKey = false
+                if model.statusRequiresRecoverySave { statusRecoverySheet = true }
+                else { Task { await performStatusSignOut() } }
+            }) { pending in
+                if let security = shell.securityActions {
+                    NavigationStack {
+                        RecoveryKeySaveView(design: design, id: pending.id, actions: security,
+                                            mode: .beforeSignOut(signOut: {
+                                                statusSavedPendingKey = true
+                                                return true
+                                            }),
+                                            onSaved: {},
+                                            close: { statusPendingRecoverySave = nil },
+                                            keepRecoveryAndSignOut: { await model.signOutKeepingRecovery(pending.id) })
+                    }
+                    .atumDesign(design)
+                }
+            }
+    }
+
+    private func withRootAlertsAndAccountBindings<Content: View>(_ content: Content) -> some View {
+        content
+            .confirmationDialog(
+                design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
+                isPresented: $confirmsStatusSignOut,
+                titleVisibility: .visible
+            ) {
+                Button(design.text("desktop.dm.signOut"), role: .destructive) {
+                    Task { await performStatusSignOut() }
+                }
+                Button(design.text("src.matrix.chat-copy.copies.cancel")) {}
+            } message: {
+                Text(design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutBody"))
+            }
+            .recoverySignOutTimeoutAlert(design: design, isPresented: $statusRecoverySignOutTimedOut,
+                                        wait: { Task { await performStatusSignOut() } }, signOut: {
+                if model.statusRequiresRecoverySave {
+                    statusAllowUnfinishedAfterLegacySave = true
+                    statusRecoverySheet = true
+                } else {
+                    Task { await performStatusSignOut(allowUnfinishedRecovery: true) }
+                }
+            })
+            .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
+                   isPresented: $statusSignOutError) {
+                Button(design.text("src.matrix.chat-copy.copies.retry")) { beginStatusSignOut() }
+                Button(design.text("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
+            }
+            .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
+                   isPresented: Binding(get: { model.appRouteFailed },
+                                        set: { if !$0 { model.dismissAppRouteFailure() } })) {
+                Button(design.text("src.matrix.chat-copy.copies.dismiss"), role: .cancel) {
+                    model.dismissAppRouteFailure()
+                }
+            }
+            .onChange(of: model.appOnboardingReadyRoomID) { _, roomID in
+                guard roomID != nil, let canonical = model.consumeAppOnboardingReadyRoom() else { return }
+                Task { _ = await shell.openRoomAndRoute(canonical) }
+            }
+            .onChange(of: model.accountScopeGeneration, initial: true) { _, _ in
+                guard appliedAccountScopeGeneration != model.accountScopeGeneration else { return }
+                appliedAccountScopeGeneration = model.accountScopeGeneration
+                // Only a scope that replaces a signed-in account discards its
+                // routes. The first account after none keeps a notification
+                // tapped while booting; each scope then reopens its last chat.
+                let replacesAccount = appliedAccountScopeID != nil
+                appliedAccountScopeID = model.accountScopeID
+                router.applyAccountScope(replacesAccount: replacesAccount)
+            }
+            // A listing hire belongs to the account it was picked under: a new
+            // (or no) account lets it go, mid-hire included.
+            .onChange(of: model.listingHireAccount, initial: true) { _, account in
+                shell.listingHire.accountChanged(to: account)
+            }
+    }
+
+    private func beginSignIn(_ entry: SignInEntry) {
+        guard signInAttempt.begin() else { return }
+        signInEntry = entry
+        Task {
+            await model.signIn(entry: entry)
+            signInAttempt.finish(signInOutcome)
+            signInEntry = nil
+        }
+    }
+
+    private func beginSignInAgain() {
+        if model.statusRequiresRecoverySave {
+            beginStatusSignOut()
+            return
+        }
+        guard signInAttempt.begin() else { return }
+        Task {
+            await model.signInAgain()
+            signInAttempt.finish(signInOutcome)
+        }
+    }
+
+    private func beginDomainSignIn() {
+        guard !model.signOutInProgress, signInAttempt.begin() else { return }
+        Task {
+            await model.continueDomainSignIn()
+            signInAttempt.finish(signInOutcome)
+        }
+    }
+
+    private var signInOutcome: SignInAttemptGate.Outcome {
+        switch model.stage {
+        case .signedIn:
+            .succeeded
+        case let .signedOut(notice):
+            notice == .cancelled ? .cancelled : .failed
+        case let .domainRequired(notice):
+            notice == .cancelled ? .cancelled : .failed
+        default:
+            .failed
+        }
+    }
+
+    private func openLegal(_ url: URL) {
+        shell.legalLinks.open(url.absoluteString)
+    }
+
+    private func beginStatusSignOut() {
+        guard !signInAttempt.isInProgress, !model.signOutInProgress else { return }
+        if model.statusRequiresRecoverySave {
+            statusRecoverySheet = true
+        } else {
+            confirmsStatusSignOut = true
+        }
+    }
+
+    private func performStatusSignOut(confirmedRecoverySaved: Bool = false, allowUnfinishedRecovery: Bool = false) async {
+        switch await model.signOutFromStatus(confirmedRecoverySaved: confirmedRecoverySaved,
+                                            allowUnfinishedRecovery: allowUnfinishedRecovery) {
+        case .signedOut: break
+        case .interrupted(.pendingSave(let id)): statusPendingRecoverySave = PendingRecoverySave(id: id)
+        case .interrupted(.operationTimedOut): statusRecoverySignOutTimedOut = true
+        case .failed: statusSignOutError = model.stage != .domainRequired(.phoneApprovalCleanupRequired)
+        }
+    }
+
+    static func rosterSnapshot(from rooms: [LiveProductRoom],
+                               founderRoomID: String? = nil) -> RosterSnapshot {
+        var projectedRooms = [RosterProjection.Room]()
+        var assistants = [RosterProjection.Assistant]()
+        var apps = [RosterProjection.App]()
+        for (index, room) in rooms.enumerated() {
+            switch room.kind {
+            case .agent where room.isAppBotRoom || room.id.hasPrefix("app:"):
+                let appID = room.id.hasPrefix("app:") ? String(room.id.dropFirst(4)) : room.id
+                projectedRooms.append(.init(id: room.id, kind: .app(appID: appID),
+                                            latestEventAt: room.latestEventAt,
+                                            isFavourite: room.isPinned))
+                apps.append(.init(id: appID, rosterOrder: index,
+                                  conversationRoomID: room.canOpen ? room.id : nil,
+                                  hasChat: !room.awaitsStart))
+            case .agent:
+                // A room classified as an assistant chat must stay visible even
+                // if `/agents` did not carry its metadata. The fallback keeps
+                // the room's own ID and sorts it after the server's agents.
+                let assistant = room.assistant
+                    ?? LiveProductAssistantMetadata(id: room.id, isDefault: false, order: .max)
+                projectedRooms.append(.init(id: room.id, kind: .assistant(agentID: assistant.id),
+                                            latestEventAt: room.latestEventAt,
+                                            isFavourite: room.isPinned))
+                assistants.append(.init(id: assistant.id,
+                                        conversationRoomID: room.canOpen ? room.id : nil,
+                                        isPrimary: assistant.isDefault,
+                                        agentOrder: assistant.order))
+            case .people:
+                projectedRooms.append(.init(id: room.id, kind: .person,
+                                            membership: room.isInvitation ? .invited : .joined,
+                                            latestEventAt: room.latestEventAt,
+                                            isFavourite: room.isPinned,
+                                            isLowPriority: room.isLowPriority))
+            case .group:
+                projectedRooms.append(.init(id: room.id, kind: .group,
+                                            membership: room.isInvitation ? .invited : .joined,
+                                            latestEventAt: room.latestEventAt,
+                                            isFavourite: room.isPinned,
+                                            isLowPriority: room.isLowPriority))
+            }
+        }
+        return RosterSnapshot(rooms: projectedRooms, assistants: assistants, apps: apps,
+                              founderRoomID: founderRoomID)
+    }
+
+    static func acceptInviteAndRoute(
+        roomID: String,
+        router: Router,
+        join: @escaping @MainActor (_ roomID: String, _ stillCurrent: @escaping @MainActor () -> Bool) async -> Bool,
+        route: @escaping @MainActor (String) async -> Bool
+    ) async -> Bool {
+        let startGeneration = router.navigationGeneration
+        let startTab = router.selectedTab
+        let stillCurrent: @MainActor () -> Bool = {
+            !Task.isCancelled && router.navigationGeneration == startGeneration && router.selectedTab == startTab
+        }
+        guard await join(roomID, stillCurrent), stillCurrent() else { return false }
+        return await route(roomID)
+    }
+
+    private func routePendingWidget() {
+        shell.routePendingWidget(scenePhase: scenePhase)
+    }
+}
+
+/// The capture window's anchor. Its request lists the capture destinations,
+/// which are found among the joined rooms, so it is read here (S3) and not in
+/// `AppRoot.body`.
+private struct CaptureOverlayHost: View {
+    let model: LiveAppModel
+    let design: LiveDesign
+
+    var body: some View {
+        CaptureOverlayAnchor(request: request)
+    }
+
+    private var request: CaptureOverlayAnchor.Request? {
+        guard let controller = model.captureController else { return nil }
+        switch model.stage {
+        case .recoveryRequired, .unavailable:
+            return nil
+        default:
+            break
+        }
+        return .init(
+            state: controller.state,
+            attention: controller.attention,
+            revealToken: controller.revealToken,
+            controller: controller,
+            design: design,
+            destinations: model.captureDestinations,
+            selectedDestination: model.selectedCaptureDestination,
+            onSelectDestination: { [weak model] assistantUserID in
+                model?.selectCaptureDestination(assistantUserID)
+            },
+            onAllowMicrophone: { [weak model] attentionID in
+                await model?.allowCaptureMicrophoneInPlace(attentionID: attentionID)
+            },
+            onCompleteSetup: { [weak model] attentionID in
+                await model?.completeCaptureSetupInPlace(attentionID: attentionID) ?? false
+            },
+            onOpenVoiceCaptureSettings: { [weak model] in
+                model?.openVoiceCaptureSettings()
+            },
+            onOpenSystemSettings: {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+        )
+    }
+}
+
+/// Classifies the signed-in room list (S3). An invisible leaf, mounted beside
+/// the stage content whether or not the shell is: its body, not `AppRoot`'s,
+/// reads the rooms, and it shares the model's one build of them.
+private struct RoomClassificationObserver: View {
+    let shell: RootShell
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let scenePhase = scenePhase
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: shell.roomClassificationInput) {
+                shell.reconcileRoomClassification()
+                shell.validatePendingPush()
+                shell.routePendingWidget(scenePhase: scenePhase)
+                shell.attemptChatRestore()
+            }
+    }
+}
+
+/// The S2 signed-in shell. Each tab keeps an independent navigation path;
+/// Home still pushes S1's chat; Store and Workplace are distinct roots,
+/// while Account keeps its existing avatar-triggered sheet. Its body reads
+/// the router and a few model flags, never the room list (S3).
+private struct SignedInShell: View {
+    let shell: RootShell
+    let account: LiveAccountSummary
+
+    private var model: LiveAppModel { shell.model }
+    private var router: Router { shell.router }
+    private var design: LiveDesign { shell.design }
+    private var companyThreads: CompanyThreadsCoordinator { shell.companyThreads }
+
+    var body: some View {
+        RootTabsHost(shell: shell, account: account)
+            .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
+            .environment(\.protonTopUp, model.protonTopUp)
+            // W4-AK2: the place icon beside each assistant's name.
+            .environment(\.assistantPlaces, model.assistantPlaceReads)
+            .background { ShellRosterObserver(shell: shell) }
+            .onDisappear { shell.assistantActivity.stopAll() }
+            // The hold is bounded: past it the roster shows and the intent ends.
+            .task(id: router.chatRestoreIntent?.id) {
+                guard let intent = router.chatRestoreIntent else { return }
+                do { try await Task.sleep(for: Router.chatRestoreHold(for: intent.entry)) } catch { return }
+                router.endChatRestore(intent.id)
+                model.discardPreparedChatRestore(keeping: router.chatRestoreIntent?.id)
+            }
+            .onChange(of: router.homePath.count) { _, count in
+                if count == 0 { router.didPopHomeRoom() }
+            }
+            .onChange(of: router.teamSpacePath.count) { _, count in
+                if count == 0 { router.didPopTeamSpaceRoom() }
+            }
+            .onChange(of: router.homeRoomID) { _, roomID in
+                if roomID == nil, router.selectedTab == .home { model.closeConversation() }
+            }
+            .onChange(of: router.teamSpaceRoomID) { _, roomID in
+                if roomID == nil, router.selectedTab == .teamSpace {
+                    if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
+                    model.closeConversation()
+                }
+            }
+            // REL-B1: beta features turned off (another account, a /me answer)
+            // take an open company room off the screen and Team Space out of the
+            // bar; turned on, the tab returns on the next render.
+            .onChange(of: model.betaFeatures, initial: true) { _, _ in
+                let teamSpaceGate = shell.teamSpaceGate
+                if teamSpaceGate.closesOpenRoom(teamSpaceRoomID: router.teamSpaceRoomID) {
+                    if let roomID = router.teamSpaceRoomID, model.conversation?.roomID == roomID {
+                        model.closeConversation()
+                    }
+                    router.popTeamSpaceToRoot()
+                }
+                router.setTeamSpaceHidden(teamSpaceGate.isHidden)
+            }
+            .onChange(of: model.companyLeftToken) { _, _ in
+                if CompanyRoomRemovalFence.closes(
+                    openRoomID: router.teamSpaceRoomID,
+                    removedRoomIDs: model.companyLeftRooms
+                ) {
+                    router.popTeamSpaceToRoot()
+                }
+            }
+    }
+}
+
+/// The roster's side effects that must run whichever tab is selected (S3):
+/// assistant typing, a held notification, a pending chat restore, the share
+/// sheet's rooms and the notification extension's faces. An invisible leaf, so
+/// its body (not the shell's) re-runs when the rows change.
+private struct ShellRosterObserver: View {
+    let shell: RootShell
+
+    private var model: LiveAppModel { shell.model }
+    private var router: Router { shell.router }
+    private var design: LiveDesign { shell.design }
+
+    var body: some View {
+        let read = shell.home.value
+        let activityKey = shell.homeActivityKey(rows: read.home.rows)
+        let rooms = model.cachedProductRooms()
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: activityKey) {
+                guard !Task.isCancelled else { return }
+                shell.assistantActivity.watch(activityKey, session: model.liveMatrix)
+            }
+            .task(id: read.roster) {
+                shell.validatePendingPush()
+                shell.attemptChatRestore()
+            }
+            // A pending restore retries under the same intent ID whenever an
+            // input it reads changes.
+            .onChange(of: ChatRestoreSignals(
+                intentID: router.chatRestoreIntent?.id,
+                matrixReady: model.personalChatRestoreMatrixReady,
+                roomPublication: model.personalChatRestoreRoomPublication,
+                claimRevision: model.personalChatRestoreRevision,
+                hasAgentRoster: model.hasPersonalChatAgentRoster,
+                classificationRevision: model.companyWorkspace.classificationRevision,
+                preparedTimeline: model.preparedChatRestoreTimeline,
+                waiting: model.personalChatRestoreIsWaiting
+            ), initial: true) { _, _ in shell.attemptChatRestore() }
+            .onChange(of: [router.homeRoomID, router.teamSpaceRoomID].compactMap { $0 }
+                .filter { model.roomRouteIsUnavailable($0) }) { _, removed in
+                for roomID in removed { router.removeUnavailableRoom(roomID) }
+            }
+            .onChange(of: model.shareIntakeInput(rooms: rooms), initial: true) { _, input in
+                model.updateShareIntake(input)
+            }
+            // Communication notifications: what only the app knows about a room
+            // (assistant/app faces, Team Space names and logos) for the extension.
+            .task(id: NotificationRoomPublisher.input(ownUserID: model.notificationOwnUserID,
+                                                      rooms: rooms,
+                                                      workspace: model.companyWorkspace)) {
+                guard let input = NotificationRoomPublisher.input(ownUserID: model.notificationOwnUserID,
+                                                                  rooms: rooms,
+                                                                  workspace: model.companyWorkspace) else { return }
+                // Coalesce bursts of roster updates into one write.
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                await NotificationRoomPublisher.publish(input, design: design) { uri, side in
+                    await model.avatarThumbnail(uri: uri, pixelSide: side)
+                }
+            }
+    }
+}
+
+/// The tab bar (S3). Its body reads only what the bar itself shows: which tabs
+/// exist and Team Space's badge. Each tab's content is a host that reads the
+/// model in its own body.
+private struct RootTabsHost: View {
+    let shell: RootShell
+    let account: LiveAccountSummary
+
+    private var model: LiveAppModel { shell.model }
+    private var router: Router { shell.router }
+    private var design: LiveDesign { shell.design }
+
+    var body: some View {
+        RootTabs(
+            router: router,
+            design: design,
+            availability: PhoneTabAvailability(
+                drive: true,
+                teamSpace: model.companyWorkspace.isVisible
+            ),
+            badges: shell.tabBadges.value,
+            teamSpaceGate: shell.teamSpaceGate,
+            onVoiceCapture: { Task { await model.startVoiceCaptureFromHero() } }
+        ) {
+            HomeTabHost(shell: shell, account: account)
+        } drive: {
+            DriveScreen(design: design, router: router, model: model.drive)
+        } store: {
+            StoreTabHost(shell: shell)
+        } teamSpace: {
+            TeamSpaceTabHost(shell: shell)
+        } account: {
+            AccountSheetHost(shell: shell, account: account)
+        }
+    }
+}
+
+/// The Chats tab (S3): the roster's rows, their snapshot record and their
+/// preview subscriptions, read in this body.
+private struct HomeTabHost: View {
+    let shell: RootShell
+    let account: LiveAccountSummary
+    @Environment(\.colorScheme) private var scheme
+
+    private var model: LiveAppModel { shell.model }
+    private var router: Router { shell.router }
+    private var design: LiveDesign { shell.design }
+    private var listingHire: ListingHireFlow { shell.listingHire }
+    private var personHandles: PersonHandleLookup { shell.personHandles }
+
+    var body: some View {
+        let home = shell.home.value.home
+        let snapshotScope = model.chatListSnapshotScope
+        let accountPresentation = AccountSheetHost.accountPresentation(account, model: model, assistants: [])
+        HomeScreen(design: design, router: router,
+                   accountName: accountPresentation.name(unnamed: PeopleNameWords.unnamed),
+                   accountAvatarURL: accountPresentation.avatarURL,
+                   presentation: home,
+                   actions: homeActions,
+                   dismissPresentationRequest: shell.state.dismissChatPresentationRequest,
+                   onPresentationChanged: { active in
+                       if router.selectedTab == .home, router.homeRoomID == nil {
+                           router.presentationChanged(active)
+                       }
+                   })
+            .onChange(of: HomeSnapshotPublication(scope: snapshotScope,
+                                                  authoritative: model.chatListIsAuthoritative,
+                                                  rows: home.rows, appIconCount: home.appIconCount),
+                      initial: true) { _, publication in
+                model.recordChatListSnapshot(scope: publication.scope, rows: publication.rows, home: home)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let count = model.voiceCaptureSettings?.confirmations.count, count > 0 {
+                    Button(CaptureCopy(design: design).confirmBanner(count)) {
+                        router.presentSettings(.legacy("voiceCapture"))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(design.color("cell", scheme: scheme))
+                    .accessibilityIdentifier("capture.home.confirmations")
+                }
+            }
+            .onChange(of: HomeRosterSubscriptions(session: model.liveMatrix, rows: home.rows), initial: true) {
+                _, subscriptions in
+                subscriptions.session?.updateRosterSubscriptions(top: subscriptions.roomIDs)
+            }
+            .navigationDestination(for: String.self) { roomID in
+                LiveChatHost(shell: shell, roomID: roomID)
+                    .toolbarVisibility(.hidden, for: .tabBar)
+            }
+    }
+
+    private var homeActions: HomeActions {
+        var actions = HomeActions(
+            openRoom: { shell.requestRoomOpen($0) },
+            joinInvitation: { await shell.openRoomAndRoute($0) },
+            refresh: { await model.refreshProduct() },
+            rowsShown: {
+                Task { await model.chatListDidAppear() }
+            },
+            setAppIconBadge: { count in
+                try? await UNUserNotificationCenter.current().setBadgeCount(count)
+            },
+            loadMatrixThumbnail: { uri, pixelSide in
+                await model.avatarThumbnail(uri: uri, pixelSide: pixelSide)
+            },
+            answerNotificationPrompt: { allow in
+                Task { await model.answerNotificationPrompt(allow: allow) }
+            },
+            reauthenticateDomain: {
+                Task { await model.reauthenticateDomain() }
+            },
+            setUnread: { model.setRoomUnread($0, isUnread: $1) },
+            setPinned: { model.setRoomPinned($0, isPinned: $1) },
+            setMuted: { model.setRoomMuted($0, isMuted: $1) },
+            deleteAppRoom: { model.hideAppRoom($0) },
+            declineInvitation: { model.declineInvitation($0) },
+            addFriend: model.canAddFriend ? { handle in
+                await model.addFriend(handle)
+            } : nil,
+            peopleDiscovery: model.canAddFriend ? HomePeopleDiscoveryActions(
+                search: { await model.searchPeople($0) },
+                open: { await model.openPerson($0) },
+                loadMatrixThumbnail: { await model.avatarThumbnail(uri: $0, pixelSide: $1) },
+                // Desktop `directRoomWith`: a one-to-one room whose other
+                // member is that person (`memberUserIDs` leaves this account out).
+                directRoom: { userID in
+                    model.liveMatrix?.rooms.first {
+                        $0.isDirect && $0.memberCount <= 2 && $0.memberUserIDs == [userID]
+                    }?.roomID
+                },
+                handles: personHandles
+            ) : nil,
+            newGroup: model.canCreateGroup ? HomeGroupActions(
+                candidates: model.groupCandidates,
+                lookup: { handle in await model.lookupGroupPerson(handle) },
+                create: { name, members in await model.createGroup(name, selected: members) },
+                search: { await model.searchPeople($0) },
+                loadMatrixThumbnail: { await model.avatarThumbnail(uri: $0, pixelSide: $1) },
+                handles: personHandles
+            ) : nil,
+            newAssistant: model.canCreateAssistant ? HomeAssistantActions(
+                pending: model.hasPendingAssistantLifecycle,
+                create: { name in await model.createAssistant(name) },
+                names: model.assistantNames,
+                checkHandle: model.newAssistantHandleCheck,
+                followUp: { model.assistantCreateFollowUp(roomID: $0) },
+                listings: { await model.openAgentListings() },
+                hire: { await model.hireListing($0, name: $1, hireConfirmed: $2, account: $3) },
+                hireFlow: listingHire,
+                hireAccount: model.listingHireAccount,
+                appNames: model.appCatalogNames,
+                chatReady: { model.hiredAssistantChatReady($0) }
+            ) : nil,
+            founderDraft: shell.founderDraftActions(dismissAccountOnSent: false),
+            exitRoom: { model.exitRoom($0, $1) },
+            viewerIsFounder: model.isFounderAccount,
+            appInfo: { model.appCardPresentation(rowID: $0) }
+        )
+        // HC-7: the long-press's Low priority, Rename and Block.
+        actions.setLowPriority = { model.setRoomLowPriority($0, isLowPriority: $1) }
+        actions.rename = ChatRenameActions(request: { await model.renameRequest(roomID: $0) },
+                                           save: { await model.rename($0, to: $1) })
+        actions.handles = personHandles
+        actions.blockablePeer = { model.blockablePeer(roomID: $0) }
+        actions.blockedUserIDs = { await model.blockedUserIDs() }
+        actions.setBlocked = { await model.setIgnored(userID: $0, ignored: $1) }
+        // Messaging slice 2: the safe invite preview. Accept joins and waits
+        // for the joined room before routing/dismissing the sheet.
+        actions.invitePreview = HomeInvitePreviewActions(
+            load: { await model.invitePreview($0) },
+            accept: { await shell.acceptInviteAndRoute($0) },
+            decline: { await model.declineInvitationAndWait($0) },
+            declineAndBlock: { roomID, inviterID, onBlocked in
+                await model.declineInvitationAndWait(roomID, blocking: inviterID, onBlocked: onBlocked)
+            }
+        )
+        // Home search's Channels, Messages and Files (desktop roster global search).
+        if let matrix = model.liveMatrix {
+            actions.globalSearch = HomeGlobalSearchActions(
+                channels: model.homeSearchChannels(),
+                eligibility: model.homeSearchEligibility(),
+                search: { term, tab in
+                    guard model.liveMatrix === matrix else { return CompanySearchBatch() }
+                    return await model.homeCompanySearch(term, tab: tab)
+                },
+                open: { result, navigation, isCurrent in
+                    let eligible: HomeSearchSources.IsCurrent = {
+                        isCurrent() && model.liveMatrix === matrix && model.homeSearchEligibility().allows(result)
+                    }
+                    // ML3: placed at the exact event, as Team Space search does.
+                    return await HomeSearchRoute.open(
+                        result, workspace: model.companyWorkspace, router: router, navigation: navigation,
+                        isCurrent: eligible,
+                        confirm: { await model.openHomeSearchResult(result) },
+                        route: { roomID, company in
+                            await shell.routeRoom(roomID, requiringCompany: company,
+                                            message: ChatSearchEventTarget(roomID: roomID, eventID: result.eventID,
+                                                                           threadRootID: result.threadRootID),
+                                            isCurrent: eligible)
+                                == .opened
+                        })
+                })
+        }
+        // ML3 S1/S2 hook (`HomeSearchLive.swift`): personal and device-only
+        // message search, routed to the exact event.
+        actions.messageSearch = model.homeMessageSearchActions(router: router) { target, company, isCurrent in
+            await shell.routeRoom(target.roomID, requiringCompany: company, message: target, isCurrent: isCurrent) == .opened
+        }
+        // S9 Private at creation (ML5): hidden until this phone is ready.
+        if model.liveMatrix != nil {
+            actions.privateChat = PrivateChatActions(
+                readiness: { await model.privateChatReady() },
+                createDirect: { await model.createPrivateDirect($0) },
+                createGroup: { await model.createPrivateGroup($0, selected: $1, requestID: $2) })
+        }
+        return actions
+    }
+}
+
+/// The Store tab's content (S2a). Its body, not `AppRoot`'s, reads the Store
+/// presentation, so the catalog, wallet and app reads are tracked, and the
+/// shelf is built, only once the tab has been shown. It reads the model's one
+/// build of the rows itself (S3), so a shell pass no longer re-runs it.
+private struct StoreTabHost: View {
+    let shell: RootShell
+
+    private var model: LiveAppModel { shell.model }
+    private var router: Router { shell.router }
+    private var design: LiveDesign { shell.design }
+
+    var body: some View {
+        StoreScreen(
+            design: design,
+            store: model.storePresentation(rooms: model.cachedProductRooms()),
+            onRefresh: { await model.refreshProduct() },
+            onOpenRoom: { shell.routeFromRootDestination($0) },
+            onStartApp: { shell.startAppChat($0) },
+            commerce: model.storeCommerce,
+            shelfRequest: router.storeShelfRequest,
+            onShelfShown: { router.storeShelfShown() },
+            onOpenPurchased: { router.openStorePurchased() }
+        )
+    }
+}
+
+/// The Team Space tab (S3): the company workspace over the shared rows.
+private struct TeamSpaceTabHost: View {
+    let shell: RootShell
+
+    private var model: LiveAppModel { shell.model }
+    private var router: Router { shell.router }
+    private var design: LiveDesign { shell.design }
+    private var companyThreads: CompanyThreadsCoordinator { shell.companyThreads }
+
+    var body: some View {
+        let rooms = model.cachedProductRooms()
+        let companySignals = model.companyWorkspace.roomSignals(from: rooms)
+        let roomActivity = rooms.reduce(into: [String: Date]()) { result, room in
+            if let date = room.latestEventAt { result[room.id] = date }
+        }
+        let home = shell.home.value.home
+        TeamSpaceScreen(
+            design: design,
+            presentation: TeamSpacePresentation(
+                isLoading: model.companyWorkspace.phase == .idle
+                    || model.companyWorkspace.phase == .probing,
+                isUnavailable: model.companyWorkspace.phase == .unavailable,
+                invitations: model.companyWorkspace.invitationRows(),
+                workspace: model.companyWorkspace.activeCompanyID.flatMap {
+                    model.companyWorkspace.workspace(companyID: $0, signals: companySignals,
+                                                     activity: roomActivity,
+                                                     favourites: model.companyWorkspace.favouriteChannelRooms(
+                                                         from: rooms))
+                },
+                switcher: model.companyWorkspace.switcherEntries(signals: companySignals),
+                canCreate: model.companyWorkspace.canCreate,
+                appIconCount: home.appIconCount,
+                logos: model.companyWorkspace.logoURIs(from: rooms),
+                menu: model.companyWorkspace.menuAllowed(
+                    companyID: model.companyWorkspace.activeCompanyID,
+                    inviteAvailable: model.companyWorkspace.inviteAbilities(
+                        companyID: model.companyWorkspace.activeCompanyID).invite),
+                viewerRole: model.companyWorkspace.activeCompanyID.flatMap {
+                    model.companyWorkspace.viewerRole(companyID: $0)
+                },
+                inviteAbilities: model.companyWorkspace.inviteAbilities(
+                    companyID: model.companyWorkspace.activeCompanyID),
+                canCreateChannel: model.companyWorkspace.channelCreationAllowed(
+                    companyID: model.companyWorkspace.activeCompanyID),
+                sectionsChannels: model.companyWorkspace.teamSpaceProfile.channels,
+                boardLinkRequest: model.companyWorkspace.boardLinkRequest,
+                activeRoomID: router.teamSpaceRoomID,
+                settingsRequest: router.teamSpaceSettingsRequest
+            ),
+            actions: TeamSpaceActions(
+                refresh: { await model.refreshCompanyWorkspace() },
+                selectCompany: { model.companyWorkspace.selectCompany($0) },
+                openRoom: { roomID in
+                    if case let .privateCos(companyID) = model.companyWorkspace.roomClassification(roomID) {
+                        guard model.companyWorkspace.activeCompanyID == companyID else { return }
+                        shell.requestRoomOpen(roomID, requiringCompany: companyID)
+                    } else {
+                        shell.routeFromRootDestination(roomID)
+                    }
+                },
+                acceptInvitation: { invitationID in
+                    guard let roomID = await model.companyWorkspace.accept(
+                        invitationID: invitationID
+                    ) else { return false }
+                    return await shell.openRoomAndRoute(roomID)
+                },
+                declineInvitation: { model.companyWorkspace.declineInvitation($0) },
+                leave: { await model.companyWorkspace.leave(companyID: $0) },
+                setMuted: { model.setRoomMuted($0, isMuted: $1) },
+                createCompany: { await shell.createCompany(named: $0) },
+                createNameEdited: { model.companyWorkspace.abandonPendingCreate() },
+                setAppIconBadge: { count in
+                    try? await UNUserNotificationCenter.current().setBadgeCount(count)
+                },
+                conversations: conversationListActions,
+                loadMatrixThumbnail: { uri, side in
+                    await model.avatarThumbnail(uri: uri, pixelSide: side)
+                },
+                directMessages: directMessagesActions,
+                loadActivity: { await model.companyActivity(companyID: $0) },
+                loadSavedPointers: { await model.companySavedPointers() },
+                loadSavedRows: { await model.companySavedRows($0) },
+                invites: companyInviteActions,
+                clearBoardLink: { model.companyWorkspace.clearBoardLink($0) },
+                threads: CompanyThreadsActions(
+                    load: { await model.companyThreadRows(companyID: $0) },
+                    follow: { thread, followed in
+                        await model.setCompanyThreadFollow(roomID: thread.roomID, rootID: thread.root.eventID,
+                                                           followed: followed)
+                    },
+                    markRead: { await model.readCompanyThread($0) },
+                    open: { roomID, rootID in
+                        // Desktop `onOpenCompanyThread`: the room opens with its thread on top.
+                        companyThreads.pending = CompanyThreadRoute(roomID: roomID, rootID: rootID)
+                        shell.routeFromRootDestination(roomID)
+                    }),
+                messageSearch: model.liveMatrix == nil ? nil : TeamSpaceMessageSearchActions(
+                    search: { await model.teamSpaceCompanySearch(companyID: $0, term: $1, continuation: $2) },
+                    eligibility: { _ in model.homeSearchEligibility() },
+                    open: { await shell.openTeamSpaceSearchResult($0) },
+                    observeMembership: { rooms, onChange in
+                        model.liveMatrix?.observeCompanySearchMembership(rooms, onChange: onChange)
+                    }),
+                openChannel: { roomID, companyID in await shell.openTeamSpaceChannel(roomID, companyID: companyID) },
+                settingsRequestShown: { router.teamSpaceSettingsShown($0) },
+                channelAdmission: model.companyWorkspace.channelListHooks
+            )
+        )
+        .navigationDestination(for: String.self) { roomID in
+            LiveChatHost(shell: shell, roomID: roomID)
+                .toolbarVisibility(.hidden, for: .tabBar)
+        }
+    }
+
+    /// TS-11/TS-13: the invite sheet, invite links, join with a link and channel create.
+    private var companyInviteActions: CompanyInviteActions {
+        let company = model.companyWorkspace
+        return CompanyInviteActions(
+            standing: { company.inviteStanding(companyID: $0, handle: $1) },
+            invite: { await company.invite(companyID: $0, handle: $1) },
+            loadLinks: { await company.inviteLinks(companyID: $0) },
+            createLink: { await company.createInviteLink(companyID: $0) },
+            revokeLink: { await company.revokeInviteLink(companyID: $0, linkID: $1) },
+            preview: { await company.previewInviteLink($0) },
+            redeem: { await company.redeemInviteLink($0, requestID: $1, preview: $2) },
+            createChannel: { await company.createChannel(companyID: $0, named: $1) },
+            inviteEmail: { await company.inviteByEmail(companyID: $0, email: $1) },
+            offersDirectory: { company.offersDirectoryInvitations(companyID: $0) },
+            searchPeople: { await model.searchPeople($0) },
+            inviteMatrixUser: { await company.invite(companyID: $0, matrixUserID: $1) })
+    }
+
+    /// Direct messages on the Workplace list. Every call goes to the company
+    /// authority through the model's conversation store.
+    private var conversationListActions: ConversationListActions {
+        let store = model.companyWorkspace.conversations
+        return ConversationListActions(
+            people: { model.companyWorkspace.conversationPeople(companyID: $0) },
+            start: { companyID, others in
+                await model.companyWorkspace.startConversation(companyID: companyID, others: others)
+            },
+            open: { companyID, item in
+                // The company is the one the person tapped in; every await below can outlive it.
+                guard model.companyWorkspace.activeCompanyID == companyID else { return }
+                // A hidden conversation is shown again by opening it.
+                await store.prepareToOpen(companyID: companyID, conversationID: item.id)
+                guard let roomID = item.row.roomID else { return }
+                _ = await shell.openRoomAndRoute(roomID, requiringCompany: companyID)
+            },
+            hide: { companyID, conversationID, hidden in
+                _ = await store.setHidden(companyID: companyID, conversationID: conversationID, hidden: hidden)
+            },
+            routeToRoom: { companyID, roomID in shell.requestRoomOpen(roomID, requiringCompany: companyID) })
+    }
+
+    /// "You" and the Chief of Staff in Direct messages. Each is fenced to the company tapped in.
+    private var directMessagesActions: DirectMessagesActions {
+        DirectMessagesActions(
+            openNotes: { companyID in
+                guard model.companyWorkspace.activeCompanyID == companyID,
+                      let roomID = await model.companyNotesSelfRoom(companyID: companyID) else { return false }
+                return await shell.openRoomAndRoute(roomID, requiringCompany: companyID)
+            },
+            openChiefOfStaff: { companyID in
+                guard model.companyWorkspace.activeCompanyID == companyID,
+                      let roomID = await model.companyWorkspace.privateCosRoomToOpen(companyID: companyID)
+                else { return false }
+                return await shell.openRoomAndRoute(roomID, requiringCompany: companyID)
+            },
+            retryChiefOfStaff: { companyID in
+                await model.companyWorkspace.retryPrivateCos(companyID: companyID)
+            })
+    }
+}
+
+/// The Account sheet's content (S2a): Settings reads the Store presentation,
+/// and since S3 everything else it shows, only while the sheet is up.
+private struct AccountSheetHost: View {
+    let shell: RootShell
+    let account: LiveAccountSummary
+
+    private var model: LiveAppModel { shell.model }
+    private var router: Router { shell.router }
+    private var design: LiveDesign { shell.design }
+    private var reporting: LiveReporting { .shared }
+
+    var body: some View {
+        let rooms = model.cachedProductRooms()
+        let home = shell.home.value.home
+        let companySignals = model.companyWorkspace.roomSignals(from: rooms)
+        let teamSpaceGate = shell.teamSpaceGate
+        // Settings > Assistants lists the assistants Home lists, in Home's order.
+        let accountPresentation = Self.accountPresentation(
+            account, model: model,
+            assistants: AccountAssistantRoster.summaries(
+                readyRoomIDs: home.rows.filter(\.kind.isAssistant).map(\.roomID),
+                rooms: rooms,
+                titles: model.assistantTitles,
+                cached: model.assistantDisplayRoster.entry?.value ?? []
+            )
+        )
+        AccountScreen(design: design,
+                      presentation: accountPresentation,
+                      actions: accountActions,
+                      store: model.storePresentation(rooms: rooms),
+                      storeCommerce: model.storeCommerce,
+                      refreshStore: { await model.refreshProduct() },
+                      openStoreRoom: { roomID in
+                          router.dismissAccount()
+                          shell.requestRoomOpen(roomID)
+                      },
+                      shareActivity: model.shareActivity,
+                      setShareActivity: { await model.setShareActivity($0) },
+                      crashReportsEnabled: reporting.crashReportsEnabled,
+                      setCrashReportsEnabled: { reporting.setCrashReportsEnabled($0) },
+                      usageDataEnabled: reporting.usageDataEnabled,
+                      setUsageDataEnabled: { reporting.setUsageDataEnabled($0) },
+                      founderContactAvailable: model.founderContactAvailable,
+                      founderContactTitle: model.founderContactTitle,
+                      founderDraft: shell.founderDraftActions(dismissAccountOnSent: true),
+                      contactFounder: { await model.contactFounder() },
+                      openFounderRoom: { roomID in
+                          router.dismissAccount()
+                          shell.requestRoomOpen(roomID)
+                      },
+                      assistantCard: { assistant in
+                          // The chat's own assistant card, with the same
+                          // per-assistant actions the chat info sheet gives it.
+                          AnyView(AssistantCard(
+                              design: design,
+                              identity: AssistantCardIdentity(
+                                  roomID: assistant.roomID,
+                                  name: assistant.name,
+                                  title: assistant.title,
+                                  botHandle: assistant.botHandle,
+                                  isPrimary: assistant.isPrimary,
+                                  avatar: assistant.avatarURL.map {
+                                      .photo(url: $0, fallback: assistant.name)
+                                  },
+                                  matrixAvatarURI: assistant.matrixAvatarURL,
+                                  avatarSHA256: assistant.avatarSHA256
+                              ),
+                              entry: .settingsRoster,
+                              definition: model.assistantDefinitionActions(roomID: assistant.roomID),
+                              models: model.assistantModelActions(roomID: assistant.roomID),
+                              home: model.assistantHomeActions(roomID: assistant.roomID),
+                              modelDestinations: model.assistantModelDestinationActions(roomID: assistant.roomID),
+                              avatar: model.assistantAvatarActions(roomID: assistant.roomID),
+                              routines: model.assistantRoutineActions(roomID: assistant.roomID),
+                              loadMatrixThumbnail: { uri, side in
+                                  await model.avatarThumbnail(uri: uri, pixelSide: side)
+                              },
+                              onMessage: {
+                                  router.dismissAccount()
+                                  shell.requestRoomOpen(assistant.roomID)
+                              },
+                              onOpenStore: { shelf in
+                                  router.dismissAccount()
+                                  router.openStore(shelf: shelf)
+                              },
+                              handles: model.assistantHandleActions(roomID: assistant.roomID),
+                              retire: model.assistantRetireActions(roomID: assistant.roomID),
+                              onRetired: { router.dismissAccount() }
+                          ))
+                      },
+                      route: router.settingsRoute,
+                      routeGeneration: router.settingsRouteGeneration,
+                      // Settings › Chat: Home's own muted rows, opened by
+                      // normal room routing once Settings closes.
+                      mutedChats: AccountMutedChat.from(home.rows),
+                      openRoom: { roomID in
+                          router.dismissAccount()
+                          shell.requestRoomOpen(roomID)
+                      },
+                      teamSpace: AccountTeamSpaceSummary.make(
+                          companyName: model.companyWorkspace.switcherEntries(signals: companySignals)
+                              .first(where: \.isActive)?.title,
+                          menu: model.companyWorkspace.menuAllowed(
+                              companyID: model.companyWorkspace.activeCompanyID))
+                          .gated(by: teamSpaceGate),
+                      // The hand-off is bound to the company the section shows.
+                      openTeamSpace: { tab in
+                          router.openTeamSpaceSettings(tab, companyID: model.companyWorkspace.activeCompanyID)
+                      },
+                      openStorePurchased: StoreScreen.showsPurchasedEntry(model.storeCommerce)
+                          ? { router.openStorePurchasedFromSettings() } : nil)
+    }
+
+    /// Home draws the account's name and photo from the same value.
+    static func accountPresentation(_ account: LiveAccountSummary, model: LiveAppModel,
+                                    assistants: [AccountAssistantSummary]) -> AccountPresentation {
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
+        return AccountPresentation(
+            matrixUserID: account.matrixUserID,
+            displayName: account.displayName,
+            offersHistoryRecovery: model.offersHistoryRecovery,
+            holdsRecoveryKey: model.holdsRecoveryKey,
+            recoveryKeySavedOnThisPhone: model.recoveryKeySavedOnThisPhone,
+            signOutInProgress: model.signOutInProgress,
+            signOutFailureToken: model.signOutFailureToken,
+            version: build.isEmpty ? version : version + " (" + build + ")",
+            assistants: assistants,
+            founderContactAvailable: model.founderContactAvailable,
+            founderContactTitle: model.founderContactTitle,
+            avatarURL: account.avatarURL,
+            connection: model.accountConnection,
+            // The owner's own @handle (desktop account menu and settings).
+            directoryHandle: model.ownHandle,
+            recoveryStatus: model.accountRecoveryStatus
+        )
+    }
+
+    private var accountActions: AccountActions {
+        AccountActions(
+            readNotificationState: {
+                let settings = await UNUserNotificationCenter.current().notificationSettings()
+                return Self.notificationState(settings.authorizationStatus)
+            },
+            requestNotifications: {
+                _ = try? await UNUserNotificationCenter.current()
+                    .requestAuthorization(options: [.alert, .badge, .sound])
+                let settings = await UNUserNotificationCenter.current().notificationSettings()
+                if settings.authorizationStatus == .authorized
+                    || settings.authorizationStatus == .provisional
+                    || settings.authorizationStatus == .ephemeral {
+                    UIApplication.shared.registerForRemoteNotifications()
+                }
+                return Self.notificationState(settings.authorizationStatus)
+            },
+            openNotificationSettings: {
+                UIApplication.shared.open(URL(string: UIApplication.openNotificationSettingsURLString)!)
+            },
+            openAppSettings: {
+                UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+            },
+            loadRecoveryKey: {
+                model.currentRecoveryKey().map(RecoveryKeyLoadResult.value) ?? .unavailable
+            },
+            markRecoveryKeySaved: { model.markRecoveryKeySaved() },
+            restoreMessages: { await model.restoreMessages(using: $0) },
+            signOut: { await model.signOut(confirmedRecoverySaved: $0, allowUnfinishedRecovery: $1) },
+            openWebPage: { shell.legalLinks.open($0.absoluteString) },
+            saveProfileName: { await model.saveProfileName($0) },
+            saveProfilePhoto: { await model.saveProfilePhoto($0) },
+            loadAvatarThumbnail: { uri, pixelSide in
+                await model.avatarThumbnail(uri: uri, pixelSide: pixelSide)
+            },
+            ignoredPeople: { await model.ignoredPeople() },
+            setIgnored: { await model.setIgnored(userID: $0, ignored: $1) },
+            loadDevices: { await model.ownDevices() },
+            deviceSignOutURL: { await model.deviceSignOutURL(deviceID: $0) },
+            phoneApprovals: model.phoneApprovals,
+            accountConnections: model.accountConnectionsActions(),
+            security: shell.securityActions,
+            signOutKeepingRecovery: { await model.signOutKeepingRecovery($0) },
+            aiProviderConsent: AccountAIProviderConsent(
+                allowed: AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent),
+                set: { model.setAIProviderConsent($0 ? .allowed : .declined) }),
+            accountDeletion: AccountDeletionActions(
+                makeService: { model.accountDeletionService() },
+                // The server ended every session at acceptance; the recovery
+                // key belongs to an account that is going away.
+                signOut: { await model.signOutAfterAccountDeletion() },
+                open: { UIApplication.shared.open($0) },
+                onAccepted: { model.fenceCaptureAccessForRevokedOrDeletedAccount() })
+        )
+    }
+
+    private static func notificationState(_ status: UNAuthorizationStatus) -> AccountNotificationState {
+        switch status {
+        case .authorized, .provisional, .ephemeral: .on
+        case .denied: .off
+        case .notDetermined: .notDetermined
+        @unknown default: .unknown
+        }
+    }
+}
+
+/// The pushed chat (B31): `ChatScreen` on the open chat's own store, with
+/// the system navigation bar (back button and edge swipe). Popping it
+/// closes the chat when Router observes the pop.
+///
+/// S3: a view of its own, so the chat is no longer rebuilt by a root pass.
+/// Its body still reads the room list (the info sheet, the header seed and
+/// the assistant's bundles all look the room up), so a room-list publication
+/// re-runs this body, and `ChatScreen` with it, but nothing above it.
+private struct LiveChatHost: View {
+    let shell: RootShell
+    let roomID: String
+    @Environment(\.colorScheme) private var scheme
+
+    private var model: LiveAppModel { shell.model }
+    private var router: Router { shell.router }
+    private var design: LiveDesign { shell.design }
+    private var companyThreads: CompanyThreadsCoordinator { shell.companyThreads }
+    private var groupThreads: GroupThreadsCoordinator { shell.groupThreads }
+    private var personHandles: PersonHandleLookup { shell.personHandles }
+    private var teamSpaceGate: TeamSpaceBetaGate { shell.teamSpaceGate }
+
+    @ViewBuilder var body: some View {
+        if let store = model.conversation, store.roomID == roomID {
+            ChatScreen(
+                store: store, design: design, avatar: model.conversationAvatar,
+                info: model.chatInfoPresentation(roomID: roomID),
+                infoActions: ChatInfoActions(
+                    setPinned: { model.setRoomPinned($0, isPinned: $1) },
+                    setMuted: { model.setRoomMuted($0, isMuted: $1) },
+                    deleteAppRoom: { roomID in
+                        model.hideAppRoom(roomID)
+                        router.popHomeToRoot()
+                    },
+                    leaveCompany: { companyID in
+                        Task { await model.companyWorkspace.leave(companyID: companyID) }
+                    },
+                    assistantDefinition: model.assistantDefinitionActions(roomID: roomID),
+                    assistantModels: model.assistantModelActions(roomID: roomID),
+                    assistantModelDestinations: model.assistantModelDestinationActions(roomID: roomID),
+                    assistantHome: model.assistantHomeActions(roomID: roomID),
+                    assistantAvatar: model.assistantAvatarActions(roomID: roomID),
+                    assistantPresentation: model.assistantPresentationActions(roomID: roomID),
+                    assistantRoutines: model.assistantRoutineActions(roomID: roomID),
+                    assistantHandles: model.assistantHandleActions(roomID: roomID),
+                    assistantRetire: model.assistantRetireActions(roomID: roomID),
+                    onAssistantRetired: { router.popHomeToRoot() },
+                    openStore: { router.openStore(shelf: $0) },
+                    // The Chief of Staff and "You" offer no Delete chat, Leave or Ignore (lane 2 D5).
+                    exitRoom: model.offersPersonalExits(roomID: roomID) ? { roomID, action in
+                        model.exitRoom(roomID, action)
+                        router.popHomeToRoot()
+                    } : nil,
+                    setIgnored: model.offersPersonalExits(roomID: roomID)
+                        ? { await model.setIgnored(userID: $0, ignored: $1) } : nil,
+                    viewerIsFounder: model.isFounderAccount,
+                    setLowPriority: { model.setRoomLowPriority($0, isLowPriority: $1) },
+                    loadDetails: { await model.chatPanelDetails(roomID: $0) },
+                    moderateMember: { await model.moderateMember(roomID: $0, userID: $1, action: $2) },
+                    assistantTurnStop: model.assistantTurnStopActions(roomID: roomID),
+                    sharedCollections: model.sharedCollectionsOpener(roomID: roomID),
+                    companyChannel: CompanyChannelActions(
+                        loadFacts: { await model.companyChannelFacts(roomID: $0) },
+                        loadPinned: { await model.companyPinnedRows(roomID: $0) },
+                        // Wave 1: the channel's admission controls; leaving closes the channel.
+                        admission: model.companyWorkspace.channelHooks(
+                            roomID: roomID,
+                            openRoom: { shell.routeFromRootDestination($0) },
+                            onExit: { router.popHomeToRoot() })),
+                    appPanel: model.appPanelActions(roomID: roomID),
+                    agentDesk: model.agentDeskActions(roomID: roomID),
+                    // HC-7: Rename from the panel (desktop conversation menu).
+                    rename: model.offersPersonalExits(roomID: roomID)
+                        ? ChatRenameActions(request: { await model.renameRequest(roomID: $0) },
+                                            save: { await model.rename($0, to: $1) }) : nil,
+                    // S3: the four-choice room notification menu.
+                    notifications: model.chatNotificationActions,
+                    handles: personHandles,
+                    groupThreads: groupThreads.panelThreads(roomID: roomID),
+                    roomPins: groupThreads.panelPins(roomID: roomID)
+                ),
+                appBot: model.appBotPresentation(roomID: roomID),
+                loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },
+                appBotComposerReadKey: model.appComposerReadKey(roomID: roomID),
+                appBotCatalog: model.appBotCatalogPresentation(),
+                appBotChatChips: model.appBotChatChipsContext(roomID: roomID),
+                onOpenAppBot: { router.open(app: $0) },
+                // A first-party board link stays in Atum (desktop `openMatrixMarkdownLink`):
+                // Team space → that company → Board, and the card.
+                onOpenCompanyBoard: { target in
+                    // REL-B1: without beta features Team Space is hidden, so a board
+                    // link opens nothing and no board request waits for a later account.
+                    guard !teamSpaceGate.isHidden else { return }
+                    if model.companyWorkspace.requestBoardLink(target) {
+                        router.showTeamSpaceRoot()
+                    }
+                },
+                onBeginAppBotSetup: model.beginAppOnboarding,
+                onOpenAppBotRoute: model.openAppRoute,
+                onOpenAppBotRouteWithStartParam: { model.openAppRoute($0, routeID: $1, startParam: $2) },
+                onOpenAppBotTerms: model.openAppTerms,
+                appOnboardingPresented: model.appOnboarding != nil,
+                mediaAccess: .live { [model] in model },
+                voiceNotes: ChatVoiceNotes(available: { model.admitsVoiceNotes(for: $0) },
+                                           engine: { model.voiceNoteEngine(for: $0) }),
+                loadMatrixThumbnail: { uri, pixelSide in
+                    await model.avatarThumbnail(uri: uri, pixelSide: pixelSide)
+                },
+                firstRunContext: model.firstRunContext(roomID: roomID),
+                founderIntro: model.founderIntroPresentation(roomID: roomID),
+                companyNotice: model.companyChatNotice(roomID: roomID),
+                conversationChat: model.conversationChat(roomID: roomID),
+                conversationActions: conversationChatActions,
+                dismissPresentationRequest: shell.state.dismissChatPresentationRequest,
+                onPresentationChanged: { active in
+                    if router.activeRoomID == roomID { router.presentationChanged(active) }
+                },
+                openThreads: model.offersCompanyThreads(roomID: roomID)
+                    ? { rootID in companyThreads.open(roomID: roomID, rootID: rootID) }
+                    : groupThreads.panelThreads(roomID: roomID) == nil ? nil : { rootID in
+                        groupThreads.open(rootID.map { .thread(roomID: roomID, rootID: $0, focusEventID: nil) }
+                            ?? .list(roomID: roomID))
+                    },
+                threadPanelPresented: companyThreads.panel?.roomID == roomID,
+                lookActions: model.chatLookActions(roomID: roomID),
+                agentScreen: model.agentScreenEntry(roomID: roomID),
+                headerSeed: model.chatHeaderSeed(roomID: roomID),
+                transcriptAvailability: store.initialTimelineState == .unavailable ? .unavailable : .automatic,
+                // REL-B2: any chat an assistant reads (its own chat, a group
+                // or team room with an assistant member) asks before anything
+                // reaches it.
+                aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext)
+                    ? { model.setAIProviderConsent(.allowed) } : nil,
+                macPairingPresence: model.macPairingPresence
+            )
+            .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
+                                             roomID: roomID))
+            .modifier(GroupThreadsHost(model: model, design: design, coordinator: groupThreads, roomID: roomID))
+            // Chat parity ML6: Forward, link cards and the room-upgrade band.
+            .modifier(ChatActionsHost(model: model, design: design, roomID: roomID,
+                                      openRoom: { await shell.openRoomAndRoute($0) }))
+            .task(id: model.privateCosTurnKey(roomID: roomID)) {
+                await model.refreshPrivateCosTurnPresentation(roomID: roomID)
+            }
+        } else if let opening = model.appBotRoomOpening, opening.roomID == roomID {
+            AppBotRoomOpeningView(opening: opening, design: design) {
+                model.retryAppBotJoin(roomID: roomID)
+            }
+        } else {
+            design.color("ground", scheme: scheme).ignoresSafeArea()
+        }
+    }
+
+    /// Add people and Hide from inside an open conversation.
+    private var conversationChatActions: ConversationChatActions {
+        let store = model.companyWorkspace.conversations
+        return ConversationChatActions(
+            people: { companyID, kept in model.companyWorkspace.conversationPeople(companyID: companyID, excluding: kept) },
+            addPeople: { companyID, sourceID, others in
+                await model.companyWorkspace.addConversationPeople(
+                    companyID: companyID, sourceConversationID: sourceID, others: others)
+            },
+            convert: { companyID, conversationID, memberRef, name in
+                await model.companyWorkspace.convertGroupConversation(
+                    companyID: companyID, conversationID: conversationID, memberRef: memberRef, name: name)
+            },
+            hide: { companyID, conversationID in
+                if await store.setHidden(companyID: companyID, conversationID: conversationID, hidden: true),
+                   model.companyWorkspace.activeCompanyID == companyID {
+                    router.popTeamSpaceToRoot()
+                }
+            },
+            routeToRoom: { companyID, roomID in shell.requestRoomOpen(roomID, requiringCompany: companyID) })
+    }
 }
 
 /// Single presentation state machine for the scene-local capture window.

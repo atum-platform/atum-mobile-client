@@ -1342,18 +1342,81 @@ final class S2StateTests: XCTestCase {
         let initial = try await controller.apply([.reset(["a", "b"])])
         XCTAssertEqual(initial?.entries.map(\.roomID), ["a", "b"])
         XCTAssertEqual(initial?.entries.map(\.value), ["A", "B"])
+        // M-C4: one batch reads its rooms side by side, so only the set of
+        // reads is fixed; the publication's order is asserted above.
         let initialReads = await recorder.values()
-        XCTAssertEqual(initialReads, ["a", "b"])
+        XCTAssertEqual(initialReads.sorted(), ["a", "b"])
 
         let changed = try await controller.apply([.set(index: 1, roomID: "c")])
         XCTAssertEqual(changed?.entries.map(\.roomID), ["a", "c"])
         let changedReads = await recorder.values()
-        XCTAssertEqual(changedReads, ["a", "b", "c"])
+        XCTAssertEqual(changedReads.sorted(), ["a", "b", "c"])
 
         let removed = try await controller.apply([.remove(index: 0)])
         XCTAssertEqual(removed?.entries.map(\.roomID), ["c"])
         let removedReads = await recorder.values()
-        XCTAssertEqual(removedReads, ["a", "b", "c"])
+        XCTAssertEqual(removedReads.sorted(), ["a", "b", "c"])
+    }
+
+    /// M-C4: rooms read side by side still publish in the list's order, with
+    /// each value in its own room's slot, whichever read finishes first.
+    func testRoomListControllerKeepsListOrderWhenLaterRoomsFinishFirst() async throws {
+        let ids = (0..<20).map { "room-\($0)" }
+        let controller = RoomListController<String> { roomID in
+            // The first rooms take longest.
+            let index = ids.firstIndex(of: roomID) ?? 0
+            try? await Task.sleep(for: .milliseconds(UInt64(ids.count - index)))
+            return index.isMultiple(of: 7) ? nil : roomID.uppercased()
+        }
+
+        let publication = try await controller.apply([.reset(ids)])
+        let expected = ids.enumerated().filter { !$0.offset.isMultiple(of: 7) }.map(\.element)
+        XCTAssertEqual(publication?.entries.map(\.roomID), expected)
+        XCTAssertEqual(publication?.entries.map(\.value), expected.map { $0.uppercased() })
+    }
+
+    /// M-C4: a batch never reads more rooms at once than the controller's limit.
+    func testRoomListControllerReadsAtMostItsLimitAtOnce() async throws {
+        let meter = RoomReadMeter()
+        let controller = RoomListController<String> { roomID in
+            await meter.enter()
+            try? await Task.sleep(for: .milliseconds(5))
+            await meter.leave()
+            return roomID
+        }
+        let ids = (0..<40).map { "room-\($0)" }
+
+        let publication = try await controller.apply([.reset(ids)])
+        XCTAssertEqual(publication?.entries.map(\.roomID), ids)
+        let peak = await meter.peak
+        XCTAssertLessThanOrEqual(peak, RoomListController<String>.readConcurrency)
+        XCTAssertGreaterThan(peak, 1, "the batch was read one room at a time")
+    }
+
+    /// M-C4: the generation guard still holds with several reads in flight. A
+    /// newer batch owns the publication; the overtaken batch publishes nothing
+    /// and its late values never replace the newer ones.
+    func testNewerBatchOwnsThePublicationWhileSeveralReadsAreInFlight() async throws {
+        let reader = HeldRoomReader()
+        let controller = RoomListController<String> { roomID in
+            await reader.read(roomID)
+        }
+        let staleTask = Task { try await controller.apply([.reset(["a", "b", "c"])]) }
+        await reader.waitUntilHeld(3)
+
+        await reader.stopHolding(answering: "new")
+        let current = try await controller.apply([.reset(["c", "a"])])
+        XCTAssertEqual(current?.entries.map(\.roomID), ["c", "a"])
+        XCTAssertEqual(current?.entries.map(\.value), ["new:c", "new:a"])
+
+        await reader.releaseHeld(answering: "old")
+        let stale = try await staleTask.value
+        XCTAssertNil(stale)
+
+        // The next publication still carries the newer batch's values.
+        let next = try await controller.apply([.pushBack("d")])
+        XCTAssertEqual(next?.entries.map(\.roomID), ["c", "a", "d"])
+        XCTAssertEqual(next?.entries.map(\.value), ["new:c", "new:a", "new:d"])
     }
 
     func testRoomListControllerDropsAStaleSuspendedRead() async throws {
@@ -2318,6 +2381,44 @@ private actor RoomReadRecorder {
 
     func read(_ roomID: String) { roomIDs.append(roomID) }
     func values() -> [String] { roomIDs }
+}
+
+/// How many room reads are in flight, and the most there ever were.
+private actor RoomReadMeter {
+    private var inFlight = 0
+    private(set) var peak = 0
+
+    func enter() {
+        inFlight += 1
+        peak = max(peak, inFlight)
+    }
+
+    func leave() { inFlight -= 1 }
+}
+
+/// Holds every read until the test releases it, then answers at once.
+private actor HeldRoomReader {
+    private var held = [(roomID: String, continuation: CheckedContinuation<String, Never>)]()
+    private var answer: String?
+
+    func read(_ roomID: String) async -> String? {
+        if let answer { return answer + ":" + roomID }
+        let prefix = await withCheckedContinuation { held.append((roomID, $0)) }
+        return prefix + ":" + roomID
+    }
+
+    func waitUntilHeld(_ count: Int) async {
+        while held.count < count { await Task.yield() }
+    }
+
+    /// Later reads answer at once; the held ones stay held.
+    func stopHolding(answering answer: String) { self.answer = answer }
+
+    func releaseHeld(answering answer: String) {
+        let waiting = held
+        held = []
+        for read in waiting { read.continuation.resume(returning: answer) }
+    }
 }
 
 private actor SuspendedRoomReader {
