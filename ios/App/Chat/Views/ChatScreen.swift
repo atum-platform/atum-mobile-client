@@ -164,10 +164,6 @@ struct ChatScreen: View {
             || composerModelPresented
             || appBotPresenter.covers || appOnboardingPresented || mediaPresenter.covers
             || threadPanelPresented || agentScreenPresented || macCompanionSharePresented
-        let appBotProjection = AppBotNoticeProjectionInput(rows: store.snapshot.rows,
-                                                           catalog: appBotCatalog,
-                                                           roomID: store.roomID,
-                                                           roomIsEncrypted: store.roomIsEncrypted)
         let members = Dictionary(uniqueKeysWithValues: (info?.members ?? []).map { ($0.userID, $0) })
         let header = headerIdentity
         let roomFace = ChatFace.room(header == nil ? avatar : header?.avatar,
@@ -184,7 +180,7 @@ struct ChatScreen: View {
             .modifier(ChatLookScope(look: look))
             .overlay {
                 Group {
-                if Self.isEmptyChat(rows: store.snapshot.rows, pagination: store.pagination) {
+                if store.isEmptyChat {
                     if let founderIntro {
                         FounderIntroCard(presentation: founderIntro, design: design)
                     } else if let firstRunContext {
@@ -371,7 +367,7 @@ struct ChatScreen: View {
                          || thread?.flatRuns == true)
             // W4-AG2: Watch on the working line, and the agent's Screen.
             .modifier(AgentScreenHost(entry: agentScreen, design: design, name: info?.title ?? store.title,
-                                      working: Self.agentWorking(store.snapshot.rows),
+                                      working: store.agentWorking,
                                       presented: $agentScreenPresented))
             .messageActionSheets(presenter, design: design, actions: actions)
             .atumSheet(isPresented: $addPeoplePresented) {
@@ -434,12 +430,12 @@ struct ChatScreen: View {
                 guard appBotComposerReadKey?.startsRead == true else { return }
                 await loadAppBotComposerActions?()
             }
-            .task(id: appBotProjection) {
-                let projected = await Task.detached(priority: .userInitiated) {
-                    AppBotNoticeProjection.displays(appBotProjection)
-                }.value
-                guard !Task.isCancelled else { return }
-                appBotNoticeDisplays = projected
+            // The rows' watchers live in invisible leaves, so a streaming
+            // token never re-runs this body: the app-bot notices only where a
+            // catalog app can post them, and search's rows on a new timeline.
+            .background {
+                ChatRowWatchers(store: store, catalog: appBotCatalog, appBotNoticeDisplays: $appBotNoticeDisplays,
+                                search: search)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                 refreshToday()
@@ -463,9 +459,6 @@ struct ChatScreen: View {
             }
             .onChange(of: covered, initial: true) { _, isCovered in
                 onPresentationChanged(isCovered)
-            }
-            .onChange(of: store.snapshot.generation) { _, _ in
-                search.rowsChanged(store.snapshot.rows)
             }
             .onChange(of: dismissPresentationRequest) { _, _ in
                 dismissPresentations()
@@ -812,6 +805,74 @@ struct ChatScreen: View {
             if case .typing = row.item.kind { return true }
             return false
         }
+    }
+}
+
+/// The chat screen's watchers of the rows, out of its body (one concrete
+/// view, so the screen's long modifier chain stays quick to type-check).
+private struct ChatRowWatchers: View {
+    let store: LiveConversationStore
+    let catalog: AppBotCatalogPresentation
+    @Binding var appBotNoticeDisplays: [String: AppBotNoticeDisplay]
+    let search: ChatSearchSession
+
+    var body: some View {
+        ZStack {
+            if !catalog.appsByBotUserID.isEmpty {
+                AppBotNoticeWatcher(store: store, catalog: catalog, displays: $appBotNoticeDisplays)
+            }
+            ChatSearchRowsWatcher(store: store, search: search)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Projects the app-bot notices' displays (`AppBotNoticeProjection`) off the
+/// main actor, as an invisible leaf so the chat screen never tracks the rows.
+/// Only the rows the projection can use key its task (a catalog app's notices
+/// with app-bot metadata; the projection ignores every other row), so a
+/// streaming answer or a typing row never restarts it. Mounted only while the
+/// catalog has apps; leaving clears what it showed.
+private struct AppBotNoticeWatcher: View {
+    let store: LiveConversationStore
+    let catalog: AppBotCatalogPresentation
+    @Binding var displays: [String: AppBotNoticeDisplay]
+
+    var body: some View {
+        let input = AppBotNoticeProjectionInput(
+            rows: store.snapshot.rows.filter { row in
+                guard case .notice = row.item.kind, row.item.appBotMeta != nil else { return false }
+                return catalog.appsByBotUserID[row.item.sender] != nil
+            },
+            catalog: catalog, roomID: store.roomID, roomIsEncrypted: store.roomIsEncrypted)
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: input) {
+                let projected = await Task.detached(priority: .userInitiated) {
+                    AppBotNoticeProjection.displays(input)
+                }.value
+                guard !Task.isCancelled, projected != displays else { return }
+                displays = projected
+            }
+            .onDisappear { if !displays.isEmpty { displays = [:] } }
+    }
+}
+
+/// HC-6: hands the open search the rows of a new timeline generation, as an
+/// invisible leaf so the chat screen never tracks the snapshot.
+private struct ChatSearchRowsWatcher: View {
+    let store: LiveConversationStore
+    let search: ChatSearchSession
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: store.snapshot.generation) { _, _ in
+                search.rowsChanged(store.snapshot.rows)
+            }
     }
 }
 

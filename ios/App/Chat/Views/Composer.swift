@@ -1482,9 +1482,10 @@ private struct ComposerField: View {
 
 /// Watches the rows for a send of mine that fails while the chat is open
 /// (`SendFailureWatch`), invisibly, so the pill itself never re-renders on
-/// a new snapshot.
+/// a new snapshot. Keyed on the store's snapshot counter, so no pass
+/// compares the rows.
 private struct SendFailureHaptic: View {
-    let store: any ConversationStore
+    let store: LiveConversationStore
     let haptics: ChatHaptics
     @State private var watch = SendFailureWatch()
 
@@ -1492,8 +1493,8 @@ private struct SendFailureHaptic: View {
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .onChange(of: store.snapshot, initial: true) { _, snapshot in
-                if watch.observe(snapshot) { haptics.failed() }
+            .onChange(of: StoreRevisionKey(store, store.snapshotRevision), initial: true) { _, _ in
+                if watch.observe(store.snapshot) { haptics.failed() }
             }
     }
 }

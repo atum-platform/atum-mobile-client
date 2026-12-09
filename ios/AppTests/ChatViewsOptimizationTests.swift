@@ -432,10 +432,213 @@ final class ComposerDraftMirrorTests: XCTestCase {
         XCTAssertEqual(store.mentionQuery, "x")
     }
 
+    // MARK: S2b: transcript and streaming
+
+    func testRowInteractionsRelayKeepsOneValueThatForwardsToTheLatestHandlers() {
+        let relay = ChatRowInteractionsRelay()
+        let calls = Calls()
+        // What a row captured from the environment on an earlier pass.
+        let earlier = relay.interactions
+        let earlierOpenURL = relay.openURL
+        relay.showOriginal = { calls.values.append("show-1:\($0)") }
+        relay.opening = { calls.values.append("open-1:\($0)") }
+        relay.folded = { calls.values.append("fold-1:\($0)") }
+        relay.openLink = { calls.values.append("link-1:\($0)") }
+        earlier.showOriginal("a")
+        earlier.opening("b")
+        earlier.folded("c")
+        earlierOpenURL(URL(string: "https://atum.ai/one")!)
+
+        // A later transcript pass points the relay at its own handlers; the
+        // value already in the environment follows without being replaced.
+        relay.showOriginal = { calls.values.append("show-2:\($0)") }
+        relay.opening = { calls.values.append("open-2:\($0)") }
+        relay.folded = { calls.values.append("fold-2:\($0)") }
+        relay.openLink = { calls.values.append("link-2:\($0)") }
+        earlier.showOriginal("d")
+        earlier.opening("e")
+        earlier.folded("f")
+        earlierOpenURL(URL(string: "https://atum.ai/two")!)
+        relay.interactions.showOriginal("g")
+
+        XCTAssertEqual(calls.values, [
+            "show-1:a", "open-1:b", "fold-1:c", "link-1:https://atum.ai/one",
+            "show-2:d", "open-2:e", "fold-2:f", "link-2:https://atum.ai/two",
+            "show-2:g"
+        ])
+    }
+
+    func testParsedBodyBlocksAndLinksMatchAMainThreadParse() {
+        let markdown = "## Plan\n\nSee [the docs](https://atum.ai/docs) and https://atum.ai/x\n\n- one\n- two\n\n"
+            + "```\ncode\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |"
+        let attributed = MessageMarkup.parse(markdown)
+        let parsed = ParsedBody(body: markdown, markdownBody: markdown, botAPIFormattedBody: nil, isBotAPI: false,
+                                attributed: attributed)
+        XCTAssertEqual(parsed.blocks, MarkdownBlocks.blocks(attributed))
+        XCTAssertFalse(parsed.blocks.isEmpty)
+        let expected = MarkdownBlocks.links(in: attributed)
+        XCTAssertEqual(parsed.links.map(\.text), expected.map(\.text))
+        XCTAssertEqual(parsed.links.map(\.url), expected.map(\.url))
+        XCTAssertEqual(parsed.links.count, 2)
+        // Blocks and links follow the text; equality is the sources and text.
+        XCTAssertEqual(parsed, ParsedBody(body: markdown, markdownBody: markdown, botAPIFormattedBody: nil,
+                                          isBotAPI: false, attributed: attributed))
+    }
+
+    func testThePipelineParsesBlocksAndLinksOffMainAndRepublishesOnlyAChangedParse() async throws {
+        let answer = "See [the docs](https://atum.ai/docs)\n\n- one\n- two"
+        let context = RoomContext(kind: .assistant, ownUserID: own, agentUserIDs: [agent])
+        let store = makeStore(context: context)
+        defer { store.close() }
+        await store.attach(source: ScriptedTimelineSource(script: ScriptedScript(
+            name: room, title: "Atum", context: context,
+            initial: [
+                ChatItem(id: "q", kind: .message, sender: own, isOwn: true, eventOrTransactionId: .event("$q"),
+                         body: "question"),
+                ChatItem(id: "a", kind: .message, sender: agent, eventOrTransactionId: .event("$a"),
+                         body: answer, replyTo: "$q")
+            ],
+            steps: [.init(at: 0.5, .edit(id: "q", body: "question, edited")),
+                    .init(at: 1.0, .edit(id: "a", body: answer + "\n- three"))])))
+        func answerRow() -> ChatRow? { store.snapshot.rows.first { $0.item.id == "a" } }
+        try await until("the parsed answer") { answerRow().flatMap { store.parsed(for: $0) } != nil }
+        let first = try XCTUnwrap(answerRow().flatMap { store.parsed(for: $0) })
+        let mainThread = MessageMarkup.parse(answer)
+        XCTAssertEqual(first.blocks, MarkdownBlocks.blocks(mainThread))
+        XCTAssertEqual(first.links.map(\.url), MarkdownBlocks.links(in: mainThread).map(\.url))
+        let row = try XCTUnwrap(answerRow())
+        XCTAssertEqual(store.parsedBody(for: row), first.attributed)
+
+        // My own message shows literally: its edit parses nothing, and the
+        // parse cache is not published again.
+        let ownEdit = Flag()
+        withObservationTracking({ _ = store.parsedBodies }, onChange: { ownEdit.value = true })
+        try await until("my edit") { store.snapshot.rows.contains { $0.item.body == "question, edited" } }
+        XCTAssertFalse(ownEdit.value, "an unchanged parse cache was published again")
+
+        let answerEdit = Flag()
+        withObservationTracking({ _ = store.parsedBodies }, onChange: { answerEdit.value = true })
+        try await until("the answer's edit") { answerRow()?.item.body == answer + "\n- three" }
+        XCTAssertTrue(answerEdit.value, "a changed parse was not published")
+        let edited = try XCTUnwrap(answerRow().flatMap { store.parsed(for: $0) })
+        XCTAssertEqual(edited.blocks, MarkdownBlocks.blocks(MessageMarkup.parse(answer + "\n- three")))
+    }
+
+    func testTranscriptMirrorsMatchTheViewsFormerWorkAndCountOnlyTheirOwnChanges() async throws {
+        let context = RoomContext(kind: .assistant, ownUserID: own, agentUserIDs: [agent])
+        let store = makeStore(context: context)
+        defer { store.close() }
+        await store.attach(source: ScriptedTimelineSource(script: ScriptedScript(
+            name: room, title: "Atum", context: context,
+            initial: [
+                ChatItem(id: "q", kind: .message, sender: own, isOwn: true, eventOrTransactionId: .event("$q"),
+                         body: "question"),
+                ChatItem(id: "a", kind: .message, sender: agent, eventOrTransactionId: .event("$a"),
+                         body: "answer", replyTo: "$q")
+            ],
+            steps: [.init(at: 0.5, .edit(id: "a", body: "answer, growing")),
+                    .init(at: 1.0, .arrive(ChatItem(id: "b", kind: .message, sender: agent,
+                                                    eventOrTransactionId: .event("$b"), body: "more"))),
+                    .init(at: 1.5, .typing([agent]))])))
+        func assertMirrorsMatch(_ moment: String, file: StaticString = #filePath, line: UInt = #line) {
+            let rows = store.snapshot.rows
+            let content = TranscriptRows.content(rows)
+            let derived = store.transcript
+            XCTAssertEqual(derived.contentRows, content, moment, file: file, line: line)
+            XCTAssertEqual(derived.loadingEarlier, content.count != rows.count, moment, file: file, line: line)
+            XCTAssertEqual(derived.rowIDs, content.map(\.id), moment, file: file, line: line)
+            XCTAssertEqual(derived.growingIDs, MessageFold.growingIDs(in: content), moment, file: file, line: line)
+            XCTAssertEqual(derived.seenSlot(flat: false),
+                           DeliveryLine.seenSlotRowID(in: content, kind: .assistant, flat: false),
+                           moment, file: file, line: line)
+            XCTAssertNil(derived.seenSlot(flat: true), moment, file: file, line: line)
+            XCTAssertEqual(derived.botReplyRowID, store.botReplyRowID(in: content), moment, file: file, line: line)
+            XCTAssertEqual(store.isEmptyChat, ChatScreen.isEmptyChat(rows: rows, pagination: store.pagination),
+                           moment, file: file, line: line)
+            XCTAssertEqual(store.agentWorking, ChatScreen.agentWorking(rows), moment, file: file, line: line)
+            XCTAssertEqual(store.hasCompletedFirstAssistantReply,
+                           FirstWinCompanionBridgePolicy.hasCompletedFirstReply(rows.lazy.map(\.item), agent: agent),
+                           moment, file: file, line: line)
+        }
+
+        try await until("the transcript") { store.snapshot.rows.contains { $0.item.id == "a" } }
+        assertMirrorsMatch("opened")
+        let order = store.rowOrderRevision
+        let revision = store.snapshotRevision
+
+        // Geometry alone replaces no snapshot and touches no mirror.
+        let geometry = Flag()
+        withObservationTracking({
+            _ = store.transcript
+            _ = store.snapshotRevision
+            _ = store.rowOrderRevision
+            _ = store.isEmptyChat
+            _ = store.agentWorking
+            _ = store.hasCompletedFirstAssistantReply
+        }, onChange: { geometry.value = true })
+        store.handle(.geometry(distanceFromBottom: 400, distanceFromTop: 5_000, viewportHeight: 600, motion: .user))
+        store.handle(.geometry(distanceFromBottom: 0, distanceFromTop: 5_400, viewportHeight: 600, motion: .idle))
+        XCTAssertFalse(geometry.value, "a geometry-only update invalidated the transcript's mirrors")
+        XCTAssertEqual(store.snapshotRevision, revision)
+
+        // An in-place streaming edit: a new snapshot, the same row order.
+        try await until("the in-place edit") { store.snapshot.rows.contains { $0.item.body == "answer, growing" } }
+        assertMirrorsMatch("in-place edit")
+        XCTAssertGreaterThan(store.snapshotRevision, revision)
+        XCTAssertEqual(store.rowOrderRevision, order, "an in-place edit bumped the row order")
+
+        // A new row changes the order.
+        try await until("the new message") { store.snapshot.rows.contains { $0.item.id == "b" } }
+        assertMirrorsMatch("arrival")
+        XCTAssertGreaterThan(store.rowOrderRevision, order)
+
+        try await until("the typing row") { store.agentWorking }
+        assertMirrorsMatch("typing")
+    }
+
+    func testChatScreenMirrorsIgnoreAStreamingTokenThatKeepsThem() async throws {
+        let context = RoomContext(kind: .assistant, ownUserID: own, agentUserIDs: [agent])
+        let store = makeStore(context: context)
+        defer { store.close() }
+        await store.attach(source: ScriptedTimelineSource(script: ScriptedScript(
+            name: room, title: "Atum", context: context,
+            initial: [
+                ChatItem(id: "q", kind: .message, sender: own, isOwn: true, eventOrTransactionId: .event("$q"),
+                         body: "question"),
+                ChatItem(id: "a", kind: .message, sender: agent, eventOrTransactionId: .event("$a"),
+                         body: "answer", replyTo: "$q")
+            ],
+            steps: [.init(at: 0.5, .edit(id: "a", body: "answer, a token more"))])))
+        try await until("the transcript") { store.snapshot.rows.contains { $0.item.id == "a" } }
+        let empty = store.isEmptyChat
+        let working = store.agentWorking
+        let completed = store.hasCompletedFirstAssistantReply
+
+        let changed = Flag()
+        withObservationTracking({
+            _ = store.isEmptyChat
+            _ = store.agentWorking
+            _ = store.hasCompletedFirstAssistantReply
+        }, onChange: { changed.value = true })
+        let transcript = Flag()
+        withObservationTracking({ _ = store.transcript }, onChange: { transcript.value = true })
+        try await until("the token") { store.snapshot.rows.contains { $0.item.body == "answer, a token more" } }
+        XCTAssertTrue(transcript.value, "the transcript itself follows the token")
+        XCTAssertFalse(changed.value, "a streaming token re-rendered the chat screen's mirrors")
+        XCTAssertEqual(store.isEmptyChat, empty)
+        XCTAssertEqual(store.agentWorking, working)
+        XCTAssertEqual(store.hasCompletedFirstAssistantReply, completed)
+    }
+
     // MARK: Helpers
 
     private final class Flag: @unchecked Sendable {
         var value = false
+    }
+
+    @MainActor
+    private final class Calls {
+        var values: [String] = []
     }
 
     /// Whether `change` invalidates what `read` observed.
