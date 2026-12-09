@@ -43,12 +43,15 @@ App Store Connect › App Review Information › Sign-in information.
   - The model picker no longer carries the announced, not-yet-served
     "Sonnet 5.5 · Coming soon" row at all (`PhoneModelPickerProjection.lineupRows`);
     it was already filtered from the list, and is now gone from the binary too.
-  - Note for engineers (not user-facing on the enrolled review account or normal
-    browse flows): two defensive fallback states still reference the shared
+  - Note for engineers: two defensive fallback states still reference the shared
     `desktop.atum.discover.comingSoon` string — `StoreItemSheet`'s disabled
     fallback button if a skill entitlement is revoked while a skill sheet is
-    already open, and `RootTabs`'s unavailable-tab accessibility value. Neither
-    appears on normal browsable tabs, Discover shelves, or the model picker.
+    already open, and `RootTabs`'s tab accessibility value (`RootTabs.swift`),
+    which is transiently assigned to the Team Space tab while
+    `CompanyWorkspaceModel` is still loading (`phase != .ready`) and clears to
+    the tab's badge description as soon as workspace data loads. Neither draws
+    a visible "Coming soon" placeholder on normal browsable tabs, Discover
+    shelves, or the model picker once loaded.
 - Purchases are on for everyone before submission and stay on. The only later use
   of the server switch is an incident kill switch, and the notes say so.
 
@@ -157,7 +160,7 @@ result of each item in the release record (private), not here.
 | 2 | **Team Space.** | Four tabs, including Team Space. The seeded company opens; a channel shows messages; sending works; long-press Report and company menu › Leave company are reachable (do not actually leave). | ☐ |
 | 3 | **Skills in Discover.** | Discover lists skills with prices. A skill's sheet lets you choose an assistant and get it; the skill then shows on that assistant. | ☐ |
 | 4 | **Protons.** | Discover › Proton balance › pack sheet shows **both** packs with StoreKit prices. One sandbox purchase credits the balance **once** (keep the transaction ID in the private release record only). Settings › Protons shows the same balance. | ☐ |
-| 5 | **No unreleased-feature placeholders.** Walk every tab, Discover shelves, the model picker (every provider), Settings and its sections, the new-assistant sheet and an assistant card. | No empty Assistants shelf in Discover, no announced "Coming soon" model row in the model picker, and no "Coming soon" / "Not available yet" / "Sắp có" placeholder on any reachable surface of the demo account. | ☐ |
+| 5 | **No unreleased-feature placeholders.** Wait for tabs and Team Space to finish loading, then walk every tab, Discover shelves, the model picker (every provider), Settings and its sections, the new-assistant sheet and an assistant card. | No empty Assistants shelf in Discover, no announced "Coming soon" model row in the model picker, and no visible "Coming soon" / "Not available yet" / "Sắp có" placeholder on any reachable surface of the demo account once loaded (the Team Space tab's accessibility value transiently reads `desktop.atum.discover.comingSoon` only while workspace data is still loading, and clears once ready). | ☐ |
 | 6 | **Account deletion.** | Settings › Account › Delete account reaches the disclosure sheet (cancel; do not delete the review account). | ☐ |
 
 Also confirm on the same build:
