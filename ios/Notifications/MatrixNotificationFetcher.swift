@@ -6,17 +6,25 @@ import AtumNativeAPI
 import AtumChat
 import MatrixRustSDK
 
-/// Reject overlapping fetches rather than retaining multiple SDK clients inside
-/// the extension's small memory budget. Each accepted request owns a fresh client.
+/// One SDK client at a time inside the extension's small memory budget.
+/// Overlapping pushes queue in arrival order (at most four waiting) instead of
+/// falling back to the generic alert; each admitted request owns a fresh client.
+/// A queued request's own delivery deadline cancels its wait.
 actor MatrixNotificationFetcher {
     static let shared = MatrixNotificationFetcher()
-    private var busy = false
+    private let gate = NotificationFetchGate(maxWaiters: 4)
 
     func fetch(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws
         -> (notification: FetchedNotification, captureID: UUID?) {
-        guard !busy else { throw NotificationFallbackReason.fetchBusy }
-        busy = true
-        defer { busy = false }
+        do {
+            return try await gate.run { try await Self.fetchOnce(roomID: roomID, eventID: eventID, copy: copy) }
+        } catch is NotificationFetchGate.Full {
+            throw NotificationFallbackReason.fetchBusy
+        }
+    }
+
+    private static func fetchOnce(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws
+        -> (notification: FetchedNotification, captureID: UUID?) {
         try Task.checkCancellation()
         let reader = try MatrixSessionReader.notificationReader()
         let ticket = try await MatrixNotificationSession.current()
