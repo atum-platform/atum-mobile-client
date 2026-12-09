@@ -647,6 +647,22 @@ final class AppContentContainerReuseTests: XCTestCase {
         XCTAssertTrue(load.finished)
     }
 
+    func testAbortedExpectedUncommittedIntentSurfacesLoadFailedInsteadOfHanging() {
+        // An ordinary cancelled navigation is ignored, but NSURLErrorCancelled
+        // on the active uncommitted intent navigation (e.g. aborted by an
+        // outgoing document during a route switch) surfaces `.loadFailed`
+        // unless a policy hold is active.
+        XCTAssertNil(AppContentLoadFailure.classify(
+            domain: NSURLErrorDomain, code: URLError.cancelled.rawValue,
+            isHeld: false, hasCommittedDocument: false, isExpectedUncommittedIntent: false))
+        XCTAssertEqual(AppContentLoadFailure.classify(
+            domain: NSURLErrorDomain, code: URLError.cancelled.rawValue,
+            isHeld: false, hasCommittedDocument: false, isExpectedUncommittedIntent: true), .loadFailed)
+        XCTAssertNil(AppContentLoadFailure.classify(
+            domain: NSURLErrorDomain, code: URLError.cancelled.rawValue,
+            isHeld: true, hasCommittedDocument: false, isExpectedUncommittedIntent: true))
+    }
+
     // MARK: Teardown
 
     func testEveryTeardownLeavesNoParkedContainerAndTheNextMountIsFresh() {

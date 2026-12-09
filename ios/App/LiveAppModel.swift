@@ -5140,18 +5140,22 @@ final class LiveAppModel {
     }
 
     /// Stage A4-S2I: opaque continuity keys only (installation UUID, account
-    /// generation, catalog app ID, version + link state); compared in memory,
-    /// never logged. Nil whenever signed out, disconnected, or the app has
-    /// been withdrawn from the catalog.
+    /// generation, catalog app ID, version + link/availability/consent state);
+    /// compared in memory, never logged. Nil whenever signed out, disconnected,
+    /// withdrawn from the catalog, unavailable, unstartable, unlinked, or
+    /// missing accepted consent.
     private func appContentAuthority(slug: String) -> AppContentContainerAuthority? {
         guard case .signedIn = stage, domainClient != nil,
               let accountKey = appAccountInstallationID?.uuidString,
-              let app = appsRead.value?.apps.first(where: { $0.app == slug }) else { return nil }
+              let app = appsRead.value?.apps.first(where: { $0.app == slug }),
+              AppPanelPagesPolicy.isReady(app),
+              app.bot?.consent == .accepted,
+              app.link.state == .linked else { return nil }
         return AppContentContainerAuthority(
             accountKey: accountKey,
             accountGeneration: appAccountGeneration,
             appID: app.appID.rawValue,
-            bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue
+            bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue + "|" + app.availability.rawValue
         )
     }
 
@@ -5201,6 +5205,7 @@ final class LiveAppModel {
     private func launchAppPage(slug: String, routeID: String, roomID: String) async -> URL? {
         guard let client = domainClient, case .signedIn = stage,
               let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
+              AppPanelPagesPolicy.isReady(descriptor),
               let workspace = appWorkspaceReads.workspace(for: descriptor),
               let route = workspace.routes.first(where: { $0.id == routeID }),
               route.placements.contains(.menu),
@@ -5215,14 +5220,19 @@ final class LiveAppModel {
         do {
             let response = try await client.launchApp(slug: slug, value: request)
             // A slow launch never opens over the next conversation, or after
-            // the catalog withdrew the app, rolled its version, or changed its
-            // binding.
+            // the catalog withdrew the app, revoked availability/consent/link,
+            // rolled its version, or removed route eligibility.
             guard domainClient === client, appAccountGeneration == generation,
                   case .signedIn = stage, conversation?.roomID == roomID,
                   let liveDescriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
                   liveDescriptor.appID == requestedAppID,
                   liveDescriptor.appVersionID == requestedVersionID,
                   liveDescriptor.link.state == requestedLinkState,
+                  AppPanelPagesPolicy.isReady(liveDescriptor),
+                  let liveWorkspace = appWorkspaceReads.workspace(for: liveDescriptor),
+                  let liveRoute = liveWorkspace.routes.first(where: { $0.id == routeID }),
+                  liveRoute.placements.contains(.menu),
+                  AppPanelPagesPolicy.opens(liveRoute, workspace: liveWorkspace, app: liveDescriptor),
                   appContentAuthority(slug: slug) == requestedAuthority else { return nil }
             return response.launchURL
         } catch {

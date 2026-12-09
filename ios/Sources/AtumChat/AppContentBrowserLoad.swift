@@ -99,10 +99,13 @@ public enum AppContentLoadFailure: Equatable, Sendable {
         domain: String,
         code: Int,
         isHeld: Bool = false,
-        hasCommittedDocument: Bool = true
+        hasCommittedDocument: Bool = true,
+        isExpectedUncommittedIntent: Bool = false
     ) -> AppContentLoadFailure? {
         if domain == NSURLErrorDomain {
-            if code == URLError.cancelled.rawValue { return nil }
+            if code == URLError.cancelled.rawValue {
+                return (!isHeld && isExpectedUncommittedIntent) ? .loadFailed : nil
+            }
             return offlineCodes.contains(code) ? .offline : .loadFailed
         }
         if domain == webKitErrorDomain, code == webKitPolicyInterruptedCode {

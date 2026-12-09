@@ -1606,8 +1606,12 @@ private struct AppContentWebView: UIViewRepresentable {
                 let isExpected = navigation.map { ObjectIdentifier($0) == expectedIntentNavigationID } ?? false
                 guard isExpected else {
                     // An outgoing document started a navigation while the new
-                    // intent was uncommitted: never adopt it into the new intent.
+                    // intent was uncommitted: never adopt it, and surface a
+                    // native Retry instead of leaving the old page stuck inert.
                     nonIntentNavigationActive = true
+                    if session.load.fail(.loadFailed, generation: session.load.generation) {
+                        session.discardForFailure(.loadFailed, outcome: "load_failed")
+                    }
                     return
                 }
                 expectedNavigationStarted = true
@@ -1761,6 +1765,8 @@ private struct AppContentWebView: UIViewRepresentable {
                 discardStale(webView)
                 return
             }
+            let isExpectedUncommitted = !session.container.intentCommitted
+                && navigation.map { ObjectIdentifier($0) == expectedIntentNavigationID } == true
             guard let intentID = acceptedIntent(webView, navigation: navigation) else { return }
             session.load.didCancelProvisionalNavigation(generation: intentID)
             let nsError = error as NSError
@@ -1768,7 +1774,8 @@ private struct AppContentWebView: UIViewRepresentable {
                 domain: nsError.domain,
                 code: nsError.code,
                 isHeld: session.isHeld,
-                hasCommittedDocument: session.load.revealed
+                hasCommittedDocument: session.load.revealed,
+                isExpectedUncommittedIntent: isExpectedUncommitted
             ),
                   session.load.fail(failure, generation: intentID) else { return }
             session.discardForFailure(failure, outcome: failure.isOffline ? "offline" : "load_failed")
