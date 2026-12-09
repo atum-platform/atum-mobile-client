@@ -78,6 +78,15 @@ public enum LinkPolicy {
         public let host: String
         public let port: Int
 
+        /// Trailing-dot-stripped host for payment-host denylist and registered
+        /// commerce-path lookups (`payos.vn.` -> `payos.vn`). Never used for
+        /// exact origin equality (`==` compares `host` verbatim).
+        var normalizedDenylistHost: String {
+            var value = host
+            while value.hasSuffix(".") { value.removeLast() }
+            return value
+        }
+
         public init?(url: URL) {
             guard let scheme = url.scheme?.lowercased(), scheme == "https",
                   let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
@@ -89,6 +98,7 @@ public enum LinkPolicy {
             guard (1...65535).contains(port) else { return nil }
             self.host = host
             self.port = port
+            guard !normalizedDenylistHost.isEmpty else { return nil }
         }
 
         public init?(host: String, port: Int = 443) {
@@ -99,6 +109,7 @@ public enum LinkPolicy {
             guard !normalized.isEmpty, (1...65535).contains(port) else { return nil }
             self.host = normalized
             self.port = port
+            guard !normalizedDenylistHost.isEmpty else { return nil }
         }
     }
 
@@ -206,16 +217,18 @@ public enum LinkPolicy {
         isMainFrame: Bool,
         allowedOrigin: HTTPSOrigin?
     ) -> AppContentDecision {
-        guard let allowedOrigin, !isPurchaseHost(allowedOrigin.host) else { return .block }
+        guard let allowedOrigin,
+              !isPurchaseHost(allowedOrigin.normalizedDenylistHost) else { return .block }
 
         if isMainFrame {
             guard let origin = HTTPSOrigin(url: url),
-                  origin == allowedOrigin,
-                  !isPurchaseHost(origin.host) else {
+                  origin == allowedOrigin else {
                 return .block
             }
-            if isCommercePath(of: url, host: origin.host) { return .block }
-            if classifyFragment(of: url, host: origin.host).isCommerce { return .block }
+            let denylistHost = origin.normalizedDenylistHost
+            if isPurchaseHost(denylistHost) { return .block }
+            if isCommercePath(of: url, host: denylistHost) { return .block }
+            if classifyFragment(of: url, host: denylistHost).isCommerce { return .block }
             return .allow
         }
 
@@ -229,19 +242,20 @@ public enum LinkPolicy {
             guard let innerURL = URL(string: inner),
                   let innerOrigin = HTTPSOrigin(url: innerURL),
                   innerOrigin == allowedOrigin,
-                  !isPurchaseHost(innerOrigin.host) else {
+                  !isPurchaseHost(innerOrigin.normalizedDenylistHost) else {
                 return .block
             }
             return .allow
         case "data":
             return .allow
         case "https":
-            guard let origin = HTTPSOrigin(url: url),
-                  !isPurchaseHost(origin.host) else {
+            guard let origin = HTTPSOrigin(url: url) else {
                 return .block
             }
-            if isCommercePath(of: url, host: origin.host) { return .block }
-            if classifyFragment(of: url, host: origin.host).isCommerce { return .block }
+            let denylistHost = origin.normalizedDenylistHost
+            if isPurchaseHost(denylistHost) { return .block }
+            if isCommercePath(of: url, host: denylistHost) { return .block }
+            if classifyFragment(of: url, host: denylistHost).isCommerce { return .block }
             return .allow
         default:
             return .block

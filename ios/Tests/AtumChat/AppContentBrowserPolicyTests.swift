@@ -44,17 +44,26 @@ final class AppContentBrowserPolicyTests: XCTestCase {
             XCTAssertFalse(LinkPolicy.matchesExactHTTPSOrigin(url(rejected), allowedOrigin: allowedOrigin), rejected)
         }
 
-        // Trailing-dot host stays distinct in origin comparison while denylist normalization still blocks payment hosts.
+        // Trailing-dot host stays distinct in origin comparison while denylist normalization
+        // still blocks payment hosts on neutral non-commerce paths (both top-level and subframe).
         XCTAssertNotEqual(
             LinkPolicy.HTTPSOrigin(host: "app.example"),
             LinkPolicy.HTTPSOrigin(host: "app.example.")
         )
-        XCTAssertEqual(LinkPolicy.decision(for: url("https://payos.vn./checkout")), .hold)
+        XCTAssertEqual(LinkPolicy.decision(for: url("https://payos.vn./receipt")), .hold)
         XCTAssertEqual(
             LinkPolicy.appContentDecision(
-                for: url("https://payos.vn./checkout"),
+                for: url("https://payos.vn./receipt"),
                 isMainFrame: true,
                 allowedOrigin: LinkPolicy.HTTPSOrigin(host: "payos.vn.")
+            ),
+            .block
+        )
+        XCTAssertEqual(
+            LinkPolicy.appContentDecision(
+                for: url("https://payos.vn./receipt"),
+                isMainFrame: false,
+                allowedOrigin: allowedOrigin
             ),
             .block
         )
@@ -166,6 +175,24 @@ final class AppContentBrowserPolicyTests: XCTestCase {
                 LinkPolicy.appContentDecision(for: url(allowed), isMainFrame: true, allowedOrigin: origin),
                 .allow,
                 allowed
+            )
+        }
+
+        // Registered commerce paths also match normalized host keys when the URL carries a trailing dot.
+        let dottedOrigin = LinkPolicy.HTTPSOrigin(host: "catalog-app.a4s0-fixture.example.")
+        for dottedBlocked in [
+            "https://catalog-app.a4s0-fixture.example./credits",
+            "https://catalog-app.a4s0-fixture.example./#/credits",
+        ] {
+            XCTAssertEqual(
+                LinkPolicy.appContentDecision(for: url(dottedBlocked), isMainFrame: true, allowedOrigin: dottedOrigin),
+                .block,
+                dottedBlocked
+            )
+            XCTAssertEqual(
+                LinkPolicy.appContentDecision(for: url(dottedBlocked), isMainFrame: false, allowedOrigin: origin),
+                .block,
+                dottedBlocked
             )
         }
     }
