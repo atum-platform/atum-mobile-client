@@ -296,7 +296,6 @@ enum PhosphorSymbols {
         "gauge",
         "gear",
         "gear-six",
-        "gift",
         "git-branch",
         "git-commit",
         "git-diff",

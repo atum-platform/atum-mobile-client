@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Scan a built AtumMobile bundle for App Review 2.5.19 terms before upload (REQ-ASC-2519).
+
+  verify-app-review-bundle.py <AtumMobile.ipa | .xcarchive | AtumMobile.app> [--json out.json]
+      [--baseline scripts/app-review-bundle-baseline.json] [--repo <checkout at the built commit>]
+  verify-app-review-bundle.py <bundle> --write-baseline
+      record the watch-list counts as the reviewed baseline (review the diff, then commit it)
+
+Run it on the exact `.ipa` that will be uploaded; it is the upload gate. It
+fails when:
+
+- a hard-banned term (gift, payout, bank transfer, QR checkout labels, another
+  app's onboarding, the `ph.gift` symbol, ...) appears anywhere outside the
+  licence-attribution allowlist, in our code or resources;
+- a watch-list term (recipient, wallet, checkout, ...) or a payment-page host
+  appears more often than the committed baseline allows, per area;
+- the expected app, extensions and resource bundles are not all present;
+- the bundled String Catalog does not match the repository's vendored one
+  (key count, no ship-policy key, manifest hash equal to atum-design.lock).
+
+Third-party frameworks (`Frameworks/*`) are reported in their own section
+against their own baseline, so an SDK update that brings a term is visible
+without being mixed into our findings. Mach-O files are read with `strings -a`
+plus a UTF-16LE pass; `.car` catalogues with `assetutil --info`; property
+lists and `.strings` with `plutil`. Removal is the fix, never obfuscation.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unicodedata
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = ROOT / "scripts/app-review-bundle-baseline.json"
+APP = "AtumMobile.app"
+EXPECTED_BUNDLES = [
+    APP,
+    f"{APP}/PlugIns/AtumNotifications.appex",
+    f"{APP}/PlugIns/AtumShare.appex",
+    f"{APP}/PlugIns/AtumWidgets.appex",
+    f"{APP}/AtumDesign_AtumDesign.bundle",
+    f"{APP}/AtumDesign_AtumDrive.bundle",
+]
+CATALOG = f"{APP}/AtumDesign_AtumDesign.bundle/AtumDesign/Localizable.xcstrings"
+MANIFEST = f"{APP}/AtumDesign_AtumDesign.bundle/AtumDesign/manifest.json"
+
+HARD_BANNED = [
+    "gift", "quà tặng", "ギフト", "礼物", "禮物", "payout", "khoản chi trả", "bank transfer",
+    "chuyển khoản", "payment qr", "vietqr", "payos", "checkout page", "transfer note",
+    "earn protons", "element x", "seller_payout", "save qr", "qr expires", "open checkout page",
+    "account holder", "account number", "reward claims", "scan to download", "get element x", "ph.gift",
+]
+MAIN_EXECUTABLE = f"{APP}/AtumMobile"
+# Licence attribution names the upstream Matrix client; it is not a feature. The
+# main executable carries LinkPolicy.purchaseHosts in plain text: a denylist that
+# keeps third-party payment pages from opening (App Review 3.1.1).
+ALLOW = {
+    (MAIN_EXECUTABLE, "payos"),
+    (MAIN_EXECUTABLE, "vietqr"),
+    (f"{APP}/NOTICE", "element x"),
+    (f"{APP}/ThirdPartyLicences.json", "element x"),
+    (f"{APP}/PlugIns/AtumNotifications.appex/ElementX-NSE.md", "element x"),
+}
+WATCH = ["recipient", "wallet", "checkout", "reward", "withdraw", "seller", "coin",
+         "payos.vn", "vietqr.io", "vietqr.net", "stripe.com", "stripe.network", "paypal.com", "paypal.me",
+         "paddle.com", "lemonsqueezy.com", "momo.vn", "zalopay.vn", "vnpay.vn", "vnpayment.vn"]
+PAYMENT_HOSTS = WATCH[7:]
+PLIST_SUFFIXES = {".plist", ".strings", ".stringsdict", ".loctable"}
+MACHO_MAGIC = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+               b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
+
+
+class Failure(Exception):
+    pass
+
+
+def fold(text):
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def run(*command):
+    result = subprocess.run(command, capture_output=True)
+    if result.returncode:
+        raise Failure(f"{command[0]} failed on {command[-1]}")
+    return result.stdout
+
+
+def locate_app(path, workdir):
+    """The `AtumMobile.app` directory inside an `.ipa`, `.xcarchive` or as given."""
+    if path.is_file() and path.suffix == ".ipa":
+        with zipfile.ZipFile(path) as archive:
+            for member in archive.infolist():
+                name = Path(member.filename)
+                if name.is_absolute() or ".." in name.parts:
+                    raise Failure("Unsafe path in the IPA")
+            archive.extractall(workdir)
+        found = list(workdir.glob(f"Payload/{APP}"))
+    elif path.suffix == ".xcarchive":
+        found = list(path.glob(f"Products/Applications/{APP}"))
+    else:
+        found = [path] if path.name == APP and path.is_dir() else []
+    if len(found) != 1:
+        raise Failure(f"Expected exactly one {APP}")
+    return found[0]
+
+
+def texts_for(path):
+    """Readable text views of one bundled file."""
+    data = path.read_bytes()
+    if data[:4] in MACHO_MAGIC:
+        texts = [run("strings", "-a", str(path)).decode("utf-8", "replace")]
+        # UTF-16LE literals (Swift stores some non-ASCII strings this way).
+        texts.append(" ".join(m.decode("utf-16-le", "replace") for m in re.findall(rb"(?:[\x20-\x7e]\x00){4,}", data)))
+        texts.append(data.decode("utf-8", "replace"))  # raw UTF-8 for non-ASCII literals
+        return texts
+    if path.suffix == ".car":
+        return [run("assetutil", "--info", str(path)).decode("utf-8", "replace")]
+    if path.suffix in PLIST_SUFFIXES:
+        try:
+            value = plistlib.loads(data)
+            return [json.dumps(value, ensure_ascii=False, default=str)]
+        except Exception:
+            return [data.decode("utf-8", "replace")]
+    text = data.decode("utf-8", "replace")
+    if path.suffix in {".json", ".xcstrings"}:
+        try:
+            text += "\n" + json.dumps(json.loads(data), ensure_ascii=False)
+        except ValueError:
+            pass
+    return [text]
+
+
+def area(relative):
+    return "frameworks" if "/Frameworks/" in f"/{relative}" else "ours"
+
+
+def scan(app):
+    """Hard-banned hits and watch counts per area, per file."""
+    hard, watch = [], {"ours": {}, "frameworks": {}}
+    base = app.parent
+    for path in sorted(p for p in app.rglob("*") if p.is_file() and not p.is_symlink()):
+        relative = path.relative_to(base).as_posix()
+        if "/_CodeSignature/" in f"/{relative}" or path.name == "embedded.mobileprovision":
+            continue
+        folded = fold("\n".join(texts_for(path)))
+        for term in HARD_BANNED:
+            if fold(term) in folded and (relative, term) not in ALLOW:
+                hard.append({"area": area(relative), "file": relative, "term": term})
+        for term in WATCH:
+            count = folded.count(term)
+            if count:
+                bucket = watch[area(relative)].setdefault(term, {})
+                bucket[relative] = bucket.get(relative, 0) + count
+    return hard, watch
+
+
+def compare(watch, baseline):
+    failures, notes = [], []
+    if not baseline.get("established"):
+        return ["the watch-list baseline is not established yet: run --write-baseline on this build, "
+                "review the counts, commit scripts/app-review-bundle-baseline.json, and run again"], []
+    for section in ("ours", "frameworks"):
+        allowed = baseline.get(section, {})
+        for term, files in sorted(watch[section].items()):
+            total = sum(files.values())
+            limit = allowed.get(term, 0)
+            if total > limit:
+                failures.append(f"{section}: '{term}' x{total} exceeds the baseline x{limit}: {sorted(files)[:5]}")
+        for term, limit in sorted(allowed.items()):
+            total = sum(watch[section].get(term, {}).values())
+            if total < limit:
+                notes.append(f"{section}: '{term}' x{total} is under the baseline x{limit}; refresh the baseline")
+    for host in PAYMENT_HOSTS:
+        outside = [f for f in watch["ours"].get(host, {}) if f != MAIN_EXECUTABLE]
+        if outside:
+            failures.append(f"payment host '{host}' outside the main executable: {outside[:5]}")
+    return failures, notes
+
+
+def catalog_proof(app, repo):
+    failures = []
+    built_catalog = app.parent / CATALOG
+    built_manifest = app.parent / MANIFEST
+    if not built_catalog.is_file() or not built_manifest.is_file():
+        return ["String Catalog or manifest missing from AtumDesign_AtumDesign.bundle"]
+    built = json.loads(built_catalog.read_bytes())["strings"]
+    vendor = json.loads((repo / "ios/Vendor/AtumDesign/Localizable.xcstrings").read_bytes())["strings"]
+    if set(built) != set(vendor):
+        failures.append(f"bundled catalog has {len(built)} keys; the repository has {len(vendor)}")
+    lock = json.loads((repo / "atum-design.lock").read_bytes())
+    if hashlib.sha256(built_manifest.read_bytes()).hexdigest() != lock.get("manifestSha256"):
+        failures.append("bundled manifest.json does not match atum-design.lock")
+    policy = json.loads((repo / "scripts/design-ship-policy.json").read_bytes())
+    keep = set(policy["keepKeys"])
+    shipped_policy_keys = sorted(
+        key for key in built if key not in keep and (
+            key in policy["dropKeys"] or key in policy["renameKeys"]
+            or any(key.startswith(p) for p in policy["dropKeyPrefixes"])
+            or any(key == ns or key.startswith(ns + ".") for ns in policy["dropNamespaces"])))
+    if shipped_policy_keys:
+        failures.append(f"ship-policy keys in the bundle: {shipped_policy_keys[:5]}")
+    return failures
+
+
+def info(app):
+    with (app / "Info.plist").open("rb") as handle:
+        plist = plistlib.load(handle)
+    return plist.get("CFBundleShortVersionString"), plist.get("CFBundleVersion")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("--json", type=Path)
+    parser.add_argument("--baseline", type=Path, default=BASELINE)
+    parser.add_argument("--repo", type=Path, default=ROOT)
+    parser.add_argument("--write-baseline", action="store_true")
+    args = parser.parse_args()
+    for tool in ("strings", "assetutil", "plutil"):
+        if shutil.which(tool) is None:
+            raise Failure(f"{tool} is required (run on macOS with Xcode command line tools)")
+    baseline = json.loads(args.baseline.read_bytes())
+    with tempfile.TemporaryDirectory(prefix="app-review-bundle-") as temporary:
+        app = locate_app(args.bundle.resolve(), Path(temporary))
+        missing = [b for b in EXPECTED_BUNDLES if not (app.parent / b).is_dir()]
+        hard, watch = scan(app)
+        if args.write_baseline:
+            framework_hits = [{"file": h["file"], "term": h["term"]} for h in hard if h["area"] == "frameworks"]
+            recorded = {"schemaVersion": 1, "established": True, "comment": baseline.get("comment", ""),
+                        "ours": {t: sum(f.values()) for t, f in sorted(watch["ours"].items())},
+                        "frameworks": {t: sum(f.values()) for t, f in sorted(watch["frameworks"].items())},
+                        "frameworksHardBanned": sorted(framework_hits, key=lambda h: (h["file"], h["term"]))}
+            args.baseline.write_text(json.dumps(recorded, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+            print(f"Wrote {args.baseline}; review the counts before committing it")
+            baseline = json.loads(args.baseline.read_bytes())
+        failures, notes = compare(watch, baseline)
+        failures += [f"missing bundle: {b}" for b in missing]
+        failures += [f"hard-banned '{h['term']}' in {h['file']}" for h in hard if h["area"] == "ours"]
+        framework_hard = [h for h in hard if h["area"] == "frameworks"]
+        allowed_framework = {(h["file"], h["term"]) for h in baseline.get("frameworksHardBanned", [])}
+        failures += [f"third-party hard-banned '{h['term']}' in {h['file']} (not in the reviewed baseline)"
+                     for h in framework_hard if (h["file"], h["term"]) not in allowed_framework]
+        failures += catalog_proof(app, args.repo.resolve())
+        version, build = info(app)
+    digest = hashlib.sha256(args.bundle.read_bytes()).hexdigest() if args.bundle.is_file() else None
+    report = {"bundle": args.bundle.name, "sha256": digest, "version": version, "build": build,
+              "missingBundles": missing, "hardBanned": hard, "watch": watch,
+              "failures": failures, "notes": notes, "pass": not failures}
+    if args.json:
+        args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+    print(f"{args.bundle.name}  version {version} ({build})  sha256 {digest or '-'}")
+    print(f"{'check':<44} result")
+    print(f"{'expected bundles (6)':<44} {'PASS' if not missing else 'FAIL ' + ', '.join(missing)}")
+    ours = [h for h in hard if h["area"] == "ours"]
+    print(f"{'hard-banned terms, our code and resources':<44} {len(ours)}")
+    print(f"{'hard-banned terms, third-party frameworks':<44} {len(framework_hard)}")
+    for section in ("ours", "frameworks"):
+        counts = ", ".join(f"{t} x{sum(f.values())}" for t, f in sorted(watch[section].items())) or "none"
+        print(f"{'watch list, ' + section:<44} {counts}")
+    for note in notes:
+        print(f"note: {note}")
+    for failure in failures:
+        print(f"FAIL: {failure}")
+    print("PASS" if not failures else "FAIL")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (Failure, OSError, ValueError, zipfile.BadZipFile) as error:
+        sys.exit(f"App Review bundle check failed: {error}")

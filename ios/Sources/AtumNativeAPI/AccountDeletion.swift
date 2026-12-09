@@ -36,10 +36,22 @@ public struct DeletionProof: Equatable, Sendable, CustomStringConvertible, Custo
 }
 
 public enum DeletionState: String, Decodable, Sendable { case none, blocked, inProgress = "in_progress", completed }
-public enum DeletionBlockerCode: String, Decodable, Hashable, Sendable {
-    case companyOwnerWithMembers = "company_owner_with_members"
-    case sellerPayoutPending = "seller_payout_pending"
-    case purchaseReconciliationPending = "purchase_reconciliation_pending"
+/// A server-named deletion blocker. Codes this build doesn't name still decode (as a
+/// validated lowercase token) so a newer or older server never fails the status read.
+public struct DeletionBlockerCode: RawRepresentable, Decodable, Hashable, Sendable {
+    public let rawValue: String
+    public init?(rawValue: String) {
+        guard (try? checkedString(rawValue, minimum: 1, maximum: 64, pattern: "[a-z][a-z0-9_]{0,63}")) != nil else { return nil }
+        self.rawValue = rawValue
+    }
+    public init(from decoder: Decoder) throws {
+        guard let code = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) else {
+            throw ContractViolation.invalidValue
+        }
+        self = code
+    }
+    public static let companyOwnerWithMembers = Self(rawValue: "company_owner_with_members")!
+    public static let purchaseReconciliationPending = Self(rawValue: "purchase_reconciliation_pending")!
 }
 public struct DeletionBlocker: Decodable, Hashable, Sendable {
     public let code: DeletionBlockerCode

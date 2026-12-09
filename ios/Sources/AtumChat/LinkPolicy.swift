@@ -5,10 +5,9 @@ import Foundation
 /// asks it before opening anything, and opens allowed links inside the app
 /// in `SFSafariViewController` (§4.5), never in the Safari app.
 ///
-/// Purchases are held back on iOS until the server-validated StoreKit path
-/// exists (AGENTS.md; plan §0.2: "No PayOS or VietQR until StoreKit is
-/// validated"): PayOS and VietQR pages and an app's purchase route never
-/// open. The chat shows the held-link line instead (exported copy,
+/// Proton packs are sold only through Apple in-app purchase (App Review
+/// 3.1.1); third-party payment pages (`purchaseHosts`) and an app's purchase
+/// route never open. The chat shows the held-link line instead (exported copy,
 /// `src.matrix.mobile-copy.mobileChatCopy.linkHeld`).
 public enum LinkPolicy {
     /// What a tap on a link does.

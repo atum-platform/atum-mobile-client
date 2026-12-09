@@ -37,9 +37,8 @@ final class PrototypeCatalogTests: XCTestCase {
         let copy = try AtumCopy()
         for locale in copy.locales {
             let owner = try catalog.state("blocked-owner", in: "deletion").text.resolve(using: copy, locale: locale)
-            let payout = try catalog.state("blocked-payout", in: "deletion").text.resolve(using: copy, locale: locale)
             let reconciliation = try catalog.state("reconciliation", in: "deletion").text.resolve(using: copy, locale: locale)
-            XCTAssertEqual(Set([owner, payout, reconciliation]).count, 3)
+            XCTAssertNotEqual(owner, reconciliation)
             XCTAssertNotEqual(try catalog.state("not-answered", in: "outcome").text.resolve(using: copy, locale: locale),
                               try catalog.state("send-failed", in: "outcome").text.resolve(using: copy, locale: locale))
         }

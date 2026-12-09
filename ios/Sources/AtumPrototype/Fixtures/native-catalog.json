@@ -8684,15 +8684,6 @@
           "actions": []
         },
         {
-          "id": "blocked-payout",
-          "studyLabel": "Payout pending",
-          "text": {
-            "key": "src.matrix.mobile-device-copy.mobileDeviceCopy.deletionStatesBlockedPayoutText",
-            "arguments": []
-          },
-          "actions": []
-        },
-        {
           "id": "reconciliation",
           "studyLabel": "Purchase reconciliation",
           "text": {
@@ -10203,11 +10194,11 @@
       "family": "store",
       "kind": "store-recipient",
       "title": {
-        "key": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeRecipientTitle",
+        "key": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeAssistantChoiceTitle",
         "arguments": []
       },
       "body": {
-        "key": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeRecipientBody",
+        "key": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeAssistantChoiceBody",
         "arguments": []
       },
       "rows": [],
@@ -10292,7 +10283,7 @@
           "id": "no-assistant",
           "studyLabel": "No eligible assistant",
           "text": {
-            "key": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeRecipientStatesNoAssistantText",
+            "key": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeAssistantChoiceStatesNoAssistantText",
             "arguments": []
           },
           "actions": []
@@ -10301,7 +10292,7 @@
           "id": "already-owned",
           "studyLabel": "Already owned for this assistant",
           "text": {
-            "key": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeRecipientStatesAlreadyOwnedText",
+            "key": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeAssistantChoiceStatesAlreadyOwnedText",
             "arguments": []
           },
           "actions": []

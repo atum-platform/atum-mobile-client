@@ -1,0 +1,43 @@
+{
+  "dropJsonEntries": {
+    "glyphs.json": [
+      "Gift"
+    ]
+  },
+  "dropKeyPrefixes": [
+    "desktop.atum.protons.checkout.",
+    "desktop.atum.protons.rewards.",
+    "shared.matrix-company-funding-copy.",
+    "src.matrix.mobile-copy.copy."
+  ],
+  "dropKeys": [
+    "desktop.atum.protons.available",
+    "desktop.atum.protons.description",
+    "desktop.atum.protons.held",
+    "desktop.atum.protons.purchaseTerms",
+    "desktop.atum.protons.unavailable",
+    "src.matrix.mobile-copy.mobileScreensCopy.store.gift",
+    "src.matrix.mobile-copy.mobileScreensCopy.store.gifts",
+    "src.matrix.mobile-device-copy.mobileDeviceCopy.deletionStatesBlockedPayoutText"
+  ],
+  "dropNamespaces": [],
+  "keepKeys": [
+    "desktop.atum.protons.checkout.buy"
+  ],
+  "overrides": {
+    "src.matrix.mobile-device-copy.mobileDeviceCopy.storeReviewBody": {
+      "en": "Review the item, the assistant you chose, and any renewal before getting it.",
+      "ja": "入手する前に、商品、選んだアシスタント、更新条件を確認してください。",
+      "vi": "Xem sản phẩm, trợ lý bạn chọn và điều kiện gia hạn trước khi mua.",
+      "zh": "获取前，请检查商品、所选助理及续订条件。",
+      "zh-Hant": "取得前，請檢查商品、所選助理及續訂條件。"
+    }
+  },
+  "renameKeys": {
+    "src.matrix.mobile-device-copy.mobileDeviceCopy.storeRecipientBody": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeAssistantChoiceBody",
+    "src.matrix.mobile-device-copy.mobileDeviceCopy.storeRecipientStatesAlreadyOwnedText": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeAssistantChoiceStatesAlreadyOwnedText",
+    "src.matrix.mobile-device-copy.mobileDeviceCopy.storeRecipientStatesNoAssistantText": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeAssistantChoiceStatesNoAssistantText",
+    "src.matrix.mobile-device-copy.mobileDeviceCopy.storeRecipientTitle": "src.matrix.mobile-device-copy.mobileDeviceCopy.storeAssistantChoiceTitle"
+  },
+  "schemaVersion": 1
+}

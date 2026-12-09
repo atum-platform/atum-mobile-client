@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Import a committed desktop export, verifying before replacing any resources."""
+"""Import a committed desktop export, verifying before replacing any resources.
+
+The vendored folder is the pinned export minus the committed ship policy
+(`scripts/design-ship-policy.json`): copy and entries the phone never uses are
+removed by explicit list or whole namespace, a few keys are renamed, and a
+temporary override may reword one value. Removal only; nothing is encoded.
+"""
 import argparse
 import hashlib
 import io
@@ -18,6 +24,10 @@ PREFIX = "packages/mobile-design-exports/dist/"
 ROOT = Path(__file__).resolve().parents[1]
 ECLIPSE_ASSET = Path("ios/App/Assets.xcassets/AtumEclipseMark.imageset/eclipse.svg")
 LOCALES = {"en", "vi", "ja", "zh", "zh-Hant"}
+POLICY = Path("scripts/design-ship-policy.json")
+POLICY_FIELDS = {"schemaVersion", "dropKeyPrefixes", "dropKeys", "dropNamespaces", "keepKeys",
+                 "renameKeys", "overrides", "dropJsonEntries"}
+COPY_FILES = {"Localizable.xcstrings", "copy-contract.json", "phone-copy-map.json"}
 REQUIRED = {"atum-kit-tokens.json", "Localizable.xcstrings", "copy-contract.json", "copy-inventory.json", "colors.json", "tokens.json", "glyphs.json", "ATTRIBUTION.md", "fixtures/playground.json", "fixtures/phone.json", "marks/eclipse.json", "marks/atom.json", "marks/proton.json"}
 
 
@@ -87,6 +97,185 @@ def validate(files):
     return manifest
 
 
+def _sorted_unique_strings(value, what):
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value) or value != sorted(set(value)):
+        raise ImportFailure(f"Ship policy {what} must be a sorted list of unique strings")
+    return value
+
+
+def load_policy(data):
+    """Parse and check the committed ship policy. It must be canonical sorted JSON."""
+    policy = parse_json(data)
+    if not isinstance(policy, dict) or set(policy) != POLICY_FIELDS or type(policy.get("schemaVersion")) is not int or policy["schemaVersion"] != 1:
+        raise ImportFailure("Unsupported ship policy; expected schema version 1 with every field")
+    if json_bytes(policy) != data:
+        raise ImportFailure("Ship policy must be canonical sorted JSON (two-space indent, trailing newline)")
+    for field in ("dropKeyPrefixes", "dropKeys", "dropNamespaces", "keepKeys"):
+        _sorted_unique_strings(policy[field], field)
+    if any(not prefix.endswith(".") for prefix in policy["dropKeyPrefixes"]):
+        raise ImportFailure("Ship policy dropKeyPrefixes must end with '.'")
+    if any(namespace.endswith(".") for namespace in policy["dropNamespaces"]):
+        raise ImportFailure("Ship policy dropNamespaces name a namespace, without a trailing '.'")
+    renames = policy["renameKeys"]
+    if not isinstance(renames, dict) or any(not isinstance(k, str) or not isinstance(v, str) or not k or not v or k == v for k, v in renames.items()):
+        raise ImportFailure("Ship policy renameKeys must map keys to different keys")
+    if len(set(renames.values())) != len(renames) or set(renames) & set(renames.values()):
+        raise ImportFailure("Ship policy renames must not collide or chain")
+    overrides = policy["overrides"]
+    if not isinstance(overrides, dict):
+        raise ImportFailure("Ship policy overrides must be an object")
+    for key, values in overrides.items():
+        if not isinstance(values, dict) or set(values) != LOCALES or any(not isinstance(v, str) or not v.strip() for v in values.values()):
+            raise ImportFailure(f"Ship policy override needs all five locales: {key}")
+    entries = policy["dropJsonEntries"]
+    if not isinstance(entries, dict):
+        raise ImportFailure("Ship policy dropJsonEntries must be an object")
+    for path, names in entries.items():
+        safe_path(path)
+        if not path.endswith(".json") or path == "manifest.json" or path in COPY_FILES:
+            raise ImportFailure(f"Ship policy cannot drop entries from {path}")
+        _sorted_unique_strings(names, f"dropJsonEntries[{path}]")
+    keep = set(policy["keepKeys"])
+    if keep & (set(policy["dropKeys"]) | set(renames)):
+        raise ImportFailure("A keepKeys entry is also dropped or renamed by the ship policy")
+    if set(policy["dropKeys"]) & (set(renames) | set(renames.values()) | set(overrides)):
+        raise ImportFailure("A dropped key is also renamed or overridden")
+    return policy
+
+
+def policy_drops(policy, key):
+    """Whether the policy removes this copy key. keepKeys always survive."""
+    if key in policy["keepKeys"]:
+        return False
+    if key in policy["dropKeys"] or any(key.startswith(prefix) for prefix in policy["dropKeyPrefixes"]):
+        return True
+    return any(key == namespace or key.startswith(namespace + ".") for namespace in policy["dropNamespaces"])
+
+
+def _renamed(policy, key):
+    return policy["renameKeys"].get(key, key)
+
+
+def _rekey(policy, mapping, what):
+    """Drop and rename the keys of one copy-key object, refusing a rename onto a live key."""
+    result = {}
+    for key, value in mapping.items():
+        if policy_drops(policy, key):
+            continue
+        target = _renamed(policy, key)
+        if target != key and target in mapping:
+            raise ImportFailure(f"Ship policy rename target already exists in {what}: {target}")
+        result[target] = value
+    return result
+
+
+def apply_ship_policy(files, policy, fresh=False):
+    """Return the export with the ship policy applied. Pure, deterministic and idempotent.
+
+    `fresh` is a pristine producer export: then every policy entry must still
+    match something and no override may already be the export's own text, so a
+    stale policy is loud and an override deletes itself at the re-pin that
+    carries the desktop fix.
+    """
+    files = dict(files)
+    if not any(policy[field] for field in POLICY_FIELDS - {"schemaVersion"}):
+        return files  # An empty policy ships the export as it is.
+    catalog = parse_json(files["Localizable.xcstrings"])
+    strings = catalog["strings"]
+    contract = parse_json(files["copy-contract.json"])
+    if not isinstance(contract, dict) or not isinstance(contract.get("parameters"), dict) or not isinstance(contract.get("exactValues"), dict) or not isinstance(contract.get("arrayLengths"), dict):
+        raise ImportFailure("Invalid copy contract")
+    keys = set(strings) | set(contract["parameters"])
+    for key in policy["keepKeys"]:
+        if key not in keys:
+            raise ImportFailure(f"Ship policy keepKeys entry is missing from the export: {key}")
+    if fresh:
+        stale = [key for key in policy["dropKeys"] if key not in keys]
+        stale += [prefix for prefix in policy["dropKeyPrefixes"] if not any(k.startswith(prefix) for k in keys)]
+        stale += [ns for ns in policy["dropNamespaces"] if not any(k == ns or k.startswith(ns + ".") for k in keys)]
+        stale += [key for key in policy["renameKeys"] if key not in keys]
+        if stale:
+            raise ImportFailure("Ship policy entries match nothing in this export; update the policy: " + ", ".join(sorted(stale)[:10]))
+    for source, target in policy["renameKeys"].items():
+        if source in keys and target in keys:
+            raise ImportFailure(f"Ship policy rename target already exists: {target}")
+        if any(k.startswith(source + ".") for k in keys):
+            raise ImportFailure(f"Ship policy rename source has composed children: {source}")
+
+    strings = _rekey(policy, strings, "Localizable.xcstrings")
+    for key, values in sorted(policy["overrides"].items()):
+        entry = strings.get(key)
+        if not isinstance(entry, dict) or not isinstance(entry.get("localizations"), dict) or set(entry["localizations"]) != LOCALES:
+            raise ImportFailure(f"Ship policy override key is missing from the export: {key}")
+        for locale, text in sorted(values.items()):
+            unit = entry["localizations"][locale].get("stringUnit")
+            if not isinstance(unit, dict) or not isinstance(unit.get("value"), str):
+                raise ImportFailure(f"Ship policy override needs a plain string unit: {key} ({locale})")
+            if fresh and unit["value"] == text:
+                raise ImportFailure(f"Ship policy override is already the export's text; delete it: {key} ({locale})")
+            unit["value"] = text
+    catalog["strings"] = strings
+
+    contract["parameters"] = _rekey(policy, contract["parameters"], "copy-contract.json parameters")
+    exact = {}
+    for key, entry in contract["exactValues"].items():
+        branches = [key]
+        if isinstance(entry, dict):
+            branches += [entry.get("key")] + [a.get("key") for a in entry.get("alternatives", []) if isinstance(a, dict)]
+        branches = [b for b in branches if isinstance(b, str)]
+        dropped = [policy_drops(policy, b) for b in branches]
+        if any(dropped) and not all(dropped):
+            raise ImportFailure(f"Ship policy splits a composed copy key across the boundary: {key}")
+        if any(dropped):
+            continue
+        if any(b in policy["renameKeys"] for b in branches):
+            raise ImportFailure(f"Ship policy cannot rename a composed copy key: {key}")
+        exact[key] = entry
+    contract["exactValues"] = exact
+    contract["arrayLengths"] = {
+        locale: _rekey(policy, lengths, f"copy-contract.json arrayLengths[{locale}]")
+        for locale, lengths in contract["arrayLengths"].items()
+    }
+
+    if set(catalog["strings"]) != set(contract["parameters"]):
+        raise ImportFailure("Ship policy left the String Catalog and copy contract with different keys")
+    files["Localizable.xcstrings"] = json_bytes(catalog)
+    files["copy-contract.json"] = json_bytes(contract)
+
+    if "phone-copy-map.json" in files:
+        phone = parse_json(files["phone-copy-map.json"])
+        if not isinstance(phone, dict) or not isinstance(phone.get("mapping"), dict):
+            raise ImportFailure("Invalid phone copy map")
+        phone["mapping"] = {
+            name: _renamed(policy, key) for name, key in phone["mapping"].items()
+            if not (isinstance(key, str) and policy_drops(policy, key))
+        }
+        files["phone-copy-map.json"] = json_bytes(phone)
+
+    for path, names in sorted(policy["dropJsonEntries"].items()):
+        if path not in files:
+            raise ImportFailure(f"Ship policy names a resource the export lacks: {path}")
+        document = parse_json(files[path])
+        if not isinstance(document, dict):
+            raise ImportFailure(f"Ship policy can only drop object entries: {path}")
+        for name in names:
+            holders = [document] + [value for value in document.values() if isinstance(value, dict)]
+            found = [holder for holder in holders if name in holder]
+            if len(found) > 1:
+                raise ImportFailure(f"Ship policy entry is ambiguous in {path}: {name}")
+            if not found and fresh:
+                raise ImportFailure(f"Ship policy entry matches nothing in {path}: {name}")
+            for holder in found:
+                del holder[name]
+        files[path] = json_bytes(document)
+
+    manifest = parse_json(files["manifest.json"])
+    manifest["files"] = {path: digest(files[path]) for path in manifest["files"] if path in files}
+    files["manifest.json"] = json_bytes(manifest)
+    validate(files)
+    return files
+
+
 def git(repo, *args):
     result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
     if result.returncode:
@@ -126,12 +315,25 @@ def eclipse_svg(files):
     return mark["svg"].encode()
 
 
-def install(root, files, revision):
-    validate(files)
+def read_policy(root):
+    path = root / POLICY
+    if not path.is_file() or path.is_symlink():
+        raise ImportFailure(f"Missing {POLICY}; the ship policy is required (it may list nothing)")
+    data = path.read_bytes()
+    return load_policy(data), digest(data)
+
+
+def lock_bytes(revision, files, export_manifest_sha256, policy_sha256):
+    return json_bytes({"schemaVersion": 1, "repository": REPOSITORY, "revision": revision,
+                       "manifestSha256": digest(files["manifest.json"]),
+                       "exportManifestSha256": export_manifest_sha256,
+                       "shipPolicySha256": policy_sha256})
+
+
+def replace_vendor(root, files, lock_data):
+    """Swap the vendor folder, pin and compiled mark together; restore all three on failure."""
     vendor = root / "ios/Vendor/AtumDesign"
     lock = root / "atum-design.lock"
-    lock_data = json_bytes({"schemaVersion": 1, "repository": REPOSITORY,
-                            "revision": revision, "manifestSha256": digest(files["manifest.json"])})
     vendor.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".import-", dir=root) as temporary:
         staging = Path(temporary)
@@ -168,13 +370,25 @@ def install(root, files, revision):
             raise
 
 
-def verify(root):
+def install(root, files, revision):
+    """Validate the pristine export, apply the ship policy, then install it with its pin."""
+    validate(files)
+    policy, policy_sha256 = read_policy(root)
+    shipped = apply_ship_policy(files, policy, fresh=True)
+    replace_vendor(root, shipped, lock_bytes(revision, shipped, digest(files["manifest.json"]), policy_sha256))
+
+
+def read_lock(root):
     lock_path = root / "atum-design.lock"
     if not lock_path.is_file():
         raise ImportFailure("Missing atum-design.lock; import a committed desktop export first")
     lock = parse_json(lock_path.read_bytes())
     if not isinstance(lock, dict) or type(lock.get("schemaVersion")) is not int or lock.get("schemaVersion") != 1 or lock.get("repository") != REPOSITORY or not isinstance(lock.get("revision"), str) or not re.fullmatch(r"[a-f0-9]{40}", lock["revision"]):
         raise ImportFailure("Invalid design pin")
+    return lock
+
+
+def read_vendor(root):
     vendor = root / "ios/Vendor/AtumDesign"
     files = {}
     if vendor.is_symlink():
@@ -188,8 +402,41 @@ def verify(root):
             raise ImportFailure("Vendor resources must be regular files")
         files[safe_path(path.relative_to(vendor).as_posix())] = path.read_bytes()
     validate(files)
+    return files
+
+
+def apply_committed_policy(root):
+    """Apply the committed ship policy to the vendor folder already on disk (no producer checkout).
+
+    The policy can only remove more here; restoring something an earlier policy
+    removed needs a fresh import from the producer revision.
+    """
+    lock = read_lock(root)
+    files = read_vendor(root)
     if digest(files["manifest.json"]) != lock.get("manifestSha256"):
         raise ImportFailure("Manifest does not match atum-design.lock")
+    # A pin written before the ship policy existed was the pristine export.
+    export_sha256 = lock.get("exportManifestSha256", lock["manifestSha256"])
+    if not isinstance(export_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", export_sha256):
+        raise ImportFailure("Invalid exportManifestSha256 in atum-design.lock")
+    policy, policy_sha256 = read_policy(root)
+    # The first application runs on the pristine export, so a stale entry is loud there too.
+    shipped = apply_ship_policy(files, policy, fresh="exportManifestSha256" not in lock)
+    replace_vendor(root, shipped, lock_bytes(lock["revision"], shipped, export_sha256, policy_sha256))
+
+
+def verify(root):
+    lock = read_lock(root)
+    files = read_vendor(root)
+    if digest(files["manifest.json"]) != lock.get("manifestSha256"):
+        raise ImportFailure("Manifest does not match atum-design.lock")
+    if not isinstance(lock.get("exportManifestSha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", lock["exportManifestSha256"]):
+        raise ImportFailure("atum-design.lock lacks the pristine exportManifestSha256")
+    policy, policy_sha256 = read_policy(root)
+    if lock.get("shipPolicySha256") != policy_sha256:
+        raise ImportFailure(f"{POLICY} changed since the vendor was filtered; run --apply-ship-policy")
+    if apply_ship_policy(files, policy) != files:
+        raise ImportFailure("Vendor resources do not match the ship policy; run --apply-ship-policy")
     mark_path = root / ECLIPSE_ASSET
     if not mark_path.is_file() or mark_path.is_symlink() or mark_path.read_bytes() != eclipse_svg(files):
         raise ImportFailure("Eclipse image asset does not match the design export")
@@ -201,10 +448,16 @@ def main():
     parser.add_argument("revision", nargs="?")
     parser.add_argument("--source", type=Path, help="Local canonical atum-desktop checkout")
     parser.add_argument("--verify", action="store_true", help="Check committed pin without network")
+    parser.add_argument("--apply-ship-policy", action="store_true",
+                        help="Apply scripts/design-ship-policy.json to the vendored export on disk, offline")
     args = parser.parse_args()
-    if args.verify:
+    if args.verify and args.apply_ship_policy:
+        parser.error("--verify and --apply-ship-policy are separate steps")
+    if args.verify or args.apply_ship_policy:
         if args.revision or args.source:
-            parser.error("--verify does not accept a revision or source")
+            parser.error("--verify and --apply-ship-policy do not accept a revision or source")
+        if args.apply_ship_policy:
+            apply_committed_policy(ROOT)
         pin = verify(ROOT)
     else:
         if not args.revision or not re.fullmatch(r"[a-f0-9]{40}", args.revision):
