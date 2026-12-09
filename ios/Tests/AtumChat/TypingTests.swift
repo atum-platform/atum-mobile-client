@@ -143,6 +143,66 @@ final class TypingTests: XCTestCase {
         XCTAssertNil(policy.pauseDeadline)
         XCTAssertEqual(policy.tick(now: 20), .none)
     }
+
+    // MARK: Membership asked only for a notice (v1.0.12 S1)
+
+    /// `room.membership()` is an SDK call per keystroke; the controller now
+    /// asks it only when the policy has a notice to send.
+    func testMembershipIsAskedOnlyWhenANoticeWouldGoOut() {
+        var asked = 0
+        let joined = { asked += 1; return true }
+        for kind in [RoomKind.assistant, .appBot] {
+            var policy = TypingNoticePolicy(kind: kind)
+            XCTAssertEqual(policy.draftChanged("xin chào", now: 0, isJoined: joined), .none, "\(kind)")
+        }
+        XCTAssertEqual(asked, 0, "agent and bot rooms never ask")
+
+        var policy = TypingNoticePolicy(kind: .person)
+        XCTAssertEqual(policy.draftChanged("  ", now: 0, isJoined: joined), .none)
+        XCTAssertEqual(asked, 0, "an empty draft with no notice out never asks")
+        XCTAssertEqual(policy.draftChanged("x", now: 10, isJoined: joined), .typing)
+        XCTAssertEqual(asked, 1)
+        for (index, now) in [10.5, 11, 12, 12.9].enumerated() {
+            XCTAssertEqual(policy.draftChanged(String(repeating: "x", count: index + 2), now: now, isJoined: joined),
+                           .none)
+        }
+        XCTAssertEqual(asked, 1, "throttled keystrokes never ask")
+        XCTAssertEqual(policy.pauseDeadline ?? 0, 18.9, accuracy: 1e-9, "but still move the pause")
+        XCTAssertEqual(policy.draftChanged("xxxxxx", now: 13, isJoined: joined), .typing)
+        XCTAssertEqual(asked, 2)
+        XCTAssertEqual(policy.draftChanged("", now: 14, isJoined: joined), .stopped)
+        XCTAssertEqual(asked, 3)
+    }
+
+    func testARoomNotJoinedSendsNothingAndLeavesThePolicyAsItWas() {
+        var policy = TypingNoticePolicy(kind: .group)
+        let before = policy
+        XCTAssertEqual(policy.draftChanged("a", now: 1, isJoined: { false }), .none)
+        XCTAssertEqual(policy, before)
+        XCTAssertNil(policy.pauseDeadline)
+        XCTAssertEqual(policy.draftChanged("a", now: 2, isJoined: { true }), .typing)
+        let typing = policy
+        XCTAssertEqual(policy.draftChanged("", now: 3, isJoined: { false }), .none, "no stop to a room left")
+        XCTAssertEqual(policy, typing)
+        XCTAssertTrue(policy.isTyping)
+    }
+
+    /// B10–B12 unchanged: in a joined room the reordered check gives the same
+    /// calls and the same state as checking membership first.
+    func testAJoinedRoomBehavesExactlyAsBefore() {
+        let edits: [(String, TimeInterval)] = [("", 0), ("a", 1), ("ab", 2), ("abc", 4.1), (" ", 5), ("", 5.5),
+                                               ("x", 6), ("xy", 6.2), ("xyz", 9.2), ("xyz!", 30)]
+        for kind in RoomKind.allCases {
+            var checkedFirst = TypingNoticePolicy(kind: kind)
+            var checkedLast = TypingNoticePolicy(kind: kind)
+            for (text, now) in edits {
+                XCTAssertEqual(checkedLast.draftChanged(text, now: now, isJoined: { true }),
+                               checkedFirst.draftChanged(text, now: now), "\(kind) \(text) \(now)")
+                XCTAssertEqual(checkedLast, checkedFirst)
+                XCTAssertEqual(checkedLast.tick(now: now), checkedFirst.tick(now: now))
+            }
+        }
+    }
 }
 
 /// Desktop's `@keyframes atum-typing-dot`: 1.2 s, 160 ms stagger, resting

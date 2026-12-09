@@ -39,7 +39,11 @@ final class TypingController: TypingControlling {
     /// open; turning it off ends an outstanding notice.
     private var shareActivity: Bool
     private var notice: TypingNoticePolicy
+    /// One sleeping task ends a pause. A keystroke only moves
+    /// `armedPauseDeadline`; the task wakes, sees a later deadline and sleeps
+    /// again, instead of being cancelled and made anew for every key.
     private var pauseTimer: Task<Void, Never>?
+    private var armedPauseDeadline: TimeInterval?
     private var noticeTail: Task<Void, Never>?
     private var closed = false
 
@@ -67,8 +71,10 @@ final class TypingController: TypingControlling {
     }
 
     func draftChanged(_ text: String) {
-        guard !closed, shareActivity, room.membership() == .joined else { return }
-        perform(notice.draftChanged(text, now: Self.now))
+        guard !closed, shareActivity else { return }
+        // Membership is an SDK call: asked only when a notice would go out.
+        let room = room
+        perform(notice.draftChanged(text, now: Self.now, isJoined: { room.membership() == .joined }))
         schedulePause()
     }
 
@@ -83,8 +89,7 @@ final class TypingController: TypingControlling {
         shareActivity = sharing
         guard !sharing else { return }
         perform(notice.left())
-        pauseTimer?.cancel()
-        pauseTimer = nil
+        cancelPause()
     }
 
     func updateLabels(knownNames: [String: String], agentUserIDs: Set<String>) {
@@ -95,8 +100,7 @@ final class TypingController: TypingControlling {
         guard !closed else { return }
         perform(notice.left())
         closed = true
-        pauseTimer?.cancel()
-        pauseTimer = nil
+        cancelPause()
         ignoredUsers = nil
         observer = nil
         participants = []
@@ -121,19 +125,39 @@ final class TypingController: TypingControlling {
         }
     }
 
+    /// Arms the pause for the policy's deadline. The policy's deadline only
+    /// moves later while a notice is out, so a running timer just picks up
+    /// the new one when it wakes; an earlier one starts a new timer.
     private func schedulePause() {
-        pauseTimer?.cancel()
         guard let deadline = notice.pauseDeadline else {
-            pauseTimer = nil
+            cancelPause()
             return
         }
-        let delay = max(0, deadline - Self.now)
+        let armed = armedPauseDeadline
+        armedPauseDeadline = deadline
+        if pauseTimer != nil, let armed, armed <= deadline { return }
+        pauseTimer?.cancel()
         pauseTimer = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self else { return }
-            self.perform(self.notice.tick(now: Self.now))
-            self.schedulePause()
+            while true {
+                guard let wake = self?.armedPauseDeadline else { return }
+                try? await Task.sleep(for: .seconds(max(0, wake - Self.now)))
+                guard !Task.isCancelled, let controller = self else { return }
+                guard let deadline = controller.armedPauseDeadline else { return }
+                // A keystroke moved the deadline while this slept.
+                if deadline > Self.now { continue }
+                controller.pauseTimer = nil
+                controller.armedPauseDeadline = nil
+                controller.perform(controller.notice.tick(now: Self.now))
+                controller.schedulePause()
+                return
+            }
         }
+    }
+
+    private func cancelPause() {
+        pauseTimer?.cancel()
+        pauseTimer = nil
+        armedPauseDeadline = nil
     }
 
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }

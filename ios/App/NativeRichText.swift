@@ -34,6 +34,7 @@ struct NativeRichText: View {
     var metaRoom: AttributedString? = nil
 
     @Environment(\.chatActions) private var actions
+    @Environment(\.chatOpenURL) private var chatOpenURL
     @Environment(\.chatTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.multilineTextAlignment) private var alignment
@@ -50,7 +51,9 @@ struct NativeRichText: View {
             }
         }
         .font(font)
-        .environment(\.openURL, OpenURLAction { url in
+        // The transcript's one opener (`chatOpenURL`), so an unchanged value
+        // leaves the text below alone; a fresh one only outside a transcript.
+        .environment(\.openURL, chatOpenURL ?? OpenURLAction { url in
             actions.openLink(url.absoluteString)
             return .handled
         })

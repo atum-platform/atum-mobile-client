@@ -189,7 +189,7 @@ final class GScrollUITests: TranscriptUITestCase {
 
         // Check 4, flinging: the flings above asked for page after page.
         // While a detached chat moves, the rows on screen do not change
-        // (`TranscriptView.heldRows`); what arrived lands when the scroll
+        // (`TranscriptView.held`); what arrived lands when the scroll
         // stops, and the row being read is held then. For every hold the
         // app wrote how the next frame landed (`HoldProbe`): exactly where it
         // was put, or (if the scroll was still moving) moved on only by the
