@@ -127,12 +127,18 @@ private final class AppContentBrowserSession {
 
     @ObservationIgnored private var loggedInitialHold = false
 
-    init(initialURL: URL) {
-        self.policy = AppContentBrowserPolicy(initialURL: initialURL)
+    init(initialURL: URL, allowsDirectReturn: Bool = false) {
+        self.policy = AppContentBrowserPolicy(
+            initialURL: initialURL,
+            allowsDirectReturn: allowsDirectReturn
+        )
     }
 
-    func reset(for newURL: URL) {
-        policy = AppContentBrowserPolicy(initialURL: newURL)
+    func reset(for newURL: URL, allowsDirectReturn: Bool = false) {
+        policy = AppContentBrowserPolicy(
+            initialURL: newURL,
+            allowsDirectReturn: allowsDirectReturn
+        )
         title = ""
         loggedInitialHold = false
     }
@@ -173,16 +179,28 @@ private final class AppContentBrowserSession {
 struct AppContentBrowser: View {
     let url: URL
     let design: LiveDesign
+    let allowsDirectReturn: Bool
     let close: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @State private var session: AppContentBrowserSession
 
-    init(url: URL, design: LiveDesign, close: @escaping () -> Void) {
+    init(
+        url: URL,
+        design: LiveDesign,
+        allowsDirectReturn: Bool = false,
+        close: @escaping () -> Void
+    ) {
         self.url = url
         self.design = design
+        self.allowsDirectReturn = allowsDirectReturn
         self.close = close
-        _session = State(initialValue: AppContentBrowserSession(initialURL: url))
+        _session = State(
+            initialValue: AppContentBrowserSession(
+                initialURL: url,
+                allowsDirectReturn: allowsDirectReturn
+            )
+        )
     }
 
     var body: some View {
@@ -216,7 +234,7 @@ struct AppContentBrowser: View {
         .atumDesign(design)
         .onAppear { session.logInitialHoldIfNeeded() }
         .onChange(of: url) { _, newURL in
-            session.reset(for: newURL)
+            session.reset(for: newURL, allowsDirectReturn: allowsDirectReturn)
             session.logInitialHoldIfNeeded()
         }
         .accessibilityIdentifier("app-content.browser")

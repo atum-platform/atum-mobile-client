@@ -67,10 +67,7 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
       var wrap = function(name) {
         var original = window.history && window.history[name];
         if (typeof original !== 'function') { return; }
-        window.history[name] = function(state, unused, url) {
-          if (arguments.length >= 3 && url !== undefined && url !== null) {
-            notify(url);
-          }
+        window.history[name] = function() {
           var result = original.apply(this, arguments);
           notify(window.location.href);
           return result;
@@ -83,13 +80,46 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
     })();
     """
 
+    /// Path segments that indicate a one-time launch or authentication handoff
+    /// endpoint whose URL must never be replayed on return from a hold.
+    private static let nonReplayablePathSegments: Set<String> = [
+        "launch", "callback", "auth", "sso", "redeem", "exchange",
+    ]
+
+    /// Whether `url` is a static, query-free, non-launch entry that may safely
+    /// be loaded again in a fresh non-persistent `WKWebView` when a caller
+    /// explicitly opts in. One-time signed launch URLs (any query string or
+    /// launch/auth path segment) are always Close-only until the caller can
+    /// mint a fresh signed launch.
+    public static func isDirectReturnSafe(url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+            return false
+        }
+        if components.query != nil {
+            return false
+        }
+        let segments = components.path
+            .lowercased()
+            .split(separator: "/")
+            .map(String.init)
+        return !segments.contains(where: { nonReplayablePathSegments.contains($0) })
+    }
+
     public let initialURL: URL
     public let allowedOrigin: LinkPolicy.HTTPSOrigin?
     public let canReturnToInitialEntry: Bool
     public private(set) var state: State
     private var nextSessionID: Int
 
-    public init(initialURL: URL) {
+    /// Creates an enforcement policy for `initialURL`.
+    /// - Parameters:
+    ///   - initialURL: Entry URL pinned for the sheet session.
+    ///   - allowsDirectReturn: Whether the caller guarantees `initialURL` is a
+    ///     non-signed, static entry safe to reopen directly from a hold.
+    ///     Defaults to `false` (Close-only) so signed/one-time launch entries
+    ///     never replay a launch code. Even when `true`, query-bearing or
+    ///     launch/auth-path URLs remain Close-only.
+    public init(initialURL: URL, allowsDirectReturn: Bool = false) {
         self.initialURL = initialURL
         let origin = LinkPolicy.HTTPSOrigin(url: initialURL)
         let allowed = origin != nil && LinkPolicy.appContentDecision(
@@ -99,6 +129,8 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
         ) == .allow
         self.allowedOrigin = allowed ? origin : nil
         self.canReturnToInitialEntry = allowed
+            && allowsDirectReturn
+            && Self.isDirectReturnSafe(url: initialURL)
         if allowed {
             self.state = .active(sessionID: 1)
             self.nextSessionID = 2

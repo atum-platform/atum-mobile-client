@@ -69,10 +69,11 @@ public enum LinkPolicy {
         commerceRouteIDs.contains(routeID.lowercased().replacingOccurrences(of: "_", with: "-"))
     }
 
-    /// An exact HTTPS origin (`https`, normalized lowercase host without trailing
-    /// dot or IPv6 brackets, explicit or default 443 port, and no userinfo).
-    /// Used to pin top-level documents in `AppContentBrowser` so a page cannot
-    /// escape to another origin, subdomain, port, or non-HTTPS scheme.
+    /// An exact HTTPS origin (`https`, lowercased host preserving any trailing
+    /// dot per WHATWG URL host semantics, without IPv6 brackets, explicit or
+    /// default 443 port, and no userinfo). Used to pin top-level documents in
+    /// `AppContentBrowser` so a page cannot escape to another origin,
+    /// browser-distinct dotted host, subdomain, port, or non-HTTPS scheme.
     public struct HTTPSOrigin: Equatable, Hashable, Sendable {
         public let host: String
         public let port: Int
@@ -81,7 +82,7 @@ public enum LinkPolicy {
             guard let scheme = url.scheme?.lowercased(), scheme == "https",
                   let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
                   components.user == nil, components.password == nil,
-                  let host = LinkPolicy.normalizedHost(of: url), !host.isEmpty else {
+                  let host = LinkPolicy.exactOriginHost(of: url), !host.isEmpty else {
                 return nil
             }
             let port = components.port ?? 443
@@ -92,7 +93,6 @@ public enum LinkPolicy {
 
         public init?(host: String, port: Int = 443) {
             var normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            while normalized.hasSuffix(".") { normalized.removeLast() }
             if normalized.hasPrefix("["), normalized.hasSuffix("]") {
                 normalized = String(normalized.dropFirst().dropLast())
             }
@@ -430,17 +430,26 @@ public enum LinkPolicy {
         purchaseHosts.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    /// The host as a browser would resolve it: percent-decoded, lowercased,
-    /// with a trailing dot and IPv6 brackets removed. `URLComponents` keeps
-    /// user info apart, so `https://payos.vn@example.com` is example.com and
-    /// `https://example.com@pay.payos.vn` is pay.payos.vn.
-    static func normalizedHost(of url: URL) -> String? {
+    /// Exact origin host matching WHATWG URL / WebKit origin comparison:
+    /// percent-decoded, lowercased, IPv6 brackets removed, trailing dot
+    /// preserved so `app.example` and `app.example.` remain distinct origins.
+    private static func exactOriginHost(of url: URL) -> String? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
               var host = components.percentEncodedHost else { return nil }
         host = host.removingPercentEncoding ?? host
         host = host.lowercased()
-        while host.hasSuffix(".") { host.removeLast() }
         if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
-        return host
+        return host.isEmpty ? nil : host
+    }
+
+    /// Denylist host normalization: percent-decoded, lowercased, with trailing
+    /// dots and IPv6 brackets removed so `payos.vn.` still hits the purchase
+    /// denylist. `URLComponents` keeps user info apart, so
+    /// `https://payos.vn@example.com` is `example.com` and
+    /// `https://example.com@pay.payos.vn` is `pay.payos.vn`.
+    static func normalizedHost(of url: URL) -> String? {
+        guard var host = exactOriginHost(of: url) else { return nil }
+        while host.hasSuffix(".") { host.removeLast() }
+        return host.isEmpty ? nil : host
     }
 }

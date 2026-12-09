@@ -18,7 +18,7 @@ final class AppContentBrowserPolicyTests: XCTestCase {
         guard let allowedOrigin = base else { return XCTFail("expected valid origin") }
         for matching in [
             "https://app.example/readings",
-            "https://APP.EXAMPLE./readings",
+            "https://APP.EXAMPLE/readings",
             "https://app.example:443/readings",
             "https://app%2Eexample/readings",
         ] {
@@ -26,6 +26,8 @@ final class AppContentBrowserPolicyTests: XCTestCase {
         }
 
         for rejected in [
+            "https://app.example./readings",
+            "https://APP.EXAMPLE./readings",
             "http://app.example/readings",
             "https://sub.app.example/readings",
             "https://partner.example/readings",
@@ -41,6 +43,21 @@ final class AppContentBrowserPolicyTests: XCTestCase {
         ] {
             XCTAssertFalse(LinkPolicy.matchesExactHTTPSOrigin(url(rejected), allowedOrigin: allowedOrigin), rejected)
         }
+
+        // Trailing-dot host stays distinct in origin comparison while denylist normalization still blocks payment hosts.
+        XCTAssertNotEqual(
+            LinkPolicy.HTTPSOrigin(host: "app.example"),
+            LinkPolicy.HTTPSOrigin(host: "app.example.")
+        )
+        XCTAssertEqual(LinkPolicy.decision(for: url("https://payos.vn./checkout")), .hold)
+        XCTAssertEqual(
+            LinkPolicy.appContentDecision(
+                for: url("https://payos.vn./checkout"),
+                isMainFrame: true,
+                allowedOrigin: LinkPolicy.HTTPSOrigin(host: "payos.vn.")
+            ),
+            .block
+        )
     }
 
     func testCustomPortHTTPSOriginMatchesOnlyExactPort() {
@@ -224,11 +241,11 @@ final class AppContentBrowserPolicyTests: XCTestCase {
 
     // MARK: - Three-layer AppContentBrowserPolicy state machine
 
-    func testThreeLayerPolicyAllowsValidFlowAndHoldsOnNavigationResponseRedirect() {
+    func testThreeLayerPolicyAllowsValidFlowAndKeepsSignedLaunchCloseOnlyOnHold() {
         let entry = url("https://app.example/launch?code=signed#atum_start_param=item_7")
         var policy = AppContentBrowserPolicy(initialURL: entry)
         XCTAssertEqual(policy.state, .active(sessionID: 1))
-        XCTAssertTrue(policy.canReturnToInitialEntry)
+        XCTAssertFalse(policy.canReturnToInitialEntry)
 
         // Layer 1: initial navigation and same-origin non-commerce follow-up.
         XCTAssertEqual(policy.evaluateNavigationAction(url: entry, isMainFrame: true, sessionID: 1), .allow)
@@ -257,6 +274,42 @@ final class AppContentBrowserPolicyTests: XCTestCase {
             policy.evaluateObservedDocumentURL(url("https://app.example/checkout"), sessionID: 1),
             .holdTopLevel(newlyHeld: false)
         )
+
+        // Signed / one-time launch entries stay Close-only so Back never replays a one-time launch code.
+        XCTAssertNil(policy.returnToInitialEntry())
+        XCTAssertTrue(policy.isHeld)
+
+        // Even if a caller passes allowsDirectReturn: true, query-bearing or launch-path URLs stay Close-only.
+        for nonReplayable in [
+            "https://app.example/launch?code=signed#atum_start_param=item_7",
+            "https://app.example/readings?token=abc",
+            "https://app.example/launch/panel",
+            "https://app.example/auth/callback",
+        ] {
+            var guarded = AppContentBrowserPolicy(initialURL: url(nonReplayable), allowsDirectReturn: true)
+            XCTAssertFalse(guarded.canReturnToInitialEntry, nonReplayable)
+            XCTAssertEqual(
+                guarded.evaluateNavigationResponse(url: url("https://app.example/checkout"), isForMainFrame: true, sessionID: 1),
+                .holdTopLevel(newlyHeld: true),
+                nonReplayable
+            )
+            XCTAssertNil(guarded.returnToInitialEntry(), nonReplayable)
+            XCTAssertTrue(guarded.isHeld, nonReplayable)
+        }
+    }
+
+    func testExplicitDirectReturnForStaticEntryStartsFreshSessionAndRejectsTrailingDotOrigin() {
+        let entry = url("https://app.example/readings")
+        var policy = AppContentBrowserPolicy(initialURL: entry, allowsDirectReturn: true)
+        XCTAssertEqual(policy.state, .active(sessionID: 1))
+        XCTAssertTrue(policy.canReturnToInitialEntry)
+
+        // Browser-distinct trailing-dot host is rejected across all layers.
+        XCTAssertEqual(
+            policy.evaluateNavigationResponse(url: url("https://app.example./readings"), isForMainFrame: true, sessionID: 1),
+            .holdTopLevel(newlyHeld: true)
+        )
+        XCTAssertTrue(policy.isHeld)
 
         // Explicit return starts a brand-new sessionID for a fresh non-persistent WKWebView.
         let freshSession = policy.returnToInitialEntry()
