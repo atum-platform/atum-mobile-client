@@ -565,6 +565,40 @@ final class ComposerDraftMirrorTests: XCTestCase {
         ])
     }
 
+    /// Rendering a `TranscriptView` wires `rowRelay` without capturing `self`
+    /// (`_rowRelay` -> `rowRelay` -> `self`), so closing the chat releases the
+    /// store and chrome immediately (Sol R1 P1 #1).
+    func testTranscriptViewDoesNotRetainStoreThroughRowInteractionsRelay() async throws {
+        weak var weakStore: LiveConversationStore?
+        weak var weakChrome: ChatChrome?
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.rootViewController = nil
+            window.isHidden = true
+            previousKeyWindow?.makeKey()
+        }
+        do {
+            let store = makeStore(kind: .person)
+            let chrome = ChatChrome()
+            weakStore = store
+            weakChrome = chrome
+            let host = UIHostingController(rootView: TranscriptView(store: store, chrome: chrome))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+            window.rootViewController = UIViewController()
+            window.layoutIfNeeded()
+            store.close()
+        }
+        try await until("TranscriptView releases store and chrome") {
+            weakStore == nil && weakChrome == nil
+        }
+    }
+
     func testParsedBodyBlocksAndLinksMatchAMainThreadParse() {
         let markdown = "## Plan\n\nSee [the docs](https://atum.ai/docs) and https://atum.ai/x\n\n- one\n- two\n\n"
             + "```\ncode\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |"

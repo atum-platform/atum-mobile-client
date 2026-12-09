@@ -2605,6 +2605,18 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
     private enum Entry: Sendable {
         case joined(LiveMatrixRoomRow, RosterPreview.NativeSummary), invited(LiveMatrixInvite), excluded
     }
+    private struct ReadRequest: Sendable {
+        let id: String
+        let room: Room
+        let membership: Membership
+        let token: UInt64
+        let previous: LiveMatrixRoomRow?
+    }
+    private struct ReadResult: Sendable {
+        let id: String
+        let token: UInt64
+        let entry: Entry?
+    }
 
     private var roomIDs = [String]()
     private var rooms = [String: Room]()
@@ -2775,7 +2787,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
 
     private func readAndPublish(_ touched: [String]) {
         guard !displaySuspended else { return }
-        let requests = touched.compactMap { id -> (String, Room, Membership, UInt64, LiveMatrixRoomRow?)? in
+        let requests = touched.compactMap { id -> ReadRequest? in
             guard let room = rooms[id] else { return nil }
             let membership = room.membership()
             let token = fence.begin(id, invalidateValue: memberships[id] != membership)
@@ -2788,7 +2800,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 removePreview(for: id)
             }
             let previous: LiveMatrixRoomRow? = if case let .joined(row, _)? = fence.values[id] { row } else { nil }
-            return (id, room, membership, token, previous)
+            return ReadRequest(id: id, room: room, membership: membership, token: token, previous: previous)
         }
         // In particular, a room that left must disappear without waiting for
         // unrelated FFI work carried by the same native callback.
@@ -2797,30 +2809,28 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         let batch = UUID()
         readTasks[batch] = Task.detached { [weak self] in
             guard let self else { return }
-            let reads = await withTaskGroup(of: (String, UInt64, Entry?).self) { group in
-                for (id, room, membership, token, previous) in requests {
-                    group.addTaskUnlessCancelled {
-                        guard self.queue.sync(execute: { self.fence.isCurrent(id, token: token) })
-                        else { return (id, token, nil) }
-                        let entry = await Self.read(room, membership: membership, previous: previous)
-                        return (id, token, entry)
-                    }
-                }
-                var results = [(String, UInt64, Entry?)]()
-                for await read in group { results.append(read) }
-                return results
+            // M-C4: cap concurrent SDK room reads on a catch-up batch.
+            let reads = await BoundedConcurrency.map(
+                requests,
+                limit: RoomListController<LiveMatrixRoomRow>.readConcurrency
+            ) { request -> ReadResult in
+                guard !Task.isCancelled,
+                      self.queue.sync(execute: { self.fence.isCurrent(request.id, token: request.token) })
+                else { return ReadResult(id: request.id, token: request.token, entry: nil) }
+                let entry = await Self.read(request.room, membership: request.membership, previous: request.previous)
+                return ReadResult(id: request.id, token: request.token, entry: entry)
             }
             guard !Task.isCancelled else { return }
             self.queue.async {
                 guard self.active else { return }
                 self.readTasks[batch] = nil
-                for (id, token, value) in reads where self.fence.finish(id, token: token, value: value) {
-                    if case .joined? = value {
-                        if self.awaitingMutation.contains(id) { self.readyToAcknowledge.insert(id) }
-                        self.resolvePreview(for: id)
-                    } else if case .excluded? = value {
-                        if self.rooms[id]?.membership() != .joined { self.removedRoomIDs.insert(id) }
-                        self.removePreview(for: id)
+                for read in reads where self.fence.finish(read.id, token: read.token, value: read.entry) {
+                    if case .joined? = read.entry {
+                        if self.awaitingMutation.contains(read.id) { self.readyToAcknowledge.insert(read.id) }
+                        self.resolvePreview(for: read.id)
+                    } else if case .excluded? = read.entry {
+                        if self.rooms[read.id]?.membership() != .joined { self.removedRoomIDs.insert(read.id) }
+                        self.removePreview(for: read.id)
                     }
                 }
                 self.publish()

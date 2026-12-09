@@ -447,6 +447,10 @@ public final class ChatListSnapshotSession {
     private let writeDelay: TimeInterval
     /// The newest unwritten rows. Later rows replace earlier ones.
     private var pending: ChatListSnapshotDisk.Write?
+    /// The newest write handed to the background lane, kept until replaced,
+    /// flushed, or retired so `flush()` / `retire(clear: false)` / `load(_:)`
+    /// commit it synchronously if the background queue has not run it yet.
+    private var enqueued: ChatListSnapshotDisk.Write?
     private var writeTimer: Task<Void, Never>?
     private var writeSequence: UInt64 = 0
 
@@ -499,9 +503,11 @@ public final class ChatListSnapshotSession {
     }
 
     /// Writes waiting rows now, on the caller, so they are on disk before the
-    /// app is suspended.
+    /// app is suspended or the session scope is retired.
     public func flush() {
-        guard let write = takePending() else { return }
+        let write = takePending() ?? enqueued
+        enqueued = nil
+        guard let write else { return }
         try? disk.write(write)
     }
 
@@ -516,6 +522,7 @@ public final class ChatListSnapshotSession {
 
     func writeTimerFired() {
         guard let write = takePending() else { return }
+        enqueued = write
         disk.enqueue(write)
     }
 
@@ -536,7 +543,10 @@ public final class ChatListSnapshotSession {
         return pending
     }
 
-    private func discardPending() { _ = takePending() }
+    private func discardPending() {
+        _ = takePending()
+        enqueued = nil
+    }
 }
 
 /// The session's disk lane: one lock covers the scope check and the file

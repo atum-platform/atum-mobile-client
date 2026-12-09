@@ -246,6 +246,59 @@ final class ChatListSnapshotSessionTests: XCTestCase {
         XCTAssertEqual(session.load(renewed)?.rooms, [row("renewal")])
     }
 
+    /// If the debounce timer already moved the newest rows onto the background
+    /// queue and that block has not run yet, same-account replacement still
+    /// commits those rows before clearing the scope (Sol R1 P1 #2).
+    @MainActor
+    func testSessionReplacementCommitsInFlightQueuedWriteBeforeScopeClears() async throws {
+        let store = makeStore()
+        defer { removeStore(store) }
+        let installation = UUID()
+        let queue = makeQueue()
+        let session = ChatListSnapshotSession(store: store, writeDelay: 3_600, queue: queue)
+        let scope = session.begin(accountID: "account-a", installationID: installation)
+        try session.save([row("before")], for: scope)
+        XCTAssertEqual(session.diskWriteCount, 1)
+
+        queue.suspend()
+        try session.schedule([row("after")], for: scope)
+        session.writeTimerFired()
+        session.retire(clear: false)
+        XCTAssertEqual(session.diskWriteCount, 2)
+        XCTAssertEqual(store.load(accountID: "account-a", installationID: installation)?.rooms, [row("after")])
+
+        queue.resume()
+        session.waitForQueuedWrites()
+        XCTAssertEqual(session.diskWriteCount, 2, "queued duplicate must not rewrite")
+
+        let renewed = session.begin(accountID: "account-a", installationID: installation)
+        XCTAssertNotEqual(renewed, scope)
+        XCTAssertEqual(session.load(renewed)?.rooms, [row("after")])
+    }
+
+    /// Backgrounding after the timer already handed a write to the background
+    /// queue commits it synchronously rather than returning before disk I/O runs.
+    @MainActor
+    func testBackgroundFlushCommitsInFlightQueuedWrite() async throws {
+        let store = makeStore()
+        defer { removeStore(store) }
+        let installation = UUID()
+        let queue = makeQueue()
+        let session = ChatListSnapshotSession(store: store, writeDelay: 3_600, queue: queue)
+        let scope = session.begin(accountID: "account-a", installationID: installation)
+
+        queue.suspend()
+        try session.schedule([row("in-flight")], for: scope)
+        session.writeTimerFired()
+        session.flush()
+        XCTAssertEqual(session.diskWriteCount, 1)
+        XCTAssertEqual(store.load(accountID: "account-a", installationID: installation)?.rooms, [row("in-flight")])
+
+        queue.resume()
+        session.waitForQueuedWrites()
+        XCTAssertEqual(session.diskWriteCount, 1)
+    }
+
     private func row(_ name: String) -> ChatListSnapshot.Room {
         .init(id: "room-a", roomID: "room-a", kind: .person, name: name)
     }
