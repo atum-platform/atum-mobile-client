@@ -42,7 +42,6 @@ PENDING = {
     "src.matrix.mobile-device-copy.mobileDeviceCopy.dictationListening",
     "src.matrix.model-picker-copy.COPY.taglineEveryday",
     "src.matrix.model-picker-copy.COPY.taglineHard",
-    "src.matrix.model-picker-copy.COPY.taglineFlagship",
     "src.matrix.model-picker-copy.COPY.options",
     "src.matrix.model-picker-copy.COPY.provider",
     "src.matrix.model-picker-copy.COPY.allProviders",

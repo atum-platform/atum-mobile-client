@@ -565,18 +565,20 @@ public enum PhoneModelPickerProjection {
         }?.subscriptionEffort
     }
 
-    /// The two served aliases, any separately named saved alias, and the
-    /// desktop's announcement. The row keeps the alias the writer will use.
+    /// The two served aliases and any separately named saved alias. The row
+    /// keeps the alias the writer will use. ASC 2.5.19 / 2.1 (1.0.12): the
+    /// picker carries no announced, not-yet-served model, so nothing in it can
+    /// read "Coming soon".
     private static func lineupRows(
         names: ManagedModelNames,
         selected: String?,
         _ state: (String) -> (selectable: Bool, badges: [Row.Badge])
     ) -> [Row] {
         var aliases = ManagedModelLineup.servedAliases
-        if let selected, !aliases.contains(selected), selected != ManagedModelLineup.announcedID {
+        if let selected, !aliases.contains(selected) {
             aliases.append(selected)
         }
-        let served = aliases.map { alias in
+        return aliases.map { alias in
             let value = state(alias)
             let name = names[alias].flatMap { isKnownChipName($0) ? $0 : nil }
             return Row(favoriteID: alias, source: .atum, model: alias,
@@ -584,9 +586,6 @@ public enum PhoneModelPickerProjection {
                        selectable: value.selectable && name != nil, badges: name == nil ? [] : value.badges,
                        tagline: ManagedModelLineup.tagline(for: alias), namePending: name == nil)
         }
-        return served + [Row(favoriteID: nil, source: .atum, model: ManagedModelLineup.announcedID,
-                             displayName: "Sonnet 5.5", selected: false, selectable: false,
-                             tagline: .flagship)]
     }
 
     /// The write boundary used by the phone UI. A Mac remains selectable only
