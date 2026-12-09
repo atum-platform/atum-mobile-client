@@ -1,0 +1,221 @@
+import Foundation
+
+/// Pure-Swift session and enforcement state machine for `AppContentBrowser`
+/// (Stage A4-S0).
+///
+/// Enforces exact top-level `https` origin pinning and path + fragment/hash
+/// commerce rules across all three WebKit layers:
+/// 1. `decidePolicyFor navigationAction` and `createWebViewWith` (new window),
+/// 2. `decidePolicyFor navigationResponse` (before commit, blocking redirects),
+/// 3. `WKWebView.url` KVO observation on the active document (plus optional
+///    cooperative document-start History/hash observer preflight).
+///
+/// Any top-level violation transitions immediately and fail-closed into `.held`
+/// so the UI can cover the sheet with an opaque native hold and discard the
+/// compromised `WKWebView`. Recovery is explicit user action only: Close, or
+/// returning to the fresh known-allowed initial entry URL in a brand-new
+/// non-persistent `WKWebView` (incrementing `sessionID`).
+///
+/// Residual honesty: URL-only gating cannot prevent URL-less in-page commerce
+/// (for example an inline checkout modal that never changes `location`);
+/// reviewed non-commerce app surfaces remain required.
+public struct AppContentBrowserPolicy: Equatable, Sendable {
+    public enum State: Equatable, Sendable {
+        /// A live non-persistent `WKWebView` keyed by `sessionID` is showing
+        /// allowed content for `allowedOrigin`.
+        case active(sessionID: Int)
+        /// Fail-closed opaque native hold. No `WKWebView` is mounted and no
+        /// automatic timer or blind `goBack()` reveals the page.
+        case held
+    }
+
+    public enum EnforcementOutcome: Equatable, Sendable {
+        /// Navigation or document URL satisfies policy for the active session.
+        case allow
+        /// Non-main-frame (subframe) navigation violated policy: cancel the
+        /// subframe request and log `navigation_blocked`, keeping the allowed
+        /// top-level document active.
+        case blockSubframe
+        /// Top-level navigation, response, new window, or observed document URL
+        /// violated policy (or arrived for a stale/held session): cancel,
+        /// quarantine/discard the `WKWebView`, and present the opaque native
+        /// hold. `newlyHeld` is true only on the transition into `.held`.
+        case holdTopLevel(newlyHeld: Bool)
+    }
+
+    /// Script message handler name for the optional cooperative page-world
+    /// document-start History/hash observer. Native delegate + KVO layers
+    /// remain authoritative; JS messages can only trigger a native re-check
+    /// and can never grant permission.
+    public static let cooperativeHandlerName = "atumAppContentNavigation"
+
+    /// Optional cooperative page-world `.atDocumentStart` observer script for
+    /// main-frame SPA `history.pushState` / `history.replaceState` /
+    /// `hashchange` / `popstate` transitions. Injects no privileged globals and
+    /// never blocks or mutates page state on its own.
+    public static let cooperativeNavigationObserverScript: String = """
+    (function() {
+      if (window !== window.top) { return; }
+      var notify = function(candidate) {
+        try {
+          var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(cooperativeHandlerName);
+          if (!handler) { return; }
+          var href = candidate == null ? window.location.href : new URL(String(candidate), window.location.href).href;
+          handler.postMessage(href);
+        } catch (_) {}
+      };
+      var wrap = function(name) {
+        var original = window.history && window.history[name];
+        if (typeof original !== 'function') { return; }
+        window.history[name] = function(state, unused, url) {
+          if (arguments.length >= 3 && url !== undefined && url !== null) {
+            notify(url);
+          }
+          var result = original.apply(this, arguments);
+          notify(window.location.href);
+          return result;
+        };
+      };
+      wrap('pushState');
+      wrap('replaceState');
+      window.addEventListener('hashchange', function() { notify(window.location.href); }, { passive: true });
+      window.addEventListener('popstate', function() { notify(window.location.href); }, { passive: true });
+    })();
+    """
+
+    public let initialURL: URL
+    public let allowedOrigin: LinkPolicy.HTTPSOrigin?
+    public let canReturnToInitialEntry: Bool
+    public private(set) var state: State
+    private var nextSessionID: Int
+
+    public init(initialURL: URL) {
+        self.initialURL = initialURL
+        let origin = LinkPolicy.HTTPSOrigin(url: initialURL)
+        let allowed = origin != nil && LinkPolicy.appContentDecision(
+            for: initialURL,
+            isMainFrame: true,
+            allowedOrigin: origin
+        ) == .allow
+        self.allowedOrigin = allowed ? origin : nil
+        self.canReturnToInitialEntry = allowed
+        if allowed {
+            self.state = .active(sessionID: 1)
+            self.nextSessionID = 2
+        } else {
+            self.state = .held
+            self.nextSessionID = 1
+        }
+    }
+
+    public var isHeld: Bool { state == .held }
+
+    /// Layer 1: `decidePolicyFor navigationAction`.
+    public mutating func evaluateNavigationAction(
+        url: URL?,
+        isMainFrame: Bool,
+        sessionID: Int
+    ) -> EnforcementOutcome {
+        evaluate(url: url, isMainFrame: isMainFrame, sessionID: sessionID)
+    }
+
+    /// Layer 1b: `createWebViewWith` (new window / `target=_blank` / `window.open`).
+    /// Always evaluated under top-level policy; never allows Safari handoff.
+    public mutating func evaluateNewWindow(
+        url: URL?,
+        sessionID: Int
+    ) -> EnforcementOutcome {
+        evaluate(url: url, isMainFrame: true, sessionID: sessionID)
+    }
+
+    /// Layer 2: `decidePolicyFor navigationResponse`, validating the final
+    /// response URL before commit so redirects cannot bypass preflight.
+    public mutating func evaluateNavigationResponse(
+        url: URL?,
+        isForMainFrame: Bool,
+        sessionID: Int
+    ) -> EnforcementOutcome {
+        evaluate(url: url, isMainFrame: isForMainFrame, sessionID: sessionID)
+    }
+
+    /// Layer 3: authoritative `WKWebView.url` KVO observation on the active
+    /// document (catches SPA `history.pushState` / `replaceState` and
+    /// `location.hash` changes that bypass `WKNavigationDelegate`).
+    public mutating func evaluateObservedDocumentURL(
+        _ url: URL?,
+        sessionID: Int
+    ) -> EnforcementOutcome {
+        guard state == .active(sessionID: sessionID) else {
+            return .holdTopLevel(newlyHeld: false)
+        }
+        // A nil URL (e.g. before initial commit or on an offline load error)
+        // carries no navigable document; any non-nil URL must pass top-level
+        // exact-origin + path + fragment checks.
+        guard let url else { return .allow }
+        return evaluate(url: url, isMainFrame: true, sessionID: sessionID)
+    }
+
+    /// Layer 3b: optional cooperative JS preflight notification from the main
+    /// frame. Invalid or unparseable candidates still fail closed when non-empty.
+    public mutating func evaluateCooperativePreflight(
+        urlString: String?,
+        isMainFrame: Bool,
+        sessionID: Int
+    ) -> EnforcementOutcome {
+        guard isMainFrame else { return .allow }
+        guard state == .active(sessionID: sessionID) else {
+            return .holdTopLevel(newlyHeld: false)
+        }
+        guard let urlString, !urlString.isEmpty else { return .allow }
+        guard let url = URL(string: urlString) else {
+            state = .held
+            return .holdTopLevel(newlyHeld: true)
+        }
+        return evaluate(url: url, isMainFrame: true, sessionID: sessionID)
+    }
+
+    /// Explicit user return to the fresh known-allowed initial entry URL in a
+    /// brand-new non-persistent `WKWebView` session. Returns the new
+    /// `sessionID` if the initial entry is still admissible, or `nil` (staying
+    /// `.held`) if it is not.
+    @discardableResult
+    public mutating func returnToInitialEntry() -> Int? {
+        guard canReturnToInitialEntry,
+              let allowedOrigin,
+              LinkPolicy.appContentDecision(
+                  for: initialURL,
+                  isMainFrame: true,
+                  allowedOrigin: allowedOrigin
+              ) == .allow else {
+            state = .held
+            return nil
+        }
+        let sessionID = nextSessionID
+        nextSessionID += 1
+        state = .active(sessionID: sessionID)
+        return sessionID
+    }
+
+    private mutating func evaluate(
+        url: URL?,
+        isMainFrame: Bool,
+        sessionID: Int
+    ) -> EnforcementOutcome {
+        guard state == .active(sessionID: sessionID) else {
+            return .holdTopLevel(newlyHeld: false)
+        }
+        guard let url,
+              LinkPolicy.appContentDecision(
+                  for: url,
+                  isMainFrame: isMainFrame,
+                  allowedOrigin: allowedOrigin
+              ) == .allow else {
+            if isMainFrame {
+                state = .held
+                return .holdTopLevel(newlyHeld: true)
+            }
+            return .blockSubframe
+        }
+        return .allow
+    }
+}
