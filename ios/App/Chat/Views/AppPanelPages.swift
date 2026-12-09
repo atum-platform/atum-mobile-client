@@ -6,10 +6,11 @@ import UIKit
 
 /// An app chat's side panel pages (AS-11): desktop `matrix/app-bots/panel.tsx`
 /// `AppBotPanel`. Its home is the app's identity (the panel header) and then one
-/// column of page capsules centred on the panel; a page pushes inside the panel
-/// under Atum's bar. Where desktop shows the page in an embedded app view, the
-/// phone opens the page's signed launch in Safari over the panel, and closing
-/// Safari returns to the pages (desktop's Back at a page's root).
+/// column of page capsules centred on the panel. Where desktop shows the page
+/// in an embedded app view, the phone opens it in the in-app browser sheet
+/// (`AppContentBrowser`, Stage A4-S1I): the sheet appears at once and mints the
+/// page's signed launch itself, and closing it returns to the pages. A valid
+/// declared `default_page` opens the same way once per panel open (T11).
 struct AppPanelActions {
     /// The panel's state from what the phone holds now; no read. The flag says
     /// the last read failed.
@@ -18,6 +19,20 @@ struct AppPanelActions {
     let refresh: @MainActor () async -> Bool
     /// One page's signed launch URL; nil when it could not be opened.
     let launch: @MainActor (String) async -> URL?
+    /// The declared `default_page` to open at once (`AppPanelPagesPolicy.defaultPage`),
+    /// from what the phone holds now; the flag says the last read failed.
+    var defaultPage: @MainActor (Bool) -> String? = { _ in nil }
+}
+
+/// Stage A4-S1I (T11): the panel host's once-per-open gate for the declared
+/// `default_page` (`AppPanelDefaultPageGate`). The pages section offers its
+/// current default (or nil); the host decides whether it opens.
+struct AppPanelDefaultPageAction {
+    let offer: @MainActor (String?) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var appPanelDefaultPage: AppPanelDefaultPageAction? = nil
 }
 
 /// The panel's words from the pinned desktop export.
@@ -28,6 +43,7 @@ enum AppPanelCopy {
     static let loading = "src.matrix.app-copy.matrixAppCopy.loading"
     static let openIn = "src.matrix.app-bots.panel-copy.panelCopy.openIn"
     static let noScreens = "src.matrix.app-bots.panel-copy.panelCopy.noScreens"
+    /// A page that could not be opened (the browser sheet's failure notice).
     static let failed = "src.matrix.app-bots.panel-copy.panelCopy.failed"
 }
 
@@ -97,6 +113,7 @@ struct AppPanelPagesSection: View {
     @Environment(\.lookPanelTone) private var groundTone
     @Environment(\.lookPanelAccent) private var accent
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.appPanelDefaultPage) private var defaultPageHost
     /// The capsule's leading glyph, grown with the text (20 pt at the default
     /// size) and capped so a long name keeps its room at the largest sizes.
     @ScaledMetric(relativeTo: .body) private var scaledGlyph: CGFloat = 20
@@ -124,6 +141,10 @@ struct AppPanelPagesSection: View {
             guard !Task.isCancelled else { return }
             readFailed = !read
             revision &+= 1
+            // A4-S1I (T11): after the panel's fresh manifest read (never over
+            // the panel's own presentation), offer the declared default page;
+            // the host opens it at most once per panel open.
+            defaultPageHost?.offer(actions.defaultPage(!read))
         }
     }
 
@@ -205,72 +226,5 @@ struct AppPanelPagesSection: View {
         .lookPanelPageStyle(groundTone)
         .disabled(!page.opens)
         .accessibilityIdentifier("info.app.page." + page.id)
-    }
-}
-
-/// One app page, pushed inside the panel: Atum's bar names the page, and the
-/// page itself opens in Safari over the panel. Closing Safari returns to the
-/// app's pages; a page that could not be opened says so and offers Retry.
-struct AppPanelPageView: View {
-    let design: LiveDesign
-    let actions: AppPanelActions
-    let routeID: String
-    let close: () -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-    @State private var failed = false
-    @State private var attempt = 0
-    /// The attempt whose launch already ran: Safari covering the panel and
-    /// uncovering it again must not ask for a second signed launch.
-    @State private var launchedAttempt: Int?
-    @State private var presented: AppContentPage?
-
-    private var title: String {
-        guard case let .pages(pages) = actions.current(false),
-              let page = pages.first(where: { $0.id == routeID }) else { return "" }
-        return page.label.localized(locale: design.locale)
-    }
-
-    var body: some View {
-        Group {
-            if failed {
-                AtumNotice(glyph: .alertCircle, title: design.text(AppPanelCopy.failed)) {
-                    Button(design.text(AppPanelCopy.retry)) {
-                        failed = false
-                        attempt &+= 1
-                    }
-                    .buttonStyle(.atumPlain)
-                    .accessibilityIdentifier("info.app.page.retry")
-                }
-                .padding(.horizontal, 16)
-                .accessibilityIdentifier("info.app.page.failed")
-            } else {
-                ProgressView()
-                    .accessibilityLabel(design.text(AppPanelCopy.loading))
-                    .accessibilityIdentifier("info.app.page.opening")
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AtumVisualSystem(design: design).color(.ground, scheme: scheme).opacity(0.001))
-        // W4-AH2: on a look the page's host is the declared page base.
-        .modifier(AppPanelPageHost())
-        .phoneScreenName(title)
-        // A page pushed inside the panel: the system Back only (P6 rule).
-        .task(id: attempt) {
-            guard launchedAttempt != attempt else { return }
-            launchedAttempt = attempt
-            let url = await actions.launch(routeID)
-            guard !Task.isCancelled else { return }
-            if let url {
-                presented = AppContentPage(url: url)
-            } else {
-                failed = true
-            }
-        }
-        .atumFullScreenCover(item: $presented, onDismiss: { dismiss() }) { page in
-            // REL-B4: the app's page in the browser that never reaches a checkout.
-            AppContentBrowser(url: page.url, design: design) { presented = nil }.ignoresSafeArea()
-        }
     }
 }

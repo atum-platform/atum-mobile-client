@@ -5109,6 +5109,13 @@ final class LiveAppModel {
             refresh: { [weak self] in await self?.refreshAppWorkspace(slug: slug) ?? false },
             launch: { [weak self] routeID in
                 await self?.launchAppPage(slug: slug, routeID: routeID, roomID: roomID)
+            },
+            defaultPage: { [weak self] failed in
+                guard let self,
+                      let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else { return nil }
+                return AppPanelPagesPolicy.defaultPage(app: app,
+                                                       workspace: self.appWorkspaceReads.workspace(for: app),
+                                                       readFailed: failed)
             }
         )
     }

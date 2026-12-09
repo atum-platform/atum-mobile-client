@@ -28,6 +28,10 @@ struct ChatPanelHost: View {
     @State private var shared = SharedCollectionsController()
     /// The window's scheme, before an app panel's ground takes its own tone.
     @Environment(\.colorScheme) private var windowScheme
+    /// Stage A4-S1I: the app page open in the in-app browser sheet.
+    @State private var appSheet: AppPanelSheetRoute?
+    /// Stage A4-S1I (T11): the declared `default_page` opens once per panel open.
+    @State private var defaultPageGate = AppPanelDefaultPageGate()
 
     init(design: LiveDesign, info: ChatInfoPresentation, actions: ChatInfoActions,
          loadMatrixThumbnail: ((String, Int) async -> Data?)?, deskChat: AgentDeskChat? = nil,
@@ -50,7 +54,7 @@ struct ChatPanelHost: View {
         NavigationStack(path: $path) {
             ChatInfoHome(design: design, info: info, actions: actions,
                          loadMatrixThumbnail: loadMatrixThumbnail, details: details,
-                         close: close, open: { path.append($0) },
+                         close: close, open: openPage,
                          reload: { detailsGeneration &+= 1 },
                          sharedCollections: actions.sharedCollections == nil ? nil : shared)
                 .navigationDestination(for: ChatPanelPolicy.Page.self) { page in
@@ -72,6 +76,12 @@ struct ChatPanelHost: View {
                     .accessibilityHidden(true)
             }
         }
+        // A4-S1I: an app page opens in the browser sheet at once (inside the
+        // look scope, so the sheet's ground is the look's page base).
+        .atumSheet(item: $appSheet) { route in
+            appPageSheet(route)
+        }
+        .environment(\.appPanelDefaultPage, AppPanelDefaultPageAction { offerDefaultPage($0) })
         .atumDesign(visual: atum)
         // W4-AH2: an app chat's panel stands on the app's declared panel
         // ground (desktop `app-bots/panel.tsx`, `panel-look.ts`).
@@ -92,6 +102,51 @@ struct ChatPanelHost: View {
         }
     }
 
+    /// Opens a page from the panel home: an app page in the browser sheet
+    /// (Stage A4-S1I), any other page pushed inside the panel.
+    private func openPage(_ page: ChatPanelPolicy.Page) {
+        if case let .appPage(routeID) = page, actions.appPanel != nil {
+            defaultPageGate.noteUserOpened()
+            appSheet = AppPanelSheetRoute(routeID: routeID)
+        } else {
+            path.append(page)
+        }
+    }
+
+    /// T11: the pages section offers the declared default; it opens only once
+    /// per panel open and only while the panel is at its home.
+    private func offerDefaultPage(_ routeID: String?) {
+        guard let route = defaultPageGate.admit(routeID, atHome: path.isEmpty && appSheet == nil) else { return }
+        appSheet = AppPanelSheetRoute(routeID: route)
+    }
+
+    /// The in-app browser sheet for one app page: presented at once, it mints
+    /// the page's fresh signed launch itself. Native sheet dismissal and a
+    /// visible Close (T8).
+    @ViewBuilder private func appPageSheet(_ route: AppPanelSheetRoute) -> some View {
+        if let appPanel = actions.appPanel {
+            AppContentBrowser(
+                design: design,
+                launch: AppContentLaunch(
+                    routeID: route.routeID,
+                    pages: Self.launchPages(appPanel.current(false), locale: design.locale),
+                    accessibilityPrefix: "info.app.page",
+                    mint: appPanel.launch
+                ),
+                close: { appSheet = nil }
+            )
+            .presentationDetents([.large])
+        }
+    }
+
+    /// The declared pages the phone can open now, for the sheet's `⋯` menu.
+    static func launchPages(_ state: AppPanelPagesPolicy.State, locale: String) -> [AppContentLaunch.Page] {
+        guard case let .pages(pages) = state else { return [] }
+        return pages.filter(\.opens).map {
+            AppContentLaunch.Page(id: $0.id, title: $0.label.localized(locale: locale))
+        }
+    }
+
     /// The page pushed inside the panel.
     @ViewBuilder private func destination(_ page: ChatPanelPolicy.Page) -> some View {
         switch page {
@@ -102,11 +157,9 @@ struct ChatPanelHost: View {
         case let .shared(section):
             SharedCollectionPage(design: design, info: info, controller: shared,
                                  section: section.collection, close: close)
-        case let .appPage(routeID):
-            if let appPanel = actions.appPanel {
-                AppPanelPageView(design: design, actions: appPanel, routeID: routeID,
-                                 close: close)
-            }
+        case .appPage:
+            // A4-S1I: app pages open in the browser sheet (`openPage`), never pushed.
+            EmptyView()
         case .pinnedMessages:
             if let pins = actions.roomPins {
                 RoomPinnedMessagesPage(
@@ -153,6 +206,12 @@ struct ChatPanelHost: View {
     static func height(_ detent: PresentationDetent) -> ChatPanelPolicy.Height {
         detent == .large ? .large : .medium
     }
+}
+
+/// Stage A4-S1I: one presentation of an app page's browser sheet.
+struct AppPanelSheetRoute: Identifiable {
+    let id = UUID()
+    let routeID: String
 }
 
 /// The panel's close control: the bar's X on the panel's root page only, and
