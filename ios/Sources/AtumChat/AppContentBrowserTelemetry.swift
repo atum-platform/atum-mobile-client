@@ -226,10 +226,18 @@ public struct AppContentBrowserTelemetryTracker: Equatable, Sendable {
         self.rung = rung
     }
 
-    /// The signed launch URL arrived and its load was issued.
+    /// The signed launch URL arrived. Sets `loadStartMs` as a fallback until
+    /// `loadStarted(nowMs:)` marks when WebKit actually receives `load`.
     public mutating func mintFinished(nowMs: UInt64) {
         guard isIntentPending, awaitsMint, mintEndMs == nil else { return }
         mintEndMs = nowMs
+        loadStartMs = nowMs
+    }
+
+    /// WebKit actually received `load(_:)` for the pending signed launch, so
+    /// `loadToCommitMs` and `loadToFinishMs` exclude SwiftUI mount latency.
+    public mutating func loadStarted(nowMs: UInt64) {
+        guard isIntentPending, commitMs == nil else { return }
         loadStartMs = nowMs
     }
 

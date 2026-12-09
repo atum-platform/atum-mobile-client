@@ -206,6 +206,21 @@ public struct AppContentLoadState: Equatable, Sendable {
         return restart(phase: .loading, awaitingLaunchResponse: isLaunch)
     }
 
+    /// Starts an in-place reload of the committed document inside the live
+    /// container, advancing `generation` (`intentID`) so a late `didFinish`
+    /// from the prior document can never complete the reload or clear the
+    /// provisional flag.
+    @discardableResult
+    public mutating func beginReload() -> Int {
+        guard phase == .loading, !isDismissing else { return generation }
+        generation &+= 1
+        progress = 0
+        finished = false
+        awaitingLaunchResponse = false
+        hasProvisionalNavigation = true
+        return generation
+    }
+
     /// Interactive sheet dismissal started (for example, a swipe-down gesture).
     /// Immediately invalidates any in-flight mint or unmounted launch load so
     /// no signed URL can be installed or loaded into the departing sheet while
@@ -619,6 +634,11 @@ public struct AppContentContainerState: Equatable, Sendable {
         /// Mount a brand-new container; when `teardown` is non-nil the live
         /// container must be destroyed first, for that reason.
         case coldCreate(teardown: AppContentTeardownReason?)
+        /// Live authority is absent or no longer matches the authority under
+        /// which this launch was minted: destroy any live container and reject
+        /// the stale URL (the caller fails closed and requires a fresh mint
+        /// under current authority).
+        case reject(teardown: AppContentTeardownReason)
         /// The minted URL is not an admissible app origin: hold (A4-S0), and
         /// destroy any live container.
         case hold
@@ -690,18 +710,23 @@ public struct AppContentContainerState: Equatable, Sendable {
     /// Decides what the freshly minted launch for the current intent may do.
     /// `origin` is the minted URL's admitted exact origin (nil when held);
     /// `authority` is re-read at mint completion, never the value captured
-    /// at intent start.
+    /// at intent start, and must be non-nil and still match `requestedAuthority`
+    /// (and, when reusing, the mounted container's authority).
     public func admit(
         authority: AppContentContainerAuthority?,
+        requestedAuthority: AppContentContainerAuthority? = nil,
         origin: LinkPolicy.HTTPSOrigin?
     ) -> Admission {
         guard let origin else { return .hold }
+        guard let authority else { return .reject(teardown: .accountUnavailable) }
+        if let requestedAuthority, requestedAuthority != authority {
+            return .reject(teardown: .revoked)
+        }
         guard let identity else { return .coldCreate(teardown: nil) }
         if intentRung == .reuseNavigate {
-            guard let mountedAuthority = identity.authority, let authority else {
-                return .coldCreate(teardown: authority == nil ? .accountUnavailable : .revoked)
+            guard let mountedAuthority = identity.authority, mountedAuthority == authority else {
+                return .reject(teardown: .revoked)
             }
-            if mountedAuthority != authority { return .coldCreate(teardown: .revoked) }
             if identity.allowedOrigin != origin { return .coldCreate(teardown: .revoked) }
             return .reuse
         }

@@ -593,28 +593,58 @@ final class AppContentContainerReuseTests: XCTestCase {
         XCTAssertFalse(reuse(phase: .closed))
     }
 
-    func testMintAdmissionDestroysTheContainerWhenContinuityChangedDuringTheMint() {
+    func testMintAdmissionRejectsStaleOrWithdrawnAuthorityAndDemotesOriginChange() {
         var (container, _) = openCold()
         container.beginReuseIntent()
         let policy = AppContentBrowserPolicy(initialURL: secondLaunch)
         let bumped = AppContentContainerAuthority(
             accountKey: "acct-key", accountGeneration: 4, appID: "app-id", bindingKey: "v1|linked")
-        XCTAssertEqual(container.admit(authority: bumped, origin: policy.allowedOrigin),
-                       .coldCreate(teardown: .revoked))
-        XCTAssertEqual(container.admit(authority: nil, origin: policy.allowedOrigin),
-                       .coldCreate(teardown: .accountUnavailable))
+        // Withdrawn or changed authority rejects the stale minted URL outright
+        // (never mounts or remounts it into a new container).
+        XCTAssertEqual(container.admit(authority: bumped, requestedAuthority: authority, origin: policy.allowedOrigin),
+                       .reject(teardown: .revoked))
+        XCTAssertEqual(container.admit(authority: nil, requestedAuthority: authority, origin: policy.allowedOrigin),
+                       .reject(teardown: .accountUnavailable))
         let otherOrigin = AppContentBrowserPolicy(initialURL: otherOriginLaunch).allowedOrigin
-        XCTAssertEqual(container.admit(authority: authority, origin: otherOrigin),
-                       .coldCreate(teardown: .revoked), "exact allowed origin changed")
-        XCTAssertEqual(container.admit(authority: authority, origin: nil), .hold)
+        XCTAssertEqual(container.admit(authority: authority, requestedAuthority: authority, origin: otherOrigin),
+                       .coldCreate(teardown: .revoked), "exact allowed origin changed under same authority")
+        XCTAssertEqual(container.admit(authority: authority, requestedAuthority: authority, origin: nil), .hold)
 
-        // A cold intent never reuses a mounted container.
-        container.beginColdIntent()
-        XCTAssertEqual(container.admit(authority: authority, origin: policy.allowedOrigin),
-                       .coldCreate(teardown: .superseded))
+        // Even before any container is mounted (first mint), withdrawn or
+        // changed authority must reject instead of mounting the stale URL.
         container.teardown()
-        XCTAssertEqual(container.admit(authority: authority, origin: policy.allowedOrigin),
+        container.beginColdIntent()
+        XCTAssertEqual(container.admit(authority: nil, requestedAuthority: authority, origin: policy.allowedOrigin),
+                       .reject(teardown: .accountUnavailable))
+        XCTAssertEqual(container.admit(authority: bumped, requestedAuthority: authority, origin: policy.allowedOrigin),
+                       .reject(teardown: .revoked))
+        XCTAssertEqual(container.admit(authority: authority, requestedAuthority: authority, origin: policy.allowedOrigin),
                        .coldCreate(teardown: nil))
+    }
+
+    func testInPlaceReloadAdvancesIntentIDSoOutgoingDidFinishCannotCompleteReload() {
+        var (container, load) = openCold()
+        let priorIntent = load.generation
+        let reloadIntent = load.beginReload()
+        container.beginReloadIntent()
+        XCTAssertEqual(reloadIntent, priorIntent + 1)
+        XCTAssertEqual(container.containerGeneration, 1)
+        XCTAssertTrue(load.hasProvisionalNavigation)
+        XCTAssertFalse(load.finished)
+        XCTAssertTrue(load.revealed)
+        XCTAssertFalse(load.awaitingLaunchResponse)
+
+        // Late didFinish from the document being reloaded carries priorIntent
+        // and must be ignored.
+        load.didFinish(url: URL(string: "https://app.example.test/page-a")!, generation: priorIntent)
+        XCTAssertTrue(load.hasProvisionalNavigation)
+        XCTAssertFalse(load.finished)
+
+        // Only the reload's own intent completes it.
+        load.committed(url: URL(string: "https://app.example.test/page-a")!, generation: reloadIntent)
+        load.didFinish(url: URL(string: "https://app.example.test/page-a")!, generation: reloadIntent)
+        XCTAssertFalse(load.hasProvisionalNavigation)
+        XCTAssertTrue(load.finished)
     }
 
     // MARK: Teardown

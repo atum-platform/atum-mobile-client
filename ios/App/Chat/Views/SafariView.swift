@@ -195,6 +195,10 @@ private final class AppContentBrowserSession {
     /// The intent whose URL the coordinator has issued into the container.
     @ObservationIgnored var loadedIntentID: Int?
     @ObservationIgnored private var mintTask: Task<Void, Never>?
+    /// The authority captured when the current mint began (compared live if
+    /// authority changes before the first container is mounted, and rechecked
+    /// on mint completion).
+    @ObservationIgnored private var pendingMintAuthority: AppContentContainerAuthority?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var loggedInitialHold = false
     /// Stage A4-S2I: privacy-safe timing/memory/crash/idle telemetry.
@@ -355,7 +359,20 @@ private final class AppContentBrowserSession {
     /// Starts a navigation intent for the current route.
     private func beginLaunchIntent() {
         guard !isClosed, !isDismissing, let launch else { return }
-        let authority = launch.authority()
+        guard let authority = launch.authority() else {
+            mintTask?.cancel()
+            mintTask = nil
+            pendingMintAuthority = nil
+            teardownContainer(.accountUnavailable)
+            resetChrome()
+            policy = nil
+            launchURL = nil
+            loadedIntentID = nil
+            loggedInitialHold = false
+            load.fail(.launchUnavailable, generation: load.generation)
+            LiveFlowLog.session(.appContent, outcome: "launch_failed")
+            return
+        }
         let reuse = AppContentContainerState.canReuse(
             identity: container.identity,
             authority: authority,
@@ -373,15 +390,16 @@ private final class AppContentBrowserSession {
             container.beginReuseIntent()
             resetIntentChrome()
             loadedIntentID = nil
+            pendingMintAuthority = authority
             let intent = load.beginMint()
             emit(telemetry.beginIntent(.reuseNavigate, nowMs: telemetrySink.now(), loadsImmediately: false))
-            mint(intent: intent)
+            mint(intent: intent, requestedAuthority: authority)
         } else {
             if container.isMounted {
                 let mounted = container.identity?.authority
                 let reason: AppContentTeardownReason = mounted == nil || mounted == authority
                     ? .superseded
-                    : (authority == nil ? .accountUnavailable : .revoked)
+                    : .revoked
                 teardownContainer(reason)
             }
             container.beginColdIntent()
@@ -390,9 +408,10 @@ private final class AppContentBrowserSession {
             launchURL = nil
             loadedIntentID = nil
             loggedInitialHold = false
+            pendingMintAuthority = authority
             let intent = load.beginMint()
             emit(telemetry.beginIntent(.coldCreate, nowMs: telemetrySink.now(), loadsImmediately: false))
-            mint(intent: intent)
+            mint(intent: intent, requestedAuthority: authority)
         }
     }
 
@@ -417,6 +436,7 @@ private final class AppContentBrowserSession {
         guard !isClosed, !isDismissing else { return }
         mintTask?.cancel()
         mintTask = nil
+        pendingMintAuthority = nil
         let pendingMint = launch != nil && load.phase == .minting
         let unloadedSignedLaunch = launch != nil && load.phase == .loading && loadedIntentID != load.generation
         if pendingMint || unloadedSignedLaunch {
@@ -455,9 +475,11 @@ private final class AppContentBrowserSession {
             // Only on a replay-safe committed GET document (`AppContentRecovery`).
             guard let webView, container.isMounted else { return }
             telemetry.noteInteraction(nowMs: telemetrySink.now())
+            let reloadIntent = load.beginReload()
             container.beginReloadIntent()
+            loadedIntentID = reloadIntent
             emit(telemetry.beginIntent(.reloadInPlace, nowMs: telemetrySink.now(), loadsImmediately: true))
-            coordinator?.track(webView.reload())
+            coordinator?.beginReload(intentID: reloadIntent, navigation: webView.reload())
         case .relaunch:
             relaunch()
         case .reopenInitial:
@@ -499,6 +521,7 @@ private final class AppContentBrowserSession {
         guard !isClosed else { return }
         mintTask?.cancel()
         mintTask = nil
+        pendingMintAuthority = nil
         teardownContainer(.closed)
         load.close()
         policy = nil
@@ -507,14 +530,17 @@ private final class AppContentBrowserSession {
     }
 
     /// Stage A4-S2I: the live authority changed while the sheet is open
-    /// (account hand-off, sign-out, generation bump, app or binding change).
-    /// The container is hidden and destroyed at once; Retry is a fresh launch
-    /// under the new authority.
+    /// (account hand-off, sign-out, generation bump, app withdrawal or binding
+    /// change), whether a container is already mounted or the first mint is
+    /// still in flight. The container and any pending mint are invalidated at
+    /// once; Retry is a fresh launch under current authority.
     func authorityChanged(_ authority: AppContentContainerAuthority?) {
-        guard !isClosed, launch != nil, let identity = container.identity,
-              identity.authority != authority else { return }
+        guard !isClosed, launch != nil else { return }
+        let expected = container.identity?.authority ?? pendingMintAuthority
+        guard let expected, expected != authority else { return }
         mintTask?.cancel()
         mintTask = nil
+        pendingMintAuthority = nil
         teardownContainer(authority == nil ? .accountUnavailable : .revoked)
         policy = nil
         launchURL = nil
@@ -528,6 +554,7 @@ private final class AppContentBrowserSession {
     func enterHold(newlyHeld: Bool) {
         mintTask?.cancel()
         mintTask = nil
+        pendingMintAuthority = nil
         teardownContainer(.policyHold)
         resetChrome()
         if newlyHeld {
@@ -549,6 +576,7 @@ private final class AppContentBrowserSession {
         emit(telemetry.crashed(nowMs: telemetrySink.now()))
         mintTask?.cancel()
         mintTask = nil
+        pendingMintAuthority = nil
         teardownContainer(.crashed)
         resetChrome()
         load.fail(.contentProcessTerminated, generation: load.generation)
@@ -567,6 +595,11 @@ private final class AppContentBrowserSession {
             load.fail(.loadFailed, generation: load.generation)
         }
         LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+    }
+
+    /// WebKit actually received `load(_:)` for the current signed intent.
+    func noteLoadIssued() {
+        telemetry.loadStarted(nowMs: telemetrySink.now())
     }
 
     /// The current intent's first main-frame commit. Returns the documentID.
@@ -647,7 +680,7 @@ private final class AppContentBrowserSession {
     /// Mints the current route's fresh signed launch for `intent`. The
     /// completion is ignored unless `{presentation, containerGeneration,
     /// intentID}` still match, nothing is closing, and no hold is active.
-    private func mint(intent: Int) {
+    private func mint(intent: Int, requestedAuthority: AppContentContainerAuthority) {
         guard !isClosed, !isDismissing, let launch, let routeID else { return }
         let presentationID = self.presentationID
         let containerGeneration = container.containerGeneration
@@ -663,11 +696,12 @@ private final class AppContentBrowserSession {
                   self.load.phase == .minting,
                   self.policy?.isHeld != true,
                   self.container.containerGeneration == containerGeneration else { return }
-            self.finishMint(url: url, intent: intent)
+            self.finishMint(url: url, intent: intent, requestedAuthority: requestedAuthority)
         }
     }
 
-    private func finishMint(url: URL?, intent: Int) {
+    private func finishMint(url: URL?, intent: Int, requestedAuthority: AppContentContainerAuthority) {
+        pendingMintAuthority = nil
         guard let url else {
             teardownContainer(.failed(.launchUnavailable))
             resetChrome()
@@ -678,7 +712,11 @@ private final class AppContentBrowserSession {
         let newPolicy = AppContentBrowserPolicy(initialURL: url)
         // Re-read authority now: never trust the value seen at intent start.
         let authority = launch?.authority()
-        let admission = container.admit(authority: authority, origin: newPolicy.allowedOrigin)
+        let admission = container.admit(
+            authority: authority,
+            requestedAuthority: requestedAuthority,
+            origin: newPolicy.allowedOrigin
+        )
         switch admission {
         case .reuse:
             break
@@ -692,6 +730,16 @@ private final class AppContentBrowserSession {
             if let origin = newPolicy.allowedOrigin {
                 container.mount(AppContentContainerIdentity(authority: authority, allowedOrigin: origin))
             }
+        case let .reject(teardown):
+            // Authority was withdrawn or changed while minting: never mount
+            // or remount the stale signed URL.
+            teardownContainer(teardown)
+            resetChrome()
+            policy = nil
+            launchURL = nil
+            load.mintFinished(generation: intent, launched: false)
+            LiveFlowLog.session(.appContent, outcome: "launch_failed")
+            return
         case .hold:
             teardownContainer(.policyHold)
             resetChrome()
@@ -1166,6 +1214,17 @@ private struct AppContentWebView: UIViewRepresentable {
         private var chromeObservations: [NSKeyValueObservation] = []
         /// The intent whose URL this container has been asked to load.
         private var loadedIntentID: Int?
+        /// The exact `WKNavigation` created by `view.load(_:)` or `view.reload()`
+        /// for the uncommitted current intent, so outgoing-document navigations
+        /// can never be attributed to the new intent.
+        private var expectedIntentNavigationID: ObjectIdentifier?
+        private var expectedNavigationURL: URL?
+        private var initialActionAdmitted = false
+        private var expectedNavigationStarted = false
+        private var nonIntentNavigationActive = false
+        /// Set on a reuse switch so `didCommit` snapshots any late `pushState`
+        /// entries Route A appended while Route B was minting or loading.
+        private var pendingFloorSnapOnCommit = false
         private var navigationTags: [ObjectIdentifier: NavigationTag] = [:]
         private var historyFloor = AppContentHistoryFloor<ObjectIdentifier>()
         /// Retained so a floor item's `ObjectIdentifier` is never reused.
@@ -1231,6 +1290,9 @@ private struct AppContentWebView: UIViewRepresentable {
                                     scopedToDocument: Bool = false) -> Int? {
             guard isLiveContainer(for: view) else { return nil }
             let tag = navigation.flatMap { navigationTags[ObjectIdentifier($0)] }
+            // A non-nil WKNavigation that was never tagged for the current
+            // intent belongs to a superseded or rogue navigation: never adopt it.
+            if navigation != nil, tag == nil { return nil }
             guard let intentID = tag?.intentID ?? loadedIntentID,
                   loadedIntentID == intentID,
                   session.load.phase == .loading else { return nil }
@@ -1291,7 +1353,14 @@ private struct AppContentWebView: UIViewRepresentable {
                 isMainFrame: true,
                 allowedOrigin: session.policy?.allowedOrigin
             ) == .allow {
-                track(view.load(URLRequest(url: intent.url)))
+                expectedNavigationURL = intent.url
+                initialActionAdmitted = false
+                expectedNavigationStarted = false
+                nonIntentNavigationActive = false
+                session.noteLoadIssued()
+                let navigation = view.load(URLRequest(url: intent.url))
+                expectedIntentNavigationID = navigation.map(ObjectIdentifier.init)
+                track(navigation)
             } else {
                 // Never loaded: hide and discard now; the policy flips to its
                 // opaque hold outside the view update.
@@ -1314,6 +1383,19 @@ private struct AppContentWebView: UIViewRepresentable {
             }
         }
 
+        /// Starts an in-place reload under a fresh `intentID` so a late
+        /// `didFinish` from the outgoing document can never complete the
+        /// reload or clear the provisional flag.
+        func beginReload(intentID: Int, navigation: WKNavigation?) {
+            loadedIntentID = intentID
+            expectedIntentNavigationID = navigation.map(ObjectIdentifier.init)
+            expectedNavigationURL = nil
+            initialActionAdmitted = true
+            expectedNavigationStarted = false
+            nonIntentNavigationActive = false
+            track(navigation)
+        }
+
         /// Tags a navigation this container started with the loaded intent.
         func track(_ navigation: WKNavigation?) {
             guard let navigation, let loadedIntentID else { return }
@@ -1327,7 +1409,8 @@ private struct AppContentWebView: UIViewRepresentable {
         }
 
         /// A route switch inside this container: every history item it holds
-        /// now goes below the floor.
+        /// now goes below the floor, and `didCommit` of the new intent
+        /// snapshots again to catch any late `pushState` added during the switch.
         func raiseHistoryFloor() {
             guard let webView else { return }
             let list = webView.backForwardList
@@ -1336,10 +1419,16 @@ private struct AppContentWebView: UIViewRepresentable {
             items.append(contentsOf: list.forwardList)
             floorItems.append(contentsOf: items)
             historyFloor.raise(above: items.map { ObjectIdentifier($0) })
+            pendingFloorSnapOnCommit = true
             // Superseded navigations of the previous route stay tagged with
             // their stale intent; nothing new is admitted until the fresh
             // launch is loaded.
             loadedIntentID = nil
+            expectedIntentNavigationID = nil
+            expectedNavigationURL = nil
+            initialActionAdmitted = false
+            expectedNavigationStarted = false
+            nonIntentNavigationActive = false
             webView.allowsBackForwardNavigationGestures = false
         }
 
@@ -1386,6 +1475,12 @@ private struct AppContentWebView: UIViewRepresentable {
             floorItems.removeAll()
             historyFloor.reset()
             loadedIntentID = nil
+            expectedIntentNavigationID = nil
+            expectedNavigationURL = nil
+            initialActionAdmitted = false
+            expectedNavigationStarted = false
+            nonIntentNavigationActive = false
+            pendingFloorSnapOnCommit = false
             guard let target = view ?? webView else {
                 if session.coordinator === self { session.coordinator = nil }
                 return
@@ -1453,10 +1548,22 @@ private struct AppContentWebView: UIViewRepresentable {
                 if isMainFrame {
                     guard isLiveIntent else { return .cancel }
                     let generation = session.load.generation
-                    if !session.container.intentCommitted,
-                       session.container.intentRung != .reloadInPlace,
-                       navigationAction.navigationType != .other {
-                        return .cancel
+                    if !session.container.intentCommitted {
+                        if session.container.intentRung == .reloadInPlace {
+                            let isExpectedReload = navigationAction.navigationType == .reload
+                                || (expectedNavigationStarted && !nonIntentNavigationActive && navigationAction.navigationType == .other)
+                            guard isExpectedReload else { return .cancel }
+                        } else if !initialActionAdmitted {
+                            guard navigationAction.navigationType == .other,
+                                  navigationAction.request.url == expectedNavigationURL else { return .cancel }
+                            initialActionAdmitted = true
+                        } else {
+                            // Only HTTP server redirects of the already-started
+                            // expected launch navigation may proceed before commit.
+                            guard expectedNavigationStarted,
+                                  !nonIntentNavigationActive,
+                                  navigationAction.navigationType == .other else { return .cancel }
+                        }
                     }
                     if navigationAction.navigationType == .backForward,
                        !historyFloor.admitsBackForward(targetURL: navigationAction.request.url,
@@ -1495,7 +1602,17 @@ private struct AppContentWebView: UIViewRepresentable {
                 discardStale(webView)
                 return
             }
-            if let navigation, navigationTags[ObjectIdentifier(navigation)] == nil, isLiveIntent {
+            if !session.container.intentCommitted {
+                let isExpected = navigation.map { ObjectIdentifier($0) == expectedIntentNavigationID } ?? false
+                guard isExpected else {
+                    // An outgoing document started a navigation while the new
+                    // intent was uncommitted: never adopt it into the new intent.
+                    nonIntentNavigationActive = true
+                    return
+                }
+                expectedNavigationStarted = true
+                nonIntentNavigationActive = false
+            } else if let navigation, navigationTags[ObjectIdentifier(navigation)] == nil, isLiveIntent {
                 track(navigation)
             }
             guard acceptedIntent(webView, navigation: navigation) != nil else { return }
@@ -1523,6 +1640,13 @@ private struct AppContentWebView: UIViewRepresentable {
             case .allow:
                 guard navigationResponse.isForMainFrame else { return .allow }
                 guard isLiveIntent else { return .cancel }
+                // Before the new intent commits, only the response belonging
+                // to the expected intent navigation may consume landing headers
+                // or trigger non-committing response failures.
+                if !session.container.intentCommitted,
+                   (!expectedNavigationStarted || nonIntentNavigationActive || expectedIntentNavigationID == nil) {
+                    return .cancel
+                }
                 let generation = session.load.generation
                 let httpResponse = navigationResponse.response as? HTTPURLResponse
                 let landing = httpResponse?.value(forHTTPHeaderField: AppContentLaunchError.headerName)
@@ -1560,6 +1684,21 @@ private struct AppContentWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             handleObservedURL(webView.url)
             guard let intentID = acceptedIntent(webView, navigation: navigation) else { return }
+            if pendingFloorSnapOnCommit {
+                // Capture any late `pushState`/`replaceState` entries the
+                // previous route appended while the new route was minting or
+                // loading: everything in `backList` and `forwardList` sits
+                // below the new intent's floor.
+                let list = webView.backForwardList
+                var priorItems = list.backList
+                priorItems.append(contentsOf: list.forwardList)
+                floorItems.append(contentsOf: priorItems)
+                historyFloor.raise(above: priorItems.map { ObjectIdentifier($0) })
+                pendingFloorSnapOnCommit = false
+            }
+            expectedIntentNavigationID = nil
+            expectedNavigationURL = nil
+            nonIntentNavigationActive = false
             let committedItem = webView.backForwardList.currentItem
             let itemID = committedItem.map { ObjectIdentifier($0) }
             if historyFloor.hasCrossed(currentItem: itemID) {

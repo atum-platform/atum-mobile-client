@@ -82,6 +82,19 @@ final class AppContentBrowserTelemetryTests: XCTestCase {
             mintMs: 250, loadToCommitMs: 150, loadToFinishMs: 350, totalMs: 600))
         XCTAssertNil(tracker.finished(nowMs: 1_700), "open_complete at most once per intent")
         XCTAssertFalse(tracker.isIntentPending)
+
+        // When loadStarted marks actual WKWebView.load issuance after SwiftUI
+        // mount latency, load timings measure WebKit's load cleanly while
+        // totalMs still covers the entire open.
+        var mounted = AppContentBrowserTelemetryTracker()
+        mounted.beginIntent(.coldCreate, nowMs: 2_000, loadsImmediately: false)
+        mounted.mintFinished(nowMs: 2_200)
+        mounted.loadStarted(nowMs: 2_240)
+        mounted.committed(nowMs: 2_340)
+        let mountedRecord = mounted.finished(nowMs: 2_500)
+        XCTAssertEqual(mountedRecord, AppContentBrowserTelemetryRecord(
+            event: .openComplete, rung: .coldCreate, outcome: .ready,
+            mintMs: 200, loadToCommitMs: 100, loadToFinishMs: 260, totalMs: 500))
     }
 
     func testStaticAndReloadOpensHaveNoMintTiming() {

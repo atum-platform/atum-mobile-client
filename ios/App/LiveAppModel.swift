@@ -5134,19 +5134,24 @@ final class LiveAppModel {
                                                        readFailed: failed)
             },
             authority: { [weak self] in
-                // Stage A4-S2I: opaque continuity keys only (installation
-                // UUID, generation, catalog app ID, version + link state);
-                // compared in memory, never logged.
-                guard let self, case .signedIn = self.stage, self.domainClient != nil,
-                      let accountKey = self.appAccountInstallationID?.uuidString,
-                      let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else { return nil }
-                return AppContentContainerAuthority(
-                    accountKey: accountKey,
-                    accountGeneration: self.appAccountGeneration,
-                    appID: app.appID.rawValue,
-                    bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue
-                )
+                self?.appContentAuthority(slug: slug)
             }
+        )
+    }
+
+    /// Stage A4-S2I: opaque continuity keys only (installation UUID, account
+    /// generation, catalog app ID, version + link state); compared in memory,
+    /// never logged. Nil whenever signed out, disconnected, or the app has
+    /// been withdrawn from the catalog.
+    private func appContentAuthority(slug: String) -> AppContentContainerAuthority? {
+        guard case .signedIn = stage, domainClient != nil,
+              let accountKey = appAccountInstallationID?.uuidString,
+              let app = appsRead.value?.apps.first(where: { $0.app == slug }) else { return nil }
+        return AppContentContainerAuthority(
+            accountKey: accountKey,
+            accountGeneration: appAccountGeneration,
+            appID: app.appID.rawValue,
+            bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue
         )
     }
 
@@ -5203,11 +5208,22 @@ final class LiveAppModel {
               let request = try? AppLaunchRequest(appVersionID: descriptor.appVersionID,
                                                   routeID: routeID) else { return nil }
         let generation = appAccountGeneration
+        let requestedAuthority = appContentAuthority(slug: slug)
+        let requestedAppID = descriptor.appID
+        let requestedVersionID = descriptor.appVersionID
+        let requestedLinkState = descriptor.link.state
         do {
             let response = try await client.launchApp(slug: slug, value: request)
-            // A slow launch never opens over the next conversation.
+            // A slow launch never opens over the next conversation, or after
+            // the catalog withdrew the app, rolled its version, or changed its
+            // binding.
             guard domainClient === client, appAccountGeneration == generation,
-                  case .signedIn = stage, conversation?.roomID == roomID else { return nil }
+                  case .signedIn = stage, conversation?.roomID == roomID,
+                  let liveDescriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
+                  liveDescriptor.appID == requestedAppID,
+                  liveDescriptor.appVersionID == requestedVersionID,
+                  liveDescriptor.link.state == requestedLinkState,
+                  appContentAuthority(slug: slug) == requestedAuthority else { return nil }
             return response.launchURL
         } catch {
             return nil

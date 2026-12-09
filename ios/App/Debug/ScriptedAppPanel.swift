@@ -45,6 +45,14 @@ enum ScriptedAppPanel {
                 UITestProbe.append("launch \(routeID)", to: "app-panel.txt")
                 try? await Task.sleep(for: .milliseconds(400))
                 return nil
+            },
+            authority: {
+                AppContentContainerAuthority(
+                    accountKey: "scripted-account",
+                    accountGeneration: 1,
+                    appID: app.appID.rawValue,
+                    bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue
+                )
             }
         )
     }
