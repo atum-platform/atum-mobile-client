@@ -335,3 +335,18 @@ final class NotificationServiceTests: XCTestCase {
             roomInfo: inviteItem().roomInfo, isNoisy: true, hasMention: false, threadId: nil, actions: nil))))
     }
 }
+
+// REQ-NOTIF-RICH-NAV-01: the rich-notification fetch has room inside the
+// 20-second NotificationService deadline on a slow or waking network.
+extension NotificationServiceTests {
+    func testNotificationFetchUsesWidenedButBoundedTimeouts() {
+        XCTAssertEqual(MatrixNotificationFetcher.requestConfig,
+                       RequestConfig(retryLimit: 1, timeout: 10_000, maxConcurrentRequests: 2, maxRetryTime: 10_000))
+        XCTAssertEqual(MatrixNotificationFetcher.notificationTimeouts,
+                       NotificationClientTimeouts(syncPollTimeout: 2, syncNetworkTimeout: 8, decryptionDeadline: 8,
+                                                  encryptionSyncPollTimeout: 2, encryptionSyncNetworkTimeout: 6))
+        // Each SDK request (and its one retry window) still ends before the delivery deadline.
+        XCTAssertLessThan(MatrixNotificationFetcher.requestConfig.timeout ?? .max, 20_000)
+        XCTAssertLessThan(MatrixNotificationFetcher.requestConfig.maxRetryTime ?? .max, 20_000)
+    }
+}

@@ -6,8 +6,9 @@ import SwiftUI
 extension EnvironmentValues {
     /// The signed-in account's beta features (`LiveAppModel.betaFeatures`),
     /// installed by `AppRoot`. False wherever no root installs it, so a Store
-    /// without an account shows hires and skills as "Coming soon"
-    /// (`StoreBetaGate`).
+    /// without the entitlement lists no unowned hires or skills at all (REL-B1,
+    /// `StoreBetaGate.listsRow`): no placeholder rows. The App Review account
+    /// has the entitlement and reviews every gated surface.
     @Entry var atumBetaFeatures: Bool = false
 }
 
@@ -157,12 +158,9 @@ struct StoreScreen: View {
         return List {
             if !plan.featured.isEmpty { featuredSection(plan.featured) }
             if !plan.skills.isEmpty { itemSection(.skills, items: plan.skills) }
-            if !plan.assistants.isEmpty {
-                itemSection(.assistants, items: plan.assistants)
-            } else if betaFeatures && !plan.searching && !(store.items.isEmpty && store.apps.isEmpty) {
-                // REL-B1: without beta features no "Coming soon" shelf is drawn.
-                assistantsSoonSection
-            }
+            // ASC 2.5.19 / 2.1 (1.0.12): an empty Assistants shelf is not drawn
+            // for any account, so no "Coming soon" placeholder shelf exists.
+            if !plan.assistants.isEmpty { itemSection(.assistants, items: plan.assistants) }
             if !plan.apps.isEmpty { appSection(plan.apps) }
             if !plan.pets.isEmpty { itemSection(.pets, items: plan.pets) }
             if showsPurchasedEntry && !plan.searching { purchasedSection }
@@ -221,23 +219,6 @@ struct StoreScreen: View {
     private func shelfPlan(query: String) -> StoreShelfPlan {
         StoreShelfPlan(items: store.items, apps: store.apps, query: query, listed: listed,
                        canStartApps: onStartApp != nil) { status(for: $0) == .comingSoon }
-    }
-
-    /// Desktop's Assistants shelf while nothing is for hire: "Coming soon".
-    private var assistantsSoonSection: some View {
-        Section {
-            Text(copy(StoreCopyKey.comingSoon))
-                .font(.subheadline)
-                .foregroundStyle(atum.color(.soft, scheme: scheme))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, kit.space(.s4))
-                .padding(.vertical, kit.space(.s3))
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                .accessibilityIdentifier("store.assistants.soon")
-        } header: {
-            sectionHeader(copy(sectionKey(.assistants)))
-        }
     }
 
     /// Purchased, once the account's purchase journal can be read: the way

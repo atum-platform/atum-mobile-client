@@ -777,6 +777,7 @@ struct ChatScreen: View {
 
     private func dismissPresentations() {
         infoPresented = false
+        addPeoplePresented = false
         composerModelPresented = false
         agentScreenPresented = false
         links.presented = nil

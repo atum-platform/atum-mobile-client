@@ -82,8 +82,19 @@ final class AccountDeletionFlowTests: XCTestCase {
     }
 
     func testRefusalsSayNothingChangedOnlyWhenTheServerRefusedFirst() throws {
+        // The fixture keeps an old server's retired blocker code: it still decodes, as
+        // the generic blocked state.
         XCTAssertEqual(AccountDeletionWire.refusal(try reply(409, "error-blocked.response.json")),
-                       .blocked([.sellerPayoutPending]))
+                       .blocked([.other]))
+        // The strict contract decoder reads the same retired code as a validated token.
+        let strict = try AccountDeletion.failure(fixture("error-blocked.response.json"))
+        XCTAssertEqual(strict.details?.blockers?.count, 1)
+        XCTAssertNotEqual(strict.details?.blockers?.first, .companyOwnerWithMembers)
+        XCTAssertNotEqual(strict.details?.blockers?.first, .purchaseReconciliationPending)
+        for bad in ["", "Upper_case", "9starts_with_digit", "has-dash", String(repeating: "a", count: 65)] {
+            XCTAssertNil(DeletionBlockerCode(rawValue: bad), bad)
+        }
+        XCTAssertNotNil(DeletionBlockerCode(rawValue: String(repeating: "a", count: 64)))
         XCTAssertEqual(AccountDeletionWire.refusal(try reply(409, "error-already-requested.response.json")),
                        .alreadyRequested)
         XCTAssertEqual(AccountDeletionWire.refusal(try reply(409, "error-request-conflict.response.json")),

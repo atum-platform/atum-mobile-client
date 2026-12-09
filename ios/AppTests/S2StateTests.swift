@@ -3376,3 +3376,209 @@ extension S2StateTests {
         XCTAssertTrue(router.storePath.isEmpty)
     }
 }
+
+// REQ-NOTIF-RICH-NAV-01: notification-tap navigation reliability.
+extension S2StateTests {
+    /// Bug 2: a stale cached roster on wake (or a reconnect blip) may not have
+    /// the tapped room yet. It stays held until the roster settles or the
+    /// bounded hold ends; a room the cached list can open is allowed at once.
+    @MainActor
+    func testPushDecisionHoldsUnknownRoomUntilRosterSettlesAndAllowsCachedRoomAtOnce() {
+        // Fast path: already openable in the cached list, before full sync.
+        XCTAssertEqual(RoomPushDecision.decide(canOpen: true, destination: .personal,
+                                               rosterSettled: false), .allow)
+        XCTAssertEqual(RoomPushDecision.decide(canOpen: true, destination: .teamSpace,
+                                               rosterSettled: false), .allow)
+        // Not in the cached list yet: pending while unsynced, never denied.
+        XCTAssertEqual(RoomPushDecision.decide(canOpen: false, destination: nil,
+                                               rosterSettled: false), .pending)
+        XCTAssertEqual(RoomPushDecision.decide(canOpen: false, destination: .personal,
+                                               rosterSettled: false), .pending)
+        // Settled (or the hold expired): a missing or revoked room is denied.
+        XCTAssertEqual(RoomPushDecision.decide(canOpen: false, destination: nil,
+                                               rosterSettled: true), .deny)
+        XCTAssertEqual(RoomPushDecision.decide(canOpen: false, destination: nil), .deny)
+        // The company directory still decides first.
+        XCTAssertEqual(RoomPushDecision.decide(canOpen: true, destination: .personal,
+                                               awaitsDirectory: true, rosterSettled: true), .pending)
+        XCTAssertEqual(Router.pushRosterHold, .seconds(15))
+    }
+
+    @MainActor
+    func testHeldPushSurvivesUnsyncedRosterThenRoutesOrIsDeniedAfterBoundedHold() {
+        let router = Router()
+        var routed = [String]()
+        router.onValidatedRoom = { routed.append($0) }
+        var known: Set<String> = []
+        var synced = false
+        func validate() -> Bool {
+            let settled = synced || router.pendingDeepLinkRosterHoldExpired
+            return router.validatePendingDeepLink(sessionAndRosterAreReady: true) { roomID in
+                RoomPushDecision.decide(canOpen: known.contains(roomID),
+                                        destination: known.contains(roomID) ? .personal : nil,
+                                        rosterSettled: settled)
+            }
+        }
+
+        // Tapped while the cached snapshot lacks the room: still held.
+        router.holdDeepLink(roomID: "!new:atum.test")
+        XCTAssertFalse(validate())
+        XCTAssertEqual(router.pendingDeepLinkRoomID, "!new:atum.test")
+        // The roster syncs with the room: it routes.
+        known.insert("!new:atum.test")
+        synced = true
+        XCTAssertTrue(validate())
+        XCTAssertEqual(routed, ["!new:atum.test"])
+        XCTAssertNil(router.pendingDeepLinkRoomID)
+        XCTAssertFalse(router.pendingDeepLinkRosterHoldExpired)
+
+        // A genuinely missing room clears once the bounded hold expires.
+        synced = false
+        router.holdDeepLink(roomID: "!gone:atum.test")
+        XCTAssertFalse(validate())
+        router.expirePendingDeepLinkRosterHold(roomID: "!stale:atum.test")
+        XCTAssertFalse(router.pendingDeepLinkRosterHoldExpired, "a stale timer leaves a newer hold alone")
+        XCTAssertFalse(validate())
+        router.expirePendingDeepLinkRosterHold(roomID: "!gone:atum.test")
+        XCTAssertTrue(router.pendingDeepLinkRosterHoldExpired)
+        XCTAssertFalse(validate())
+        XCTAssertNil(router.pendingDeepLinkRoomID)
+        XCTAssertFalse(router.pendingDeepLinkRosterHoldExpired)
+        XCTAssertEqual(routed, ["!new:atum.test"])
+
+        // A new hold starts a fresh clock; an account reset clears it.
+        router.holdDeepLink(roomID: "!a:atum.test")
+        router.expirePendingDeepLinkRosterHold(roomID: "!a:atum.test")
+        router.holdDeepLink(roomID: "!b:atum.test")
+        XCTAssertFalse(router.pendingDeepLinkRosterHoldExpired)
+        router.expirePendingDeepLinkRosterHold(roomID: "!b:atum.test")
+        router.resetAccountScope()
+        XCTAssertFalse(router.pendingDeepLinkRosterHoldExpired)
+    }
+
+    /// Bug 1: a warm switch from Room A to Room B never pops to the root
+    /// first; the opened room replaces A in one path write, so no nil room
+    /// is published between them.
+    @MainActor
+    func testWarmRoomSwitchReplacesPathWithoutPoppingToRoot() {
+        let router = Router()
+        var dismissals = 0
+        router.dismissPresentation = { dismissals += 1 }
+        router.open(roomId: "!a:atum.test")
+        router.presentationChanged(true)
+        let before = router.navigationGeneration
+        dismissals = 0
+
+        router.beginRoomSwitch(to: .home)
+        XCTAssertGreaterThan(router.navigationGeneration, before, "the switch claims the route")
+        XCTAssertEqual(dismissals, 1)
+        XCTAssertFalse(router.hasActivePresentation)
+        XCTAssertEqual(router.selectedTab, .home)
+        XCTAssertEqual(router.homeRoomID, "!a:atum.test", "A stays on screen while B opens")
+        XCTAssertEqual(router.homePath.count, 1)
+
+        router.open(roomId: "!b:atum.test")
+        XCTAssertEqual(router.homeRoomID, "!b:atum.test", "A is replaced by B directly, never by nil")
+        XCTAssertEqual(router.homePath.count, 1, "replaced, not stacked")
+
+        // Team Space: same contract, and a hidden Team Space is never selected.
+        router.openTeamSpace(roomId: "!channel:atum.test")
+        router.select(tab: .home)
+        router.beginRoomSwitch(to: .teamSpace)
+        XCTAssertEqual(router.selectedTab, .teamSpace)
+        XCTAssertEqual(router.teamSpaceRoomID, "!channel:atum.test")
+        XCTAssertEqual(router.teamSpacePath.count, 1)
+        router.openTeamSpace(roomId: "!other:atum.test")
+        XCTAssertEqual(router.teamSpaceRoomID, "!other:atum.test")
+        XCTAssertEqual(router.teamSpacePath.count, 1)
+
+        router.select(tab: .home)
+        router.setTeamSpaceHidden(true)
+        let hiddenGeneration = router.navigationGeneration
+        router.beginRoomSwitch(to: .teamSpace)
+        XCTAssertEqual(router.selectedTab, .home)
+        XCTAssertEqual(router.navigationGeneration, hiddenGeneration)
+    }
+
+    /// A warm switch supersedes a pending last-chat restore like every
+    /// other navigation, and a cold-staged route is unaffected.
+    @MainActor
+    func testWarmRoomSwitchEndsRestoreAndLeavesColdStagingIntact() {
+        let router = Router()
+        router.applyAccountScope(replacesAccount: false)
+        XCTAssertNotNil(router.chatRestoreIntent)
+        router.beginRoomSwitch(to: .home)
+        XCTAssertNil(router.chatRestoreIntent)
+
+        router.stageColdRoom(roomID: "!cold:atum.test")
+        XCTAssertEqual(router.homeRoomID, "!cold:atum.test")
+        var current = [String]()
+        router.onOpenCurrentRoom = { current.append($0) }
+        router.open(roomId: "!cold:atum.test")
+        XCTAssertEqual(current, ["!cold:atum.test"], "a staged cold room completes through open's same-room path")
+        XCTAssertEqual(router.homePath.count, 1)
+    }
+
+    /// Bug 3: a notification tap closes Settings, the app and legal browsers
+    /// and asks the chat to close its own sheets, also for the open room.
+    @MainActor
+    func testPushTapDismissesRootPresentations() throws {
+        let model = LiveAppModel()
+        let router = Router()
+        let legalLinks = ChatLinkRouter()
+        var chatDismissals = 0
+        router.dismissPresentation = { chatDismissals += 1 }
+        router.open(roomId: "!open:atum.test")
+        router.presentAccount()
+        model.openAppTerms(try XCTUnwrap(URL(string: "https://example.test/terms")))
+        legalLinks.presented = ChatLinkRouter.Page(url: try XCTUnwrap(URL(string: "https://example.test/legal")))
+        XCTAssertTrue(router.isAccountPresented)
+        XCTAssertNotNil(model.appContentPage)
+        chatDismissals = 0
+
+        AppRoot.dismissPresentationsForPushTap(router: router, model: model, legalLinks: legalLinks)
+        XCTAssertFalse(router.isAccountPresented)
+        XCTAssertNil(model.appContentPage)
+        XCTAssertNil(legalLinks.presented)
+        XCTAssertNil(model.appOnboarding)
+        XCTAssertEqual(chatDismissals, 1)
+        // The open room's route is untouched: the same-room fast path still applies.
+        XCTAssertEqual(router.activeRoomID, "!open:atum.test")
+
+        // Idempotent with nothing presented.
+        AppRoot.dismissPresentationsForPushTap(router: router, model: model, legalLinks: legalLinks)
+        XCTAssertEqual(chatDismissals, 2)
+        XCTAssertFalse(router.isAccountPresented)
+
+        // Recovery-key and sign-out flows inside Settings stay open on push tap.
+        router.presentAccount()
+        router.accountBlocksPushDismissal = true
+        AppRoot.dismissPresentationsForPushTap(router: router, model: model, legalLinks: legalLinks)
+        XCTAssertTrue(router.isAccountPresented)
+        router.accountBlocksPushDismissal = false
+        AppRoot.dismissPresentationsForPushTap(router: router, model: model, legalLinks: legalLinks)
+        XCTAssertFalse(router.isAccountPresented)
+    }
+
+    /// Sol R1 P1 #1: tapping a push for the already-open room clears any older
+    /// held push for another room so sync cannot later override the latest tap.
+    @MainActor
+    func testSameRoomPushClearsEarlierHeldPush() {
+        let router = Router()
+        var routed = [String]()
+        router.onValidatedRoom = { routed.append($0) }
+        router.open(roomId: "!a:atum.test")
+        router.holdDeepLink(roomID: "!b:atum.test")
+        XCTAssertEqual(router.pendingDeepLinkRoomID, "!b:atum.test")
+
+        router.clearPendingDeepLink()
+        XCTAssertNil(router.pendingDeepLinkRoomID)
+        XCTAssertFalse(router.pendingDeepLinkIsCold)
+        XCTAssertFalse(router.pendingDeepLinkRosterHoldExpired)
+
+        // Later sync cannot deliver the cleared push.
+        XCTAssertFalse(router.validatePendingDeepLink(sessionAndRosterAreReady: true) { _ in .allow })
+        XCTAssertTrue(routed.isEmpty)
+        XCTAssertEqual(router.activeRoomID, "!a:atum.test")
+    }
+}

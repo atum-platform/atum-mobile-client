@@ -1,0 +1,8 @@
+{
+  "comment": "Watch-list counts for scripts/verify-app-review-bundle.py, per area (ours = our code and resources; frameworks = Frameworks/*). Not established until the first 1.0.12 release candidate: run the verifier with --write-baseline on that exact IPA, review every count (payment hosts only in the main executable, equal to LinkPolicy.purchaseHosts; checkout only as desktop.atum.protons.checkout.buy and LinkPolicy route IDs), then commit. A count above baseline fails; below baseline passes with a note.",
+  "established": false,
+  "frameworks": {},
+  "frameworksHardBanned": [],
+  "ours": {},
+  "schemaVersion": 1
+}

@@ -163,14 +163,14 @@ final class AppSidePanelStateTests: XCTestCase {
         XCTAssertEqual(AppPanelGlyph.candidates("hearts"), ["hearts", "heart"])
         XCTAssertEqual(AppPanelGlyph.candidates("Message"), ["message", "chat-circle"])
         XCTAssertEqual(AppPanelGlyph.candidates("camera"), ["camera", "image"])
-        XCTAssertEqual(AppPanelGlyph.aliases.count, 24)
+        XCTAssertEqual(AppPanelGlyph.aliases.count, 22)
     }
 
     /// Plug-and-play Phosphor collection: every curated icon resolves directly,
     /// every legacy alias target is in `PhosphorSymbols.curatedNames`, and unknown
     /// names fall back deterministically to `"app-window"`.
     func testAppPanelGlyphResolvesCuratedNamesAliasesAndFallback() {
-        XCTAssertEqual(PhosphorSymbols.curatedNames.count, 288)
+        XCTAssertEqual(PhosphorSymbols.curatedNames.count, 287)
         for (alias, target) in AppPanelGlyph.aliases {
             XCTAssertTrue(
                 PhosphorSymbols.curatedNames.contains(target),
@@ -187,6 +187,9 @@ final class AppSidePanelStateTests: XCTestCase {
         XCTAssertEqual(AppPanelGlyph.resolvedName("  Hearts  "), "heart")
         XCTAssertEqual(AppPanelGlyph.resolvedName("  BOOK-2\n"), "book-open-text")
         XCTAssertEqual(AppPanelGlyph.resolvedName("unknown-future-icon"), "app-window")
+        // REQ-ASC-2519: an icon the phone does not bundle falls back like any unknown name.
+        XCTAssertFalse(PhosphorSymbols.curatedNames.contains("gift"))
+        XCTAssertEqual(AppPanelGlyph.resolvedName("gift"), "app-window")
         XCTAssertEqual(AppPanelGlyph.resolvedName("   "), "app-window")
     }
 

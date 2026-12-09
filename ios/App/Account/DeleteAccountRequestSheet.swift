@@ -275,7 +275,6 @@ enum AccountDeletionCopy {
     static func blocker(_ blocker: AccountDeletionBlocker, design: LiveDesign) -> String? {
         switch blocker {
         case .companyOwnerWithMembers: device("deletionStatesBlockedOwnerText", design: design)
-        case .sellerPayoutPending: device("deletionStatesBlockedPayoutText", design: design)
         case .purchaseReconciliationPending: device("deletionStatesReconciliationText", design: design)
         case .other: nil
         }

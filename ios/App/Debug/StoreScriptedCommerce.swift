@@ -355,7 +355,7 @@ struct StoreCommerceScriptedHost: View {
         .task {
             guard api == nil else { return }
             let value = ScriptedStoreAPI(mode: mode)
-            if ProcessInfo.processInfo.arguments.contains("-AtumScriptedOtherRecipientPending") {
+            if ProcessInfo.processInfo.arguments.contains("-AtumScriptedOtherAssistantPending") {
                 value.seedPendingSkillDelivery(for: ScriptedStoreAPI.lanAgent)
             }
             api = value

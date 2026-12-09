@@ -235,3 +235,21 @@ moving fixtures out of the vendored folder in the importer. The Release CI step
 no longer checks for fixtures; it still builds Release and requires the app
 privacy manifest. Release source exclusions (no scripted, debug or probe code)
 are unchanged.
+
+App Review 2.5.19 (REQ-ASC-2519-REJECT-01, 9 Dec 2026): build 1.0 (4 Dec 2026)
+was rejected for hidden features. The AtumDesign bundle shipped the whole desktop
+export, including copy no iPhone screen reaches: a Store "Gift" label, bank-transfer
+and QR checkout labels, a payout deletion blocker, desktop rewards and company
+funding, and onboarding for another Matrix client. The app binary also carried a
+`gift` grant source, a `seller_payout_pending` blocker case and the `ph.gift`
+symbol. From 1.0.12 the vendored folder is the pinned export minus
+`scripts/design-ship-policy.json` (removal and renaming only, nothing encoded;
+see `DESIGN-PROVENANCE.md`). The grant source and blocker decode tolerantly
+without naming those values, the Store says "assistant" rather than "recipient",
+and `tests/test_app_review_hygiene.py` (CI) keeps the terms out of shipped Swift
+and resources. `scripts/verify-app-review-bundle.py` scans the exported `.ipa` on
+the Mac mini and is the upload gate; its watch-list baseline is recorded on the
+first 1.0.12 release candidate. Still shipping, on purpose: `LinkPolicy.purchaseHosts`
+in plain text (the 3.1.1 denylist that blocks third-party payment pages) and the
+inert `fixtures/` folder above. Session log:
+`docs/session-log/2026-12-09-asc-2519-string-hygiene.md`.

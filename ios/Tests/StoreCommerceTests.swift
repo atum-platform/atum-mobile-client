@@ -5,6 +5,53 @@ import XCTest
 
 final class StoreCommerceContractTests: XCTestCase {
     private var fixtures: URL { Bundle.module.url(forResource: "store-v1.1", withExtension: nil)! }
+    static let tolerantGrantSourceFixtures: Set<String> = ["v11-source-unknown.json"]
+
+    private func entitlement(_ file: String, source: String? = nil) throws -> StoreEntitlement {
+        var root = try JSONSerialization.jsonObject(with: Data(contentsOf: fixtures.appendingPathComponent(file))) as! [String: Any]
+        if let source {
+            var rows = root["entitlements"] as! [[String: Any]]
+            rows[0]["source"] = source
+            root["entitlements"] = rows
+        }
+        let data = try JSONSerialization.data(withJSONObject: root)
+        let rows = try StoreWire.decode(StoreEntitlementsResponse.self, from: data).entitlements
+        return try XCTUnwrap(rows.first)
+    }
+
+    func testServerPolicyGrantSourcesDecodeAsOtherStayOwnedAndAreNotCancellable() throws {
+        // The fixture keeps the server's real rollout wire value; the phone names no such case.
+        let rollout = try entitlement("v11-entitlement-gift.json")
+        XCTAssertEqual(rollout.source, .other)
+        XCTAssertTrue(rollout.isOwned)
+        XCTAssertFalse(rollout.canCancel)
+        let unknown = try entitlement("v11-entitlement-gift.json", source: "partner_grant")
+        XCTAssertEqual(unknown.source, .other)
+        XCTAssertTrue(unknown.isOwned)
+        XCTAssertFalse(unknown.canCancel)
+    }
+
+    func testAnUnknownSourceOnAMonthlyAgentIsNeverCancellable() throws {
+        XCTAssertTrue(try entitlement("entitlements-agent.json").canCancel)
+        XCTAssertTrue(try entitlement("entitlements-agent.json", source: "purchase").canCancel)
+        for source in ["partner_grant", "compensation", "promo"] {
+            let row = try entitlement("entitlements-agent.json", source: source)
+            XCTAssertTrue(row.isOwned, source)
+            XCTAssertFalse(row.canCancel, source)
+        }
+    }
+
+    func testGrantSourceTokensAreBoundedAndVisitIsNeverAnOwnedSource() throws {
+        XCTAssertEqual(StoreGrantSource(wire: "purchase"), .purchase)
+        XCTAssertEqual(StoreGrantSource(wire: "compensation"), .compensation)
+        XCTAssertEqual(StoreGrantSource(wire: "promo"), .promo)
+        XCTAssertEqual(StoreGrantSource(wire: "redeem_code"), .other)
+        for bad in ["visit", "", "Purchase", "9lives", "has space", "dash-ed", String(repeating: "a", count: 33)] {
+            XCTAssertNil(StoreGrantSource(wire: bad), bad)
+            XCTAssertThrowsError(try entitlement("v11-entitlement-gift.json", source: bad), bad)
+        }
+        XCTAssertNotNil(StoreGrantSource(wire: String(repeating: "a", count: 32)))
+    }
     func testPinnedWireFixtures() throws {
         let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: fixtures.appendingPathComponent("manifest.json"))) as! [String: Any]
         for fixture in manifest["fixtures"] as! [[String: Any]] {
@@ -21,7 +68,11 @@ final class StoreCommerceContractTests: XCTestCase {
                 default: XCTFail(file)
                 }
             }
-            if fixture["expect"] as? String == "accept" { XCTAssertNoThrow(try decode(), file) }
+            // REQ-ASC-2519: the phone reads grant sources tolerantly (an unknown one is an
+            // owned, non-cancellable `.other`), so the pack's unknown-source reject is
+            // accepted here. Every other pinned verdict holds.
+            let expectAccept = fixture["expect"] as? String == "accept" || Self.tolerantGrantSourceFixtures.contains(file)
+            if expectAccept { XCTAssertNoThrow(try decode(), file) }
             else { XCTAssertThrowsError(try decode(), file) }
         }
     }

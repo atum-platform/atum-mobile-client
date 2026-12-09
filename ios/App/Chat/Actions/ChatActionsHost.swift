@@ -46,6 +46,7 @@ struct ChatActionsHost: ViewModifier {
     let model: LiveAppModel
     let design: LiveDesign
     let roomID: String
+    var dismissPresentationRequest: UInt64 = 0
     /// The existing access route (`AppRoot.openRoomAndRoute`), including
     /// directory authorization in Team Space.
     let openRoom: @MainActor (String) async -> Bool
@@ -98,6 +99,7 @@ struct ChatActionsHost: ViewModifier {
                     .atumDesign(design)
             }
             .task(id: sessionKey) { await refresh(sessionKey) }
+            .onChange(of: dismissPresentationRequest) { _, _ in live.forwardRequest = nil }
             .onDisappear { live.close() }
     }
 

@@ -29,7 +29,31 @@ extension KeyedDecodingContainer where Key == Field {
     }
 }
 
-public enum StoreGrantSource: String, Decodable, Sendable { case purchase, gift, compensation, promo }
+/// How an owned item was granted. `purchase` is the only source a person can cancel;
+/// every other server-policy grant (including sources added after this build) decodes
+/// as `.other`, stays owned and is never cancellable from the phone.
+public enum StoreGrantSource: Equatable, Sendable, Decodable {
+    case purchase, compensation, promo, other
+
+    /// A lowercase server token, 1...32 characters, `[a-z][a-z_]*`. `visit` is refused:
+    /// it names a visiting item, never an owned one.
+    public init?(wire: String) {
+        guard wire != "visit",
+              (try? checkedString(wire, minimum: 1, maximum: 32, pattern: "[a-z][a-z_]*")) != nil else { return nil }
+        switch wire {
+        case "purchase": self = .purchase
+        case "compensation": self = .compensation
+        case "promo": self = .promo
+        default: self = .other
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let text = try decoder.singleValueContainer().decode(String.self)
+        guard let source = Self(wire: text) else { throw ContractViolation.invalidValue }
+        self = source
+    }
+}
 
 public struct StoreOwnership: Decodable, Equatable, Sendable {
     public enum State: String, Decodable, Sendable { case owned, visiting, available }
@@ -50,7 +74,7 @@ public struct StoreOwnership: Decodable, Equatable, Sendable {
         }
         switch state {
         case .owned:
-            guard let source, StoreGrantSource(rawValue: source) != nil else { throw ContractViolation.invariant }
+            guard let source, StoreGrantSource(wire: source) != nil else { throw ContractViolation.invariant }
         case .visiting:
             guard source == "visit", assistantIDs.isEmpty, until != nil else { throw ContractViolation.invariant }
         case .available:

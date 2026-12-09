@@ -75,7 +75,7 @@ final class KitGlyphTests: XCTestCase {
             XCTAssertTrue(name.hasPrefix("ph."), alias)
             XCTAssertNotNil(UIImage(named: name), "\(alias) → \(name) is not in Assets.xcassets")
         }
-        XCTAssertEqual(PhosphorSymbols.curatedNames.count, 288)
+        XCTAssertEqual(PhosphorSymbols.curatedNames.count, 287)
         for name in PhosphorSymbols.curatedNames {
             XCTAssertNotNil(UIImage(named: "ph." + name), "ph.\(name) is not in Assets.xcassets")
         }

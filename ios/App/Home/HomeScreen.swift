@@ -847,6 +847,8 @@ struct HomeScreen: View {
             pendingDeleteRoomID = nil
             startChatPresented = false
             invitePreview = nil
+            appCard = nil
+            founderDraftPresented = false
             // A chat pushed from search keeps the search for Back; a routed chat
             // (a notification) returns to Chats, not to an old search.
             if searchPresented && !openingFromSearch { endSearch() }

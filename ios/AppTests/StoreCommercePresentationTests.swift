@@ -83,7 +83,7 @@ final class StoreCommercePresentationTests: XCTestCase {
         XCTAssertEqual(StoreOutcomePresentation.notice(for: .insufficientBalance, kind: .skill,
                                                        hasEligibleAssistant: true).key, StoreCopyKey.insufficient)
         XCTAssertEqual(StoreOutcomePresentation.notice(for: .noEligibleAssistant, kind: .skill,
-                                                       hasEligibleAssistant: false).key, StoreCopyKey.recipientNone)
+                                                       hasEligibleAssistant: false).key, StoreCopyKey.assistantChoiceNone)
     }
 
     func testPurchaseStatesSpeakOfDelivery() {
@@ -332,15 +332,15 @@ final class StoreCommercePresentationTests: XCTestCase {
     /// Without beta features a skill's picker keeps every owner and drops the
     /// rest, so each owner's chat stays reachable; with beta it is every
     /// eligible assistant, owned or not.
-    func testWithoutBetaTheRecipientsAreTheAssistantsThatOwnTheSkill() {
+    func testWithoutBetaTheAssistantChoicesAreTheAssistantsThatOwnTheSkill() {
         let all = ["mai", "lan", "minh", "an"]
         let eligible = ["mai", "lan", "minh"]
         let owners: Set<String> = ["mai", "minh", "an"]
-        XCTAssertEqual(StoreBetaGate.recipients(all: all, eligible: eligible, betaFeatures: false) { owners.contains($0) },
+        XCTAssertEqual(StoreBetaGate.assistantChoices(all: all, eligible: eligible, betaFeatures: false) { owners.contains($0) },
                        ["mai", "minh", "an"])
-        XCTAssertEqual(StoreBetaGate.recipients(all: all, eligible: eligible, betaFeatures: true) { owners.contains($0) },
+        XCTAssertEqual(StoreBetaGate.assistantChoices(all: all, eligible: eligible, betaFeatures: true) { owners.contains($0) },
                        eligible)
-        XCTAssertEqual(StoreBetaGate.recipients(all: all, eligible: eligible, betaFeatures: false) { _ in false }, [])
+        XCTAssertEqual(StoreBetaGate.assistantChoices(all: all, eligible: eligible, betaFeatures: false) { _ in false }, [])
     }
 
     /// REL-B1: without beta features a row that would read "Coming soon" is
@@ -450,7 +450,7 @@ final class StoreCommercePresentationTests: XCTestCase {
         api.seedPendingSkillDelivery(for: ScriptedStoreAPI.lanAgent)
         await commerce.retry(attempt)
         XCTAssertEqual(commerce.purchases.first?.state, .deliveryPending, "status should read purchase history")
-        XCTAssertEqual(commerce.unresolvedAttempts, [attempt], "another recipient cannot resolve this key")
+        XCTAssertEqual(commerce.unresolvedAttempts, [attempt], "another assistant cannot resolve this key")
         XCTAssertEqual(api.acquireCalls, 0)
     }
 
