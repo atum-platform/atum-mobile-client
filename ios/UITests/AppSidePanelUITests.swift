@@ -58,8 +58,8 @@ final class AppSidePanelUITests: TranscriptUITestCase {
         XCTAssertTrue(readings.isEnabled)
         readings.tap()
         XCTAssertTrue(element(app, "info.app.page.failed").waitForExistence(timeout: 3), boundedHierarchy(app))
-        // The page's bar draws no title (owner, 29 Nov 2026: no screen titles
-        // on the phone); its name is spoken only.
+        // A failed page's bar draws no title (the sheet shows the page's
+        // title only while it loads or once the page names itself).
         XCTAssertFalse(app.navigationBars.staticTexts["Luận Giải"].exists, boundedHierarchy(app))
         XCTAssertTrue(app.staticTexts["Không mở được trang này."].exists)
         XCTAssertEqual(probeLines("app-panel.txt").map(\.text).filter { $0.hasPrefix("launch") }, ["launch readings"])
@@ -71,9 +71,11 @@ final class AppSidePanelUITests: TranscriptUITestCase {
         }, "Retry did not open the page again")
         XCTAssertTrue(element(app, "info.app.page.failed").waitForExistence(timeout: 3))
 
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        // A4-S1I: the page opens in the in-app browser sheet; its visible
+        // Close returns to the app's pages.
+        element(app, "app-content.close").tap()
         XCTAssertTrue(element(app, "info.app.page.readings").waitForExistence(timeout: 3),
-                      "Back did not return to the app's pages: \(boundedHierarchy(app))")
+                      "Close did not return to the app's pages: \(boundedHierarchy(app))")
     }
 
     @MainActor

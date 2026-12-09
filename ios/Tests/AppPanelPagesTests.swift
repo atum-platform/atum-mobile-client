@@ -122,6 +122,69 @@ final class AppPanelPagesTests: XCTestCase {
         XCTAssertTrue(AppPanelPagesPolicy.pages(noLaunch, app: try app()).allSatisfy { !$0.opens })
     }
 
+    private func declared(_ ids: [String], defaultPage: String?) -> String {
+        let pages = ids.map { #"{"route_id":"\#($0)","glyph":"book"}"# }.joined(separator: ",")
+        let fallback = defaultPage.map { #","default_page":"\#($0)""# } ?? ""
+        return #"{"profile":"atum.app-panel/1"\#(fallback),"pages":[\#(pages)]}"#
+    }
+
+    /// Stage A4-S1I (T11): a valid declared `default_page` opens straight into
+    /// the browser sheet when the panel shows its pages; otherwise the page
+    /// list stays. A commerce default never auto-opens on iPhone.
+    func testDefaultPageOpensOnlyWhenLinkedAvailableAndNonCommerce() throws {
+        let linked = try app()
+        let panel = declared(["library", "readings", "match"], defaultPage: "readings")
+        let value = try workspace(routes: moonRoutes, panel: panel)
+        XCTAssertEqual(AppPanelPagesPolicy.defaultPage(app: linked, workspace: value, readFailed: false), "readings")
+        // A failed refresh that keeps the current manifest keeps its default.
+        XCTAssertEqual(AppPanelPagesPolicy.defaultPage(app: linked, workspace: value, readFailed: true), "readings")
+
+        let absent = try workspace(routes: moonRoutes, panel: declared(["library", "readings"], defaultPage: nil))
+        XCTAssertNil(AppPanelPagesPolicy.defaultPage(app: linked, workspace: absent, readFailed: false))
+        XCTAssertNil(AppPanelPagesPolicy.defaultPage(app: linked, workspace: try workspace(routes: moonRoutes),
+                                                     readFailed: false), "no declaration, no default")
+        XCTAssertNil(AppPanelPagesPolicy.defaultPage(app: try app(link: "unlinked"), workspace: value,
+                                                     readFailed: false), "unlinked shows Connect")
+        XCTAssertNil(AppPanelPagesPolicy.defaultPage(app: try app(availability: "unavailable"), workspace: value,
+                                                     readFailed: false))
+        XCTAssertNil(AppPanelPagesPolicy.defaultPage(app: try app(state: "paused"), workspace: value,
+                                                     readFailed: false))
+        XCTAssertNil(AppPanelPagesPolicy.defaultPage(app: try app(consent: "required"), workspace: value,
+                                                     readFailed: false), "a page the phone cannot open now")
+        XCTAssertNil(AppPanelPagesPolicy.defaultPage(app: linked, workspace: nil, readFailed: false))
+        let other = try workspace(routes: moonRoutes, panel: panel, version: "00000000-0000-4000-8000-0000000000ff")
+        XCTAssertNil(AppPanelPagesPolicy.defaultPage(app: linked, workspace: other, readFailed: false),
+                     "a manifest for another version")
+
+        // Commerce: a commerce route ID and the app's purchase route.
+        let shop = try workspace(routes: moonRoutes + [route("pricing", "Pricing")],
+                                 panel: declared(["library", "pricing"], defaultPage: "pricing"))
+        XCTAssertNil(AppPanelPagesPolicy.defaultPage(app: linked, workspace: shop, readFailed: false))
+        let purchaseRoutes = moonRoutes.filter { !$0.contains(#""id":"top-up""#) } + [route("top-up", "Top up")]
+        let purchase = try workspace(routes: purchaseRoutes,
+                                     panel: declared(["library", "top-up"], defaultPage: "top-up"))
+        XCTAssertNil(AppPanelPagesPolicy.defaultPage(app: linked, workspace: purchase, readFailed: false))
+    }
+
+    /// T11: the default page opens once per panel open; closing its sheet
+    /// returns to the page list without re-opening it in a loop.
+    func testDefaultPageGateOpensOncePerPanelOpen() {
+        var gate = AppPanelDefaultPageGate()
+        XCTAssertNil(gate.admit(nil, atHome: true), "nothing to open yet (manifest loading)")
+        XCTAssertFalse(gate.consumed)
+        XCTAssertEqual(gate.admit("readings", atHome: true), "readings")
+        XCTAssertNil(gate.admit("readings", atHome: true), "closing the sheet does not re-open it")
+        XCTAssertTrue(gate.consumed)
+
+        var tapped = AppPanelDefaultPageGate()
+        tapped.noteUserOpened()
+        XCTAssertNil(tapped.admit("readings", atHome: true), "the person chose a page first")
+
+        var away = AppPanelDefaultPageGate()
+        XCTAssertNil(away.admit("readings", atHome: false), "a pushed page or open sheet ends the auto-open")
+        XCTAssertNil(away.admit("readings", atHome: true))
+    }
+
     /// Desktop's order of checks: connect, unavailable, loading, empty, pages.
     func testStateFollowsDesktopOrder() throws {
         let moon = try app()
