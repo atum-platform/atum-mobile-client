@@ -33,15 +33,8 @@
     "ios/Vendor/AtumDesign/ATTRIBUTION.md",
     "sdk/background-backup/LICENSE",
     "sdk/custody/LICENSE",
-    "sdk/lease-binding/LICENSE",
-    "sdk/lease-fence/LICENSE",
-    "sdk/live-lease/LICENSE",
-    "sdk/longpoll-ownership/LICENSE",
-    "sdk/operation-handoff/LICENSE",
     "sdk/phone-26.10.15/LICENSE",
-    "sdk/phone-26.10.15-founder/LICENSE",
-    "sdk/protected-tasks/LICENSE",
-    "sdk/publication-cancellation/LICENSE"
+    "sdk/phone-26.10.15-founder/LICENSE"
   ],
   "swiftPackages": [
     {
