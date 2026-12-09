@@ -250,8 +250,22 @@ class CopyKeysInPinTests(unittest.TestCase):
         self.assertEqual(pin["revision"], "1675822c8ac22823c27d2e112b55fd9339e2fa60")
         # The pristine export, then the vendored folder: that export minus scripts/design-ship-policy.json.
         self.assertEqual(pin["exportManifestSha256"], "193b3c38c7f31af0b7084141215c2d67b23ebb3ea36d813a372bc4036fcb644d")
-        self.assertEqual(pin["manifestSha256"], "91a90d588e2595547d39c48a23e07d3f00668bac62d64bde318ae5f607c53a22")
-        self.assertEqual(len(strings), 4394)
+        self.assertEqual(pin["manifestSha256"], "990c3095e5830b11eb2a35e896122d3fce611e8d59b281d118a719f7dd5940da")
+        # 4,468 exported - 74 (T1 keys) - 642 (T2: 40 desktop-only namespaces) = 3,752.
+        self.assertEqual(len(strings), 3752)
+
+    def test_no_phone_source_test_or_fixture_names_a_dropped_namespace(self):
+        """T2 is safe only while nothing on the phone names those namespaces."""
+        policy = json.loads((ROOT / "scripts/design-ship-policy.json").read_text())
+        self.assertEqual(len(policy["dropNamespaces"]), 40)
+        roots = [*SOURCES, ROOT / "ios/Tests", ROOT / "ios/AppTests", ROOT / "ios/NotificationsTests",
+                 ROOT / "ios/UITests", ROOT / "ios/Share", ROOT / "ios/Widgets", ROOT / "ios/Shared"]
+        paths = [p for root in roots for p in root.rglob("*") if p.suffix in {".swift", ".json"}]
+        paths += [VENDOR / "phone-copy-map.json", VENDOR / "fixtures/phone.json"]
+        found = [f"{path.relative_to(ROOT)}: {namespace}" for path in paths
+                 for namespace in policy["dropNamespaces"] if namespace + "." in path.read_text(errors="replace")
+                 or f'"{namespace}"' in path.read_text(errors="replace")]
+        self.assertEqual(found, [])
 
     def test_every_copy_key_in_the_app_is_in_the_pinned_export(self):
         literals = list(key_literals())

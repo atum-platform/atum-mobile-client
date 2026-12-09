@@ -123,3 +123,20 @@ undo T2.
   the upload gate.
 - Deferred (plan X-3, X-4): the ~1,430 unreferenced keys inside partly used
   namespaces; the inert `fixtures/` folder in the AtumDesign bundle.
+
+## Verification (A2)
+
+T2 adds the 40 namespaces to `dropNamespaces`; `--apply-ship-policy` took the
+catalog from 4,394 to 3,752 keys (filtered manifest `990c3095…`, export still
+`193b3c38…`). A fresh `apply_ship_policy(..., fresh=True)` over `origin/main`'s
+pristine vendor folder reproduces the on-disk folder byte for byte, so a re-import
+from the producer revision gives the same result and no policy entry is stale.
+`tests/test_copy_keys_in_pin.py` gained a check that no phone source, test or
+fixture names a dropped namespace.
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/import-design-exports --verify` | PASS (`990c3095…`) |
+| The five Python test modules (A1 set) | PASS, 51 tests |
+| `tests.test_ios_project_sources`, `generate-phosphor-symbols.py --check`, `generate-native-catalog.py --check`, `design_lint.py` | PASS |
+| `swift test --package-path ios -j 2` | PASS, 2,917 tests, 0 failures |
