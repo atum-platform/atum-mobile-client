@@ -123,11 +123,12 @@ def texts_for(path):
     if path.suffix == ".car":
         return [run("assetutil", "--info", str(path)).decode("utf-8", "replace")]
     if path.suffix in PLIST_SUFFIXES:
+        xml_bytes = run("plutil", "-convert", "xml1", "-o", "-", str(path))
         try:
-            value = plistlib.loads(data)
-            return [json.dumps(value, ensure_ascii=False, default=str)]
-        except Exception:
-            return [data.decode("utf-8", "replace")]
+            value = plistlib.loads(xml_bytes)
+        except Exception as error:
+            raise Failure(f"could not decode {path.name}: {error}") from error
+        return [json.dumps(value, ensure_ascii=False, default=str)]
     text = data.decode("utf-8", "replace")
     if path.suffix in {".json", ".xcstrings"}:
         try:
@@ -194,9 +195,29 @@ def catalog_proof(app, repo):
     vendor = json.loads((repo / "ios/Vendor/AtumDesign/Localizable.xcstrings").read_bytes())["strings"]
     if set(built) != set(vendor):
         failures.append(f"bundled catalog has {len(built)} keys; the repository has {len(vendor)}")
+    built_manifest_bytes = built_manifest.read_bytes()
     lock = json.loads((repo / "atum-design.lock").read_bytes())
-    if hashlib.sha256(built_manifest.read_bytes()).hexdigest() != lock.get("manifestSha256"):
+    if hashlib.sha256(built_manifest_bytes).hexdigest() != lock.get("manifestSha256"):
         failures.append("bundled manifest.json does not match atum-design.lock")
+    manifest = json.loads(built_manifest_bytes)
+    manifest_files = manifest.get("files")
+    if not isinstance(manifest_files, dict) or not manifest_files:
+        failures.append("bundled manifest.json is missing its files hash map")
+    else:
+        for required in ("Localizable.xcstrings", "copy-contract.json"):
+            if required not in manifest_files:
+                failures.append(f"bundled manifest.json is missing required entry {required}")
+        bundle_root = built_manifest.parent
+        for rel_path, expected_sha in sorted(manifest_files.items()):
+            rel = Path(rel_path)
+            if rel.is_absolute() or ".." in rel.parts:
+                failures.append(f"unsafe path in bundled manifest.json: {rel_path}")
+                continue
+            bundled_file = bundle_root / rel
+            if not bundled_file.is_file():
+                failures.append(f"bundled manifest entry missing: {rel_path}")
+            elif hashlib.sha256(bundled_file.read_bytes()).hexdigest() != expected_sha:
+                failures.append(f"bundled {rel_path} does not match manifest.json sha256")
     policy = json.loads((repo / "scripts/design-ship-policy.json").read_bytes())
     keep = set(policy["keepKeys"])
     shipped_policy_keys = sorted(

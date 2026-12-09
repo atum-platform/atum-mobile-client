@@ -18,9 +18,12 @@ The built `.ipa` is checked separately by `scripts/verify-app-review-bundle.py`.
 """
 
 from fnmatch import fnmatch
+import importlib.util
 from pathlib import Path
 import json
 import re
+import shutil
+import tempfile
 import unicodedata
 import unittest
 
@@ -52,8 +55,8 @@ RESOURCE_ALLOW = {
 SWIFT_ROOTS = ["ios/App", "ios/Sources", "ios/Notifications", "ios/Share", "ios/Widgets", "ios/Shared"]
 # Anywhere in the file, comments included (the acceptance grep is this strict).
 SWIFT_TERMS = ["gift", "payout", "seller_payout"]
-# In code only: comments credit the Matrix client whose behaviour a view follows.
-SWIFT_CODE_TERMS = ["element x"]
+# In code only: comments credit the Matrix client or explain the LinkPolicy denylist.
+SWIFT_CODE_TERMS = ["element x", "bank transfer", "payment qr"]
 
 PAYMENT_TERMS = ["payos", "vietqr", "stripe", "paypal", "paddle", "lemonsqueezy", "momo.vn", "zalopay", "vnpay"]
 REVIEWED_PURCHASE_HOSTS = {
@@ -344,6 +347,8 @@ class AppReviewHygieneSelfTests(unittest.TestCase):
     def test_swift_terms_and_comment_stripping(self):
         self.assertEqual(rule_swift_terms({"a.swift": "case gift"}), ["a.swift: gift"])
         self.assertEqual(rule_swift_terms({"a.swift": "// Payout pending"}), ["a.swift: payout"])
+        self.assertEqual(rule_swift_terms({"a.swift": 'let x = "Bank transfer"'}), ["a.swift: bank transfer"])
+        self.assertEqual(rule_swift_terms({"a.swift": 'let x = "Payment QR"'}), ["a.swift: payment qr"])
         self.assertEqual(rule_swift_terms({"a.swift": "/// as Element X does\nlet x = 1"}), [])
         self.assertEqual(rule_swift_terms({"a.swift": 'let x = "Get Element X" // ok'}), ["a.swift: element x"])
         self.assertEqual(strip_comments('let u = "https://a" /* x /* y */ z */ // c\n'), 'let u = "https://a"   \n')
@@ -403,6 +408,59 @@ class AppReviewHygieneSelfTests(unittest.TestCase):
                          ["override k (ja): vendored text differs; run --apply-ship-policy"])
         self.assertEqual(rule_overrides({"overrides": {"k": {"en": "x"}}}, {"k": unit}),
                          ["override k: needs all five locales"])
+
+
+def load_bundle_verifier():
+    spec = importlib.util.spec_from_file_location(
+        "verify_app_review_bundle", ROOT / "scripts/verify-app-review-bundle.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class AppReviewBundleVerifierSelfTests(unittest.TestCase):
+    """Self-tests for `scripts/verify-app-review-bundle.py` decoding & manifest checks."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.verifier = load_bundle_verifier()
+
+    @unittest.skipUnless(shutil.which("plutil"), "plutil requires macOS")
+    def test_utf16_openstep_strings_file_is_scanned_and_corrupt_fails_closed(self):
+        with tempfile.TemporaryDirectory(prefix="app-review-strings-") as tmp:
+            app = Path(tmp) / "AtumMobile.app"
+            app.mkdir()
+            utf16_strings = app / "Localizable.strings"
+            utf16_strings.write_bytes('"cta.title" = "Send a Gift";\n'.encode("utf-16"))
+            hard, _ = self.verifier.scan(app)
+            self.assertIn(
+                {"area": "ours", "file": "AtumMobile.app/Localizable.strings", "term": "gift"},
+                hard,
+            )
+            corrupt = app / "Corrupt.strings"
+            corrupt.write_bytes(b"\xff\xfenot valid openstep strings without semicolon")
+            with self.assertRaises(self.verifier.Failure):
+                self.verifier.texts_for(corrupt)
+
+    def test_catalog_proof_rejects_in_place_copy_tamper(self):
+        with tempfile.TemporaryDirectory(prefix="app-review-catalog-") as tmp:
+            app = Path(tmp) / "AtumMobile.app"
+            bundle_design = app / "AtumDesign_AtumDesign.bundle" / "AtumDesign"
+            shutil.copytree(VENDOR, bundle_design)
+            # Unmodified copy of vendored AtumDesign passes catalog_proof.
+            self.assertEqual(self.verifier.catalog_proof(app, ROOT), [])
+            # Mutate a localized value while keeping the key set and manifest.json intact.
+            catalog_path = bundle_design / "Localizable.xcstrings"
+            catalog = json.loads(catalog_path.read_text())
+            entry = catalog["strings"]["src.matrix.mobile-device-copy.mobileDeviceCopy.storeReviewBody"]
+            entry["localizations"]["en"]["stringUnit"]["value"] = "Tampered copy text"
+            catalog_path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n")
+            failures = self.verifier.catalog_proof(app, ROOT)
+            self.assertTrue(
+                any("Localizable.xcstrings" in msg and "sha256" in msg for msg in failures),
+                f"expected Localizable.xcstrings sha256 failure, got: {failures}",
+            )
 
 
 if __name__ == "__main__":

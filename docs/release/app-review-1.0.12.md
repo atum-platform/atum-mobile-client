@@ -37,12 +37,18 @@ App Store Connect › App Review Information › Sign-in information.
   (standing rule P-7). Widening the audience of Team Space or skills later is a
   server change that reveals nothing Apple has not reviewed. Assistant listings
   (hires) need a new submission.
-- **No "Coming soon" placeholder exists anywhere in 1.0.12**, for any account:
+- **The two unreleased-feature "Coming soon" surfaces are removed in 1.0.12:**
   - The empty Discover "Assistants · Coming soon" shelf is deleted
     (`ios/App/Store/StoreScreen.swift`).
   - The model picker no longer carries the announced, not-yet-served
     "Sonnet 5.5 · Coming soon" row at all (`PhoneModelPickerProjection.lineupRows`);
     it was already filtered from the list, and is now gone from the binary too.
+  - Note for engineers (not user-facing on the enrolled review account or normal
+    browse flows): two defensive fallback states still reference the shared
+    `desktop.atum.discover.comingSoon` string — `StoreItemSheet`'s disabled
+    fallback button if a skill entitlement is revoked while a skill sheet is
+    already open, and `RootTabs`'s unavailable-tab accessibility value. Neither
+    appears on normal browsable tabs, Discover shelves, or the model picker.
 - Purchases are on for everyone before submission and stay on. The only later use
   of the server switch is an incident kill switch, and the notes say so.
 
@@ -56,7 +62,7 @@ information fields, never in the notes.
 Atum is an AI assistant and chat app for adults (18+). Each account has its own AI assistant that runs in Atum's cloud. You can chat with your assistant, with people and groups, keep files in Drive, get skills and pets in Discover, and work with a team in Team Space.
 
 SIGN IN
-1. Open the app and tap Continue (Sign in with Apple is also offered; please use the demo account).
+1. Open the app and tap Continue with email (Sign in with Apple and Google are also offered; please use the demo account).
 2. Sign in with the demo account from the Sign-in Information fields. No code is sent to an inbox; no second factor is needed.
 3. You land on Chats. The demo account has a ready assistant and sample chats.
 
@@ -104,9 +110,9 @@ OTHER
 
 Notes on the text (not for pasting):
 
-- "Tap Continue" and the Sign in with Apple line follow the current sign-in
-  screen (`ios/App/Auth/S6AuthViews.swift`). Re-read the first screen of the
-  release candidate before pasting.
+- "Tap Continue with email" and the Sign in with Apple / Google line follow the
+  current welcome screen (`ios/App/Auth/S6AuthViews.swift`). Re-read the first
+  screen of the release candidate before pasting.
 - The deletion sentence follows `docs/plans/rel-del-account-deletion.md`
   (entry `Settings › Account › Delete account…`). If the release candidate's
   sheet differs, change only that sentence.
@@ -125,7 +131,7 @@ Atum has never had gifting of any kind: there is no way to send an item, credit 
 
 What you found were leftover resources. The iOS app bundled the complete text catalogue we share with our desktop app. It included unused text such as "Gift", bank-transfer and QR checkout labels, a payout message and setup instructions for a different app. None of it was reachable on iPhone. Two unused code values (a "gift" grant source and a payout-related account-deletion code) were also present.
 
-In version 1.0.12 we removed them: the catalogue no longer contains that text, the unused values and the unused gift icon are gone from the code, and our release process now scans the final build for these terms before upload. We also removed the two "Coming soon" placeholders that remained (an empty assistants shelf and an announced model in the model picker), so the app contains no placeholder for unreleased features.
+In version 1.0.12 we removed them: the catalogue no longer contains that text, the unused values and the unused gift icon are gone from the code, and our release process now scans the final build for these terms before upload. We also removed the two unreleased-feature "Coming soon" placeholders (the empty Assistants shelf in Discover and an announced model row in the model picker).
 
 The app's only purchase is two consumable Proton packs, sold through Apple in-app purchase. Protons are spent on items in Discover. The app offers no other payment method and blocks links to third-party payment pages.
 
@@ -151,7 +157,7 @@ result of each item in the release record (private), not here.
 | 2 | **Team Space.** | Four tabs, including Team Space. The seeded company opens; a channel shows messages; sending works; long-press Report and company menu › Leave company are reachable (do not actually leave). | ☐ |
 | 3 | **Skills in Discover.** | Discover lists skills with prices. A skill's sheet lets you choose an assistant and get it; the skill then shows on that assistant. | ☐ |
 | 4 | **Protons.** | Discover › Proton balance › pack sheet shows **both** packs with StoreKit prices. One sandbox purchase credits the balance **once** (keep the transaction ID in the private release record only). Settings › Protons shows the same balance. | ☐ |
-| 5 | **No placeholder text.** Walk every tab, Discover shelves, the model picker (every provider), Settings and its sections, the new-assistant sheet and an assistant card. | No "Coming soon", "Not available yet" or "Sắp có" text anywhere reachable. In particular: no empty Assistants shelf in Discover, no announced model row in the model picker. | ☐ |
+| 5 | **No unreleased-feature placeholders.** Walk every tab, Discover shelves, the model picker (every provider), Settings and its sections, the new-assistant sheet and an assistant card. | No empty Assistants shelf in Discover, no announced "Coming soon" model row in the model picker, and no "Coming soon" / "Not available yet" / "Sắp có" placeholder on any reachable surface of the demo account. | ☐ |
 | 6 | **Account deletion.** | Settings › Account › Delete account reaches the disclosure sheet (cancel; do not delete the review account). | ☐ |
 
 Also confirm on the same build:
