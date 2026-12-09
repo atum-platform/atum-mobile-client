@@ -188,14 +188,10 @@ struct ChatScreen: View {
                     if let founderIntro {
                         FounderIntroCard(presentation: founderIntro, design: design)
                     } else if let firstRunContext {
-                        // The binding is read-only on purpose: typing in the
-                        // real composer dismisses onboarding, but this view
-                        // never writes, replaces or sends the draft.
-                        FirstRunGreetingView(
-                            design: design,
-                            context: firstRunContext,
-                            composerDraft: Binding(get: { store.draft }, set: { _ in })
-                        )
+                        // Typing in the real composer dismisses onboarding,
+                        // but the greeting never writes, replaces or sends
+                        // the draft; its host reads only `draftHasText`.
+                        FirstRunGreetingHost(design: design, context: firstRunContext, store: store)
                     } else if let appBot {
                         AppBotHero(app: appBot, design: design)
                     } else if let company = info?.company {
@@ -865,6 +861,18 @@ private struct JumpPillHost: View {
 
     var body: some View {
         JumpPillButton(pill: chrome.pill) { store.handle(.jumpTapped) }
+    }
+}
+/// The first-run greeting's leaf: the only reader of `draftHasText` here, so
+/// typing in an empty first-run chat re-renders this host (once, on the
+/// empty ↔ text flip) and never `ChatScreen.body`.
+private struct FirstRunGreetingHost: View {
+    let design: LiveDesign
+    let context: FirstRunContext
+    let store: LiveConversationStore
+
+    var body: some View {
+        FirstRunGreetingView(design: design, context: context, draftHasText: store.draftHasText)
     }
 }
 /// R16 lane C: what the title capsule draws: the room info's identity, or,

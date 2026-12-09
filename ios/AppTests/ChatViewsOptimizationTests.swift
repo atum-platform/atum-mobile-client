@@ -1,6 +1,7 @@
 @testable import AtumMobile
 import AtumChat
 import AtumNativeAPI
+import Observation
 import SwiftUI
 import XCTest
 
@@ -232,5 +233,236 @@ final class ChatViewsOptimizationTests: XCTestCase {
 
         let codeBlocks = MarkdownBlocks.blocks(MessageMarkup.parse("```swift\nlet x = 1\n```"))
         XCTAssertFalse(NativeRichText.endsInText(codeBlocks))
+    }
+}
+
+/// v1.0.12 S1 (Typing & Composer 120 Hz): the store stays the one owner of
+/// the draft, and the composer reads mirrors of it that change only when
+/// their value does. A keystroke must not invalidate a reader of
+/// `draftHasText`, `draftIsEmpty` or `mentionQuery` unless that value
+/// changes, and a streaming edit must not invalidate a reader of
+/// `latestAnswerFallback`.
+@MainActor
+final class ComposerDraftMirrorTests: XCTestCase {
+    private let room = "!composer:example.test"
+    private let own = "@me:example.test"
+    private let agent = "@agent:example.test"
+    private let lan = MentionCandidate(userID: "@lan:example.test", name: "Lan")
+
+    // MARK: Invalidation contract
+
+    func testDraftHasTextInvalidatesOnlyOnTheEmptyToTextFlip() {
+        let store = makeStore(kind: .person)
+        defer { store.close() }
+        XCTAssertFalse(store.draftHasText)
+        XCTAssertTrue(invalidates({ _ = store.draftHasText }) { store.draft = "a" })
+        XCTAssertTrue(store.draftHasText)
+        XCTAssertFalse(invalidates({ _ = store.draftHasText }) { store.draft = "ab" })
+        XCTAssertFalse(invalidates({ _ = store.draftHasText }) { store.draft = "ab " })
+        XCTAssertTrue(invalidates({ _ = store.draftHasText }) { store.draft = "  " })
+        XCTAssertFalse(store.draftHasText, "whitespace is nothing to send")
+    }
+
+    func testDraftIsEmptyInvalidatesOnlyOnRawEmptiness() {
+        let store = makeStore(kind: .person)
+        defer { store.close() }
+        XCTAssertTrue(store.draftIsEmpty)
+        XCTAssertTrue(invalidates({ _ = store.draftIsEmpty }) { store.draft = " " })
+        XCTAssertFalse(store.draftIsEmpty, "a lone space is not empty")
+        XCTAssertFalse(store.draftHasText)
+        XCTAssertFalse(invalidates({ _ = store.draftIsEmpty }) { store.draft = "  " })
+        XCTAssertTrue(invalidates({ _ = store.draftIsEmpty }) { store.draft = "" })
+        XCTAssertTrue(store.draftIsEmpty)
+    }
+
+    func testMentionQueryInvalidatesOnlyWhileAnAtWordChanges() {
+        let store = makeStore(kind: .group)
+        defer { store.close() }
+        store.draft = "hi"
+        XCTAssertNil(store.mentionQuery)
+        XCTAssertFalse(invalidates({ _ = store.mentionQuery }) { store.draft = "hi t" })
+        XCTAssertTrue(invalidates({ _ = store.mentionQuery }) { store.draft = "hi @" })
+        XCTAssertEqual(store.mentionQuery, "")
+        XCTAssertTrue(invalidates({ _ = store.mentionQuery }) { store.draft = "hi @a" })
+        XCTAssertEqual(store.mentionQuery, "a")
+        XCTAssertTrue(invalidates({ _ = store.mentionQuery }) { store.draft = "hi @a " })
+        XCTAssertNil(store.mentionQuery)
+    }
+
+    func testTheComposerReadsNoDraftForMentionsAndRoomsWithoutMentionsHaveNoQuery() {
+        let group = makeStore(kind: .group)
+        defer { group.close() }
+        group.setMentionCandidates([lan])
+        group.draft = "hi"
+        // What `ChatComposer.lineState` reads: no `@word`, no invalidation per key.
+        let lineState = { _ = group.mentionQuery != nil && (!group.mentionSuggestions.isEmpty || group.offersRoomMention) }
+        XCTAssertFalse(invalidates(lineState) { group.draft = "hi there" })
+        group.draft = "hi @l"
+        XCTAssertEqual(group.mentionSuggestions, [lan])
+
+        let assistant = makeStore(kind: .assistant)
+        defer { assistant.close() }
+        assistant.draft = "hi @l"
+        XCTAssertNil(assistant.mentionQuery, "assistant chats offer no mentions")
+        XCTAssertEqual(assistant.mentionSuggestions, [])
+        XCTAssertFalse(assistant.offersRoomMention)
+    }
+
+    func testLatestAnswerFallbackIgnoresAnUnrelatedSnapshotChange() async throws {
+        let fallback = ChatSubscriptionFallback(plan: .chatGPT, reason: .offline, servedBy: "m")
+        var notice = ChatItem(id: "n", kind: .notice, sender: agent, eventOrTransactionId: .event("$n"),
+                              body: "", replyTo: "$a")
+        notice.subscriptionFallback = fallback
+        let initial = [
+            ChatItem(id: "q", kind: .message, sender: own, isOwn: true, eventOrTransactionId: .event("$q"),
+                     body: "question"),
+            ChatItem(id: "a", kind: .message, sender: agent, eventOrTransactionId: .event("$a"),
+                     body: "answer", replyTo: "$q"),
+            notice
+        ]
+        let context = RoomContext(kind: .assistant, ownUserID: own, agentUserIDs: [agent])
+        let store = makeStore(context: context)
+        defer { store.close() }
+        await store.attach(source: ScriptedTimelineSource(script: ScriptedScript(
+            name: room, title: "Atum", context: context, initial: initial,
+            steps: [.init(at: 1.0, .edit(id: "q", body: "question, edited"))])))
+        try await until("the transcript") { store.snapshot.rows.contains { $0.item.id == "a" } }
+        XCTAssertEqual(store.latestAnswerFallback, fallback)
+
+        let changed = Flag()
+        withObservationTracking({ _ = store.latestAnswerFallback }, onChange: { changed.value = true })
+        try await until("the edit") { store.snapshot.rows.contains { $0.item.body == "question, edited" } }
+        XCTAssertFalse(changed.value, "a snapshot change that keeps the fallback re-rendered the chip")
+        XCTAssertEqual(store.latestAnswerFallback, fallback)
+    }
+
+    // MARK: Every writer keeps the mirrors
+
+    func testSendClearsTheDraftAndItsMirrorsInTheSameCall() async throws {
+        let context = RoomContext(kind: .person, ownUserID: own)
+        let store = makeStore(context: context)
+        defer { store.close() }
+        await store.attach(source: ScriptedTimelineSource(script: ScriptedScript(
+            name: room, title: "Lan", context: context, initial: [])))
+        store.draft = "hello"
+        XCTAssertTrue(store.draftHasText)
+        store.send()
+        // B6: before `send()` returns.
+        XCTAssertEqual(store.draft, "")
+        XCTAssertFalse(store.draftHasText)
+        XCTAssertTrue(store.draftIsEmpty)
+    }
+
+    func testARefusedSendGivesTheMirrorsBackWithItsText() async throws {
+        let context = RoomContext(kind: .assistant, ownUserID: own, agentUserIDs: [agent])
+        let store = makeStore(context: context)
+        defer { store.close() }
+        await store.attach(source: ScriptedTimelineSource(script: ScriptedScript(
+            name: room, title: "Atum", context: context, initial: [])))
+        store.aiConsentDispatch = { _ in .restore }
+        store.draft = "hello"
+        store.send()
+        XCTAssertFalse(store.draftHasText, "B6 still clears at once")
+        try await until("the refused text comes back") { store.draft == "hello" }
+        XCTAssertTrue(store.draftHasText)
+        XCTAssertFalse(store.draftIsEmpty)
+    }
+
+    func testRestoreStarterAndMentionPicksKeepTheMirrors() {
+        let store = makeStore(kind: .group)
+        defer { store.close() }
+        store.restoreDraft("hi @l")
+        XCTAssertTrue(store.draftHasText)
+        XCTAssertFalse(store.draftIsEmpty)
+        XCTAssertEqual(store.mentionQuery, "l")
+        store.restoreDraft("")
+        XCTAssertFalse(store.draftHasText)
+        XCTAssertTrue(store.draftIsEmpty)
+        XCTAssertNil(store.mentionQuery)
+
+        store.pickStarter("Plan my week")
+        XCTAssertTrue(store.draftHasText)
+        XCTAssertNil(store.mentionQuery)
+
+        store.setMentionCandidates([lan])
+        store.draft = "hi @la"
+        XCTAssertEqual(store.mentionSuggestions, [lan])
+        store.pickMention(lan)
+        XCTAssertEqual(store.draft, "hi @Lan ")
+        XCTAssertNil(store.mentionQuery, "the pick ends the @word")
+        XCTAssertEqual(store.mentionSuggestions, [])
+
+        // Dictation writes through the same setter (`setDraft`).
+        store.draft = ""
+        XCTAssertFalse(store.draftHasText)
+        XCTAssertTrue(store.draftIsEmpty)
+    }
+
+    func testOpeningAndClosingAnEditKeepsTheMirrors() async throws {
+        let context = RoomContext(kind: .group, ownUserID: own)
+        let store = makeStore(context: context)
+        defer { store.close() }
+        await store.attach(source: ScriptedTimelineSource(script: ScriptedScript(
+            name: room, title: "Nhóm", context: context,
+            initial: [ChatItem(id: "m", kind: .message, sender: own, isOwn: true,
+                               eventOrTransactionId: .event("$m"), body: "earlier words")])))
+        try await until("my message") { store.snapshot.rows.contains { $0.item.id == "m" } }
+        store.draft = "hi @"
+        XCTAssertEqual(store.mentionQuery, "")
+
+        XCTAssertTrue(invalidates({ _ = store.mentionQuery }) { store.beginEdit("m") })
+        XCTAssertEqual(store.editTarget, "m")
+        XCTAssertEqual(store.draft, "earlier words")
+        XCTAssertNil(store.mentionQuery, "no mention picker while editing")
+        store.draft = "earlier @"
+        XCTAssertNil(store.mentionQuery, "still none while the edit is open")
+        XCTAssertTrue(store.draftHasText)
+
+        store.cancelEdit()
+        XCTAssertNil(store.editTarget)
+        XCTAssertEqual(store.draft, "hi @")
+        XCTAssertEqual(store.mentionQuery, "", "the earlier draft's @word is back")
+    }
+
+    func testAStoreOpenedWithASavedDraftStartsWithItsMirrors() {
+        let store = LiveConversationStore(info: info(RoomContext(kind: .person, ownUserID: own)), draft: "saved @x")
+        defer { store.close() }
+        XCTAssertTrue(store.draftHasText)
+        XCTAssertFalse(store.draftIsEmpty)
+        XCTAssertEqual(store.mentionQuery, "x")
+    }
+
+    // MARK: Helpers
+
+    private final class Flag: @unchecked Sendable {
+        var value = false
+    }
+
+    /// Whether `change` invalidates what `read` observed.
+    private func invalidates(_ read: () -> Void, _ change: () -> Void) -> Bool {
+        let flag = Flag()
+        withObservationTracking(read, onChange: { flag.value = true })
+        change()
+        return flag.value
+    }
+
+    private func makeStore(kind: RoomKind) -> LiveConversationStore {
+        makeStore(context: RoomContext(kind: kind, ownUserID: own))
+    }
+
+    private func makeStore(context: RoomContext) -> LiveConversationStore {
+        LiveConversationStore(info: info(context))
+    }
+
+    private func info(_ context: RoomContext) -> ConversationRoomInfo {
+        ConversationRoomInfo(roomID: room, title: "Room", context: context, knownNames: [agent: "Atum"],
+                             catalogBotUserIDs: [], languageCode: "en", confirmedMemberUserIDs: [own, agent])
+    }
+
+    private func until(_ description: String, _ condition: () -> Bool,
+                       file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        _ = try XCTUnwrap(condition() ? true : nil, "Timed out waiting for \(description)", file: file, line: line)
     }
 }

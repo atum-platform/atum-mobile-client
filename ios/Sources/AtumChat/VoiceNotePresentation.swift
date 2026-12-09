@@ -137,11 +137,12 @@ public enum VoiceNotePresentation {
     /// nothing typed or attached, outside edit and reply, not while a message
     /// is sending (desktop `!sending`), and never in place of Send or Stop
     /// (owner 2026-11-29). The phone also keeps it away while dictation holds
-    /// the microphone.
-    public static func showsStart(available: Bool, draft: String, hasAttachments: Bool, isEditing: Bool,
+    /// the microphone. `draftHasText` is `ComposerRules.canSend` of the draft
+    /// (the store's mirror), so the composer never reads the draft for it.
+    public static func showsStart(available: Bool, draftHasText: Bool, hasAttachments: Bool, isEditing: Bool,
                                   isReplying: Bool, showsTurnStop: Bool, dictationActive: Bool,
                                   sending: Bool) -> Bool {
-        available && !ComposerRules.canSend(draft) && !hasAttachments && !isEditing && !isReplying
+        available && !draftHasText && !hasAttachments && !isEditing && !isReplying
             && !showsTurnStop && !dictationActive && !sending
     }
 

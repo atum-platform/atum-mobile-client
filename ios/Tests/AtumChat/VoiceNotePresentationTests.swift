@@ -79,7 +79,8 @@ final class VoiceNotePresentationTests: XCTestCase {
         func shows(available: Bool = true, draft: String = "", attachments: Bool = false, editing: Bool = false,
                    replying: Bool = false, stop: Bool = false, dictation: Bool = false,
                    sending: Bool = false) -> Bool {
-            P.showsStart(available: available, draft: draft, hasAttachments: attachments, isEditing: editing,
+            P.showsStart(available: available, draftHasText: ComposerRules.canSend(draft),
+                         hasAttachments: attachments, isEditing: editing,
                          isReplying: replying, showsTurnStop: stop, dictationActive: dictation,
                          sending: sending)
         }

@@ -54,7 +54,6 @@ struct ChatComposer: View {
     @Environment(\.colorScheme) private var scheme
     /// W4-AH2: a look's accent fills the send circle (desktop `--look-accent`).
     @Environment(\.chatSendAccent) private var sendAccent
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatMediaPresenter) private var mediaPresenter
     @Environment(\.chatMediaAccess) private var mediaAccess
@@ -219,7 +218,7 @@ struct ChatComposer: View {
     /// Desktop `MatrixVoiceStart`'s conditions (people chats, or a cloud
     /// assistant whose transcription the person allows).
     private func showsVoiceNoteStart(available: Bool) -> Bool {
-        VoiceNotePresentation.showsStart(available: available, draft: store.draft,
+        VoiceNotePresentation.showsStart(available: available, draftHasText: store.draftHasText,
                                          hasAttachments: !store.mediaComposer.items.isEmpty,
                                          isEditing: store.editTarget != nil,
                                          isReplying: store.replyTarget != nil,
@@ -237,7 +236,7 @@ struct ChatComposer: View {
                 && !(mediaPresenter?.covers ?? false),
             replyOrEditActive: store.replyTarget != nil || store.editTarget != nil,
             voiceActive: dictation.isActive || voiceNoteLedgeShown,
-            draft: store.draft,
+            draftIsEmpty: store.draftIsEmpty,
             hasAttachments: !store.mediaComposer.items.isEmpty)
     }
 
@@ -280,7 +279,11 @@ struct ChatComposer: View {
         VStack(alignment: .leading, spacing: 4) {
             ComposerChipRow(store: store, design: design)
             AttachmentTray(state: store.mediaComposer, design: design)
-            field
+            ComposerField(store: store,
+                          prompt: placeholder ?? ChatCopy.text(design, ChatCopy.Key.composerPlaceholder,
+                                                               [.text(store.title)]),
+                          focused: $focused,
+                          acceptsPastedMedia: acceptsPastedMedia)
                 .padding(.horizontal, 8)
             HStack(alignment: .center, spacing: 8) {
                 if showsAddButton { addButton }
@@ -362,9 +365,13 @@ struct ChatComposer: View {
         var mentions: Bool
     }
 
+    /// `mentions` is whether the `@` picker shows. It reads the store's
+    /// `mentionQuery`, never the draft, so typing outside an `@word` does not
+    /// re-render the composer; with no query nothing is computed.
     private var lineState: LineState {
         LineState(refusal: store.mediaComposer.refusal, dictation: dictationRefusalLine, turn: turnLine,
-                  mentions: !store.mentionSuggestions.isEmpty || store.offersRoomMention)
+                  mentions: store.mentionQuery != nil
+                      && (!store.mentionSuggestions.isEmpty || store.offersRoomMention))
     }
 
     /// §3.4's circle at this text size: 36 pt at the default size, at most
@@ -377,32 +384,6 @@ struct ChatComposer: View {
     private var turnStop: AssistantTurnStop { store.turnStop.stop }
 
     private var pillRadius: Double { design.palette.radii["composerExpanded"] ?? 28 }
-
-    /// B25: plain multi-line text. Return inserts a newline (no
-    /// `submitLabel`, no `onSubmit`); only the circle sends.
-    private var field: some View {
-        TextField(placeholder ?? ChatCopy.text(design, ChatCopy.Key.composerPlaceholder, [.text(store.title)]),
-                  text: Binding(get: { store.draft }, set: { store.draft = $0 }),
-                  axis: .vertical)
-            .lineLimit(1...ComposerRules.maximumLines)
-            .font(.body)
-            .focused($focused)
-            .padding(.vertical, 7)
-            .accessibilityIdentifier(AccessibilityID.composerField)
-            // Slice 2: Paste (edit menu or Command-V) of a photo or file
-            // stages it in the tray; text keeps pasting into the draft.
-            .background {
-                ComposerMediaPasteBridge(accepts: acceptsPastedMedia) { providers in
-                    store.mediaComposer.importItemProviders(providers, acceptsMedia: acceptsPastedMedia)
-                }
-            }
-            // A vertical field keeps the height of the largest text size it
-            // has shown: after Dynamic Type goes back down, the pill stayed
-            // two lines tall (G-scroll check 6 screenshots, and the layout
-            // moved under the accessibility audit). A new field per size;
-            // the draft lives in the store, so nothing is lost.
-            .id(dynamicTypeSize)
-    }
 
     private var sendButton: some View {
         let editing = store.editTarget != nil
@@ -593,9 +574,11 @@ struct ChatComposer: View {
     }
 
 
+    /// Reads the store's `draftHasText` (`ComposerRules.canSend` of the
+    /// draft), so only an empty ↔ text flip re-renders the pill.
     private var canSend: Bool {
-        if store.editTarget != nil { return ComposerRules.canSend(store.draft) }
-        return ComposerRules.canSend(store.draft) || store.mediaComposer.canSend
+        if store.editTarget != nil { return store.draftHasText }
+        return store.draftHasText || store.mediaComposer.canSend
     }
 
     /// The + opens the "more functions" menu (REQ-2026-12-06-02,
@@ -1456,6 +1439,44 @@ struct AssistantTurnStopActions {
         self.unavailableTargets = unavailableTargets
         self.supportsScheduledStop = supportsScheduledStop
         self.stop = stop
+    }
+}
+
+/// B25: plain multi-line text. Return inserts a newline (no
+/// `submitLabel`, no `onSubmit`); only the circle sends.
+///
+/// The only view that reads `store.draft`, so a keystroke re-renders this
+/// field and nothing around it (the pill reads the store's `draftHasText`,
+/// `draftIsEmpty` and `mentionQuery`). Focus stays the composer's: reply,
+/// edit, a starter chip and the widget move it through `focused`.
+private struct ComposerField: View {
+    let store: LiveConversationStore
+    let prompt: String
+    let focused: FocusState<Bool>.Binding
+    let acceptsPastedMedia: Bool
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        TextField(prompt, text: Binding(get: { store.draft }, set: { store.draft = $0 }), axis: .vertical)
+            .lineLimit(1...ComposerRules.maximumLines)
+            .font(.body)
+            .focused(focused)
+            .padding(.vertical, 7)
+            .accessibilityIdentifier(AccessibilityID.composerField)
+            // Slice 2: Paste (edit menu or Command-V) of a photo or file
+            // stages it in the tray; text keeps pasting into the draft.
+            .background {
+                ComposerMediaPasteBridge(accepts: acceptsPastedMedia) { providers in
+                    store.mediaComposer.importItemProviders(providers, acceptsMedia: acceptsPastedMedia)
+                }
+            }
+            // A vertical field keeps the height of the largest text size it
+            // has shown: after Dynamic Type goes back down, the pill stayed
+            // two lines tall (G-scroll check 6 screenshots, and the layout
+            // moved under the accessibility audit). A new field per size;
+            // the draft lives in the store, so nothing is lost.
+            .id(dynamicTypeSize)
     }
 }
 

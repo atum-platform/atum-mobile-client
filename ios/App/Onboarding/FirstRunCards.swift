@@ -83,6 +83,11 @@ enum FirstRunDraftPolicy {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// The same rule on the chat store's `draftHasText` mirror (the same
+    /// trimmed test, `ComposerRules.canSend`), so the greeting never reads the
+    /// draft itself.
+    static func dismissesUnsolicitedPresentation(draftHasText: Bool) -> Bool { draftHasText }
+
     /// The greeting has no draft write action. This helper makes that contract
     /// explicit and testable at the integration boundary.
     static func preserved(_ draft: String) -> String { draft }
@@ -109,11 +114,12 @@ struct FirstRunContext {
 
 /// The first run now starts as a normal greeting in the primary assistant's
 /// empty chat. It never renames the assistant, asks for connections, writes an
-/// account-data answer, or mutates/sends the person's composer draft.
+/// account-data answer, or mutates/sends the person's composer draft: it only
+/// learns whether the draft has text (`draftHasText`), never the text.
 struct FirstRunGreetingView: View {
     let design: LiveDesign
     let context: FirstRunContext
-    @Binding var composerDraft: String
+    let draftHasText: Bool
 
     @State private var dismissed: Bool
     @Environment(\.colorScheme) private var scheme
@@ -125,12 +131,12 @@ struct FirstRunGreetingView: View {
                                                persistedAssistantName: context.persistedAssistantName)
     }
 
-    init(design: LiveDesign, context: FirstRunContext, composerDraft: Binding<String>) {
+    init(design: LiveDesign, context: FirstRunContext, draftHasText: Bool) {
         self.design = design
         self.context = context
-        _composerDraft = composerDraft
+        self.draftHasText = draftHasText
         _dismissed = State(initialValue: FirstRunDraftPolicy.dismissesUnsolicitedPresentation(
-            composerDraft.wrappedValue
+            draftHasText: draftHasText
         ))
     }
 
@@ -166,11 +172,11 @@ struct FirstRunGreetingView: View {
                 .accessibilityIdentifier("first-run.greeting")
             }
         }
-        .onChange(of: composerDraft) { _, value in
-            if FirstRunDraftPolicy.dismissesUnsolicitedPresentation(value) { dismissed = true }
+        .onChange(of: draftHasText) { _, value in
+            if FirstRunDraftPolicy.dismissesUnsolicitedPresentation(draftHasText: value) { dismissed = true }
         }
         .onChange(of: context.scope) { _, _ in
-            dismissed = FirstRunDraftPolicy.dismissesUnsolicitedPresentation(composerDraft)
+            dismissed = FirstRunDraftPolicy.dismissesUnsolicitedPresentation(draftHasText: draftHasText)
         }
     }
 }
