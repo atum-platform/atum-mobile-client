@@ -30,8 +30,8 @@ Desktop shows `AppBotPanel` in the side panel's launcher slot for an app chat
 | Unavailable / failed read | Notice "This app is unavailable." with Retry while the app is up (`panel.tsx:405-413`); a failed refresh keeps a menu already shown (`panel.tsx:158-162`); a menu for another app version is a failure (`panel.tsx:180-184`) | `.unavailable(retry:)` → `AtumNotice` + Retry (`AppPanelPages.swift:157`); same keep-on-failure and version rules in `AppPanelPagesPolicy.state` (package `:179`) |
 | Loading | Four skeleton capsules, screen-reader "Loading apps…" (`panel.tsx:414-422`) | Four quiet capsules with the same accessibility label (`AppPanelPages.swift:172`) |
 | Empty | "This app has no screens yet." (`panel.tsx:423-424`) | Same words (PENDING-COPY) (`AppPanelPages.swift:183`) |
-| Page bar | Back, app tile, page name, Open in browser (`panel.tsx:330-355`) | The panel's navigation bar: system Back, page name, the panel's X (`AppPanelPageView`, `AppPanelPages.swift:222`) |
-| Page content | Embedded `AtumAppView` with failed/offline presentation (`panel.tsx:361-375`) | `ChatPanelPolicy.Page.appPage(routeID:)` is pushed (raising the panel to large); the page's signed launch (`POST …/apps/{slug}/launch`, `LiveAppModel.launchAppPage`, `:2673`) opens in Safari over the panel; closing Safari pops back to the pages (desktop's Back at a page root). A failed launch shows "Couldn't open this page." (PENDING-COPY) with Retry |
+| Page bar | Back, app tile, page name, Open in browser (`panel.tsx:330-355`) | Stage A4-S1I: the in-app browser sheet's own bar (`AppContentBrowser`, `ios/App/Chat/Views/SafariView.swift`): Close, a conditional Back (live `canGoBack`), the live KVO page title (the declared page name while loading, blank on failure or hold), and a `⋯` menu with the other declared pages (each a fresh signed launch), a replay-safe Reload and Forward. No "Open in browser" (deferred; safe route-root export is desktop-only for now) |
+| Page content | Embedded `AtumAppView` with failed/offline presentation (`panel.tsx:361-375`) | Stage A4-S1I: tapping a page (or a valid declared `default_page`, once per panel open, T11) presents a native `.sheet` (`.presentationDetents([.large])`, native dismissal + visible Close) at once over the panel, on the look's page base (else Atum's ground) with a 2 pt progress hairline while the sheet mints the page's signed launch (`LiveAppModel.launchAppPage`). The page loads in the A4-S0 policy-pinned non-persistent `WKWebView`, hidden until its first main-frame commit (no white flash). `atum-launch-error`, load failures, offline and WebKit content-process termination show "Couldn't open this page." with one Retry that is always a fresh signed launch, never a reload of the launch-code URL (`AppContentRecovery`, `ios/Sources/AtumChat/AppContentBrowserLoad.swift`). Closing the sheet returns to the pages |
 
 ### Official app card (desktop `AppCard`)
 
@@ -93,9 +93,10 @@ Since 1 Dec the composer's `+` lists every composer route of any app
    Follow-up: `atum.mobile-native-api/1.3` still says `routes-unchanged`
    (`spec/mobile-native-api/v1.3/contract.json:52-55`); record this as a v1.4 text
    amendment in atum-platform.
-2. **Page content** opens in Safari, not inside the panel; there is no in-panel bar with
-   the app tile or "Open in browser" (Safari has its own). Desktop's in-page navigation
-   bridge (`panelCommand`, `focus-chat`, `⌘1-9`, `⌘R`) has no phone equivalent.
+2. **Page content** opens in the in-app browser sheet over the panel (Stage A4-S1I), not
+   inside the panel; there is no app tile or "Open in browser" in its bar. Desktop's
+   in-page navigation bridge (`panelCommand`, `focus-chat`, `⌘1-9`) has no phone
+   equivalent; the sheet's `⋯` menu switches pages through fresh signed launches.
 3. **Launch profile.** The phone sends no `Atum-App-Launch-Profile` and keeps
    `atum.app-launch/1`; an app whose manifest only offers v2 launch reads as not
    launchable.

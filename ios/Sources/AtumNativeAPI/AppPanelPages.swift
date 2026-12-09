@@ -200,6 +200,22 @@ public enum AppPanelPagesPolicy {
         return AppOnboardingPolicy.allowsLaunch(slug: app.app, routeID: route.id)
     }
 
+    /// Stage A4-S1I (master spec T11): the declared `default_page` to open
+    /// straight into the browser sheet when the panel opens, or nil to show
+    /// the page list. Only when the panel shows its pages (linked, available,
+    /// current manifest), the default is one of those pages, the phone can
+    /// open it now, and it is never a commerce route (`LinkPolicy.holdsAppRoute`):
+    /// a commerce `default_page` never auto-opens on iPhone.
+    public static func defaultPage(app: AppDescriptor, workspace: AppWorkspaceSnapshot?,
+                                   readFailed: Bool) -> String? {
+        guard case let .pages(list) = state(app: app, workspace: workspace, readFailed: readFailed),
+              let workspace, workspace.slug == app.app, workspace.appVersionID == app.appVersionID,
+              let routeID = workspace.panel?.defaultPage,
+              !isCommerce(routeID, app: app),
+              list.contains(where: { $0.id == routeID && $0.opens }) else { return nil }
+        return routeID
+    }
+
     /// Desktop's order of checks: connect, unavailable, loading, empty, pages.
     /// A workspace for another version of the app is a failed read.
     public static func state(app: AppDescriptor, workspace: AppWorkspaceSnapshot?,
@@ -215,5 +231,33 @@ public enum AppPanelPagesPolicy {
         guard let shown = current else { return .loading }
         let list = Self.pages(shown, app: app)
         return list.isEmpty ? .empty : .pages(list)
+    }
+}
+
+/// Stage A4-S1I (T11): the declared `default_page` opens at most once per
+/// panel open. Once the person opens any page themselves, or the default page
+/// has opened (and been closed back to the list), the panel stays on its page
+/// list: closing the sheet never re-opens the default page in a loop.
+public struct AppPanelDefaultPageGate: Equatable, Sendable {
+    public private(set) var consumed = false
+
+    public init() {}
+
+    /// The route to auto-open now, or nil. `atHome` is false while the panel
+    /// shows a pushed page or an open sheet; that also ends the auto-open.
+    public mutating func admit(_ routeID: String?, atHome: Bool) -> String? {
+        guard !consumed else { return nil }
+        guard atHome else {
+            consumed = true
+            return nil
+        }
+        guard let routeID else { return nil }
+        consumed = true
+        return routeID
+    }
+
+    /// The person opened a page themselves.
+    public mutating func noteUserOpened() {
+        consumed = true
     }
 }
