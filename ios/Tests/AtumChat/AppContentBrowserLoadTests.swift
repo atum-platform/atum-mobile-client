@@ -460,3 +460,362 @@ final class AppContentBrowserLoadTests: XCTestCase {
         XCTAssertFalse(state.cancelDismissal())
     }
 }
+
+/// Stage A4-S2I: one visible container reused across route switches, with a
+/// fresh signed launch per intent (T1), full teardown on every continuity
+/// boundary and zero parked views (T10), full continuation guards, and a
+/// history floor.
+final class AppContentContainerReuseTests: XCTestCase {
+    private let firstLaunch = URL(string: "https://app.example.test/atum/launch/panel?code=first")!
+    private let secondLaunch = URL(string: "https://app.example.test/atum/launch/panel?code=second")!
+    private let otherOriginLaunch = URL(string: "https://other.example.test/atum/launch/panel?code=x")!
+    private let authority = AppContentContainerAuthority(
+        accountKey: "acct-key", accountGeneration: 3, appID: "app-id", bindingKey: "v1|linked")
+
+    private var origin: LinkPolicy.HTTPSOrigin { AppContentBrowserPolicy(initialURL: firstLaunch).allowedOrigin! }
+
+    /// A cold signed open: mint, admit, mount, load, commit.
+    private func openCold() -> (AppContentContainerState, AppContentLoadState) {
+        var container = AppContentContainerState()
+        var load = AppContentLoadState.minting()
+        container.beginColdIntent()
+        let policy = AppContentBrowserPolicy(initialURL: firstLaunch)
+        XCTAssertEqual(container.admit(authority: authority, origin: policy.allowedOrigin), .coldCreate(teardown: nil))
+        container.mount(AppContentContainerIdentity(authority: authority, allowedOrigin: policy.allowedOrigin!))
+        XCTAssertTrue(load.mintFinished(generation: load.generation, launched: true))
+        load.committed(url: URL(string: "https://app.example.test/readings")!, generation: load.generation)
+        container.noteCommit()
+        load.didFinish(generation: load.generation)
+        return (container, load)
+    }
+
+    // MARK: Reuse
+
+    func testRouteSwitchInAHealthyContainerReusesItWithAFreshSignedIntent() {
+        var (container, load) = openCold()
+        XCTAssertEqual(container.containerGeneration, 1)
+        let firstIntent = load.generation
+        let staleToken = container.continuation(load: load, scopedToDocument: true)
+        load.noteNonGETMainFrameNavigation(generation: firstIntent)
+        XCTAssertFalse(load.committedRequestIsGET)
+
+        XCTAssertTrue(AppContentContainerState.canReuse(
+            identity: container.identity, authority: authority, phase: load.phase,
+            isHeld: false, isDismissing: false, hasLiveView: true))
+        container.beginReuseIntent()
+        let intent = load.beginMint()
+
+        // Same container, new intent, reuse rung; a fresh mint is required.
+        XCTAssertEqual(container.containerGeneration, 1)
+        XCTAssertEqual(intent, firstIntent + 1)
+        XCTAssertEqual(container.intentRung, .reuseNavigate)
+        XCTAssertEqual(load.phase, .minting)
+        XCTAssertTrue(container.painted, "the previous document stays painted (no white flash)")
+        XCTAssertFalse(container.intentCommitted)
+        // Per-intent state reset, including the POST latch.
+        XCTAssertTrue(load.committedRequestIsGET)
+        XCTAssertFalse(load.revealed)
+        XCTAssertEqual(load.progress, 0)
+        XCTAssertNil(load.committedURL)
+
+        // Everything from the prior route is stale.
+        XCTAssertFalse(container.accepts(staleToken, load: load))
+        XCTAssertFalse(load.mintFinished(generation: firstIntent, launched: true))
+        load.observeProgress(0.8, generation: firstIntent)
+        load.committed(url: URL(string: "https://app.example.test/old")!, generation: firstIntent)
+        load.didFinish(generation: firstIntent)
+        XCTAssertEqual(load.progress, 0)
+        XCTAssertNil(load.committedURL)
+        XCTAssertFalse(load.finished)
+
+        // The fresh launch for the same authority and origin loads in place.
+        let policy = AppContentBrowserPolicy(initialURL: secondLaunch)
+        XCTAssertEqual(container.admit(authority: authority, origin: policy.allowedOrigin), .reuse)
+        XCTAssertTrue(load.mintFinished(generation: intent, launched: true))
+        XCTAssertNil(load.consumeLaunchResponse(headerValue: "unlinked", generation: firstIntent),
+                     "a stale atum-launch-error header is ignored")
+        XCTAssertTrue(load.awaitingLaunchResponse)
+        XCTAssertTrue(container.accepts(container.continuation(load: load), load: load))
+        let document = container.noteCommit()
+        XCTAssertTrue(container.intentCommitted)
+        XCTAssertEqual(document, 2)
+        XCTAssertEqual(container.containerGeneration, 1)
+    }
+
+    func testARapidSecondSwitchSupersedesTheFirstSwitchsPendingMint() {
+        var (container, load) = openCold()
+        container.beginReuseIntent()
+        let first = load.beginMint()
+        XCTAssertTrue(AppContentContainerState.canReuse(
+            identity: container.identity, authority: authority, phase: load.phase,
+            isHeld: false, isDismissing: false, hasLiveView: true))
+        container.beginReuseIntent()
+        let second = load.beginMint()
+        XCTAssertFalse(load.mintFinished(generation: first, launched: true))
+        XCTAssertTrue(load.mintFinished(generation: second, launched: true))
+        XCTAssertEqual(container.containerGeneration, 1)
+    }
+
+    func testReuseIsRefusedAcrossEveryContinuityBoundary() {
+        let (container, load) = openCold()
+        let identity = container.identity
+        func reuse(identity: AppContentContainerIdentity? = identity,
+                   authority: AppContentContainerAuthority? = authority,
+                   phase: AppContentLoadState.Phase = load.phase,
+                   held: Bool = false, dismissing: Bool = false, live: Bool = true) -> Bool {
+            AppContentContainerState.canReuse(identity: identity, authority: authority, phase: phase,
+                                              isHeld: held, isDismissing: dismissing, hasLiveView: live)
+        }
+        XCTAssertTrue(reuse())
+        XCTAssertTrue(reuse(phase: .minting))
+        // Account, account generation, app and binding/version changes.
+        XCTAssertFalse(reuse(authority: AppContentContainerAuthority(
+            accountKey: "other", accountGeneration: 3, appID: "app-id", bindingKey: "v1|linked")))
+        XCTAssertFalse(reuse(authority: AppContentContainerAuthority(
+            accountKey: "acct-key", accountGeneration: 4, appID: "app-id", bindingKey: "v1|linked")))
+        XCTAssertFalse(reuse(authority: AppContentContainerAuthority(
+            accountKey: "acct-key", accountGeneration: 3, appID: "other-app", bindingKey: "v1|linked")))
+        XCTAssertFalse(reuse(authority: AppContentContainerAuthority(
+            accountKey: "acct-key", accountGeneration: 3, appID: "app-id", bindingKey: "v2|linked")))
+        XCTAssertFalse(reuse(authority: AppContentContainerAuthority(
+            accountKey: "acct-key", accountGeneration: 3, appID: "app-id", bindingKey: "v1|unlinked")))
+        XCTAssertFalse(reuse(authority: nil), "signed out")
+        // No container, a static (unsigned) container, hold, dismissal, no view.
+        XCTAssertFalse(reuse(identity: nil))
+        XCTAssertFalse(reuse(identity: AppContentContainerIdentity(authority: nil, allowedOrigin: origin)))
+        XCTAssertFalse(reuse(held: true))
+        XCTAssertFalse(reuse(dismissing: true))
+        XCTAssertFalse(reuse(live: false))
+        // Terminal failures and closed sheets.
+        XCTAssertFalse(reuse(phase: .failed(.contentProcessTerminated)))
+        XCTAssertFalse(reuse(phase: .failed(.launchError(.launchFailed))))
+        XCTAssertFalse(reuse(phase: .failed(.loadFailed)))
+        XCTAssertFalse(reuse(phase: .closed))
+    }
+
+    func testMintAdmissionDestroysTheContainerWhenContinuityChangedDuringTheMint() {
+        var (container, _) = openCold()
+        container.beginReuseIntent()
+        let policy = AppContentBrowserPolicy(initialURL: secondLaunch)
+        let bumped = AppContentContainerAuthority(
+            accountKey: "acct-key", accountGeneration: 4, appID: "app-id", bindingKey: "v1|linked")
+        XCTAssertEqual(container.admit(authority: bumped, origin: policy.allowedOrigin),
+                       .coldCreate(teardown: .revoked))
+        XCTAssertEqual(container.admit(authority: nil, origin: policy.allowedOrigin),
+                       .coldCreate(teardown: .accountUnavailable))
+        let otherOrigin = AppContentBrowserPolicy(initialURL: otherOriginLaunch).allowedOrigin
+        XCTAssertEqual(container.admit(authority: authority, origin: otherOrigin),
+                       .coldCreate(teardown: .revoked), "exact allowed origin changed")
+        XCTAssertEqual(container.admit(authority: authority, origin: nil), .hold)
+
+        // A cold intent never reuses a mounted container.
+        container.beginColdIntent()
+        XCTAssertEqual(container.admit(authority: authority, origin: policy.allowedOrigin),
+                       .coldCreate(teardown: .superseded))
+        container.teardown()
+        XCTAssertEqual(container.admit(authority: authority, origin: policy.allowedOrigin),
+                       .coldCreate(teardown: nil))
+    }
+
+    // MARK: Teardown
+
+    func testEveryTeardownLeavesNoParkedContainerAndTheNextMountIsFresh() {
+        let reasons: [AppContentTeardownReason] = [
+            .closed, .policyHold, .revoked, .accountUnavailable, .crashed, .superseded,
+            .failed(.launchError(.unlinked)), .failed(.loadFailed), .failed(.launchUnavailable),
+        ]
+        for reason in reasons {
+            var (container, load) = openCold()
+            let token = container.continuation(load: load, scopedToDocument: true)
+            XCTAssertTrue(container.accepts(token, load: load))
+            XCTAssertTrue(container.teardown(), "\(reason)")
+            XCTAssertFalse(container.isMounted)
+            XCTAssertNil(container.identity)
+            XCTAssertFalse(container.painted)
+            XCTAssertFalse(container.teardown(), "nothing parked to tear down twice")
+            XCTAssertFalse(container.accepts(token, load: load), "stale callbacks after \(reason)")
+            // The next intent is a cold create in a brand-new container.
+            container.beginColdIntent()
+            let intent = load.beginMint()
+            XCTAssertFalse(container.accepts(token, load: load))
+            XCTAssertEqual(container.admit(authority: authority, origin: origin), .coldCreate(teardown: nil))
+            let generation = container.mount(AppContentContainerIdentity(authority: authority, allowedOrigin: origin))
+            XCTAssertEqual(generation, 2)
+            XCTAssertTrue(load.mintFinished(generation: intent, launched: true))
+            XCTAssertFalse(container.accepts(token, load: load))
+            XCTAssertTrue(container.accepts(container.continuation(load: load), load: load))
+        }
+    }
+
+    func testTeardownReasonsMapOntoClosedTelemetryOutcomes() {
+        XCTAssertEqual(AppContentTeardownReason.closed.telemetryOutcome, .closed)
+        XCTAssertEqual(AppContentTeardownReason.policyHold.telemetryOutcome, .policyHold)
+        XCTAssertEqual(AppContentTeardownReason.revoked.telemetryOutcome, .revoked)
+        XCTAssertEqual(AppContentTeardownReason.accountUnavailable.telemetryOutcome, .accountUnavailable)
+        XCTAssertEqual(AppContentTeardownReason.crashed.telemetryOutcome, .crashed)
+        XCTAssertEqual(AppContentTeardownReason.superseded.telemetryOutcome, .superseded)
+        XCTAssertEqual(AppContentTeardownReason.failed(.offline).telemetryOutcome, .networkOffline)
+        XCTAssertEqual(AppContentTeardownReason.failed(.launchError(.temporarilyUnavailable)).telemetryOutcome,
+                       .temporarilyUnavailable)
+    }
+
+    func testSwipeDismissalDuringAPendingReuseMintNeverLoadsIntoAView() {
+        var (container, load) = openCold()
+        container.beginReuseIntent()
+        let intent = load.beginMint()
+        load.beginDismissal()
+        XCTAssertTrue(load.isDismissing)
+        XCTAssertFalse(AppContentContainerState.canReuse(
+            identity: container.identity, authority: authority, phase: load.phase,
+            isHeld: false, isDismissing: true, hasLiveView: true))
+        // The session destroys the container at once; the mint is stale.
+        XCTAssertTrue(container.teardown())
+        XCTAssertFalse(load.mintFinished(generation: intent, launched: true))
+        XCTAssertEqual(load.phase, .minting)
+        // A canceled swipe restarts with a fresh cold launch.
+        XCTAssertTrue(load.cancelDismissal())
+        container.beginColdIntent()
+        let fresh = load.beginMint()
+        XCTAssertEqual(container.admit(authority: authority, origin: origin), .coldCreate(teardown: nil))
+        XCTAssertEqual(container.mount(AppContentContainerIdentity(authority: authority, allowedOrigin: origin)), 2)
+        XCTAssertTrue(load.mintFinished(generation: fresh, launched: true))
+    }
+
+    func testSwipeDismissalWithAMintedButUnloadedSwitchInvalidatesIt() {
+        var (container, load) = openCold()
+        container.beginReuseIntent()
+        let intent = load.beginMint()
+        XCTAssertTrue(load.mintFinished(generation: intent, launched: true))
+        load.beginDismissal(invalidateUnmountedLoad: true)
+        XCTAssertTrue(container.teardown())
+        XCTAssertEqual(load.phase, .minting)
+        XCTAssertNotEqual(load.generation, intent)
+        load.committed(generation: intent)
+        XCTAssertFalse(load.revealed)
+    }
+
+    func testCrashTerminalErrorAndHoldEndTheIntentAndRejectLaterCallbacks() {
+        // Crash.
+        var (container, load) = openCold()
+        let token = container.continuation(load: load)
+        XCTAssertTrue(load.fail(.contentProcessTerminated, generation: load.generation))
+        container.teardown()
+        XCTAssertFalse(container.accepts(token, load: load))
+        XCTAssertFalse(AppContentContainerState.canReuse(
+            identity: container.identity, authority: authority, phase: load.phase,
+            isHeld: false, isDismissing: false, hasLiveView: false))
+
+        // atum-launch-error on a reuse switch's launch response.
+        (container, load) = openCold()
+        container.beginReuseIntent()
+        let intent = load.beginMint()
+        XCTAssertEqual(container.admit(authority: authority, origin: origin), .reuse)
+        load.mintFinished(generation: intent, launched: true)
+        XCTAssertEqual(load.consumeMainFrameResponse(statusCode: 200, canShowMIMEType: true,
+                                                     launchErrorHeader: "launch_replayed", generation: intent),
+                       .launchError(.launchFailed))
+        container.teardown()
+        XCTAssertFalse(container.accepts(container.continuation(load: load), load: load))
+
+        // Policy hold during a reuse mint: the held policy is never reused.
+        (container, load) = openCold()
+        container.beginReuseIntent()
+        _ = load.beginMint()
+        XCTAssertFalse(AppContentContainerState.canReuse(
+            identity: container.identity, authority: authority, phase: load.phase,
+            isHeld: true, isDismissing: false, hasLiveView: true))
+        container.teardown()
+        XCTAssertFalse(container.isMounted)
+    }
+
+    func testCloseIsTerminalAndRejectsEveryContinuation() {
+        var (container, load) = openCold()
+        let token = container.continuation(load: load, scopedToDocument: true)
+        container.teardown()
+        load.close()
+        XCTAssertFalse(container.accepts(token, load: load))
+        XCTAssertFalse(container.accepts(container.continuation(load: load), load: load))
+        XCTAssertEqual(load.beginMint(), load.generation, "closed: no new intent")
+    }
+
+    // MARK: Continuation guard
+
+    func testContinuationGuardChecksAccountContainerIntentAndDocument() {
+        var (container, load) = openCold()
+        let live = container.continuation(load: load, scopedToDocument: true)
+        XCTAssertTrue(container.accepts(live, load: load))
+        XCTAssertFalse(container.accepts(AppContentContinuation(
+            authority: AppContentContainerAuthority(accountKey: "x", accountGeneration: 3, appID: "app-id", bindingKey: "v1|linked"),
+            containerGeneration: live.containerGeneration, intentID: live.intentID, documentID: live.documentID), load: load))
+        XCTAssertFalse(container.accepts(AppContentContinuation(
+            authority: authority, containerGeneration: live.containerGeneration + 1,
+            intentID: live.intentID, documentID: live.documentID), load: load))
+        XCTAssertFalse(container.accepts(AppContentContinuation(
+            authority: authority, containerGeneration: live.containerGeneration,
+            intentID: live.intentID + 1, documentID: live.documentID), load: load))
+        // A newer commit makes the older document's callbacks stale.
+        container.noteCommit()
+        XCTAssertFalse(container.accepts(live, load: load))
+        XCTAssertTrue(container.accepts(AppContentContinuation(
+            authority: authority, containerGeneration: live.containerGeneration,
+            intentID: live.intentID), load: load), "intent-scoped callbacks are still current")
+    }
+
+    // MARK: History floor
+
+    func testHistoryFloorBlocksBackIntoThePreviousRouteAndLaunchCodes() {
+        var floor = AppContentHistoryFloor<Int>()
+        let oldDoc = URL(string: "https://app.example.test/old")!
+        let newDoc = URL(string: "https://app.example.test/new")!
+        let deeper = URL(string: "https://app.example.test/new/detail")!
+        XCTAssertTrue(floor.allowsBack(webKitCanGoBack: true, backItem: 1))
+        XCTAssertTrue(floor.admitsBackForward(targetURL: oldDoc, history: [(item: 1, url: oldDoc)]))
+
+        // Route switch: everything the container held goes below the floor.
+        floor.raise(above: [1, 2, 3])
+        // The fresh launch URL committed as a document joins the floor.
+        floor.noteCommitted(item: 4, url: secondLaunch, launchURL: secondLaunch)
+        floor.noteCommitted(item: 5, url: newDoc, launchURL: secondLaunch)
+        XCTAssertEqual(floor.barrier, [1, 2, 3, 4])
+
+        XCTAssertFalse(floor.allowsBack(webKitCanGoBack: true, backItem: 3))
+        XCTAssertFalse(floor.allowsBack(webKitCanGoBack: true, backItem: 4), "never back onto a launch code")
+        XCTAssertTrue(floor.allowsBack(webKitCanGoBack: true, backItem: 5))
+        XCTAssertFalse(floor.allowsBack(webKitCanGoBack: false, backItem: 5))
+        XCTAssertFalse(floor.allowsBack(webKitCanGoBack: true, backItem: nil))
+        XCTAssertFalse(floor.allowsForward(webKitCanGoForward: true, forwardItem: 2))
+        XCTAssertTrue(floor.allowsForward(webKitCanGoForward: true, forwardItem: 6))
+
+        XCTAssertTrue(floor.hasCrossed(currentItem: 2))
+        XCTAssertFalse(floor.hasCrossed(currentItem: 5))
+        XCTAssertFalse(floor.hasCrossed(currentItem: nil))
+
+        let history: [(item: Int, url: URL?)] = [(1, oldDoc), (3, oldDoc), (4, secondLaunch), (5, newDoc), (6, deeper)]
+        XCTAssertTrue(floor.admitsBackForward(targetURL: newDoc, history: history))
+        XCTAssertTrue(floor.admitsBackForward(targetURL: deeper, history: history))
+        XCTAssertFalse(floor.admitsBackForward(targetURL: oldDoc, history: history), "history.go(-n) past the floor")
+        XCTAssertFalse(floor.admitsBackForward(targetURL: secondLaunch, history: history))
+        XCTAssertFalse(floor.admitsBackForward(targetURL: nil, history: history))
+        XCTAssertFalse(floor.admitsBackForward(targetURL: URL(string: "https://app.example.test/unknown")!,
+                                               history: history))
+        // A target URL shared with a barrier item is ambiguous: fail closed.
+        let ambiguous: [(item: Int, url: URL?)] = [(2, newDoc), (5, newDoc)]
+        XCTAssertFalse(floor.admitsBackForward(targetURL: newDoc, history: ambiguous))
+
+        floor.reset()
+        XCTAssertTrue(floor.barrier.isEmpty)
+        XCTAssertTrue(floor.allowsBack(webKitCanGoBack: true, backItem: 3))
+    }
+
+    func testColdContainerFloorStillExcludesItsLaunchURL() {
+        var floor = AppContentHistoryFloor<Int>()
+        floor.noteCommitted(item: 1, url: firstLaunch, launchURL: firstLaunch)
+        floor.noteCommitted(item: 2, url: URL(string: "https://app.example.test/readings")!, launchURL: firstLaunch)
+        XCTAssertFalse(floor.allowsBack(webKitCanGoBack: true, backItem: 1))
+        XCTAssertFalse(floor.hasCrossed(currentItem: 2))
+        floor.noteCommitted(item: 3, url: nil, launchURL: firstLaunch)
+        floor.noteCommitted(item: nil, url: firstLaunch, launchURL: firstLaunch)
+        floor.noteCommitted(item: 4, url: firstLaunch, launchURL: nil)
+        XCTAssertEqual(floor.barrier, [1])
+    }
+}

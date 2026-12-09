@@ -146,20 +146,38 @@ struct AppContentLaunch: Sendable {
     var accessibilityPrefix = "app-content"
     /// One page's fresh signed launch URL; nil when it could not be minted.
     let mint: @MainActor (String) async -> URL?
+    /// Stage A4-S2I: the current `{account, generation, app, binding}`
+    /// authority, read live (nil when unavailable). A route switch reuses the
+    /// visible container only while this is unchanged; it is re-read when
+    /// each mint completes.
+    var authority: @MainActor () -> AppContentContainerAuthority? = { nil }
 }
 
+/// Stage A4-S2I: the mounted `WKWebView`'s SwiftUI identity. It changes only
+/// when a brand-new container is mounted, never on a route switch the live
+/// container serves.
 private struct AppContentWebViewKey: Hashable {
     let presentationID: UUID
-    let generation: Int
-    let sessionID: Int
+    let containerGeneration: Int
+}
+
+/// Stage A4-S2I: the navigation intent the mounted container should load.
+private struct AppContentWebViewIntent: Equatable {
+    let intentID: Int
+    let url: URL
 }
 
 @MainActor
 @Observable
 private final class AppContentBrowserSession {
-    /// The A4-S0 enforcement policy of the live launch; nil while minting or closed.
+    /// The A4-S0 enforcement policy of the live launch; nil while a cold
+    /// launch is minting or once closed. During a reuse switch's mint it is
+    /// still the live document's policy, so that document stays gated.
     var policy: AppContentBrowserPolicy? = nil
+    /// The load lifecycle; `load.generation` is the navigation `intentID`.
     var load: AppContentLoadState
+    /// Stage A4-S2I: the one visible container's identity and generation.
+    var container = AppContentContainerState()
     var routeID: String? = nil
     var title: String = ""
     var canGoBack = false
@@ -170,20 +188,29 @@ private final class AppContentBrowserSession {
     let launch: AppContentLaunch?
     @ObservationIgnored private(set) var initialURL: URL?
     @ObservationIgnored private var allowsDirectReturn: Bool
-    /// The one-time URL this session loaded; never reloaded in place.
+    /// The one-time URL the current intent loads; never reloaded in place.
     @ObservationIgnored private(set) var launchURL: URL?
     @ObservationIgnored weak var webView: WKWebView?
+    @ObservationIgnored weak var coordinator: AppContentWebView.Coordinator?
+    /// The intent whose URL the coordinator has issued into the container.
+    @ObservationIgnored var loadedIntentID: Int?
     @ObservationIgnored private var mintTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var loggedInitialHold = false
+    /// Stage A4-S2I: privacy-safe timing/memory/crash/idle telemetry.
+    @ObservationIgnored private var telemetry = AppContentBrowserTelemetryTracker()
+    /// Injectable emission (os.Logger + `onTelemetry` callback).
+    @ObservationIgnored var telemetrySink = AppContentBrowserTelemetrySink()
 
     init(initialURL: URL, allowsDirectReturn: Bool) {
         launch = nil
         self.initialURL = initialURL
         self.allowsDirectReturn = allowsDirectReturn
-        policy = AppContentBrowserPolicy(initialURL: initialURL, allowsDirectReturn: allowsDirectReturn)
+        let policy = AppContentBrowserPolicy(initialURL: initialURL, allowsDirectReturn: allowsDirectReturn)
+        self.policy = policy
         load = .loading(isLaunch: true)
         launchURL = AppContentBrowserPolicy.isDirectReturnSafe(url: initialURL) ? nil : initialURL
+        beginStaticIntent(policy: policy)
     }
 
     init(launch: AppContentLaunch) {
@@ -199,17 +226,38 @@ private final class AppContentBrowserSession {
     var isDismissing: Bool { load.isDismissing }
     var isHeld: Bool { !isClosed && policy?.isHeld == true }
 
-    /// The live web view's identity: a new launch, reopen or hold return is
-    /// always a brand-new non-persistent `WKWebView`, tied to this presentation.
-    /// Never mount a new web view while an interactive dismissal is in flight.
+    /// The mounted container's identity. A route switch inside a healthy
+    /// container keeps it (no teardown, no white flash); a cold launch, a
+    /// reopen or a hold return is always a brand-new non-persistent
+    /// `WKWebView`. Never mount a new web view while an interactive dismissal
+    /// is in flight.
     var webViewKey: AppContentWebViewKey? {
-        guard !isClosed, load.phase == .loading, let policy,
-              case let .active(sessionID) = policy.state else { return nil }
+        guard !isClosed, container.isMounted, let policy,
+              case .active = policy.state else { return nil }
+        switch load.phase {
+        case .loading:
+            break
+        case .minting:
+            // A reuse switch keeps the painted container while it mints.
+            guard container.intentRung == .reuseNavigate, webView != nil else { return nil }
+        case .failed, .closed:
+            return nil
+        }
         if isDismissing, webView == nil { return nil }
         return AppContentWebViewKey(presentationID: presentationID,
-                                    generation: load.generation,
-                                    sessionID: sessionID)
+                                    containerGeneration: container.containerGeneration)
     }
+
+    /// What the mounted container should load now (nil while minting).
+    var webViewIntent: AppContentWebViewIntent? {
+        guard !isClosed, load.phase == .loading, let policy,
+              case .active = policy.state else { return nil }
+        return AppContentWebViewIntent(intentID: load.generation, url: policy.initialURL)
+    }
+
+    /// The container is on screen: its current intent committed, or a reuse
+    /// switch keeps the previous document's paint until the new one commits.
+    var showsContainer: Bool { load.revealed || container.painted }
 
     var displayTitle: String {
         if isClosed || isHeld || load.failure != nil { return "" }
@@ -271,7 +319,7 @@ private final class AppContentBrowserSession {
         guard !started, !isClosed, !isDismissing else { return }
         started = true
         if launch != nil {
-            mint(generation: load.generation)
+            beginLaunchIntent()
         } else {
             logInitialHoldIfNeeded()
         }
@@ -280,43 +328,105 @@ private final class AppContentBrowserSession {
     func reset(for newURL: URL, allowsDirectReturn: Bool) {
         guard !isClosed, !isDismissing, launch == nil else { return }
         mintTask?.cancel()
+        teardownContainer(.superseded)
         resetChrome()
         initialURL = newURL
         self.allowsDirectReturn = allowsDirectReturn
-        policy = AppContentBrowserPolicy(initialURL: newURL, allowsDirectReturn: allowsDirectReturn)
+        let policy = AppContentBrowserPolicy(initialURL: newURL, allowsDirectReturn: allowsDirectReturn)
+        self.policy = policy
         launchURL = AppContentBrowserPolicy.isDirectReturnSafe(url: newURL) ? nil : newURL
         load.beginLoad(isLaunch: true)
+        beginStaticIntent(policy: policy)
         loggedInitialHold = false
         logInitialHoldIfNeeded()
     }
 
-    /// A fresh signed launch (new mint, brand-new web view) of `routeID`, or
-    /// of the current route.
+    /// A route switch (`⋯` declared page), Retry, or hold return: always a
+    /// fresh signed launch (T1). The live container serves it when continuity
+    /// holds (`reuseNavigate`); otherwise it is destroyed and a brand-new one
+    /// is created (`coldCreate`).
     func relaunch(routeID newRouteID: String? = nil) {
         guard !isClosed, !isDismissing, launch != nil else { return }
         if let newRouteID { routeID = newRouteID }
-        resetChrome()
-        policy = nil
-        launchURL = nil
-        loggedInitialHold = false
-        mint(generation: load.beginMint())
+        telemetry.noteInteraction(nowMs: telemetrySink.now())
+        beginLaunchIntent()
+    }
+
+    /// Starts a navigation intent for the current route.
+    private func beginLaunchIntent() {
+        guard !isClosed, !isDismissing, let launch else { return }
+        let authority = launch.authority()
+        let reuse = AppContentContainerState.canReuse(
+            identity: container.identity,
+            authority: authority,
+            phase: load.phase,
+            isHeld: isHeld,
+            isDismissing: isDismissing,
+            hasLiveView: webView != nil
+        )
+        if reuse {
+            // Supersede everything the previous route had in flight; its
+            // delegate callbacks, KVO and response headers now name a stale
+            // intent. The painted document stays on screen, inert.
+            webView?.stopLoading()
+            coordinator?.raiseHistoryFloor()
+            container.beginReuseIntent()
+            resetIntentChrome()
+            loadedIntentID = nil
+            let intent = load.beginMint()
+            emit(telemetry.beginIntent(.reuseNavigate, nowMs: telemetrySink.now(), loadsImmediately: false))
+            mint(intent: intent)
+        } else {
+            if container.isMounted {
+                let mounted = container.identity?.authority
+                let reason: AppContentTeardownReason = mounted == nil || mounted == authority
+                    ? .superseded
+                    : (authority == nil ? .accountUnavailable : .revoked)
+                teardownContainer(reason)
+            }
+            container.beginColdIntent()
+            resetChrome()
+            policy = nil
+            launchURL = nil
+            loadedIntentID = nil
+            loggedInitialHold = false
+            let intent = load.beginMint()
+            emit(telemetry.beginIntent(.coldCreate, nowMs: telemetrySink.now(), loadsImmediately: false))
+            mint(intent: intent)
+        }
+    }
+
+    /// A static entry's container (no authority: never reused).
+    private func beginStaticIntent(policy: AppContentBrowserPolicy) {
+        container.beginColdIntent()
+        if let origin = policy.allowedOrigin, !policy.isHeld {
+            container.mount(AppContentContainerIdentity(authority: nil, allowedOrigin: origin))
+        }
+        emit(telemetry.beginIntent(.coldCreate, nowMs: telemetrySink.now(), loadsImmediately: true))
+        if policy.isHeld {
+            emit(telemetry.failed(.policyHold, nowMs: telemetrySink.now()))
+        }
     }
 
     /// Interactive sheet dismissal started (swipe down). Synchronously cancels
-    /// any in-flight mint and discards any unmounted signed launch so no URL
-    /// can be installed or loaded into a departing sheet; a canceled swipe
-    /// resumes cleanly.
+    /// any in-flight mint; a pending launch (minting, or minted but not yet
+    /// loaded into the container) destroys the container so no signed URL can
+    /// be installed or loaded into a departing sheet. A canceled swipe resumes
+    /// with a fresh cold launch.
     func beginDismissal() {
         guard !isClosed, !isDismissing else { return }
         mintTask?.cancel()
         mintTask = nil
-        let unmountedSignedLaunch = launch != nil && load.phase == .loading && webView == nil
-        if unmountedSignedLaunch {
+        let pendingMint = launch != nil && load.phase == .minting
+        let unloadedSignedLaunch = launch != nil && load.phase == .loading && loadedIntentID != load.generation
+        if pendingMint || unloadedSignedLaunch {
+            teardownContainer(.closed)
             policy = nil
             launchURL = nil
             loggedInitialHold = false
+            resetChrome()
         }
-        load.beginDismissal(invalidateUnmountedLoad: unmountedSignedLaunch)
+        load.beginDismissal(invalidateUnmountedLoad: unloadedSignedLaunch)
     }
 
     /// Interactive sheet dismissal was canceled and the sheet sprang back.
@@ -325,7 +435,7 @@ private final class AppContentBrowserSession {
         let shouldRestartMint = load.cancelDismissal()
         if shouldRestartMint, launch != nil {
             started = true
-            mint(generation: load.beginMint())
+            beginLaunchIntent()
         } else if !started {
             start()
         }
@@ -343,7 +453,11 @@ private final class AppContentBrowserSession {
         switch recovery {
         case .reloadInPlace:
             // Only on a replay-safe committed GET document (`AppContentRecovery`).
-            webView?.reload()
+            guard let webView, container.isMounted else { return }
+            telemetry.noteInteraction(nowMs: telemetrySink.now())
+            container.beginReloadIntent()
+            emit(telemetry.beginIntent(.reloadInPlace, nowMs: telemetrySink.now(), loadsImmediately: true))
+            coordinator?.track(webView.reload())
         case .relaunch:
             relaunch()
         case .reopenInitial:
@@ -359,47 +473,111 @@ private final class AppContentBrowserSession {
             relaunch()
         } else if policy?.canReturnToInitialEntry == true {
             resetChrome()
-            if policy?.returnToInitialEntry() != nil {
+            if policy?.returnToInitialEntry() != nil, let policy {
                 load.beginLoad(isLaunch: true)
+                beginStaticIntent(policy: policy)
             }
         }
     }
 
     func goBack() {
-        guard !isClosed, !isHeld, webViewKey != nil else { return }
+        guard !isClosed, !isHeld, webViewKey != nil, canGoBack else { return }
+        telemetry.noteInteraction(nowMs: telemetrySink.now())
         webView?.goBack()
     }
 
     func goForward() {
-        guard !isClosed, !isHeld, webViewKey != nil else { return }
+        guard !isClosed, !isHeld, webViewKey != nil, canGoForward else { return }
+        telemetry.noteInteraction(nowMs: telemetrySink.now())
         webView?.goForward()
     }
 
     /// Synchronously invalidates this presentation when dismissal begins so no
-    /// in-flight mint or departing web view can install content or mutate state.
+    /// in-flight mint or departing web view can install content or mutate
+    /// state, and destroys the container (zero parked views, T10).
     func close() {
         guard !isClosed else { return }
         mintTask?.cancel()
         mintTask = nil
+        teardownContainer(.closed)
         load.close()
         policy = nil
         launchURL = nil
-        if let view = webView {
-            view.stopLoading()
-            view.isHidden = true
-            view.isUserInteractionEnabled = false
-            view.accessibilityElementsHidden = true
-            view.navigationDelegate = nil
-            view.uiDelegate = nil
-            let controller = view.configuration.userContentController
-            controller.removeScriptMessageHandler(forName: AppContentBrowserPolicy.cooperativeHandlerName)
-            controller.removeAllUserScripts()
-            view.configuration.websiteDataStore.removeData(
-                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-                modifiedSince: .distantPast
-            ) {}
-        }
         resetChrome()
+    }
+
+    /// Stage A4-S2I: the live authority changed while the sheet is open
+    /// (account hand-off, sign-out, generation bump, app or binding change).
+    /// The container is hidden and destroyed at once; Retry is a fresh launch
+    /// under the new authority.
+    func authorityChanged(_ authority: AppContentContainerAuthority?) {
+        guard !isClosed, launch != nil, let identity = container.identity,
+              identity.authority != authority else { return }
+        mintTask?.cancel()
+        mintTask = nil
+        teardownContainer(authority == nil ? .accountUnavailable : .revoked)
+        policy = nil
+        launchURL = nil
+        resetChrome()
+        load.fail(.launchUnavailable, generation: load.generation)
+    }
+
+    // MARK: Coordinator callbacks (already guarded by the coordinator)
+
+    /// A4-S0 opaque hold: the container is destroyed; return is explicit.
+    func enterHold(newlyHeld: Bool) {
+        mintTask?.cancel()
+        mintTask = nil
+        teardownContainer(.policyHold)
+        resetChrome()
+        if newlyHeld {
+            LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+        }
+    }
+
+    /// A terminal launch/load failure: the container is destroyed and the
+    /// native notice replaces it. Never a reload of the launch-code URL.
+    func discardForFailure(_ failure: AppContentLoadFailure, outcome: String) {
+        teardownContainer(.failed(failure))
+        resetChrome()
+        LiveFlowLog.session(.appContent, outcome: outcome)
+    }
+
+    /// WebKit's renderer died: one fresh launch is offered.
+    func contentProcessTerminated() {
+        guard !isClosed else { return }
+        emit(telemetry.crashed(nowMs: telemetrySink.now()))
+        mintTask?.cancel()
+        mintTask = nil
+        teardownContainer(.crashed)
+        resetChrome()
+        load.fail(.contentProcessTerminated, generation: load.generation)
+        LiveFlowLog.session(.appContent, outcome: "content_process_terminated")
+    }
+
+    /// The committed document is below the history floor (defence in depth):
+    /// destroy the container and start over with a fresh launch.
+    func historyFloorBreached() {
+        guard !isClosed else { return }
+        teardownContainer(.superseded)
+        resetChrome()
+        if launch != nil {
+            beginLaunchIntent()
+        } else {
+            load.fail(.loadFailed, generation: load.generation)
+        }
+        LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+    }
+
+    /// The current intent's first main-frame commit. Returns the documentID.
+    func noteCommitted() -> Int {
+        telemetry.committed(nowMs: telemetrySink.now())
+        return container.noteCommit()
+    }
+
+    /// The current intent's main frame finished.
+    func noteFinished() {
+        emit(telemetry.finished(nowMs: telemetrySink.now()))
     }
 
     func logInitialHoldIfNeeded() {
@@ -408,26 +586,71 @@ private final class AppContentBrowserSession {
         LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
     }
 
+    /// Clears every chrome mirror and drops the view reference.
     func resetChrome() {
+        resetIntentChrome()
+        webView = nil
+    }
+
+    /// Clears the per-intent chrome (title, Back/Forward, URL) but keeps the
+    /// live container.
+    private func resetIntentChrome() {
         title = ""
         canGoBack = false
         canGoForward = false
         currentURL = nil
+    }
+
+    /// Stage A4-S2I: destroys the visible container synchronously: hidden,
+    /// loading stopped, delegates and observers detached, scripts removed,
+    /// its non-persistent data store cleared, every reference dropped. A
+    /// pending intent is reported as `open_failed` (unless the intent goes on
+    /// in a new container), then `teardown`.
+    private func teardownContainer(_ reason: AppContentTeardownReason, endsPendingIntent: Bool = true) {
+        let hadContainer = container.teardown()
+        if let coordinator {
+            coordinator.teardown(webView)
+        } else if let webView {
+            AppContentWebView.scrub(webView)
+        }
         webView = nil
+        coordinator = nil
+        loadedIntentID = nil
+        let now = telemetrySink.now()
+        if hadContainer {
+            emit(telemetry.teardown(reason.telemetryOutcome, nowMs: now, endsPendingIntent: endsPendingIntent))
+        } else if endsPendingIntent {
+            emit(telemetry.failed(reason.telemetryOutcome, nowMs: now))
+        }
     }
 
     private func reopenInitial() {
         guard !isClosed, launch == nil, let initialURL else { return }
+        teardownContainer(.superseded)
         resetChrome()
-        policy = AppContentBrowserPolicy(initialURL: initialURL, allowsDirectReturn: allowsDirectReturn)
+        let policy = AppContentBrowserPolicy(initialURL: initialURL, allowsDirectReturn: allowsDirectReturn)
+        self.policy = policy
         load.beginLoad(isLaunch: true)
+        beginStaticIntent(policy: policy)
         loggedInitialHold = false
         logInitialHoldIfNeeded()
     }
 
-    private func mint(generation: Int) {
+    private func emit(_ record: AppContentBrowserTelemetryRecord?) {
+        telemetrySink.emit(record)
+    }
+
+    private func emit(_ records: [AppContentBrowserTelemetryRecord]) {
+        telemetrySink.emit(records)
+    }
+
+    /// Mints the current route's fresh signed launch for `intent`. The
+    /// completion is ignored unless `{presentation, containerGeneration,
+    /// intentID}` still match, nothing is closing, and no hold is active.
+    private func mint(intent: Int) {
         guard !isClosed, !isDismissing, let launch, let routeID else { return }
         let presentationID = self.presentationID
+        let containerGeneration = container.containerGeneration
         mintTask?.cancel()
         mintTask = Task { [weak self] in
             let url = await launch.mint(routeID)
@@ -436,18 +659,48 @@ private final class AppContentBrowserSession {
                   !self.isDismissing,
                   self.presentationID == presentationID,
                   !Task.isCancelled,
-                  self.load.generation == generation,
-                  self.load.phase == .minting else { return }
-            if let url {
-                self.launchURL = url
-                self.policy = AppContentBrowserPolicy(initialURL: url)
-                self.load.mintFinished(generation: generation, launched: true)
-                self.logInitialHoldIfNeeded()
-            } else {
-                self.load.mintFinished(generation: generation, launched: false)
-                LiveFlowLog.session(.appContent, outcome: "launch_failed")
-            }
+                  self.load.generation == intent,
+                  self.load.phase == .minting,
+                  self.policy?.isHeld != true,
+                  self.container.containerGeneration == containerGeneration else { return }
+            self.finishMint(url: url, intent: intent)
         }
+    }
+
+    private func finishMint(url: URL?, intent: Int) {
+        guard let url else {
+            teardownContainer(.failed(.launchUnavailable))
+            resetChrome()
+            load.mintFinished(generation: intent, launched: false)
+            LiveFlowLog.session(.appContent, outcome: "launch_failed")
+            return
+        }
+        let newPolicy = AppContentBrowserPolicy(initialURL: url)
+        // Re-read authority now: never trust the value seen at intent start.
+        let authority = launch?.authority()
+        let admission = container.admit(authority: authority, origin: newPolicy.allowedOrigin)
+        switch admission {
+        case .reuse:
+            break
+        case let .coldCreate(teardown):
+            if let teardown {
+                // The intent goes on, demoted to a cold create.
+                teardownContainer(teardown, endsPendingIntent: false)
+                resetChrome()
+            }
+            telemetry.demote(to: .coldCreate)
+            if let origin = newPolicy.allowedOrigin {
+                container.mount(AppContentContainerIdentity(authority: authority, allowedOrigin: origin))
+            }
+        case .hold:
+            teardownContainer(.policyHold)
+            resetChrome()
+        }
+        telemetry.mintFinished(nowMs: telemetrySink.now())
+        launchURL = url
+        policy = newPolicy
+        load.mintFinished(generation: intent, launched: true)
+        logInitialHoldIfNeeded()
     }
 }
 
@@ -478,6 +731,16 @@ private final class AppContentBrowserSession {
 /// is no white flash. `atum-launch-error`, load failures, offline and WebKit
 /// content-process termination become one native notice with one Retry that
 /// never reloads a launch-code URL (`AppContentRecovery`).
+///
+/// Stage A4-S2I (T1, T10): exactly one visible `WKWebView`, never a parked
+/// pool. A `⋯` route switch inside a healthy container mints a fresh signed
+/// launch and loads it into the live container (`reuseNavigate`, new
+/// `intentID`, history floor raised so Back never crosses into the previous
+/// route or a launch-code URL). Close, swipe dismissal with a pending launch,
+/// account/generation/app/origin/binding change, policy hold, content-process
+/// termination and terminal failures destroy the container; the next open is
+/// a `coldCreate`. Privacy-safe telemetry (`AppContentBrowserTelemetry`)
+/// records closed rungs/outcomes and bounded timings/memory only.
 ///
 /// Residual boundary: URL-only gating cannot prevent URL-less in-page commerce,
 /// so reviewed non-commerce app surfaces remain required.
@@ -547,15 +810,17 @@ struct AppContentBrowser: View {
         NavigationStack {
             ZStack(alignment: .top) {
                 ground.ignoresSafeArea()
-                if let key = session.webViewKey, let policy = session.policy {
+                if let key = session.webViewKey {
                     AppContentWebView(
-                        url: policy.initialURL,
+                        intent: session.webViewIntent,
                         key: key,
                         session: session,
                         ground: UIColor(ground)
                     )
                     .id(key)
-                    .opacity(session.load.revealed ? 1 : 0)
+                    // A4-S2I: a reuse switch keeps the previous document's
+                    // paint (inert) until the new route commits.
+                    .opacity(session.showsContainer ? 1 : 0)
                     .allowsHitTesting(session.load.revealed)
                     .accessibilityHidden(!session.load.revealed)
                     .ignoresSafeArea(edges: .bottom)
@@ -591,6 +856,11 @@ struct AppContentBrowser: View {
             .accessibilityHidden(true)
         }
         .task { session.start() }
+        // A4-S2I: account hand-off, sign-out, generation, app or binding
+        // change hides and destroys the container at once.
+        .onChange(of: session.launch?.authority()) { _, authority in
+            session.authorityChanged(authority)
+        }
         .onChange(of: isPresented) { _, presented in
             if !presented { session.close() }
         }
@@ -647,7 +917,8 @@ struct AppContentBrowser: View {
         if !otherPages.isEmpty {
             Section {
                 ForEach(otherPages) { page in
-                    // Every page switch is its own fresh signed launch.
+                    // Every page switch is its own fresh signed launch (T1),
+                    // loaded into the live container when continuity holds.
                     Button(page.title) { session.relaunch(routeID: page.id) }
                         .accessibilityIdentifier("app-content.page." + page.id)
                 }
@@ -776,7 +1047,7 @@ private struct AppContentProgressHairline: View {
 }
 
 private struct AppContentWebView: UIViewRepresentable {
-    let url: URL
+    let intent: AppContentWebViewIntent?
     let key: AppContentWebViewKey
     let session: AppContentBrowserSession
     let ground: UIColor
@@ -784,8 +1055,8 @@ private struct AppContentWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
         Coordinator(session: session,
                     presentationID: key.presentationID,
-                    sessionID: key.sessionID,
-                    generation: key.generation)
+                    containerGeneration: key.containerGeneration,
+                    authority: session.container.identity?.authority)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -812,12 +1083,13 @@ private struct AppContentWebView: UIViewRepresentable {
         view.backgroundColor = ground
         view.scrollView.backgroundColor = ground
         view.allowsLinkPreview = false
-        view.allowsBackForwardNavigationGestures = true
+        view.allowsBackForwardNavigationGestures = false
 
         guard !session.isClosed,
               !session.isDismissing,
               session.presentationID == key.presentationID,
-              session.load.generation == key.generation else {
+              session.container.isMounted,
+              session.container.containerGeneration == key.containerGeneration else {
             view.isHidden = true
             view.isUserInteractionEnabled = false
             view.accessibilityElementsHidden = true
@@ -827,42 +1099,37 @@ private struct AppContentWebView: UIViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         context.coordinator.attach(to: view)
-
-        if LinkPolicy.appContentDecision(
-            for: url,
-            isMainFrame: true,
-            allowedOrigin: session.policy?.allowedOrigin
-        ) == .allow {
-            view.load(URLRequest(url: url))
-        } else {
-            view.isHidden = true
-            view.isUserInteractionEnabled = false
-            view.accessibilityElementsHidden = true
-            context.coordinator.teardown(view)
-            let coordinator = context.coordinator
-            let session = self.session
-            let targetURL = self.url
-            let activeKey = self.key
-            Task { @MainActor in
-                guard !session.isClosed,
-                      session.presentationID == activeKey.presentationID,
-                      session.load.generation == activeKey.generation else { return }
-                if case let .holdTopLevel(newlyHeld)? = session.policy?.evaluateNavigationAction(
-                    url: targetURL,
-                    isMainFrame: true,
-                    sessionID: activeKey.sessionID
-                ) {
-                    coordinator.quarantine(nil, newlyHeld: newlyHeld)
-                }
-            }
-        }
+        context.coordinator.syncIntent(view, intent: intent)
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    /// Stage A4-S2I: a route switch the live container serves arrives here as
+    /// a new intent; its fresh signed launch loads into the existing
+    /// `WKWebView` (no teardown, no recreate, no white flash).
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.syncIntent(view, intent: intent)
+    }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.teardown(view)
+    }
+
+    /// Hides and neuters a web view and clears its non-persistent store.
+    static func scrub(_ view: WKWebView) {
+        view.stopLoading()
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        view.allowsBackForwardNavigationGestures = false
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        let controller = view.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: AppContentBrowserPolicy.cooperativeHandlerName)
+        controller.removeAllUserScripts()
+        view.configuration.websiteDataStore.removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: .distantPast
+        ) {}
     }
 
     @MainActor
@@ -879,32 +1146,54 @@ private struct AppContentWebView: UIViewRepresentable {
         }
     }
 
+    /// Which intent (and, once committed, which document) a `WKNavigation`
+    /// belongs to.
+    fileprivate struct NavigationTag {
+        let navigation: WKNavigation
+        let intentID: Int
+        var documentID: Int?
+    }
+
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         private let session: AppContentBrowserSession
         private let presentationID: UUID
-        private let sessionID: Int
-        private let generation: Int
+        private let containerGeneration: Int
+        private let authority: AppContentContainerAuthority?
         private weak var webView: WKWebView?
         private var hasBeenInWindow = false
         private var urlObservation: NSKeyValueObservation?
         private var chromeObservations: [NSKeyValueObservation] = []
+        /// The intent whose URL this container has been asked to load.
+        private var loadedIntentID: Int?
+        private var navigationTags: [ObjectIdentifier: NavigationTag] = [:]
+        private var historyFloor = AppContentHistoryFloor<ObjectIdentifier>()
+        /// Retained so a floor item's `ObjectIdentifier` is never reused.
+        private var floorItems: [WKBackForwardListItem] = []
 
-        init(session: AppContentBrowserSession, presentationID: UUID, sessionID: Int, generation: Int) {
+        init(session: AppContentBrowserSession,
+             presentationID: UUID,
+             containerGeneration: Int,
+             authority: AppContentContainerAuthority?) {
             self.session = session
             self.presentationID = presentationID
-            self.sessionID = sessionID
-            self.generation = generation
+            self.containerGeneration = containerGeneration
+            self.authority = authority
         }
 
-        /// This coordinator's web view is the live one for this presentation.
-        /// Events from a departing, detached or discarded web view never touch
-        /// the current policy or load state.
-        private func isCurrent(for view: WKWebView? = nil) -> Bool {
+        // MARK: Continuation guards
+
+        /// This coordinator's web view is the live container for this
+        /// presentation: `{presentation, account, containerGeneration}` match
+        /// and the view is attached. Events from a departing, detached or
+        /// discarded web view never touch the current policy or load state.
+        private func isLiveContainer(for view: WKWebView? = nil) -> Bool {
             guard !session.isClosed,
                   session.presentationID == presentationID,
-                  session.load.generation == generation,
-                  session.policy?.state == .active(sessionID: sessionID),
+                  session.container.isMounted,
+                  session.container.containerGeneration == containerGeneration,
+                  session.container.identity?.authority == authority,
+                  case .active? = session.policy?.state,
                   let attached = webView,
                   session.webView === attached else {
                 return false
@@ -920,9 +1209,46 @@ private struct AppContentWebView: UIViewRepresentable {
             return true
         }
 
+        /// The live container is showing the current intent (not a reuse
+        /// switch still minting, not a superseded intent).
+        private var isLiveIntent: Bool {
+            isLiveContainer()
+                && session.load.phase == .loading
+                && loadedIntentID == session.load.generation
+        }
+
+        private var activeSessionID: Int {
+            if case let .active(sessionID)? = session.policy?.state { return sessionID }
+            return -1
+        }
+
+        /// The full `{account, containerGeneration, intentID, documentID}`
+        /// guard for a navigation callback. Returns the intent it belongs to,
+        /// or nil when it is stale. A navigation this container did not start
+        /// (link, back/forward) adopts the loaded intent at `didStart`.
+        private func acceptedIntent(_ view: WKWebView,
+                                    navigation: WKNavigation?,
+                                    scopedToDocument: Bool = false) -> Int? {
+            guard isLiveContainer(for: view) else { return nil }
+            let tag = navigation.flatMap { navigationTags[ObjectIdentifier($0)] }
+            guard let intentID = tag?.intentID ?? loadedIntentID,
+                  loadedIntentID == intentID,
+                  session.load.phase == .loading else { return nil }
+            let token = AppContentContinuation(
+                authority: authority,
+                containerGeneration: containerGeneration,
+                intentID: intentID,
+                documentID: scopedToDocument ? tag?.documentID : nil
+            )
+            return session.container.accepts(token, load: session.load) ? intentID : nil
+        }
+
+        // MARK: Lifecycle
+
         func attach(to view: WKWebView) {
             webView = view
             session.webView = view
+            session.coordinator = self
             if view.window != nil {
                 hasBeenInWindow = true
             }
@@ -950,6 +1276,73 @@ private struct AppContentWebView: UIViewRepresentable {
             ]
         }
 
+        /// Loads the session's current intent into this container once.
+        func syncIntent(_ view: WKWebView, intent: AppContentWebViewIntent?) {
+            guard let intent,
+                  !session.isDismissing,
+                  isLiveContainer(for: view),
+                  loadedIntentID != intent.intentID,
+                  session.load.phase == .loading,
+                  session.load.generation == intent.intentID else { return }
+            loadedIntentID = intent.intentID
+            session.loadedIntentID = intent.intentID
+            if LinkPolicy.appContentDecision(
+                for: intent.url,
+                isMainFrame: true,
+                allowedOrigin: session.policy?.allowedOrigin
+            ) == .allow {
+                track(view.load(URLRequest(url: intent.url)))
+            } else {
+                // Never loaded: hide and discard now; the policy flips to its
+                // opaque hold outside the view update.
+                teardown(view)
+                let session = self.session
+                let presentationID = self.presentationID
+                let sessionID = activeSessionID
+                Task { @MainActor in
+                    guard !session.isClosed,
+                          session.presentationID == presentationID,
+                          session.load.generation == intent.intentID else { return }
+                    if case let .holdTopLevel(newlyHeld)? = session.policy?.evaluateNavigationAction(
+                        url: intent.url,
+                        isMainFrame: true,
+                        sessionID: sessionID
+                    ) {
+                        session.enterHold(newlyHeld: newlyHeld)
+                    }
+                }
+            }
+        }
+
+        /// Tags a navigation this container started with the loaded intent.
+        func track(_ navigation: WKNavigation?) {
+            guard let navigation, let loadedIntentID else { return }
+            navigationTags[ObjectIdentifier(navigation)] = NavigationTag(
+                navigation: navigation, intentID: loadedIntentID, documentID: nil)
+        }
+
+        private func untrack(_ navigation: WKNavigation?) {
+            guard let navigation else { return }
+            navigationTags[ObjectIdentifier(navigation)] = nil
+        }
+
+        /// A route switch inside this container: every history item it holds
+        /// now goes below the floor.
+        func raiseHistoryFloor() {
+            guard let webView else { return }
+            let list = webView.backForwardList
+            var items = list.backList
+            if let current = list.currentItem { items.append(current) }
+            items.append(contentsOf: list.forwardList)
+            floorItems.append(contentsOf: items)
+            historyFloor.raise(above: items.map { ObjectIdentifier($0) })
+            // Superseded navigations of the previous route stay tagged with
+            // their stale intent; nothing new is admitted until the fresh
+            // launch is loaded.
+            loadedIntentID = nil
+            webView.allowsBackForwardNavigationGestures = false
+        }
+
         private func observeChrome<Value>(_ view: WKWebView,
                                           _ keyPath: KeyPath<WKWebView, Value>) -> NSKeyValueObservation {
             view.observe(keyPath, options: [.new]) { [weak self] _, _ in
@@ -961,15 +1354,27 @@ private struct AppContentWebView: UIViewRepresentable {
             }
         }
 
-        /// Mirrors WebKit's live chrome state (progress, title, Back/Forward,
-        /// URL) into the session for the bar and the `⋯` menu.
+        /// Mirrors WebKit's live chrome state (progress, title, Back/Forward
+        /// above the history floor, URL) into the session for the bar and the
+        /// `⋯` menu. A superseded intent's document never updates it.
         func syncChrome() {
-            guard isCurrent(), let webView else { return }
-            session.load.observeProgress(webView.estimatedProgress, generation: generation)
+            guard isLiveIntent, let webView else { return }
+            session.load.observeProgress(webView.estimatedProgress, generation: session.load.generation)
+            guard session.container.intentCommitted else { return }
+            let list = webView.backForwardList
+            let canGoBack = historyFloor.allowsBack(
+                webKitCanGoBack: webView.canGoBack,
+                backItem: list.backItem.map { ObjectIdentifier($0) }
+            )
+            let canGoForward = historyFloor.allowsForward(
+                webKitCanGoForward: webView.canGoForward,
+                forwardItem: list.forwardItem.map { ObjectIdentifier($0) }
+            )
             session.title = webView.title ?? ""
-            session.canGoBack = webView.canGoBack
-            session.canGoForward = webView.canGoForward
+            session.canGoBack = canGoBack
+            session.canGoForward = canGoForward
             session.currentURL = webView.url
+            webView.allowsBackForwardNavigationGestures = canGoBack || canGoForward
         }
 
         func teardown(_ view: WKWebView?) {
@@ -977,52 +1382,37 @@ private struct AppContentWebView: UIViewRepresentable {
             urlObservation = nil
             chromeObservations.forEach { $0.invalidate() }
             chromeObservations = []
-            guard let target = view ?? webView else { return }
-            target.stopLoading()
-            target.navigationDelegate = nil
-            target.uiDelegate = nil
-            let controller = target.configuration.userContentController
-            controller.removeScriptMessageHandler(forName: AppContentBrowserPolicy.cooperativeHandlerName)
-            controller.removeAllUserScripts()
-            target.configuration.websiteDataStore.removeData(
-                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-                modifiedSince: .distantPast
-            ) {}
+            navigationTags.removeAll()
+            floorItems.removeAll()
+            historyFloor.reset()
+            loadedIntentID = nil
+            guard let target = view ?? webView else {
+                if session.coordinator === self { session.coordinator = nil }
+                return
+            }
+            AppContentWebView.scrub(target)
             if webView === target {
                 webView = nil
             }
             if session.webView === target {
                 session.webView = nil
             }
+            if session.coordinator === self {
+                session.coordinator = nil
+            }
         }
 
+        /// A4-S0 hold: the container is destroyed and the opaque hold shown.
         func quarantine(_ view: WKWebView?, newlyHeld: Bool) {
-            if let target = view ?? webView {
+            let target = view ?? webView
+            if let target {
                 target.isHidden = true
                 target.isUserInteractionEnabled = false
                 target.accessibilityElementsHidden = true
-                teardown(target)
-            } else {
-                teardown(nil)
             }
-            session.resetChrome()
-            if newlyHeld {
-                LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
-            }
-        }
-
-        /// A4-S1I: the load failed (launch error, network, crash). The web
-        /// view is hidden and discarded; the native notice replaces it. Never
-        /// a reload of the launch-code URL.
-        private func discardForFailure(_ view: WKWebView?, outcome: String) {
-            if let target = view ?? webView {
-                target.isHidden = true
-                target.isUserInteractionEnabled = false
-                target.accessibilityElementsHidden = true
-                teardown(target)
-            }
-            session.resetChrome()
-            LiveFlowLog.session(.appContent, outcome: outcome)
+            session.enterHold(newlyHeld: newlyHeld)
+            // Idempotent: also covers a view the session no longer references.
+            if let target { teardown(target) }
         }
 
         /// A stale coordinator's web view: cancel and discard quietly.
@@ -1032,12 +1422,24 @@ private struct AppContentWebView: UIViewRepresentable {
             teardown(view)
         }
 
+        private func historyEntries(_ view: WKWebView) -> [(item: ObjectIdentifier, url: URL?)] {
+            let list = view.backForwardList
+            var items = list.backList
+            items.append(contentsOf: list.forwardList)
+            return items.map { (item: ObjectIdentifier($0), url: $0.url) }
+        }
+
+        // MARK: WKNavigationDelegate
+
         /// Layer 1: precheck every navigation action against top-level exact
         /// origin + path + fragment policy (or subframe policy for non-main
-        /// frames).
+        /// frames). A4-S2I: while a reuse switch mints, or before the new
+        /// intent's first commit, nothing but the fresh launch (and its
+        /// redirects) may navigate the main frame; back/forward never crosses
+        /// the history floor.
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard isCurrent(for: webView) else {
+            guard isLiveContainer(for: webView) else {
                 discardStale(webView)
                 return .cancel
             }
@@ -1045,10 +1447,23 @@ private struct AppContentWebView: UIViewRepresentable {
             switch session.policy?.evaluateNavigationAction(
                 url: navigationAction.request.url,
                 isMainFrame: isMainFrame,
-                sessionID: sessionID
+                sessionID: activeSessionID
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 if isMainFrame {
+                    guard isLiveIntent else { return .cancel }
+                    let generation = session.load.generation
+                    if !session.container.intentCommitted,
+                       session.container.intentRung != .reloadInPlace,
+                       navigationAction.navigationType != .other {
+                        return .cancel
+                    }
+                    if navigationAction.navigationType == .backForward,
+                       !historyFloor.admitsBackForward(targetURL: navigationAction.request.url,
+                                                       history: historyEntries(webView)) {
+                        syncChrome()
+                        return .cancel
+                    }
                     let method = navigationAction.request.httpMethod?.uppercased() ?? "GET"
                     let isNonGET = method != "GET"
                         || navigationAction.navigationType == .formSubmitted
@@ -1076,31 +1491,39 @@ private struct AppContentWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            guard isCurrent(for: webView) else {
+            guard isLiveContainer(for: webView) else {
                 discardStale(webView)
                 return
             }
-            session.load.beginProvisionalNavigation(generation: generation)
+            if let navigation, navigationTags[ObjectIdentifier(navigation)] == nil, isLiveIntent {
+                track(navigation)
+            }
+            guard acceptedIntent(webView, navigation: navigation) != nil else { return }
+            session.load.beginProvisionalNavigation(generation: session.load.generation)
         }
 
         /// Layer 2: validate the final response URL before commit so server
         /// redirects cannot bypass Layer 1 preflight. A4-S1I: then read the
         /// launch's `atum-launch-error` landing header (first main-frame
-        /// response only, as desktop does) and reject terminal non-committing
-        /// responses (`204`, `205`, unrenderable MIME type) into native Retry.
+        /// response of the current intent only, as desktop does) and reject
+        /// terminal non-committing responses (`204`, `205`, unrenderable MIME
+        /// type) into native Retry. A superseded intent's response is
+        /// cancelled without touching the current one.
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-            guard isCurrent(for: webView) else {
+            guard isLiveContainer(for: webView) else {
                 discardStale(webView)
                 return .cancel
             }
             switch session.policy?.evaluateNavigationResponse(
                 url: navigationResponse.response.url,
                 isForMainFrame: navigationResponse.isForMainFrame,
-                sessionID: sessionID
+                sessionID: activeSessionID
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 guard navigationResponse.isForMainFrame else { return .allow }
+                guard isLiveIntent else { return .cancel }
+                let generation = session.load.generation
                 let httpResponse = navigationResponse.response as? HTTPURLResponse
                 let landing = httpResponse?.value(forHTTPHeaderField: AppContentLaunchError.headerName)
                 if let failure = session.load.consumeMainFrameResponse(
@@ -1114,7 +1537,7 @@ private struct AppContentWebView: UIViewRepresentable {
                     case .offline: "offline"
                     default: "load_failed"
                     }
-                    discardForFailure(webView, outcome: outcome)
+                    session.discardForFailure(failure, outcome: outcome)
                     return .cancel
                 }
                 if AppContentLoadFailure.isUnrenderableMainFrameResponse(
@@ -1136,52 +1559,71 @@ private struct AppContentWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             handleObservedURL(webView.url)
-            guard isCurrent(for: webView) else { return }
+            guard let intentID = acceptedIntent(webView, navigation: navigation) else { return }
             let committedItem = webView.backForwardList.currentItem
+            let itemID = committedItem.map { ObjectIdentifier($0) }
+            if historyFloor.hasCrossed(currentItem: itemID) {
+                session.historyFloorBreached()
+                return
+            }
+            if let committedItem, let launchURL = session.launchURL,
+               AppContentRecovery.sameDocument(committedItem.url, launchURL) {
+                floorItems.append(committedItem)
+            }
+            historyFloor.noteCommitted(item: itemID, url: committedItem?.url, launchURL: session.launchURL)
+            let documentID = session.noteCommitted()
+            if let navigation, var tag = navigationTags[ObjectIdentifier(navigation)] {
+                tag.documentID = documentID
+                navigationTags[ObjectIdentifier(navigation)] = tag
+            }
             session.load.committed(
                 url: committedItem?.url ?? webView.url,
                 initialURL: committedItem?.initialURL,
                 isGET: session.load.committedRequestIsGET,
-                generation: generation
+                generation: intentID
             )
             syncChrome()
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             handleObservedURL(webView.url)
-            guard isCurrent(for: webView) else { return }
+            defer { untrack(navigation) }
+            guard let intentID = acceptedIntent(webView, navigation: navigation, scopedToDocument: true) else { return }
             let committedItem = webView.backForwardList.currentItem
             session.load.didFinish(
                 url: committedItem?.url ?? webView.url,
                 initialURL: committedItem?.initialURL,
-                generation: generation
+                generation: intentID
             )
+            session.noteFinished()
             syncChrome()
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                      withError error: Error) {
-            fail(webView, error: error)
+            fail(webView, navigation: navigation, error: error)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            fail(webView, error: error)
+            fail(webView, navigation: navigation, error: error)
         }
 
-        /// A4-S1I: WebKit's renderer died. Discard the web view and offer one
-        /// fresh launch; never reload the launch-code URL.
+        /// A4-S1I: WebKit's renderer died. The container is destroyed and one
+        /// fresh launch offered; never a reload of the launch-code URL. Applies
+        /// to the live container whatever intent it is serving.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard isCurrent(for: webView),
-                  session.load.fail(.contentProcessTerminated, generation: generation) else { return }
-            discardForFailure(webView, outcome: "content_process_terminated")
+            guard isLiveContainer(for: webView) else { return }
+            session.contentProcessTerminated()
         }
 
-        private func fail(_ webView: WKWebView, error: Error) {
-            guard isCurrent(for: webView) else {
+        private func fail(_ webView: WKWebView, navigation: WKNavigation?, error: Error) {
+            defer { untrack(navigation) }
+            guard isLiveContainer(for: webView) else {
                 discardStale(webView)
                 return
             }
-            session.load.didCancelProvisionalNavigation(generation: generation)
+            guard let intentID = acceptedIntent(webView, navigation: navigation) else { return }
+            session.load.didCancelProvisionalNavigation(generation: intentID)
             let nsError = error as NSError
             guard let failure = AppContentLoadFailure.classify(
                 domain: nsError.domain,
@@ -1189,31 +1631,32 @@ private struct AppContentWebView: UIViewRepresentable {
                 isHeld: session.isHeld,
                 hasCommittedDocument: session.load.revealed
             ),
-                  session.load.fail(failure, generation: generation) else { return }
-            discardForFailure(webView, outcome: failure.isOffline ? "offline" : "load_failed")
+                  session.load.fail(failure, generation: intentID) else { return }
+            session.discardForFailure(failure, outcome: failure.isOffline ? "offline" : "load_failed")
         }
 
         /// Layer 1b: a new window (`target=_blank`, `window.open`) passes the
         /// exact same top-level policy; nothing leaves for Safari.
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            guard isCurrent(for: webView) else {
+            guard isLiveContainer(for: webView) else {
                 discardStale(webView)
                 return nil
             }
             switch session.policy?.evaluateNewWindow(
                 url: navigationAction.request.url,
-                sessionID: sessionID
+                sessionID: activeSessionID
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
+                guard isLiveIntent, session.container.intentCommitted else { return nil }
                 let method = navigationAction.request.httpMethod?.uppercased() ?? "GET"
                 if method != "GET"
                     || navigationAction.navigationType == .formSubmitted
                     || navigationAction.navigationType == .formResubmitted {
-                    session.load.noteNonGETMainFrameNavigation(generation: generation)
+                    session.load.noteNonGETMainFrameNavigation(generation: session.load.generation)
                 }
                 if let target = navigationAction.request.url {
-                    webView.load(URLRequest(url: target))
+                    track(webView.load(URLRequest(url: target)))
                 }
             case .blockSubframe:
                 LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
@@ -1225,18 +1668,21 @@ private struct AppContentWebView: UIViewRepresentable {
 
         /// Layer 3: authoritative `WKWebView.url` KVO re-validation for SPA
         /// `history.pushState` / `replaceState` and `location.hash` changes.
+        /// Policy is enforced on whatever document the live container shows
+        /// (fail-closed, even mid-switch); a superseded intent's URL never
+        /// updates the current intent's chrome (`syncChrome`).
         func handleObservedURL(_ observedURL: URL?) {
-            guard isCurrent() else {
+            guard isLiveContainer() else {
                 if let webView { discardStale(webView) }
                 return
             }
-            switch session.policy?.evaluateObservedDocumentURL(observedURL, sessionID: sessionID)
+            switch session.policy?.evaluateObservedDocumentURL(observedURL, sessionID: activeSessionID)
                 ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 if let currentURL = webView?.url, currentURL != observedURL {
                     if case let .holdTopLevel(newlyHeld)? = session.policy?.evaluateObservedDocumentURL(
                         currentURL,
-                        sessionID: sessionID
+                        sessionID: activeSessionID
                     ) {
                         quarantine(webView, newlyHeld: newlyHeld)
                     }
@@ -1252,7 +1698,7 @@ private struct AppContentWebView: UIViewRepresentable {
         /// main frame. Never grants permission; only triggers native policy
         /// enforcement early.
         func handleCooperativeScriptMessage(_ message: WKScriptMessage) {
-            guard isCurrent() else {
+            guard isLiveContainer() else {
                 if let webView { discardStale(webView) }
                 return
             }
@@ -1260,7 +1706,7 @@ private struct AppContentWebView: UIViewRepresentable {
             switch session.policy?.evaluateCooperativePreflight(
                 urlString: candidate,
                 isMainFrame: message.frameInfo.isMainFrame,
-                sessionID: sessionID
+                sessionID: activeSessionID
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 handleObservedURL(webView?.url)

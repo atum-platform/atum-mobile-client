@@ -5132,6 +5132,20 @@ final class LiveAppModel {
                 return AppPanelPagesPolicy.defaultPage(app: app,
                                                        workspace: self.appWorkspaceReads.workspace(for: app),
                                                        readFailed: failed)
+            },
+            authority: { [weak self] in
+                // Stage A4-S2I: opaque continuity keys only (installation
+                // UUID, generation, catalog app ID, version + link state);
+                // compared in memory, never logged.
+                guard let self, case .signedIn = self.stage, self.domainClient != nil,
+                      let accountKey = self.appAccountInstallationID?.uuidString,
+                      let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else { return nil }
+                return AppContentContainerAuthority(
+                    accountKey: accountKey,
+                    accountGeneration: self.appAccountGeneration,
+                    appID: app.appID.rawValue,
+                    bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue
+                )
             }
         )
     }
