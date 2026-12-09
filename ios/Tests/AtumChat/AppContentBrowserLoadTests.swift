@@ -118,7 +118,14 @@ final class AppContentBrowserLoadTests: XCTestCase {
         XCTAssertNil(AppContentLoadFailure.classify(domain: NSURLErrorDomain, code: URLError.cancelled.rawValue),
                      "our own policy cancellations are not failures")
         XCTAssertNil(AppContentLoadFailure.classify(domain: "WebKitErrorDomain", code: 102),
-                     "frame load interrupted by a policy decision")
+                     "frame load interrupted by a policy decision after commit")
+        XCTAssertNil(AppContentLoadFailure.classify(domain: "WebKitErrorDomain", code: 102,
+                                                    isHeld: true, hasCommittedDocument: false),
+                     "an active policy hold is never downgraded into a load failure")
+        XCTAssertEqual(AppContentLoadFailure.classify(domain: "WebKitErrorDomain", code: 102,
+                                                      isHeld: false, hasCommittedDocument: false),
+                       .loadFailed,
+                       "an uncommitted terminal policy interruption must show native Retry, never a blank sheet")
         XCTAssertEqual(AppContentLoadFailure.classify(domain: NSURLErrorDomain,
                                                       code: URLError.notConnectedToInternet.rawValue), .offline)
         XCTAssertEqual(AppContentLoadFailure.classify(domain: NSURLErrorDomain,
@@ -130,6 +137,87 @@ final class AppContentBrowserLoadTests: XCTestCase {
         XCTAssertEqual(AppContentLoadFailure.classify(domain: "WebKitErrorDomain", code: 101), .loadFailed)
         XCTAssertTrue(AppContentLoadFailure.offline.isOffline)
         XCTAssertFalse(AppContentLoadFailure.contentProcessTerminated.isOffline)
+    }
+
+    func testTerminalFirstResponseFailsInsteadOfLeavingSheetBlank() {
+        // 204 No Content on the initial launch response -> native failure.
+        var noContent = AppContentLoadState.minting()
+        noContent.mintFinished(generation: 1, launched: true)
+        XCTAssertEqual(
+            noContent.consumeMainFrameResponse(statusCode: 204, canShowMIMEType: true,
+                                               launchErrorHeader: nil, generation: 1),
+            .loadFailed
+        )
+        XCTAssertEqual(noContent.phase, .failed(.loadFailed))
+        XCTAssertFalse(noContent.showsProgress)
+
+        // 205 Reset Content and unrenderable MIME type before commit -> native failure.
+        var resetContent = AppContentLoadState.minting()
+        resetContent.mintFinished(generation: 1, launched: true)
+        XCTAssertEqual(
+            resetContent.consumeMainFrameResponse(statusCode: 205, canShowMIMEType: true,
+                                                  launchErrorHeader: nil, generation: 1),
+            .loadFailed
+        )
+
+        var attachment = AppContentLoadState.minting()
+        attachment.mintFinished(generation: 1, launched: true)
+        XCTAssertEqual(
+            attachment.consumeMainFrameResponse(statusCode: 200, canShowMIMEType: false,
+                                                launchErrorHeader: nil, generation: 1),
+            .loadFailed
+        )
+
+        // atum-launch-error takes precedence over 204 on the first launch response.
+        var launchError = AppContentLoadState.minting()
+        launchError.mintFinished(generation: 1, launched: true)
+        XCTAssertEqual(
+            launchError.consumeMainFrameResponse(statusCode: 204, canShowMIMEType: true,
+                                                 launchErrorHeader: "unlinked", generation: 1),
+            .launchError(.unlinked)
+        )
+        XCTAssertEqual(launchError.phase, .failed(.launchError(.unlinked)))
+
+        // After a document is already revealed, a later 204 does not blank the live page.
+        var revealed = AppContentLoadState.minting()
+        revealed.mintFinished(generation: 1, launched: true)
+        XCTAssertNil(revealed.consumeMainFrameResponse(statusCode: 200, canShowMIMEType: true,
+                                                       launchErrorHeader: nil, generation: 1))
+        revealed.committed(url: routeURL, initialURL: routeURL, isGET: true, generation: 1)
+        XCTAssertNil(revealed.consumeMainFrameResponse(statusCode: 204, canShowMIMEType: true,
+                                                       launchErrorHeader: nil, generation: 1))
+        XCTAssertEqual(revealed.phase, .loading)
+        XCTAssertTrue(AppContentLoadFailure.isUnrenderableMainFrameResponse(statusCode: 204, canShowMIMEType: true))
+    }
+
+    func testCloseInvalidatesPresentationAndBlocksLateMintOrDelegateEvents() {
+        var state = AppContentLoadState.minting()
+        let mintGen = state.generation
+        state.close()
+        XCTAssertTrue(state.isClosed)
+        XCTAssertEqual(state.phase, .closed)
+        XCTAssertFalse(state.showsProgress)
+        XCTAssertNil(state.failure)
+        XCTAssertNotEqual(state.generation, mintGen)
+
+        // A mint completing after Close started cannot install a launch URL.
+        XCTAssertFalse(state.mintFinished(generation: mintGen, launched: true))
+        XCTAssertFalse(state.mintFinished(generation: state.generation, launched: true))
+        XCTAssertEqual(state.phase, .closed)
+
+        // Detached web-view events and fresh mint/load attempts are no-ops after Close.
+        let attemptedMint = state.beginMint()
+        let attemptedLoad = state.beginLoad(isLaunch: true)
+        XCTAssertEqual(attemptedMint, state.generation)
+        XCTAssertEqual(attemptedLoad, state.generation)
+        state.committed(url: routeURL, initialURL: routeURL, isGET: true, generation: state.generation)
+        state.didFinish(url: routeURL, initialURL: routeURL, generation: state.generation)
+        XCTAssertFalse(state.fail(.loadFailed, generation: state.generation))
+        XCTAssertFalse(state.revealed)
+        XCTAssertEqual(state.phase, .closed)
+        XCTAssertNil(AppContentRecovery.reload(committedURL: routeURL, committedInitialURL: routeURL,
+                                               currentURL: routeURL, launchURL: launchURL, initialURL: nil,
+                                               canRelaunch: true, phase: state.phase, isHeld: false))
     }
 
     func testCrashAndOfflineFailOnceAndRecoverThroughAFreshLaunch() {
@@ -181,29 +269,102 @@ final class AppContentBrowserLoadTests: XCTestCase {
     }
 
     func testReloadMenuDecision() {
-        // On the routed page after the launch redirect: an in-place reload.
-        XCTAssertEqual(AppContentRecovery.reload(currentURL: routeURL, launchURL: launchURL, initialURL: nil,
+        // Committed GET document on a replay-safe route with no provisional nav: reload in place.
+        XCTAssertEqual(AppContentRecovery.reload(committedURL: routeURL, committedInitialURL: routeURL,
+                                                 currentURL: routeURL, launchURL: launchURL, initialURL: nil,
                                                  canRelaunch: true, phase: .loading, isHeld: false),
                        .reloadInPlace)
-        // Still on the launch-code URL: a fresh signed launch, never reload().
-        XCTAssertEqual(AppContentRecovery.reload(currentURL: launchURL, launchURL: launchURL, initialURL: nil,
+        // Provisional redirect from a committed launch page to a query-free route:
+        // WKWebView.url reports routeURL, but reload() would replay launchURL -> fresh mint.
+        XCTAssertEqual(AppContentRecovery.reload(committedURL: launchURL, committedInitialURL: launchURL,
+                                                 currentURL: routeURL, launchURL: launchURL, initialURL: nil,
+                                                 canRelaunch: true, phase: .loading, isHeld: false,
+                                                 hasCommittedDocument: true, hasProvisionalNavigation: true),
+                       .relaunch)
+        XCTAssertNil(AppContentRecovery.reload(committedURL: launchURL, committedInitialURL: launchURL,
+                                               currentURL: routeURL, launchURL: launchURL, initialURL: launchURL,
+                                               canRelaunch: false, phase: .loading, isHeld: false,
+                                               hasCommittedDocument: true, hasProvisionalNavigation: true))
+        // Committed document whose original request URL was the launch URL (e.g. redirect or replaceState) -> fresh mint.
+        XCTAssertEqual(AppContentRecovery.reload(committedURL: routeURL, committedInitialURL: launchURL,
+                                                 currentURL: routeURL, launchURL: launchURL, initialURL: nil,
                                                  canRelaunch: true, phase: .loading, isHeld: false),
                        .relaunch)
-        XCTAssertEqual(AppContentRecovery.reload(currentURL: nil, launchURL: launchURL, initialURL: nil,
+        // Provisional navigation in flight even from a safe committed route -> fresh mint.
+        XCTAssertEqual(AppContentRecovery.reload(committedURL: routeURL, committedInitialURL: routeURL,
+                                                 currentURL: routeURL, launchURL: launchURL, initialURL: nil,
+                                                 canRelaunch: true, phase: .loading, isHeld: false,
+                                                 hasCommittedDocument: true, hasProvisionalNavigation: true),
+                       .relaunch)
+        // Non-GET committed request -> fresh mint.
+        XCTAssertEqual(AppContentRecovery.reload(committedURL: routeURL, committedInitialURL: routeURL,
+                                                 currentURL: routeURL, launchURL: launchURL, initialURL: nil,
+                                                 canRelaunch: true, phase: .loading, isHeld: false,
+                                                 hasCommittedDocument: true, hasProvisionalNavigation: false,
+                                                 committedRequestIsGET: false),
+                       .relaunch)
+        // Uncommitted document -> fresh mint.
+        XCTAssertEqual(AppContentRecovery.reload(committedURL: routeURL, committedInitialURL: routeURL,
+                                                 currentURL: routeURL, launchURL: launchURL, initialURL: nil,
+                                                 canRelaunch: true, phase: .loading, isHeld: false,
+                                                 hasCommittedDocument: false),
+                       .relaunch)
+        // Still on the launch-code URL: a fresh signed launch, never reload().
+        XCTAssertEqual(AppContentRecovery.reload(committedURL: launchURL, committedInitialURL: launchURL,
+                                                 currentURL: launchURL, launchURL: launchURL, initialURL: nil,
+                                                 canRelaunch: true, phase: .loading, isHeld: false),
+                       .relaunch)
+        XCTAssertEqual(AppContentRecovery.reload(committedURL: nil, committedInitialURL: nil,
+                                                 currentURL: nil, launchURL: launchURL, initialURL: nil,
                                                  canRelaunch: true, phase: .loading, isHeld: false),
                        .relaunch)
         // A static signed URL with no relaunch: no Reload at all.
-        XCTAssertNil(AppContentRecovery.reload(currentURL: launchURL, launchURL: launchURL, initialURL: launchURL,
+        XCTAssertNil(AppContentRecovery.reload(committedURL: launchURL, committedInitialURL: launchURL,
+                                               currentURL: launchURL, launchURL: launchURL, initialURL: launchURL,
                                                canRelaunch: false, phase: .loading, isHeld: false))
         // Failed: Reload is the same fresh launch as Retry.
-        XCTAssertEqual(AppContentRecovery.reload(currentURL: routeURL, launchURL: launchURL, initialURL: nil,
+        XCTAssertEqual(AppContentRecovery.reload(committedURL: routeURL, committedInitialURL: routeURL,
+                                                 currentURL: routeURL, launchURL: launchURL, initialURL: nil,
                                                  canRelaunch: true, phase: .failed(.contentProcessTerminated),
                                                  isHeld: false),
                        .relaunch)
         // Minting or held: no Reload (a hold returns only through its own action).
-        XCTAssertNil(AppContentRecovery.reload(currentURL: nil, launchURL: nil, initialURL: nil,
+        XCTAssertNil(AppContentRecovery.reload(committedURL: nil, committedInitialURL: nil,
+                                               currentURL: nil, launchURL: nil, initialURL: nil,
                                                canRelaunch: true, phase: .minting, isHeld: false))
-        XCTAssertNil(AppContentRecovery.reload(currentURL: routeURL, launchURL: launchURL, initialURL: nil,
+        XCTAssertNil(AppContentRecovery.reload(committedURL: routeURL, committedInitialURL: routeURL,
+                                               currentURL: routeURL, launchURL: launchURL, initialURL: nil,
                                                canRelaunch: true, phase: .loading, isHeld: true))
+    }
+
+    func testProvisionalNavigationStateLifecycle() {
+        var state = AppContentLoadState.minting()
+        state.mintFinished(generation: 1, launched: true)
+        state.beginProvisionalNavigation(generation: 1)
+        XCTAssertTrue(state.hasProvisionalNavigation)
+        state.committed(url: launchURL, initialURL: launchURL, isGET: true, generation: 1)
+        XCTAssertFalse(state.hasProvisionalNavigation)
+        XCTAssertEqual(state.committedURL, launchURL)
+        XCTAssertEqual(state.committedInitialURL, launchURL)
+        XCTAssertTrue(state.committedRequestIsGET)
+
+        // Client-side navigation starts: provisional flag flips true while committedURL stays launchURL.
+        state.beginProvisionalNavigation(generation: 1)
+        XCTAssertTrue(state.hasProvisionalNavigation)
+        XCTAssertEqual(state.committedURL, launchURL)
+
+        // Cancelled provisional nav clears the flag without altering committedURL.
+        state.didCancelProvisionalNavigation(generation: 1)
+        XCTAssertFalse(state.hasProvisionalNavigation)
+        XCTAssertEqual(state.committedURL, launchURL)
+
+        // New GET route commits and finishes.
+        state.beginProvisionalNavigation(generation: 1)
+        state.committed(url: routeURL, initialURL: routeURL, isGET: true, generation: 1)
+        state.didFinish(url: routeURL, initialURL: routeURL, generation: 1)
+        XCTAssertFalse(state.hasProvisionalNavigation)
+        XCTAssertEqual(state.committedURL, routeURL)
+        XCTAssertEqual(state.committedInitialURL, routeURL)
+        XCTAssertTrue(state.finished)
     }
 }

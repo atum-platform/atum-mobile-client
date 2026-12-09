@@ -72,26 +72,50 @@ public enum AppContentLoadFailure: Equatable, Sendable {
     ]
 
     /// `WebKitErrorFrameLoadInterruptedByPolicyChange`: our own policy
-    /// cancellation (Layer 1/2, launch-error header), never a failure.
+    /// cancellation (Layer 1/2, launch-error header), or WebKit aborting a
+    /// non-committing response (`204`, attachment, unsupported MIME type).
     static let webKitPolicyInterruptedCode = 102
     static let webKitErrorDomain = "WebKitErrorDomain"
+
+    /// A main-frame response that WebKit cannot commit as a document (`204 No
+    /// Content`, `205 Reset Content`, or a MIME type WebKit cannot render).
+    public static func isUnrenderableMainFrameResponse(statusCode: Int?, canShowMIMEType: Bool) -> Bool {
+        if !canShowMIMEType { return true }
+        if let statusCode, statusCode == 204 || statusCode == 205 { return true }
+        return false
+    }
 
     /// Classifies a `didFailProvisionalNavigation` / `didFail` error. Nil means
     /// the error is not a user-visible failure (a cancellation the host or the
     /// policy caused, or a navigation the page itself superseded).
-    public static func classify(domain: String, code: Int) -> AppContentLoadFailure? {
+    ///
+    /// When `isHeld` is false and no document has committed yet
+    /// (`hasCommittedDocument == false`), a `WebKitErrorDomain` `102`
+    /// interruption means WebKit aborted the initial load without committing a
+    /// document (such as a null-body response), which would otherwise leave the
+    /// sheet blank behind the ground: surface `.loadFailed` while preserving
+    /// active policy holds.
+    public static func classify(
+        domain: String,
+        code: Int,
+        isHeld: Bool = false,
+        hasCommittedDocument: Bool = true
+    ) -> AppContentLoadFailure? {
         if domain == NSURLErrorDomain {
             if code == URLError.cancelled.rawValue { return nil }
             return offlineCodes.contains(code) ? .offline : .loadFailed
         }
-        if domain == webKitErrorDomain, code == webKitPolicyInterruptedCode { return nil }
+        if domain == webKitErrorDomain, code == webKitPolicyInterruptedCode {
+            return (!isHeld && !hasCommittedDocument) ? .loadFailed : nil
+        }
         return .loadFailed
     }
 }
 
 /// The browser sheet's load lifecycle for one session. A new mint or a fresh
 /// reopen starts a new `generation`; every event names the generation it came
-/// from and stale events are ignored.
+/// from and stale events are ignored. Once closed, no continuation can revive
+/// or mutate the session.
 public struct AppContentLoadState: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         /// Waiting for a fresh signed launch URL; no web view is mounted.
@@ -100,6 +124,8 @@ public struct AppContentLoadState: Equatable, Sendable {
         case loading
         /// Native failure notice; the web view for this generation is discarded.
         case failed(AppContentLoadFailure)
+        /// Sheet dismissal began: terminal; no mint or delegate callback applies.
+        case closed
     }
 
     public private(set) var phase: Phase
@@ -115,6 +141,16 @@ public struct AppContentLoadState: Equatable, Sendable {
     /// (`atum-launch-error` is read once per launch, like desktop's
     /// `expectedLanding` correlation).
     public private(set) var awaitingLaunchResponse: Bool
+    /// A main-frame provisional navigation is currently in flight (`WKWebView.url`
+    /// may reflect the provisional URL while `reload()` would still replay the
+    /// previous committed document).
+    public private(set) var hasProvisionalNavigation: Bool
+    /// The URL of the last committed main-frame document (never provisional).
+    public private(set) var committedURL: URL?
+    /// The initial request URL of the last committed back-forward item, if known.
+    public private(set) var committedInitialURL: URL?
+    /// Whether the committed main-frame document came from a GET request.
+    public private(set) var committedRequestIsGET: Bool
 
     /// A state waiting for a signed launch (generation 1).
     public static func minting() -> AppContentLoadState {
@@ -133,22 +169,48 @@ public struct AppContentLoadState: Equatable, Sendable {
         self.revealed = false
         self.finished = false
         self.awaitingLaunchResponse = awaitingLaunchResponse
+        self.hasProvisionalNavigation = false
+        self.committedURL = nil
+        self.committedInitialURL = nil
+        self.committedRequestIsGET = false
     }
 
+    public var isClosed: Bool { phase == .closed }
+
     /// Starts a fresh signed launch: a new generation with no web view.
+    /// No-op once closed.
     @discardableResult
     public mutating func beginMint() -> Int {
-        restart(phase: .minting, awaitingLaunchResponse: true)
+        guard phase != .closed else { return generation }
+        return restart(phase: .minting, awaitingLaunchResponse: true)
     }
 
     /// Starts a fresh load of a known URL in a brand-new web view.
+    /// No-op once closed.
     @discardableResult
     public mutating func beginLoad(isLaunch: Bool) -> Int {
-        restart(phase: .loading, awaitingLaunchResponse: isLaunch)
+        guard phase != .closed else { return generation }
+        return restart(phase: .loading, awaitingLaunchResponse: isLaunch)
+    }
+
+    /// Marks the presentation closed synchronously when dismissal starts so no
+    /// in-flight mint or detached web-view continuation can install content.
+    public mutating func close() {
+        guard phase != .closed else { return }
+        generation &+= 1
+        phase = .closed
+        progress = 0
+        revealed = false
+        finished = false
+        awaitingLaunchResponse = false
+        hasProvisionalNavigation = false
+        committedURL = nil
+        committedInitialURL = nil
+        committedRequestIsGET = false
     }
 
     /// The mint for `generation` returned. Returns false (and changes nothing)
-    /// for a stale mint or one that finished after the sheet moved on.
+    /// for a stale mint or one that finished after the sheet moved on or closed.
     @discardableResult
     public mutating func mintFinished(generation: Int, launched: Bool) -> Bool {
         guard generation == self.generation, phase == .minting else { return false }
@@ -160,22 +222,48 @@ public struct AppContentLoadState: Equatable, Sendable {
         return true
     }
 
+    public mutating func beginProvisionalNavigation(generation: Int) {
+        guard isLive(generation) else { return }
+        hasProvisionalNavigation = true
+    }
+
+    public mutating func didCancelProvisionalNavigation(generation: Int) {
+        guard isLive(generation) else { return }
+        hasProvisionalNavigation = false
+    }
+
     public mutating func observeProgress(_ value: Double, generation: Int) {
         guard isLive(generation) else { return }
         progress = min(max(value, 0), 1)
         if progress >= 1 { finished = true }
     }
 
-    public mutating func committed(generation: Int) {
+    public mutating func committed(
+        url: URL? = nil,
+        initialURL: URL? = nil,
+        isGET: Bool = true,
+        generation: Int
+    ) {
         guard isLive(generation) else { return }
         revealed = true
+        hasProvisionalNavigation = false
+        if let url { committedURL = url }
+        committedInitialURL = initialURL
+        committedRequestIsGET = isGET
     }
 
-    public mutating func didFinish(generation: Int) {
+    public mutating func didFinish(
+        url: URL? = nil,
+        initialURL: URL? = nil,
+        generation: Int
+    ) {
         guard isLive(generation) else { return }
         revealed = true
         finished = true
         progress = 1
+        hasProvisionalNavigation = false
+        if let url { committedURL = url }
+        if let initialURL { committedInitialURL = initialURL }
     }
 
     /// Inspects the first main-frame response of a launch for
@@ -187,7 +275,34 @@ public struct AppContentLoadState: Equatable, Sendable {
         awaitingLaunchResponse = false
         guard let error = AppContentLaunchError(headerValue: headerValue) else { return nil }
         phase = .failed(.launchError(error))
+        hasProvisionalNavigation = false
         return error
+    }
+
+    /// Evaluates an allowed main-frame response before WebKit commits it:
+    /// 1. Reads `atum-launch-error` on the first launch response only.
+    /// 2. Converts terminal non-committing responses (`204`, `205`, or an
+    ///    unrenderable MIME type) into `.loadFailed` when no document has been
+    ///    revealed yet, so the sheet never stays blank behind the ground.
+    public mutating func consumeMainFrameResponse(
+        statusCode: Int?,
+        canShowMIMEType: Bool,
+        launchErrorHeader: String?,
+        generation: Int
+    ) -> AppContentLoadFailure? {
+        guard isLive(generation) else { return nil }
+        if let launchError = consumeLaunchResponse(headerValue: launchErrorHeader, generation: generation) {
+            return .launchError(launchError)
+        }
+        if !revealed, AppContentLoadFailure.isUnrenderableMainFrameResponse(
+            statusCode: statusCode,
+            canShowMIMEType: canShowMIMEType
+        ) {
+            phase = .failed(.loadFailed)
+            hasProvisionalNavigation = false
+            return .loadFailed
+        }
+        return nil
     }
 
     /// A failure for `generation`. Returns true when the phase changed.
@@ -197,8 +312,9 @@ public struct AppContentLoadState: Equatable, Sendable {
         switch phase {
         case .minting, .loading:
             phase = .failed(failure)
+            hasProvisionalNavigation = false
             return true
-        case .failed:
+        case .failed, .closed:
             return false
         }
     }
@@ -208,7 +324,7 @@ public struct AppContentLoadState: Equatable, Sendable {
         switch phase {
         case .minting: true
         case .loading: !finished
-        case .failed: false
+        case .failed, .closed: false
         }
     }
 
@@ -218,7 +334,7 @@ public struct AppContentLoadState: Equatable, Sendable {
         switch phase {
         case .minting: true
         case .loading: progress <= 0
-        case .failed: false
+        case .failed, .closed: false
         }
     }
 
@@ -238,6 +354,10 @@ public struct AppContentLoadState: Equatable, Sendable {
         revealed = false
         finished = false
         self.awaitingLaunchResponse = awaitingLaunchResponse
+        hasProvisionalNavigation = false
+        committedURL = nil
+        committedInitialURL = nil
+        committedRequestIsGET = false
         return generation
     }
 }
@@ -245,7 +365,7 @@ public struct AppContentLoadState: Equatable, Sendable {
 /// Which recovery the sheet may run. Never `WKWebView.reload()` on a
 /// one-time launch-code URL (master spec §1 item 3).
 public enum AppContentRecovery: Equatable, Sendable {
-    /// `WKWebView.reload()` on the current, replay-safe document.
+    /// `WKWebView.reload()` on the current, replay-safe committed document.
     case reloadInPlace
     /// A fresh signed launch (new mint) in a brand-new web view.
     case relaunch
@@ -254,28 +374,50 @@ public enum AppContentRecovery: Equatable, Sendable {
     /// Nothing safe to retry: close the sheet.
     case close
 
-    /// The `⋯` menu's Reload. Nil when no reload is offered (held, minting,
-    /// or nothing replay-safe to load).
+    /// Resolves Reload against the live session state. Nil when no reload is
+    /// offered (closed, held, minting, or nothing replay-safe to load).
     ///
-    /// - Parameters:
-    ///   - currentURL: `WKWebView.url` of the live document.
-    ///   - launchURL: The one-time signed launch URL of this session, if any.
-    ///   - initialURL: The caller's static entry (nil for launches).
-    ///   - canRelaunch: A fresh signed launch closure exists.
-    ///   - phase: The current load phase.
-    ///   - isHeld: The A4-S0 policy hold is showing.
-    public static func reload(currentURL: URL?, launchURL: URL?, initialURL: URL?,
-                              canRelaunch: Bool, phase: AppContentLoadState.Phase,
-                              isHeld: Bool) -> AppContentRecovery? {
+    /// In-place `WKWebView.reload()` is allowed ONLY when the request WebKit
+    /// would actually replay is proven safe:
+    /// - A main-frame GET document has committed (`hasCommittedDocument`),
+    /// - No provisional navigation is in flight (`!hasProvisionalNavigation`),
+    /// - The committed URL (`committedURL`), its original request URL when
+    ///   known (`committedInitialURL`), and the live `WKWebView.url`
+    ///   (`currentURL`) are all replay-safe, and `currentURL` still matches
+    ///   `committedURL` (same document ignoring fragment).
+    /// Whenever any of those cannot be proven, Reload falls back to a fresh
+    /// launch (or replay-safe reopen / nil) instead of replaying a committed
+    /// one-time launch request.
+    public static func reload(
+        committedURL: URL?,
+        committedInitialURL: URL? = nil,
+        currentURL: URL?,
+        launchURL: URL?,
+        initialURL: URL?,
+        canRelaunch: Bool,
+        phase: AppContentLoadState.Phase,
+        isHeld: Bool,
+        hasCommittedDocument: Bool = true,
+        hasProvisionalNavigation: Bool = false,
+        committedRequestIsGET: Bool = true
+    ) -> AppContentRecovery? {
         guard !isHeld else { return nil }
         switch phase {
-        case .minting:
+        case .minting, .closed:
             return nil
         case .failed:
             let action = retry(canRelaunch: canRelaunch, initialURL: initialURL)
             return action == .close ? nil : action
         case .loading:
-            if let currentURL, isReloadInPlaceSafe(currentURL: currentURL, launchURL: launchURL) {
+            if hasCommittedDocument,
+               !hasProvisionalNavigation,
+               committedRequestIsGET,
+               let committedURL,
+               let currentURL,
+               sameDocument(currentURL, committedURL),
+               isReloadInPlaceSafe(currentURL: committedURL, launchURL: launchURL),
+               isReloadInPlaceSafe(currentURL: currentURL, launchURL: launchURL),
+               committedInitialURL.map({ isReloadInPlaceSafe(currentURL: $0, launchURL: launchURL) }) ?? true {
                 return .reloadInPlace
             }
             let action = retry(canRelaunch: canRelaunch, initialURL: initialURL)

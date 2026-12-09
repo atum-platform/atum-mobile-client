@@ -133,6 +133,7 @@ struct ChatPanelHost: View {
                     accessibilityPrefix: "info.app.page",
                     mint: appPanel.launch
                 ),
+                isPresented: appSheet?.id == route.id,
                 close: { appSheet = nil }
             )
             .presentationDetents([.large])

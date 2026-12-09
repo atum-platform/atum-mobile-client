@@ -149,6 +149,7 @@ struct AppContentLaunch: Sendable {
 }
 
 private struct AppContentWebViewKey: Hashable {
+    let presentationID: UUID
     let generation: Int
     let sessionID: Int
 }
@@ -156,7 +157,7 @@ private struct AppContentWebViewKey: Hashable {
 @MainActor
 @Observable
 private final class AppContentBrowserSession {
-    /// The A4-S0 enforcement policy of the live launch; nil while minting.
+    /// The A4-S0 enforcement policy of the live launch; nil while minting or closed.
     var policy: AppContentBrowserPolicy? = nil
     var load: AppContentLoadState
     var routeID: String? = nil
@@ -165,6 +166,7 @@ private final class AppContentBrowserSession {
     var canGoForward = false
     var currentURL: URL? = nil
 
+    let presentationID = UUID()
     let launch: AppContentLaunch?
     @ObservationIgnored private(set) var initialURL: URL?
     @ObservationIgnored private var allowsDirectReturn: Bool
@@ -193,26 +195,63 @@ private final class AppContentBrowserSession {
         load = .minting()
     }
 
-    var isHeld: Bool { policy?.isHeld == true }
+    var isClosed: Bool { load.isClosed }
+    var isHeld: Bool { !isClosed && policy?.isHeld == true }
 
     /// The live web view's identity: a new launch, reopen or hold return is
-    /// always a brand-new non-persistent `WKWebView`.
+    /// always a brand-new non-persistent `WKWebView`, tied to this presentation.
     var webViewKey: AppContentWebViewKey? {
-        guard load.phase == .loading, let policy,
+        guard !isClosed, load.phase == .loading, let policy,
               case let .active(sessionID) = policy.state else { return nil }
-        return AppContentWebViewKey(generation: load.generation, sessionID: sessionID)
+        return AppContentWebViewKey(presentationID: presentationID,
+                                    generation: load.generation,
+                                    sessionID: sessionID)
     }
 
     var displayTitle: String {
-        if isHeld || load.failure != nil { return "" }
+        if isClosed || isHeld || load.failure != nil { return "" }
         if !title.isEmpty { return title }
         guard let launch, let routeID else { return "" }
         return launch.pages.first { $0.id == routeID }?.title ?? ""
     }
 
-    var reloadAction: AppContentRecovery? {
-        AppContentRecovery.reload(currentURL: currentURL, launchURL: launchURL, initialURL: initialURL,
-                                  canRelaunch: launch != nil, phase: load.phase, isHeld: isHeld)
+    var canOfferReload: Bool {
+        resolveReload(useLiveWebView: false) != nil
+    }
+
+    private func resolveReload(useLiveWebView: Bool) -> AppContentRecovery? {
+        let committedURL: URL?
+        let committedInitialURL: URL?
+        let liveURL: URL?
+        if useLiveWebView {
+            if let webView {
+                let item = webView.backForwardList.currentItem
+                committedURL = item?.url
+                committedInitialURL = item?.initialURL
+                liveURL = webView.url
+            } else {
+                committedURL = nil
+                committedInitialURL = nil
+                liveURL = nil
+            }
+        } else {
+            committedURL = load.committedURL
+            committedInitialURL = load.committedInitialURL
+            liveURL = currentURL
+        }
+        return AppContentRecovery.reload(
+            committedURL: committedURL,
+            committedInitialURL: committedInitialURL,
+            currentURL: liveURL,
+            launchURL: launchURL,
+            initialURL: initialURL,
+            canRelaunch: launch != nil,
+            phase: load.phase,
+            isHeld: isHeld,
+            hasCommittedDocument: load.revealed,
+            hasProvisionalNavigation: load.hasProvisionalNavigation,
+            committedRequestIsGET: load.committedRequestIsGET
+        )
     }
 
     var retryAction: AppContentRecovery {
@@ -222,11 +261,11 @@ private final class AppContentBrowserSession {
     /// The hold's explicit return: a fresh signed launch when the sheet can
     /// mint one, else A4-S0's fresh known-allowed static entry.
     var canReturnFromHold: Bool {
-        launch != nil || policy?.canReturnToInitialEntry == true
+        !isClosed && (launch != nil || policy?.canReturnToInitialEntry == true)
     }
 
     func start() {
-        guard !started else { return }
+        guard !started, !isClosed else { return }
         started = true
         if launch != nil {
             mint(generation: load.generation)
@@ -236,7 +275,7 @@ private final class AppContentBrowserSession {
     }
 
     func reset(for newURL: URL, allowsDirectReturn: Bool) {
-        guard launch == nil else { return }
+        guard !isClosed, launch == nil else { return }
         mintTask?.cancel()
         resetChrome()
         initialURL = newURL
@@ -251,7 +290,7 @@ private final class AppContentBrowserSession {
     /// A fresh signed launch (new mint, brand-new web view) of `routeID`, or
     /// of the current route.
     func relaunch(routeID newRouteID: String? = nil) {
-        guard launch != nil else { return }
+        guard !isClosed, launch != nil else { return }
         if let newRouteID { routeID = newRouteID }
         resetChrome()
         policy = nil
@@ -260,10 +299,18 @@ private final class AppContentBrowserSession {
         mint(generation: load.beginMint())
     }
 
+    /// Resolves Reload against the live session and `WKWebView` at tap time,
+    /// never relying on a decision captured when the menu opened.
+    func reload(close: () -> Void) {
+        guard !isClosed, let recovery = resolveReload(useLiveWebView: true) else { return }
+        perform(recovery, close: close)
+    }
+
     func perform(_ recovery: AppContentRecovery, close: () -> Void) {
+        guard !isClosed else { return }
         switch recovery {
         case .reloadInPlace:
-            // Only on a replay-safe live document (`AppContentRecovery`).
+            // Only on a replay-safe committed GET document (`AppContentRecovery`).
             webView?.reload()
         case .relaunch:
             relaunch()
@@ -275,6 +322,7 @@ private final class AppContentBrowserSession {
     }
 
     func returnFromHold() {
+        guard !isClosed else { return }
         if launch != nil {
             relaunch()
         } else if policy?.canReturnToInitialEntry == true {
@@ -286,18 +334,40 @@ private final class AppContentBrowserSession {
     }
 
     func goBack() {
-        guard !isHeld, webViewKey != nil else { return }
+        guard !isClosed, !isHeld, webViewKey != nil else { return }
         webView?.goBack()
     }
 
     func goForward() {
-        guard !isHeld, webViewKey != nil else { return }
+        guard !isClosed, !isHeld, webViewKey != nil else { return }
         webView?.goForward()
     }
 
-    func cancel() {
+    /// Synchronously invalidates this presentation when dismissal begins so no
+    /// in-flight mint or departing web view can install content or mutate state.
+    func close() {
+        guard !isClosed else { return }
         mintTask?.cancel()
         mintTask = nil
+        load.close()
+        policy = nil
+        launchURL = nil
+        if let view = webView {
+            view.stopLoading()
+            view.isHidden = true
+            view.isUserInteractionEnabled = false
+            view.accessibilityElementsHidden = true
+            view.navigationDelegate = nil
+            view.uiDelegate = nil
+            let controller = view.configuration.userContentController
+            controller.removeScriptMessageHandler(forName: AppContentBrowserPolicy.cooperativeHandlerName)
+            controller.removeAllUserScripts()
+            view.configuration.websiteDataStore.removeData(
+                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                modifiedSince: .distantPast
+            ) {}
+        }
+        resetChrome()
     }
 
     func logInitialHoldIfNeeded() {
@@ -315,7 +385,7 @@ private final class AppContentBrowserSession {
     }
 
     private func reopenInitial() {
-        guard launch == nil, let initialURL else { return }
+        guard !isClosed, launch == nil, let initialURL else { return }
         resetChrome()
         policy = AppContentBrowserPolicy(initialURL: initialURL, allowsDirectReturn: allowsDirectReturn)
         load.beginLoad(isLaunch: true)
@@ -324,12 +394,17 @@ private final class AppContentBrowserSession {
     }
 
     private func mint(generation: Int) {
-        guard let launch, let routeID else { return }
+        guard !isClosed, let launch, let routeID else { return }
+        let presentationID = self.presentationID
         mintTask?.cancel()
         mintTask = Task { [weak self] in
             let url = await launch.mint(routeID)
-            guard let self, !Task.isCancelled,
-                  self.load.generation == generation, self.load.phase == .minting else { return }
+            guard let self,
+                  !self.isClosed,
+                  self.presentationID == presentationID,
+                  !Task.isCancelled,
+                  self.load.generation == generation,
+                  self.load.phase == .minting else { return }
             if let url {
                 self.launchURL = url
                 self.policy = AppContentBrowserPolicy(initialURL: url)
@@ -377,6 +452,7 @@ struct AppContentBrowser: View {
     let url: URL?
     let design: LiveDesign
     let allowsDirectReturn: Bool
+    let isPresented: Bool
     let close: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -388,11 +464,13 @@ struct AppContentBrowser: View {
         url: URL,
         design: LiveDesign,
         allowsDirectReturn: Bool = false,
+        isPresented: Bool = true,
         close: @escaping () -> Void
     ) {
         self.url = url
         self.design = design
         self.allowsDirectReturn = allowsDirectReturn
+        self.isPresented = isPresented
         self.close = close
         _session = State(
             initialValue: AppContentBrowserSession(
@@ -403,12 +481,23 @@ struct AppContentBrowser: View {
     }
 
     /// A4-S1I: presented at once; the sheet mints the signed launch itself.
-    init(design: LiveDesign, launch: AppContentLaunch, close: @escaping () -> Void) {
+    init(
+        design: LiveDesign,
+        launch: AppContentLaunch,
+        isPresented: Bool = true,
+        close: @escaping () -> Void
+    ) {
         url = nil
         self.design = design
         allowsDirectReturn = false
+        self.isPresented = isPresented
         self.close = close
         _session = State(initialValue: AppContentBrowserSession(launch: launch))
+    }
+
+    private func dismissSheet() {
+        session.close()
+        close()
     }
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -460,7 +549,10 @@ struct AppContentBrowser: View {
         }
         .atumDesign(design)
         .task { session.start() }
-        .onDisappear { session.cancel() }
+        .onChange(of: isPresented) { _, presented in
+            if !presented { session.close() }
+        }
+        .onDisappear { session.close() }
         .onChange(of: url) { _, newURL in
             guard let newURL else { return }
             session.reset(for: newURL, allowsDirectReturn: allowsDirectReturn)
@@ -470,7 +562,7 @@ struct AppContentBrowser: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarLeading) {
-            Button(action: close) {
+            Button(action: dismissSheet) {
                 atum.barIcon(.close)
             }
             .keyboardShortcut(.cancelAction)
@@ -506,7 +598,7 @@ struct AppContentBrowser: View {
     }
 
     private var hasMenuItems: Bool {
-        !otherPages.isEmpty || showsForward || session.reloadAction != nil
+        !otherPages.isEmpty || showsForward || session.canOfferReload
     }
 
     @ViewBuilder private var menuItems: some View {
@@ -523,9 +615,9 @@ struct AppContentBrowser: View {
             Button(design.text(AppContentBrowserCopy.forward)) { session.goForward() }
                 .accessibilityIdentifier("app-content.forward")
         }
-        if let reload = session.reloadAction {
+        if session.canOfferReload {
             Button(design.text(AppContentBrowserCopy.reload)) {
-                session.perform(reload, close: close)
+                session.reload(close: dismissSheet)
             }
             .accessibilityIdentifier("app-content.reload")
         }
@@ -539,12 +631,12 @@ struct AppContentBrowser: View {
             title: design.text(AppContentBrowserCopy.failed)
         ) {
             if retry == .close {
-                Button(design.text(AppContentBrowserCopy.close), action: close)
+                Button(design.text(AppContentBrowserCopy.close), action: dismissSheet)
                     .buttonStyle(.atumPlain)
                     .accessibilityIdentifier(accessibilityPrefix + ".retry")
             } else {
                 Button(design.text(AppContentBrowserCopy.retry)) {
-                    session.perform(retry, close: close)
+                    session.perform(retry, close: dismissSheet)
                 }
                 .buttonStyle(.atumPlain)
                 .accessibilityIdentifier(accessibilityPrefix + ".retry")
@@ -588,7 +680,7 @@ struct AppContentBrowser: View {
             .buttonStyle(.atumSecondary)
             .accessibilityIdentifier("app-content.hold.return")
         }
-        Button(design.text(AppContentBrowserCopy.close), action: close)
+        Button(design.text(AppContentBrowserCopy.close), action: dismissSheet)
             .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .regular))
             .accessibilityIdentifier("app-content.hold.close")
     }
@@ -648,7 +740,10 @@ private struct AppContentWebView: UIViewRepresentable {
     let ground: UIColor
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(session: session, sessionID: key.sessionID, generation: key.generation)
+        Coordinator(session: session,
+                    presentationID: key.presentationID,
+                    sessionID: key.sessionID,
+                    generation: key.generation)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -674,10 +769,20 @@ private struct AppContentWebView: UIViewRepresentable {
         view.isOpaque = true
         view.backgroundColor = ground
         view.scrollView.backgroundColor = ground
-        view.navigationDelegate = context.coordinator
-        view.uiDelegate = context.coordinator
         view.allowsLinkPreview = false
         view.allowsBackForwardNavigationGestures = true
+
+        guard !session.isClosed,
+              session.presentationID == key.presentationID,
+              session.load.generation == key.generation else {
+            view.isHidden = true
+            view.isUserInteractionEnabled = false
+            view.accessibilityElementsHidden = true
+            return view
+        }
+
+        view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
         context.coordinator.attach(to: view)
 
         if LinkPolicy.appContentDecision(
@@ -696,7 +801,9 @@ private struct AppContentWebView: UIViewRepresentable {
             let targetURL = self.url
             let activeKey = self.key
             Task { @MainActor in
-                guard session.load.generation == activeKey.generation else { return }
+                guard !session.isClosed,
+                      session.presentationID == activeKey.presentationID,
+                      session.load.generation == activeKey.generation else { return }
                 if case let .holdTopLevel(newlyHeld)? = session.policy?.evaluateNavigationAction(
                     url: targetURL,
                     isMainFrame: true,
@@ -732,29 +839,51 @@ private struct AppContentWebView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         private let session: AppContentBrowserSession
+        private let presentationID: UUID
         private let sessionID: Int
         private let generation: Int
         private weak var webView: WKWebView?
+        private var hasBeenInWindow = false
+        private var pendingMainFrameIsGET = true
         private var urlObservation: NSKeyValueObservation?
         private var chromeObservations: [NSKeyValueObservation] = []
 
-        init(session: AppContentBrowserSession, sessionID: Int, generation: Int) {
+        init(session: AppContentBrowserSession, presentationID: UUID, sessionID: Int, generation: Int) {
             self.session = session
+            self.presentationID = presentationID
             self.sessionID = sessionID
             self.generation = generation
         }
 
-        /// This coordinator's web view is the session's live one. Events from
-        /// a discarded web view (an earlier launch, reopen or hold return)
-        /// never touch the current policy or load state.
-        private var isCurrent: Bool {
-            session.load.generation == generation
-                && session.policy?.state == .active(sessionID: sessionID)
+        /// This coordinator's web view is the live one for this presentation.
+        /// Events from a departing, detached or discarded web view never touch
+        /// the current policy or load state.
+        private func isCurrent(for view: WKWebView? = nil) -> Bool {
+            guard !session.isClosed,
+                  session.presentationID == presentationID,
+                  session.load.generation == generation,
+                  session.policy?.state == .active(sessionID: sessionID),
+                  let attached = webView,
+                  session.webView === attached else {
+                return false
+            }
+            if let view, view !== attached {
+                return false
+            }
+            if attached.window != nil {
+                hasBeenInWindow = true
+            } else if hasBeenInWindow {
+                return false
+            }
+            return true
         }
 
         func attach(to view: WKWebView) {
             webView = view
             session.webView = view
+            if view.window != nil {
+                hasBeenInWindow = true
+            }
             urlObservation?.invalidate()
             urlObservation = view.observe(\.url, options: [.new]) { [weak self] _, change in
                 let observedURL: URL? = change.newValue ?? nil
@@ -793,7 +922,7 @@ private struct AppContentWebView: UIViewRepresentable {
         /// Mirrors WebKit's live chrome state (progress, title, Back/Forward,
         /// URL) into the session for the bar and the `⋯` menu.
         func syncChrome() {
-            guard isCurrent, let webView else { return }
+            guard isCurrent(), let webView else { return }
             session.load.observeProgress(webView.estimatedProgress, generation: generation)
             session.title = webView.title ?? ""
             session.canGoBack = webView.canGoBack
@@ -866,7 +995,7 @@ private struct AppContentWebView: UIViewRepresentable {
         /// frames).
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard isCurrent else {
+            guard isCurrent(for: webView) else {
                 discardStale(webView)
                 return .cancel
             }
@@ -877,6 +1006,10 @@ private struct AppContentWebView: UIViewRepresentable {
                 sessionID: sessionID
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
+                if isMainFrame {
+                    pendingMainFrameIsGET = (navigationAction.request.httpMethod?.uppercased() ?? "GET") == "GET"
+                    session.load.beginProvisionalNavigation(generation: generation)
+                }
                 return .allow
             case .blockSubframe:
                 LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
@@ -887,13 +1020,22 @@ private struct AppContentWebView: UIViewRepresentable {
             }
         }
 
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            guard isCurrent(for: webView) else {
+                discardStale(webView)
+                return
+            }
+            session.load.beginProvisionalNavigation(generation: generation)
+        }
+
         /// Layer 2: validate the final response URL before commit so server
         /// redirects cannot bypass Layer 1 preflight. A4-S1I: then read the
         /// launch's `atum-launch-error` landing header (first main-frame
-        /// response only, as desktop does) into the native failure notice.
+        /// response only, as desktop does) and reject terminal non-committing
+        /// responses (`204`, `205`, unrenderable MIME type) into native Retry.
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-            guard isCurrent else {
+            guard isCurrent(for: webView) else {
                 discardStale(webView)
                 return .cancel
             }
@@ -904,10 +1046,27 @@ private struct AppContentWebView: UIViewRepresentable {
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 guard navigationResponse.isForMainFrame else { return .allow }
-                let landing = (navigationResponse.response as? HTTPURLResponse)?
-                    .value(forHTTPHeaderField: AppContentLaunchError.headerName)
-                if session.load.consumeLaunchResponse(headerValue: landing, generation: generation) != nil {
-                    discardForFailure(webView, outcome: "launch_error")
+                let httpResponse = navigationResponse.response as? HTTPURLResponse
+                let landing = httpResponse?.value(forHTTPHeaderField: AppContentLaunchError.headerName)
+                if let failure = session.load.consumeMainFrameResponse(
+                    statusCode: httpResponse?.statusCode,
+                    canShowMIMEType: navigationResponse.canShowMIMEType,
+                    launchErrorHeader: landing,
+                    generation: generation
+                ) {
+                    let outcome: String = switch failure {
+                    case .launchError: "launch_error"
+                    case .offline: "offline"
+                    default: "load_failed"
+                    }
+                    discardForFailure(webView, outcome: outcome)
+                    return .cancel
+                }
+                if AppContentLoadFailure.isUnrenderableMainFrameResponse(
+                    statusCode: httpResponse?.statusCode,
+                    canShowMIMEType: navigationResponse.canShowMIMEType
+                ) {
+                    session.load.didCancelProvisionalNavigation(generation: generation)
                     return .cancel
                 }
                 return .allow
@@ -922,15 +1081,26 @@ private struct AppContentWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             handleObservedURL(webView.url)
-            guard isCurrent else { return }
-            session.load.committed(generation: generation)
+            guard isCurrent(for: webView) else { return }
+            let committedItem = webView.backForwardList.currentItem
+            session.load.committed(
+                url: committedItem?.url ?? webView.url,
+                initialURL: committedItem?.initialURL,
+                isGET: pendingMainFrameIsGET,
+                generation: generation
+            )
             syncChrome()
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             handleObservedURL(webView.url)
-            guard isCurrent else { return }
-            session.load.didFinish(generation: generation)
+            guard isCurrent(for: webView) else { return }
+            let committedItem = webView.backForwardList.currentItem
+            session.load.didFinish(
+                url: committedItem?.url ?? webView.url,
+                initialURL: committedItem?.initialURL,
+                generation: generation
+            )
             syncChrome()
         }
 
@@ -946,15 +1116,24 @@ private struct AppContentWebView: UIViewRepresentable {
         /// A4-S1I: WebKit's renderer died. Discard the web view and offer one
         /// fresh launch; never reload the launch-code URL.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard isCurrent,
+            guard isCurrent(for: webView),
                   session.load.fail(.contentProcessTerminated, generation: generation) else { return }
             discardForFailure(webView, outcome: "content_process_terminated")
         }
 
         private func fail(_ webView: WKWebView, error: Error) {
-            guard isCurrent else { return }
+            guard isCurrent(for: webView) else {
+                discardStale(webView)
+                return
+            }
+            session.load.didCancelProvisionalNavigation(generation: generation)
             let nsError = error as NSError
-            guard let failure = AppContentLoadFailure.classify(domain: nsError.domain, code: nsError.code),
+            guard let failure = AppContentLoadFailure.classify(
+                domain: nsError.domain,
+                code: nsError.code,
+                isHeld: session.isHeld,
+                hasCommittedDocument: session.load.revealed
+            ),
                   session.load.fail(failure, generation: generation) else { return }
             discardForFailure(webView, outcome: failure.isOffline ? "offline" : "load_failed")
         }
@@ -963,7 +1142,7 @@ private struct AppContentWebView: UIViewRepresentable {
         /// exact same top-level policy; nothing leaves for Safari.
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            guard isCurrent else {
+            guard isCurrent(for: webView) else {
                 discardStale(webView)
                 return nil
             }
@@ -986,7 +1165,7 @@ private struct AppContentWebView: UIViewRepresentable {
         /// Layer 3: authoritative `WKWebView.url` KVO re-validation for SPA
         /// `history.pushState` / `replaceState` and `location.hash` changes.
         func handleObservedURL(_ observedURL: URL?) {
-            guard session.load.generation == generation else {
+            guard isCurrent() else {
                 if let webView { discardStale(webView) }
                 return
             }
@@ -1012,7 +1191,7 @@ private struct AppContentWebView: UIViewRepresentable {
         /// main frame. Never grants permission; only triggers native policy
         /// enforcement early.
         func handleCooperativeScriptMessage(_ message: WKScriptMessage) {
-            guard session.load.generation == generation else {
+            guard isCurrent() else {
                 if let webView { discardStale(webView) }
                 return
             }
