@@ -63,9 +63,6 @@ public enum PhoneModelPickerCatalog {
         public let isUnavailable: Bool
         /// The row cannot be tapped (unavailable, read-only, or not named yet).
         public let isDisabled: Bool
-        /// An announced model that is not served yet ("Coming soon"). SMALL1:
-        /// never listed (`listed(_:)`).
-        public let isComingSoon: Bool
         /// The account's own saved choice, even while its plan cannot run it.
         public let isSavedChoice: Bool
 
@@ -83,7 +80,6 @@ public enum PhoneModelPickerCatalog {
             isApplied = row.selected
             isUnavailable = row.unavailable != nil && !row.selected
             isDisabled = row.namePending || (!row.selectable && !row.selected)
-            isComingSoon = row.model == ManagedModelLineup.announcedID || row.tagline == .flagship
             isSavedChoice = row.selected || row.isSavedChoice
         }
 
@@ -104,7 +100,6 @@ public enum PhoneModelPickerCatalog {
             isApplied = row.selected
             isUnavailable = !row.selectable && !row.selected
             isDisabled = !row.selectable && !row.selected
-            isComingSoon = false
             // A saved model omitted by the catalog stays visible. Catalogued
             // models whose Macs are off have their own availability rule.
             isSavedChoice = row.selected || (!row.selectable && !row.macsOff)
@@ -134,14 +129,15 @@ public enum PhoneModelPickerCatalog {
     // MARK: Search, favorites, visibility
 
     /// SMALL1 (coordinator decision, 1 Dec 2026; App Store 2.1/2.3): the
-    /// picker lists only models a person can choose. An announced model
-    /// ("Coming soon") and a model marked unavailable are not listed, for
-    /// every account. Keep the saved choice and Work models temporarily
-    /// waiting for their Macs, so the picker can explain their live state.
+    /// picker lists only models a person can choose. A model marked
+    /// unavailable is not listed, for every account. (ASC 2.5.19, 1.0.12: the
+    /// projection carries no announced, not-yet-served model at all.) Keep the
+    /// saved choice and Work models temporarily waiting for their Macs, so the
+    /// picker can explain their live state.
     public static func listed(_ entries: [Entry]) -> [Entry] {
         entries.filter { entry in
             if case let .work(row) = entry.payload, row.macsOff { return true }
-            return !entry.isComingSoon && (!entry.isUnavailable || entry.isSavedChoice)
+            return !entry.isUnavailable || entry.isSavedChoice
         }
     }
 

@@ -1,5 +1,16 @@
 # REL-B1: hide gated and unavailable placeholders (iPhone)
 
+> **The rule, stated honestly (ASC 2.5.19 remediation, 9 Dec 2026,
+> `REQ-ASC-2519-REJECT-01`).** An account without the entitlement (`/me`
+> `betaFeatures`) gets **no placeholder UI** for a gated feature. The App
+> Review account **has** the entitlement and reviews every gated feature; the
+> Notes for Review name each one and where it is
+> (`docs/release/app-review-1.0.12.md`). Nothing here hides a feature from
+> App Review. In 1.0.12 the two "Coming soon" surfaces this plan left visible
+> to entitled accounts are gone for everyone: the empty Assistants shelf (row
+> 6) and the model picker's announced row (row 14). See "1.0.12 update" at the
+> end.
+
 Branch `feat/rel-b1-hide-placeholders`, based on the r17 integration
 `origin/feat/r17-integration` (release PR #129, which already includes APPS-CS
 `271e210c`).
@@ -125,7 +136,8 @@ layout changed for any surface that stays.
   opened. Owned items, pets and apps are unchanged. A catalog left with
   nothing shows the existing empty state.
 - **Empty Assistants shelf (6):** drawn only with beta features. Beta accounts
-  are unchanged.
+  are unchanged. *Superseded in 1.0.12: the shelf is deleted for every
+  account (see "1.0.12 update").*
 - **Ready to hire (8):** `StoreBetaGate.hireShelf` returns no listings without
   beta. The sheet is then the make-your-own form, exactly as for an account
   with no listings. The non-beta "Coming soon" button branch is removed.
@@ -147,7 +159,9 @@ layout changed for any surface that stays.
   desktop's line-up announcement and shows to beta accounts too. Hiding it
   changes the model picker for everyone, which lane rules and "beta keeps what
   it sees" keep out of this lane. **Owner decision needed** before 1.0: it is
-  the one remaining "Coming soon" a reviewer can see.
+  the one remaining "Coming soon" a reviewer can see. *Resolved: SMALL1
+  (1 Dec) stopped listing it; 1.0.12 removes the row from the projection
+  entirely (see "1.0.12 update").*
 - **15 (Memory "Not available yet"):** part of the memory disclosure row
   (audit B2's privacy surface), not a feature entry point. Changing it belongs
   with B2's consent work.
@@ -216,3 +230,31 @@ The changed UI test classes run in `ui-tests.yml` on the pull request:
   the deleted Team Space page and the `barOrder` helper. The bar's scroll-edge
   comment block is untouched.
 - Lane SRCH1 (Chats search): no shared files.
+
+## 1.0.12 update (ASC 2.5.19, 9 Dec 2026)
+
+Branch `fix/v1012-asc-2519-slice-b` (Slice B of `REQ-ASC-2519-REJECT-01`).
+The rejection was Guideline 2.5.19 ("hidden, dormant, or undocumented
+features"). The gate itself is kept for 1.0.12 (option D in the remediation
+plan): it is an account entitlement, the review account is enrolled, and the
+notes describe every gated feature. What changed:
+
+- **Row 6, empty Assistants shelf:** `assistantsSoonSection` and its
+  `store.assistants.soon` identifier are deleted from
+  `ios/App/Store/StoreScreen.swift`. An empty Assistants shelf is not drawn for
+  any account. In 1.0.12 no account has assistant listings (Platform P-4), so
+  an entitled reviewer would otherwise have seen "Coming soon" here.
+- **Row 14, model picker announced row:** `ManagedModelLineup.announcedID`,
+  `Tagline.flagship`, `PhonePickerCopyKey.taglineFlagship` (and its pending
+  strings) and `PhoneModelPickerCatalog.Entry.isComingSoon` are deleted. The
+  projection's `lineupRows` lists only the served aliases (and a separately
+  named saved alias), so the row is no longer in the binary, not just filtered.
+- **Wording:** this plan, `docs/ports/r16-beta-gates.md` and
+  `TeamSpaceBetaGate`'s doc comment now state the rule as above. No behaviour
+  of `betaFeatures` changed.
+
+Rows 12 and 13 (beta revoked mid-flow) are unchanged: they need an account
+whose entitlement is withdrawn during a hire or purchase, and hires are not
+offered in 1.0.12. Row 15 (Memory "Not available yet") is unchanged and is
+on the coordinator's acceptance walk (`docs/release/app-review-1.0.12.md` §4
+item 5).

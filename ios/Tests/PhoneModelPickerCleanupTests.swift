@@ -146,7 +146,7 @@ import XCTest
         XCTAssertEqual(ManagedModelName.name(alias: "nguyet-thuc", displayName: "Anything",
                                              providerModel: "openai/gpt-6.1-sol"), "GPT-6.1 Sol")
         let rows = PhoneModelPickerProjection.cloud(legacy)
-        XCTAssertEqual(rows.map(\.displayName), ["GPT-6 Luna", "GPT-6.1 Terra", "Sonnet 5.5"])
+        XCTAssertEqual(rows.map(\.displayName), ["GPT-6 Luna", "GPT-6.1 Terra"])
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: nil, destination: nil, offer: legacy)?.name, "GPT-6 Luna")
     }
 
@@ -239,10 +239,10 @@ import XCTest
     func testAtumRowsWithoutAnOfferHaveNoNameRatherThanABuiltInOne() throws {
         let rows = PhoneModelPickerProjection.conversation(offer: nil, destination: try destination(),
                                                            destinationID: cloud)
-        XCTAssertEqual(rows.map(\.model), ManagedModelLineup.servedAliases + [ManagedModelLineup.announcedID])
-        XCTAssertTrue(rows.dropLast().allSatisfy { $0.namePending && $0.displayName.isEmpty })
+        XCTAssertEqual(rows.map(\.model), ManagedModelLineup.servedAliases)
+        XCTAssertTrue(rows.allSatisfy { $0.namePending && $0.displayName.isEmpty })
         XCTAssertFalse(rows.contains(where: \.selectable))
-        XCTAssertEqual(rows.map(\.tagline), [.everyday, .hard, .flagship])
+        XCTAssertEqual(rows.map(\.tagline), [.everyday, .hard])
     }
 
     // MARK: The chip's first name (the r13 blip)

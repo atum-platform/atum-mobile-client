@@ -187,8 +187,6 @@ public enum ManagedModelLineup {
     public static let hardAlias = "nhat-thuc"
     /// The aliases the picker always lists, in the server's display order.
     public static let servedAliases = [defaultAlias, hardAlias]
-    /// A presentation-only row ID. The announcement never supplies a write route.
-    public static let announcedID = "announced-sonnet-5.5"
 
     public static func displayAlias(for alias: String) -> String {
         switch alias {
@@ -200,7 +198,7 @@ public enum ManagedModelLineup {
     /// The one-line description the desktop draws under the model's name. It
     /// says what the model is for; it never names a provider or a price.
     public enum Tagline: String, Equatable, Sendable {
-        case everyday, hard, flagship
+        case everyday, hard
     }
 
     public static func tagline(for alias: String) -> Tagline? {
