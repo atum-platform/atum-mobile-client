@@ -140,6 +140,11 @@ final class Router: RouterOpening {
     /// room is still being validated: the launch restore's hold.
     static let coldDeepLinkHold = chatRestoreHold(for: .launch)
 
+    /// How long a held notification whose room is not in the cached list yet
+    /// waits for the roster to sync (or a reconnect to settle). Past it, a
+    /// room still unknown is denied, so a revoked room never sticks.
+    static let pushRosterHold: Duration = .seconds(15)
+
     private(set) var selectedTab: Tab = .home
     /// REL-B1: Team Space is not a destination for an account without beta
     /// features (`TeamSpaceBetaGate.hidden`). The shells set it from the gate;
@@ -264,6 +269,8 @@ final class Router: RouterOpening {
     /// this is intentionally not a queue of stale intent.
     private(set) var pendingDeepLinkRoomID: String?
     private(set) var pendingDeepLinkIsCold = false
+    /// The held notification has waited `pushRosterHold` for the roster.
+    private(set) var pendingDeepLinkRosterHoldExpired = false
     private(set) var latestPushIntentRoomID: String?
     private(set) var pushIntentGeneration: UInt64 = 0
     private(set) var hasActivePresentation = false
@@ -344,10 +351,10 @@ final class Router: RouterOpening {
         onOpenApp(app)
     }
 
-    /// A notification for another or invalid room first establishes the safe
-    /// fallback required by S2: Home at its root with transient presentation
-    /// dismissed. A subsequently validated room replaces this root with one
-    /// chat push.
+    /// The safe fallback required by S2: Home at its root with transient
+    /// presentation dismissed, for a room that cannot open. A warm switch to
+    /// a room that can open uses `beginRoomSwitch` instead, so the opened
+    /// room replaces the current chat in one path write.
     func showHomeRoot() {
         claimNavigation()
         dismissPresentation()
@@ -365,6 +372,19 @@ final class Router: RouterOpening {
         selectedTab = .teamSpace
         teamSpacePath = NavigationPath()
         teamSpaceRoomID = nil
+    }
+
+    /// A warm switch to another room claims the route and selects `tab`
+    /// without popping its stack: the open chat stays on screen until the
+    /// opened room replaces it in one path write (`open`/`openTeamSpace`).
+    /// Popping first would race that write against the pop transition and
+    /// publish a nil room that closes the newly opened conversation.
+    func beginRoomSwitch(to tab: Tab) {
+        guard tab != .teamSpace || !hidesTeamSpace else { return }
+        claimNavigation()
+        dismissPresentation()
+        hasActivePresentation = false
+        selectedTab = tab
     }
 
     func receivePushIntent(roomID: String) {
@@ -413,6 +433,14 @@ final class Router: RouterOpening {
         claimNavigation()
         pendingDeepLinkRoomID = roomID
         pendingDeepLinkIsCold = cold
+        pendingDeepLinkRosterHoldExpired = false
+    }
+
+    /// The roster hold for `roomID` is over; a stale timer leaves a newer
+    /// notification alone. The caller validates again.
+    func expirePendingDeepLinkRosterHold(roomID: String) {
+        guard pendingDeepLinkRoomID == roomID else { return }
+        pendingDeepLinkRosterHoldExpired = true
     }
 
     /// Validates and consumes the one held notification intent.  When either
@@ -427,6 +455,7 @@ final class Router: RouterOpening {
         let wasCold = pendingDeepLinkIsCold
         pendingDeepLinkRoomID = nil
         pendingDeepLinkIsCold = false
+        pendingDeepLinkRosterHoldExpired = false
         guard result == .allow else { return false }
         if wasCold, let onValidatedColdRoom { onValidatedColdRoom(roomID) }
         else if let onValidatedRoom { onValidatedRoom(roomID) }
@@ -478,6 +507,7 @@ final class Router: RouterOpening {
         teamSpaceSettingsRequest = nil
         pendingDeepLinkRoomID = nil
         pendingDeepLinkIsCold = false
+        pendingDeepLinkRosterHoldExpired = false
         latestPushIntentRoomID = nil
         pushIntentGeneration &+= 1
     }

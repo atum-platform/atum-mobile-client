@@ -53,13 +53,26 @@ enum RoomPushDecision {
     /// the directory that could vouch for it has not finished. It stays held
     /// (never opens under Chats); the directory then routes it to Team Space
     /// or denies it.
+    ///
+    /// `rosterSettled`: the room list is the server's (synced, no reconnect
+    /// error) or the held notification's `Router.pushRosterHold` is over. A
+    /// room the cached list can already open is allowed at once; one it
+    /// cannot open stays held until then, since a stale snapshot on wake may
+    /// simply not have it yet.
     static func decide(canOpen: Bool,
                        destination: RoomRootDestination?,
-                       awaitsDirectory: Bool = false) -> Router.PendingRoomDecision {
+                       awaitsDirectory: Bool = false,
+                       rosterSettled: Bool = true) -> Router.PendingRoomDecision {
         if awaitsDirectory { return .pending }
-        guard canOpen else { return .deny }
+        guard canOpen else { return rosterSettled ? .deny : .pending }
         return destination == nil ? .pending : .allow
     }
+}
+
+/// A held notification's roster hold restarts for a new room or readiness.
+private struct PushRosterHoldKey: Equatable {
+    let roomID: String?
+    let ready: Bool
 }
 
 /// The inputs a pending last-chat restore reads; a change retries it.
@@ -430,12 +443,13 @@ private struct RootShell {
             // A newer request owns its own route and conversation.
             if ownsRoute() {
                 if let openedRoomID, model.conversation?.roomID == openedRoomID { model.closeConversation() }
-                if stagedCold { popRoot(requestedDestination) }
+                popRoot(requestedDestination)
             }
             return .superseded
         }
+        // A room that cannot open lands on its tab's root (S2), warm or cold.
         guard let openedRoomID else {
-            if stagedCold { popRoot(requestedDestination) }
+            popRoot(requestedDestination)
             return .failed
         }
 
@@ -452,6 +466,8 @@ private struct RootShell {
             return landOnHiddenTeamSpace()
         }
         if router.selectedTab != authoritativeDestination.tab {
+            // The requested tab kept its stack for the switch; it holds nothing now.
+            if !stagedCold { popRoot(requestedDestination) }
             prepareRoot(authoritativeDestination, roomID: openedRoomID, stagedCold: false)
         }
         if authoritativeDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: openedRoomID) }
@@ -469,8 +485,13 @@ private struct RootShell {
         }
         let alreadyStaged = openRoomID(for: authoritativeDestination) == openedRoomID
         if model.conversation?.roomID == openedRoomID { model.conversation?.openTrace?.markNavigation() }
-        open(openedRoomID, in: authoritativeDestination)
-        if clearsNotifications, !alreadyStaged {
+        // The opened room replaces the shown chat in one path write. A warm
+        // switch to the room its tab already shows only selects that tab (no
+        // re-push, no jump to latest); a cold-staged room completes through
+        // `open`, whose same-room path clears its notifications.
+        let keepsShownRoom = alreadyStaged && !stagedCold
+        if !keepsShownRoom { open(openedRoomID, in: authoritativeDestination) }
+        if clearsNotifications, !alreadyStaged || keepsShownRoom {
             await LivePushRouting.removeDeliveredNotifications(for: openedRoomID)
         }
         return .opened
@@ -507,9 +528,9 @@ private struct RootShell {
                              roomID: String,
                              stagedCold: Bool) {
         switch (destination, stagedCold) {
-        case (.personal, false): router.showHomeRoot()
+        case (.personal, false): router.beginRoomSwitch(to: .home)
         case (.personal, true): router.stageColdRoom(roomID: roomID)
-        case (.teamSpace, false): router.showTeamSpaceRoot()
+        case (.teamSpace, false): router.beginRoomSwitch(to: .teamSpace)
         case (.teamSpace, true): router.stageColdTeamSpaceRoom(roomID: roomID)
         }
     }
@@ -536,8 +557,14 @@ private struct RootShell {
     }
 
     func configureRouter() {
-        router.onValidatedRoom = { roomID in requestRoomOpen(roomID) }
+        // Only a validated notification calls these: it lands in its chat
+        // even if something was presented while it was held.
+        router.onValidatedRoom = { roomID in
+            dismissPresentationsForPushTap()
+            requestRoomOpen(roomID)
+        }
         router.onValidatedColdRoom = { roomID in
+            dismissPresentationsForPushTap()
             requestRoomOpen(roomID, stagedCold: true)
         }
         router.onOpenCurrentRoom = { roomID in
@@ -606,7 +633,16 @@ private struct RootShell {
         }
     }
 
+    /// A notification tap goes straight to its conversation: Settings, the
+    /// app and legal browsers, app onboarding, the continue-on-computer sheet
+    /// and the chat's own sheets close first, also for the room already open.
+    func dismissPresentationsForPushTap() {
+        AppRoot.dismissPresentationsForPushTap(router: router, model: model, legalLinks: legalLinks)
+        state.roomlessAppFallback = nil
+    }
+
     func handlePushRoomIntent(_ roomID: String) {
+        dismissPresentationsForPushTap()
         if router.activeRoomID == roomID {
             model.scrollConversationToLatest()
             Task { await LivePushRouting.removeDeliveredNotifications(for: roomID) }
@@ -651,7 +687,7 @@ private struct RootShell {
         }
         reconcileRoomClassification()
         guard let landing = router.takeWidgetLanding(action, roomID: target, decide: {
-            model.liveMatrix?.roomRosterProvenance == .synced ? pendingRoomDecision($0) : .deny
+            model.liveMatrix?.roomRosterProvenance == .synced ? pendingRoomDecision($0, rosterSettled: true) : .deny
         }) else { return }
 
         func focusComposer(roomID: String) {
@@ -681,11 +717,12 @@ private struct RootShell {
         }
     }
 
-    func pendingRoomDecision(_ roomID: String) -> Router.PendingRoomDecision {
+    func pendingRoomDecision(_ roomID: String, rosterSettled: Bool) -> Router.PendingRoomDecision {
         RoomPushDecision.decide(
             canOpen: model.canOpenPushedRoom(roomID),
             destination: roomDestination(for: roomID),
-            awaitsDirectory: model.companyWorkspace.awaitsConversationDirectory(roomID)
+            awaitsDirectory: model.companyWorkspace.awaitsConversationDirectory(roomID),
+            rosterSettled: rosterSettled
         )
     }
 
@@ -695,9 +732,10 @@ private struct RootShell {
         // (a cold notification can validate before the classification task
         // has run).
         if router.pendingDeepLinkRoomID != nil { reconcileRoomClassification() }
+        let rosterSettled = model.pushRosterSettled || router.pendingDeepLinkRosterHoldExpired
         router.validatePendingDeepLink(
             sessionAndRosterAreReady: model.pushRoutingReady
-        ) { pendingRoomDecision($0) }
+        ) { pendingRoomDecision($0, rosterSettled: rosterSettled) }
     }
 }
 
@@ -924,6 +962,17 @@ struct AppRoot: View {
             .onChange(of: model.pushRoutingReady) { _, _ in
                 shell.validatePendingPush()
                 routePendingWidget()
+            }
+            // A held notification for a room the cached list lacked routes
+            // once the roster syncs or a reconnect error clears.
+            .onChange(of: model.pushRosterSettled) { _, _ in shell.validatePendingPush() }
+            // ...or is denied once `pushRosterHold` passes without it.
+            .task(id: PushRosterHoldKey(roomID: router.pendingDeepLinkRoomID,
+                                        ready: model.pushRoutingReady)) {
+                guard let roomID = router.pendingDeepLinkRoomID, model.pushRoutingReady else { return }
+                do { try await Task.sleep(for: Router.pushRosterHold) } catch { return }
+                router.expirePendingDeepLinkRosterHold(roomID: roomID)
+                shell.validatePendingPush()
             }
             .onChange(of: model.captureSetupRequest, initial: true) { _, request in
                 router.presentCaptureSetup(request: request)
@@ -1186,6 +1235,19 @@ struct AppRoot: View {
                               founderRoomID: founderRoomID)
     }
 
+    /// The root presentations a notification tap closes (`RootShell`
+    /// adds its own continue-on-computer sheet). App onboarding is cancelled
+    /// only while its sheet is up. `dismissPresentation` asks the chat and
+    /// Home to close their own sheets.
+    static func dismissPresentationsForPushTap(router: Router, model: LiveAppModel,
+                                               legalLinks: ChatLinkRouter) {
+        router.dismissAccount()
+        if model.appContentPage != nil { model.dismissAppContent() }
+        if legalLinks.presented != nil { legalLinks.presented = nil }
+        if model.appOnboarding != nil { model.cancelAppOnboarding() }
+        router.dismissPresentation()
+    }
+
     static func acceptInviteAndRoute(
         roomID: String,
         router: Router,
@@ -1309,13 +1371,16 @@ private struct SignedInShell: View {
             .onChange(of: router.teamSpacePath.count) { _, count in
                 if count == 0 { router.didPopTeamSpaceRoom() }
             }
-            .onChange(of: router.homeRoomID) { _, roomID in
-                if roomID == nil, router.selectedTab == .home { model.closeConversation() }
+            // Only the popped room's conversation closes: a nil published
+            // while another room was being opened never closes that room.
+            .onChange(of: router.homeRoomID) { poppedRoomID, roomID in
+                if roomID == nil, router.selectedTab == .home,
+                   model.conversation?.roomID == poppedRoomID { model.closeConversation() }
             }
-            .onChange(of: router.teamSpaceRoomID) { _, roomID in
+            .onChange(of: router.teamSpaceRoomID) { poppedRoomID, roomID in
                 if roomID == nil, router.selectedTab == .teamSpace {
                     if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
-                    model.closeConversation()
+                    if model.conversation?.roomID == poppedRoomID { model.closeConversation() }
                 }
             }
             // REL-B1: beta features turned off (another account, a /me answer)

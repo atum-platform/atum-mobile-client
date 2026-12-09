@@ -1544,6 +1544,15 @@ final class LiveAppModel {
         return !liveMatrix.isLoadingRooms && (liveMatrix.isReady || liveMatrix.error != nil)
     }
 
+    /// The room list is the server's, not a cached snapshot or one a
+    /// reconnect may be about to change. Until then a notification for a
+    /// room missing from the list stays held (`RoomPushDecision`), bounded
+    /// by `Router.pushRosterHold`.
+    var pushRosterSettled: Bool {
+        guard let liveMatrix else { return false }
+        return liveMatrix.roomRosterProvenance == .synced && liveMatrix.error == nil
+    }
+
     var joinedPinnedRoomCount: Int {
         var pinned = Set((liveMatrix?.rooms ?? [])
             .filter { $0.isFavourite && !LiveRosterRows.isRetiredCaptureLiveRoom($0, retiredCaptureRoomIDs: retiredCaptureRoomIDs) }

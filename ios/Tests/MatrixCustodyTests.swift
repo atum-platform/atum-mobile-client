@@ -270,6 +270,18 @@ final class MatrixCustodyTests: XCTestCase {
         XCTAssertEqual(try store.resume(marker: marker).session.accessToken, "retained")
     }
 
+    /// REQ-NOTIF-RICH-NAV-01: custody gets ten seconds on a slow or waking
+    /// network, journals no spend after six, and stays inside the 20-second
+    /// NotificationService deadline.
+    func testNotificationSessionBoundsFitTheDeliveryDeadline() {
+        XCTAssertEqual(MatrixNotificationSession.defaultBound, 10)
+        XCTAssertEqual(MatrixNotificationSession.latestSpendStartDelay, .seconds(6))
+        XCTAssertLessThan(MatrixNotificationSession.latestSpendStartDelay,
+                          .seconds(MatrixNotificationSession.defaultBound - 3),
+                          "at least three seconds remain for POST, JWKS and the save")
+        XCTAssertLessThan(MatrixNotificationSession.defaultBound, 20)
+    }
+
     @MainActor func testNotificationTimeoutCancelsActualCoordinatorAndPreservesJournal() async throws {
         let (_, store, marker, dir) = try setup(); defer { try? FileManager.default.removeItem(at: dir) }
         let ticket = try store.commitPrepared(prepared(store, marker), marker: marker, curve25519: key, ed25519: key)

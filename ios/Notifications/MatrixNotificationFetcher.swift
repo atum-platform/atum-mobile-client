@@ -23,6 +23,16 @@ actor MatrixNotificationFetcher {
         }
     }
 
+    /// One retry and ten-second requests: a waking radio or a slow homeserver
+    /// gets a real chance at the rich alert. `NotificationService`'s 20-second
+    /// deadline and `serviceExtensionTimeWillExpire()` still bound the fetch.
+    static let requestConfig = RequestConfig(retryLimit: 1, timeout: 10_000,
+                                             maxConcurrentRequests: 2, maxRetryTime: 10_000)
+    /// Seconds for the notification client's sync and decryption waits.
+    static let notificationTimeouts = NotificationClientTimeouts(
+        syncPollTimeout: 2, syncNetworkTimeout: 8, decryptionDeadline: 8,
+        encryptionSyncPollTimeout: 2, encryptionSyncNetworkTimeout: 6)
+
     private static func fetchOnce(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws
         -> (notification: FetchedNotification, captureID: UUID?) {
         try Task.checkCancellation()
@@ -54,8 +64,7 @@ actor MatrixNotificationFetcher {
                 .slidingSyncVersionBuilder(versionBuilder: .native)
                 .crossProcessLockConfig(crossProcessLockConfig: .multiProcess(holderName: "atum-nse-" + UUID().uuidString))
                 .setSessionDelegate(sessionDelegate: delegate)
-                .requestConfig(config: RequestConfig(retryLimit: 0, timeout: 5_000,
-                                                      maxConcurrentRequests: 2, maxRetryTime: 5_000))
+                .requestConfig(config: requestConfig)
                 .build()
         } catch { throw NotificationFallbackReason.sdkBuildFailed }
         do {
@@ -73,8 +82,7 @@ actor MatrixNotificationFetcher {
             try Task.checkCancellation()
             let notifications = try await client.notificationClientWithTimeouts(
                 processSetup: .multipleProcesses,
-                timeouts: NotificationClientTimeouts(syncPollTimeout: 1, syncNetworkTimeout: 4,
-                    decryptionDeadline: 5, encryptionSyncPollTimeout: 1, encryptionSyncNetworkTimeout: 3))
+                timeouts: notificationTimeouts)
             let status = try await notifications.getNotification(roomId: roomID, eventId: eventID)
             try Task.checkCancellation()
             let roomType = await Self.roomType(client: client, notifications: notifications, roomID: roomID)
