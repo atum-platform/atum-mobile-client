@@ -369,7 +369,8 @@ private final class AppContentBrowserSession {
             launchURL = nil
             loadedIntentID = nil
             loggedInitialHold = false
-            load.fail(.launchUnavailable, generation: load.generation)
+            let generation = load.generation
+            load.fail(.launchUnavailable, generation: generation)
             LiveFlowLog.session(.appContent, outcome: "launch_failed")
             return
         }
@@ -545,7 +546,8 @@ private final class AppContentBrowserSession {
         policy = nil
         launchURL = nil
         resetChrome()
-        load.fail(.launchUnavailable, generation: load.generation)
+        let generation = load.generation
+        load.fail(.launchUnavailable, generation: generation)
     }
 
     // MARK: Coordinator callbacks (already guarded by the coordinator)
@@ -579,7 +581,8 @@ private final class AppContentBrowserSession {
         pendingMintAuthority = nil
         teardownContainer(.crashed)
         resetChrome()
-        load.fail(.contentProcessTerminated, generation: load.generation)
+        let generation = load.generation
+        load.fail(.contentProcessTerminated, generation: generation)
         LiveFlowLog.session(.appContent, outcome: "content_process_terminated")
     }
 
@@ -592,7 +595,8 @@ private final class AppContentBrowserSession {
         if launch != nil {
             beginLaunchIntent()
         } else {
-            load.fail(.loadFailed, generation: load.generation)
+            let generation = load.generation
+            load.fail(.loadFailed, generation: generation)
         }
         LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
     }
@@ -1448,7 +1452,8 @@ private struct AppContentWebView: UIViewRepresentable {
         /// `⋯` menu. A superseded intent's document never updates it.
         func syncChrome() {
             guard isLiveIntent, let webView else { return }
-            session.load.observeProgress(webView.estimatedProgress, generation: session.load.generation)
+            let generation = session.load.generation
+            session.load.observeProgress(webView.estimatedProgress, generation: generation)
             guard session.container.intentCommitted else { return }
             let list = webView.backForwardList
             let canGoBack = historyFloor.allowsBack(
@@ -1539,10 +1544,11 @@ private struct AppContentWebView: UIViewRepresentable {
                 return .cancel
             }
             let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            let sessionID = activeSessionID
             switch session.policy?.evaluateNavigationAction(
                 url: navigationAction.request.url,
                 isMainFrame: isMainFrame,
-                sessionID: activeSessionID
+                sessionID: sessionID
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 if isMainFrame {
@@ -1609,7 +1615,8 @@ private struct AppContentWebView: UIViewRepresentable {
                     // intent was uncommitted: never adopt it, and surface a
                     // native Retry instead of leaving the old page stuck inert.
                     nonIntentNavigationActive = true
-                    if session.load.fail(.loadFailed, generation: session.load.generation) {
+                    let generation = session.load.generation
+                    if session.load.fail(.loadFailed, generation: generation) {
                         session.discardForFailure(.loadFailed, outcome: "load_failed")
                     }
                     return
@@ -1619,8 +1626,8 @@ private struct AppContentWebView: UIViewRepresentable {
             } else if let navigation, navigationTags[ObjectIdentifier(navigation)] == nil, isLiveIntent {
                 track(navigation)
             }
-            guard acceptedIntent(webView, navigation: navigation) != nil else { return }
-            session.load.beginProvisionalNavigation(generation: session.load.generation)
+            guard let intentID = acceptedIntent(webView, navigation: navigation) else { return }
+            session.load.beginProvisionalNavigation(generation: intentID)
         }
 
         /// Layer 2: validate the final response URL before commit so server
@@ -1636,10 +1643,11 @@ private struct AppContentWebView: UIViewRepresentable {
                 discardStale(webView)
                 return .cancel
             }
+            let sessionID = activeSessionID
             switch session.policy?.evaluateNavigationResponse(
                 url: navigationResponse.response.url,
                 isForMainFrame: navigationResponse.isForMainFrame,
-                sessionID: activeSessionID
+                sessionID: sessionID
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 guard navigationResponse.isForMainFrame else { return .allow }
@@ -1719,10 +1727,11 @@ private struct AppContentWebView: UIViewRepresentable {
                 tag.documentID = documentID
                 navigationTags[ObjectIdentifier(navigation)] = tag
             }
+            let isGET = session.load.committedRequestIsGET
             session.load.committed(
                 url: committedItem?.url ?? webView.url,
                 initialURL: committedItem?.initialURL,
-                isGET: session.load.committedRequestIsGET,
+                isGET: isGET,
                 generation: intentID
             )
             syncChrome()
@@ -1789,9 +1798,10 @@ private struct AppContentWebView: UIViewRepresentable {
                 discardStale(webView)
                 return nil
             }
+            let sessionID = activeSessionID
             switch session.policy?.evaluateNewWindow(
                 url: navigationAction.request.url,
-                sessionID: activeSessionID
+                sessionID: sessionID
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 guard isLiveIntent, session.container.intentCommitted else { return nil }
@@ -1799,7 +1809,8 @@ private struct AppContentWebView: UIViewRepresentable {
                 if method != "GET"
                     || navigationAction.navigationType == .formSubmitted
                     || navigationAction.navigationType == .formResubmitted {
-                    session.load.noteNonGETMainFrameNavigation(generation: session.load.generation)
+                    let generation = session.load.generation
+                    session.load.noteNonGETMainFrameNavigation(generation: generation)
                 }
                 if let target = navigationAction.request.url {
                     track(webView.load(URLRequest(url: target)))
@@ -1822,13 +1833,15 @@ private struct AppContentWebView: UIViewRepresentable {
                 if let webView { discardStale(webView) }
                 return
             }
-            switch session.policy?.evaluateObservedDocumentURL(observedURL, sessionID: activeSessionID)
+            let sessionID = activeSessionID
+            switch session.policy?.evaluateObservedDocumentURL(observedURL, sessionID: sessionID)
                 ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 if let currentURL = webView?.url, currentURL != observedURL {
+                    let currentSessionID = activeSessionID
                     if case let .holdTopLevel(newlyHeld)? = session.policy?.evaluateObservedDocumentURL(
                         currentURL,
-                        sessionID: activeSessionID
+                        sessionID: currentSessionID
                     ) {
                         quarantine(webView, newlyHeld: newlyHeld)
                     }
@@ -1849,10 +1862,11 @@ private struct AppContentWebView: UIViewRepresentable {
                 return
             }
             let candidate = message.body as? String
+            let sessionID = activeSessionID
             switch session.policy?.evaluateCooperativePreflight(
                 urlString: candidate,
                 isMainFrame: message.frameInfo.isMainFrame,
-                sessionID: activeSessionID
+                sessionID: sessionID
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 handleObservedURL(webView?.url)
