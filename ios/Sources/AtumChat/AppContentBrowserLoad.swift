@@ -149,8 +149,20 @@ public struct AppContentLoadState: Equatable, Sendable {
     public private(set) var committedURL: URL?
     /// The initial request URL of the last committed back-forward item, if known.
     public private(set) var committedInitialURL: URL?
-    /// Whether the committed main-frame document came from a GET request.
-    public private(set) var committedRequestIsGET: Bool
+    /// Whether a non-GET or form-submission main-frame navigation has been
+    /// allowed in this `WKWebView` generation. Latched monotonically until a
+    /// brand-new `WKWebView` is created so a concurrent fragment navigation or
+    /// back/forward transition can never clear it and let `reload()` resubmit
+    /// a POST body.
+    public private(set) var hasObservedNonGETMainFrameNavigation: Bool
+    /// Whether an interactive sheet dismissal is currently in progress. Blocks
+    /// any pending mint from installing a launch URL while departing; cleared
+    /// if the swipe is cancelled, or finalized by `close()`.
+    public private(set) var isDismissing: Bool
+
+    /// Whether the committed main-frame document is proven GET-only for this
+    /// `WKWebView` generation.
+    public var committedRequestIsGET: Bool { !hasObservedNonGETMainFrameNavigation }
 
     /// A state waiting for a signed launch (generation 1).
     public static func minting() -> AppContentLoadState {
@@ -172,29 +184,53 @@ public struct AppContentLoadState: Equatable, Sendable {
         self.hasProvisionalNavigation = false
         self.committedURL = nil
         self.committedInitialURL = nil
-        self.committedRequestIsGET = false
+        self.hasObservedNonGETMainFrameNavigation = false
+        self.isDismissing = false
     }
 
     public var isClosed: Bool { phase == .closed }
 
     /// Starts a fresh signed launch: a new generation with no web view.
-    /// No-op once closed.
+    /// No-op once closed or while dismissing.
     @discardableResult
     public mutating func beginMint() -> Int {
-        guard phase != .closed else { return generation }
+        guard phase != .closed, !isDismissing else { return generation }
         return restart(phase: .minting, awaitingLaunchResponse: true)
     }
 
     /// Starts a fresh load of a known URL in a brand-new web view.
-    /// No-op once closed.
+    /// No-op once closed or while dismissing.
     @discardableResult
     public mutating func beginLoad(isLaunch: Bool) -> Int {
-        guard phase != .closed else { return generation }
+        guard phase != .closed, !isDismissing else { return generation }
         return restart(phase: .loading, awaitingLaunchResponse: isLaunch)
     }
 
-    /// Marks the presentation closed synchronously when dismissal starts so no
-    /// in-flight mint or detached web-view continuation can install content.
+    /// Interactive sheet dismissal started (for example, a swipe-down gesture).
+    /// Immediately invalidates any in-flight mint so its continuation cannot
+    /// install a launch URL into the departing sheet while allowing a canceled
+    /// swipe to resume cleanly via `cancelDismissal()`.
+    public mutating func beginDismissal() {
+        guard phase != .closed, !isDismissing else { return }
+        isDismissing = true
+        if phase == .minting {
+            generation &+= 1
+        }
+    }
+
+    /// An interactive dismissal was canceled and the sheet sprang back.
+    /// Returns `true` when the sheet was still minting and should start a fresh
+    /// signed launch.
+    @discardableResult
+    public mutating func cancelDismissal() -> Bool {
+        guard phase != .closed, isDismissing else { return false }
+        isDismissing = false
+        return phase == .minting
+    }
+
+    /// Marks the presentation closed synchronously when dismissal starts or
+    /// finishes so no in-flight mint or detached web-view continuation can
+    /// install content.
     public mutating func close() {
         guard phase != .closed else { return }
         generation &+= 1
@@ -206,20 +242,26 @@ public struct AppContentLoadState: Equatable, Sendable {
         hasProvisionalNavigation = false
         committedURL = nil
         committedInitialURL = nil
-        committedRequestIsGET = false
+        hasObservedNonGETMainFrameNavigation = false
+        isDismissing = false
     }
 
     /// The mint for `generation` returned. Returns false (and changes nothing)
-    /// for a stale mint or one that finished after the sheet moved on or closed.
+    /// for a stale mint or one that finished after dismissal started or closed.
     @discardableResult
     public mutating func mintFinished(generation: Int, launched: Bool) -> Bool {
-        guard generation == self.generation, phase == .minting else { return false }
+        guard !isDismissing, generation == self.generation, phase == .minting else { return false }
         if launched {
             phase = .loading
         } else {
             phase = .failed(.launchUnavailable)
         }
         return true
+    }
+
+    public mutating func noteNonGETMainFrameNavigation(generation: Int) {
+        guard isLive(generation) else { return }
+        hasObservedNonGETMainFrameNavigation = true
     }
 
     public mutating func beginProvisionalNavigation(generation: Int) {
@@ -249,7 +291,7 @@ public struct AppContentLoadState: Equatable, Sendable {
         hasProvisionalNavigation = false
         if let url { committedURL = url }
         committedInitialURL = initialURL
-        committedRequestIsGET = isGET
+        if !isGET { hasObservedNonGETMainFrameNavigation = true }
     }
 
     public mutating func didFinish(
@@ -357,7 +399,8 @@ public struct AppContentLoadState: Equatable, Sendable {
         hasProvisionalNavigation = false
         committedURL = nil
         committedInitialURL = nil
-        committedRequestIsGET = false
+        hasObservedNonGETMainFrameNavigation = false
+        isDismissing = false
         return generation
     }
 }
@@ -449,7 +492,7 @@ public enum AppContentRecovery: Equatable, Sendable {
     }
 
     /// Same document ignoring the fragment.
-    static func sameDocument(_ lhs: URL, _ rhs: URL) -> Bool {
+    public static func sameDocument(_ lhs: URL, _ rhs: URL) -> Bool {
         var left = URLComponents(url: lhs, resolvingAgainstBaseURL: true)
         var right = URLComponents(url: rhs, resolvingAgainstBaseURL: true)
         left?.fragment = nil

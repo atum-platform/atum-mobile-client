@@ -367,4 +367,80 @@ final class AppContentBrowserLoadTests: XCTestCase {
         XCTAssertEqual(state.committedInitialURL, routeURL)
         XCTAssertTrue(state.finished)
     }
+
+    func testNonGETNavigationLatchesMonotonicallyAcrossFragmentAndCommit() {
+        var state = AppContentLoadState.minting()
+        state.mintFinished(generation: 1, launched: true)
+        state.committed(url: routeURL, initialURL: routeURL, isGET: true, generation: 1)
+        XCTAssertTrue(state.committedRequestIsGET)
+
+        // A POST form submission is allowed; a fragment click during the pending POST
+        // cannot overwrite the latched non-GET state before the POST commits.
+        state.noteNonGETMainFrameNavigation(generation: 1)
+        state.beginProvisionalNavigation(generation: 1)
+        state.committed(url: routeURL, initialURL: routeURL, isGET: true, generation: 1)
+        XCTAssertTrue(state.hasObservedNonGETMainFrameNavigation)
+        XCTAssertFalse(state.committedRequestIsGET)
+        XCTAssertEqual(
+            AppContentRecovery.reload(
+                committedURL: state.committedURL,
+                committedInitialURL: state.committedInitialURL,
+                currentURL: routeURL,
+                launchURL: launchURL,
+                initialURL: nil,
+                canRelaunch: true,
+                phase: state.phase,
+                isHeld: false,
+                hasCommittedDocument: state.revealed,
+                hasProvisionalNavigation: state.hasProvisionalNavigation,
+                committedRequestIsGET: state.committedRequestIsGET
+            ),
+            .relaunch,
+            "Reload after any non-GET navigation must launch afresh, never resubmit a POST"
+        )
+
+        // A fresh launch in a brand-new WebView resets the non-GET latch.
+        let next = state.beginMint()
+        XCTAssertFalse(state.hasObservedNonGETMainFrameNavigation)
+        XCTAssertTrue(state.committedRequestIsGET)
+        XCTAssertTrue(state.mintFinished(generation: next, launched: true))
+    }
+
+    func testSwipeDismissalBlocksPendingMintAndResumesOnCancel() {
+        var state = AppContentLoadState.minting()
+        let originalGen = state.generation
+
+        // Interactive swipe dismissal starts while minting: generation advances and
+        // isDismissing blocks the in-flight mint from installing a launch URL.
+        state.beginDismissal()
+        XCTAssertTrue(state.isDismissing)
+        XCTAssertNotEqual(state.generation, originalGen)
+        XCTAssertFalse(state.mintFinished(generation: originalGen, launched: true))
+        XCTAssertFalse(state.mintFinished(generation: state.generation, launched: true))
+        XCTAssertEqual(state.phase, .minting)
+
+        // If the user cancels the swipe, cancelDismissal clears isDismissing and signals
+        // the session to start a fresh mint.
+        XCTAssertTrue(state.cancelDismissal())
+        XCTAssertFalse(state.isDismissing)
+        let resumedGen = state.beginMint()
+        XCTAssertTrue(state.mintFinished(generation: resumedGen, launched: true))
+        XCTAssertEqual(state.phase, .loading)
+
+        // Starting dismissal while already loading preserves the loaded page if canceled,
+        // and finalizes to .closed if completed.
+        state.committed(url: routeURL, initialURL: routeURL, isGET: true, generation: resumedGen)
+        state.beginDismissal()
+        XCTAssertTrue(state.isDismissing)
+        XCTAssertEqual(state.generation, resumedGen)
+        XCTAssertFalse(state.cancelDismissal(), "already loading: no fresh mint needed on cancel")
+        XCTAssertFalse(state.isDismissing)
+        XCTAssertEqual(state.phase, .loading)
+
+        state.beginDismissal()
+        state.close()
+        XCTAssertTrue(state.isClosed)
+        XCTAssertFalse(state.isDismissing)
+        XCTAssertFalse(state.cancelDismissal())
+    }
 }

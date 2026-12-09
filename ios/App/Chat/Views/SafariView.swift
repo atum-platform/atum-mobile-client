@@ -196,6 +196,7 @@ private final class AppContentBrowserSession {
     }
 
     var isClosed: Bool { load.isClosed }
+    var isDismissing: Bool { load.isDismissing }
     var isHeld: Bool { !isClosed && policy?.isHeld == true }
 
     /// The live web view's identity: a new launch, reopen or hold return is
@@ -265,7 +266,7 @@ private final class AppContentBrowserSession {
     }
 
     func start() {
-        guard !started, !isClosed else { return }
+        guard !started, !isClosed, !isDismissing else { return }
         started = true
         if launch != nil {
             mint(generation: load.generation)
@@ -275,7 +276,7 @@ private final class AppContentBrowserSession {
     }
 
     func reset(for newURL: URL, allowsDirectReturn: Bool) {
-        guard !isClosed, launch == nil else { return }
+        guard !isClosed, !isDismissing, launch == nil else { return }
         mintTask?.cancel()
         resetChrome()
         initialURL = newURL
@@ -290,13 +291,35 @@ private final class AppContentBrowserSession {
     /// A fresh signed launch (new mint, brand-new web view) of `routeID`, or
     /// of the current route.
     func relaunch(routeID newRouteID: String? = nil) {
-        guard !isClosed, launch != nil else { return }
+        guard !isClosed, !isDismissing, launch != nil else { return }
         if let newRouteID { routeID = newRouteID }
         resetChrome()
         policy = nil
         launchURL = nil
         loggedInitialHold = false
         mint(generation: load.beginMint())
+    }
+
+    /// Interactive sheet dismissal started (swipe down). Synchronously cancels
+    /// any in-flight mint and bumps its generation so no launch URL can be
+    /// installed into a departing sheet; a canceled swipe resumes cleanly.
+    func beginDismissal() {
+        guard !isClosed, !isDismissing else { return }
+        mintTask?.cancel()
+        mintTask = nil
+        load.beginDismissal()
+    }
+
+    /// Interactive sheet dismissal was canceled and the sheet sprang back.
+    func cancelDismissal() {
+        guard !isClosed, isDismissing else { return }
+        let shouldRestartMint = load.cancelDismissal()
+        if shouldRestartMint, launch != nil {
+            started = true
+            mint(generation: load.beginMint())
+        } else if !started {
+            start()
+        }
     }
 
     /// Resolves Reload against the live session and `WKWebView` at tap time,
@@ -394,13 +417,14 @@ private final class AppContentBrowserSession {
     }
 
     private func mint(generation: Int) {
-        guard !isClosed, let launch, let routeID else { return }
+        guard !isClosed, !isDismissing, let launch, let routeID else { return }
         let presentationID = self.presentationID
         mintTask?.cancel()
         mintTask = Task { [weak self] in
             let url = await launch.mint(routeID)
             guard let self,
                   !self.isClosed,
+                  !self.isDismissing,
                   self.presentationID == presentationID,
                   !Task.isCancelled,
                   self.load.generation == generation,
@@ -548,6 +572,15 @@ struct AppContentBrowser: View {
             .toolbar { toolbar }
         }
         .atumDesign(design)
+        .background {
+            AppContentSheetDismissalObserver(
+                onBeginDismissal: { session.beginDismissal() },
+                onCancelDismissal: { session.cancelDismissal() },
+                onDismissed: { session.close() }
+            )
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .task { session.start() }
         .onChange(of: isPresented) { _, presented in
             if !presented { session.close() }
@@ -844,7 +877,6 @@ private struct AppContentWebView: UIViewRepresentable {
         private let generation: Int
         private weak var webView: WKWebView?
         private var hasBeenInWindow = false
-        private var pendingMainFrameIsGET = true
         private var urlObservation: NSKeyValueObservation?
         private var chromeObservations: [NSKeyValueObservation] = []
 
@@ -1007,8 +1039,21 @@ private struct AppContentWebView: UIViewRepresentable {
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
                 if isMainFrame {
-                    pendingMainFrameIsGET = (navigationAction.request.httpMethod?.uppercased() ?? "GET") == "GET"
-                    session.load.beginProvisionalNavigation(generation: generation)
+                    let method = navigationAction.request.httpMethod?.uppercased() ?? "GET"
+                    let isNonGET = method != "GET"
+                        || navigationAction.navigationType == .formSubmitted
+                        || navigationAction.navigationType == .formResubmitted
+                    if isNonGET {
+                        session.load.noteNonGETMainFrameNavigation(generation: generation)
+                    }
+                    let committed = webView.backForwardList.currentItem?.url ?? session.load.committedURL
+                    let isSameDocumentFragment = !isNonGET
+                        && navigationAction.request.url != nil
+                        && committed != nil
+                        && AppContentRecovery.sameDocument(navigationAction.request.url!, committed!)
+                    if !isSameDocumentFragment {
+                        session.load.beginProvisionalNavigation(generation: generation)
+                    }
                 }
                 return .allow
             case .blockSubframe:
@@ -1086,7 +1131,7 @@ private struct AppContentWebView: UIViewRepresentable {
             session.load.committed(
                 url: committedItem?.url ?? webView.url,
                 initialURL: committedItem?.initialURL,
-                isGET: pendingMainFrameIsGET,
+                isGET: session.load.committedRequestIsGET,
                 generation: generation
             )
             syncChrome()
@@ -1151,6 +1196,12 @@ private struct AppContentWebView: UIViewRepresentable {
                 sessionID: sessionID
             ) ?? .holdTopLevel(newlyHeld: false) {
             case .allow:
+                let method = navigationAction.request.httpMethod?.uppercased() ?? "GET"
+                if method != "GET"
+                    || navigationAction.navigationType == .formSubmitted
+                    || navigationAction.navigationType == .formResubmitted {
+                    session.load.noteNonGETMainFrameNavigation(generation: generation)
+                }
                 if let target = navigationAction.request.url {
                     webView.load(URLRequest(url: target))
                 }
@@ -1207,6 +1258,110 @@ private struct AppContentWebView: UIViewRepresentable {
                 LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
             case let .holdTopLevel(newlyHeld):
                 quarantine(webView, newlyHeld: newlyHeld)
+            }
+        }
+    }
+}
+
+/// Observes UIKit's interactive sheet dismissal lifecycle (`viewWillDisappear`
+/// + `transitionCoordinator`) without replacing SwiftUI's internal
+/// `UIPresentationController.delegate`. Notifies the session the moment a
+/// swipe-down dismissal starts, resumes cleanly if the swipe is canceled, and
+/// closes permanently when dismissal completes.
+private struct AppContentSheetDismissalObserver: UIViewControllerRepresentable {
+    let onBeginDismissal: @MainActor () -> Void
+    let onCancelDismissal: @MainActor () -> Void
+    let onDismissed: @MainActor () -> Void
+
+    func makeUIViewController(context: Context) -> ObserverController {
+        ObserverController(
+            onBeginDismissal: onBeginDismissal,
+            onCancelDismissal: onCancelDismissal,
+            onDismissed: onDismissed
+        )
+    }
+
+    func updateUIViewController(_ uiViewController: ObserverController, context: Context) {
+        uiViewController.onBeginDismissal = onBeginDismissal
+        uiViewController.onCancelDismissal = onCancelDismissal
+        uiViewController.onDismissed = onDismissed
+    }
+
+    @MainActor
+    final class ObserverController: UIViewController {
+        var onBeginDismissal: @MainActor () -> Void
+        var onCancelDismissal: @MainActor () -> Void
+        var onDismissed: @MainActor () -> Void
+        private var dismissing = false
+
+        init(
+            onBeginDismissal: @escaping @MainActor () -> Void,
+            onCancelDismissal: @escaping @MainActor () -> Void,
+            onDismissed: @escaping @MainActor () -> Void
+        ) {
+            self.onBeginDismissal = onBeginDismissal
+            self.onCancelDismissal = onCancelDismissal
+            self.onDismissed = onDismissed
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override func loadView() {
+            let empty = UIView(frame: .zero)
+            empty.isHidden = true
+            empty.isUserInteractionEnabled = false
+            view = empty
+        }
+
+        private func dismissingAncestor() -> UIViewController? {
+            var current: UIViewController? = self
+            while let controller = current {
+                if controller.isBeingDismissed { return controller }
+                current = controller.parent
+            }
+            return nil
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            guard let ancestor = dismissingAncestor() else { return }
+            dismissing = true
+            onBeginDismissal()
+            let coordinator = ancestor.transitionCoordinator ?? transitionCoordinator
+            coordinator?.notifyWhenInteractionChanges { [weak self] context in
+                guard let self else { return }
+                if context.isCancelled {
+                    self.dismissing = false
+                    self.onCancelDismissal()
+                }
+            }
+            coordinator?.animate(alongsideTransition: nil) { [weak self] context in
+                guard let self else { return }
+                if context.isCancelled {
+                    self.dismissing = false
+                    self.onCancelDismissal()
+                } else {
+                    self.dismissing = false
+                    self.onDismissed()
+                }
+            }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            if dismissing {
+                dismissing = false
+                onCancelDismissal()
+            }
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            if dismissing {
+                dismissing = false
+                onDismissed()
             }
         }
     }
