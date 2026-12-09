@@ -737,6 +737,102 @@ final class S2StateTests: XCTestCase {
                        [.banner, .list, .sound])
     }
 
+    // REQ-CRASH-V1010-01: UIKit aborts the app when either notification completion handler runs
+    // off the main thread, so every path below must finish there, exactly once.
+
+    @MainActor
+    func testNotificationDelegateImplementsTheCompletionHandlerSelectors() {
+        let delegate = AtumAppDelegate()
+        for selector in ["userNotificationCenter:willPresentNotification:withCompletionHandler:",
+                         "userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:"] {
+            XCTAssertTrue(delegate.responds(to: NSSelectorFromString(selector)), selector)
+        }
+    }
+
+    func testWillPresentCompletesOnceOnMainThreadFromAnyCallerThread() {
+        let shown: UNNotificationPresentationOptions = [.banner, .sound]
+        assertNotificationCallback(expecting: ["asked !room:atum.test", "options \(shown.rawValue)"]) { probe, done in
+            AtumAppDelegate.willPresent(
+                identifier: "message", userInfo: ["room_id": "!room:atum.test"],
+                foregroundOptions: { probe.record("asked \($0)"); return shown },
+                completionHandler: { probe.record("options \($0.rawValue)"); done() })
+        }
+        for roomID in ["room:atum.test", nil] {
+            assertNotificationCallback(expecting: ["options 0"]) { probe, done in
+                AtumAppDelegate.willPresent(
+                    identifier: "message", userInfo: roomID.map { ["room_id": $0] } ?? [:],
+                    foregroundOptions: { probe.record("asked \($0)"); return shown },
+                    completionHandler: { probe.record("options \($0.rawValue)"); done() })
+            }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        let scripted: UNNotificationPresentationOptions = [.banner, .list]
+        assertNotificationCallback(expecting: ["options \(scripted.rawValue)"]) { probe, done in
+            AtumAppDelegate.willPresent(
+                identifier: "scripted-fixture", userInfo: [:],
+                foregroundOptions: { probe.record("asked \($0)"); return shown },
+                completionHandler: { probe.record("options \($0.rawValue)"); done() })
+        }
+        #endif
+    }
+
+    func testNotificationTapDeliversRoomAndCompletesOnceOnMainThreadFromAnyCallerThread() {
+        assertNotificationCallback(expecting: ["delivered !room:atum.test", "completed"]) { probe, done in
+            AtumAppDelegate.didReceive(
+                actionIdentifier: UNNotificationDefaultActionIdentifier, categoryIdentifier: "message",
+                userInfo: ["room_id": "!room:atum.test"],
+                deliver: { probe.record("delivered \($0)") },
+                stop: { probe.record("stopped \($0)") },
+                completionHandler: { probe.record("completed"); done() })
+        }
+        for roomID in ["room:atum.test", nil] {
+            assertNotificationCallback(expecting: ["completed"]) { probe, done in
+                AtumAppDelegate.didReceive(
+                    actionIdentifier: UNNotificationDefaultActionIdentifier, categoryIdentifier: "message",
+                    userInfo: roomID.map { ["room_id": $0] } ?? [:],
+                    deliver: { probe.record("delivered \($0)") },
+                    stop: { probe.record("stopped \($0)") },
+                    completionHandler: { probe.record("completed"); done() })
+            }
+        }
+    }
+
+    func testNotificationStopCompletesOnMainThreadOnlyAfterTheStopFinishes() {
+        let id = UUID()
+        assertNotificationCallback(expecting: ["stop began \(id)", "stop finished", "completed"],
+                                   completesBeforeReturningOnMainThread: false) { probe, done in
+            AtumAppDelegate.didReceive(
+                actionIdentifier: CaptureQueuedCategory.stopIdentifier,
+                categoryIdentifier: CaptureQueuedCategory.identifier,
+                userInfo: [CaptureQueuedCategory.captureIDKey: id.uuidString, "room_id": "!room:atum.test"],
+                deliver: { probe.record("delivered \($0)") },
+                stop: { captureID in
+                    probe.record("stop began \(captureID)")
+                    try? await Task.sleep(for: .milliseconds(50))
+                    probe.record("stop finished")
+                },
+                completionHandler: { probe.record("completed"); done() })
+        }
+    }
+
+    func testNotificationStopWithoutACaptureIDCompletesOnMainThreadWithoutStopping() {
+        let unusable: [(category: String, captureID: String?)] = [
+            (CaptureQueuedCategory.identifier, nil),
+            (CaptureQueuedCategory.identifier, "not a UUID"),
+            ("message", UUID().uuidString),
+        ]
+        for (category, captureID) in unusable {
+            assertNotificationCallback(expecting: ["completed"]) { probe, done in
+                AtumAppDelegate.didReceive(
+                    actionIdentifier: CaptureQueuedCategory.stopIdentifier, categoryIdentifier: category,
+                    userInfo: captureID.map { [CaptureQueuedCategory.captureIDKey: $0] } ?? [:],
+                    deliver: { probe.record("delivered \($0)") },
+                    stop: { probe.record("stopped \($0)") },
+                    completionHandler: { probe.record("completed"); done() })
+            }
+        }
+    }
+
     @MainActor
     func testRouterPushScreenReadsLivePresentationState() {
         let router = Router()
@@ -2310,6 +2406,55 @@ final class S2StateTests: XCTestCase {
         ]
         let data = try JSONSerialization.data(withJSONObject: body)
         return try XCTUnwrap(NativeAPI.decode(AppCatalogResponse.self, from: data).apps.first)
+    }
+}
+
+/// Records what a notification callback did, and whether it did it on the main thread.
+private final class NotificationCallbackProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded = [(name: String, onMainThread: Bool)]()
+
+    func record(_ name: String) {
+        let onMainThread = Thread.isMainThread
+        lock.withLock { recorded.append((name, onMainThread)) }
+    }
+
+    var names: [String] { lock.withLock { recorded.map(\.name) } }
+    var stayedOnMainThread: Bool { lock.withLock { recorded.allSatisfy(\.onMainThread) } }
+}
+
+extension S2StateTests {
+    /// Runs `call` once from the main thread and once from a background queue. `call` hands the
+    /// delegate a completion handler that records its result and then calls `done`. Everything
+    /// recorded must equal `expected` and must have happened on the main thread.
+    private func assertNotificationCallback(
+        expecting expected: [String],
+        completesBeforeReturningOnMainThread: Bool = true,
+        file: StaticString = #filePath, line: UInt = #line,
+        _ call: @escaping @Sendable (NotificationCallbackProbe, @escaping @Sendable () -> Void) -> Void
+    ) {
+        for fromBackground in [false, true] {
+            let probe = NotificationCallbackProbe()
+            let completed = XCTestExpectation(description: "completion handler")
+            let invoke: @Sendable () -> Void = { call(probe) { completed.fulfill() } }
+            if fromBackground {
+                DispatchQueue.global().async(execute: invoke)
+            } else {
+                XCTAssertTrue(Thread.isMainThread, file: file, line: line)
+                invoke()
+                if completesBeforeReturningOnMainThread {
+                    XCTAssertEqual(probe.names, expected, "main-thread caller", file: file, line: line)
+                }
+            }
+            wait(for: [completed], timeout: 5)
+            // A second, late completion would arrive on the main queue; let it land before judging.
+            let drained = XCTestExpectation(description: "main queue drained")
+            DispatchQueue.main.async { drained.fulfill() }
+            wait(for: [drained], timeout: 5)
+            let caller = fromBackground ? "background caller" : "main-thread caller"
+            XCTAssertEqual(probe.names, expected, caller, file: file, line: line)
+            XCTAssertTrue(probe.stayedOnMainThread, caller, file: file, line: line)
+        }
     }
 }
 
