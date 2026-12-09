@@ -98,6 +98,28 @@ private struct HomeRosterSubscriptions: Equatable {
     }
 }
 
+/// The Store tab's content (S2a). Its body, not `AppRoot`'s, reads the Store
+/// presentation, so the catalog, wallet and app reads are tracked, and the
+/// shelf is built, only once the tab has been shown. `rooms` are the rows the
+/// shell already built for this pass.
+private struct StoreTabHost<Content: View>: View {
+    let model: LiveAppModel
+    let rooms: [LiveProductRoom]
+    @ViewBuilder let content: (LiveProductStoreRead) -> Content
+
+    var body: some View { content(model.storePresentation(rooms: rooms)) }
+}
+
+/// The Account sheet's content, likewise: Settings reads the Store
+/// presentation only while the sheet is up.
+private struct AccountSheetHost<Content: View>: View {
+    let model: LiveAppModel
+    let rooms: [LiveProductRoom]
+    @ViewBuilder let content: (LiveProductStoreRead) -> Content
+
+    var body: some View { content(model.storePresentation(rooms: rooms)) }
+}
+
 struct AppRoot: View {
     @State private var model: LiveAppModel
     @State private var reporting = LiveReporting.shared
@@ -640,17 +662,19 @@ struct AppRoot: View {
         } drive: {
             DriveScreen(design: design, router: router, model: model.drive)
         } store: {
-            StoreScreen(
-                design: design,
-                store: presentation.store,
-                onRefresh: { await model.refreshProduct() },
-                onOpenRoom: { routeFromRootDestination($0) },
-                onStartApp: { startAppChat($0) },
-                commerce: model.storeCommerce,
-                shelfRequest: router.storeShelfRequest,
-                onShelfShown: { router.storeShelfShown() },
-                onOpenPurchased: { router.openStorePurchased() }
-            )
+            StoreTabHost(model: model, rooms: presentation.rooms.rooms) { store in
+                StoreScreen(
+                    design: design,
+                    store: store,
+                    onRefresh: { await model.refreshProduct() },
+                    onOpenRoom: { routeFromRootDestination($0) },
+                    onStartApp: { startAppChat($0) },
+                    commerce: model.storeCommerce,
+                    shelfRequest: router.storeShelfRequest,
+                    onShelfShown: { router.storeShelfShown() },
+                    onOpenPurchased: { router.openStorePurchased() }
+                )
+            }
         } teamSpace: {
             TeamSpaceScreen(
                 design: design,
@@ -749,91 +773,93 @@ struct AppRoot: View {
                     .toolbarVisibility(.hidden, for: .tabBar)
             }
         } account: {
-            AccountScreen(design: design,
-                          presentation: accountPresentation,
-                          actions: accountActions,
-                          store: presentation.store,
-                          storeCommerce: model.storeCommerce,
-                          refreshStore: { await model.refreshProduct() },
-                          openStoreRoom: { roomID in
-                              router.dismissAccount()
-                              requestRoomOpen(roomID)
-                          },
-                          shareActivity: model.shareActivity,
-                          setShareActivity: { await model.setShareActivity($0) },
-                          crashReportsEnabled: reporting.crashReportsEnabled,
-                          setCrashReportsEnabled: { reporting.setCrashReportsEnabled($0) },
-                          usageDataEnabled: reporting.usageDataEnabled,
-                          setUsageDataEnabled: { reporting.setUsageDataEnabled($0) },
-                          founderContactAvailable: model.founderContactAvailable,
-                          founderContactTitle: model.founderContactTitle,
-                          founderDraft: founderDraftActions(dismissAccountOnSent: true),
-                          contactFounder: { await model.contactFounder() },
-                          openFounderRoom: { roomID in
-                              router.dismissAccount()
-                              requestRoomOpen(roomID)
-                          },
-                          assistantCard: { assistant in
-                              // The chat's own assistant card, with the same
-                              // per-assistant actions the chat info sheet gives it.
-                              AnyView(AssistantCard(
-                                  design: design,
-                                  identity: AssistantCardIdentity(
-                                      roomID: assistant.roomID,
-                                      name: assistant.name,
-                                      title: assistant.title,
-                                      botHandle: assistant.botHandle,
-                                      isPrimary: assistant.isPrimary,
-                                      avatar: assistant.avatarURL.map {
-                                          .photo(url: $0, fallback: assistant.name)
+            AccountSheetHost(model: model, rooms: presentation.rooms.rooms) { store in
+                AccountScreen(design: design,
+                              presentation: accountPresentation,
+                              actions: accountActions,
+                              store: store,
+                              storeCommerce: model.storeCommerce,
+                              refreshStore: { await model.refreshProduct() },
+                              openStoreRoom: { roomID in
+                                  router.dismissAccount()
+                                  requestRoomOpen(roomID)
+                              },
+                              shareActivity: model.shareActivity,
+                              setShareActivity: { await model.setShareActivity($0) },
+                              crashReportsEnabled: reporting.crashReportsEnabled,
+                              setCrashReportsEnabled: { reporting.setCrashReportsEnabled($0) },
+                              usageDataEnabled: reporting.usageDataEnabled,
+                              setUsageDataEnabled: { reporting.setUsageDataEnabled($0) },
+                              founderContactAvailable: model.founderContactAvailable,
+                              founderContactTitle: model.founderContactTitle,
+                              founderDraft: founderDraftActions(dismissAccountOnSent: true),
+                              contactFounder: { await model.contactFounder() },
+                              openFounderRoom: { roomID in
+                                  router.dismissAccount()
+                                  requestRoomOpen(roomID)
+                              },
+                              assistantCard: { assistant in
+                                  // The chat's own assistant card, with the same
+                                  // per-assistant actions the chat info sheet gives it.
+                                  AnyView(AssistantCard(
+                                      design: design,
+                                      identity: AssistantCardIdentity(
+                                          roomID: assistant.roomID,
+                                          name: assistant.name,
+                                          title: assistant.title,
+                                          botHandle: assistant.botHandle,
+                                          isPrimary: assistant.isPrimary,
+                                          avatar: assistant.avatarURL.map {
+                                              .photo(url: $0, fallback: assistant.name)
+                                          },
+                                          matrixAvatarURI: assistant.matrixAvatarURL,
+                                          avatarSHA256: assistant.avatarSHA256
+                                      ),
+                                      entry: .settingsRoster,
+                                      definition: model.assistantDefinitionActions(roomID: assistant.roomID),
+                                      models: model.assistantModelActions(roomID: assistant.roomID),
+                                      home: model.assistantHomeActions(roomID: assistant.roomID),
+                                      modelDestinations: model.assistantModelDestinationActions(roomID: assistant.roomID),
+                                      avatar: model.assistantAvatarActions(roomID: assistant.roomID),
+                                      routines: model.assistantRoutineActions(roomID: assistant.roomID),
+                                      loadMatrixThumbnail: { uri, side in
+                                          await model.avatarThumbnail(uri: uri, pixelSide: side)
                                       },
-                                      matrixAvatarURI: assistant.matrixAvatarURL,
-                                      avatarSHA256: assistant.avatarSHA256
-                                  ),
-                                  entry: .settingsRoster,
-                                  definition: model.assistantDefinitionActions(roomID: assistant.roomID),
-                                  models: model.assistantModelActions(roomID: assistant.roomID),
-                                  home: model.assistantHomeActions(roomID: assistant.roomID),
-                                  modelDestinations: model.assistantModelDestinationActions(roomID: assistant.roomID),
-                                  avatar: model.assistantAvatarActions(roomID: assistant.roomID),
-                                  routines: model.assistantRoutineActions(roomID: assistant.roomID),
-                                  loadMatrixThumbnail: { uri, side in
-                                      await model.avatarThumbnail(uri: uri, pixelSide: side)
-                                  },
-                                  onMessage: {
-                                      router.dismissAccount()
-                                      requestRoomOpen(assistant.roomID)
-                                  },
-                                  onOpenStore: { shelf in
-                                      router.dismissAccount()
-                                      router.openStore(shelf: shelf)
-                                  },
-                                  handles: model.assistantHandleActions(roomID: assistant.roomID),
-                                  retire: model.assistantRetireActions(roomID: assistant.roomID),
-                                  onRetired: { router.dismissAccount() }
-                              ))
-                          },
-                          route: router.settingsRoute,
-                          routeGeneration: router.settingsRouteGeneration,
-                          // Settings › Chat: Home's own muted rows, opened by
-                          // normal room routing once Settings closes.
-                          mutedChats: AccountMutedChat.from(home.rows),
-                          openRoom: { roomID in
-                              router.dismissAccount()
-                              requestRoomOpen(roomID)
-                          },
-                          teamSpace: AccountTeamSpaceSummary.make(
-                              companyName: model.companyWorkspace.switcherEntries(signals: companySignals)
-                                  .first(where: \.isActive)?.title,
-                              menu: model.companyWorkspace.menuAllowed(
-                                  companyID: model.companyWorkspace.activeCompanyID))
-                              .gated(by: teamSpaceGate),
-                          // The hand-off is bound to the company the section shows.
-                          openTeamSpace: { tab in
-                              router.openTeamSpaceSettings(tab, companyID: model.companyWorkspace.activeCompanyID)
-                          },
-                          openStorePurchased: StoreScreen.showsPurchasedEntry(model.storeCommerce)
-                              ? { router.openStorePurchasedFromSettings() } : nil)
+                                      onMessage: {
+                                          router.dismissAccount()
+                                          requestRoomOpen(assistant.roomID)
+                                      },
+                                      onOpenStore: { shelf in
+                                          router.dismissAccount()
+                                          router.openStore(shelf: shelf)
+                                      },
+                                      handles: model.assistantHandleActions(roomID: assistant.roomID),
+                                      retire: model.assistantRetireActions(roomID: assistant.roomID),
+                                      onRetired: { router.dismissAccount() }
+                                  ))
+                              },
+                              route: router.settingsRoute,
+                              routeGeneration: router.settingsRouteGeneration,
+                              // Settings › Chat: Home's own muted rows, opened by
+                              // normal room routing once Settings closes.
+                              mutedChats: AccountMutedChat.from(home.rows),
+                              openRoom: { roomID in
+                                  router.dismissAccount()
+                                  requestRoomOpen(roomID)
+                              },
+                              teamSpace: AccountTeamSpaceSummary.make(
+                                  companyName: model.companyWorkspace.switcherEntries(signals: companySignals)
+                                      .first(where: \.isActive)?.title,
+                                  menu: model.companyWorkspace.menuAllowed(
+                                      companyID: model.companyWorkspace.activeCompanyID))
+                                  .gated(by: teamSpaceGate),
+                              // The hand-off is bound to the company the section shows.
+                              openTeamSpace: { tab in
+                                  router.openTeamSpaceSettings(tab, companyID: model.companyWorkspace.activeCompanyID)
+                              },
+                              openStorePurchased: StoreScreen.showsPurchasedEntry(model.storeCommerce)
+                                  ? { router.openStorePurchasedFromSettings() } : nil)
+            }
         }
         .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
         .environment(\.protonTopUp, model.protonTopUp)

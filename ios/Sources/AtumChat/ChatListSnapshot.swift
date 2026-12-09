@@ -416,9 +416,19 @@ public struct ChatListSnapshotStore: Sendable {
     }
 }
 
-/// Bound by the account coordinator after installation reconciliation. All
-/// operations are synchronous so lease checks and disk changes cannot race a
-/// retirement on the main actor. An empty snapshot is a valid saved result.
+/// Bound by the account coordinator after installation reconciliation. Scope
+/// changes, loads and `save` are synchronous on the main actor. `schedule`
+/// keeps the newest rows in memory and hands the JSON encode and the file
+/// write to one serial background lane, at most once per `writeDelay`; `flush`
+/// writes them now (the app is leaving the foreground). An empty snapshot is a
+/// valid saved result.
+///
+/// The fence: every write carries its `Scope`, whose private generation is new
+/// on each `begin`. `ChatListSnapshotDisk` compares it with the live scope
+/// under the same lock that covers the file change, and `retire` and an
+/// account switch replace the live scope under that lock. A write queued
+/// before a sign-out or an account switch therefore never reaches the disk,
+/// and one already in flight finishes before the file is removed.
 @MainActor
 public final class ChatListSnapshotSession {
     public struct Scope: Equatable, Sendable {
@@ -433,33 +443,155 @@ public final class ChatListSnapshotSession {
     }
 
     public private(set) var scope: Scope?
-    private let store: ChatListSnapshotStore
+    private let disk: ChatListSnapshotDisk
+    private let writeDelay: TimeInterval
+    /// The newest unwritten rows. Later rows replace earlier ones.
+    private var pending: ChatListSnapshotDisk.Write?
+    private var writeTimer: Task<Void, Never>?
+    private var writeSequence: UInt64 = 0
 
-    public init(store: ChatListSnapshotStore = ChatListSnapshotStore()) { self.store = store }
+    public convenience init(store: ChatListSnapshotStore = ChatListSnapshotStore(), writeDelay: TimeInterval = 1) {
+        self.init(store: store, writeDelay: writeDelay,
+                  queue: DispatchQueue(label: "com.atum.mobile.chat-list-snapshot", qos: .userInitiated))
+    }
+
+    /// Tests pass their own queue to hold a queued write back.
+    init(store: ChatListSnapshotStore, writeDelay: TimeInterval, queue: DispatchQueue) {
+        disk = ChatListSnapshotDisk(store: store, queue: queue)
+        self.writeDelay = writeDelay
+    }
 
     @discardableResult
     public func begin(accountID: String, installationID: UUID) -> Scope {
         if let scope, scope.accountID == accountID, scope.installationID == installationID { return scope }
-        if scope != nil { store.clear() }
-        let scope = Scope(accountID: accountID, installationID: installationID)
-        self.scope = scope
-        return scope
+        discardPending()
+        let next = Scope(accountID: accountID, installationID: installationID)
+        disk.bind(next, clearing: scope != nil)
+        scope = next
+        return next
     }
 
     public func load(_ scope: Scope) -> ChatListSnapshot? {
         guard self.scope == scope else { return nil }
-        return store.load(accountID: scope.accountID, installationID: scope.installationID)
+        flush()
+        return disk.load(scope)
     }
 
+    /// Writes now, on the caller. Replaces any rows still waiting.
     public func save(_ rooms: [ChatListSnapshot.Room], for scope: Scope) throws {
         guard self.scope == scope else { throw CancellationError() }
-        try store.save(accountID: scope.accountID, rooms: rooms, installationID: scope.installationID)
+        discardPending()
+        try disk.write(nextWrite(rooms, for: scope))
     }
 
-    public func retire(clear: Bool = true) {
-        scope = nil
-        if clear { store.clear() }
+    /// Queues `rooms` for the background lane. A burst becomes one write of
+    /// the newest rows, no later than `writeDelay` after the first of them.
+    public func schedule(_ rooms: [ChatListSnapshot.Room], for scope: Scope) throws {
+        guard self.scope == scope else { throw CancellationError() }
+        pending = nextWrite(rooms, for: scope)
+        guard writeTimer == nil else { return }
+        let delay = UInt64(max(0, writeDelay) * 1_000_000_000)
+        writeTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard !Task.isCancelled else { return }
+            self?.writeTimerFired()
+        }
     }
+
+    /// Writes waiting rows now, on the caller, so they are on disk before the
+    /// app is suspended.
+    public func flush() {
+        guard let write = takePending() else { return }
+        try? disk.write(write)
+    }
+
+    /// `clear` (sign-out, withdrawn access) drops waiting rows and removes the
+    /// file. Without it (a session replacement for the same account) waiting
+    /// rows are written first, so the kept file is the newest list.
+    public func retire(clear: Bool = true) {
+        if clear { discardPending() } else { flush() }
+        scope = nil
+        disk.bind(nil, clearing: clear)
+    }
+
+    func writeTimerFired() {
+        guard let write = takePending() else { return }
+        disk.enqueue(write)
+    }
+
+    /// Queued writes that reached the disk or were refused by the fence.
+    func waitForQueuedWrites() { disk.drain() }
+
+    var diskWriteCount: Int { disk.writeCount }
+
+    private func nextWrite(_ rooms: [ChatListSnapshot.Room], for scope: Scope) -> ChatListSnapshotDisk.Write {
+        writeSequence &+= 1
+        return ChatListSnapshotDisk.Write(rooms: rooms, scope: scope, sequence: writeSequence)
+    }
+
+    private func takePending() -> ChatListSnapshotDisk.Write? {
+        writeTimer?.cancel()
+        writeTimer = nil
+        defer { pending = nil }
+        return pending
+    }
+
+    private func discardPending() { _ = takePending() }
+}
+
+/// The session's disk lane: one lock covers the scope check and the file
+/// change. `sequence` keeps a queued write from replacing newer rows that a
+/// `flush` or `save` wrote while it waited.
+final class ChatListSnapshotDisk: @unchecked Sendable {
+    struct Write: Sendable {
+        let rooms: [ChatListSnapshot.Room]
+        let scope: ChatListSnapshotSession.Scope
+        let sequence: UInt64
+    }
+
+    private let store: ChatListSnapshotStore
+    private let queue: DispatchQueue
+    private let lock = NSLock()
+    private var scope: ChatListSnapshotSession.Scope?
+    private var written: UInt64 = 0
+    private var writes = 0
+
+    init(store: ChatListSnapshotStore, queue: DispatchQueue) {
+        self.store = store
+        self.queue = queue
+    }
+
+    var writeCount: Int { lock.withLock { writes } }
+
+    func bind(_ next: ChatListSnapshotSession.Scope?, clearing: Bool) {
+        lock.withLock {
+            scope = next
+            if clearing { store.clear() }
+        }
+    }
+
+    func load(_ scope: ChatListSnapshotSession.Scope) -> ChatListSnapshot? {
+        lock.withLock {
+            guard self.scope == scope else { return nil }
+            return store.load(accountID: scope.accountID, installationID: scope.installationID)
+        }
+    }
+
+    func enqueue(_ write: Write) {
+        queue.async { [self] in try? self.write(write) }
+    }
+
+    func write(_ write: Write) throws {
+        try lock.withLock {
+            guard scope == write.scope, write.sequence > written else { return }
+            written = write.sequence
+            try store.save(accountID: write.scope.accountID, rooms: write.rooms,
+                           installationID: write.scope.installationID)
+            writes += 1
+        }
+    }
+
+    func drain() { queue.sync {} }
 }
 
 /// A bounded file cache for avatar bytes, keyed by the source identity the

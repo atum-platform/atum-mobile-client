@@ -8,16 +8,16 @@ import SwiftUI
 /// only already-authorized, display-safe data. The Matrix SDK, custody records,
 /// requests, retries, and any persistence remain on the other side of this
 /// boundary.
+///
+/// The Store is read separately (`LiveAppModel.storePresentation()`), by the
+/// views that draw it, so the shell does not rebuild it on every room change.
 struct LiveProductPresentation: Equatable {
     let rooms: LiveProductRoomList
-    let store: LiveProductStoreRead
     let notificationPrompt: Bool
 
     init(rooms: LiveProductRoomList = .loading,
-         store: LiveProductStoreRead = .unavailable,
          notificationPrompt: Bool = false) {
         self.rooms = rooms
-        self.store = store
         self.notificationPrompt = notificationPrompt
     }
 }

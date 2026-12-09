@@ -227,11 +227,13 @@ extension AtumBrandTile {
         side: CGFloat,
         dark: Bool,
         solid: Bool,
+        scale: CGFloat? = nil,
         markImage: UIImage? = UIImage(named: "AtumEclipseMark")
     ) -> UIImage? {
         guard let mark = markImage else { return nil }
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = false
+        if let scale { format.scale = scale }
         let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
             drawHeroMedallion(in: context.cgContext, side: side, dark: dark, solid: solid,
                               tile: UIColor(tile).cgColor, ivory: UIColor(markIvory).cgColor) { rect in
@@ -239,6 +241,34 @@ extension AtumBrandTile {
             }
         }
         return image.withRenderingMode(.alwaysOriginal)
+    }
+
+    private struct HeroMedallionKey: Hashable {
+        let side: CGFloat
+        let dark: Bool
+        let solid: Bool
+        let scale: CGFloat
+    }
+
+    /// At most a handful: one per appearance the bar has been drawn in.
+    @MainActor private static var heroMedallions: [HeroMedallionKey: UIImage] = [:]
+
+    /// `heroMedallion`, drawn once per appearance (S2a). The tab bar asks on
+    /// every shell pass; the same instance also tells UIKit the item's image
+    /// did not change. A missing mark is not remembered.
+    @MainActor
+    static func cachedHeroMedallion(
+        side: CGFloat,
+        dark: Bool,
+        solid: Bool,
+        scale: CGFloat,
+        markImage: @autoclosure () -> UIImage? = UIImage(named: "AtumEclipseMark")
+    ) -> UIImage? {
+        let key = HeroMedallionKey(side: side, dark: dark, solid: solid, scale: scale)
+        if let cached = heroMedallions[key] { return cached }
+        let drawn = heroMedallion(side: side, dark: dark, solid: solid, scale: scale, markImage: markImage())
+        heroMedallions[key] = drawn
+        return drawn
     }
 
     /// The body's radius: the light medallion leaves room for its shadow, the

@@ -900,12 +900,15 @@ final class LiveAppModel {
         }
     }
 
+    /// The shell's rooms. The Store is not part of it (S2a): a view that
+    /// draws the Store calls `storePresentation(rooms:)` in its own body, so
+    /// the catalog, wallet and app reads are tracked, and the shelf is built,
+    /// only while such a view is mounted.
     func presentation() -> LiveProductPresentation {
         let rows = productRooms()
         return LiveProductPresentation(
             rooms: LiveProductRoomList(availability: roomAvailability(rows: rows),
                                        rooms: rows),
-            store: storePresentation(rooms: rows),
             notificationPrompt: notificationPromptVisible
         )
     }
@@ -6717,6 +6720,7 @@ final class LiveAppModel {
     /// suspension would strand custody. The next activation renews instead.
     func sceneEnteredBackground() {
         isSceneActive = false
+        flushChatListSnapshot()
         captureWake?.cancel()
         captureWake = nil
         if let flush = widgetPublisher?.sceneEnteredBackground() {
@@ -11661,11 +11665,14 @@ final class LiveAppModel {
     private func saveChatListSnapshot(_ snapshot: [ChatListSnapshot.Room], for scope: ChatListSnapshotSession.Scope) {
         guard snapshot != savedChatList, scope == chatListSnapshotScope else { return }
         savedChatList = snapshot
-        do {
-            try chatListSnapshots.save(snapshot, for: scope)
-        } catch {
-            return
-        }
+        // The rows above are current at once; the encode and the file write
+        // run off the main actor, one per burst (`ChatListSnapshotSession`).
+        try? chatListSnapshots.schedule(snapshot, for: scope)
+    }
+
+    /// The scene is leaving the foreground: waiting rows go to disk now.
+    func flushChatListSnapshot() {
+        chatListSnapshots.flush()
     }
 
     private func clearChatListSnapshot() {
@@ -12407,7 +12414,9 @@ final class LiveAppModel {
             }
     }
 
-    private func storePresentation(rooms: [LiveProductRoom]) -> LiveProductStoreRead {
+    /// The Store shelf and wallet, for `StoreTabHost` and `AccountSheetHost`,
+    /// over the rows `presentation()` returned.
+    func storePresentation(rooms: [LiveProductRoom]) -> LiveProductStoreRead {
         let openableRooms = Set(rooms.lazy.filter {
             $0.canOpen && !$0.isInvitation && !$0.id.hasPrefix("app:")
         }.map(\.id))

@@ -2,6 +2,7 @@
 import AtumChat
 import AtumNativeAPI
 import SwiftUI
+import UIKit
 import XCTest
 
 @MainActor
@@ -232,5 +233,101 @@ final class ChatViewsOptimizationTests: XCTestCase {
 
         let codeBlocks = MarkdownBlocks.blocks(MessageMarkup.parse("```swift\nlet x = 1\n```"))
         XCTAssertFalse(NativeRichText.endsInText(codeBlocks))
+    }
+
+    // MARK: S2a root quick wins: the tab bar
+
+    /// The hero medallion is drawn once per (side, dark, solid, scale); a hit
+    /// returns the same instance and does not even load the mark.
+    func testVoiceHeroMedallionIsDrawnOncePerAppearance() throws {
+        let mark = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
+        var loads = 0
+        func medallion(side: CGFloat, dark: Bool = false, solid: Bool = false, scale: CGFloat = 2) -> UIImage? {
+            AtumBrandTile.cachedHeroMedallion(side: side, dark: dark, solid: solid, scale: scale,
+                                              markImage: { loads += 1; return mark }())
+        }
+        // Sides the bar never draws (whole pixels at 2x), so this test owns
+        // its cache keys.
+        let side: CGFloat = 41.5
+        let first = try XCTUnwrap(medallion(side: side))
+        XCTAssertEqual(first.size, CGSize(width: side, height: side))
+        XCTAssertEqual(first.scale, 2)
+        XCTAssertEqual(first.renderingMode, .alwaysOriginal)
+        XCTAssertTrue(medallion(side: side) === first)
+        XCTAssertEqual(loads, 1, "a hit neither loads the mark nor draws")
+
+        let variants = [medallion(side: side, dark: true), medallion(side: side, solid: true),
+                        medallion(side: side, scale: 3), medallion(side: side + 1)]
+        for variant in variants {
+            XCTAssertNotNil(variant)
+            XCTAssertFalse(variant === first, "each key part draws its own medallion")
+        }
+        XCTAssertEqual(loads, 5)
+        XCTAssertTrue(medallion(side: side) === first)
+        XCTAssertTrue(medallion(side: side, dark: true) === variants[0])
+        XCTAssertEqual(loads, 5)
+
+        // A missing mark is not remembered: the next pass draws.
+        XCTAssertNil(AtumBrandTile.cachedHeroMedallion(side: 93.5, dark: false, solid: false, scale: 2,
+                                                       markImage: nil))
+        XCTAssertNotNil(AtumBrandTile.cachedHeroMedallion(side: 93.5, dark: false, solid: false, scale: 2,
+                                                          markImage: mark))
+        // The shipped mark, as `RootTabs` asks for it.
+        let shipped = try XCTUnwrap(AtumBrandTile.cachedHeroMedallion(side: 36, dark: true, solid: false, scale: 3))
+        XCTAssertTrue(AtumBrandTile.cachedHeroMedallion(side: 36, dark: true, solid: false, scale: 3) === shipped)
+    }
+
+    /// A tab glyph is configured once per (name, size), so a shell pass hands
+    /// the bar the image it already has.
+    func testTabIconsAreConfiguredOncePerNameAndSize() throws {
+        var loads = 0
+        let load: (String) -> UIImage? = { name in
+            loads += 1
+            return UIImage(systemName: name)
+        }
+        let size: CGFloat = 24.125
+        let first = try XCTUnwrap(RootTabIcons.image(named: "folder", pointSize: size, load: load))
+        XCTAssertTrue(RootTabIcons.image(named: "folder", pointSize: size, load: load) === first)
+        XCTAssertEqual(loads, 1, "a hit does not load or configure the symbol again")
+
+        let otherName = try XCTUnwrap(RootTabIcons.image(named: "folder.fill", pointSize: size, load: load))
+        let otherSize = try XCTUnwrap(RootTabIcons.image(named: "folder", pointSize: size + 1, load: load))
+        XCTAssertFalse(otherName === first)
+        XCTAssertFalse(otherSize === first)
+        XCTAssertTrue(RootTabIcons.image(named: "folder.fill", pointSize: size, load: load) === otherName)
+        XCTAssertEqual(loads, 3)
+
+        // A missing asset is not remembered.
+        XCTAssertNil(RootTabIcons.image(named: "s2a.absent", pointSize: size) { _ in nil })
+        XCTAssertNotNil(RootTabIcons.image(named: "s2a.absent", pointSize: size) { _ in UIImage(systemName: "folder") })
+    }
+
+    /// A shell pass with the same slots, hero, bar visibility and selected
+    /// tab schedules no bar work; any one of them changing does.
+    func testTabBarBridgeSchedulesWorkOnlyWhenItsInputsChange() {
+        let controller = TabBarItemIdentifiers.Controller()
+        var inputs = TabBarItemIdentifiers.Inputs(
+            identifiers: ["phone.tab.chats", "phone.tab.voiceCapture", "phone.tab.store"],
+            voiceHeroIndex: 1, hidesTabBar: false, selectedTab: .home)
+        XCTAssertTrue(controller.receive(inputs), "the first pass applies")
+        XCTAssertFalse(controller.receive(inputs), "an unchanged pass schedules nothing")
+
+        inputs.hidesTabBar = true
+        XCTAssertTrue(controller.receive(inputs))
+        inputs.selectedTab = .store
+        XCTAssertTrue(controller.receive(inputs))
+        inputs.voiceHeroIndex = nil
+        XCTAssertTrue(controller.receive(inputs))
+        inputs.identifiers.removeLast()
+        XCTAssertTrue(controller.receive(inputs))
+        XCTAssertFalse(controller.receive(inputs))
+        XCTAssertEqual(controller.inputs, inputs)
+
+        // Outside a tab bar there is nothing to settle, and nothing crashes.
+        XCTAssertFalse(controller.needsApply)
+        controller.loadViewIfNeeded()
+        controller.apply()
+        controller.viewDidLayoutSubviews()
+        controller.refreshVoiceHeroAction()
     }
 }
