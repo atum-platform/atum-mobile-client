@@ -99,10 +99,13 @@ public enum AppContentLoadFailure: Equatable, Sendable {
         domain: String,
         code: Int,
         isHeld: Bool = false,
-        hasCommittedDocument: Bool = true
+        hasCommittedDocument: Bool = true,
+        isExpectedUncommittedIntent: Bool = false
     ) -> AppContentLoadFailure? {
         if domain == NSURLErrorDomain {
-            if code == URLError.cancelled.rawValue { return nil }
+            if code == URLError.cancelled.rawValue {
+                return (!isHeld && isExpectedUncommittedIntent) ? .loadFailed : nil
+            }
             return offlineCodes.contains(code) ? .offline : .loadFailed
         }
         if domain == webKitErrorDomain, code == webKitPolicyInterruptedCode {
@@ -204,6 +207,21 @@ public struct AppContentLoadState: Equatable, Sendable {
     public mutating func beginLoad(isLaunch: Bool) -> Int {
         guard phase != .closed, !isDismissing else { return generation }
         return restart(phase: .loading, awaitingLaunchResponse: isLaunch)
+    }
+
+    /// Starts an in-place reload of the committed document inside the live
+    /// container, advancing `generation` (`intentID`) so a late `didFinish`
+    /// from the prior document can never complete the reload or clear the
+    /// provisional flag.
+    @discardableResult
+    public mutating func beginReload() -> Int {
+        guard phase == .loading, !isDismissing else { return generation }
+        generation &+= 1
+        progress = 0
+        finished = false
+        awaitingLaunchResponse = false
+        hasProvisionalNavigation = true
+        return generation
     }
 
     /// Interactive sheet dismissal started (for example, a swipe-down gesture).
@@ -509,5 +527,326 @@ public enum AppContentRecovery: Equatable, Sendable {
         left?.fragment = nil
         right?.fragment = nil
         return left?.url == right?.url
+    }
+}
+
+// MARK: - Stage A4-S2I: one visible container, reused across route switches
+
+/// The authority a signed container was opened under: who, which account
+/// generation, which app, and which binding/version. Opaque keys only: the
+/// values are compared in memory and never logged or sent anywhere.
+public struct AppContentContainerAuthority: Equatable, Hashable, Sendable {
+    /// An opaque per-account key (for example the account installation UUID).
+    public let accountKey: String
+    /// Bumped on every sign-in, sign-out and account hand-off.
+    public let accountGeneration: UInt64
+    /// The catalog app identifier.
+    public let appID: String
+    /// Binding/version continuity (for example `app_version_id` and link state).
+    public let bindingKey: String
+
+    public init(accountKey: String, accountGeneration: UInt64, appID: String, bindingKey: String) {
+        self.accountKey = accountKey
+        self.accountGeneration = accountGeneration
+        self.appID = appID
+        self.bindingKey = bindingKey
+    }
+}
+
+/// The continuity identity of the one mounted `WKWebView`: its authority and
+/// the exact allowed `https` origin of the signed launch it was created for.
+public struct AppContentContainerIdentity: Equatable, Sendable {
+    /// Nil for a static, caller-supplied entry (chat link, terms page): such a
+    /// container is never reused for another intent.
+    public let authority: AppContentContainerAuthority?
+    public let allowedOrigin: LinkPolicy.HTTPSOrigin
+
+    public init(authority: AppContentContainerAuthority?, allowedOrigin: LinkPolicy.HTTPSOrigin) {
+        self.authority = authority
+        self.allowedOrigin = allowedOrigin
+    }
+}
+
+/// Why the visible container is destroyed (never parked).
+public enum AppContentTeardownReason: Equatable, Sendable {
+    /// Close or swipe dismissal.
+    case closed
+    /// A4-S0 `LinkPolicy` opaque hold.
+    case policyHold
+    /// Account, account generation, app, binding or origin continuity changed.
+    case revoked
+    /// The signed-in account went away.
+    case accountUnavailable
+    /// WebKit's content process terminated.
+    case crashed
+    /// A newer intent needs a fresh container (or a history-floor breach).
+    case superseded
+    /// A terminal launch or load failure.
+    case failed(AppContentLoadFailure)
+
+    public var telemetryOutcome: AppContentBrowserTelemetryOutcome {
+        switch self {
+        case .closed: .closed
+        case .policyHold: .policyHold
+        case .revoked: .revoked
+        case .accountUnavailable: .accountUnavailable
+        case .crashed: .crashed
+        case .superseded: .superseded
+        case let .failed(failure): AppContentBrowserTelemetryOutcome(failure: failure)
+        }
+    }
+}
+
+/// The full continuation guard every asynchronous WebKit or mint callback
+/// carries: `{account, containerGeneration, intentID, documentID}`.
+public struct AppContentContinuation: Equatable, Sendable {
+    public let authority: AppContentContainerAuthority?
+    public let containerGeneration: Int
+    /// `AppContentLoadState.generation`: one per navigation intent.
+    public let intentID: Int
+    /// Nil when the callback is not scoped to one committed document.
+    public let documentID: Int?
+
+    public init(authority: AppContentContainerAuthority?, containerGeneration: Int, intentID: Int, documentID: Int? = nil) {
+        self.authority = authority
+        self.containerGeneration = containerGeneration
+        self.intentID = intentID
+        self.documentID = documentID
+    }
+}
+
+/// Stage A4-S2I (master spec §3 Slice A4-S2, T1, T10): the identity of the
+/// sheet's single visible `WKWebView`, kept separate from navigation intent.
+///
+/// - `containerGeneration` names the mounted `WKWebView` (its SwiftUI
+///   identity). It changes only when a brand-new container is mounted.
+/// - `AppContentLoadState.generation` is the `intentID` of each route launch,
+///   and `documentID` counts committed documents inside the container.
+///
+/// A route switch inside a healthy container keeps the container
+/// (`reuseNavigate`) but ALWAYS mints a fresh signed launch (T1). Any loss of
+/// continuity (close, swipe dismissal with a pending launch, account or
+/// generation change, app/origin/binding change, policy hold, content process
+/// termination, terminal failure) destroys the container; the next intent is
+/// a `coldCreate` in a new container. There is never a parked container.
+public struct AppContentContainerState: Equatable, Sendable {
+    /// What a minted launch URL may do with the container.
+    public enum Admission: Equatable, Sendable {
+        /// Load the fresh signed launch into the live container.
+        case reuse
+        /// Mount a brand-new container; when `teardown` is non-nil the live
+        /// container must be destroyed first, for that reason.
+        case coldCreate(teardown: AppContentTeardownReason?)
+        /// Live authority is absent or no longer matches the authority under
+        /// which this launch was minted: destroy any live container and reject
+        /// the stale URL (the caller fails closed and requires a fresh mint
+        /// under current authority).
+        case reject(teardown: AppContentTeardownReason)
+        /// The minted URL is not an admissible app origin: hold (A4-S0), and
+        /// destroy any live container.
+        case hold
+    }
+
+    /// Bumped on every mount. 0 until the first container exists.
+    public private(set) var containerGeneration = 0
+    /// Non-nil exactly while a container is mounted.
+    public private(set) var identity: AppContentContainerIdentity?
+    /// Bumped on every main-frame commit in the container.
+    public private(set) var documentID = 0
+    /// The current intent's rung.
+    public private(set) var intentRung: AppContentBrowserTelemetryRung = .coldCreate
+    /// The current intent committed its first document.
+    public private(set) var intentCommitted = false
+    /// The container has painted a committed document (a reuse switch keeps
+    /// that paint on screen instead of flashing the ground).
+    public private(set) var painted = false
+
+    public init() {}
+
+    public var isMounted: Bool { identity != nil }
+
+    /// Whether a route switch may reuse the live container. Requires a mounted
+    /// signed container whose authority still matches, a live view, no hold,
+    /// no dismissal in progress, and a healthy phase (loading/ready, or a
+    /// previous reuse switch still minting).
+    public static func canReuse(
+        identity: AppContentContainerIdentity?,
+        authority: AppContentContainerAuthority?,
+        phase: AppContentLoadState.Phase,
+        isHeld: Bool,
+        isDismissing: Bool,
+        hasLiveView: Bool
+    ) -> Bool {
+        guard let identity,
+              let mountedAuthority = identity.authority,
+              let authority,
+              mountedAuthority == authority,
+              hasLiveView,
+              !isHeld,
+              !isDismissing else { return false }
+        switch phase {
+        case .loading, .minting: return true
+        case .failed, .closed: return false
+        }
+    }
+
+    /// A route switch the live container serves.
+    public mutating func beginReuseIntent() {
+        intentRung = .reuseNavigate
+        intentCommitted = false
+    }
+
+    /// An intent that needs a brand-new container (the caller destroys any
+    /// live one first with `teardown()`).
+    public mutating func beginColdIntent() {
+        intentRung = .coldCreate
+        intentCommitted = false
+    }
+
+    /// A reload in place of the live document.
+    public mutating func beginReloadIntent() {
+        guard isMounted else { return }
+        intentRung = .reloadInPlace
+        intentCommitted = false
+    }
+
+    /// Decides what the freshly minted launch for the current intent may do.
+    /// `origin` is the minted URL's admitted exact origin (nil when held);
+    /// `authority` is re-read at mint completion, never the value captured
+    /// at intent start, and must be non-nil and still match `requestedAuthority`
+    /// (and, when reusing, the mounted container's authority).
+    public func admit(
+        authority: AppContentContainerAuthority?,
+        requestedAuthority: AppContentContainerAuthority? = nil,
+        origin: LinkPolicy.HTTPSOrigin?
+    ) -> Admission {
+        guard let origin else { return .hold }
+        guard let authority else { return .reject(teardown: .accountUnavailable) }
+        if let requestedAuthority, requestedAuthority != authority {
+            return .reject(teardown: .revoked)
+        }
+        guard let identity else { return .coldCreate(teardown: nil) }
+        if intentRung == .reuseNavigate {
+            guard let mountedAuthority = identity.authority, mountedAuthority == authority else {
+                return .reject(teardown: .revoked)
+            }
+            if identity.allowedOrigin != origin { return .coldCreate(teardown: .revoked) }
+            return .reuse
+        }
+        return .coldCreate(teardown: .superseded)
+    }
+
+    /// Mounts a brand-new container. Returns its generation.
+    @discardableResult
+    public mutating func mount(_ identity: AppContentContainerIdentity) -> Int {
+        containerGeneration &+= 1
+        self.identity = identity
+        intentRung = .coldCreate
+        intentCommitted = false
+        painted = false
+        return containerGeneration
+    }
+
+    /// Destroys the live container. Returns false when none was mounted.
+    @discardableResult
+    public mutating func teardown() -> Bool {
+        guard identity != nil else { return false }
+        identity = nil
+        intentCommitted = false
+        painted = false
+        return true
+    }
+
+    /// A main-frame commit of the current intent. Returns the new documentID.
+    @discardableResult
+    public mutating func noteCommit() -> Int {
+        documentID &+= 1
+        intentCommitted = true
+        painted = true
+        return documentID
+    }
+
+    /// Whether `token` still names the live container, intent and (when
+    /// scoped) document. A stale mint, policy decision, response, KVO,
+    /// commit, finish, failure or termination changes nothing.
+    public func accepts(_ token: AppContentContinuation, load: AppContentLoadState) -> Bool {
+        guard let identity,
+              !load.isClosed,
+              token.containerGeneration == containerGeneration,
+              token.authority == identity.authority,
+              token.intentID == load.generation else { return false }
+        if let documentID = token.documentID, documentID != self.documentID { return false }
+        return true
+    }
+
+    /// The guard for the live container's current intent and document.
+    public func continuation(load: AppContentLoadState, scopedToDocument: Bool = false) -> AppContentContinuation {
+        AppContentContinuation(
+            authority: identity?.authority,
+            containerGeneration: containerGeneration,
+            intentID: load.generation,
+            documentID: scopedToDocument ? documentID : nil
+        )
+    }
+}
+
+/// Stage A4-S2I: the back-forward floor of the reused container. A route
+/// switch raises the floor above every history item the container held, and
+/// a committed item that is the intent's one-time launch URL joins the floor,
+/// so Back, Forward, edge swipes and page `history.go(-n)` never cross into a
+/// prior route's documents or reload a launch code. `Item` is an opaque
+/// history-item identity (the app uses `ObjectIdentifier` of
+/// `WKBackForwardListItem`, retaining the items so identities are never
+/// reused).
+public struct AppContentHistoryFloor<Item: Hashable & Sendable>: Equatable, Sendable {
+    public private(set) var barrier: Set<Item> = []
+
+    public init() {}
+
+    /// A brand-new container: nothing below the floor.
+    public mutating func reset() {
+        barrier.removeAll()
+    }
+
+    /// A route switch inside the live container: every item it holds now
+    /// (back list, current, forward list) sits below the new intent's floor.
+    public mutating func raise(above items: [Item]) {
+        barrier.formUnion(items)
+    }
+
+    /// A committed item whose URL is the intent's one-time launch URL is
+    /// never a Back/Forward target.
+    public mutating func noteCommitted(item: Item?, url: URL?, launchURL: URL?) {
+        guard let item, let url, let launchURL,
+              AppContentRecovery.sameDocument(url, launchURL) else { return }
+        barrier.insert(item)
+    }
+
+    public func allowsBack(webKitCanGoBack: Bool, backItem: Item?) -> Bool {
+        guard webKitCanGoBack, let backItem else { return false }
+        return !barrier.contains(backItem)
+    }
+
+    public func allowsForward(webKitCanGoForward: Bool, forwardItem: Item?) -> Bool {
+        guard webKitCanGoForward, let forwardItem else { return false }
+        return !barrier.contains(forwardItem)
+    }
+
+    /// The committed document is below the floor (defence in depth after the
+    /// action-level check).
+    public func hasCrossed(currentItem: Item?) -> Bool {
+        guard let currentItem else { return false }
+        return barrier.contains(currentItem)
+    }
+
+    /// A main-frame back/forward action is admitted only when its target URL
+    /// names at least one history item above the floor and no item below it
+    /// (an ambiguous target fails closed).
+    public func admitsBackForward(targetURL: URL?, history: [(item: Item, url: URL?)]) -> Bool {
+        guard !barrier.isEmpty else { return true }
+        guard let targetURL else { return false }
+        let candidates = history.filter { $0.url == targetURL }
+        guard !candidates.isEmpty else { return false }
+        return !candidates.contains { barrier.contains($0.item) }
     }
 }

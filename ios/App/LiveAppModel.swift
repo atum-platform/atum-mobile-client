@@ -5132,7 +5132,30 @@ final class LiveAppModel {
                 return AppPanelPagesPolicy.defaultPage(app: app,
                                                        workspace: self.appWorkspaceReads.workspace(for: app),
                                                        readFailed: failed)
+            },
+            authority: { [weak self] in
+                self?.appContentAuthority(slug: slug)
             }
+        )
+    }
+
+    /// Stage A4-S2I: opaque continuity keys only (installation UUID, account
+    /// generation, catalog app ID, version + link/availability/consent state);
+    /// compared in memory, never logged. Nil whenever signed out, disconnected,
+    /// withdrawn from the catalog, unavailable, unstartable, unlinked, or
+    /// missing accepted consent.
+    private func appContentAuthority(slug: String) -> AppContentContainerAuthority? {
+        guard case .signedIn = stage, domainClient != nil,
+              let accountKey = appAccountInstallationID?.uuidString,
+              let app = appsRead.value?.apps.first(where: { $0.app == slug }),
+              AppPanelPagesPolicy.isReady(app),
+              app.bot?.consent == .accepted,
+              app.link.state == .linked else { return nil }
+        return AppContentContainerAuthority(
+            accountKey: accountKey,
+            accountGeneration: appAccountGeneration,
+            appID: app.appID.rawValue,
+            bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue + "|" + app.availability.rawValue
         )
     }
 
@@ -5182,6 +5205,7 @@ final class LiveAppModel {
     private func launchAppPage(slug: String, routeID: String, roomID: String) async -> URL? {
         guard let client = domainClient, case .signedIn = stage,
               let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
+              AppPanelPagesPolicy.isReady(descriptor),
               let workspace = appWorkspaceReads.workspace(for: descriptor),
               let route = workspace.routes.first(where: { $0.id == routeID }),
               route.placements.contains(.menu),
@@ -5189,11 +5213,27 @@ final class LiveAppModel {
               let request = try? AppLaunchRequest(appVersionID: descriptor.appVersionID,
                                                   routeID: routeID) else { return nil }
         let generation = appAccountGeneration
+        let requestedAuthority = appContentAuthority(slug: slug)
+        let requestedAppID = descriptor.appID
+        let requestedVersionID = descriptor.appVersionID
+        let requestedLinkState = descriptor.link.state
         do {
             let response = try await client.launchApp(slug: slug, value: request)
-            // A slow launch never opens over the next conversation.
+            // A slow launch never opens over the next conversation, or after
+            // the catalog withdrew the app, revoked availability/consent/link,
+            // rolled its version, or removed route eligibility.
             guard domainClient === client, appAccountGeneration == generation,
-                  case .signedIn = stage, conversation?.roomID == roomID else { return nil }
+                  case .signedIn = stage, conversation?.roomID == roomID,
+                  let liveDescriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
+                  liveDescriptor.appID == requestedAppID,
+                  liveDescriptor.appVersionID == requestedVersionID,
+                  liveDescriptor.link.state == requestedLinkState,
+                  AppPanelPagesPolicy.isReady(liveDescriptor),
+                  let liveWorkspace = appWorkspaceReads.workspace(for: liveDescriptor),
+                  let liveRoute = liveWorkspace.routes.first(where: { $0.id == routeID }),
+                  liveRoute.placements.contains(.menu),
+                  AppPanelPagesPolicy.opens(liveRoute, workspace: liveWorkspace, app: liveDescriptor),
+                  appContentAuthority(slug: slug) == requestedAuthority else { return nil }
             return response.launchURL
         } catch {
             return nil

@@ -22,6 +22,10 @@ struct AppPanelActions {
     /// The declared `default_page` to open at once (`AppPanelPagesPolicy.defaultPage`),
     /// from what the phone holds now; the flag says the last read failed.
     var defaultPage: @MainActor (Bool) -> String? = { _ in nil }
+    /// Stage A4-S2I: the live `{account, generation, app, binding}` authority
+    /// the browser sheet's container continuity is checked against; nil when
+    /// unavailable (the sheet then never reuses its container).
+    var authority: @MainActor () -> AppContentContainerAuthority? = { nil }
 }
 
 /// Stage A4-S1I (T11): the panel host's once-per-open gate for the declared
