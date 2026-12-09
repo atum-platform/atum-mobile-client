@@ -16,11 +16,15 @@ struct ChatRowView: View, Equatable {
     let row: ChatRow
     let kind: RoomKind
     let roomTitle: String
-    let parsedBody: AttributedString?
+    /// The store's off-main parse of this row's body (text, blocks and
+    /// links), nil for my own messages and while the parse is pending.
+    let parsed: ParsedBody?
     /// HC-6: the open search's matches in this row's words, if any.
     var searchHighlight: ChatSearchHighlight? = nil
     /// The agent may still be writing this message: it never folds.
     var isGrowing = false
+
+    private var parsedBody: AttributedString? { parsed?.attributed }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,7 +40,7 @@ struct ChatRowView: View, Equatable {
     @ViewBuilder private var content: some View {
         switch row.item.kind {
         case .message, .image, .file, .placeholder:
-            MessageBubbleRow(row: row, kind: kind, roomTitle: roomTitle, parsedBody: parsedBody,
+            MessageBubbleRow(row: row, kind: kind, roomTitle: roomTitle, parsed: parsed,
                              searchHighlight: searchHighlight, isGrowing: isGrowing)
         case .notice:
             NoticeRow(row: row, kind: kind, parsedBody: parsedBody)

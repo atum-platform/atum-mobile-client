@@ -37,7 +37,9 @@ struct ChatTheme {
 
 /// View-only interactions a row hands up to the screen: no store state.
 /// (The failed-send mark and the menu present through the screen's
-/// `MessageActionsPresenter`, environment `messageActions`.)
+/// `MessageActionsPresenter`, environment `messageActions`.) The transcript
+/// writes one value made once (`ChatRowInteractionsRelay`): fresh closures
+/// on every pass would re-render every row that reads it.
 @MainActor
 struct ChatRowInteractions {
     /// B21: a quote was tapped; the transcript scrolls to the original if it
@@ -70,6 +72,9 @@ extension EnvironmentValues {
     /// The start of today (B14): day dividers relabel when it changes.
     @Entry var chatToday = Calendar.current.startOfDay(for: Date())
     @Entry var chatRowInteractions = ChatRowInteractions()
+    /// The transcript's one link opener for the rows' rich text (one value
+    /// for every pass, `ChatRowInteractionsRelay`); nil outside a transcript.
+    @Entry var chatOpenURL: OpenURLAction? = nil
     /// Motion is off under Reduce Motion, and in Debug UI tests
     /// (`-AtumUITestNoAnimations`) so XCUITest sees an idle app.
     @Entry var chatReducesMotion = false

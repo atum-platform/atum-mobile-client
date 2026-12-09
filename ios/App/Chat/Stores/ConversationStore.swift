@@ -223,23 +223,35 @@ final class LiveConversationStore: ConversationStore {
     /// (`app.tsx` :4142): the fallback that answered the room's assistant's
     /// latest reply, for the composer chip's warning. Nil in a room without
     /// exactly one assistant, and once a later reply came from the plan.
-    var latestAnswerFallback: ChatSubscriptionFallback? {
-        guard agentUserIDs.count == 1 else { return nil }
-        return ChatSubscriptionFallback.latestAnswer(snapshot.rows.lazy.map(\.item), agent: agentUserIDs.first)
-    }
+    /// A mirror set in `sync()` only when it changes, so the composer's model
+    /// chip never re-renders for a streaming token.
+    private(set) var latestAnswerFallback: ChatSubscriptionFallback?
     /// Surface 4: my first question has a finished answer from this chat's one
     /// assistant and it is no longer working (`FirstWinCompanionBridgePolicy`).
-    var hasCompletedFirstAssistantReply: Bool {
-        guard agentUserIDs.count == 1 else { return false }
-        return FirstWinCompanionBridgePolicy.hasCompletedFirstReply(snapshot.rows.lazy.map(\.item),
-                                                                    agent: agentUserIDs.first)
-    }
+    /// A mirror set with the snapshot (`refreshRowMirrors()`), so the chat
+    /// screen never re-renders for a streaming token that keeps it.
+    private(set) var hasCompletedFirstAssistantReply = false
     /// The owner's activity switch (§9.1); changes while the chat is open.
     private(set) var shareActivity: Bool
 
     // MARK: Published state (mirrors of the core, set only on change)
 
     private(set) var snapshot = Snapshot.empty
+    /// Bumped each time `snapshot` is replaced (never on geometry alone), so
+    /// views key `.onChange` on a counter instead of comparing every row.
+    private(set) var snapshotRevision: UInt64 = 0
+    /// What the transcript draws from `snapshot` (`TranscriptDerived`), worked
+    /// out once per change here instead of on every transcript pass.
+    private(set) var transcript = TranscriptDerived.empty
+    /// Bumped only when `transcript.rowIDs` changes (rows added, removed or
+    /// reordered), never for an in-place streaming edit.
+    private(set) var rowOrderRevision: UInt64 = 0
+    /// The empty-chat state (`ChatScreen.isEmptyChat`): no event content, and
+    /// the start of history reached.
+    private(set) var isEmptyChat = false
+    /// W4-AG2: the agent is typing or has a live working line
+    /// (`ChatScreen.agentWorking`).
+    private(set) var agentWorking = false
     private(set) var agentScreenAskEventID: String?
     /// The latest Work consent notice from this private chat's own assistant
     /// (`WorkConsentNotice.latest`), for the card above the composer.
@@ -260,9 +272,25 @@ final class LiveConversationStore: ConversationStore {
     private(set) var editTarget: String?
     /// Parsed markdown by row ID; `parsedBody(for:)` checks the body.
     private(set) var parsedBodies = [String: ParsedBody]()
+    /// The pipeline's `parsedRevision` (with the timeline generation it
+    /// counts in) that `parsedBodies` holds.
+    @ObservationIgnored private var parsedBodiesSource: ParsedBodiesSource?
+    private struct ParsedBodiesSource: Equatable {
+        let generation: UInt64
+        let revision: UInt64
+    }
     private(set) var localMediaFiles = [String: URL]()
     private(set) var mediaRetryGeneration: UInt64 = 0
     private var draftValue: String
+    /// Mirrors of the draft for everything but the field itself, each set only
+    /// when it changes (`draftDidChange()`), so a keystroke re-renders the
+    /// field alone. `draftHasText`: there is text to send (Send, the voice-note
+    /// start, the first-run greeting). `draftIsEmpty`: not even a space (the
+    /// app bot's chips). `mentionQuery`: the `@word` being typed at the end of
+    /// the draft, where the room offers mentions and no edit is open.
+    private(set) var draftHasText = false
+    private(set) var draftIsEmpty = true
+    private(set) var mentionQuery: String?
     private var replyTargetValue: String?
     private var bottomVisibleValue = false
 
@@ -275,6 +303,7 @@ final class LiveConversationStore: ConversationStore {
             guard newValue != draftValue else { return }
             draftValue = newValue
             core.draft = newValue
+            draftDidChange()
             mentionPicks.draftChanged(to: newValue)
             mediaComposer.draftDidChange()
             lastDraftEditAt = ProcessInfo.processInfo.systemUptime
@@ -323,9 +352,8 @@ final class LiveConversationStore: ConversationStore {
 
     /// The suggestions for the `@word` being typed at the end of the draft.
     var mentionSuggestions: [MentionCandidate] {
-        guard editTarget == nil, ComposerRules.offersMentions(kind: kind),
-              let query = MentionRules.activeQuery(in: draftValue) else { return [] }
-        return MentionRules.suggestions(for: query, in: mentionCandidates)
+        guard let mentionQuery else { return [] }
+        return MentionRules.suggestions(for: mentionQuery, in: mentionCandidates)
     }
 
     /// Decision 7: desktop's `@channel` scope. Only a company channel (its
@@ -356,9 +384,8 @@ final class LiveConversationStore: ConversationStore {
     }
 
     var offersRoomMention: Bool {
-        guard editTarget == nil, ComposerRules.offersMentions(kind: kind),
-              let query = MentionRules.activeQuery(in: draftValue) else { return false }
-        return RoomMentionRules.offersSuggestion(for: query, scope: roomMentionScope)
+        guard let mentionQuery else { return false }
+        return RoomMentionRules.offersSuggestion(for: mentionQuery, scope: roomMentionScope)
     }
 
     private func observeRoomMentionPermission(in room: Room, generation: UInt64) {
@@ -423,7 +450,55 @@ final class LiveConversationStore: ConversationStore {
         guard text != draftValue else { return }
         draftValue = text
         core.draft = text
+        draftDidChange()
         mentionPicks.draftChanged(to: text)
+    }
+
+    /// Brings the draft's mirrors up to date after any write to the draft or
+    /// to what gates mentions (`editTarget`, `kind`). Each is written only
+    /// when its value changes, so its readers are not invalidated per key.
+    private func draftDidChange() {
+        let hasText = ComposerRules.canSend(draftValue)
+        if hasText != draftHasText { draftHasText = hasText }
+        let isEmpty = draftValue.isEmpty
+        if isEmpty != draftIsEmpty { draftIsEmpty = isEmpty }
+        let query = editTarget == nil && ComposerRules.offersMentions(kind: kind)
+            ? MentionRules.activeQuery(in: draftValue) : nil
+        if query != mentionQuery { mentionQuery = query }
+    }
+
+    /// The mirrors derived from the rows (`transcript`, the empty state, the
+    /// working agent, the first finished reply), each written only when its
+    /// value changes. Runs when the snapshot or the room's agents change.
+    private func refreshRowMirrors() {
+        refreshTranscript()
+        refreshEmptyChat()
+        let working = ChatScreen.agentWorking(snapshot.rows)
+        if working != agentWorking { agentWorking = working }
+        let completed = agentUserIDs.count == 1
+            && FirstWinCompanionBridgePolicy.hasCompletedFirstReply(snapshot.rows.lazy.map(\.item),
+                                                                    agent: agentUserIDs.first)
+        if completed != hasCompletedFirstAssistantReply { hasCompletedFirstAssistantReply = completed }
+    }
+
+    private func refreshTranscript() {
+        let next = TranscriptDerived(rows: snapshot.rows, kind: kind, botReplyRowID: { self.botReplyRowID(in: $0) })
+        guard next != transcript else { return }
+        if next.rowIDs != transcript.rowIDs { rowOrderRevision &+= 1 }
+        transcript = next
+    }
+
+    private func refreshEmptyChat() {
+        let empty = ChatScreen.isEmptyChat(rows: snapshot.rows, pagination: pagination)
+        if empty != isEmptyChat { isEmptyChat = empty }
+    }
+
+    /// `latestAnswerFallback`, recomputed from the rows and the room's agents.
+    private func refreshLatestAnswerFallback() {
+        let next = agentUserIDs.count == 1
+            ? ChatSubscriptionFallback.latestAnswer(snapshot.rows.lazy.map(\.item), agent: agentUserIDs.first)
+            : nil
+        if next != latestAnswerFallback { latestAnswerFallback = next }
     }
 
     var replyTarget: String? {
@@ -605,6 +680,7 @@ final class LiveConversationStore: ConversationStore {
             guard let controller = self?.controller else { return }
             Task { await controller.settleSchedule(execution) }
         }
+        draftDidChange()
         ProbeLog.mark(.chatOpened, id: LiveFlowLog.fingerprint(info.roomID))
     }
 
@@ -629,6 +705,8 @@ final class LiveConversationStore: ConversationStore {
         info = updated
         if scopeChanged || mappingChanged { contextRevision &+= 1 }
         if let makeTyping { self.makeTyping = makeTyping }
+        // The bot reply row depends on the room's confirmed members.
+        if botReplyRowID(in: transcript.contentRows) != transcript.botReplyRowID { refreshTranscript() }
         if !mappingChanged {
             if scopeChanged {
                 core.updateCompanyTurnScope(updated.context.companyTurnScope)
@@ -647,6 +725,9 @@ final class LiveConversationStore: ConversationStore {
         if kind != updated.context.kind { hasTurnStopSnapshot = false }
         kind = updated.context.kind
         agentUserIDs = updated.context.agentUserIDs
+        draftDidChange()
+        refreshLatestAnswerFallback()
+        refreshRowMirrors()
         return true
     }
 
@@ -1000,8 +1081,14 @@ final class LiveConversationStore: ConversationStore {
 
     /// The parsed markdown for a row, if its body has not changed since.
     func parsedBody(for row: ChatRow) -> AttributedString? {
+        parsed(for: row)?.attributed
+    }
+
+    /// The whole parse for a row (text, blocks and links), if its body has
+    /// not changed since.
+    func parsed(for row: ChatRow) -> ParsedBody? {
         guard let parsed = parsedBodies[row.id], parsed.matches(row.item) else { return nil }
-        return parsed.attributed
+        return parsed
     }
 
     // MARK: Lifecycle
@@ -1254,7 +1341,12 @@ final class LiveConversationStore: ConversationStore {
         identityAliases = publication.echoAliases
         mappedSenderIDs = publication.mappedSenderIDs
         rebuildsAfterFailure = 0
-        if parsedBodies != publication.parsedBodies {
+        // The pipeline bumps its revision only when the map changed, so a
+        // streaming tick that parsed nothing new costs no comparison here.
+        let parsedSource = ParsedBodiesSource(generation: projected.snapshot.generation,
+                                              revision: publication.parsedRevision)
+        if parsedSource != parsedBodiesSource {
+            parsedBodiesSource = parsedSource
             parsedBodies = publication.parsedBodies
         }
         let effects = core.receive(projected, now: clock(),
@@ -1729,18 +1821,32 @@ final class LiveConversationStore: ConversationStore {
                 if !hasTurnStopSnapshot { hasTurnStopSnapshot = true }
             }
             snapshot = next
+            snapshotRevision &+= 1
             let inFlight = VoiceNotePresentation.sendInFlight(next.rows)
             if inFlight != hasSendInFlight { hasSendInFlight = inFlight }
+            refreshLatestAnswerFallback()
+            refreshRowMirrors()
         }
         publishFollow()
         if core.scrollRequest != scrollRequest { scrollRequest = core.scrollRequest }
-        if core.pagination != pagination { pagination = core.pagination }
-        if core.editTarget != editTarget { editTarget = core.editTarget }
+        if core.pagination != pagination {
+            pagination = core.pagination
+            refreshEmptyChat()
+        }
+        // The draft's mirrors follow the draft and an edit opening or closing
+        // (the mention query depends on it).
+        var draftInputsChanged = false
+        if core.editTarget != editTarget {
+            editTarget = core.editTarget
+            draftInputsChanged = true
+        }
         if core.replyTarget != replyTargetValue { replyTargetValue = core.replyTarget }
         if core.draft != draftValue {
             draftValue = core.draft
             mentionPicks.draftChanged(to: core.draft)
+            draftInputsChanged = true
         }
+        if draftInputsChanged { draftDidChange() }
         if core.bottomVisible != bottomVisibleValue { bottomVisibleValue = core.bottomVisible }
     }
 

@@ -196,28 +196,25 @@ public struct NativeTimestamp: Decodable, Hashable, Sendable {
     }
 }
 
+/// Formats with Foundation's `FormatStyle`, which reuses its ICU formatter per
+/// locale, so a Store shelf no longer builds one `NumberFormatter` per price.
+/// The strings are the ones `NumberFormatter(.decimal)` drew, in every locale
+/// (`MicroProtonFormatParityTests`).
 public enum MicroProtonFormat {
     /// Desktop wholeProtons: clamp to zero, then floor. Integer division keeps
     /// large balances exact and never rounds spendable value up.
     public static func balance(_ amount: Int64, locale: String) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: locale)
-        formatter.numberStyle = .decimal
-        formatter.maximumFractionDigits = 0
-        return formatter.string(from: NSNumber(value: max(0, amount) / 1_000_000))!
+        (max(0, amount) / 1_000_000).formatted(.number.locale(Locale(identifier: locale)))
     }
 
     public static func string(_ amount: Int64, locale: String, showPositiveSign: Bool = false) -> String {
         // All six fractional digits survive; no Double conversion or wallet
         // arithmetic from transaction-history rows.
-        let number = NSDecimalNumber(decimal: Decimal(amount) / Decimal(1_000_000))
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: locale)
-        formatter.numberStyle = .decimal
-        formatter.maximumFractionDigits = 6
-        formatter.minimumFractionDigits = 0
-        if showPositiveSign && amount > 0 { formatter.positivePrefix = "+" }
-        return formatter.string(from: number)!
+        let text = (Decimal(amount) / Decimal(1_000_000)).formatted(
+            .number.locale(Locale(identifier: locale)).precision(.fractionLength(0...6)))
+        // A literal "+", as before: the style's own sign strategy adds bidi
+        // marks in right-to-left locales, which the old strings never had.
+        return showPositiveSign && amount > 0 ? "+" + text : text
     }
 }
 

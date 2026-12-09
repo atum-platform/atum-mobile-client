@@ -16,7 +16,7 @@ import UIKit
 /// row, a quote's details, reactions, Dynamic Type): every row reports its
 /// top, and the view moves by exactly as much as that row moved
 /// (`holdAnchor`). While I drag or fling a detached chat, the rows on screen
-/// do not change at all (`heldRows`, §2.4 "hold incoming diffs while the
+/// do not change at all (`held`, §2.4 "hold incoming diffs while the
 /// user drags"): a scroll view in motion does not reliably take a
 /// correction, so whatever arrived lands once the scroll stops, and is held
 /// then. It never diffs rows itself.
@@ -40,15 +40,16 @@ struct TranscriptView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.chatFlatRuns) private var flatRuns
+    /// The rows' actions (cached per store by the screen): link taps from the
+    /// rows' rich text go to its `openLink` through `rowRelay`.
+    @Environment(\.chatActions) private var actions
 
-    @State private var position = ScrollPosition(edge: .bottom)
-    /// The follow state, mirrored from the store only when it changes, so the
-    /// body does not depend on the store's per-frame geometry (its
-    /// `FollowPolicy` records every scroll distance).
-    @State private var followState = FollowState.following
-    /// The rows on screen while I drag or fling a detached chat: the store's
-    /// rows as they were when the motion began (nil otherwise).
-    @State private var heldRows: [ChatRow]?
+    @State private var viewport = TranscriptViewportState()
+    /// The rows' interactions and link opener, made once: their closures
+    /// forward to this pass's handlers without retaining `self` or any
+    /// `@State`, so the environment value never changes and closing the chat
+    /// releases the store immediately.
+    @State private var rowRelay = ChatRowInteractionsRelay()
     /// Per-frame bookkeeping the body never reads (not observed).
     @State private var scratch = TranscriptScratch()
     @State private var tuning = TranscriptTuning.current
@@ -67,9 +68,10 @@ struct TranscriptView: View {
         // content row. As a row it added ~38 pt above the anchored content
         // and took it away again, around every page; it is drawn in a fixed
         // overlay instead (`loadingEarlierOverlay`).
-        let all = heldRows ?? store.snapshot.rows
-        let rows = TranscriptRows.content(all)
+        let derived = viewport.held?.transcript ?? store.transcript
+        let rows = derived.contentRows
         let target = store.searchTargetEventID
+        let _ = relayHandlers()
         // The scroll view is made when the first rows arrive, so its initial
         // offset is the bottom of real content (B1). Made earlier, it would
         // lay out empty, show the top of the first batch for a frame, and ask
@@ -81,7 +83,7 @@ struct TranscriptView: View {
                     Color.clear
                         .accessibilityElement()
                         .accessibilityIdentifier(AccessibilityID.transcript)
-                        .accessibilityValue(AccessibilityID.transcriptValue(followState))
+                        .accessibilityValue(AccessibilityID.transcriptValue(viewport.followState))
                     // R16 lane C: a genuinely cold room (no local rows yet)
                     // shows one small mark, late enough that a warm open never
                     // flashes it. A known room's cached rows paint instead.
@@ -91,7 +93,7 @@ struct TranscriptView: View {
                     }
                 }
             } else {
-                transcript(rows, loadingEarlier: rows.count != all.count)
+                transcript(derived)
                     .overlay {
                         if rows.isEmpty, TranscriptColdOpen.waits(rows: rows, pagination: store.pagination,
                                                                   availability: availability) {
@@ -105,16 +107,16 @@ struct TranscriptView: View {
         .sensoryFeedback(.error, trigger: routeFocusFailed)
     }
 
-    @ViewBuilder private func transcript(_ rows: [ChatRow], loadingEarlier: Bool) -> some View {
-        let following = followState == .following
+    @ViewBuilder private func transcript(_ derived: TranscriptDerived) -> some View {
+        let following = viewport.followState == .following
         // Messages the agent may still be writing never fold (`MessageFold`).
-        let growing = MessageFold.growingIDs(in: rows)
-        let scroll = scrollBody(rows, following: following, growing: growing)
-            .overlay(alignment: .top) { loadingEarlierOverlay(loadingEarlier && nearTop) }
-        let observed = observingChanges(scroll, rows: rows, growing: growing)
+        let growing = derived.growingIDs
+        let scroll = scrollBody(derived.contentRows, following: following, growing: growing)
+            .overlay(alignment: .top) { loadingEarlierOverlay(derived.loadingEarlier && nearTop) }
+        let observed = observingChanges(scroll, derived: derived)
         withRowInteractions(observed)
-            .environment(\.chatSeenSlotRowID, DeliveryLine.seenSlotRowID(in: rows, kind: store.kind, flat: flatRuns))
-            .environment(\.chatBotReplyRowID, store.botReplyRowID(in: rows))
+            .environment(\.chatSeenSlotRowID, derived.seenSlot(flat: flatRuns))
+            .environment(\.chatBotReplyRowID, derived.botReplyRowID)
     }
 
     // The transcript's modifier chain is split into three functions so each
@@ -123,7 +125,7 @@ struct TranscriptView: View {
         let highlight: Color = routedHighlightRowID == row.id
             ? (theme?.color("ink", scheme).opacity(0.12) ?? .clear) : .clear
         return ChatRowView(row: row, kind: store.kind, roomTitle: store.title,
-                           parsedBody: store.parsedBody(for: row),
+                           parsed: store.parsed(for: row),
                            searchHighlight: search?.highlights[row.id], isGrowing: growing.contains(row.id))
             .equatable()
             .background(RoundedRectangle(cornerRadius: 8).fill(highlight))
@@ -154,6 +156,7 @@ struct TranscriptView: View {
     }
 
     private func scrollBody(_ rows: [ChatRow], following: Bool, growing: Set<String>) -> some View {
+        @Bindable var viewport = viewport
         return ScrollView {
             // An eager stack: every loaded row is laid out. A lazy stack
             // estimates rows it has not laid out, and with rows as different
@@ -171,7 +174,7 @@ struct TranscriptView: View {
             .padding(.bottom, 12)
             .coordinateSpace(.named(Self.contentSpace))
         }
-        .scrollPosition($position)
+        .scrollPosition($viewport.position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(sizeChangeAnchor(following: following), for: .sizeChanges)
         // TOUCH1 (spec X9): Element X hides the keyboard as soon as the
@@ -200,7 +203,7 @@ struct TranscriptView: View {
         }
     }
 
-    private func observingChanges(_ content: some View, rows: [ChatRow], growing: Set<String>) -> some View {
+    private func observingChanges(_ content: some View, derived: TranscriptDerived) -> some View {
         content
         .onChange(of: search?.focus) { _, focus in
             store.searchTargetEventID = nil
@@ -218,18 +221,25 @@ struct TranscriptView: View {
             apply(request.command)
             syncFollowState()
         }
-        .onChange(of: store.snapshot) { old, new in
-            snapshotChanged(from: old, to: new)
+        // Counters, not the rows: a replaced snapshot bumps one, a change in
+        // which rows show (not an in-place edit) the other.
+        .onChange(of: StoreRevisionKey(store, store.snapshotRevision)) { _, _ in
+            let new = store.snapshot
+            snapshotChanged(from: scratch.lastSnapshot, to: new)
+            scratch.lastSnapshot = new
             syncFollowState()
         }
-        .onChange(of: rows.map(\.id)) { old, new in
-            rowsShown(from: old, to: new)
+        .onChange(of: StoreRevisionKey(store, viewport.held?.rowOrderRevision ?? store.rowOrderRevision)) { _, _ in
+            let shown = (viewport.held?.transcript ?? store.transcript).rowIDs
+            guard shown != scratch.positions.order else { return }
+            rowsShown(from: scratch.positions.order, to: shown)
         }
-        .onChange(of: growing) { _, new in
+        .onChange(of: derived.growingIDs) { _, new in
             scratch.growing = new
             noteReading()
         }
-        .onChange(of: dynamicTypeSize) { _, _ in
+        .onChange(of: dynamicTypeSize) { _, new in
+            scratch.dynamicTypeSize = new
             // Every row changes height at once. While following, the bottom
             // stays pinned on its own; while I read, the row being read keeps
             // its place (`holdAnchor`, G-scroll check 6), and the passes in
@@ -239,11 +249,18 @@ struct TranscriptView: View {
             scratch.quietUntil = Date().addingTimeInterval(1)
             scheduleSettle(after: 1.05)
         }
-        .onChange(of: scenePhase) { _, _ in updateBottomVisible() }
-        .onChange(of: covered) { _, _ in updateBottomVisible() }
+        .onChange(of: scenePhase) { _, new in
+            scratch.scenePhase = new
+            updateBottomVisible()
+        }
+        .onChange(of: covered) { _, new in
+            scratch.covered = new
+            updateBottomVisible()
+        }
         .onAppear {
-            scratch.growing = growing
-            scratch.positions.order = rows.map(\.id)
+            scratch.growing = derived.growingIDs
+            scratch.positions.order = derived.rowIDs
+            scratch.lastSnapshot = store.snapshot
             scratch.isOnScreen = true
             updateBottomVisible()
             mountedStore = ObjectIdentifier(store)
@@ -264,13 +281,36 @@ struct TranscriptView: View {
         }
     }
 
+    /// One stable value each, from `rowRelay` (a fresh closure here on every
+    /// pass would re-render every loaded row).
     private func withRowInteractions(_ content: some View) -> some View {
         content
-        .environment(\.chatRowInteractions.showOriginal, { id in showOriginal(id) })
-        .environment(\.chatRowInteractions.opening, { id in rowOpening(id) })
-        .environment(\.chatRowInteractions.folded, { id in rowFolded(id) })
+        .environment(\.chatRowInteractions, rowRelay.interactions)
+        .environment(\.chatOpenURL, rowRelay.openURL)
         .accessibilityIdentifier(AccessibilityID.transcript)
-        .accessibilityValue(AccessibilityID.transcriptValue(followState))
+        .accessibilityValue(AccessibilityID.transcriptValue(viewport.followState))
+    }
+
+    /// Points the relay's stable closures at this pass's targets without
+    /// capturing `self` (`_rowRelay` -> `rowRelay` would form a retain cycle
+    /// keeping the transcript and its store alive after the chat closes).
+    private func relayHandlers() {
+        scratch.scenePhase = scenePhase
+        scratch.covered = covered
+        scratch.dynamicTypeSize = dynamicTypeSize
+        rowRelay.showOriginal = { [weak store, weak viewport] id in
+            guard let store, let viewport else { return }
+            Self.showOriginal(id, store: store, viewport: viewport)
+        }
+        rowRelay.opening = { [weak store, weak chrome, weak viewport, weak scratch] id in
+            guard let store, let chrome, let viewport, let scratch else { return }
+            Self.rowOpening(id, store: store, chrome: chrome, viewport: viewport, scratch: scratch)
+        }
+        rowRelay.folded = { [weak store, weak viewport, weak scratch] id in
+            guard let store, let viewport, let scratch else { return }
+            Self.rowFolded(id, store: store, viewport: viewport, scratch: scratch)
+        }
+        rowRelay.openLink = actions.openLink
     }
 
     // MARK: Following (§2.4, §2.5)
@@ -294,7 +334,7 @@ struct TranscriptView: View {
         scratch.holdProbe?.observe(new, contentChanged: contentChanged)
         scratch.holdProbe?.inset(new.insetTop)
         if ChatBlipProbe.enabled, contentChanged, old.contentHeight > 0 {
-            let laidOut = TranscriptRows.content(heldRows ?? store.snapshot.rows).count
+            let laidOut = (viewport.held?.transcript ?? store.transcript).contentRows.count
             ChatBlipProbe.record("content h=\(Int(new.contentHeight.rounded())) rows=\(laidOut)")
         }
         #endif
@@ -306,7 +346,7 @@ struct TranscriptView: View {
             scratch.deferredBottomUntil = nil
             if Date() < until, store.follow.isFollowing, !scratch.placingSearchMatch, scratch.motion != .user,
                new.distanceFromBottom > TranscriptRows.pinnedTolerance {
-                position.scrollTo(edge: .bottom)
+                viewport.position.scrollTo(edge: .bottom)
                 #if DEBUG
                 ChatBlipProbe.record("scroll-applied reason=deferred")
                 #endif
@@ -324,7 +364,7 @@ struct TranscriptView: View {
             return
         }
         if retryPendingHold() { return }
-        // Rows change only while the scroll is still (`heldRows`), so where
+        // Rows change only while the scroll is still (`held`), so where
         // the row being read sat when it was chosen is where it goes back to.
         if holdAnchor() { return }
         if let quiet = scratch.quietUntil {
@@ -350,6 +390,10 @@ struct TranscriptView: View {
     // MARK: Holding the row being read (§2.4 "Prepend", B4, B5)
 
     private func chooseAnchor(_ geometry: TranscriptGeometry) {
+        Self.chooseAnchor(geometry, scratch: scratch)
+    }
+
+    private static func chooseAnchor(_ geometry: TranscriptGeometry, scratch: TranscriptScratch) {
         if let anchor = scratch.positions.readingAnchor(geometry) { scratch.anchor = anchor }
     }
 
@@ -383,7 +427,7 @@ struct TranscriptView: View {
         scratch.pendingHold = (target: target, attempts: 0)
         // `scrollTo(y:)` takes the point at the top of the visible area,
         // below the navigation bar; the offset includes the bar's inset.
-        position.scrollTo(y: target + geometry.insetTop)
+        viewport.position.scrollTo(y: target + geometry.insetTop)
         scheduleSettle(after: Self.settleSeconds)
         return true
     }
@@ -393,27 +437,40 @@ struct TranscriptView: View {
     /// without the scroll moving again), and the follow state learns the
     /// settled position.
     private func scheduleSettle(after delay: TimeInterval) {
+        Self.scheduleSettle(after: delay, store: store, chrome: chrome, viewport: viewport, scratch: scratch)
+    }
+
+    private static func scheduleSettle(after delay: TimeInterval,
+                                       store: LiveConversationStore,
+                                       chrome: ChatChrome,
+                                       viewport: TranscriptViewportState,
+                                       scratch: TranscriptScratch) {
         scratch.settleGeneration &+= 1
         let generation = scratch.settleGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard generation == scratch.settleGeneration else { return }
-            settle()
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak store, weak chrome, weak viewport, weak scratch] in
+            guard let store, let chrome, let viewport, let scratch,
+                  generation == scratch.settleGeneration else { return }
+            Self.settle(store: store, chrome: chrome, viewport: viewport, scratch: scratch)
         }
     }
 
-    private func settle() {
+    private static func settle(store: LiveConversationStore,
+                               chrome: ChatChrome,
+                               viewport: TranscriptViewportState,
+                               scratch: TranscriptScratch) {
         guard !scratch.placingSearchMatch else { return }
-        if retryPendingHold() { return }
+        if Self.retryPendingHold(store: store, chrome: chrome, viewport: viewport, scratch: scratch) { return }
         if let quiet = scratch.quietUntil, Date() < quiet {
-            return scheduleSettle(after: quiet.timeIntervalSinceNow + 0.05)
+            return Self.scheduleSettle(after: quiet.timeIntervalSinceNow + 0.05,
+                                       store: store, chrome: chrome, viewport: viewport, scratch: scratch)
         }
         scratch.quietUntil = nil
         let geometry = scratch.geometry
-        chooseAnchor(geometry)
+        Self.chooseAnchor(geometry, scratch: scratch)
         store.handle(.geometry(distanceFromBottom: geometry.distanceFromBottom, distanceFromTop: geometry.distanceFromTop,
                                viewportHeight: geometry.viewportHeight, motion: scratch.motion))
-        syncFollowState()
-        updateBottomVisible()
+        Self.syncFollowState(store: store, chrome: chrome, viewport: viewport, scratch: scratch)
+        Self.updateBottomVisible(store: store, scratch: scratch)
     }
 
     static let settleSeconds: TimeInterval = 0.3
@@ -423,6 +480,13 @@ struct TranscriptView: View {
     /// user motion clears it in `onScrollPhaseChange`, so this never fights a
     /// person's drag or fling.
     private func retryPendingHold() -> Bool {
+        Self.retryPendingHold(store: store, chrome: chrome, viewport: viewport, scratch: scratch)
+    }
+
+    private static func retryPendingHold(store: LiveConversationStore,
+                                         chrome: ChatChrome,
+                                         viewport: TranscriptViewportState,
+                                         scratch: TranscriptScratch) -> Bool {
         guard var pending = scratch.pendingHold else { return false }
         let geometry = scratch.geometry
         if abs(geometry.offsetY - pending.target) <= 0.5 {
@@ -435,8 +499,8 @@ struct TranscriptView: View {
         }
         pending.attempts += 1
         scratch.pendingHold = pending
-        position.scrollTo(y: pending.target + geometry.insetTop)
-        scheduleSettle(after: 0.1)
+        viewport.position.scrollTo(y: pending.target + geometry.insetTop)
+        Self.scheduleSettle(after: 0.1, store: store, chrome: chrome, viewport: viewport, scratch: scratch)
         return true
     }
 
@@ -446,14 +510,21 @@ struct TranscriptView: View {
     /// moved the bottom bar by a fraction of a point, which fed the next
     /// geometry update: an endless layout loop (G-scroll record).
     private func syncFollowState() {
+        Self.syncFollowState(store: store, chrome: chrome, viewport: viewport, scratch: scratch)
+    }
+
+    private static func syncFollowState(store: LiveConversationStore,
+                                        chrome: ChatChrome,
+                                        viewport: TranscriptViewportState,
+                                        scratch: TranscriptScratch) {
         let state = store.follow.state
-        if state != followState {
-            followState = state
-            updateHeldRows()
+        if state != viewport.followState {
+            viewport.followState = state
+            Self.updateHeldRows(store: store, viewport: viewport, scratch: scratch)
         }
         let pill = store.follow.pill
         if pill != chrome.pill { chrome.pill = pill }
-        noteReading()
+        Self.noteReading(store: store, scratch: scratch)
     }
 
     private func apply(_ command: FollowCommand) {
@@ -487,9 +558,9 @@ struct TranscriptView: View {
             ChatBlipProbe.record("scroll-applied reason=\(animated ? "jump" : forced ? "open" : "follow")")
             #endif
             if animated {
-                withAnimation(.smooth(duration: 0.3)) { position.scrollTo(edge: .bottom) }
+                withAnimation(.smooth(duration: 0.3)) { viewport.position.scrollTo(edge: .bottom) }
             } else {
-                position.scrollTo(edge: .bottom)
+                viewport.position.scrollTo(edge: .bottom)
             }
         }
     }
@@ -514,11 +585,17 @@ struct TranscriptView: View {
     /// §2.4: while I drag or fling a detached chat, nothing on screen
     /// changes; the rows that arrived meanwhile land when the scroll stops.
     private func updateHeldRows() {
+        Self.updateHeldRows(store: store, viewport: viewport, scratch: scratch)
+    }
+
+    private static func updateHeldRows(store: LiveConversationStore,
+                                       viewport: TranscriptViewportState,
+                                       scratch: TranscriptScratch) {
         let holds = scratch.motion == .user && !store.follow.isFollowing
-        if holds, heldRows == nil {
-            heldRows = store.snapshot.rows
-        } else if !holds, heldRows != nil {
-            heldRows = nil
+        if holds, viewport.held == nil {
+            viewport.held = HeldTranscript(transcript: store.transcript, rowOrderRevision: store.rowOrderRevision)
+        } else if !holds, viewport.held != nil {
+            viewport.held = nil
         }
     }
 
@@ -563,8 +640,12 @@ struct TranscriptView: View {
     // MARK: B13: the bottom is visible
 
     private func updateBottomVisible() {
+        Self.updateBottomVisible(store: store, scratch: scratch)
+    }
+
+    private static func updateBottomVisible(store: LiveConversationStore, scratch: TranscriptScratch) {
         let geometry = scratch.geometry
-        let visible = scratch.isOnScreen && scenePhase == .active && !covered
+        let visible = scratch.isOnScreen && scratch.scenePhase == .active && !scratch.covered
             && store.searchTargetEventID == nil
             && geometry.viewportHeight > 0 && geometry.distanceFromBottom <= FollowPolicy.nearBottomPoints
         if store.bottomVisible != visible { store.bottomVisible = visible }
@@ -572,9 +653,10 @@ struct TranscriptView: View {
 
     // MARK: B21: tapping a quote
 
-    private func showOriginal(_ eventID: String) {
+    private static func showOriginal(_ eventID: String, store: LiveConversationStore,
+                                     viewport: TranscriptViewportState) {
         guard let row = store.snapshot.rows.first(where: { $0.item.eventID == eventID }) else { return }
-        withAnimation(.smooth(duration: 0.35)) { position.scrollTo(id: row.id, anchor: .center) }
+        withAnimation(.smooth(duration: 0.35)) { viewport.position.scrollTo(id: row.id, anchor: .center) }
     }
 
     /// Show more keeps the message where it is on screen (owner,
@@ -585,33 +667,36 @@ struct TranscriptView: View {
     /// size-change anchor to the top before the row grows, and the toggled
     /// row becomes the row being read. The current offset is also held as an
     /// absolute target, should a pass pinned to the bottom land first.
-    private func rowOpening(_ rowID: String) {
+    private static func rowOpening(_ rowID: String, store: LiveConversationStore, chrome: ChatChrome,
+                                   viewport: TranscriptViewportState, scratch: TranscriptScratch) {
         let geometry = scratch.geometry
         guard scratch.isOnScreen, geometry.viewportHeight > 0 else { return }
         if store.follow.isFollowing {
             store.handle(.geometry(distanceFromBottom: max(geometry.distanceFromBottom, FollowPolicy.nearBottomPoints + 1),
                                    distanceFromTop: geometry.distanceFromTop,
                                    viewportHeight: geometry.viewportHeight, motion: .user))
-            syncFollowState()
+            Self.syncFollowState(store: store, chrome: chrome, viewport: viewport, scratch: scratch)
         }
         if let minY = scratch.positions.minY[rowID] {
             let top = geometry.offsetY + geometry.insetTop
             scratch.anchor = TranscriptAnchor(id: rowID, minY: minY, viewportY: minY - top)
         }
         scratch.pendingHold = (target: geometry.offsetY, attempts: 0)
-        scheduleSettle(after: Self.settleSeconds)
+        Self.scheduleSettle(after: Self.settleSeconds, store: store, chrome: chrome,
+                            viewport: viewport, scratch: scratch)
     }
 
     /// Show less on a long message whose top has scrolled out of view: the
     /// fold would leave the reader below it, so its top comes back into view
     /// (Telegram does the same). While following, the bottom stays pinned and
     /// the folded message is already in view.
-    private func rowFolded(_ rowID: String) {
+    private static func rowFolded(_ rowID: String, store: LiveConversationStore,
+                                  viewport: TranscriptViewportState, scratch: TranscriptScratch) {
         guard !store.follow.isFollowing, let minY = scratch.positions.minY[rowID],
               minY < scratch.geometry.distanceFromTop else { return }
         scratch.anchor = nil
         scratch.pendingHold = nil
-        withAnimation(.smooth(duration: 0.3)) { position.scrollTo(id: rowID, anchor: .top) }
+        withAnimation(.smooth(duration: 0.3)) { viewport.position.scrollTo(id: rowID, anchor: .top) }
     }
 
     /// A long message folds once it is final (owner, 2026-11-12), unless
@@ -625,6 +710,10 @@ struct TranscriptView: View {
     /// so a line that may be on screen counts as being read. Reads only
     /// the scratch; the book is not observed, so nothing re-renders.
     private func noteReading() {
+        Self.noteReading(store: store, scratch: scratch)
+    }
+
+    private static func noteReading(store: LiveConversationStore, scratch: TranscriptScratch) {
         let growing = scratch.growing
         guard !growing.isEmpty else { return }
         var reading = Set<String>()
@@ -632,7 +721,7 @@ struct TranscriptView: View {
             let geometry = scratch.geometry
             let top = geometry.offsetY + geometry.insetTop
             let bottom = top + geometry.viewportHeight
-            let foldLine = Double(MessageFoldMeasure.lineHeight(dynamicTypeSize)) * Double(MessageFold.foldedLines)
+            let foldLine = Double(MessageFoldMeasure.lineHeight(scratch.dynamicTypeSize)) * Double(MessageFold.foldedLines)
             let order = scratch.positions.order
             for id in growing {
                 guard let minY = scratch.positions.minY[id] else { continue }
@@ -816,9 +905,9 @@ struct TranscriptView: View {
             let animate = !scratch.searchHasScrolled
             scratch.searchHasScrolled = true
             if animate {
-                withAnimation(.smooth(duration: 0.25)) { position.scrollTo(y: desired) }
+                withAnimation(.smooth(duration: 0.25)) { viewport.position.scrollTo(y: desired) }
             } else {
-                position.scrollTo(y: desired)
+                viewport.position.scrollTo(y: desired)
             }
             scheduleSearchPlacement(after: animate ? 0.3 : 0.12)
         }
@@ -988,13 +1077,81 @@ struct TranscriptRowPositions {
     }
 }
 
+/// A store's counter (`snapshotRevision`, `rowOrderRevision`) as an
+/// `.onChange` key: the store's identity is part of it, so a view handed
+/// another store with the same count still sees the change.
+struct StoreRevisionKey: Equatable {
+    let store: ObjectIdentifier
+    let revision: UInt64
+
+    init(_ store: AnyObject, _ revision: UInt64) {
+        self.store = ObjectIdentifier(store)
+        self.revision = revision
+    }
+}
+
+/// §2.4: the transcript on screen while I drag or fling a detached chat, and
+/// the row order it was taken at (the row-order change waits for the release).
+private struct HeldTranscript: Equatable {
+    let transcript: TranscriptDerived
+    let rowOrderRevision: UInt64
+}
+
+/// Scroll position, follow state and detached-drag hold, owned as one
+/// `@Observable` reference so `rowRelay` can reach them weakly without
+/// capturing `TranscriptView` (`self`) and leaking its `@State` and store.
+@MainActor @Observable
+private final class TranscriptViewportState {
+    var position = ScrollPosition(edge: .bottom)
+    /// The follow state, mirrored from the store only when it changes, so the
+    /// body does not depend on the store's per-frame geometry (its
+    /// `FollowPolicy` records every scroll distance).
+    var followState = FollowState.following
+    /// The rows on screen while I drag or fling a detached chat: the store's
+    /// transcript as it was when the motion began (nil otherwise).
+    var held: HeldTranscript?
+}
+
+/// The rows' interactions (`ChatRowInteractions`) and the rich text's link
+/// opener as one reference: their closures are made once and forward to the
+/// current handlers, so writing them into the environment on every transcript
+/// pass is the same value each time (as `ChatActions` is cached per store,
+/// `ChatHaptics.actions(of:)`, `ChatLinkRouter.actions(for:base:)`). Not
+/// observed: the transcript points the handlers at each pass's own.
+@MainActor
+final class ChatRowInteractionsRelay {
+    var showOriginal: @MainActor (String) -> Void = { _ in }
+    var opening: @MainActor (String) -> Void = { _ in }
+    var folded: @MainActor (String) -> Void = { _ in }
+    var openLink: @MainActor (String) -> Void = { _ in }
+    private(set) var interactions = ChatRowInteractions()
+    private(set) var openURL = OpenURLAction { _ in .handled }
+
+    init() {
+        interactions = ChatRowInteractions(
+            showOriginal: { [weak self] id in self?.showOriginal(id) },
+            opening: { [weak self] id in self?.opening(id) },
+            folded: { [weak self] id in self?.folded(id) }
+        )
+        openURL = OpenURLAction { [weak self] url in
+            self?.openLink(url.absoluteString)
+            return .handled
+        }
+    }
+}
+
 /// Per-frame state of the transcript that no body reads: a plain class, so
 /// writing it never re-renders anything.
 private final class TranscriptScratch {
     var motion = ScrollMotion.idle
     var geometry = TranscriptGeometry.zero
     var isOnScreen = false
+    var scenePhase: ScenePhase = .active
+    var covered = false
+    var dynamicTypeSize: DynamicTypeSize = .large
     var positions = TranscriptRowPositions()
+    /// The snapshot the last `snapshotChanged` saw (the old side of the next).
+    var lastSnapshot = Snapshot.empty
     /// The messages still growing (`MessageFold.growingIDs`) in the rows on
     /// screen.
     var growing: Set<String> = []
@@ -1206,6 +1363,51 @@ enum TranscriptRows {
     static func canAnchor(_ id: String) -> Bool {
         id != DisplayIdentityTable.readMarkerID && id != Projection.loadingEarlierRowID
     }
+}
+
+/// What the transcript draws from one snapshot's rows, worked out once per
+/// change by the store (`LiveConversationStore.transcript`) rather than on
+/// every transcript pass. A drag holds it still (`HeldTranscript`).
+struct TranscriptDerived: Equatable, Sendable {
+    /// The older-history atom was among the rows (it draws in the overlay).
+    let loadingEarlier: Bool
+    /// `contentRows`' IDs, in order: what the row positions follow.
+    let rowIDs: [String]
+    /// The messages still growing (`MessageFold.growingIDs`), never folded.
+    let growingIDs: Set<String>
+    /// `DeliveryLine.seenSlotRowID` for bubbles; flat runs keep no slot
+    /// (`seenSlot(flat:)`).
+    let seenSlotRowID: String?
+    /// The row whose Bot API reply buttons are live (`botReplyRowID(in:)`).
+    let botReplyRowID: String?
+    /// Every row but the older-history atom (`TranscriptRows.content`).
+    /// Last, so equality checks the cheap facts first.
+    let contentRows: [ChatRow]
+
+    static let empty = TranscriptDerived()
+
+    private init() {
+        loadingEarlier = false
+        rowIDs = []
+        growingIDs = []
+        seenSlotRowID = nil
+        botReplyRowID = nil
+        contentRows = []
+    }
+
+    @MainActor
+    init(rows: [ChatRow], kind: RoomKind, botReplyRowID: ([ChatRow]) -> String?) {
+        let content = TranscriptRows.content(rows)
+        loadingEarlier = content.count != rows.count
+        rowIDs = content.map(\.id)
+        growingIDs = MessageFold.growingIDs(in: content)
+        seenSlotRowID = DeliveryLine.seenSlotRowID(in: content, kind: kind, flat: false)
+        self.botReplyRowID = botReplyRowID(content)
+        contentRows = content
+    }
+
+    /// `DeliveryLine.seenSlotRowID(in:kind:flat:)` for this chat's layout.
+    func seenSlot(flat: Bool) -> String? { flat ? nil : seenSlotRowID }
 }
 
 enum TranscriptColdOpen {

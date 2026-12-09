@@ -319,3 +319,92 @@ extension StoreAcquisitionTests {
         XCTAssertEqual(state, .unavailable); XCTAssertEqual(calls, 0)
     }
 }
+
+/// S2a: `MicroProtonFormat` moved from one `NumberFormatter` per call to
+/// `FormatStyle`. Every string must stay exactly what the old code drew.
+final class MicroProtonFormatParityTests: XCTestCase {
+    private struct Golden {
+        let amount: Int64, balance: String, price: String, signed: String
+        init(_ amount: Int64, _ balance: String, _ price: String, _ signed: String) {
+            self.amount = amount; self.balance = balance; self.price = price; self.signed = signed
+        }
+    }
+
+    /// Captured from the `NumberFormatter` implementation before the change.
+    private static let commaGrouped: [Golden] = [
+        .init(0, "0", "0", "0"),
+        .init(1, "0", "0.000001", "+0.000001"),
+        .init(999_999, "0", "0.999999", "+0.999999"),
+        .init(1_000_000, "1", "1", "+1"),
+        .init(1_234_567_890_123, "1,234,567", "1,234,567.890123", "+1,234,567.890123"),
+        .init(-1, "0", "-0.000001", "-0.000001"),
+        .init(-999_999, "0", "-0.999999", "-0.999999"),
+        .init(-1_000_000, "0", "-1", "-1"),
+        .init(-1_234_567_890_123, "0", "-1,234,567.890123", "-1,234,567.890123"),
+    ]
+    private static let dotGrouped: [Golden] = [
+        .init(0, "0", "0", "0"),
+        .init(1, "0", "0,000001", "+0,000001"),
+        .init(999_999, "0", "0,999999", "+0,999999"),
+        .init(1_000_000, "1", "1", "+1"),
+        .init(1_234_567_890_123, "1.234.567", "1.234.567,890123", "+1.234.567,890123"),
+        .init(-1, "0", "-0,000001", "-0,000001"),
+        .init(-999_999, "0", "-0,999999", "-0,999999"),
+        .init(-1_000_000, "0", "-1", "-1"),
+        .init(-1_234_567_890_123, "0", "-1.234.567,890123", "-1.234.567,890123"),
+    ]
+    private static let golden: [String: [Golden]] = [
+        "en": commaGrouped, "ja": commaGrouped, "zh": commaGrouped, "zh-Hant": commaGrouped, "vi": dotGrouped,
+    ]
+
+    func testEveryAppLocaleKeepsItsGoldenStrings() throws {
+        // A new display language must add its goldens here.
+        XCTAssertEqual(Set(Self.golden.keys), try AtumCopy().locales)
+        for (locale, rows) in Self.golden {
+            for row in rows {
+                XCTAssertEqual(MicroProtonFormat.balance(row.amount, locale: locale), row.balance,
+                               "balance \(row.amount) \(locale)")
+                XCTAssertEqual(MicroProtonFormat.string(row.amount, locale: locale), row.price,
+                               "price \(row.amount) \(locale)")
+                XCTAssertEqual(MicroProtonFormat.string(row.amount, locale: locale, showPositiveSign: true),
+                               row.signed, "signed \(row.amount) \(locale)")
+            }
+        }
+    }
+
+    /// The Store also formats in the device region (`Locale.current`), so the
+    /// old formatter is the reference for every locale the system knows.
+    func testEverySystemLocaleMatchesTheNumberFormatterReference() {
+        let amounts: [Int64] = [0, 1, -1, 999_999, -999_999, 1_000_000, -1_000_000, 1_500_000,
+                                1_234_567_890_123, -1_234_567_890_123, 19_000_123_456,
+                                NativeAPI.maximumInteger, -NativeAPI.maximumInteger, .max, .min]
+        let locales = Self.golden.keys.sorted() + Locale.availableIdentifiers.sorted()
+        var mismatches: [String] = []
+        for locale in locales {
+            let identity = Locale(identifier: locale)
+            let whole = NumberFormatter()
+            whole.locale = identity
+            whole.numberStyle = .decimal
+            whole.maximumFractionDigits = 0
+            let exact = NumberFormatter()
+            exact.locale = identity
+            exact.numberStyle = .decimal
+            exact.maximumFractionDigits = 6
+            exact.minimumFractionDigits = 0
+            let signed = exact.copy() as! NumberFormatter
+            signed.positivePrefix = "+"
+            for amount in amounts {
+                let number = NSDecimalNumber(decimal: Decimal(amount) / Decimal(1_000_000))
+                let expected = [whole.string(from: NSNumber(value: max(0, amount) / 1_000_000))!,
+                                exact.string(from: number)!,
+                                (amount > 0 ? signed : exact).string(from: number)!]
+                let actual = [MicroProtonFormat.balance(amount, locale: locale),
+                              MicroProtonFormat.string(amount, locale: locale),
+                              MicroProtonFormat.string(amount, locale: locale, showPositiveSign: true)]
+                if actual != expected { mismatches.append("\(locale) \(amount): \(actual) != \(expected)") }
+            }
+        }
+        XCTAssertGreaterThan(locales.count, 100)
+        XCTAssertEqual(mismatches, [], "\(mismatches.count) of \(locales.count * amounts.count) differ")
+    }
+}

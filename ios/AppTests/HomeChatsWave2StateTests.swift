@@ -427,4 +427,108 @@ final class PersonHandleBindingTests: XCTestCase {
         let restored = live.map { HomeRow(snapshot: $0.snapshotRow) }
         XCTAssertTrue(restored.allSatisfy { $0.handle == nil && $0.partnerUserID == nil })
     }
+
+    // MARK: S3: one pass over the rows, and rows SwiftUI can skip
+
+    /// The roster's three blocks hold what the three separate filters held,
+    /// in the same order, without the rooms an upgrade replaced.
+    func testRosterSectionsMatchTheSeparateFilters() {
+        let rows = [
+            HomeRow(id: "!atum", kind: .atum, name: "Atum"),
+            HomeRow(id: "!old", kind: .person, name: "Old"),
+            HomeRow(id: "!invite", kind: .invitation, name: "Invite"),
+            HomeRow(id: "!team", kind: .group, name: "Team"),
+            HomeRow(id: "!agent", kind: .assistant, name: "Agent"),
+            HomeRow(id: "!moon", kind: .app, name: "Moon"),
+        ]
+        for hidden: Set<String> in [[], ["!old"], ["!old", "!agent", "!invite"]] {
+            let listed = HomeRosterSections.listed(rows, hiding: hidden)
+            let sections = HomeRosterSections(rows: rows, hiding: hidden)
+            XCTAssertEqual(sections.ids, listed.map(\.id))
+            XCTAssertEqual(sections.assistants, listed.filter { $0.kind.isAssistant })
+            XCTAssertEqual(sections.chats, listed.filter { !$0.kind.isAssistant && !$0.isInvitation })
+            XCTAssertEqual(sections.requests, listed.filter { !$0.kind.isAssistant && $0.isInvitation })
+            XCTAssertEqual(sections.assistants.count + sections.chats.count + sections.requests.count,
+                           listed.count)
+        }
+        XCTAssertEqual(HomeRosterSections(rows: rows, hiding: ["!old"]).ids,
+                       ["!atum", "!invite", "!team", "!agent", "!moon"])
+    }
+
+    private func rowView(_ row: HomeRow, design: LiveDesign, now: Date, joining: Bool = false,
+                         searching: Bool = false, loads: Bool = true) -> HomeRowView {
+        HomeRowView(design: design, row: row, now: now,
+                    loadMatrixThumbnail: loads ? { _, _ in nil } : nil,
+                    isJoining: joining, isSearching: searching)
+    }
+
+    /// Equal rows are skipped by `.equatable()`, so `==` must hold only while
+    /// nothing the row draws has changed.
+    func testRowViewIsEqualWhileWhatItDrawsIsUnchanged() throws {
+        let design = try LiveDesign()
+        let minute = Date(timeIntervalSinceReferenceDate: 60 * 13_000_000)
+        let row = HomeRow(id: "!lan", kind: .person, name: "Lan",
+                          preview: RowPreview.Display(prefix: .none, value: .text("Hi"), sendState: .sent),
+                          latestEventAt: minute.addingTimeInterval(-3_600))
+        let base = rowView(row, design: design, now: minute)
+
+        // A new loader closure, an equal row value and a later second of the
+        // same minute are the same row.
+        XCTAssertEqual(base, rowView(row, design: design, now: minute))
+        let copy = row
+        XCTAssertEqual(base, rowView(copy, design: design, now: minute))
+        XCTAssertEqual(base, rowView(row, design: design, now: minute.addingTimeInterval(59.9)))
+    }
+
+    func testRowViewDiffersWhenAnInputItDrawsChanges() throws {
+        let design = try LiveDesign()
+        let minute = Date(timeIntervalSinceReferenceDate: 60 * 13_000_000)
+        let row = HomeRow(id: "!lan", kind: .person, name: "Lan",
+                          preview: RowPreview.Display(prefix: .none, value: .text("Hi"), sendState: .sent),
+                          latestEventAt: minute.addingTimeInterval(-3_600))
+        let base = rowView(row, design: design, now: minute)
+
+        XCTAssertNotEqual(base, rowView(row, design: design, now: minute.addingTimeInterval(60)), "next minute")
+        XCTAssertNotEqual(base, rowView(row, design: design, now: minute.addingTimeInterval(-0.5)), "minute before")
+        XCTAssertNotEqual(base, rowView(row, design: design, now: minute, joining: true))
+        XCTAssertNotEqual(base, rowView(row, design: design, now: minute, searching: true))
+        XCTAssertNotEqual(base, rowView(row, design: design, now: minute, loads: false))
+        XCTAssertNotEqual(base, rowView(row, design: try LiveDesign(), now: minute), "another design")
+
+        let typer = TypingParticipant(id: "@lan:atum.test", name: "Lan")
+        let changes: [(String, (inout HomeRow) -> Void)] = [
+            ("preview", { $0.preview = RowPreview.Display(prefix: .none, value: .text("Hello"), sendState: .sent) }),
+            ("send state", { $0.preview.sendState = .sending }),
+            ("unread", { $0.badgeInput = Badge.Input(notifications: 2, hasUnreadActivity: true) }),
+            ("mention", { $0.badgeInput = Badge.Input(highlights: 1, notifications: 1, hasUnreadActivity: true) }),
+            ("marked unread", { $0.badgeInput.isMarkedUnread = true }),
+            ("time", { $0.latestEventAt = minute }),
+            ("muted", { $0.isMuted = true }),
+            ("pinned", { $0.isPinned = true }),
+            ("typing", { $0.typing = RosterTypingState(kind: .person, participants: [typer]) }),
+            ("handle", { $0.handle = "lannguyen" }),
+            ("photo", { $0.matrixAvatarURL = "mxc://atum.test/lan" }),
+            ("waiting", { $0.isWaitingForRoom = true }),
+            ("seal", { $0.verification = .official }),
+        ]
+        for (name, change) in changes {
+            var changed = row
+            change(&changed)
+            XCTAssertNotEqual(changed, row, name)
+            XCTAssertNotEqual(base, rowView(changed, design: design, now: minute), name)
+        }
+        XCTAssertNotEqual(base, rowView(HomeRow(id: "!lan", kind: .person, name: "Lan Nguyen",
+                                                 preview: row.preview, latestEventAt: row.latestEventAt),
+                                        design: design, now: minute), "name")
+        XCTAssertNotEqual(base, rowView(HomeRow(id: "!lan", kind: .group, name: "Lan",
+                                                 preview: row.preview, latestEventAt: row.latestEventAt),
+                                        design: design, now: minute), "kind")
+    }
+
+    func testRowClockCountsWholeMinutes() {
+        XCTAssertEqual(HomeRowView.clockMinute(Date(timeIntervalSinceReferenceDate: 120)), 2)
+        XCTAssertEqual(HomeRowView.clockMinute(Date(timeIntervalSinceReferenceDate: 179.99)), 2)
+        XCTAssertEqual(HomeRowView.clockMinute(Date(timeIntervalSinceReferenceDate: 180)), 3)
+        XCTAssertEqual(HomeRowView.clockMinute(Date(timeIntervalSinceReferenceDate: -0.5)), -1)
+    }
 }

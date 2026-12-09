@@ -173,7 +173,10 @@ final class LiveAppModel {
     private(set) var phoneApprovals: PhoneApprovalSettingsModel?
     private(set) var liveMatrix: LiveMatrixSession? {
         didSet {
-            if oldValue !== liveMatrix { oldValue?.stopObservingRoomLook() }
+            guard oldValue !== liveMatrix else { return }
+            oldValue?.stopObservingRoomLook()
+            // A replaced session's rows are never served from the memo.
+            productRoomsMemo.reset()
         }
     }
     /// True while the Matrix runtime is being replaced with a renewed token.
@@ -373,6 +376,7 @@ final class LiveAppModel {
             let nextAccountID = context?.runtime.ticket.session.userID
             let accountChanged = previousAccountID != nextAccountID
             if accountChanged {
+                productRoomsMemo.reset()
                 if let previousAccountID, let nextAccountID, previousAccountID != nextAccountID {
                     ModelNameMemory.clear(accountID: previousAccountID)
                 }
@@ -900,12 +904,15 @@ final class LiveAppModel {
         }
     }
 
+    /// The shell's rooms. The Store is not part of it (S2a): a view that
+    /// draws the Store calls `storePresentation(rooms:)` in its own body, so
+    /// the catalog, wallet and app reads are tracked, and the shelf is built,
+    /// only while such a view is mounted.
     func presentation() -> LiveProductPresentation {
-        let rows = productRooms()
+        let rows = cachedProductRooms()
         return LiveProductPresentation(
             rooms: LiveProductRoomList(availability: roomAvailability(rows: rows),
                                        rooms: rows),
-            store: storePresentation(rooms: rows),
             notificationPrompt: notificationPromptVisible
         )
     }
@@ -2871,7 +2878,7 @@ final class LiveAppModel {
         guard !companyWorkspace.isConversationRoom(roomID) else { return nil }
         guard conversation?.roomID == roomID,
               let matrixRoom = liveMatrix?.rooms.first(where: { $0.roomID == roomID }) else { return nil }
-        guard let room = productRooms().first(where: { $0.id == roomID })
+        guard let room = cachedProductRooms().first(where: { $0.id == roomID })
             ?? conversationOpenedRoom.flatMap({ $0.id == roomID ? $0 : nil }) else { return nil }
         let appVerification = ChatInfoAppTier.presentation(room.appVerification)
         let company = companyChatInfo(roomID: roomID)
@@ -6724,6 +6731,7 @@ final class LiveAppModel {
     /// suspension would strand custody. The next activation renews instead.
     func sceneEnteredBackground() {
         isSceneActive = false
+        flushChatListSnapshot()
         captureWake?.cancel()
         captureWake = nil
         if let flush = widgetPublisher?.sceneEnteredBackground() {
@@ -11668,11 +11676,14 @@ final class LiveAppModel {
     private func saveChatListSnapshot(_ snapshot: [ChatListSnapshot.Room], for scope: ChatListSnapshotSession.Scope) {
         guard snapshot != savedChatList, scope == chatListSnapshotScope else { return }
         savedChatList = snapshot
-        do {
-            try chatListSnapshots.save(snapshot, for: scope)
-        } catch {
-            return
-        }
+        // The rows above are current at once; the encode and the file write
+        // run off the main actor, one per burst (`ChatListSnapshotSession`).
+        try? chatListSnapshots.schedule(snapshot, for: scope)
+    }
+
+    /// The scene is leaving the foreground: waiting rows go to disk now.
+    func flushChatListSnapshot() {
+        chatListSnapshots.flush()
     }
 
     private func clearChatListSnapshot() {
@@ -12226,6 +12237,17 @@ final class LiveAppModel {
         store.remember(roomID)
     }
 
+    /// S3: `productRooms()`, built once per change of what it reads and shared
+    /// by every view that draws from the chat list (the Home, Team Space and
+    /// Store tabs, Settings, the open chat's info and the room classification
+    /// observer). Always equal to `productRooms()` now; a view that reads it
+    /// re-runs only when the rows differ.
+    @ObservationIgnored private lazy var productRoomsMemo = ObservedMemo<[LiveProductRoom]> { [weak self] in
+        self?.productRooms() ?? []
+    }
+
+    func cachedProductRooms() -> [LiveProductRoom] { productRoomsMemo.value }
+
     /// The chat list's rows (`LiveRosterRows`, pure) from the live values.
     func productRooms() -> [LiveProductRoom] {
         guard !rosterAccessWithdrawn, !signOutInProgress else { return [] }
@@ -12414,7 +12436,9 @@ final class LiveAppModel {
             }
     }
 
-    private func storePresentation(rooms: [LiveProductRoom]) -> LiveProductStoreRead {
+    /// The Store shelf and wallet, for `StoreTabHost` and `AccountSheetHost`,
+    /// over `cachedProductRooms()`.
+    func storePresentation(rooms: [LiveProductRoom]) -> LiveProductStoreRead {
         let openableRooms = Set(rooms.lazy.filter {
             $0.canOpen && !$0.isInvitation && !$0.id.hasPrefix("app:")
         }.map(\.id))

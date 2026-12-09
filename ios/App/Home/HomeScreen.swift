@@ -432,6 +432,42 @@ struct HomePresentation: Equatable {
     }
 }
 
+/// The roster's rows in their three blocks (S3), from one pass over the rows.
+struct HomeRosterSections: Equatable {
+    /// Every listed row's ID, in order: what the list animates.
+    let ids: [String]
+    let assistants: [HomeRow]
+    /// Active chats only; invitations live in the Requests inbox above them
+    /// (Element X's separate invites). `RosterProjection` keeps the live
+    /// order apart too; this split also covers cached first-paint rows.
+    let chats: [HomeRow]
+    let requests: [HomeRow]
+
+    init(rows: [HomeRow], hiding hidden: Set<String> = []) {
+        var ids = [String](), assistants = [HomeRow](), chats = [HomeRow](), requests = [HomeRow]()
+        ids.reserveCapacity(rows.count)
+        for row in rows where hidden.isEmpty || !hidden.contains(row.roomID) {
+            ids.append(row.id)
+            if row.kind.isAssistant {
+                assistants.append(row)
+            } else if row.isInvitation {
+                requests.append(row)
+            } else {
+                chats.append(row)
+            }
+        }
+        self.ids = ids
+        self.assistants = assistants
+        self.chats = chats
+        self.requests = requests
+    }
+
+    /// The roster without the old rooms an upgrade replaced.
+    static func listed(_ rows: [HomeRow], hiding hidden: Set<String>) -> [HomeRow] {
+        hidden.isEmpty ? rows : rows.filter { !hidden.contains($0.roomID) }
+    }
+}
+
 /// R16 lane C: whether Home's rows are the cached first paint or a live
 /// publication. The cached rows are replaced in place, without animating the
 /// move, so the first live list never slides rows around (Element X swaps its
@@ -1092,16 +1128,9 @@ struct HomeScreen: View {
     /// the S16 list filter out with the funnel (owner, 1 Dec 2026): the
     /// roster is always every chat, and search lives in its own screen.
     private var filteredRows: [HomeRow] {
-        let hidden = presentation.hiddenUpgradePredecessors
-        return hidden.isEmpty ? presentation.rows : presentation.rows.filter { !hidden.contains($0.roomID) }
+        HomeRosterSections.listed(presentation.rows, hiding: presentation.hiddenUpgradePredecessors)
     }
 
-    private var assistantRows: [HomeRow] { filteredRows.filter { $0.kind.isAssistant } }
-    /// Active chats only; invitations live in the Requests inbox above them
-    /// (Element X's separate invites). `RosterProjection` keeps the live
-    /// order apart too; this split also covers cached first-paint rows.
-    private var chatRows: [HomeRow] { filteredRows.filter { !$0.kind.isAssistant && !$0.isInvitation } }
-    private var requestRows: [HomeRow] { filteredRows.filter { !$0.kind.isAssistant && $0.isInvitation } }
 
     /// An active agent whose room has not arrived yet. Its row appears once,
     /// requests a roster/sync refresh, and asks again on every foreground
@@ -1113,7 +1142,10 @@ struct HomeScreen: View {
     private var appIconBadge: Int { presentation.appIconCount }
 
     private var roster: some View {
-        ScrollViewReader { proxy in
+        // S3: the rows are split once per body pass, not once per use.
+        let sections = HomeRosterSections(rows: presentation.rows,
+                                          hiding: presentation.hiddenUpgradePredecessors)
+        return ScrollViewReader { proxy in
             TimelineView(.periodic(from: .now, by: 60)) { clock in
                 List {
                     if presentation.showsNotificationPrompt {
@@ -1126,15 +1158,16 @@ struct HomeScreen: View {
                             .accessibilityHidden(searchPresented)
                     }
 
-                    requestsSection(now: clock.date, isTop: !presentation.showsNotificationPrompt)
-                    section(copy(.assistants), id: "assistants", rows: assistantRows, now: clock.date,
-                            isTop: !presentation.showsNotificationPrompt && requestRows.isEmpty)
+                    requestsSection(sections.requests, now: clock.date,
+                                    isTop: !presentation.showsNotificationPrompt)
+                    section(copy(.assistants), id: "assistants", rows: sections.assistants, now: clock.date,
+                            isTop: !presentation.showsNotificationPrompt && sections.requests.isEmpty)
                     // Desktop parity: the roster labels its second block
                     // "Chats" too. Without it apps and people read as more
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
-                    section(copy(.chats), id: "chats", rows: chatRows, now: clock.date,
-                            isTop: !presentation.showsNotificationPrompt && assistantRows.isEmpty
-                                && requestRows.isEmpty)
+                    section(copy(.chats), id: "chats", rows: sections.chats, now: clock.date,
+                            isTop: !presentation.showsNotificationPrompt && sections.assistants.isEmpty
+                                && sections.requests.isEmpty)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -1143,7 +1176,7 @@ struct HomeScreen: View {
                 .scrollDismissesKeyboard(.immediately)
                 .refreshable { await actions.refresh() }
                 .animation(reduceMotion ? nil : .default,
-                           value: HomeRowMotion.animatedOrder(ids: filteredRows.map(\.id),
+                           value: HomeRowMotion.animatedOrder(ids: sections.ids,
                                                               liveSettled: liveRowsSettled))
                 .onChange(of: presentation.rowsProvenance, initial: true) { _, provenance in
                     liveRowsSettled = provenance == .live
@@ -1201,7 +1234,7 @@ struct HomeScreen: View {
     /// chats. Its header folds the rows; a tapped row opens the safe invite
     /// preview (never a join).
     @ViewBuilder
-    private func requestsSection(now: Date, isTop: Bool) -> some View {
+    private func requestsSection(_ requestRows: [HomeRow], now: Date, isTop: Bool) -> some View {
         if !requestRows.isEmpty {
             let title = RequestsInboxCopy.text(.requests, design: design)
             let countText = requestRows.count > 99 ? "99+" : String(requestRows.count)
@@ -1301,6 +1334,7 @@ struct HomeScreen: View {
                     loadMatrixThumbnail: actions.loadMatrixThumbnail,
                     isJoining: invitePreview?.phase == .acting(.accept) && invitePreview?.roomID == row.roomID,
                     isSearching: searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .equatable()
             .requestingHandles(row.partnerUserID.map { [$0] } ?? [], from: actions.handles)
     }
 
@@ -2918,13 +2952,47 @@ private struct HomeDebugBadgeValue: ViewModifier {
     }
 }
 
-private struct HomeRowView: View {
+/// One roster row. `Equatable` (S3), so a row whose drawn inputs did not
+/// change is skipped when Home's body runs again: the list wraps it in
+/// `.equatable()`.
+struct HomeRowView: View, Equatable {
     let design: LiveDesign
     let row: HomeRow
     let now: Date
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
     let isJoining: Bool
-    var isSearching = false
+    let isSearching: Bool
+    /// The loader is a closure over the session, so it cannot be compared;
+    /// only whether there is one can change what is drawn.
+    private let loadsThumbnails: Bool
+
+    init(design: LiveDesign, row: HomeRow, now: Date,
+         loadMatrixThumbnail: ((String, Int) async -> Data?)?,
+         isJoining: Bool, isSearching: Bool = false) {
+        self.design = design
+        self.row = row
+        self.now = now
+        self.loadMatrixThumbnail = loadMatrixThumbnail
+        self.isJoining = isJoining
+        self.isSearching = isSearching
+        loadsThumbnails = loadMatrixThumbnail != nil
+    }
+
+    /// Everything the body draws from its stored values. The clock counts by
+    /// the minute: the row shows a clock time or a day, never seconds, and
+    /// the list's timeline hands a new `Date` on every pass. The environment
+    /// (text size, scheme, assistant places) is tracked by SwiftUI apart
+    /// from this.
+    nonisolated static func == (lhs: HomeRowView, rhs: HomeRowView) -> Bool {
+        lhs.design === rhs.design && lhs.row == rhs.row
+            && clockMinute(lhs.now) == clockMinute(rhs.now)
+            && lhs.isJoining == rhs.isJoining && lhs.isSearching == rhs.isSearching
+            && lhs.loadsThumbnails == rhs.loadsThumbnails
+    }
+
+    nonisolated static func clockMinute(_ date: Date) -> Int {
+        Int((date.timeIntervalSinceReferenceDate / 60).rounded(.down))
+    }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var scheme

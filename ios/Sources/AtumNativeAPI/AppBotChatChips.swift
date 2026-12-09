@@ -394,17 +394,18 @@ public enum AppBotChatChipsPolicy {
         public var composerReady: Bool
         public var replyOrEditActive: Bool
         public var voiceActive: Bool
-        public var draft: String
+        /// The draft is empty, not even a space (the store's `draftIsEmpty`).
+        public var draftIsEmpty: Bool
         public var hasAttachments: Bool
 
         public init(verifiedOneToOneAppBot: Bool, roomIsEncrypted: Bool?, composerReady: Bool,
-                    replyOrEditActive: Bool, voiceActive: Bool, draft: String, hasAttachments: Bool) {
+                    replyOrEditActive: Bool, voiceActive: Bool, draftIsEmpty: Bool, hasAttachments: Bool) {
             self.verifiedOneToOneAppBot = verifiedOneToOneAppBot
             self.roomIsEncrypted = roomIsEncrypted
             self.composerReady = composerReady
             self.replyOrEditActive = replyOrEditActive
             self.voiceActive = voiceActive
-            self.draft = draft
+            self.draftIsEmpty = draftIsEmpty
             self.hasAttachments = hasAttachments
         }
     }
@@ -417,7 +418,7 @@ public enum AppBotChatChipsPolicy {
     public static func stripVisible(_ facts: StripFacts) -> Bool {
         fetchEligible(verifiedOneToOneAppBot: facts.verifiedOneToOneAppBot, roomIsEncrypted: facts.roomIsEncrypted)
             && facts.composerReady && !facts.replyOrEditActive && !facts.voiceActive
-            && facts.draft.isEmpty && !facts.hasAttachments
+            && facts.draftIsEmpty && !facts.hasAttachments
     }
 
     /// The stored chips that can show here: unexpired, not dismissed locally,

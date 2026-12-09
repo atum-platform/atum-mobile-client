@@ -32,6 +32,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var displayScale
 
     init(router: Router, design: LiveDesign,
          availability: PhoneTabAvailability = .none,
@@ -152,10 +153,12 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// What `TabBarItemIdentifiers` pins, refuses and syncs, from `slots`.
     private var barBridge: TabBarItemIdentifiers {
         let slots = slots
-        return TabBarItemIdentifiers(identifiers: slots.map { "phone.tab." + $0.identifier },
-                                     voiceHeroIndex: slots.firstIndex(of: .voiceCapture),
-                                     hidesTabBar: activeTabHidesBar,
-                                     onVoiceHero: fireVoiceCapture)
+        return TabBarItemIdentifiers(
+            inputs: .init(identifiers: slots.map { "phone.tab." + $0.identifier },
+                          voiceHeroIndex: slots.firstIndex(of: .voiceCapture),
+                          hidesTabBar: activeTabHidesBar,
+                          selectedTab: router.selectedTab),
+            onVoiceHero: fireVoiceCapture)
     }
 
     /// The hero (plan Part 2): a plain system tab, so the bar stays wholly
@@ -180,15 +183,16 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// not a microphone on a flat disc. VoiceOver still says what it does
     /// (`CaptureCopy.title`). It is `icon.xl` × 1.5 (36 pt), half again the
     /// 24 pt destination glyphs, so it reads as the bar's one action. It is
-    /// pre-drawn with original rendering so the bar never tints it, and
-    /// redrawn when the scheme, Reduce Transparency or Increased Contrast
-    /// changes (both of those get the flat, opaque cut). The bar around it
+    /// pre-drawn with original rendering so the bar never tints it, once per
+    /// scheme and cut (Reduce Transparency and Increased Contrast both get the
+    /// flat, opaque one; `AtumBrandTile.cachedHeroMedallion`). The bar around it
     /// stays system-drawn: Liquid Glass, the press lens, the Large Content
     /// Viewer and hiding on a chat push all come from UIKit, as before.
     private func voiceHeroIcon() -> Image {
         let side = CGFloat(design.kit.tokens.icon["xl"] ?? 24) * 1.5
-        if let medallion = AtumBrandTile.heroMedallion(side: side, dark: scheme == .dark,
-                                                       solid: reduceTransparency || contrast == .increased) {
+        if let medallion = AtumBrandTile.cachedHeroMedallion(
+            side: side, dark: scheme == .dark,
+            solid: reduceTransparency || contrast == .increased, scale: displayScale) {
             return Image(uiImage: medallion).renderingMode(.original)
         }
         return tabIcon(design.symbol("Mic")).renderingMode(.template)
@@ -239,11 +243,11 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// still apply and the large-content viewer can still scale it
     /// (docs/ports/tabbar-icon-size.md).
     /// The Phosphor symbols are Regular-M only, so `.light` matches the old
-    /// bar's font without changing the stroke.
+    /// bar's font without changing the stroke. `RootTabIcons` configures each
+    /// one once.
     private func tabIcon(_ name: String) -> Image {
         let size = CGFloat(design.kit.tokens.icon["xl"] ?? 24)
-        guard let image = UIImage(named: name)?
-            .applyingSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: size, weight: .light)) else {
+        guard let image = RootTabIcons.image(named: name, pointSize: size) else {
             return Image(name)
         }
         return Image(uiImage: image)
@@ -347,6 +351,30 @@ enum PhoneTabCopy {
     }
 }
 
+/// The bar's symbol images (S2a), configured once per name and point size.
+/// `RootTabs.body` used to build four new `UIImage`s on every shell pass, and
+/// a new image makes UIKit update its bar item; the same instance does not.
+@MainActor
+enum RootTabIcons {
+    private struct Key: Hashable {
+        let name: String
+        let pointSize: CGFloat
+    }
+
+    private static var images: [Key: UIImage] = [:]
+
+    /// `nil` when the asset is missing; a miss is not remembered.
+    static func image(named name: String, pointSize: CGFloat,
+                      load: (String) -> UIImage? = { UIImage(named: $0) }) -> UIImage? {
+        let key = Key(name: name, pointSize: pointSize)
+        if let cached = images[key] { return cached }
+        let image = load(name)?
+            .applyingSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: pointSize, weight: .light))
+        images[key] = image
+        return image
+    }
+}
+
 /// Pins the `phone.tab.*` accessibility identifiers on the UIKit tab bar
 /// items. `TabContent.accessibilityIdentifier` reaches the bar's buttons, but
 /// iOS 26 rebuilds those buttons (for example once content scrolls beneath
@@ -362,28 +390,51 @@ enum PhoneTabCopy {
 /// hero, never shows its empty content and never re-selects the current tab
 /// (no pop, no scroll to top). Every other delegate call is forwarded to the
 /// delegate SwiftUI installed. Without a hero nothing is wrapped.
-private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
-    let identifiers: [String]
-    var voiceHeroIndex: Int?
-    var hidesTabBar = false
+///
+/// S2a: the bridge works only when something changed. A shell pass or a
+/// layout pass runs `apply()` only when `Inputs` differ or the bar itself is
+/// not as `apply()` last left it (`Signature`); otherwise it costs a few reads.
+struct TabBarItemIdentifiers: UIViewControllerRepresentable {
+    struct Inputs: Equatable {
+        var identifiers: [String] = []
+        var voiceHeroIndex: Int?
+        var hidesTabBar = false
+        /// A tab switch swaps the bar's glyphs and hands the visibility sync
+        /// to the bridge inside the newly selected tab.
+        var selectedTab: Router.Tab = .home
+    }
+
+    let inputs: Inputs
     var onVoiceHero: @MainActor () -> Void = {}
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.identifiers = identifiers
-        controller.voiceHeroIndex = voiceHeroIndex
-        controller.hidesTabBar = hidesTabBar
+        // The action is this pass's closure, so it is always handed on; that
+        // costs two stores and no bar work.
         controller.onVoiceHero = onVoiceHero
+        controller.refreshVoiceHeroAction()
+        let changed = controller.receive(inputs)
+        guard changed || controller.needsApply else { return }
         // After SwiftUI has applied this pass's tab item changes.
         DispatchQueue.main.async { controller.apply() }
     }
 
     final class Controller: UIViewController {
-        var identifiers: [String] = []
-        var voiceHeroIndex: Int?
-        var hidesTabBar = false
+        private(set) var inputs: Inputs?
         var onVoiceHero: @MainActor () -> Void = {}
+        private var applied: Signature?
+
+        /// The bar's own state that `apply()` settles. New items, another
+        /// delegate or a bar shown again make it differ.
+        private struct Signature: Equatable {
+            let inputs: Inputs?
+            let items: [ObjectIdentifier]
+            let delegate: ObjectIdentifier?
+            let inSelectedTab: Bool
+            let barHidden: Bool
+            let heroTraits: UInt64?
+        }
 
         override func loadView() {
             view = UIView()
@@ -398,15 +449,36 @@ private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
 
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
-            apply()
+            if needsApply { apply() }
+        }
+
+        /// The bar is not as `apply()` last left it. False outside a bar.
+        var needsApply: Bool {
+            guard let tabBarController else { return false }
+            return signature(of: tabBarController) != applied
+        }
+
+        /// Stores `next`; true when it differs from the last pass, so the
+        /// caller schedules `apply()`.
+        func receive(_ next: Inputs) -> Bool {
+            guard next != inputs else { return false }
+            inputs = next
+            return true
+        }
+
+        /// Keeps an installed hero proxy calling the current action.
+        func refreshVoiceHeroAction() {
+            (tabBarController?.delegate as? VoiceHeroTabBarDelegate)?.action = onVoiceHero
         }
 
         func apply() {
-            guard let tabBarController else { return }
+            guard let tabBarController, let inputs else { return }
+            defer { applied = signature(of: tabBarController) }
+            let identifiers = inputs.identifiers
             VoiceHeroTabBarDelegate.install(on: tabBarController, slotCount: identifiers.count,
-                                            heroIndex: voiceHeroIndex, action: onVoiceHero)
+                                            heroIndex: inputs.voiceHeroIndex, action: onVoiceHero)
             if isInSelectedTab(of: tabBarController) {
-                TabBarVisibilityFallback.sync(on: tabBarController, hidesTabBar: hidesTabBar)
+                TabBarVisibilityFallback.sync(on: tabBarController, hidesTabBar: inputs.hidesTabBar)
             }
             guard let items = tabBarController.tabBar.items, items.count == identifiers.count else { return }
             for (index, (item, identifier)) in zip(items, identifiers).enumerated() {
@@ -417,13 +489,24 @@ private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
                 // `TabContent` has no traits modifier, so the item carries
                 // them; the bar may still count it as a tab ("3 of 5"),
                 // which the plan accepts (Part 2.4).
-                if index == voiceHeroIndex {
+                if index == inputs.voiceHeroIndex {
                     let desired = item.accessibilityTraits.union(.button).subtracting(.selected)
                     if item.accessibilityTraits != desired {
                         item.accessibilityTraits = desired
                     }
                 }
             }
+        }
+
+        private func signature(of tabBarController: UITabBarController) -> Signature {
+            let items = tabBarController.tabBar.items ?? []
+            let hero = inputs?.voiceHeroIndex.flatMap { items.indices.contains($0) ? items[$0] : nil }
+            return Signature(inputs: inputs,
+                             items: items.map { ObjectIdentifier($0) },
+                             delegate: tabBarController.delegate.map { ObjectIdentifier($0 as AnyObject) },
+                             inSelectedTab: isInSelectedTab(of: tabBarController),
+                             barHidden: TabBarVisibilityFallback.isHidden(tabBarController),
+                             heroTraits: hero?.accessibilityTraits.rawValue)
         }
 
         private func isInSelectedTab(of tabBarController: UITabBarController) -> Bool {
@@ -446,13 +529,14 @@ private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
 private enum TabBarVisibilityFallback {
     private static var key: UInt8 = 0
 
+    static func isHidden(_ controller: UITabBarController) -> Bool {
+        controller.isTabBarHidden || controller.tabBar.isHidden || controller.tabBar.alpha < 0.01
+    }
+
     static func sync(on controller: UITabBarController, hidesTabBar: Bool) {
         let forced = (objc_getAssociatedObject(controller, &key) as? NSNumber)?.boolValue ?? false
         if hidesTabBar {
-            let alreadyHidden = controller.isTabBarHidden
-                || controller.tabBar.isHidden
-                || controller.tabBar.alpha < 0.01
-            guard !alreadyHidden else { return }
+            guard !isHidden(controller) else { return }
             objc_setAssociatedObject(controller, &key, NSNumber(value: true), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             controller.setTabBarHidden(true, animated: false)
         } else if forced {

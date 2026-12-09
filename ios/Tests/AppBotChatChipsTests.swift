@@ -170,7 +170,7 @@ final class AppBotChatChipsTests: XCTestCase {
     func testStripVisibilityGates() {
         let open = AppBotChatChipsPolicy.StripFacts(verifiedOneToOneAppBot: true, roomIsEncrypted: false,
                                                     composerReady: true, replyOrEditActive: false,
-                                                    voiceActive: false, draft: "", hasAttachments: false)
+                                                    voiceActive: false, draftIsEmpty: true, hasAttachments: false)
         XCTAssertTrue(AppBotChatChipsPolicy.stripVisible(open))
         var facts = open
         facts.verifiedOneToOneAppBot = false
@@ -185,9 +185,8 @@ final class AppBotChatChipsTests: XCTestCase {
         XCTAssertFalse(AppBotChatChipsPolicy.stripVisible(facts))
         facts = open; facts.voiceActive = true
         XCTAssertFalse(AppBotChatChipsPolicy.stripVisible(facts))
-        facts = open; facts.draft = "h"
-        XCTAssertFalse(AppBotChatChipsPolicy.stripVisible(facts))
-        facts = open; facts.draft = " "
+        // Any text hides the strip, a lone space too (raw emptiness).
+        facts = open; facts.draftIsEmpty = false
         XCTAssertFalse(AppBotChatChipsPolicy.stripVisible(facts))
         facts = open; facts.hasAttachments = true
         XCTAssertFalse(AppBotChatChipsPolicy.stripVisible(facts))

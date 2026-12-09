@@ -55,6 +55,20 @@ public struct TypingNoticePolicy: Equatable, Sendable {
         return .typing
     }
 
+    /// `draftChanged(_:now:)` for a room whose membership costs an SDK call
+    /// to read: `isJoined` is asked only when a notice would go out. A room
+    /// that is not joined keeps the policy as it was and sends nothing, as
+    /// when membership was checked first. A keystroke that sends nothing (a
+    /// room without notices, the 3 s throttle, an empty draft with no notice
+    /// out) never asks.
+    public mutating func draftChanged(_ text: String, now: TimeInterval, isJoined: () -> Bool) -> Call {
+        var next = self
+        let call = next.draftChanged(text, now: now)
+        if call != .none, !isJoined() { return .none }
+        self = next
+        return call
+    }
+
     /// The draft was sent (the composer clears it in the same frame).
     public mutating func sent() -> Call { stop() }
 

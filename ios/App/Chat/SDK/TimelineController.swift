@@ -29,6 +29,11 @@ struct TimelinePublication: Sendable {
     /// actor). Only rows whose text renders as markdown: everything but my
     /// own messages, which show literally.
     let parsedBodies: [String: ParsedBody]
+    /// Bumped by the pipeline only when `parsedBodies` changed (an entry
+    /// parsed, replaced or dropped), so the store assigns the map on a new
+    /// revision instead of comparing every `AttributedString` on the main
+    /// actor. Counts per timeline: the store pairs it with the generation.
+    var parsedRevision: UInt64 = 0
     /// Event ID → display ID of my phone-sent messages. The store hands it
     /// to the next timeline, so a renewal keeps their rows' IDs.
     let echoAliases: [String: String]
@@ -51,10 +56,34 @@ struct ParsedBody: Equatable, Sendable {
     let botAPIFormattedBody: String?
     let isBotAPI: Bool
     let attributed: AttributedString
+    /// `MarkdownBlocks.blocks(attributed)`, made off the main actor with the
+    /// parse, so a bubble lays out without walking the text again.
+    let blocks: [MarkdownBlocks.Block]
+    /// `MarkdownBlocks.links(in: attributed)`, for VoiceOver's link actions.
+    let links: [(text: String, url: URL)]
+
+    init(body: String, markdownBody: String, botAPIFormattedBody: String?, isBotAPI: Bool,
+         attributed: AttributedString) {
+        self.body = body
+        self.markdownBody = markdownBody
+        self.botAPIFormattedBody = botAPIFormattedBody
+        self.isBotAPI = isBotAPI
+        self.attributed = attributed
+        blocks = MarkdownBlocks.blocks(attributed)
+        links = MarkdownBlocks.links(in: attributed)
+    }
 
     func matches(_ item: ChatItem) -> Bool {
         body == item.body && markdownBody == item.markdownBody
             && botAPIFormattedBody == item.botAPI?.displayHTML && isBotAPI == (item.botAPI != nil)
+    }
+
+    /// `blocks` and `links` are pure functions of `attributed`, so equal
+    /// sources and text mean equal values; they are not compared again.
+    static func == (lhs: ParsedBody, rhs: ParsedBody) -> Bool {
+        lhs.body == rhs.body && lhs.markdownBody == rhs.markdownBody
+            && lhs.botAPIFormattedBody == rhs.botAPIFormattedBody && lhs.isBotAPI == rhs.isBotAPI
+            && lhs.attributed == rhs.attributed
     }
 }
 
@@ -63,6 +92,7 @@ actor TimelinePipeline {
     private let roomID: String
     private var projector: TimelineProjector
     private var parsedBodies = [String: ParsedBody]()
+    private var parsedRevision: UInt64 = 0
     private var echoAliases = [String: String]()
     private var mappedSenderIDs = Set<String>()
     private var knownNames = [String: String]()
@@ -153,10 +183,12 @@ actor TimelinePipeline {
     /// behind for a gone row are dropped here too; the pass that just ran
     /// never looked them up.
     private func absorb(_ touched: [ChatItem]) {
+        var changed = false
         for item in touched {
             if item.isOwn || !Self.rendersMarkdown(item.kind) {
-                parsedBodies[item.id] = nil
+                if parsedBodies.removeValue(forKey: item.id) != nil { changed = true }
             } else if parsedBodies[item.id]?.matches(item) != true {
+                changed = true
                 let attributed: AttributedString
                 if let botAPI = item.botAPI {
                     // R7: a rich block's clean `text_html` or its plain body,
@@ -178,8 +210,11 @@ actor TimelinePipeline {
         }
         let live = Set(projector.buffer.items.lazy.map(\.id))
         mappedSenderIDs = Set(projector.buffer.items.lazy.map(\.sender))
+        let parsedCount = parsedBodies.count
         parsedBodies = parsedBodies.filter { live.contains($0.key) }
+        if parsedBodies.count != parsedCount { changed = true }
         projector.replyDetails = projector.replyDetails.filter { live.contains($0.key) }
+        if changed { parsedRevision &+= 1 }
     }
 
     private func publication(_ projected: ProjectedTimeline) -> TimelinePublication {
@@ -207,7 +242,8 @@ actor TimelinePipeline {
             projected.snapshot.rows[index] = row
         }
         lastPublishedRows = projected.snapshot.rows
-        return TimelinePublication(projected: projected, parsedBodies: parsedBodies, echoAliases: echoAliases,
+        return TimelinePublication(projected: projected, parsedBodies: parsedBodies,
+                                   parsedRevision: parsedRevision, echoAliases: echoAliases,
                                    agentScreenAskEventID: ask, companyTurnScope: context.companyTurnScope,
                                    mappedSenderIDs: mappedSenderIDs,
                                    workConsentNotice: WorkConsentNotice.latest(projector.buffer.items,

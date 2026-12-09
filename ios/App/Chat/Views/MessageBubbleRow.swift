@@ -30,7 +30,10 @@ struct MessageBubbleRow: View {
     let row: ChatRow
     let kind: RoomKind
     let roomTitle: String
-    let parsedBody: AttributedString?
+    /// The store's off-main parse (`ParsedBody`): text, blocks and links. Nil
+    /// for my own messages and while the parse is pending, when the row
+    /// parses on the main actor as before.
+    let parsed: ParsedBody?
     /// HC-6: the open search's matches in this message.
     var searchHighlight: ChatSearchHighlight? = nil
     /// The agent may still be writing this message: it never folds.
@@ -73,10 +76,13 @@ struct MessageBubbleRow: View {
     private var reservesAvatar: Bool { !trailing && kind.showsSenderFace }
     private var avatarSlot: CGFloat { reservesAvatar ? Self.avatarSize + Self.avatarGap : 0 }
 
+    private var parsedBody: AttributedString? { parsed?.attributed }
+
     /// Links in a person's message (mine show literally, B6), for VoiceOver.
     private var links: [(text: String, url: URL)] {
         guard !trailing, case .message = row.item.kind else { return [] }
-        return MarkdownBlocks.links(in: parsedBody ?? MessageMarkup.parse(row.item.markdownBody))
+        if let parsed { return parsed.links }
+        return MarkdownBlocks.links(in: MessageMarkup.parse(row.item.markdownBody))
     }
 
     var body: some View {
@@ -585,16 +591,19 @@ struct MessageBubbleRow: View {
                 .foregroundStyle(theme.design.kit.color(.onBubbleOwn, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            NativeRichText(blocks: MarkdownBlocks.blocks(parsedBody ?? MessageMarkup.parse(row.item.markdownBody)),
+            NativeRichText(blocks: parsed?.blocks ?? MarkdownBlocks.blocks(MessageMarkup.parse(row.item.markdownBody)),
                            metaRoom: room)
         }
     }
 
     /// One set of display blocks for folding, corner placement and drawing.
+    /// The pipeline's blocks as they are; a search's paint or a pending parse
+    /// splits them here.
     private func messageBlocks(_ theme: ChatTheme) -> [MarkdownBlocks.Block] {
         guard !row.item.isOwn else { return [] }
-        let parsed = parsedBody ?? MessageMarkup.parse(row.item.markdownBody)
-        let displayed = searchHighlight.map { searchPainted(parsed, $0, theme) } ?? parsed
+        if searchHighlight == nil, let parsed { return parsed.blocks }
+        let text = parsedBody ?? MessageMarkup.parse(row.item.markdownBody)
+        let displayed = searchHighlight.map { searchPainted(text, $0, theme) } ?? text
         return MarkdownBlocks.blocks(displayed)
     }
 

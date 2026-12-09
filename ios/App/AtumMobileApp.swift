@@ -305,32 +305,103 @@ final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         MainActor.assumeIsolated { LiveRemoteNotificationRelay.shared.deliver(failure: error) }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            willPresent notification: UNNotification) async
-        -> UNNotificationPresentationOptions {
+    // Both notification callbacks are the completion-handler form on purpose. The `async` form
+    // returns on the cooperative pool and calls UIKit's handler from there, which aborts the app:
+    // UIKit updates the snapshot inside that handler and asserts the main thread.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        Self.willPresent(identifier: notification.request.identifier,
+                         userInfo: notification.request.content.userInfo,
+                         completionHandler: completionHandler)
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let content = response.notification.request.content
+        Self.didReceive(actionIdentifier: response.actionIdentifier,
+                        categoryIdentifier: content.categoryIdentifier,
+                        userInfo: content.userInfo,
+                        completionHandler: completionHandler)
+    }
+
+    /// Decides the foreground presentation and calls `completionHandler` once, on the main thread.
+    nonisolated static func willPresent(
+        identifier: String,
+        userInfo: [AnyHashable: Any],
+        foregroundOptions: @escaping @MainActor @Sendable (String) -> UNNotificationPresentationOptions
+            = { LiveRemoteNotificationRelay.shared.foregroundOptions(roomID: $0) },
+        completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        let completion = MainThreadCompletion(completionHandler)
         #if DEBUG && targetEnvironment(simulator)
-        if ScriptedNotificationPoster.owns(notification.request.identifier) { return [.banner, .list] }
+        if ScriptedNotificationPoster.owns(identifier) {
+            onMainThread { completion.invoke([.banner, .list]) }
+            return
+        }
         #endif
-        guard let roomID = LivePushRouting.roomID(from: notification.request.content.userInfo) else { return [] }
-        return await MainActor.run {
-            LiveRemoteNotificationRelay.shared.foregroundOptions(roomID: roomID)
+        let roomID = LivePushRouting.roomID(from: userInfo)
+        onMainThread { completion.invoke(roomID.map(foregroundOptions) ?? []) }
+    }
+
+    /// Routes a notification response and calls `completionHandler` once, on the main thread.
+    /// A queued-capture stop completes only after `stop` has finished.
+    nonisolated static func didReceive(
+        actionIdentifier: String,
+        categoryIdentifier: String,
+        userInfo: [AnyHashable: Any],
+        deliver: @escaping @MainActor @Sendable (String) -> Void
+            = { LiveRemoteNotificationRelay.shared.deliver(roomID: $0) },
+        stop: @escaping @MainActor @Sendable (UUID) async -> Void
+            = { await LiveCaptureRuntime.shared.model.stopQueuedCaptureFromNotification($0) },
+        completionHandler: @escaping () -> Void
+    ) {
+        let completion = MainThreadCompletion<Void> { completionHandler() }
+        if actionIdentifier == CaptureQueuedCategory.stopIdentifier {
+            guard let id = CaptureNotificationStop.captureID(category: categoryIdentifier,
+                                                             userInfo: userInfo) else {
+                onMainThread { completion.invoke() }
+                return
+            }
+            Task { @MainActor in
+                await stop(id)
+                completion.invoke()
+            }
+            return
+        }
+        let roomID = LivePushRouting.roomID(from: userInfo)
+        onMainThread {
+            if let roomID { deliver(roomID) }
+            completion.invoke()
         }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            didReceive response: UNNotificationResponse) async {
-        let content = response.notification.request.content
-        if response.actionIdentifier == CaptureQueuedCategory.stopIdentifier {
-            guard let id = CaptureNotificationStop.captureID(category: content.categoryIdentifier,
-                                                             userInfo: content.userInfo) else { return }
-            await LiveCaptureRuntime.shared.model.stopQueuedCaptureFromNotification(id)
-            return
-        }
-        guard let roomID = LivePushRouting.roomID(from: content.userInfo) else { return }
-        await MainActor.run {
-            LiveRemoteNotificationRelay.shared.deliver(roomID: roomID)
+    /// Runs `work` now when already on the main thread, otherwise on the next main-queue turn.
+    private nonisolated static func onMainThread(_ work: @escaping @MainActor @Sendable () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(work)
+        } else {
+            DispatchQueue.main.async { MainActor.assumeIsolated(work) }
         }
     }
+}
+
+/// Carries UIKit's non-Sendable completion block to the main actor, the only place it may run.
+private struct MainThreadCompletion<Value>: @unchecked Sendable {
+    private let handler: (Value) -> Void
+
+    init(_ handler: @escaping (Value) -> Void) { self.handler = handler }
+
+    @MainActor func invoke(_ value: Value) { handler(value) }
+}
+
+extension MainThreadCompletion where Value == Void {
+    @MainActor func invoke() { invoke(()) }
 }
 
 
