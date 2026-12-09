@@ -3549,5 +3549,36 @@ extension S2StateTests {
         AppRoot.dismissPresentationsForPushTap(router: router, model: model, legalLinks: legalLinks)
         XCTAssertEqual(chatDismissals, 2)
         XCTAssertFalse(router.isAccountPresented)
+
+        // Recovery-key and sign-out flows inside Settings stay open on push tap.
+        router.presentAccount()
+        router.accountBlocksPushDismissal = true
+        AppRoot.dismissPresentationsForPushTap(router: router, model: model, legalLinks: legalLinks)
+        XCTAssertTrue(router.isAccountPresented)
+        router.accountBlocksPushDismissal = false
+        AppRoot.dismissPresentationsForPushTap(router: router, model: model, legalLinks: legalLinks)
+        XCTAssertFalse(router.isAccountPresented)
+    }
+
+    /// Sol R1 P1 #1: tapping a push for the already-open room clears any older
+    /// held push for another room so sync cannot later override the latest tap.
+    @MainActor
+    func testSameRoomPushClearsEarlierHeldPush() {
+        let router = Router()
+        var routed = [String]()
+        router.onValidatedRoom = { routed.append($0) }
+        router.open(roomId: "!a:atum.test")
+        router.holdDeepLink(roomID: "!b:atum.test")
+        XCTAssertEqual(router.pendingDeepLinkRoomID, "!b:atum.test")
+
+        router.clearPendingDeepLink()
+        XCTAssertNil(router.pendingDeepLinkRoomID)
+        XCTAssertFalse(router.pendingDeepLinkIsCold)
+        XCTAssertFalse(router.pendingDeepLinkRosterHoldExpired)
+
+        // Later sync cannot deliver the cleared push.
+        XCTAssertFalse(router.validatePendingDeepLink(sessionAndRosterAreReady: true) { _ in .allow })
+        XCTAssertTrue(routed.isEmpty)
+        XCTAssertEqual(router.activeRoomID, "!a:atum.test")
     }
 }

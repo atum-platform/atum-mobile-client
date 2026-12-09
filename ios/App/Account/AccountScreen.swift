@@ -50,6 +50,9 @@ struct AccountScreen: View {
     var openTeamSpace: ((CompanySettingsSection?) -> Void)?
     /// Settings › Discover › Purchased items (Discover's own list).
     var openStorePurchased: (() -> Void)?
+    /// Reports when Settings hosts an active recovery-key or sign-out flow
+    /// that a notification tap must not silently dismiss.
+    var onPushDismissalBlockedChanged: (Bool) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -98,7 +101,8 @@ struct AccountScreen: View {
          openRoom: @escaping (String) -> Void = { _ in },
          teamSpace: AccountTeamSpaceSummary = .empty,
          openTeamSpace: ((CompanySettingsSection?) -> Void)? = nil,
-         openStorePurchased: (() -> Void)? = nil) {
+         openStorePurchased: (() -> Void)? = nil,
+         onPushDismissalBlockedChanged: @escaping (Bool) -> Void = { _ in }) {
         self.design = design
         self.presentation = presentation
         self.actions = actions
@@ -126,6 +130,7 @@ struct AccountScreen: View {
         self.teamSpace = teamSpace
         self.openTeamSpace = openTeamSpace
         self.openStorePurchased = openStorePurchased
+        self.onPushDismissalBlockedChanged = onPushDismissalBlockedChanged
         _settingsState = State(initialValue: AccountSettingsState(
             accountID: presentation.matrixUserID,
             capabilities: presentation.settingsCapabilities
@@ -323,7 +328,22 @@ struct AccountScreen: View {
             Button(copy("src.matrix.chat-copy.copies.retry")) { beginSignOut() }
             Button(copy("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
         }
+        .onChange(of: blocksPushDismissal, initial: true) { _, blocked in
+            onPushDismissalBlockedChanged(blocked)
+        }
+        .onDisappear { onPushDismissalBlockedChanged(false) }
         .accessibilityIdentifier("account.screen")
+    }
+
+    private var blocksPushDismissal: Bool {
+        recoverySheet != nil
+            || securityPresented
+            || unsavedKeyBeforeSignOut != nil
+            || savedKeyForSignOut != nil
+            || signOutPreflight != nil
+            || confirmsSignOut
+            || recoverySignOutTimedOut
+            || signOutError
     }
 
     /// A group's name, drawn as the list's section header (desktop

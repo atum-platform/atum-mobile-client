@@ -6131,7 +6131,7 @@ final class LiveAppModel {
             }
             guard stillCurrent() else { return nil }
             openConversation(roomID: choice.roomID, row: row)
-            return conversation?.roomID
+            return conversation?.roomID == choice.roomID ? choice.roomID : nil
         }
         if let room = liveMatrix?.rooms.first(where: { $0.roomID == roomID }), botUserID(for: room) != nil {
             LiveFlowLog.botRoom(.open, outcome: "reused", roomID: roomID)
@@ -6139,7 +6139,7 @@ final class LiveAppModel {
         guard stillCurrent() else { return nil }
         let trace = cachedPersonalRoom(roomID) != nil ? ChatOpenTrace() : nil
         openConversation(roomID: roomID, row: row, trace: trace)
-        return conversation?.roomID
+        return conversation?.roomID == roomID ? roomID : nil
     }
 
     /// Each app-row tap that has to wait for a joined room; a later tap or
@@ -6246,6 +6246,7 @@ final class LiveAppModel {
             drafts[conversation.roomID] = conversation.draft
         }
         conversation = nil
+        if appBotRoomOpening != nil { appRowOpenGeneration &+= 1 }
         appBotRoomOpening = nil
         conversationAvatar = nil
         conversationOpenedRoom = nil

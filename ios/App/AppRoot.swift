@@ -644,6 +644,7 @@ private struct RootShell {
     func handlePushRoomIntent(_ roomID: String) {
         dismissPresentationsForPushTap()
         if router.activeRoomID == roomID {
+            router.clearPendingDeepLink()
             model.scrollConversationToLatest()
             Task { await LivePushRouting.removeDeliveredNotifications(for: roomID) }
             return
@@ -1241,7 +1242,9 @@ struct AppRoot: View {
     /// Home to close their own sheets.
     static func dismissPresentationsForPushTap(router: Router, model: LiveAppModel,
                                                legalLinks: ChatLinkRouter) {
-        router.dismissAccount()
+        if !router.accountBlocksPushDismissal && !model.signOutInProgress {
+            router.dismissAccount()
+        }
         if model.appContentPage != nil { model.dismissAppContent() }
         if legalLinks.presented != nil { legalLinks.presented = nil }
         if model.appOnboarding != nil { model.cancelAppOnboarding() }
@@ -1371,16 +1374,24 @@ private struct SignedInShell: View {
             .onChange(of: router.teamSpacePath.count) { _, count in
                 if count == 0 { router.didPopTeamSpaceRoom() }
             }
-            // Only the popped room's conversation closes: a nil published
-            // while another room was being opened never closes that room.
+            // Only the popped room's conversation or joining app-bot closes: a
+            // nil published while another room was being opened never closes it.
             .onChange(of: router.homeRoomID) { poppedRoomID, roomID in
                 if roomID == nil, router.selectedTab == .home,
-                   model.conversation?.roomID == poppedRoomID { model.closeConversation() }
+                   let poppedRoomID,
+                   model.conversation?.roomID == poppedRoomID
+                       || model.appBotRoomOpening?.roomID == poppedRoomID {
+                    model.closeConversation()
+                }
             }
             .onChange(of: router.teamSpaceRoomID) { poppedRoomID, roomID in
                 if roomID == nil, router.selectedTab == .teamSpace {
                     if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
-                    if model.conversation?.roomID == poppedRoomID { model.closeConversation() }
+                    if let poppedRoomID,
+                       model.conversation?.roomID == poppedRoomID
+                           || model.appBotRoomOpening?.roomID == poppedRoomID {
+                        model.closeConversation()
+                    }
                 }
             }
             // REL-B1: beta features turned off (another account, a /me answer)
@@ -1999,7 +2010,10 @@ private struct AccountSheetHost: View {
                           router.openTeamSpaceSettings(tab, companyID: model.companyWorkspace.activeCompanyID)
                       },
                       openStorePurchased: StoreScreen.showsPurchasedEntry(model.storeCommerce)
-                          ? { router.openStorePurchasedFromSettings() } : nil)
+                          ? { router.openStorePurchasedFromSettings() } : nil,
+                      onPushDismissalBlockedChanged: { blocked in
+                          router.accountBlocksPushDismissal = blocked
+                      })
     }
 
     /// Home draws the account's name and photo from the same value.
@@ -2232,6 +2246,7 @@ private struct LiveChatHost: View {
             .modifier(GroupThreadsHost(model: model, design: design, coordinator: groupThreads, roomID: roomID))
             // Chat parity ML6: Forward, link cards and the room-upgrade band.
             .modifier(ChatActionsHost(model: model, design: design, roomID: roomID,
+                                      dismissPresentationRequest: shell.state.dismissChatPresentationRequest,
                                       openRoom: { await shell.openRoomAndRoute($0) }))
             .task(id: model.privateCosTurnKey(roomID: roomID)) {
                 await model.refreshPrivateCosTurnPresentation(roomID: roomID)

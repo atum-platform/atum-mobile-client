@@ -159,6 +159,9 @@ final class Router: RouterOpening {
     /// present the one Settings sheet; a screen's entrance asks for its own
     /// section (desktop `SETTINGS_ENTRANCES`).
     var isAccountPresented = false
+    /// True while Settings hosts a recovery-key or sign-out confirmation flow
+    /// that a notification tap must not silently dismiss.
+    var accountBlocksPushDismissal = false
     /// Where the Settings sheet opens: the index, a section, or a row. Read by
     /// the sheet when it appears; `settingsRouteGeneration` tells a repeat of
     /// the same route from a stale one.
@@ -206,6 +209,7 @@ final class Router: RouterOpening {
 
     func dismissAccount() {
         isAccountPresented = false
+        accountBlocksPushDismissal = false
     }
 
     /// Settings › Team Space › a company tab: Settings closes, Team Space is
@@ -443,6 +447,14 @@ final class Router: RouterOpening {
         pendingDeepLinkRosterHoldExpired = true
     }
 
+    /// Drops any earlier held notification when a newer tap already lands on
+    /// the active room, so a stale push cannot later override it on sync.
+    func clearPendingDeepLink() {
+        pendingDeepLinkRoomID = nil
+        pendingDeepLinkIsCold = false
+        pendingDeepLinkRosterHoldExpired = false
+    }
+
     /// Validates and consumes the one held notification intent.  When either
     /// prerequisite or classification is not ready, it remains pending. A
     /// conclusive denial is consumed; only an allowed room is handed off.
@@ -501,6 +513,7 @@ final class Router: RouterOpening {
         homeRoomID = nil
         teamSpaceRoomID = nil
         isAccountPresented = false
+        accountBlocksPushDismissal = false
         settingsRoute = .index
         accountScopeGeneration &+= 1
         pendingTeamSpaceSettings = nil
