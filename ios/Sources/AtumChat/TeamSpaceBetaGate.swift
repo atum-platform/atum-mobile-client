@@ -1,16 +1,19 @@
 import Foundation
 
-/// The Team Space beta gate, read from the account's native `/me`
+/// The Team Space account entitlement, read from the account's native `/me`
 /// `betaFeatures`.
 ///
-/// REL-B1 (owner, 1 Dec 2026, App Store 1.0): an account without beta
-/// features never sees Team Space. There is no tab, no Settings section and
-/// no "Coming soon" page. Every route whose authoritative destination is Team
-/// Space (a notification, a room link, a board link, a search result, a
-/// retained room) opens nothing: no transcript and no composer. Personal
-/// chats are not affected. Desktop #132 greys the rail item instead; the
-/// phone hides it for App Review 2.1 (`docs/plans/rel-b1-hide-placeholders.md`).
-/// The gate is presentation only; the platform authorizes each company action.
+/// REL-B1 (owner, 1 Dec 2026) and ASC 2.5.19 (1.0.12): an account without the
+/// entitlement gets no placeholder UI for Team Space. There is no tab, no
+/// Settings section and no "Coming soon" page. Every route whose
+/// authoritative destination is Team Space (a notification, a room link, a
+/// board link, a search result, a retained room) opens nothing: no transcript
+/// and no composer. Personal chats are not affected. The App Review account
+/// has the entitlement and reviews Team Space in full; the Notes for Review
+/// describe it and how to reach it (`docs/release/app-review-1.0.12.md`).
+/// Desktop #132 greys the rail item instead; the phone shows no placeholder
+/// (App Store 2.1, `docs/plans/rel-b1-hide-placeholders.md`). The gate is
+/// presentation only; the platform authorizes each company action.
 public enum TeamSpaceBetaGate: Equatable, Sendable {
     case open
     case hidden

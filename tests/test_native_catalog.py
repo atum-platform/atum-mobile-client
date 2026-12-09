@@ -3,6 +3,8 @@ import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -110,6 +112,38 @@ class NativeCatalogPromotionTests(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             catalog.generate()
         self.assertIn("Unpromoted copy", str(caught.exception))
+
+
+class NativeCatalogShipPolicyTests(unittest.TestCase):
+    POLICY = {"schemaVersion": 1, "dropKeyPrefixes": [], "dropKeys": ["drop.state"], "dropNamespaces": [],
+              "keepKeys": [], "renameKeys": {"old.key": "new.key"}, "overrides": {}, "dropJsonEntries": {}}
+
+    def test_dropped_states_and_rows_leave_and_renamed_keys_follow(self):
+        def text(key):
+            return {"key": key, "arguments": []}
+        def row(key):
+            return {"label": text(key), "detail": {"literal": ""}, "value": {"literal": ""}, "route": "", "style": ""}
+        result = {"uiCopy": {"done": text("old.key")}, "screens": [{
+            "id": "deletion", "title": text("keep.title"), "body": {"literal": ""},
+            "rows": [row("drop.state"), row("old.key")], "inputs": [], "actions": [],
+            "states": [{"id": "gone", "studyLabel": "Gone", "text": text("drop.state"), "actions": []},
+                       {"id": "kept", "studyLabel": "Kept", "text": text("old.key"), "actions": [row("drop.state")]}]}]}
+        policy = (json.dumps(self.POLICY, sort_keys=True, indent=2) + "\n").encode()
+        projected = catalog.apply_ship_policy(json.loads(json.dumps(result)), policy)
+        screen = projected["screens"][0]
+        self.assertEqual([state["id"] for state in screen["states"]], ["kept"])
+        self.assertEqual(screen["states"][0]["text"]["key"], "new.key")
+        self.assertEqual(screen["states"][0]["actions"], [])
+        self.assertEqual([r["label"]["key"] for r in screen["rows"]], ["new.key"])
+        self.assertEqual(projected["uiCopy"]["done"]["key"], "new.key")
+        self.assertEqual(catalog.apply_ship_policy(json.loads(json.dumps(projected)), policy), projected)
+
+    def test_committed_catalog_matches_the_ship_policy_and_the_pin(self):
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run([sys.executable, str(root / "scripts/generate-native-catalog.py"), "--check"],
+                                cwd=root, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("blocked-payout", (root / "ios/Sources/AtumPrototype/Fixtures/native-catalog.json").read_text())
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ import AtumNativeAPI
 import SwiftUI
 
 /// One Store item (FlowStore-2 / FlowPhone3 › Store item): what it is, its
-/// price in Protons, owned or pending state, the recipient for a skill, and a
+/// price in Protons, owned or pending state, the assistant chosen for a skill, and a
 /// separate review step before any Protons move. An action appears only when
 /// `LiveStoreCommerce` reports it possible. Short of Protons, the action is the
 /// in-app Proton top-up (Apple IAP only, App Review 3.1.1), which returns here
@@ -14,7 +14,7 @@ import SwiftUI
 /// Without the account's beta features a hire or skill not owned for the
 /// chosen assistant is "Coming soon" (`StoreBetaGate`, desktop #132): its
 /// description and facts stay, a disabled Coming soon takes the action's
-/// place, and no recipient, price or balance shows.
+/// place, and no assistant choice, price or balance shows.
 struct StoreItemSheet: View {
     let design: LiveDesign
     let item: LiveProductStoreItem
@@ -49,7 +49,7 @@ struct StoreItemSheet: View {
                 .navigationDestination(isPresented: $reviewing) {
                     if let commerce, let quote {
                         StoreReviewView(design: design, item: item, commerce: commerce,
-                                        quote: quote, recipient: recipientName(quote.assistantID),
+                                        quote: quote, assistantName: chosenAssistantName(quote.assistantID),
                                         roomID: roomID(quote.assistantID), openRoom: open,
                                         finish: { dismiss() })
                     }
@@ -100,15 +100,15 @@ struct StoreItemSheet: View {
                                     in: RoundedRectangle(cornerRadius: kit.phoneRadius(.lg), style: .continuous))
                         .padding(.top, kit.space(.s5))
                 }
-                if showsRecipients { recipients.padding(.top, kit.space(.s6)) }
+                if showsAssistantChoices { assistantChoices.padding(.top, kit.space(.s6)) }
                 if let offer = item.offer, phase.showsPrice { priceRows(offer).padding(.top, kit.space(.s6)) }
                 if let notice = phaseNotice {
                     noticeView(notice).padding(.top, kit.space(.s5))
                         .accessibilityIdentifier("store.detail.status")
                 }
-                if let otherRecipientNotice {
-                    noticeView(otherRecipientNotice).padding(.top, kit.space(.s5))
-                        .accessibilityIdentifier("store.detail.recipientStatus")
+                if let otherAssistantNotice {
+                    noticeView(otherAssistantNotice).padding(.top, kit.space(.s5))
+                        .accessibilityIdentifier("store.detail.assistantStatus")
                 }
             }
             .padding(.horizontal, kit.space(.s5))
@@ -179,12 +179,12 @@ struct StoreItemSheet: View {
         .accessibilityIdentifier("store.detail.requirements")
     }
 
-    // MARK: Recipient
+    // MARK: Assistant choice
 
     private var perAssistant: Bool { item.kind == .skill && item.offer?.scope == .agent }
 
-    private var showsRecipients: Bool {
-        perAssistant && commerce?.readState == .ready && !recipientTargets.isEmpty
+    private var showsAssistantChoices: Bool {
+        perAssistant && commerce?.readState == .ready && !assistantChoiceTargets.isEmpty
     }
 
     private var eligible: [LiveStoreCommerce.Target] {
@@ -193,10 +193,10 @@ struct StoreItemSheet: View {
     }
 
     /// The picker's rows: every eligible assistant, or without beta features
-    /// only the assistants that already have the skill (`StoreBetaGate.recipients`).
-    private var recipientTargets: [LiveStoreCommerce.Target] {
-        StoreBetaGate.recipients(all: commerce?.targets ?? [], eligible: eligible,
-                                 betaFeatures: betaFeatures) { ownedFor($0.id) }
+    /// only the assistants that already have the skill (`StoreBetaGate.assistantChoices`).
+    private var assistantChoiceTargets: [LiveStoreCommerce.Target] {
+        StoreBetaGate.assistantChoices(all: commerce?.targets ?? [], eligible: eligible,
+                                       betaFeatures: betaFeatures) { ownedFor($0.id) }
     }
 
     /// The chosen assistant, else the first listed one without the skill (an
@@ -204,25 +204,25 @@ struct StoreItemSheet: View {
     /// purchase: the review holds its own quote.
     private var assistant: NativeID? {
         guard perAssistant else { return nil }
-        let listed = recipientTargets
+        let listed = assistantChoiceTargets
         if let chosenAssistant, listed.contains(where: { $0.id == chosenAssistant }) { return chosenAssistant }
         return (listed.first { !ownedFor($0.id) } ?? listed.first ?? eligible.first)?.id
     }
 
-    private var recipients: some View {
+    private var assistantChoices: some View {
         VStack(alignment: .leading, spacing: kit.space(.s2)) {
-            Text(copy(StoreCopyKey.recipientTitle))
+            Text(copy(StoreCopyKey.assistantChoiceTitle))
                 .font(kit.font(.headline))
                 .foregroundStyle(kit.color(.ink, scheme: scheme))
                 .accessibilityAddTraits(.isHeader)
-            Text(copy(StoreCopyKey.recipientBody))
+            Text(copy(StoreCopyKey.assistantChoiceBody))
                 .font(kit.font(.callout))
                 .foregroundStyle(kit.color(.ink3, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {
-                ForEach(Array(recipientTargets.enumerated()), id: \.element.id) { index, target in
+                ForEach(Array(assistantChoiceTargets.enumerated()), id: \.element.id) { index, target in
                     if index > 0 { Divider().overlay(kit.color(.line, scheme: scheme)).padding(.leading, kit.space(.s4) + 28 + kit.space(.s3)) }
-                    recipientRow(target)
+                    assistantChoiceRow(target)
                 }
             }
             .background(kit.color(.surface, scheme: scheme),
@@ -231,7 +231,7 @@ struct StoreItemSheet: View {
         }
     }
 
-    private func recipientRow(_ target: LiveStoreCommerce.Target) -> some View {
+    private func assistantChoiceRow(_ target: LiveStoreCommerce.Target) -> some View {
         let selected = assistant == target.id
         let owned = ownedFor(target.id)
         return Button {
@@ -263,7 +263,7 @@ struct StoreItemSheet: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(owned ? [target.name, copy(StoreCopyKey.owned)].joined(separator: ", ") : target.name)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityIdentifier("store.recipient.\(target.id.rawValue)")
+        .accessibilityIdentifier("store.assistant.\(target.id.rawValue)")
     }
 
     // MARK: Price
@@ -306,7 +306,7 @@ struct StoreItemSheet: View {
         case owned
         case pending
         case unresolved(StorePurchaseAttempt)
-        case recipientRecovery(StoreNotice)
+        case assistantRecovery(StoreNotice)
         case notForSale
         case blocked(LiveStoreCommerce.ReviewFailure)
         case ready(StoreAcquireQuote)
@@ -317,7 +317,7 @@ struct StoreItemSheet: View {
 
         var showsPrice: Bool {
             switch self {
-            case .owned, .pending, .recipientRecovery, .comingSoon: false
+            case .owned, .pending, .assistantRecovery, .comingSoon: false
             default: true
             }
         }
@@ -356,16 +356,16 @@ struct StoreItemSheet: View {
         commerce?.unresolvedAttempts.filter { itemIDs.contains($0.itemID) } ?? []
     }
 
-    private var recipientRecoveryNotice: StoreNotice? {
+    private var assistantRecoveryNotice: StoreNotice? {
         if !pendingPurchases.isEmpty { return .init(key: StoreCopyKey.detailPending, tone: .neutral) }
         if !unresolvedAttempts.isEmpty { return .init(key: StoreCopyKey.deliveryUncertain, tone: .warning) }
         return nil
     }
 
-    private var otherRecipientNotice: StoreNotice? {
+    private var otherAssistantNotice: StoreNotice? {
         switch phase {
-        case .pending, .unresolved, .recipientRecovery: nil
-        default: recipientRecoveryNotice
+        case .pending, .unresolved, .assistantRecovery: nil
+        default: assistantRecoveryNotice
         }
     }
 
@@ -379,7 +379,7 @@ struct StoreItemSheet: View {
             return .unresolved(attempt)
         }
         if comingSoon {
-            return recipientRecoveryNotice.map(Phase.recipientRecovery) ?? .comingSoon
+            return assistantRecoveryNotice.map(Phase.assistantRecovery) ?? .comingSoon
         }
         guard let offer = item.offer, item.kind != .agent, item.install == nil,
               offer.billingInterval == .oneTime else { return .info }
@@ -434,10 +434,10 @@ struct StoreItemSheet: View {
             default: return .init(key: StoreCopyKey.storeUnavailable, tone: .warning)
             }
         case .owned:
-            return .init(key: perAssistant ? StoreCopyKey.recipientOwned : StoreCopyKey.owned, tone: .done)
+            return .init(key: perAssistant ? StoreCopyKey.assistantChoiceOwned : StoreCopyKey.owned, tone: .done)
         case .pending: return .init(key: StoreCopyKey.detailPending, tone: .neutral)
         case .unresolved: return .init(key: StoreCopyKey.deliveryUncertain, tone: .warning)
-        case .recipientRecovery(let notice): return notice
+        case .assistantRecovery(let notice): return notice
         case .notForSale: return .init(key: StoreCopyKey.notForSale, tone: .neutral)
         case .blocked(let failure):
             return StoreOutcomePresentation.notice(for: failure, kind: item.kind,
@@ -449,7 +449,7 @@ struct StoreItemSheet: View {
 
     @ViewBuilder private var actionBar: some View {
         let content = actionContent
-        let hasRecovery = recipientRecoveryNotice != nil
+        let hasRecovery = assistantRecoveryNotice != nil
         if content != nil || hasRecovery {
             VStack(spacing: kit.space(.s2)) {
                 content
@@ -539,7 +539,7 @@ struct StoreItemSheet: View {
                     .accessibilityLabel(copy(StoreCopyKey.loading))
                     .accessibilityIdentifier("store.detail.loading")
             )
-        case .info, .pending, .recipientRecovery, .notForSale, .blocked:
+        case .info, .pending, .assistantRecovery, .notForSale, .blocked:
             return nil
         }
     }
@@ -570,7 +570,7 @@ struct StoreItemSheet: View {
         AtumNotice(glyph: notice.tone.glyph, title: copy(notice.key), tone: notice.tone.kitTone)
     }
 
-    private func recipientName(_ id: NativeID?) -> String? {
+    private func chosenAssistantName(_ id: NativeID?) -> String? {
         guard let id else { return nil }
         return commerce?.targets.first { $0.id == id }?.name
     }
@@ -592,7 +592,7 @@ struct StoreItemSheet: View {
 
 // MARK: - Review and confirm
 
-/// The explicit confirmation: the immutable quote's item, recipient, price and
+/// The explicit confirmation: the immutable quote's item, chosen assistant, price and
 /// balance before and after. Confirm is single-flight; while it works the page
 /// cannot be left. An unanswered write offers only Check status (same key).
 private struct StoreReviewView: View {
@@ -600,7 +600,7 @@ private struct StoreReviewView: View {
     let item: LiveProductStoreItem
     let commerce: LiveStoreCommerce
     @State var quote: StoreAcquireQuote
-    let recipient: String?
+    let assistantName: String?
     let roomID: String?
     let openRoom: (String) -> Void
     let finish: () -> Void
@@ -710,12 +710,12 @@ private struct StoreReviewView: View {
             StoreValueRow(design: design, label: design.text(StoreCopyKey.reviewItem)) {
                 Text(verbatim: item.title)
             }
-            if let recipient {
+            if let assistantName {
                 divider
-                StoreValueRow(design: design, label: design.text(StoreCopyKey.reviewRecipient)) {
-                    Text(verbatim: recipient)
+                StoreValueRow(design: design, label: design.text(StoreCopyKey.reviewAssistant)) {
+                    Text(verbatim: assistantName)
                 }
-                .accessibilityIdentifier("store.review.recipient")
+                .accessibilityIdentifier("store.review.assistant")
             }
             divider
             StoreValueRow(design: design, label: design.text(StoreCopyKey.reviewPrice)) {

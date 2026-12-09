@@ -13,14 +13,14 @@ enum StoreCopyKey {
     static let detailPending = device + "storeDetailStatesDeliveryPendingText"
     static let detailNoAssistant = device + "storeDetailStatesNoAssistantText"
     static let detailNoOffer = device + "storeDetailStatesNoOfferText"
-    static let recipientTitle = device + "storeRecipientTitle"
-    static let recipientBody = device + "storeRecipientBody"
-    static let recipientOwned = device + "storeRecipientStatesAlreadyOwnedText"
-    static let recipientNone = device + "storeRecipientStatesNoAssistantText"
+    static let assistantChoiceTitle = device + "storeAssistantChoiceTitle"
+    static let assistantChoiceBody = device + "storeAssistantChoiceBody"
+    static let assistantChoiceOwned = device + "storeAssistantChoiceStatesAlreadyOwnedText"
+    static let assistantChoiceNone = device + "storeAssistantChoiceStatesNoAssistantText"
     static let reviewTitle = device + "storeReviewTitle"
     static let reviewBody = device + "storeReviewBody"
     static let reviewItem = device + "storeReviewRows0Label"
-    static let reviewRecipient = device + "storeReviewRows1Label"
+    static let reviewAssistant = device + "storeReviewRows1Label"
     static let reviewPrice = device + "storeReviewRows2Label"
     static let walletLabel = device + "accountRowsWalletLabel"
     static let deliveryTitle = device + "storeDeliveryTitle"
@@ -68,9 +68,9 @@ enum StoreCopyKey {
 
     /// Every key above, for the five-locale presence test.
     static let all: [String] = [
-        detailTitle, detailPending, detailNoAssistant, detailNoOffer, recipientTitle,
-        recipientBody, recipientOwned, recipientNone, reviewTitle, reviewBody, reviewItem,
-        reviewRecipient, reviewPrice, walletLabel, deliveryTitle, deliveryDelivered,
+        detailTitle, detailPending, detailNoAssistant, detailNoOffer, assistantChoiceTitle,
+        assistantChoiceBody, assistantChoiceOwned, assistantChoiceNone, reviewTitle, reviewBody, reviewItem,
+        reviewAssistant, reviewPrice, walletLabel, deliveryTitle, deliveryDelivered,
         deliveryPending, deliveryRecorded, deliveryRefunded, deliveryUncertain, purchasedTitle,
         purchasedCancelledRenewal, purchasedRevoked, renewal, historyTitle, storeUnavailable,
         buyFor, protons, owned, ownedEmpty, free, notForSale, insufficient, offerChanged,
@@ -136,14 +136,17 @@ enum StorePurchaseGate {
     }
 }
 
-/// Hires and skills wait for beta accounts (desktop #132
-/// `storeItemComingSoon`, owner 2026-11-25). Without the account's beta
-/// features (`LiveAppModel.betaFeatures`, false when unknown) an assistant or
-/// skill it doesn't own reads "Coming soon": the row dims its art and shows
-/// the words in place of the price, and the sheet keeps what the item is with
-/// a disabled Coming soon in place of any way to get it. Pets and apps are
-/// unchanged, and anything already owned stays usable. LiveStoreCommerce
-/// also checks the flag before dispatching skill purchases.
+/// Hires and skills are per-account features (desktop #132
+/// `storeItemComingSoon`, owner 2026-11-25), switched on by the account's
+/// entitlement (`LiveAppModel.betaFeatures`, false when unknown). An entitled
+/// account, including the App Review account, can see and get every listed
+/// assistant and skill. An account without the entitlement gets no
+/// placeholder shelf: an assistant or skill it doesn't own is not listed
+/// (`listsRow`), and a sheet reached for one directly keeps what the item is
+/// with a disabled action in place of any way to get it. Pets and apps are the
+/// same for everyone, and anything already owned stays usable.
+/// LiveStoreCommerce also checks the entitlement before dispatching skill
+/// purchases.
 enum StoreBetaGate {
     /// Desktop `.atum-store-card--soon`: the art and the price button at 55%.
     static let dimmedOpacity = 0.55
@@ -169,8 +172,8 @@ enum StoreBetaGate {
     /// every eligible one. Without, only those that already have the skill, so
     /// each owner's chat stays one tap away and nothing new can be got (desktop
     /// `store-detail.tsx`: "What is already owned stays usable").
-    static func recipients<Target>(all: [Target], eligible: [Target], betaFeatures: Bool,
-                                   owned: (Target) -> Bool) -> [Target] {
+    static func assistantChoices<Target>(all: [Target], eligible: [Target], betaFeatures: Bool,
+                                         owned: (Target) -> Bool) -> [Target] {
         betaFeatures ? eligible : all.filter(owned)
     }
 
@@ -229,7 +232,7 @@ enum StoreOutcomePresentation {
                 return .init(key: purchaseKey(purchase.state, detail: true),
                              tone: purchase.state == .reversed || purchase.state == .deliveryPending ? .neutral : .done)
             case .alreadyOwned:
-                return .init(key: kind == .skill ? StoreCopyKey.recipientOwned : StoreCopyKey.owned, tone: .done)
+                return .init(key: kind == .skill ? StoreCopyKey.assistantChoiceOwned : StoreCopyKey.owned, tone: .done)
             case .offerChanged: return .init(key: StoreCopyKey.offerChanged, tone: .warning)
             case .refused(let code):
                 switch code {
@@ -280,10 +283,10 @@ enum StoreOutcomePresentation {
                        hasEligibleAssistant: Bool) -> StoreNotice {
         switch failure {
         case .unavailable: .init(key: StoreCopyKey.purchaseUnavailable, tone: .neutral)
-        case .alreadyOwned: .init(key: kind == .skill ? StoreCopyKey.recipientOwned : StoreCopyKey.owned, tone: .done)
+        case .alreadyOwned: .init(key: kind == .skill ? StoreCopyKey.assistantChoiceOwned : StoreCopyKey.owned, tone: .done)
         case .unresolvedPurchase: .init(key: StoreCopyKey.deliveryUncertain, tone: .warning)
         case .noEligibleAssistant:
-            .init(key: hasEligibleAssistant ? StoreCopyKey.detailNoAssistant : StoreCopyKey.recipientNone,
+            .init(key: hasEligibleAssistant ? StoreCopyKey.detailNoAssistant : StoreCopyKey.assistantChoiceNone,
                   tone: .neutral)
         case .insufficientBalance: .init(key: StoreCopyKey.insufficient, tone: .neutral)
         }

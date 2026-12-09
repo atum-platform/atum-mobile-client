@@ -17,7 +17,6 @@ public struct AccountDeletionHTTPReply: Sendable, Equatable {
 
 public enum AccountDeletionBlocker: String, Sendable, Equatable, CaseIterable {
     case companyOwnerWithMembers = "company_owner_with_members"
-    case sellerPayoutPending = "seller_payout_pending"
     case purchaseReconciliationPending = "purchase_reconciliation_pending"
     /// A code this build doesn't know: shown with the generic blocked title.
     case other
@@ -209,7 +208,7 @@ public enum AccountDeletionStep: Sendable, Equatable {
     case loadFailed
     /// What's deleted and kept; the person can go on to confirm.
     case disclosure(AccountDeletionOverview)
-    /// Something must be settled first (company, payout, purchase).
+    /// Something must be settled first (company, purchase, or another server-named condition).
     case blocked(AccountDeletionOverview)
     /// A deletion is already under way or done for this account.
     case alreadyRequested

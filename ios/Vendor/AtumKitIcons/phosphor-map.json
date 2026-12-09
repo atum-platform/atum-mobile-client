@@ -1,5 +1,8 @@
 {
   "comment": "Exported glyph alias (glyphs.json) -> Phosphor icon in atum-kit phosphor-icons.json. Weight is light unless 'fill'. Kit STYLE §8: Phosphor Light; Fill only for a selected state.",
+  "exclude": [
+    "gift"
+  ],
   "aliases": {
     "AlertCircle": "warning-circle",
     "AlertTriangle": "warning",

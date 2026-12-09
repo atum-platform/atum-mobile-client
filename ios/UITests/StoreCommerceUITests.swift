@@ -113,8 +113,8 @@ final class StoreCommerceUITests: TranscriptUITestCase {
     }
 
     @MainActor
-    func testWithoutBetaPendingSkillForAnotherRecipientOpensPurchased() {
-        let app = launchStore("store.acquire", extra: Self.withoutBeta + ["-AtumScriptedOtherRecipientPending"])
+    func testWithoutBetaPendingSkillForAnotherAssistantOpensPurchased() {
+        let app = launchStore("store.acquire", extra: Self.withoutBeta + ["-AtumScriptedOtherAssistantPending"])
         openItem("skill/nova", in: app)
         XCTAssertTrue(element(app, "store.detail.status").waitForExistence(timeout: 10))
         XCTAssertFalse(element(app, "store.detail.soon").exists)
@@ -204,7 +204,7 @@ final class StoreCommerceUITests: TranscriptUITestCase {
     }
 
     @MainActor
-    func testOwnedRecipientAndRenewalCancellation() {
+    func testOwnedAssistantChoiceAndRenewalCancellation() {
         let app = launchStore("store.owned")
         XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
         let pet = element(app, "store.item.pet/gigi")
@@ -219,7 +219,7 @@ final class StoreCommerceUITests: TranscriptUITestCase {
 
         // A skill is owned per assistant: Mai has it, Lan can still get it.
         openItem("skill/nova", in: app)
-        let mai = element(app, "store.recipient.20000000-0000-4000-8000-0000000000a1")
+        let mai = element(app, "store.assistant.20000000-0000-4000-8000-0000000000a1")
         XCTAssertTrue(mai.waitForExistence(timeout: 5))
         XCTAssertTrue(mai.label.contains(Self.owned))
         XCTAssertTrue(element(app, "store.detail.acquire").waitForExistence(timeout: 3))
@@ -351,11 +351,11 @@ final class StoreCommerceUITests: TranscriptUITestCase {
             let open = element(app, "store.detail.open")
             XCTAssertTrue(open.waitForExistence(timeout: 8), "Mai owns the skill, so her chat opens from its sheet")
             XCTAssertTrue(open.isHittable, "Open is clipped")
-            let mai = element(app, "store.recipient.\(ScriptedIDs.mai)")
+            let mai = element(app, "store.assistant.\(ScriptedIDs.mai)")
             XCTAssertTrue(mai.exists, "the owner is not listed")
             XCTAssertTrue(mai.isSelected, "the owner is not chosen")
             XCTAssertTrue(mai.label.contains(Self.owned), "the owner row: \(mai.label)")
-            XCTAssertFalse(element(app, "store.recipient.\(ScriptedIDs.lanAgent)").exists,
+            XCTAssertFalse(element(app, "store.assistant.\(ScriptedIDs.lanAgent)").exists,
                            "Lan doesn't own the skill and is offered it")
             XCTAssertFalse(element(app, "store.detail.soon").exists)
             XCTAssertFalse(element(app, "store.detail.acquire").exists)

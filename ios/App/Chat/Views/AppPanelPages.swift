@@ -53,15 +53,17 @@ enum AppPanelCopy {
 /// Phosphor Light collection in `Assets.xcassets/Phosphor`, with a defensive
 /// `UIImage(named:)` guard falling back to the globe only if an asset is missing.
 enum AppPanelGlyph {
-    /// Desktop `APP_SURFACE_ALIASES`, verbatim.
+    /// Desktop `APP_SURFACE_ALIASES`, minus its two commerce aliases: the phone
+    /// never opens an app's purchase or balance route (`LinkPolicy.commerceRouteIDs`),
+    /// so a page named for one falls back to `"app-window"` like any unknown name.
     static let aliases: [String: String] = [
         "app": "app-window", "book": "book", "calendar": "calendar-blank", "camera": "image",
         "chat": "chat-circle", "checklist": "list-checks", "file": "file-text",
         "folder": "folder-simple", "home": "house", "library": "folder-simple",
         "profile": "user", "search": "magnifying-glass", "settings": "gear", "shop": "package",
-        "sparkles": "sparkle", "starmap": "graph", "tool": "wrench", "wallet": "credit-card",
+        "sparkles": "sparkle", "starmap": "graph", "tool": "wrench",
         "message": "chat-circle", "book-2": "book-open-text", "hearts": "heart",
-        "clock-search": "clock", "coin": "coins", "report": "chart-line-up",
+        "clock-search": "clock", "report": "chart-line-up",
     ]
 
     static let fallbackName = "app-window"

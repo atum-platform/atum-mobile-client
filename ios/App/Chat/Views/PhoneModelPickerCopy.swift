@@ -51,12 +51,11 @@ enum PhonePickerCopyKey: String, CaseIterable {
     case filterWith = "src.matrix.model-picker-copy.COPY.filterWith"
 
     // Atum's line-up and the connected subscriptions (desktop
-    // `matrixShell.modelDefault|modelHard|modelFlagship` and
+    // `matrixShell.modelDefault|modelHard` and
     // `model-picker-copy.subscriptions`). Not in this pin yet; the pending
     // table carries the desktop's own words until the next export.
     case taglineEveryday = "src.matrix.model-picker-copy.COPY.taglineEveryday"
     case taglineHard = "src.matrix.model-picker-copy.COPY.taglineHard"
-    case taglineFlagship = "src.matrix.model-picker-copy.COPY.taglineFlagship"
     case subscriptions = "src.matrix.model-picker-copy.COPY.subscriptions"
 
     // T3 Code's picker chrome (r17, owner 2026-11-30: the picker follows T3
@@ -214,7 +213,6 @@ struct PhoneModelPickerCopy {
         switch tagline {
         case .everyday: text(.taglineEveryday)
         case .hard: text(.taglineHard)
-        case .flagship: text(.taglineFlagship) + " · " + design.text("desktop.surfaces.comingSoon")
         }
     }
 
@@ -234,7 +232,7 @@ struct PhoneModelPickerCopy {
 enum PhoneModelPickerPendingCopy {
     static let keys: [PhonePickerCopyKey] = [
         .badgeDefault, .favoritesOnly, .filter, .filterWith,
-        .taglineEveryday, .taglineHard, .taglineFlagship, .subscriptions,
+        .taglineEveryday, .taglineHard, .subscriptions,
         .options, .provider, .allProviders, .unavailable, .modelLoading,
         .modelCountOne, .modelCountOther,
         .relayGreyedUnavailable, .relayChipGreyedUnavailable, .relayFallbackWhyMacSlow,
@@ -248,7 +246,6 @@ enum PhoneModelPickerPendingCopy {
             .filterWith: "Filter: %1$@",
             .taglineEveryday: "Good for everyday tasks",
             .taglineHard: "Good for hard tasks",
-            .taglineFlagship: "The most powerful model",
             .subscriptions: "Subscriptions",
             .options: "Options",
             .provider: "Provider",
@@ -268,7 +265,6 @@ enum PhoneModelPickerPendingCopy {
             .filterWith: "Lọc: %1$@",
             .taglineEveryday: "Phù hợp tác vụ hàng ngày",
             .taglineHard: "Phù hợp với tác vụ khó khăn",
-            .taglineFlagship: "Mô hình quyền năng nhất",
             .subscriptions: "Gói đăng ký",
             .options: "Tùy chọn",
             .provider: "Nhà cung cấp",
@@ -288,7 +284,6 @@ enum PhoneModelPickerPendingCopy {
             .filterWith: "フィルター: %1$@",
             .taglineEveryday: "日常のタスクに適しています",
             .taglineHard: "難しいタスクに適しています",
-            .taglineFlagship: "最も強力なモデル",
             .subscriptions: "サブスクリプション",
             .options: "オプション",
             .provider: "プロバイダー",
@@ -308,7 +303,6 @@ enum PhoneModelPickerPendingCopy {
             .filterWith: "筛选：%1$@",
             .taglineEveryday: "适合日常任务",
             .taglineHard: "适合困难任务",
-            .taglineFlagship: "最强大的模型",
             .subscriptions: "订阅",
             .options: "选项",
             .provider: "提供方",
@@ -328,7 +322,6 @@ enum PhoneModelPickerPendingCopy {
             .filterWith: "篩選：%1$@",
             .taglineEveryday: "適合日常任務",
             .taglineHard: "適合困難任務",
-            .taglineFlagship: "最強大的模型",
             .subscriptions: "訂閱",
             .options: "選項",
             .provider: "提供者",
