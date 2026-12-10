@@ -94,6 +94,10 @@ public enum DiagnosticEgress {
 public final class DiagnosticEgressProtocol: URLProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var forwarded: URLSessionDataTask?
+    /// Set by `stopLoading()`. Checked on the loading thread before every
+    /// client callback, so a cancellation (or an already-queued success)
+    /// never reaches a load the system has stopped.
+    private var stopped = false
 
     public override class func canInit(with request: URLRequest) -> Bool {
         DiagnosticEgress.handles(request.url)
@@ -118,7 +122,7 @@ public final class DiagnosticEgressProtocol: URLProtocol, @unchecked Sendable {
         let loop = RunLoopBox(CFRunLoopGetCurrent())
         let task = DiagnosticEgress.forwardingSession.dataTask(with: outgoing) { [weak self] data, response, error in
             loop.perform {
-                guard let self else { return }
+                guard let self, !self.isStopped else { return }
                 if let error {
                     self.client?.urlProtocol(self, didFailWithError: error)
                     return
@@ -138,10 +142,17 @@ public final class DiagnosticEgressProtocol: URLProtocol, @unchecked Sendable {
 
     public override func stopLoading() {
         lock.lock()
+        stopped = true
         let task = forwarded
         forwarded = nil
         lock.unlock()
         task?.cancel()
+    }
+
+    private var isStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
     }
 
     static func read(_ stream: InputStream) -> Data {
