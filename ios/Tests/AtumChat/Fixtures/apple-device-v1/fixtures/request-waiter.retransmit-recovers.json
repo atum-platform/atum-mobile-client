@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "from": "awaiting_hint",
+      "to": "dispatched",
+      "event": "fresh_hint"
+    },
+    {
+      "from": "dispatched",
+      "to": "retransmitted",
+      "event": "retransmit"
+    },
+    {
+      "from": "retransmitted",
+      "to": "answered",
+      "event": "response"
+    }
+  ]
+}

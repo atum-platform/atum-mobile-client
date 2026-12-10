@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "id": "2f6d1c1e-7a41-4c1b-9f0e-5b2a8d3c4e07",
+  "waiting": "consent",
+  "result": {
+    "calendar": "ready",
+    "reminders": "off",
+    "contacts": "limited"
+  }
+}

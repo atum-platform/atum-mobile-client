@@ -1,0 +1,10 @@
+{
+  "facts": {
+    "record": "outcome_unknown",
+    "completion": false,
+    "completions_begun_for_owner_event": 0,
+    "ledger_full": false,
+    "same_write": true
+  },
+  "begin": "proceed"
+}

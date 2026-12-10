@@ -68,7 +68,7 @@ final class AppleDeviceBridgeTests: XCTestCase {
     func testNonceBoundReadIsAnsweredOnlyToTheExactSenderDevice() async throws {
         let h = try await Harness(directory: directory)
         await h.enable(.calendar)
-        h.service.events = [AppleCalendarEventRow(title: "Standup", start: h.knobs.now, end: h.knobs.now + 900,
+        h.service.events = [AppleCalendarEventRow(id: "evt-row", title: "Standup", start: h.knobs.now, end: h.knobs.now + 900,
                                                   allDay: false, location: nil, calendarName: "Work")]
         let nonce = try await h.turn("$turn1")
         await h.bridge.receive(h.request(id: "r1", args: .calendarEvents(start: h.knobs.now, end: h.knobs.now + 86_400,
@@ -344,7 +344,7 @@ final class AppleDeviceBridgeTests: XCTestCase {
     func testBackgroundDuringASilentReadAnswersPhoneNotOpenAndReleasesNothing() async throws {
         let h = try await Harness(directory: directory)
         await h.enable(.calendar)
-        h.service.events = [AppleCalendarEventRow(title: "Private dinner", start: h.knobs.now, end: h.knobs.now + 60,
+        h.service.events = [AppleCalendarEventRow(id: "evt-row", title: "Private dinner", start: h.knobs.now, end: h.knobs.now + 60,
                                                   allDay: false, location: nil, calendarName: "Home")]
         h.service.onRead = { @MainActor in h.scene(.background) }
         let nonce = try await h.turn("$turn1")
@@ -562,28 +562,97 @@ final class AppleDeviceBridgeTests: XCTestCase {
 
     // MARK: Sol R1 P1 #2: no data leaves after authorization ends
 
-    func testConsentWithdrawalOrStopAfterTheSaveSuppressesTheEchoAndKeepsDone() async throws {
-        let revocations: [@MainActor @Sendable (Harness) -> Void] = [
-            { $0.setConsent(false) },
-            { $0.engine.cancelPending(ownerEventID: "$turn1") }
+    /// Spec §6 (Sol R2 P1 #1): once the save committed, a Stop or a cancel
+    /// alone never hides it. With the session, the foreground, AI consent,
+    /// the switch and the grant all still valid the answer is `ok` with the
+    /// saved receipt, the one the ledger stored.
+    func testStopOrCancelAfterACommittedSaveAnswersOkWithTheSavedReceipt() async throws {
+        let stops: [(String, @MainActor @Sendable (Harness) async -> Void)] = [
+            ("local stop", { $0.engine.cancelPending(ownerEventID: "$turn1") }),
+            ("bridge stop", { $0.bridge.cancelPending(ownerEventID: "$turn1") }),
+            ("remote cancel", { h in
+                await h.bridge.receive(AppleInboundToDevice(
+                    eventType: AppleDeviceWire.EventType.cancel.rawValue,
+                    content: AppleDeviceCancel(id: "w-e1").contentJSON, transport: Harness.assistantTransport))
+            })
         ]
-        for (index, revoke) in revocations.enumerated() {
-            let h = try await Harness(directory: directory.appendingPathComponent("after-save-\(index)"))
+        for (name, stop) in stops {
+            let h = try await Harness(directory: directory.appendingPathComponent("stop-after-save-\(name)"))
             await h.enable(.reminders)
-            h.service.onAfterSave = { @MainActor in revoke(h) }
+            h.service.onAfterSave = { @MainActor in await stop(h) }
             try await dispatchLocalReminder(h)
-            XCTAssertEqual(h.service.saveCount, 1)
+            XCTAssertEqual(h.service.saveCount, 1, name)
             let record = h.engine.ledger?.ledger.record(effectID: "e1")
-            XCTAssertEqual(record?.state, .done, "the committed save is never rolled back")
-            XCTAssertEqual(record?.outcome?.status, .ok)
-            XCTAssertNotNil(record?.outcome?.result)
-            let sent = h.transport.sent(.response)
-            XCTAssertEqual(sent.count, 1)
-            let response = try AppleDeviceResponse.parse(sent[0].content)
-            XCTAssertEqual(response.status, .outcomeUnknown, "never claims nothing was saved (spec §5.2)")
-            XCTAssertNil(response.result)
-            for leaked in ["Buy milk", "On My iPhone", "rem-1"] { XCTAssertFalse(sent[0].content.contains(leaked)) }
+            XCTAssertEqual(record?.state, .done, name)
+            XCTAssertEqual(record?.outcome?.status, .ok, name)
+            let responses = try h.responses()
+            XCTAssertEqual(responses.map(\.status), [.ok], "\(name): a cancel never hides a committed save")
+            XCTAssertEqual(responses.first?.effectID, "e1", name)
+            XCTAssertNotNil(responses.first?.result, name)
+            XCTAssertEqual(responses.first?.result, record?.outcome?.result, "\(name): the stored receipt")
+            let result = try Self.resultObject(h.transport.sent(.response)[0].content)
+            XCTAssertEqual(result["id"] as? String, "rem-1", name)
+            XCTAssertEqual((result["saved"] as? [String: Any])?["title"] as? String, "Buy milk", name)
+            XCTAssertEqual(result["confirmed"] as? Bool, false, name)
         }
+    }
+
+    /// Spec §5.1/§5.2 (Sol R2 P1 #1): when release authorization ended
+    /// independently after the save (AI consent, the switch, the background;
+    /// also with a Stop on top), the receipt is suppressed: `outcome_unknown`
+    /// with no result, never "nothing was saved", and the ledger keeps `done`.
+    func testConsentSwitchOrBackgroundAfterACommittedSaveAnswersOutcomeUnknownAndKeepsDone() async throws {
+        let revocations: [(String, @MainActor @Sendable (Harness) async -> Void)] = [
+            ("consent", { $0.setConsent(false) }),
+            ("switch", { await $0.engine.state.setSwitch(.reminders, on: false) }),
+            ("grant", { h in
+                h.service.auth[.reminders] = .denied
+                h.engine.state.refreshAuthorization()
+            }),
+            ("background", { h in
+                h.scene(.background)
+                h.scene(.active)
+            }),
+            ("stop and consent", { h in
+                h.engine.cancelPending(ownerEventID: "$turn1")
+                h.setConsent(false)
+            })
+        ]
+        for (name, revoke) in revocations {
+            let h = try await Harness(directory: directory.appendingPathComponent("revoke-after-save-\(name)"))
+            await h.enable(.reminders)
+            h.service.onAfterSave = { @MainActor in await revoke(h) }
+            try await dispatchLocalReminder(h)
+            XCTAssertEqual(h.service.saveCount, 1, name)
+            let record = h.engine.ledger?.ledger.record(effectID: "e1")
+            XCTAssertEqual(record?.state, .done, "\(name): the committed save is never rolled back")
+            XCTAssertEqual(record?.outcome?.status, .ok, name)
+            XCTAssertNotNil(record?.outcome?.result, name)
+            let sent = h.transport.sent(.response)
+            XCTAssertEqual(sent.count, 1, name)
+            let response = try AppleDeviceResponse.parse(sent[0].content)
+            XCTAssertEqual(response.status, .outcomeUnknown, "\(name): never claims nothing was saved (spec §5.2)")
+            XCTAssertNil(response.result, name)
+            for leaked in ["Buy milk", "On My iPhone", "rem-1"] { XCTAssertFalse(sent[0].content.contains(leaked), name) }
+        }
+    }
+
+    func testStopBetweenAFailedSendAndItsRetryStillSendsTheSavedReceipt() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.reminders)
+        h.transport.onSend = { @MainActor sent in
+            if sent.eventType == AppleDeviceWire.EventType.response.rawValue,
+               h.transport.sent(.response).count == 1 { h.engine.cancelPending(ownerEventID: "$turn1") }
+        }
+        h.service.target = AppleWriteTarget(calendarID: "local", name: "On My iPhone", verifiedPersonal: true)
+        let nonce = try await h.turn("$turn1")
+        h.transport.failures = [[Self.assistant: [Self.assistantDevice]]]
+        await h.bridge.receive(h.request(id: "w1", effectID: "e1", args: Self.reminder(external: false), nonce: nonce))
+        let sent = h.transport.sent(.response)
+        XCTAssertEqual(sent.count, 2)
+        guard sent.count == 2 else { return }
+        XCTAssertEqual(sent[0].content, sent[1].content, "the retry carries the same receipt")
+        XCTAssertEqual(try AppleDeviceResponse.parse(sent[1].content).status, .ok)
     }
 
     func testRevocationBetweenAFailedSendAndItsRetrySuppressesReadData() async throws {
@@ -595,7 +664,7 @@ final class AppleDeviceBridgeTests: XCTestCase {
         for (name, revoke, expected) in revocations {
             let h = try await Harness(directory: directory.appendingPathComponent("retry-read-\(name)"))
             await h.enable(.calendar)
-            h.service.events = [AppleCalendarEventRow(title: "Private dinner", start: h.knobs.now, end: h.knobs.now + 60,
+            h.service.events = [AppleCalendarEventRow(id: "evt-row", title: "Private dinner", start: h.knobs.now, end: h.knobs.now + 60,
                                                       allDay: false, location: nil, calendarName: "Home")]
             let nonce = try await h.turn("$turn1")
             h.transport.failures = [[Self.assistant: [Self.assistantDevice]]]
@@ -688,10 +757,73 @@ final class AppleDeviceBridgeTests: XCTestCase {
         XCTAssertTrue(h.service.calls.isEmpty)
     }
 
+    // MARK: Sol R2 P1 #2: the fence at the OS permission boundary
+
+    /// The request passed every main-actor check (progress sent, liveness
+    /// re-checked) and its `requestAccess` waits for the service actor. A
+    /// background (even with a return to the front), a Stop or a consent
+    /// withdrawal in that window must keep the OS dialog off screen.
+    func testInvalidationAfterProgressButBeforeTheServiceRunsNeverCallsTheOSPermissionAPI() async throws {
+        let invalidations: [(String, @MainActor @Sendable (Harness) -> Void, AppleDeviceStatus)] = [
+            ("background", { h in
+                h.scene(.background)
+                h.scene(.active)
+            }, .phoneNotOpen),
+            ("stop", { $0.engine.cancelPending(ownerEventID: "$turn1") }, .cancelled),
+            ("consent", { $0.setConsent(false) }, .sourceOff)
+        ]
+        for (name, invalidate, expected) in invalidations {
+            let h = try await Harness(directory: directory.appendingPathComponent("os-permission-\(name)"))
+            h.service.grantOnRequest[.calendar] = .notDetermined
+            await h.engine.state.setSwitch(.calendar, on: true)
+            h.service.auth[.calendar] = .notDetermined
+            h.service.grantOnRequest[.calendar] = .fullAccess
+            let asked = h.service.requestAccessCalls.count
+            h.service.onBeforeRequestAccess = { @MainActor in invalidate(h) }
+            let nonce = try await h.turn("$turn1")
+            await h.bridge.receive(h.request(id: "r1", args: .calendarEvents(start: h.knobs.now, end: h.knobs.now + 600,
+                                                                             limit: 5), nonce: nonce))
+            XCTAssertEqual(try AppleDeviceProgress.parse(h.transport.sent(.progress)[0].content).waiting, .consent, name)
+            XCTAssertEqual(h.service.requestAccessCalls.count, asked, "\(name): the OS dialog is never requested")
+            XCTAssertEqual(h.service.authorizationStatus(for: .calendar), .notDetermined, name)
+            XCTAssertEqual(try h.statuses(), [expected], name)
+            XCTAssertTrue(h.service.calls.isEmpty, name)
+        }
+    }
+
+    /// The same window on the contextual card's Allow, which turns the switch
+    /// on through `AppleSourcesState.setSwitch(_:on:authorize:)`.
+    func testBackgroundAfterAllowButBeforeTheServiceRunsNeverCallsTheOSPermissionAPI() async throws {
+        let h = try await Harness(directory: directory)
+        h.service.grantOnRequest[.calendar] = .fullAccess
+        h.service.onBeforeRequestAccess = { @MainActor in
+            h.scene(.background)
+            h.scene(.active)
+        }
+        let nonce = try await h.turn("$turn1")
+        let task = Task { await h.bridge.receive(h.request(id: "r1", args: .calendarEvents(
+            start: h.knobs.now, end: h.knobs.now + 600, limit: 5), nonce: nonce)) }
+        let prompt = try await h.waitForPrompt()
+        h.engine.prompts.resolve(id: prompt.id, outcome: .allowed)
+        await task.value
+        XCTAssertTrue(h.service.requestAccessCalls.isEmpty, "the OS dialog is never requested")
+        XCTAssertEqual(try h.statuses(), [.phoneNotOpen])
+        XCTAssertTrue(h.service.calls.isEmpty)
+    }
+
+    /// A Settings tap has no request: nothing fences the dialog.
+    func testSettingsSwitchStillShowsTheOSPermissionDialog() async throws {
+        let h = try await Harness(directory: directory)
+        h.service.grantOnRequest[.calendar] = .fullAccess
+        await h.engine.state.setSwitch(.calendar, on: true)
+        XCTAssertEqual(h.service.requestAccessCalls, [.calendar])
+        XCTAssertEqual(h.engine.state.state(for: .calendar), .on)
+    }
+
     func testBackgroundDuringASuspendedReadAnswersPhoneNotOpenEvenAfterForeground() async throws {
         let h = try await Harness(directory: directory)
         await h.enable(.calendar)
-        h.service.events = [AppleCalendarEventRow(title: "Private dinner", start: h.knobs.now, end: h.knobs.now + 60,
+        h.service.events = [AppleCalendarEventRow(id: "evt-row", title: "Private dinner", start: h.knobs.now, end: h.knobs.now + 60,
                                                   allDay: false, location: nil, calendarName: "Home")]
         h.service.onRead = { @MainActor in
             h.scene(.background)
@@ -715,7 +847,7 @@ final class AppleDeviceBridgeTests: XCTestCase {
         await h.engine.state.setSwitch(.calendar, on: true)
         h.service.grantOnRequest[.calendar] = .fullAccess
         h.service.auth[.calendar] = .notDetermined
-        h.service.events = [AppleCalendarEventRow(title: "Standup", start: h.knobs.now, end: h.knobs.now + 60,
+        h.service.events = [AppleCalendarEventRow(id: "evt-row", title: "Standup", start: h.knobs.now, end: h.knobs.now + 60,
                                                   allDay: false, location: nil, calendarName: "Work")]
         h.service.onRequestAccess = { @MainActor in h.scene(.inactive) }
         h.service.onRead = { @MainActor in h.scene(.active) }
@@ -808,7 +940,7 @@ final class AppleDeviceBridgeTests: XCTestCase {
                                                            nonce: nonce)) }
         let prompt = try await h.waitForPrompt()
         guard case let .pickContact(_, _, _, candidates) = prompt else { return XCTFail("expected picker") }
-        XCTAssertEqual(candidates.map(\.id), ["A", "B"], "every match is offered locally, whatever the limit")
+        XCTAssertEqual(candidates.map(\.id), ["A"], "`limit` bounds the local list (spec §3)")
         XCTAssertTrue(h.transport.sent(.response).isEmpty, "nothing leaves before the person chooses")
         h.engine.prompts.resolve(id: prompt.id, outcome: .dismissed)
         await task.value
@@ -816,6 +948,31 @@ final class AppleDeviceBridgeTests: XCTestCase {
         for leaked in ["+84900000001", "+84900000002", "Nguyen", "Tran"] {
             XCTAssertFalse(h.transport.sent(.response)[0].content.contains(leaked))
         }
+    }
+
+    func testContactsPickerListsAtMostTheRequestLimitButCountsEveryMatch() async throws {
+        XCTAssertEqual(AppleContactsSearchResult.candidateLimit(maxRows: 1), 1)
+        XCTAssertEqual(AppleContactsSearchResult.candidateLimit(maxRows: 3), 3)
+        XCTAssertEqual(AppleContactsSearchResult.candidateLimit(maxRows: 10), 10)
+        XCTAssertEqual(AppleContactsSearchResult.candidateLimit(maxRows: 25), 10, "never past the spec's 10")
+        let h = try await Harness(directory: directory)
+        await h.enable(.contacts)
+        h.service.contacts = (0..<12).map { index in
+            AppleContactCandidate(id: "P\(index)", givenName: "Lan", familyName: "Person \(index)", organization: "",
+                                  phones: [AppleContactValue(id: "P\(index)#p0", kind: .phone, label: "mobile",
+                                                             value: "+8490000010\(index)")], emails: [])
+        }
+        let nonce = try await h.turn("$turn1")
+        let task = Task { await h.bridge.receive(h.request(id: "c1", args: .contactsSearch(query: "Lan", limit: 3),
+                                                           nonce: nonce)) }
+        let prompt = try await h.waitForPrompt()
+        guard case let .pickContact(_, _, _, candidates) = prompt else { return XCTFail("expected picker") }
+        XCTAssertEqual(candidates.map(\.id), ["P0", "P1", "P2"])
+        h.engine.prompts.resolve(id: prompt.id, outcome: .picked(contactID: "P2", valueID: "P2#p0"))
+        await task.value
+        let picked = try Self.contactsResult(h.transport.sent(.response)[0].content)
+        XCTAssertEqual(picked.picked, true)
+        XCTAssertEqual(picked.contacts.count, 1)
     }
 
     func testContactsResultCarriesPickedTrueOnlyForThePickersOneValue() async throws {
@@ -894,6 +1051,160 @@ final class AppleDeviceBridgeTests: XCTestCase {
         engine.aiConsentDidChange()
         XCTAssertEqual(engine.fence.decision(for: "r1"), .phoneNotOpen)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    // MARK: Frozen spec `apple-device/v1` result shapes (§3, §12.1)
+
+    private static func assertKeys(_ object: [String: Any]?, required: Set<String>, optional: Set<String> = [],
+                                   _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard let object else { return XCTFail("\(message): missing object", file: file, line: line) }
+        let keys = Set(object.keys)
+        XCTAssertTrue(required.isSubset(of: keys), "\(message): missing \(required.subtracting(keys))", file: file, line: line)
+        XCTAssertTrue(keys.isSubset(of: required.union(optional)),
+                      "\(message): unexpected \(keys.subtracting(required.union(optional)))", file: file, line: line)
+    }
+
+    /// An instant with an explicit offset and zero or three fractional digits.
+    private static func assertInstant(_ value: Any?, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        let text = value as? String ?? ""
+        let pattern = #"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{3})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"#
+        XCTAssertNotNil(text.range(of: pattern, options: .regularExpression), "\(message): \(text)", file: file, line: line)
+        XCTAssertNotNil(ISO8601DateFormatter().date(from: text), message, file: file, line: line)
+    }
+
+    func testReadResultsMatchTheFrozenSpecShapes() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.calendar)
+        await h.enable(.reminders)
+        await h.enable(.contacts)
+        h.service.auth[.contacts] = .limited
+        h.engine.state.refreshAuthorization()
+        let long = String(repeating: "é", count: 250)
+        h.service.events = [
+            AppleCalendarEventRow(id: "EVT-1:ABC", title: long, start: h.knobs.now, end: h.knobs.now + 900, allDay: false,
+                                  location: "Room 3", calendarName: ""),
+            AppleCalendarEventRow(id: "has space", title: "Dropped", start: h.knobs.now, end: h.knobs.now + 60,
+                                  allDay: true, location: nil, calendarName: "Home")
+        ]
+        h.service.reminders = [
+            AppleReminderRow(id: "R-1", title: "", due: .date(AppleLocalDate(year: 2026, month: 12, day: 12)!), listName: "Groceries"),
+            AppleReminderRow(id: "R-2", title: "Call", due: .timed(h.knobs.now), listName: "Groceries"),
+            AppleReminderRow(id: "R-3", title: "Someday", due: nil, listName: "Groceries")
+        ]
+        h.service.contacts = [AppleContactCandidate(
+            id: "A", givenName: "", familyName: "", organization: "Lotus Lane Studio",
+            phones: [AppleContactValue(id: "A#p0", kind: .phone, label: "", value: "+12025550143")], emails: [])]
+        let nonce = try await h.turn("$turn1")
+        await h.bridge.receive(h.request(id: "s", args: .status, nonce: nonce))
+        await h.bridge.receive(h.request(id: "e", args: .calendarEvents(start: h.knobs.now, end: h.knobs.now + 86_400,
+                                                                        limit: 10), nonce: nonce))
+        await h.bridge.receive(h.request(id: "r", args: .remindersList(scope: .open, days: nil, limit: 10), nonce: nonce))
+        await h.bridge.receive(h.request(id: "c", args: .contactsSearch(query: "Lotus", limit: 10), nonce: nonce))
+        XCTAssertEqual(try h.statuses(), [.ok, .ok, .ok, .ok])
+        let sent = h.transport.sent(.response)
+
+        let status = try Self.resultObject(sent[0].content)
+        XCTAssertEqual(status as? [String: String], ["calendar": "ready", "reminders": "ready", "contacts": "limited"])
+
+        let events = try Self.resultObject(sent[1].content)
+        Self.assertKeys(events, required: ["events", "more"], "calendar.events")
+        XCTAssertEqual(events["more"] as? Bool, true, "a row with a non-wire identifier is left out and counted")
+        let rows = try XCTUnwrap(events["events"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 1)
+        Self.assertKeys(rows[0], required: ["id", "title", "start", "end", "all_day", "calendar"],
+                        optional: ["location", "notes"], "event row")
+        XCTAssertEqual(rows[0]["id"] as? String, "EVT-1:ABC")
+        XCTAssertEqual((rows[0]["title"] as? String)?.unicodeScalars.count, 200, "row titles clip to 200 code points")
+        XCTAssertEqual(rows[0]["calendar"] as? String, "Calendar", "an untitled calendar still has a 1–200 name")
+        XCTAssertEqual(rows[0]["location"] as? String, "Room 3")
+        XCTAssertNil(rows[0]["notes"], "rows carry no notes")
+        Self.assertInstant(rows[0]["start"], "event start")
+        Self.assertInstant(rows[0]["end"], "event end")
+
+        let reminders = try Self.resultObject(sent[2].content)
+        Self.assertKeys(reminders, required: ["reminders", "more"], "reminders.list")
+        let reminderRows = try XCTUnwrap(reminders["reminders"] as? [[String: Any]])
+        XCTAssertEqual(reminderRows.count, 3)
+        for row in reminderRows { Self.assertKeys(row, required: ["id", "title", "list"], optional: ["due", "notes"], "reminder row") }
+        XCTAssertEqual(reminderRows[0]["title"] as? String, "", "a row title may be empty")
+        XCTAssertEqual(reminderRows[0]["due"] as? String, "2026-12-12")
+        Self.assertInstant(reminderRows[1]["due"], "timed due")
+        XCTAssertNil(reminderRows[2]["due"])
+
+        let contacts = try Self.resultObject(sent[3].content)
+        Self.assertKeys(contacts, required: ["contacts", "picked"], "contacts.search")
+        let person = try XCTUnwrap((contacts["contacts"] as? [[String: Any]])?.first)
+        Self.assertKeys(person, required: ["name", "phones", "emails"], optional: ["organization"], "contact row")
+        XCTAssertEqual(person["name"] as? String, "Lotus Lane Studio", "a company card is named by its organization")
+        XCTAssertEqual(person["phones"] as? [[String: String]], [["value": "+12025550143"]], "an empty label is left out")
+    }
+
+    func testWriteReceiptsMatchTheFrozenSpecShapesAndTheOD2Invariant() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.calendar)
+        await h.enable(.reminders)
+        let nonce = try await h.turn("$turn1")
+        // Auto-save to a verified personal list: confirmed false.
+        h.service.target = AppleWriteTarget(calendarID: "local", name: "On My iPhone", verifiedPersonal: true)
+        let start = Date(timeIntervalSince1970: 1_800_003_600)
+        await h.bridge.receive(h.request(id: "w1", effectID: "e1", args: .calendarCreate(.init(
+            title: "Dentist", start: start, end: start + 2_700, location: "22 Ly Thuong Kiet", notes: "Card",
+            externalContentReadInTurn: false)), nonce: nonce))
+        await h.bridge.receive(h.request(id: "w2", effectID: "e2", args: .remindersCreate(.init(
+            title: "Rice", due: .date(AppleLocalDate(year: 2026, month: 12, day: 14)!), notes: "Jasmine",
+            repeatRule: .weekly, externalContentReadInTurn: false)), nonce: nonce))
+        await h.bridge.receive(h.request(id: "w3", effectID: "e3", args: .remindersComplete(
+            reminderID: "R-9", externalContentReadInTurn: false), nonce: nonce))
+        // An iCloud list needs the exact preview: confirmed true.
+        h.service.target = AppleWriteTarget(calendarID: "icloud", name: "Groceries", verifiedPersonal: false)
+        let task = Task { await h.bridge.receive(h.request(id: "w4", effectID: "e4", args: Self.reminder(external: false),
+                                                           nonce: nonce)) }
+        let prompt = try await h.waitForPrompt()
+        h.engine.prompts.resolve(id: prompt.id, outcome: .confirmed)
+        await task.value
+        XCTAssertEqual(try h.statuses(), [.ok, .ok, .ok, .ok])
+        let sent = h.transport.sent(.response)
+
+        let event = try Self.resultObject(sent[0].content)
+        Self.assertKeys(event, required: ["id", "saved", "destination", "confirmed"], "calendar.create")
+        let savedEvent = event["saved"] as? [String: Any]
+        Self.assertKeys(savedEvent, required: ["title", "start", "end", "all_day"], optional: ["location", "notes"],
+                        "calendar.create saved")
+        XCTAssertEqual(savedEvent?["title"] as? String, "Dentist")
+        XCTAssertEqual(savedEvent?["all_day"] as? Bool, false)
+        XCTAssertEqual(savedEvent?["location"] as? String, "22 Ly Thuong Kiet")
+        XCTAssertEqual(savedEvent?["notes"] as? String, "Card")
+        Self.assertInstant(savedEvent?["start"], "saved start")
+        XCTAssertEqual(ISO8601DateFormatter().date(from: savedEvent?["start"] as? String ?? ""), start)
+        XCTAssertEqual(event["destination"] as? NSDictionary, ["name": "On My iPhone", "verified_personal": true])
+        XCTAssertEqual(event["confirmed"] as? Bool, false)
+
+        let reminder = try Self.resultObject(sent[1].content)
+        Self.assertKeys(reminder, required: ["id", "saved", "destination", "confirmed"], "reminders.create")
+        XCTAssertEqual(reminder["saved"] as? [String: String],
+                       ["title": "Rice", "due": "2026-12-14", "notes": "Jasmine", "repeat": "weekly"])
+
+        let completion = try Self.resultObject(sent[2].content)
+        Self.assertKeys(completion, required: ["id", "title", "destination", "confirmed"], "reminders.complete")
+        XCTAssertEqual(completion["id"] as? String, "R-9")
+        XCTAssertEqual(completion["title"] as? String, "Done")
+
+        let confirmed = try Self.resultObject(sent[3].content)
+        XCTAssertEqual(confirmed["destination"] as? NSDictionary, ["name": "Groceries", "verified_personal": false])
+        XCTAssertEqual(confirmed["confirmed"] as? Bool, true, "the person tapped Save on the exact preview")
+
+        // OD-2: `confirmed: false` always comes with `verified_personal: true`.
+        for content in sent.map(\.content) {
+            let result = try Self.resultObject(content)
+            if result["confirmed"] as? Bool == false {
+                XCTAssertEqual((result["destination"] as? [String: Any])?["verified_personal"] as? Bool, true)
+            }
+        }
+    }
+
+    private static func resultObject(_ content: String) throws -> [String: Any] {
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+        return try XCTUnwrap(object["result"] as? [String: Any])
     }
 
     private static func contactsResult(_ content: String) throws -> (picked: Bool?, contacts: [[String: Any]]) {
@@ -1099,6 +1410,8 @@ final class FakeAppleSourcesService: AppleSourcesProviding, @unchecked Sendable 
     private var _onBeforeSave: (@MainActor @Sendable () async -> Void)?
     private var _onAfterSave: (@MainActor @Sendable () async -> Void)?
     private var _onRequestAccess: (@MainActor @Sendable () async -> Void)?
+    private var _onBeforeRequestAccess: (@MainActor @Sendable () async -> Void)?
+    private var _reminders: [AppleReminderRow] = []
     private var _saveCount = 0
 
     private func locked<T>(_ body: () -> T) -> T { lock.withLock(body) }
@@ -1139,6 +1452,15 @@ final class FakeAppleSourcesService: AppleSourcesProviding, @unchecked Sendable 
     var onRequestAccess: (@MainActor @Sendable () async -> Void)? {
         get { locked { _onRequestAccess } } set { locked { _onRequestAccess = newValue } }
     }
+    /// Runs when the service actor picks up `requestAccess`, before the
+    /// fence is read: the window after the bridge's last main-actor check
+    /// (Sol R2 P1 #2).
+    var onBeforeRequestAccess: (@MainActor @Sendable () async -> Void)? {
+        get { locked { _onBeforeRequestAccess } } set { locked { _onBeforeRequestAccess = newValue } }
+    }
+    var reminders: [AppleReminderRow] {
+        get { locked { _reminders } } set { locked { _reminders = newValue } }
+    }
     /// Saves that actually committed (the `EKEventStore.save` stand-in).
     var saveCount: Int { locked { _saveCount } }
 
@@ -1148,7 +1470,15 @@ final class FakeAppleSourcesService: AppleSourcesProviding, @unchecked Sendable 
         locked { _auth[source] ?? .notDetermined }
     }
 
-    func requestAccess(for source: AppleSource) async -> AppleSourceAuthorization {
+    /// Mirrors `LiveAppleSourcesService`: only a not-yet-asked source shows
+    /// the dialog, and only when the fence, read right before the OS call,
+    /// still allows it. `requestAccessCalls` records the OS calls made.
+    func requestAccess(for source: AppleSource,
+                       authorize: @escaping AppleRequestAuthorization) async -> AppleSourceAuthorization {
+        if let onBeforeRequestAccess { await onBeforeRequestAccess() }
+        if authorizationStatus(for: source) == .notDetermined, authorize() != nil {
+            return authorizationStatus(for: source)
+        }
         if let onRequestAccess { await onRequestAccess() }
         return locked {
             _requestAccessCalls.append(source)
@@ -1167,7 +1497,8 @@ final class FakeAppleSourcesService: AppleSourcesProviding, @unchecked Sendable 
     func remindersList(scope: AppleReminderScope, days: Int?, maxRows: Int,
                        now: Date) async throws -> ApplePage<AppleReminderRow> {
         record("remindersList")
-        return ApplePage(rows: [], more: false)
+        let rows = reminders
+        return ApplePage(rows: Array(rows.prefix(maxRows)), more: rows.count > maxRows)
     }
 
     func writeTarget(for args: AppleDeviceArgs) async throws -> AppleWriteTarget {
@@ -1189,22 +1520,21 @@ final class FakeAppleSourcesService: AppleSourcesProviding, @unchecked Sendable 
                              authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem {
         record("createCalendarEvent")
         try await save(authorize)
-        return AppleSavedItem(id: "evt-1", title: args.title, destinationName: target.name, start: args.start,
-                              end: args.end, allDay: args.allDay)
+        return AppleSavedItem(id: "evt-1", title: args.title, destinationName: target.name)
     }
 
     func createReminder(_ args: AppleDeviceArgs.ReminderCreate, in target: AppleWriteTarget,
                         authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem {
         record("createReminder")
         try await save(authorize)
-        return AppleSavedItem(id: "rem-1", title: args.title, destinationName: target.name, due: args.due)
+        return AppleSavedItem(id: "rem-1", title: args.title, destinationName: target.name)
     }
 
     func completeReminder(id: String, in target: AppleWriteTarget,
                           authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem {
         record("completeReminder")
         try await save(authorize)
-        return AppleSavedItem(id: id, title: "Done", destinationName: target.name, completed: true)
+        return AppleSavedItem(id: id, title: "Done", destinationName: target.name)
     }
 
     /// Mirrors `LiveAppleSourcesService`: every match is counted before

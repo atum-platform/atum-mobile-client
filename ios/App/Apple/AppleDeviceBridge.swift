@@ -25,6 +25,9 @@ import SwiftUI
 //  3. Not ready. `source_off` / `needs_permission` may show the contextual
 //     card or the OS dialog when the turn was typed on this phone and the app
 //     is in front (`io.atum.device.progress {waiting: "consent"}` first).
+//     The service reads the request fence on its own executor immediately
+//     before the OS permission call, so a request invalidated during the
+//     actor hop never raises the dialog.
 //  4. Reads release data only after a fresh re-check. An ambiguous Contacts
 //     match (counted before any row limit) goes through the local picker;
 //     only the chosen value leaves (`picked: true`).
@@ -37,7 +40,10 @@ import SwiftUI
 //  6. The response goes only to the request's attested sender and device, at
 //     most 64 KiB; a non-empty `failures` map is retried once, without
 //     re-executing anything. Every attempt that carries Apple data is
-//     re-authorized first; a refused one sends only a status.
+//     re-authorized first; a refused one sends only a status. The receipt of
+//     a committed save ignores Stop and cancel (spec §6: `ok`), and becomes
+//     `outcome_unknown` only when consent, the switch, the grant or the
+//     foreground ended. Result shapes are the frozen `spec/apple-device/v1`.
 //  7. `io.atum.device.cancel` (bound to the pending request's sender and
 //     device), a local Stop, the scene going to the background and sign-out
 //     cancel prompts and mark the fence. Background invalidation is sticky
@@ -287,6 +293,34 @@ final class AppleRequestFence: Sendable {
     /// What the service calls on its executor right before `save`.
     func authorizer(for requestID: String) -> AppleWriteAuthorization {
         { [self] in decision(for: requestID) }
+    }
+
+    /// The OS permission dialog (Sol R2 P1 #2): liveness plus AI consent.
+    /// The switch is not read: Allow is turning it on.
+    func permissionDecision(for requestID: String) -> AppleDeviceStatus? {
+        state.withLock { state in
+            if let blocked = Self.live(state, requestID) { return blocked }
+            return state.consentGranted ? nil : .sourceOff
+        }
+    }
+
+    /// What the service calls on its executor right before the OS dialog.
+    func permissionAuthorizer(for requestID: String) -> AppleRequestAuthorization {
+        { [self] in permissionDecision(for: requestID) }
+    }
+
+    /// The receipt of a save that already committed (spec §6, Sol R2 P1 #1):
+    /// Stop or cancel cannot undo or hide it, so they are not read here.
+    /// Everything else still is: the request torn down, the background, AI
+    /// consent and the source switch.
+    func committedReleaseDecision(for requestID: String) -> AppleDeviceStatus? {
+        state.withLock { state in
+            guard let entry = state.entries[requestID] else { return .phoneNotOpen }
+            if entry.backgroundInvalidated { return .phoneNotOpen }
+            guard state.consentGranted else { return .sourceOff }
+            if let source = entry.source, !state.switchesOn.contains(source) { return .sourceOff }
+            return nil
+        }
     }
 
     private static func live(_ state: State, _ requestID: String) -> AppleDeviceStatus? {
@@ -713,6 +747,24 @@ final class AppleDeviceBridge {
         return nil
     }
 
+    /// The re-check before the receipt of a committed save leaves the phone
+    /// (spec §6, Sol R2 P1 #1). Stop and cancel are not read: a cancel never
+    /// undoes a save and never hides one, so with the session, the
+    /// foreground, AI consent, the switch and the OS grant all still valid
+    /// the answer is `ok` with the receipt. Anything else ended the release
+    /// authorization independently and the answer is `outcome_unknown`.
+    private func committedReleaseBlock(_ admission: AppleDeviceAdmission) -> AppleDeviceStatus? {
+        let request = admission.request
+        guard isRunning, sessionIsCurrent() else { return .phoneNotOpen }
+        guard let scenePhase, scenePhase != .background else { return .phoneNotOpen }
+        engine.aiConsentDidChange()
+        guard engine.aiConsentGranted() else { return .sourceOff }
+        if let source = request.operation.source, let status = (engine.state.gateSources()[source] ?? .off).gateStatus {
+            return status
+        }
+        return engine.fence.committedReleaseDecision(for: request.id)
+    }
+
     /// The re-check before any data leaves the phone (every send attempt)
     /// and before any save: nil when the request may proceed. Adds AI
     /// consent, the switch and the OS grant to `liveBlock`.
@@ -751,7 +803,10 @@ final class AppleDeviceBridge {
                 // Turning the switch on may show the OS dialog: never for a
                 // request the background has invalidated.
                 if let blocked = liveBlock(admission) { return await respond(admission, blocked) }
-                await engine.state.setSwitch(source, on: true)
+                // The service re-reads the fence on its executor right before
+                // the OS dialog (Sol R2 P1 #2).
+                await engine.state.setSwitch(source, on: true,
+                                             authorize: engine.fence.permissionAuthorizer(for: request.id))
                 await execute(admission)
             case .notNow:
                 engine.state.recordNotNow(source: source)
@@ -763,7 +818,11 @@ final class AppleDeviceBridge {
             }
         case .osPermission:
             if let blocked = await announce(admission, .consent) { return await respond(admission, blocked) }
-            _ = await engine.service.requestAccess(for: source)
+            // The main-actor check in `announce` is not enough: the service
+            // actor may run later, so it consults the fence again on its
+            // executor immediately before the OS call (Sol R2 P1 #2).
+            _ = await engine.service.requestAccess(for: source,
+                                                   authorize: engine.fence.permissionAuthorizer(for: request.id))
             engine.state.refreshAuthorization()
             await execute(admission)
         case .openSettings, .none:
@@ -891,6 +950,8 @@ final class AppleDeviceBridge {
         guard let decision = AppleWriteLedger.decide(request, liveOwnerTurn: true, destination: target.destination) else {
             return await settle(admission, ledger: ledger, status: .unavailable)
         }
+        // `confirmed` in the receipt: the person tapped Save on the exact preview.
+        var confirmed = false
         if case let .confirmRequired(reason) = decision {
             guard let preview = AppleDeviceResults.preview(request.args, target: target, reason: reason) else {
                 return await settle(admission, ledger: ledger, status: .unavailable)
@@ -899,7 +960,7 @@ final class AppleDeviceBridge {
                 return await settle(admission, ledger: ledger, status: blocked)
             }
             switch await ask(admission, .confirm(id: UUID(), ownerEventID: request.ownerEventID, preview: preview)) {
-            case .confirmed: break
+            case .confirmed: confirmed = true
             case .timedOut: return await settle(admission, ledger: ledger, status: .confirmRequired)
             case .allowed, .notNow, .picked, .dismissed, .cancelled:
                 return await settle(admission, ledger: ledger, status: .cancelled)
@@ -936,7 +997,13 @@ final class AppleDeviceBridge {
         // stays `done` whatever happens next; `respond` re-checks before the
         // echo leaves and, if authorization ended in the meantime, answers
         // `outcome_unknown` with no result (P1 #2, spec §5.2).
-        let result = AppleDeviceResults.saved(saved)
+        guard let result = AppleDeviceResults.saved(saved, args: request.args, target: target, confirmed: confirmed) else {
+            // Unreachable for the three writes; never claim nothing was saved.
+            do { try ledger.markOutcomeUnknown(effectID: effectID, now: engine.now()) } catch {
+                Self.log.error("Apple ledger not saved after a write")
+            }
+            return await respond(admission, .outcomeUnknown)
+        }
         do { try ledger.finish(effectID: effectID, outcome: AppleWriteOutcome(status: .ok, result: result), now: engine.now()) }
         catch { Self.log.error("Apple ledger not saved after a write") }
         await respond(admission, .ok, result: result, committedWrite: true)
@@ -972,12 +1039,16 @@ final class AppleDeviceBridge {
     /// Only to the attested sender and its device; 64 KiB cap applied by
     /// `AppleDeviceResponse.contentJSON`. A response that carries Apple data
     /// (`result`) is re-authorized before every attempt, the retry included
-    /// (P1 #2). If the session ended it is dropped. If Stop, the background,
-    /// AI consent, the switch or the OS grant ended it, no data leaves: a
-    /// read answers that refusal status; the echo of a save that committed
-    /// (`committedWrite`) answers `outcome_unknown`, because once a save may
-    /// have happened the phone never claims nothing was saved (spec §5.2)
-    /// and never releases the echo after a withdrawal.
+    /// (Sol R1 P1 #2). If the session ended it is dropped.
+    ///
+    /// - A read: Stop, the background, AI consent, the switch or the OS grant
+    ///   ending it means no data leaves; it answers that refusal status.
+    /// - The receipt of a save that committed (`committedWrite`): Stop or a
+    ///   cancel alone never suppresses it, so it answers `ok` with the
+    ///   receipt (spec §6, Sol R2 P1 #1). If the background, AI consent, the
+    ///   switch or the OS grant ended the release authorization, it answers
+    ///   `outcome_unknown` with no result: never "nothing was saved"
+    ///   (spec §5.2) and no echo after a withdrawal. The ledger stays `done`.
     private func respond(_ admission: AppleDeviceAdmission, _ status: AppleDeviceStatus,
                          result: AppleDeviceJSON? = nil, committedWrite: Bool = false) async {
         guard isRunning else { return }
@@ -988,7 +1059,7 @@ final class AppleDeviceBridge {
                 return AppleDeviceResponse(id: request.id, effectID: request.effectID, status: status).contentJSON
             }
             guard self.isRunning, self.sessionIsCurrent() else { return nil }
-            if let blocked = self.releaseBlock(admission) {
+            if let blocked = committedWrite ? self.committedReleaseBlock(admission) : self.releaseBlock(admission) {
                 sentStatus = committedWrite ? .outcomeUnknown : blocked
                 return AppleDeviceResponse(id: request.id, effectID: request.effectID, status: sentStatus).contentJSON
             }
@@ -1023,13 +1094,40 @@ final class AppleDeviceBridge {
 
 // MARK: - Result encoding
 
-/// The `result` objects of `ok` responses and the confirm previews. Shapes
-/// follow plan §2.2 and must be checked against the shared `device-protocol`
-/// fixture set when it is locked (S4m-Core handoff).
+/// The `result` objects of `ok` responses and the confirm previews, exactly
+/// the frozen `spec/apple-device/v1` shapes (README §3 and §12.1;
+/// `contract.json` `result.<op>` types, vendored under
+/// `ios/Tests/AtumChat/Fixtures/apple-device-v1/`):
+///
+/// - `status`: `{calendar, reminders, contacts}`, each `ready`, `off`,
+///   `needs_permission` or `restricted`; contacts may also be `limited`.
+/// - `calendar.events`: `{events: [{id, title, start, end, all_day, calendar, location?}], more}`.
+/// - `reminders.list`: `{reminders: [{id, title, list, due?}], more}`.
+/// - `contacts.search`: `{contacts: [{name, organization?, phones, emails}], picked}`.
+/// - `calendar.create`: `{id, saved: {title, start, end, all_day, location?, notes?}, destination, confirmed}`.
+/// - `reminders.create`: `{id, saved: {title, due?, notes?, repeat?}, destination, confirmed}`.
+/// - `reminders.complete`: `{id, title, destination, confirmed}`.
+///
+/// `destination` is `{name, verified_personal}`; `confirmed` is true only
+/// when the person tapped Save on the exact preview, so `confirmed: false`
+/// always comes with `verified_personal: true` (the OD-2 invariant).
+/// Rows never carry notes (the optional row field is left out: minimal
+/// disclosure), attendees or an organizer. Instants carry the phone's
+/// current UTC offset (§12.6). Text is clipped to the spec's code-point
+/// bounds; a row whose identifier is not wire-safe is left out and `more`
+/// says so.
 enum AppleDeviceResults {
+    /// The spec's bounds (`contract.json` types).
+    static let titleMax = 200
+    static let nameMax = 200
+    static let contactValueMax = 254
+    static let contactLabelMax = 64
+    static let identifierMax = 255
+
     static func time(_ date: Date) -> AppleDeviceJSON {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = .current
         return .string(formatter.string(from: date))
     }
 
@@ -1040,56 +1138,100 @@ enum AppleDeviceResults {
         }
     }
 
-    static func wireState(_ state: AppleSourceUIState) -> String {
+    /// At most `max` Unicode code points, cut at a character boundary.
+    static func clip(_ text: String, max: Int) -> String {
+        guard text.unicodeScalars.count > max else { return text }
+        var kept = "", count = 0
+        for character in text {
+            let width = character.unicodeScalars.count
+            guard count + width <= max else { break }
+            kept.append(character)
+            count += width
+        }
+        return kept
+    }
+
+    /// A calendar or list name: 1–200 characters. EventKit allows an
+    /// untitled calendar; the wire does not.
+    static func listName(_ name: String, fallback: String) -> String {
+        let clipped = clip(name.trimmingCharacters(in: .whitespacesAndNewlines), max: nameMax)
+        return clipped.isEmpty ? fallback : clipped
+    }
+
+    /// 1–255 printable ASCII characters with no space, or nil.
+    static func wireIdentifier(_ id: String) -> String? {
+        guard !id.isEmpty, id.utf8.count <= identifierMax, id.utf8.allSatisfy({ (0x21...0x7E).contains($0) }) else {
+            return nil
+        }
+        return id
+    }
+
+    static func wireState(_ state: AppleSourceUIState, for source: AppleSource) -> String {
         switch state {
         case .off: "off"
-        case .on: "on"
+        case .on: "ready"
         case .needsPermission: "needs_permission"
-        case .limited: "limited"
+        // iOS limited access exists for Contacts only; elsewhere it reads.
+        case .limited: source == .contacts ? "limited" : "ready"
         case .restricted: "restricted"
         }
     }
 
-    /// `status`: `{sources: {calendar, reminders, contacts}}`.
+    /// `status`: `{calendar, reminders, contacts}`.
     static func status(_ rows: [AppleSource: AppleSourceUIState]) -> AppleDeviceJSON {
-        .object(["sources": .object(Dictionary(uniqueKeysWithValues: AppleSource.allCases.map {
-            ($0.rawValue, AppleDeviceJSON.string(wireState(rows[$0] ?? .off)))
-        }))])
+        .object(Dictionary(uniqueKeysWithValues: AppleSource.allCases.map {
+            ($0.rawValue, AppleDeviceJSON.string(wireState(rows[$0] ?? .off, for: $0)))
+        }))
     }
 
-    /// `calendar.events`: `{events: [{title, start, end, all_day, location?, calendar}], more}`. No notes.
+    /// `calendar.events`: `{events: [{id, title, start, end, all_day, calendar, location?}], more}`.
     static func events(_ page: ApplePage<AppleCalendarEventRow>) -> AppleDeviceJSON {
-        .object(["more": .bool(page.more), "events": .array(page.rows.map { row in
-            var object: [String: AppleDeviceJSON] = ["title": .string(row.title), "start": time(row.start),
-                                                     "end": time(row.end), "all_day": .bool(row.allDay),
-                                                     "calendar": .string(row.calendarName)]
-            if let location = row.location { object["location"] = .string(location) }
+        var more = page.more
+        let rows: [AppleDeviceJSON] = page.rows.compactMap { row in
+            guard let id = wireIdentifier(row.id) else { more = true; return nil }
+            var object: [String: AppleDeviceJSON] = [
+                "id": .string(id), "title": .string(clip(row.title, max: titleMax)), "start": time(row.start),
+                "end": time(row.end), "all_day": .bool(row.allDay),
+                "calendar": .string(listName(row.calendarName, fallback: "Calendar"))
+            ]
+            if let location = row.location.map({ clip($0.trimmingCharacters(in: .whitespacesAndNewlines), max: titleMax) }),
+               !location.isEmpty {
+                object["location"] = .string(location)
+            }
             return .object(object)
-        })])
+        }
+        return .object(["events": .array(rows), "more": .bool(more)])
     }
 
-    /// `reminders.list`: `{reminders: [{id, title, due?, list}], more}`.
+    /// `reminders.list`: `{reminders: [{id, title, list, due?}], more}`.
     static func reminders(_ page: ApplePage<AppleReminderRow>) -> AppleDeviceJSON {
-        .object(["more": .bool(page.more), "reminders": .array(page.rows.map { row in
-            var object: [String: AppleDeviceJSON] = ["id": .string(row.id), "title": .string(row.title),
-                                                     "list": .string(row.listName)]
+        var more = page.more
+        let rows: [AppleDeviceJSON] = page.rows.compactMap { row in
+            guard let id = wireIdentifier(row.id) else { more = true; return nil }
+            var object: [String: AppleDeviceJSON] = [
+                "id": .string(id), "title": .string(clip(row.title, max: titleMax)),
+                "list": .string(listName(row.listName, fallback: "Reminders"))
+            ]
             if let due = row.due { object["due"] = Self.due(due) }
             return .object(object)
-        })])
+        }
+        return .object(["reminders": .array(rows), "more": .bool(more)])
     }
 
-    /// `contacts.search`: `{contacts: [{name, organization?, phones: [{label, value}], emails: [...]}], picked}`
-    /// (`spec/apple-device/v1`): at most one contact; `picked` is true when
-    /// the person chose on the phone, and then exactly the one value leaves.
+    /// `contacts.search`: `{contacts: [{name, organization?, phones: [{label?, value}], emails}], picked}`.
+    /// At most one contact; `picked` is true when the person chose on the
+    /// phone, and then exactly the one value leaves.
     static func contacts(_ candidates: [AppleContactCandidate], picked: Bool) -> AppleDeviceJSON {
         .object(["picked": .bool(picked), "contacts": .array(candidates.map { candidate in
-            let name = [candidate.givenName, candidate.familyName].filter { !$0.isEmpty }.joined(separator: " ")
+            let person = [candidate.givenName, candidate.familyName]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " ")
+            let organization = clip(candidate.organization.trimmingCharacters(in: .whitespacesAndNewlines), max: nameMax)
             var object: [String: AppleDeviceJSON] = [
-                "name": .string(name),
+                "name": .string(clip(person.isEmpty ? organization : person, max: nameMax)),
                 "phones": .array(candidate.phones.map(value)),
                 "emails": .array(candidate.emails.map(value))
             ]
-            if !candidate.organization.isEmpty { object["organization"] = .string(candidate.organization) }
+            if !person.isEmpty, !organization.isEmpty { object["organization"] = .string(organization) }
             return .object(object)
         })])
     }
@@ -1102,19 +1244,45 @@ enum AppleDeviceResults {
         return reduced
     }
 
+    /// `{value, label?}`: an empty label is left out.
     private static func value(_ value: AppleContactValue) -> AppleDeviceJSON {
-        .object(["label": .string(value.label), "value": .string(value.value)])
+        var object: [String: AppleDeviceJSON] = ["value": .string(clip(value.value, max: contactValueMax))]
+        let label = clip(value.label.trimmingCharacters(in: .whitespacesAndNewlines), max: contactLabelMax)
+        if !label.isEmpty { object["label"] = .string(label) }
+        return .object(object)
     }
 
-    /// The echo of a save: `{id, title, destination, start?, end?, all_day?, due?, completed?}`.
-    static func saved(_ item: AppleSavedItem) -> AppleDeviceJSON {
-        var object: [String: AppleDeviceJSON] = ["id": .string(item.id), "title": .string(item.title),
-                                                 "destination": .string(item.destinationName)]
-        if let start = item.start { object["start"] = time(start) }
-        if let end = item.end { object["end"] = time(end) }
-        if let allDay = item.allDay { object["all_day"] = .bool(allDay) }
-        if let due = item.due { object["due"] = Self.due(due) }
-        if let completed = item.completed { object["completed"] = .bool(completed) }
+    /// The receipt of a committed save: what was saved (`saved`, from the
+    /// validated arguments), where (`destination`) and how it was authorized
+    /// (`confirmed`). Nil for a read.
+    static func saved(_ item: AppleSavedItem, args: AppleDeviceArgs, target: AppleWriteTarget,
+                      confirmed: Bool) -> AppleDeviceJSON? {
+        let fallback = args.operation == .calendarCreate ? "Calendar" : "Reminders"
+        let destination = AppleDeviceJSON.object([
+            "name": .string(listName(item.destinationName.isEmpty ? target.name : item.destinationName,
+                                     fallback: fallback)),
+            "verified_personal": .bool(target.verifiedPersonal)
+        ])
+        var object: [String: AppleDeviceJSON] = ["id": .string(item.id), "destination": destination,
+                                                 "confirmed": .bool(confirmed)]
+        switch args {
+        case let .calendarCreate(value):
+            var saved: [String: AppleDeviceJSON] = ["title": .string(value.title), "start": time(value.start),
+                                                    "end": time(value.end), "all_day": .bool(value.allDay)]
+            if let location = value.location { saved["location"] = .string(location) }
+            if let notes = value.notes { saved["notes"] = .string(notes) }
+            object["saved"] = .object(saved)
+        case let .remindersCreate(value):
+            var saved: [String: AppleDeviceJSON] = ["title": .string(value.title)]
+            if let due = value.due { saved["due"] = Self.due(due) }
+            if let notes = value.notes { saved["notes"] = .string(notes) }
+            if let rule = value.repeatRule { saved["repeat"] = .string(rule.rawValue) }
+            object["saved"] = .object(saved)
+        case .remindersComplete:
+            object["title"] = .string(clip(item.title, max: titleMax))
+        case .calendarEvents, .remindersList, .contactsSearch, .status:
+            return nil
+        }
         return .object(object)
     }
 

@@ -1,0 +1,7 @@
+{
+  "title": "Pay the electricity bill",
+  "due": "2026-12-20",
+  "notes": "Customer code 0042.",
+  "repeat": "monthly",
+  "external_content_read_in_turn": true
+}

@@ -1,0 +1,21 @@
+{
+  "facts": {
+    "encrypted": true,
+    "sender_in_own_assistants": true,
+    "sender_device_present": true,
+    "shield_strict": "none",
+    "parses": true,
+    "room_proven_for_sender": true,
+    "own_send_age_ms": 599999,
+    "nonce_matches": true,
+    "expires_in_ms": 1,
+    "id_seen": false,
+    "served_for_owner_event": 0,
+    "scene_active": true,
+    "session_current": true,
+    "ai_consent": true,
+    "source": "calendar",
+    "source_state": "ready"
+  },
+  "verdict": "execute"
+}

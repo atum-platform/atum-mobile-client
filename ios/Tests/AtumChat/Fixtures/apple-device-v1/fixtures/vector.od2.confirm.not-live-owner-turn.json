@@ -1,0 +1,13 @@
+{
+  "facts": {
+    "kind": "create",
+    "live_owner_turn": false,
+    "external_content_read_in_turn": false,
+    "destination": {
+      "type": "local",
+      "subscribed": false
+    }
+  },
+  "decision": "confirm_required",
+  "reason": "not_live_owner_turn"
+}

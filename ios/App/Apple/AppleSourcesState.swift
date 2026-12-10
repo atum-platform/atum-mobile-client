@@ -47,6 +47,9 @@ final class AppleSourcesState {
 
     private static let allOff = Dictionary(uniqueKeysWithValues: AppleSource.allCases.map { ($0, AppleSourceUIState.off) })
 
+    /// No request is waiting (a Settings tap in the foreground): nothing fences the OS dialog.
+    nonisolated static let unfenced: AppleRequestAuthorization = { nil }
+
     init(service: any AppleSourcesProviding, directory: URL? = nil,
          isFeatureEnabled: Bool = AppleSourcesFeatureFlag.isEnabled, now: @escaping @MainActor () -> Date = { Date() },
          fence: AppleRequestFence? = nil) {
@@ -109,15 +112,21 @@ final class AppleSourcesState {
     /// The Settings row's switch, or Allow on the contextual card. Turning a
     /// source on clears its "Not now" and, when iOS has not asked yet, shows
     /// the OS dialog at that moment (plan §2.6). Returns the row's new state.
+    ///
+    /// - `authorize`: the request fence when a contextual Allow turns the row
+    ///   on for a pending request (Sol R2 P1 #2); the service reads it on its
+    ///   executor right before the OS dialog. A Settings tap has no request
+    ///   and passes nothing.
     @discardableResult
-    func setSwitch(_ source: AppleSource, on: Bool) async -> AppleSourceUIState {
+    func setSwitch(_ source: AppleSource, on: Bool,
+                   authorize: @escaping AppleRequestAuthorization = AppleSourcesState.unfenced) async -> AppleSourceUIState {
         guard isBound, policy != nil else { return .off }
         policy?.setSwitch(source, on: on)
         syncFence()
         persist()
         refreshAuthorization()
         if on, service.authorizationStatus(for: source) == .notDetermined {
-            _ = await service.requestAccess(for: source)
+            _ = await service.requestAccess(for: source, authorize: authorize)
             refreshAuthorization()
         }
         return state(for: source)

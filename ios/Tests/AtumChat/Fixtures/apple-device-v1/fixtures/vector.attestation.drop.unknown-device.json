@@ -1,0 +1,12 @@
+{
+  "facts": {
+    "event": "io.atum.origin",
+    "olm_decrypted": true,
+    "sender_is_owner": true,
+    "attested_device_id": null,
+    "expected_device_id": "PHONEDEVICEA",
+    "pending_request": "not_applicable"
+  },
+  "verdict": "drop",
+  "reason": "unknown_device"
+}

@@ -1,0 +1,10 @@
+{
+  "facts": {
+    "holding": "result",
+    "ai_consent": true,
+    "source": "calendar",
+    "source_state": "needs_permission"
+  },
+  "verdict": "refuse",
+  "status": "needs_permission"
+}

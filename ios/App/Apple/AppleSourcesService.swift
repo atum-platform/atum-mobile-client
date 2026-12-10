@@ -34,6 +34,8 @@ struct AppleWriteTarget: Equatable, Sendable {
 }
 
 struct AppleCalendarEventRow: Equatable, Sendable {
+    /// `EKEvent.eventIdentifier` (or its calendar item identifier).
+    var id: String
     var title: String
     var start: Date
     var end: Date
@@ -54,16 +56,16 @@ struct ApplePage<Row: Equatable & Sendable>: Equatable, Sendable {
     var more: Bool
 }
 
-/// What a successful save echoes back to the assistant.
+/// What a committed save reports back. The bridge builds the spec echo
+/// (`saved`, `destination`, `confirmed`) from this, the validated arguments
+/// and the resolved `AppleWriteTarget`.
 struct AppleSavedItem: Equatable, Sendable {
+    /// The saved event's or reminder's identifier.
     var id: String
+    /// The saved title (`reminders.complete`: the completed reminder's own).
     var title: String
+    /// The calendar or list the save landed in.
     var destinationName: String
-    var start: Date?
-    var end: Date?
-    var allDay: Bool?
-    var due: AppleReminderDue?
-    var completed: Bool?
 }
 
 /// The bridge's synchronous, lock-backed authorization fence
@@ -73,18 +75,26 @@ struct AppleSavedItem: Equatable, Sendable {
 /// destination's writability are checked (Sol R1 P1 #1).
 typealias AppleWriteAuthorization = @Sendable () -> AppleDeviceStatus?
 
+/// The same fence for the OS permission dialog (Sol R2 P1 #2): nil when
+/// the request that asks may still show it. The service calls it on its own
+/// executor immediately before `requestFullAccessTo…` / `requestAccess`, so
+/// a request backgrounded, stopped, torn down or stripped of AI consent
+/// while it waited for the service actor never raises the dialog. Settings
+/// (a tap in the foreground, no request) passes `AppleSourcesState.unfenced`.
+typealias AppleRequestAuthorization = AppleWriteAuthorization
+
 /// A Contacts search. `totalMatchCount` counts every matching contact
 /// before any row limit, so the bridge never answers the first of several
-/// people directly (Sol R1 P1 #5). `candidates` holds at most
-/// `max(maxRows, pickerCandidateCap)` contacts for the local picker.
+/// people directly (Sol R1 P1 #5): more than one match always goes to the
+/// picker, even with `limit: 1`. `candidates` holds at most
+/// `candidateLimit(maxRows:)` contacts: spec `apple-device/v1` §3, "`limit`
+/// bounds how many matches the phone lists locally" (1–10, Sol R2 P2).
 struct AppleContactsSearchResult: Equatable, Sendable {
-    /// The most contacts the local picker offers.
-    static let pickerCandidateCap = 25
-
     var candidates: [AppleContactCandidate]
     var totalMatchCount: Int
 
-    static func candidateLimit(maxRows: Int) -> Int { max(maxRows, pickerCandidateCap) }
+    /// The request's `limit`, within the spec's 1…10 (`contact_matches_max`).
+    static func candidateLimit(maxRows: Int) -> Int { min(max(maxRows, 1), AppleDeviceWire.maxContactRows) }
 }
 
 enum AppleSourcesServiceError: Error, Equatable {
@@ -100,8 +110,11 @@ enum AppleSourcesServiceError: Error, Equatable {
 protocol AppleSourcesProviding: Sendable {
     /// The OS grant, without prompting.
     func authorizationStatus(for source: AppleSource) -> AppleSourceAuthorization
-    /// Shows the OS dialog when iOS has not asked yet; returns the new grant.
-    func requestAccess(for source: AppleSource) async -> AppleSourceAuthorization
+    /// Shows the OS dialog when iOS has not asked yet and `authorize`,
+    /// called on the service's executor right before the OS call, still
+    /// allows it; returns the grant (unchanged when refused).
+    func requestAccess(for source: AppleSource,
+                       authorize: @escaping AppleRequestAuthorization) async -> AppleSourceAuthorization
     func calendarEvents(from start: Date, to end: Date, maxRows: Int) async throws -> ApplePage<AppleCalendarEventRow>
     func remindersList(scope: AppleReminderScope, days: Int?, maxRows: Int,
                        now: Date) async throws -> ApplePage<AppleReminderRow>
@@ -139,8 +152,12 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
         }
     }
 
-    func requestAccess(for source: AppleSource) async -> AppleSourceAuthorization {
+    func requestAccess(for source: AppleSource,
+                       authorize: @escaping AppleRequestAuthorization) async -> AppleSourceAuthorization {
         guard authorizationStatus(for: source) == .notDetermined else { return authorizationStatus(for: source) }
+        // On this executor, with no suspension before the OS call below: a
+        // request invalidated during the hop never shows the dialog.
+        guard authorize() == nil else { return authorizationStatus(for: source) }
         switch source {
         case .calendar: _ = try? await events.requestFullAccessToEvents()
         case .reminders: _ = try? await events.requestFullAccessToReminders()
@@ -184,7 +201,8 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
         let predicate = events.predicateForEvents(withStart: start, end: end, calendars: nil)
         let matches = events.events(matching: predicate).sorted { ($0.startDate, $0.title ?? "") < ($1.startDate, $1.title ?? "") }
         let rows = matches.prefix(maxRows).map {
-            AppleCalendarEventRow(title: $0.title ?? "", start: $0.startDate, end: $0.endDate, allDay: $0.isAllDay,
+            AppleCalendarEventRow(id: $0.eventIdentifier ?? $0.calendarItemIdentifier, title: $0.title ?? "",
+                                  start: $0.startDate, end: $0.endDate, allDay: $0.isAllDay,
                                   location: ($0.location?.isEmpty == false) ? $0.location : nil,
                                   calendarName: $0.calendar?.title ?? "")
         }
@@ -295,7 +313,7 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
         try Self.authorizeSave(authorize)
         do { try events.save(event, span: .thisEvent, commit: true) } catch { throw AppleSourcesServiceError.saveFailed }
         return AppleSavedItem(id: event.eventIdentifier ?? event.calendarItemIdentifier, title: args.title,
-                              destinationName: calendar.title, start: args.start, end: args.end, allDay: args.allDay)
+                              destinationName: calendar.title)
     }
 
     func createReminder(_ args: AppleDeviceArgs.ReminderCreate, in target: AppleWriteTarget,
@@ -325,8 +343,7 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
         }
         try Self.authorizeSave(authorize)
         do { try events.save(reminder, commit: true) } catch { throw AppleSourcesServiceError.saveFailed }
-        return AppleSavedItem(id: reminder.calendarItemIdentifier, title: args.title, destinationName: calendar.title,
-                              due: args.due)
+        return AppleSavedItem(id: reminder.calendarItemIdentifier, title: args.title, destinationName: calendar.title)
     }
 
     func completeReminder(id: String, in target: AppleWriteTarget,
@@ -339,7 +356,7 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
         try Self.authorizeSave(authorize)
         reminder.isCompleted = true
         do { try events.save(reminder, commit: true) } catch { throw AppleSourcesServiceError.saveFailed }
-        return AppleSavedItem(id: id, title: reminder.title ?? "", destinationName: calendar.title, completed: true)
+        return AppleSavedItem(id: id, title: reminder.title ?? "", destinationName: calendar.title)
     }
 
     // MARK: Contacts
@@ -351,7 +368,10 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
     ]
 
     /// Counts every unified match before any limit (Sol R1 P1 #5); returns
-    /// up to `AppleContactsSearchResult.candidateLimit(maxRows:)` of them.
+    /// up to `AppleContactsSearchResult.candidateLimit(maxRows:)` of them
+    /// (Sol R2 P2). A contact with neither a name nor an organization cannot
+    /// be shown or named on the wire, so it is counted but not listed; empty
+    /// values and values over the spec's 254 characters are left out.
     func searchContacts(query: String, maxRows: Int) async throws -> AppleContactsSearchResult {
         guard authorizationStatus(for: .contacts).permitsAccess else {
             throw AppleSourcesServiceError.notSaved(.needsPermission)
@@ -361,20 +381,27 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
         do { matches = try contacts.unifiedContacts(matching: predicate, keysToFetch: Self.contactKeyNames.map { $0 as CNKeyDescriptor }) } catch {
             throw AppleSourcesServiceError.readFailed
         }
-        let candidates = matches.prefix(AppleContactsSearchResult.candidateLimit(maxRows: maxRows)).map { contact in
+        let named = matches.lazy.filter { !($0.givenName + $0.familyName + $0.organizationName).isEmpty }
+        let candidates = named.prefix(AppleContactsSearchResult.candidateLimit(maxRows: maxRows)).map { contact in
             AppleContactCandidate(
                 id: contact.identifier, givenName: contact.givenName, familyName: contact.familyName,
                 organization: contact.organizationName,
-                phones: contact.phoneNumbers.enumerated().map { index, labeled in
-                    AppleContactValue(id: "\(contact.identifier)#p\(index)", kind: .phone,
-                                      label: Self.label(labeled.label), value: labeled.value.stringValue)
+                phones: contact.phoneNumbers.enumerated().compactMap { index, labeled in
+                    Self.value("\(contact.identifier)#p\(index)", .phone, labeled.label, labeled.value.stringValue)
                 },
-                emails: contact.emailAddresses.enumerated().map { index, labeled in
-                    AppleContactValue(id: "\(contact.identifier)#e\(index)", kind: .email,
-                                      label: Self.label(labeled.label), value: labeled.value as String)
+                emails: contact.emailAddresses.enumerated().compactMap { index, labeled in
+                    Self.value("\(contact.identifier)#e\(index)", .email, labeled.label, labeled.value as String)
                 })
         }
         return AppleContactsSearchResult(candidates: Array(candidates), totalMatchCount: matches.count)
+    }
+
+    /// The spec's `contact_value` bounds: a value of 1–254 characters.
+    private static func value(_ id: String, _ kind: AppleContactValue.Kind, _ label: String?,
+                              _ raw: String) -> AppleContactValue? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.unicodeScalars.count <= AppleDeviceResults.contactValueMax else { return nil }
+        return AppleContactValue(id: id, kind: kind, label: Self.label(label), value: text)
     }
 
     private static func label(_ raw: String?) -> String {

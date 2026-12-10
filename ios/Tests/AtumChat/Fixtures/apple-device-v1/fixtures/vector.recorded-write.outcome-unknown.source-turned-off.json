@@ -1,0 +1,9 @@
+{
+  "facts": {
+    "gate_status": "source_off",
+    "kind": "write",
+    "record": "outcome_unknown",
+    "same_write": true
+  },
+  "status": "outcome_unknown"
+}

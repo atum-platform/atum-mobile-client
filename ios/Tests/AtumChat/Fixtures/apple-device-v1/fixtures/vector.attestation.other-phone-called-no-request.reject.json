@@ -1,0 +1,12 @@
+{
+  "facts": {
+    "event": "io.atum.device.response",
+    "olm_decrypted": true,
+    "sender_is_owner": true,
+    "attested_device_id": "PHONEDEVICEB",
+    "expected_device_id": "PHONEDEVICEA",
+    "pending_request": "unknown"
+  },
+  "verdict": "drop",
+  "reason": "no_pending_request"
+}

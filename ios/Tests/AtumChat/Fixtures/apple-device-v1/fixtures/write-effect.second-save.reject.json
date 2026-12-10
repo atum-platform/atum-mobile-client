@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "pending",
+      "to": "done",
+      "event": "saved"
+    },
+    {
+      "from": "done",
+      "to": "done",
+      "event": "saved"
+    }
+  ]
+}

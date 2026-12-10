@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "pending",
+      "to": "outcome_unknown",
+      "event": "save_threw"
+    }
+  ]
+}

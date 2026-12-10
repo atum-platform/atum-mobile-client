@@ -1,0 +1,9 @@
+{
+  "facts": {
+    "gate_status": "needs_permission",
+    "kind": "write",
+    "record": "done",
+    "same_write": true
+  },
+  "status": "outcome_unknown"
+}

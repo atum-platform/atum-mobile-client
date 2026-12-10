@@ -1,0 +1,9 @@
+{
+  "facts": {
+    "kind": "write",
+    "dispatched": true,
+    "stopped": false,
+    "phone_status": null
+  },
+  "status": "outcome_unknown"
+}

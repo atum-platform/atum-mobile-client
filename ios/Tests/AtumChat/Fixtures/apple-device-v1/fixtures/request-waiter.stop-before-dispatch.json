@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "awaiting_hint",
+      "to": "stopped",
+      "event": "stop"
+    }
+  ]
+}

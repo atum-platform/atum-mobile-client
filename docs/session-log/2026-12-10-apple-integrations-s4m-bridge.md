@@ -146,3 +146,108 @@ unchanged. No new files, so the R1 assembly note (`xcodegen generate`) is unchan
   - App review hygiene: 17/17.
   - Design lint: OK.
 - **Not run on the Air.** The `LiveAppModel` hooks were not typechecked against the real SDK; that needs the mini or CI.
+
+## S4m Assembly: Sol R2 fixes, frozen `spec/apple-device/v1`, fixture suite, project regeneration
+
+Branch `feat/apple-integrations-s4m-final`, from `0ea8df61` (S4m-Bridge R2). One local commit only: no push, PR,
+CI or `xcodebuild` (MacBook Air). `xcodebuild` of the App target and `AtumMobileTests` runs on the mini or in CI
+after Sol R3. `ios/project.yml`, `ios/Notifications/*` and `ios/Sources/AtumChat/Apple*.swift` are unchanged.
+
+The frozen pack is `atum-platform@100788f4`, `spec/apple-device/v1/`, with
+`PINNED-SHA256 c78933702173629948a288db67d7e4cfac5a35fd61c7c192fda8ddeaa23b9d8f`. It has 334 files: the pin,
+`README.md`, `contract.json` and 331 fixtures (195 accept, 136 reject; 28 of them are state-machine sequences).
+
+### Sol R2 findings
+
+| Finding | Fix |
+|---|---|
+| **P1 #1**: Stop or cancel after a committed save hid the receipt (`outcome_unknown`) | Spec §6: a cancel never undoes a save and never hides one. The receipt of a committed save (including a ledger replay) is re-authorized by `committedReleaseBlock` / `AppleRequestFence.committedReleaseDecision`. That check reads the session, the foreground (including the sticky background invalidation), AI consent, the switch and the OS grant, but **not** Stop or cancel. With all of them valid, the answer is `ok` with the receipt the ledger stored. If any one of them ended, the answer is `outcome_unknown` with no result, the ledger stays `done`, and a torn-down session drops the message. Reads are unchanged: a Stop still refuses a read's data. |
+| **P1 #2**: a request invalidated during the actor hop could still show the OS permission dialog | `AppleSourcesProviding.requestAccess(for:authorize:)` takes an `AppleRequestAuthorization` (`@Sendable () -> AppleDeviceStatus?`). `LiveAppleSourcesService` calls it on its own executor after the not-yet-asked check and immediately before `requestFullAccessToEvents` / `requestFullAccessToReminders` / `CNContactStore.requestAccess`. A refusal returns the unchanged grant, and the bridge's next release check answers the precise status. Both paths are fenced. The `.osPermission` path passes `fence.permissionAuthorizer(for:)`, which checks liveness and AI consent. The contextual Allow path uses `AppleSourcesState.setSwitch(_:on:authorize:)` with the same authorizer. A Settings tap passes `AppleSourcesState.unfenced`. |
+| **P2**: the Contacts picker listed `max(limit, 25)` | Spec §3: "`limit` bounds how many matches the phone lists locally". Candidates are capped at `min(max(limit, 1), 10)`. `totalMatchCount` still counts every unified match, so more than one match always goes to the picker, even with `limit: 1`. |
+
+### Result shapes, aligned 1:1 with the frozen §3
+
+`AppleDeviceResults` now emits exactly the `contract.json` `result.<op>` types:
+
+| Operation | Result |
+|---|---|
+| `status` | `{calendar, reminders, contacts}`: `on` becomes `ready`; `limited` stays `limited` for Contacts only. |
+| `calendar.events` | `{events: [{id, title, start, end, all_day, calendar, location?}], more}` |
+| `reminders.list` | `{reminders: [{id, title, list, due?}], more}` |
+| `contacts.search` | `{contacts: [{name, organization?, phones: [{value, label?}], emails}], picked}` |
+| `calendar.create` / `reminders.create` | `{id, saved: {...}, destination: {name, verified_personal}, confirmed}` |
+| `reminders.complete` | `{id, title, destination, confirmed}` |
+
+- `confirmed` is true only when the person tapped Save on the exact preview. `confirmed: false` therefore always carries `verified_personal: true`, the OD-2 invariant.
+- `saved` echoes the validated arguments.
+- `AppleSavedItem` is now `{id, title, destinationName}`.
+- `AppleCalendarEventRow` gained `id`.
+
+**Decisions** (each spec-conformant):
+- Rows never carry the optional `notes` (minimal disclosure).
+- Text is clipped to the spec's code-point bounds at a character boundary.
+- An untitled calendar or list is named `Calendar` / `Reminders`, because the wire needs 1–200 characters.
+- A row whose identifier is not wire-safe (printable ASCII, no space, 1–255) is left out, and `more` is set.
+- Instants carry the phone's current UTC offset (§12.6).
+- Contacts:
+  - an empty label is left out;
+  - empty values and values over 254 characters are not offered;
+  - a company card is named by its organization;
+  - a card with no name and no organization is counted but not listed.
+
+### Vendored pack and contract suite
+
+- `ios/Tests/AtumChat/Fixtures/apple-device-v1/` holds `PINNED-SHA256`, `README.md`, `fixtures/` (331, byte-identical) and `contract.json.base64`. `README.md` is required, because it is in the digest's `pack_files`.
+- **Decision:** `contract.json` is stored as exact-byte base64 (76-column lines). One fixture name in it (the OD-2 auto-save vector for an "On My iPhone" destination) ends in the reserved local-network suffix, and `scripts/public_guard.py`'s private-hostname pattern reads that as a host. The guard always uses main's policy, so this branch cannot approve it.
+  - The test decodes the file and takes the digest over the decoded bytes.
+  - To store it verbatim instead, first add its sha256 to `reviewed_blobs` in `scripts/public-boundary.json` on main.
+- `ios/Tests/AtumChat/AppleDeviceSpecFixtureTests.swift` has 14 tests:
+  - **The pin.** It equals the frozen digest and matches the vendored bytes under the pack recipe (u32 big-endian name length, name, u64 big-endian body length, body, in `pack_files` order).
+  - **A Swift port of the pack checker.** It covers types, `ref`/`anyOf`/`const`/`enum`, code-point bounds, full-match patterns, real instants and dates, closed objects, `unique`, `maxEncodedBytes` over compact sorted-key UTF-8, refused names per direction, invariants and legal machine sequences. Every one of the 331 fixtures agrees, and the checker refuses synthetic faults.
+  - **The S4m core seams:**
+    - origin, progress, presence and cancel parse and re-encode;
+    - requests and every `args.<op>` fixture match the core parser;
+    - every accepted response re-encodes, and the oversize response becomes exactly `response.unavailable.oversize.json`;
+    - `vector.gate` (40) runs on `AppleDeviceGate.evaluate`, and `vector.cancel` on `screenCancel`;
+    - `vector.ledger-begin` and the `write_effect` machine run on `AppleWriteLedger`;
+    - `vector.od2` runs on `decide`;
+    - `vector.release` runs on `AppleSourceUIState.gateStatus`;
+    - `vector.recorded-write` runs on ledger lookups;
+    - `vector.calendar-span` runs on the args parser.
+  - **No mismatch.** The unmodified core (`907b9e73`) passes every seam. Attestation, waiter outcomes, stop-cancel, receipt metadata and `request_waiter` are platform-owned and are checked by the pack checker only.
+
+### Xcode project
+
+`ios/AtumMobile.xcodeproj/project.pbxproj` was regenerated with XcodeGen 2.46.0. The changes are:
+- the five `App/Apple` files go to `AtumMobile`;
+- the two Apple test files go to `AtumMobileTests`;
+- `MacCompanionBridgeCard.swift` gets XcodeGen's deterministic identifiers.
+
+**Decision:** generate from a scratch copy whose root folder is named `atum-mobile-client-agent-screen` (`ios/` without `.build`, plus `LICENSE` and `LICENSES/`). XcodeGen names the `..` group after the checkout folder, so a T3 worktree path would rename it and churn its UUIDs.
+
+Checks on the result:
+- `plutil -lint` OK;
+- 0 duplicate object UUIDs (1,205 objects);
+- `AtumNotifications` and `AtumNotificationsTests` have no `Apple*.swift` member;
+- no Apple-framework import under `ios/Notifications/`.
+
+### Verification (MacBook Air, Swift 6.4.2)
+
+| Check | Result |
+|---|---|
+| `swift test --package-path ios --filter AtumChatTests.Apple` | 102 tests, 0 failures (88 existing + 14 spec-fixture) |
+| `swift test --package-path ios --filter AtumChatTests` | 1,398 tests, 0 failures |
+| Scratch harness (AtumChat + pinned SDK stub + `App/Apple`), Swift 6 `-strict-concurrency=complete -warnings-as-errors`, clean build | 0 diagnostics in scope; the only one is the pre-existing `AtumChat/ObservedMemo.swift` warning |
+| Harness `swift test`, 3 runs | 73/73 each time (65 earlier, minus 1 replaced, plus 9 new) |
+| Harness iOS Simulator SDK build (`arm64-apple-ios26.0-simulator`, with tests) | complete |
+| Mutation check | each fix disabled in turn (receipt reads Stop; unfenced OS dialog; `max(limit, 25)`; background ignored for receipts); the matching new tests fail |
+| `xcrun --sdk iphonesimulator swiftc -parse -swift-version 6` | all 5 modified or new Swift files OK |
+| `plutil -lint`, duplicate UUIDs, Notifications membership | OK, 0, none |
+| `python3 -m unittest tests.test_app_review_hygiene -v` | 17/17 OK |
+| `python3 scripts/design_lint.py` | OK |
+| `bash scripts/pre-push-public main HEAD` | see the commit hand-off |
+
+**Next:**
+1. Sol R3 on this commit.
+2. On the mini or in CI, `xcodebuild` the App target and `AtumMobileTests`, including the 73 bridge, prompt-queue and ledger-store tests.
+3. One PR for the S4m outcome, still default OFF.

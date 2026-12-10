@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "awaiting_hint",
+      "to": "not_dispatched",
+      "event": "hint_wait_elapsed"
+    }
+  ]
+}

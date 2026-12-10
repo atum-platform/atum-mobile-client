@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "done",
+      "to": "done",
+      "event": "saved"
+    }
+  ]
+}

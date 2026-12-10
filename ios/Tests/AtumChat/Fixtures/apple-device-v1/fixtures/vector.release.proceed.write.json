@@ -1,0 +1,9 @@
+{
+  "facts": {
+    "holding": "save",
+    "ai_consent": true,
+    "source": "reminders",
+    "source_state": "ready"
+  },
+  "verdict": "proceed"
+}

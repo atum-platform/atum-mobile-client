@@ -1,0 +1,9 @@
+{
+  "facts": {
+    "gate_status": "phone_not_open",
+    "kind": "write",
+    "record": "done",
+    "same_write": true
+  },
+  "status": "outcome_unknown"
+}

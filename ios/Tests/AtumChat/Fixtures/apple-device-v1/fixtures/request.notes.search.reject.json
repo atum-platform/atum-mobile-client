@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "id": "2f6d1c1e-7a41-4c1b-9f0e-5b2a8d3c4e21",
+  "op": "notes.search",
+  "args": {
+    "query": "passport",
+    "limit": 5
+  },
+  "room_id": "!hN4wQpZrT8sLm2VxYc:atum.example",
+  "owner_event_id": "$b7Qm1xT9cVe2LkR8sWz4YpA6nUdJ3hGfO5iKtBr0EwM",
+  "nonce": "5f1c0e9a7b3d2c4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6",
+  "expires_at": 1796954525000
+}

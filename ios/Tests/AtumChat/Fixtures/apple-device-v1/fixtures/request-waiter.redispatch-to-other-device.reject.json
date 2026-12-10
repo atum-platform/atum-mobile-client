@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "from": "awaiting_hint",
+      "to": "dispatched",
+      "event": "fresh_hint"
+    },
+    {
+      "from": "dispatched",
+      "to": "unanswered",
+      "event": "silent_window_elapsed"
+    },
+    {
+      "from": "unanswered",
+      "to": "dispatched",
+      "event": "dispatch_other_device"
+    }
+  ]
+}

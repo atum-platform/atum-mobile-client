@@ -1,0 +1,8 @@
+{
+  "facts": {
+    "dispatched": true,
+    "retransmitted": false,
+    "answered": false
+  },
+  "cancel": "none"
+}

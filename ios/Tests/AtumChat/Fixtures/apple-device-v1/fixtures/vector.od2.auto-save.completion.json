@@ -1,0 +1,12 @@
+{
+  "facts": {
+    "kind": "completion",
+    "live_owner_turn": true,
+    "external_content_read_in_turn": false,
+    "destination": {
+      "type": "local",
+      "subscribed": false
+    }
+  },
+  "decision": "auto_save"
+}

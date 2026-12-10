@@ -1,0 +1,9 @@
+{
+  "facts": {
+    "kind": "write",
+    "dispatched": false,
+    "stopped": true,
+    "phone_status": null
+  },
+  "status": "cancelled"
+}
