@@ -58,12 +58,17 @@ HARD_BANNED = [
     "account holder", "account number", "reward claims", "scan to download", "get element x", "ph.gift",
 ]
 MAIN_EXECUTABLE = f"{APP}/AtumMobile"
-# Licence attribution names the upstream Matrix client; it is not a feature. The
-# main executable carries LinkPolicy.purchaseHosts in plain text: a denylist that
-# keeps third-party payment pages from opening (App Review 3.1.1).
-ALLOW = {
-    (MAIN_EXECUTABLE, "payos"),
-    (MAIN_EXECUTABLE, "vietqr"),
+# Our four executables. Each extension statically links AtumChat, so each one
+# carries LinkPolicy.purchaseHosts in plain text: a denylist that keeps
+# third-party payment pages from opening (App Review 3.1.1).
+OUR_EXECUTABLES = (
+    MAIN_EXECUTABLE,
+    f"{APP}/PlugIns/AtumNotifications.appex/AtumNotifications",
+    f"{APP}/PlugIns/AtumShare.appex/AtumShare",
+    f"{APP}/PlugIns/AtumWidgets.appex/AtumWidgets",
+)
+# Licence attribution names the upstream Matrix client; it is not a feature.
+ALLOW = {(executable, term) for executable in OUR_EXECUTABLES for term in ("payos", "vietqr")} | {
     (f"{APP}/NOTICE", "element x"),
     (f"{APP}/ThirdPartyLicences.json", "element x"),
     (f"{APP}/PlugIns/AtumNotifications.appex/ElementX-NSE.md", "element x"),
@@ -179,9 +184,10 @@ def compare(watch, baseline):
             if total < limit:
                 notes.append(f"{section}: '{term}' x{total} is under the baseline x{limit}; refresh the baseline")
     for host in PAYMENT_HOSTS:
-        outside = [f for f in watch["ours"].get(host, {}) if f != MAIN_EXECUTABLE]
+        outside = sorted(f for section in ("ours", "frameworks")
+                         for f in watch[section].get(host, {}) if f not in OUR_EXECUTABLES)
         if outside:
-            failures.append(f"payment host '{host}' outside the main executable: {outside[:5]}")
+            failures.append(f"payment host '{host}' outside our executables: {outside[:5]}")
     return failures, notes
 
 

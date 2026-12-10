@@ -1,8 +1,50 @@
 {
-  "comment": "Watch-list counts for scripts/verify-app-review-bundle.py, per area (ours = our code and resources; frameworks = Frameworks/*). Not established until the first 1.0.12 release candidate: run the verifier with --write-baseline on that exact IPA, review every count (payment hosts only in the main executable, equal to LinkPolicy.purchaseHosts; checkout only as desktop.atum.protons.checkout.buy and LinkPolicy route IDs), then commit. A count above baseline fails; below baseline passes with a note.",
-  "established": false,
-  "frameworks": {},
-  "frameworksHardBanned": [],
-  "ours": {},
+  "comment": "Reviewed watch-list & third-party framework baseline for scripts/verify-app-review-bundle.py, established from shipped v1.0.12 (build stamp 2026-12-09 13:39, main@d7ed43e5, ipaSHA256 4687ea733d1e7adda3133c25085f2f75a8add8ea79b5af72049ac4e90bee8655). Payment hosts appear solely in our 4 executables (AtumMobile + AtumNotifications/AtumShare/AtumWidgets extensions) via AtumChat's LinkPolicy.purchaseHosts 3.1.1 denylist; checkout appears only as desktop.atum.protons.checkout.buy and LinkPolicy/route symbols. A count above baseline fails; below baseline passes with a note.",
+  "established": true,
+  "frameworks": {
+    "checkout": 281,
+    "coin": 34,
+    "recipient": 241,
+    "reward": 8,
+    "seller": 14,
+    "wallet": 4,
+    "withdraw": 66
+  },
+  "frameworksHardBanned": [
+    {
+      "file": "AtumMobile.app/Frameworks/MatrixRustSDK.framework/MatrixRustSDK",
+      "term": "element x"
+    },
+    {
+      "file": "AtumMobile.app/Frameworks/MatrixRustSDK.framework/MatrixRustSDK",
+      "term": "gift"
+    },
+    {
+      "file": "AtumMobile.app/Frameworks/MatrixRustSDK.framework/MatrixRustSDK",
+      "term": "payout"
+    }
+  ],
+  "ours": {
+    "checkout": 116,
+    "coin": 21,
+    "lemonsqueezy.com": 8,
+    "momo.vn": 8,
+    "paddle.com": 16,
+    "payos.vn": 8,
+    "paypal.com": 8,
+    "paypal.me": 8,
+    "recipient": 65,
+    "reward": 6,
+    "seller": 8,
+    "stripe.com": 40,
+    "stripe.network": 8,
+    "vietqr.io": 8,
+    "vietqr.net": 8,
+    "vnpay.vn": 8,
+    "vnpayment.vn": 8,
+    "wallet": 208,
+    "withdraw": 99,
+    "zalopay.vn": 8
+  },
   "schemaVersion": 1
 }
