@@ -2,6 +2,28 @@ import XCTest
 @testable import AtumChat
 
 final class ChatItemValueTests: XCTestCase {
+    /// Desktop's rule: the formatted body renders only for people and agents,
+    /// and never instead of a Bot API envelope or the CoS greeting projection.
+    func testBubbleHTMLIsTheFormattedBodyUnlessAnotherRendererOwnsTheMessage() {
+        var item = ChatItem(id: "event", kind: .message, body: "**plain**")
+        XCTAssertNil(item.bubbleHTML, "no formatted body: Markdown from body, as before")
+        item.formattedHTML = "<b>rich</b>"
+        XCTAssertEqual(item.bubbleHTML, "<b>rich</b>")
+        var copy = item
+        copy.formattedHTML = "<i>edited</i>"
+        XCTAssertNotEqual(copy, item)
+        XCTAssertEqual(item.formattedHTML, "<b>rich</b>")
+
+        var bot = item
+        bot.botAPI = BotAPIMessage(botID: "bot", publicMessageID: 1)
+        XCTAssertNil(bot.bubbleHTML)
+        var greeting = item
+        greeting.privateCosGreeting = PrivateCosGreeting(
+            agentPill: .init(userID: "cos", label: "agent", href: "agent"),
+            boardLink: .init(title: "Board", href: "board", target: .init(companyID: "company", boardID: "board")))
+        XCTAssertNil(greeting.bubbleHTML)
+    }
+
     func testIndependentPayloadsHaveValueEqualityAndSurviveEditsToACopy() {
         func item() -> ChatItem {
             var item = ChatItem(id: "event", kind: .message,

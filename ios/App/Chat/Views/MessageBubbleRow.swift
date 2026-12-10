@@ -92,9 +92,15 @@ struct MessageBubbleRow: View {
 
     private var parsedBody: AttributedString? { parsed?.attributed }
 
-    /// Links in a person's message (mine show literally, B6), for VoiceOver.
+    /// My own message drawn from its Matrix HTML (sent from desktop, or with
+    /// the phone's mention links): the pipeline parses mine only then. Plain
+    /// ones show literally (B6), and so does a search's paint.
+    private var rendersOwnRichText: Bool { row.item.isOwn && parsed != nil && searchHighlight == nil }
+
+    /// Links in a person's message (mine show literally, B6, unless they
+    /// carry Matrix HTML), for VoiceOver.
     private var links: [(text: String, url: URL)] {
-        guard !trailing, case .message = row.item.kind else { return [] }
+        guard !trailing || parsed != nil, case .message = row.item.kind else { return [] }
         if let parsed { return parsed.links }
         return MarkdownBlocks.links(in: MessageMarkup.parse(row.item.markdownBody))
     }
@@ -218,7 +224,7 @@ struct MessageBubbleRow: View {
                 }
                 let blocks = messageBlocks(theme)
                 let fold = foldState(blocks)
-                messageText(theme, blocks: blocks)
+                messageText(theme, blocks: blocks, surface: theme.design.kit.color(.ground, scheme: scheme))
                     .messageFold(fold.folded, size: dynamicTypeSize)
                     .spokenMessage(speech, links: links, actions: actions)
                     .accessibilityIdentifier("message.body.\(row.id)")
@@ -353,7 +359,7 @@ struct MessageBubbleRow: View {
                         VStack(alignment: .leading, spacing: 6) {
                             QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: style.onOwnFill,
                                       ink: style.quoteInk)
-                            messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text)
+                            messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text, surface: fill)
                                 .messageFold(fold.folded, size: dynamicTypeSize)
                                 .spokenMessage(speech, links: links, actions: actions)
                                 .accessibilityIdentifier("message.body.\(row.id)")
@@ -375,7 +381,7 @@ struct MessageBubbleRow: View {
                 withMeta(theme, placement: corner, bottomPad: textBottom(fold),
                          onOwnFill: style.onOwnFill, ink: style.metaInk) {
                     BubbleStack(tightens: true) {
-                        messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text)
+                        messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text, surface: fill)
                             .messageFold(fold.folded, size: dynamicTypeSize)
                             .padding(.horizontal, 14)
                             .padding(.top, 9)
@@ -465,7 +471,7 @@ struct MessageBubbleRow: View {
     /// the corner on its own row.
     private func textPlacement(_ fold: FoldState, blocks: [MarkdownBlocks.Block]) -> BubbleCornerPlacement {
         let endsInText = !fold.showsToggle && !hasKeyboard
-            && (row.item.isOwn || NativeRichText.endsInText(blocks))
+            && ((row.item.isOwn && !rendersOwnRichText) || NativeRichText.endsInText(blocks))
         return cornerPlacement(endsInText: endsInText, text: row.item.body)
     }
 
@@ -614,7 +620,7 @@ struct MessageBubbleRow: View {
     /// The pipeline's blocks as they are; a search's paint or a pending parse
     /// splits them here.
     private func messageBlocks(_ theme: ChatTheme) -> [MarkdownBlocks.Block] {
-        guard !row.item.isOwn else { return [] }
+        guard !row.item.isOwn || rendersOwnRichText else { return [] }
         if searchHighlight == nil, let parsed { return parsed.blocks }
         let text = parsedBody ?? MessageMarkup.parse(row.item.markdownBody)
         let displayed = searchHighlight.map { searchPainted(text, $0, theme) } ?? text
@@ -623,10 +629,14 @@ struct MessageBubbleRow: View {
 
     /// The time and edit mark occupy `room` at the end of the last line.
     /// `ink` is a look pack's declared text colour (W4-AH2).
+    /// `surface` is what the text is drawn on (the bubble's fill), for the
+    /// Matrix HTML colour contrast rule.
     private func messageText(_ theme: ChatTheme, blocks: [MarkdownBlocks.Block], room: AttributedString? = nil,
-                             ink: Color? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if row.item.isOwn {
+                             ink: Color? = nil, surface: Color? = nil) -> some View {
+        let textInk = ink ?? (trailing ? theme.design.kit.color(.onBubbleOwn, scheme: scheme)
+                                       : theme.color("ink", scheme))
+        return VStack(alignment: .leading, spacing: 6) {
+            if row.item.isOwn && !rendersOwnRichText {
                 // B6: what I type is sent and shown as plain text.
                 if let searchHighlight {
                     CornerRoomText(searchPainted(AttributedString(row.item.body), searchHighlight, theme), room: room)
@@ -638,12 +648,11 @@ struct MessageBubbleRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                NativeRichText(blocks: blocks, metaRoom: room)
+                NativeRichText(blocks: blocks, metaRoom: room, surface: surface, ink: textInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .foregroundStyle(ink ?? (trailing ? theme.design.kit.color(.onBubbleOwn, scheme: scheme)
-                                          : theme.color("ink", scheme)))
+        .foregroundStyle(textInk)
     }
 
     /// HC-6: desktop paints every match as a 16% ink wash and the current

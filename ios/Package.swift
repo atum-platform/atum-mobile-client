@@ -7,6 +7,7 @@ let package = Package(
     products: [.library(name: "AtumDesign", targets: ["AtumDesign"]),
                .library(name: "AtumPrototype", targets: ["AtumPrototype"]),
                .library(name: "AtumNativeAPI", targets: ["AtumNativeAPI"]),
+               .library(name: "AtumRichText", targets: ["AtumRichText"]),
                .library(name: "AtumDrive", targets: ["AtumDrive"]),
                .library(name: "AtumChat", targets: ["AtumChat"]),
                .library(name: "AtumVoiceNote", targets: ["AtumVoiceNote"]),
@@ -14,13 +15,19 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/element-hq/swift-ogg.git", exact: "0.0.4"),
         .package(url: "https://github.com/vector-im/opus-swift", exact: "0.8.4"),
-        .package(url: "https://github.com/vector-im/ogg-swift.git", exact: "0.8.3")
+        .package(url: "https://github.com/vector-im/ogg-swift.git", exact: "0.8.3"),
+        // Matrix `org.matrix.custom.html` parsing for the chat (AtumRichText only, MIT).
+        .package(url: "https://github.com/scinfu/SwiftSoup.git", exact: "2.14.4")
     ],
     targets: [
-        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Widgets", "WidgetsTests", "Sources/AtumPrototype", "Sources/AtumNativeAPI", "Sources/AtumDrive", "Sources/AtumChat", "Sources/AtumVoiceNote", "Sources/AtumVoiceNoteOpus", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
+        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Widgets", "WidgetsTests", "Sources/AtumPrototype", "Sources/AtumNativeAPI", "Sources/AtumRichText", "Sources/AtumDrive", "Sources/AtumChat", "Sources/AtumVoiceNote", "Sources/AtumVoiceNoteOpus", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
                 sources: ["Sources/AtumDesign"], resources: [.copy("Vendor/AtumDesign")]),
         .target(name: "AtumPrototype", dependencies: ["AtumDesign", "AtumNativeAPI"], path: "Sources/AtumPrototype", resources: [.copy("Fixtures")]),
         .target(name: "AtumNativeAPI", dependencies: ["AtumChat"], path: "Sources/AtumNativeAPI"),
+        // Matrix HTML → the chat's native blocks. App-only: the extensions
+        // link AtumNativeAPI and never carry the HTML parser.
+        .target(name: "AtumRichText", dependencies: ["AtumNativeAPI", .product(name: "SwiftSoup", package: "SwiftSoup")],
+                path: "Sources/AtumRichText"),
         .target(name: "AtumDrive", dependencies: ["AtumNativeAPI"],
                 path: "Sources/AtumDrive", resources: [.copy("Resources/DriveStageACopy.json")]),
         // Pure chat core of the revamp (plan §2.2): no SDK, no SwiftUI, no UIKit.
@@ -33,7 +40,7 @@ let package = Package(
             .product(name: "SwiftOGG", package: "swift-ogg")]),
         .target(name: "AtumTelemetry", path: "Sources/AtumTelemetry"),
         .testTarget(name: "AtumDesignTests", dependencies: ["AtumDesign", "AtumPrototype", "AtumNativeAPI", "AtumChat"], path: "Tests",
-                    exclude: ["AtumChat", "AtumDrive", "AtumTelemetry", "AtumVoiceNote"],
+                    exclude: ["AtumChat", "AtumDrive", "AtumRichText", "AtumTelemetry", "AtumVoiceNote"],
                     resources: [.copy("Fixtures/phone-enrollment"), .copy("Fixtures/model-choice-v1.3"),
                                 .copy("Fixtures/agent-home-v2.5"),
                                 .copy("Fixtures/live-platform-2026-10-28"),
@@ -51,6 +58,8 @@ let package = Package(
         .testTarget(name: "AtumVoiceNoteTests", dependencies: ["AtumVoiceNote", "AtumChat"], path: "Tests/AtumVoiceNote"),
         .testTarget(name: "AtumDriveTests", dependencies: ["AtumDrive", "AtumNativeAPI"],
                     path: "Tests/AtumDrive"),
+        .testTarget(name: "AtumRichTextTests", dependencies: ["AtumRichText", "AtumNativeAPI"],
+                    path: "Tests/AtumRichText"),
         .testTarget(name: "AtumTelemetryTests", dependencies: ["AtumTelemetry"],
                     path: "Tests/AtumTelemetry")
     ]

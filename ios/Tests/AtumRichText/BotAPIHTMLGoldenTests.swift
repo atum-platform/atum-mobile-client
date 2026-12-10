@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
-@testable import AtumNativeAPI
+import AtumNativeAPI
+@testable import AtumRichText
 
 /// Golden output of the Bot API HTML path for the tag set the platform sends
 /// today (`b strong i em u s del code pre blockquote p br`, spoiler span,
@@ -10,7 +11,7 @@ import XCTest
 /// get richer (a quote bar, a code box), never lose a line.
 final class BotAPIHTMLGoldenTests: XCTestCase {
     private func render(_ html: String, fallback: String) -> AttributedString {
-        MessageMarkup.parseBotAPIHTML(html, fallback: fallback)
+        MatrixHTML.parseBotAPI(html, fallback: fallback)
     }
 
     /// Non-blank text per line, block by block.
