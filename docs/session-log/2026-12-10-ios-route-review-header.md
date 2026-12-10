@@ -189,3 +189,13 @@ Not device-verified: the Safari redirect handoff and the held line's timing, and
 the app-target compile of `SafariView.swift`, `SharedCollectionsSection.swift`,
 `AppRoot.swift`, `AppOnboardingViews.swift` and `LiveAppModel.swift` (parse-checked
 only; no Xcode build on this host).
+
+## Round 3 review and coordinator adjudication (2026-12-10)
+
+Cross-family review R3 (final round): R2 (c) FIXED; R2 (a) FIXED AS SCOPED (first-load Safari redirect; later in-Safari taps are a pre-existing limit shared with the commerce hold); R2 (b) NOT FIXED overall, because catalog origins were recorded only after the whole domain refresh batch (wallet, model bootstrap) returned.
+
+Coordinator fix: origins are now recorded as soon as the catalog read itself returns (`LiveAppModel` refresh, before awaiting the rest of the batch). Recording only ever holds more links, so recording from a batch that is later dropped as stale is harmless.
+
+Residual, waived to the backlog by the coordinator: between sign-in and the first catalog response (one request's latency) a link to an app origin is not yet recognised and can open; a guarded `.link` session holds at its next navigation once the origin registers, a `SFSafariViewController` page does not. Deferring all chat and Shared Links web presentations until the catalog loads was judged out of proportion for this gated build (it would hold every link during cold start and on any catalog outage). Revisit if device testing shows the window is reachable in practice. Also deferred (P2): case-preserving path comparison; clearing reviewed paths on authoritative manifest withdrawal.
+
+Platform contract (atum-platform#1154, head `6afd8ba1d`, not deployed): commerce classification test vectors `top_up`, `TOP_UP`, `TopUp`, `/reader/Top_Up` all classify as commerce in `LinkPolicy.isCommerceRoute` / `isCommercePath` (lowercase, `_` as `-`, segment match). Every published bot's `purchase_route_id` is `chat`, so iOS holds the chat route's path as a commerce path; `/` is never a commerce path.

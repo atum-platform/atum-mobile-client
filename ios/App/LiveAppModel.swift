@@ -10208,9 +10208,16 @@ final class LiveAppModel {
         async let walletResponse = readWallet(using: domainClient)
         let lifecycleGeneration = assistantLifecycleGeneration
         async let lifecycleCapability = readAssistantLifecycleCapability(using: domainClient)
-        let (_, _, appsResult, officialAccountsResult, storeCatalogResult,
+        // App origins are held the moment the catalog answers, not after the
+        // rest of the batch (wallet, model bootstrap): recording only ever
+        // holds more links, so a later stale-batch drop is harmless.
+        let appsResult = await appsResponse
+        if case .success(let catalog) = appsResult, self.domainClient === domainClient {
+            catalog.recordWebOrigins()
+        }
+        let (_, _, officialAccountsResult, storeCatalogResult,
              walletResult, lifecycleResult) = await (
-            rosterRefresh, modelBootstrapWarm, appsResponse, officialAccountsResponse, storeCatalogResponse,
+            rosterRefresh, modelBootstrapWarm, officialAccountsResponse, storeCatalogResponse,
             walletResponse, lifecycleCapability
         )
         guard self.domainClient === domainClient, context?.runtime === current.runtime,
@@ -10223,9 +10230,6 @@ final class LiveAppModel {
         if canPublishCatalog {
             switch appsResult {
             case .success(let catalog):
-                // Held before the roster publishes: links to a catalog app's
-                // origin never open while its manifest is still unread.
-                catalog.recordWebOrigins()
                 appsRead.receive(catalog)
                 appWorkspaceReads.updateCatalog(catalog)
                 try? providerRoomStarts.reconcile(account: current.installation.id, catalog: catalog)
