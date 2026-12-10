@@ -40,6 +40,17 @@ enum RoomRootDestination: Equatable {
         case .teamSpace: .teamSpace
         }
     }
+
+    /// M1 (plan §3.1): Team Space's bot DM and its "You" notes carry neither a
+    /// channel's info nor a conversation's presentation, so they opt into the
+    /// Team Space look (flat runs, squircle faces) here. Layout only: threads,
+    /// actions and the bot's identity keep their own verified checks.
+    static func flatTeamSpaceChat(_ classification: CompanyRoomClassification) -> Bool {
+        switch classification {
+        case .privateCos, .notesSelf: true
+        case .company, .conversation, .personal, .quarantined, .unknown: false
+        }
+    }
 }
 
 enum CompanyRoomRemovalFence {
@@ -2133,6 +2144,8 @@ private struct LiveChatHost: View {
             ChatScreen(
                 store: store, design: design, avatar: model.conversationAvatar,
                 info: model.chatInfoPresentation(roomID: roomID),
+                teamSpaceChat: RoomRootDestination.flatTeamSpaceChat(
+                    model.companyWorkspace.roomClassification(roomID)),
                 infoActions: ChatInfoActions(
                     setPinned: { model.setRoomPinned($0, isPinned: $1) },
                     setMuted: { model.setRoomMuted($0, isMuted: $1) },

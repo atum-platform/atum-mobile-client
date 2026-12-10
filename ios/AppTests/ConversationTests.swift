@@ -1042,6 +1042,24 @@ extension ConversationTests {
         XCTAssertNil(RoomRootDestination.authoritative(roomKind: .group, classification: .unknown))
     }
 
+    /// M1 (Team Space Slack layout, plan §3.1/§3.2): the bot DM and the verified
+    /// "You" notes opt into flat runs and Team Space faces; channels and
+    /// conversations keep their own opt-in, and personal chats stay bubbled.
+    func testTeamSpaceBotDMAndNotesSelfReadAsFlatRunsWhilePersonalChatsStayBubbled() {
+        let claim = ConversationRoomClaim(companyID: company, conversationID: dmID, kind: .dm, state: .active,
+                                          roomID: "!dm:example.invalid", title: "Bảo")
+        XCTAssertTrue(RoomRootDestination.flatTeamSpaceChat(.privateCos(companyID: company)))
+        XCTAssertTrue(RoomRootDestination.flatTeamSpaceChat(.notesSelf(companyID: company)))
+        // A conversation is flat through its own presentation, not this rule.
+        XCTAssertFalse(RoomRootDestination.flatTeamSpaceChat(.conversation(claim)))
+        for personal: CompanyRoomClassification in [.personal, .unknown, .quarantined] {
+            XCTAssertFalse(RoomRootDestination.flatTeamSpaceChat(personal), "\(personal)")
+        }
+        // The day line: full bleed in flat runs, inside the column in bubbles.
+        XCTAssertEqual(DayDividerRow.ruleBleed(flat: true), ChatLayout.sideMargin)
+        XCTAssertEqual(DayDividerRow.ruleBleed(flat: false), 0)
+    }
+
     /// W4-V2 r3: a cold notification for a two-person company DM, validated
     /// behind the boot screen while its directory record is still loading.
     @MainActor

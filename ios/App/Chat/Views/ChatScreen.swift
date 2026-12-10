@@ -40,8 +40,10 @@ struct ChatScreen: View {
     /// the agent's photo, the catalog bot's avatar; nil for a monogram.
     var avatar: LiveProductAvatar? = nil
     var info: ChatInfoPresentation? = nil
-    /// A team space chat outside a company channel's info (scripted
-    /// captures): it reads as flat runs too.
+    /// A team space chat outside a company channel's info: a company
+    /// thread, the Team Space bot DM and "You" notes
+    /// (`RoomRootDestination.flatTeamSpaceChat`). It reads as flat runs with
+    /// Team Space faces too.
     var teamSpaceChat = false
     var infoActions = ChatInfoActions()
     var appBot: AppBotPresentation? = nil
@@ -340,7 +342,7 @@ struct ChatScreen: View {
             .toolbarVisibility(.hidden, for: .tabBar)
             // A company channel or conversation is Team Space: its faces are squircles (owner, 2026-12-01).
             .environment(\.atumAvatarSurface,
-                         info?.company != nil || conversationChat != nil ? .teamSpace : .personal)
+                         info?.company != nil || conversationChat != nil || teamSpaceChat ? .teamSpace : .personal)
             .environment(\.chatTheme, theme)
             .atumDesign(design)
             .environment(\.chatActions, actions)
