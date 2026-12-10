@@ -378,7 +378,7 @@ struct TranscriptView: View {
         if old.viewportHeight > 0, abs(new.insetBottom - old.insetBottom) > 0.5, store.follow.isFollowing,
            scratch.motion != .user, new.distanceFromBottom > TranscriptRows.pinnedTolerance {
             scratch.pendingHold = nil
-            viewport.position.scrollTo(edge: .bottom)
+            viewport.scroll.command { $0.scrollTo(edge: .bottom) }
             #if DEBUG
             ChatBlipProbe.record("scroll-applied reason=inset")
             #endif

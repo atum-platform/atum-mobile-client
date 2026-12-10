@@ -137,3 +137,7 @@ Update, same day: Platform confirmed look submissions already refuse `composer.i
 Alignment with Desktop PR #334 (2026-12-10): every tone takes `radii.composer` when composer tokens exist (was neutral only), and an unmeasurable composer fill draws the hairline (was no hairline). Hover has no iOS equivalent (touch); no pressed state on either look or Kit chips.
 
 Ships as 1.0.15: rebased onto `main@db419f1a` (v1.0.14, PR #179) and `MARKETING_VERSION` bumped to 1.0.15.
+
+## Combined with the P0 scroll-loop fix (2026-12-10)
+
+The inset re-pin added here now issues its scroll through the transcript command API (`viewport.scroll.command`) introduced by the v1.0.14 watchdog fix (`docs/session-log/2026-12-10-v1014-scroll-update-loop.md`), shipped together in 1.0.15.
