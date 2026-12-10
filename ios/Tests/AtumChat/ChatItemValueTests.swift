@@ -24,6 +24,22 @@ final class ChatItemValueTests: XCTestCase {
         XCTAssertNil(greeting.bubbleHTML)
     }
 
+    /// A person's (or my own) formatted message keeps its HTML in every room,
+    /// app-bot rooms included; only the catalog bot's own messages and the
+    /// app-bot room's rewritten bot notices keep `body`.
+    func testFormattedHTMLIsKeptForPeopleInAppBotRoomsAndNotForTheBot() {
+        XCTAssertTrue(ChatItem.admitsFormattedHTML(kind: .message, senderIsCatalogBot: false,
+                                                   senderIsAppBotRoomAgent: false), "a person in an app-bot room")
+        XCTAssertTrue(ChatItem.admitsFormattedHTML(kind: .notice, senderIsCatalogBot: false,
+                                                   senderIsAppBotRoomAgent: false))
+        XCTAssertFalse(ChatItem.admitsFormattedHTML(kind: .message, senderIsCatalogBot: true,
+                                                    senderIsAppBotRoomAgent: false), "Bot API envelope only")
+        XCTAssertFalse(ChatItem.admitsFormattedHTML(kind: .notice, senderIsCatalogBot: false,
+                                                    senderIsAppBotRoomAgent: true), "rewritten notice body")
+        XCTAssertFalse(ChatItem.admitsFormattedHTML(kind: .image(width: nil, height: nil), senderIsCatalogBot: false,
+                                                    senderIsAppBotRoomAgent: false), "captions keep body")
+    }
+
     func testIndependentPayloadsHaveValueEqualityAndSurviveEditsToACopy() {
         func item() -> ChatItem {
             var item = ChatItem(id: "event", kind: .message,

@@ -165,9 +165,13 @@ final class ItemMapper {
         markers.apply(to: &item)
         // Matrix HTML for people and agents (desktop's rule): only a text,
         // notice or emote whose `format` is exactly `org.matrix.custom.html`.
-        // An app-bot room rewrites its notices' body, so it keeps the body;
-        // Bot API messages carry their own authorised HTML (`botAPI`).
-        if !hiddenFromTranscript, kind == .message || kind == .notice, room.context.kind != .appBot {
+        // A catalog bot's HTML goes through its Bot API envelope only, and an
+        // app-bot room's own bot keeps its rewritten body; people in that
+        // room keep their formatting (`ChatItem.admitsFormattedHTML`).
+        if !hiddenFromTranscript,
+           ChatItem.admitsFormattedHTML(
+               kind: kind, senderIsCatalogBot: room.catalogBotUserIDs.contains(sender),
+               senderIsAppBotRoomAgent: room.context.kind == .appBot && room.context.agentUserIDs.contains(sender)) {
             item.formattedHTML = Self.formattedHTML(event.content)
         }
         // Company markers are admitted separately against a fresh binding.

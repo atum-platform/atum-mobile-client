@@ -48,10 +48,12 @@ struct NativeRichText: View {
     var surface: Color? = nil
     var ink: Color? = nil
 
-    /// Opened `<details>` sections and blocks whose spoilers were revealed:
-    /// set only by the reader's tap, never on appearing (G-scroll).
-    @State private var expanded: Set<Int> = []
-    @State private var revealed: Set<Int> = []
+    /// Opened `<details>` sections and revealed spoilers, keyed on the
+    /// message's source (`RichTextDisclosure`): the row's, so its VoiceOver
+    /// link actions see what is drawn; nil keeps a value of the view's own.
+    /// Set only by the reader's tap, never on appearing (G-scroll).
+    var disclosure: Binding<RichTextDisclosure>? = nil
+    @State private var ownDisclosure = RichTextDisclosure()
     /// `<sup>` rises by this much (`<sub>` drops by half), with Dynamic Type.
     @ScaledMetric(relativeTo: .body) private var scriptRise: CGFloat = 6
 
@@ -67,12 +69,13 @@ struct NativeRichText: View {
         // under one short line; here they take the text's width, or their
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
         let lastID = blocks.last?.id
+        let source = RichTextDisclosure.source(of: blocks)
         let palette = RichPalette(surface: resolved(surface ?? theme?.design.kit.color(.surface, scheme: scheme)),
                                   ink: resolved(ink ?? theme?.color("ink", scheme)))
         BubbleStack(alignment: horizontalAlignment, spacing: 8) {
-            ForEach(blocks.filter { $0.collapsedBy.allSatisfy(expanded.contains) }) { block in
+            ForEach(state.visible(blocks, source: source)) { block in
                 view(for: block, room: block.id == lastID && Self.isText(block.kind) ? metaRoom : nil,
-                     palette: palette)
+                     palette: palette, source: source)
             }
         }
         .font(font)
@@ -98,10 +101,11 @@ struct NativeRichText: View {
     /// underline, sup/sub, colours that read on `palette`, and spoilers
     /// hidden until `block` is revealed. Markdown text has none of them and
     /// comes back from `linked` as it always did.
-    private func styled(_ text: AttributedString, block: Int, palette: RichPalette) -> AttributedString {
+    private func styled(_ text: AttributedString, block: Int, palette: RichPalette,
+                        source: Int) -> AttributedString {
         guard text.runs.contains(where: Self.isRich) else { return Self.linked(text) }
         var result = Self.linked(text)
-        let hidden = !revealed.contains(block)
+        let hidden = !state.isRevealed(block: block, source: source)
         for run in text.runs where Self.isRich(run) {
             let range = run.range
             if run[MatrixRichAttributes.Underline.self] == true {
@@ -137,17 +141,32 @@ struct NativeRichText: View {
             || run[MatrixRichAttributes.Spoiler.self] != nil
     }
 
-    private static func hasSpoiler(_ text: AttributedString) -> Bool {
-        text.runs.contains { $0[MatrixRichAttributes.Spoiler.self] == true }
+    /// A code block sits on its own fill and a caption is drawn in the quiet
+    /// ink: their colours are measured against those.
+    private func blockPalette(_ kind: MarkdownBlocks.Block.Kind, _ palette: RichPalette) -> RichPalette {
+        switch kind {
+        case .code:
+            RichPalette(surface: resolved(theme?.color("cell", scheme)) ?? palette.surface, ink: palette.ink)
+        case .caption:
+            RichPalette(surface: palette.surface, ink: resolved(theme?.quiet(scheme)) ?? palette.ink)
+        default:
+            palette
+        }
+    }
+
+    private var state: RichTextDisclosure { disclosure?.wrappedValue ?? ownDisclosure }
+
+    private func update(_ change: (inout RichTextDisclosure) -> Void) {
+        if let disclosure { change(&disclosure.wrappedValue) } else { change(&ownDisclosure) }
     }
 
     /// A text block that hides a spoiler until the reader taps it.
     @ViewBuilder private func revealing(_ content: some View, block: MarkdownBlocks.Block,
-                                        text: AttributedString) -> some View {
-        if Self.hasSpoiler(text), !revealed.contains(block.id) {
+                                        text: AttributedString, source: Int) -> some View {
+        if RichTextDisclosure.hasSpoiler(text), !state.isRevealed(block: block.id, source: source) {
             content
                 .contentShape(Rectangle())
-                .onTapGesture { revealed.insert(block.id) }
+                .onTapGesture { update { $0.reveal(block: block.id, source: source) } }
         } else {
             content
         }
@@ -198,17 +217,17 @@ struct NativeRichText: View {
     }
 
     @ViewBuilder private func view(for block: MarkdownBlocks.Block, room: AttributedString?,
-                                   palette: RichPalette) -> some View {
-        let text = styled(block.text, block: block.id, palette: palette)
+                                   palette: RichPalette, source: Int) -> some View {
+        let text = styled(block.text, block: block.id, palette: blockPalette(block.kind, palette), source: source)
         switch block.kind {
         case .paragraph:
             revealing(CornerRoomText(text, room: room)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("rich-text.paragraph"), block: block, text: block.text)
+                .accessibilityIdentifier("rich-text.paragraph"), block: block, text: block.text, source: source)
         case let .heading(level):
             revealing(CornerRoomText(text, room: room)
                 .font(level <= 2 ? .title3.weight(.semibold) : .headline)
-                .fixedSize(horizontal: false, vertical: true), block: block, text: block.text)
+                .fixedSize(horizontal: false, vertical: true), block: block, text: block.text, source: source)
         case let .listItem(marker):
             revealing(HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(verbatim: marker)
@@ -217,11 +236,11 @@ struct NativeRichText: View {
                 CornerRoomText(text, room: room)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.leading, CGFloat(block.depth) * 16), block: block, text: block.text)
+            .padding(.leading, CGFloat(block.depth) * 16), block: block, text: block.text, source: source)
         case .continuation:
             revealing(CornerRoomText(text, room: room)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, CGFloat(block.depth) * 16 + 20), block: block, text: block.text)
+                .padding(.leading, CGFloat(block.depth) * 16 + 20), block: block, text: block.text, source: source)
         case .code:
             VStack(alignment: .leading, spacing: theme?.design.kit.space(.s1) ?? 4) {
                 if let language = block.language {
@@ -232,7 +251,7 @@ struct NativeRichText: View {
                 }
                 revealing(Text(text)
                     .font(.system(.callout, design: .monospaced))
-                    .fixedSize(horizontal: false, vertical: true), block: block, text: block.text)
+                    .fixedSize(horizontal: false, vertical: true), block: block, text: block.text, source: source)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
@@ -248,11 +267,11 @@ struct NativeRichText: View {
                 Text(text)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .fixedSize(horizontal: false, vertical: true), block: block, text: block.text)
+            .fixedSize(horizontal: false, vertical: true), block: block, text: block.text, source: source)
         case .rule:
             Divider()
         case let .tableRow(cells, isHeader):
-            let shown = cells.map { styled($0, block: block.id, palette: palette) }
+            let shown = cells.map { styled($0, block: block.id, palette: palette, source: source) }
             revealing(VStack(alignment: .leading, spacing: 6) {
                 TableColumns(spacing: 12) {
                     ForEach(shown.indices, id: \.self) { index in
@@ -262,17 +281,17 @@ struct NativeRichText: View {
                     }
                 }
                 if isHeader { Divider() }
-            }, block: block, text: cells.reduce(into: AttributedString()) { $0.append($1) })
+            }, block: block, text: cells.reduce(into: AttributedString()) { $0.append($1) }, source: source)
         case .caption:
             revealing(Text(text)
                 .font(.footnote)
                 .foregroundStyle(theme?.quiet(scheme) ?? Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("rich-text.caption"), block: block, text: block.text)
+                .accessibilityIdentifier("rich-text.caption"), block: block, text: block.text, source: source)
         case let .summary(details):
-            let open = expanded.contains(details)
+            let open = state.isOpen(details, source: source)
             Button {
-                if open { expanded.remove(details) } else { expanded.insert(details) }
+                update { $0.toggle(details, source: source) }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: theme?.design.kit.space(.s1) ?? 4) {
                     Image(systemName: "chevron.right")

@@ -277,6 +277,12 @@ final class MatrixHTMLTests: XCTestCase {
         XCTAssertNil(MatrixHTML.parse("<p>   </p>"))
     }
 
+    func testMarkupInsideCommentsDoesNotCountTowardTheNestingBound() {
+        let html = "<!--" + String(repeating: "<b>", count: 200) + "-->visible <b>bold</b>"
+        XCTAssertEqual(plain(value(html)), "visible bold")
+        XCTAssertNil(MatrixHTML.parse("<!-- open" + String(repeating: "<b>", count: 200)), "nothing visible")
+    }
+
     func testListItemsWithoutClosingTagsDoNotTripTheNestingBound() {
         let html = "<ul>" + String(repeating: "<li>item", count: 100) + "</ul>"
         XCTAssertEqual(blocks(html).count, 100)

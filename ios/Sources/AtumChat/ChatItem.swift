@@ -229,6 +229,18 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
         botAPI == nil && privateCosGreeting == nil ? formattedHTML : nil
     }
 
+    /// Whether the mapper keeps an event's `formatted_body` (desktop's
+    /// people/agent rule) for a text, notice or emote. A catalog bot's HTML
+    /// renders only through its authorised Bot API envelope (`botAPI`), and
+    /// an app-bot room rewrites its bot's notice bodies, so those keep
+    /// `body`. Everyone else, in any room (app-bot rooms included), keeps
+    /// their formatting and mention links.
+    public static func admitsFormattedHTML(kind: Kind, senderIsCatalogBot: Bool,
+                                           senderIsAppBotRoomAgent: Bool) -> Bool {
+        guard kind == .message || kind == .notice else { return false }
+        return !senderIsCatalogBot && !senderIsAppBotRoomAgent
+    }
+
     public init(id: String, kind: Kind, sender: String = "", senderName: String? = nil,
                 isOwn: Bool = false, isLocalEcho: Bool = false,
                 timestamp: Date = Date(timeIntervalSince1970: 0),
