@@ -544,6 +544,10 @@ final class LiveConversationStore: ConversationStore {
     /// whole item for the room's or thread's next composer (B8: never lost).
     /// If no draft owner remains, discard the staging files.
     @ObservationIgnored var onUnsentAfterClose: (@MainActor (UnsentSend) -> Void)?
+    /// Live attachment capability for this room, re-read at send admission so
+    /// media staged before catalog refresh reclassified the room as an app bot
+    /// cannot bypass `.photosOnly` or `.none`.
+    @ObservationIgnored var attachmentCapability: (@MainActor () -> ChatAttachmentCapability)?
     /// One accepted send, for the app's first-message product event.
     @ObservationIgnored var onRosterTimeline: (@MainActor (Timeline) -> Void)?
     @ObservationIgnored var onMessageSent: (@MainActor () -> Void)?
@@ -781,15 +785,28 @@ final class LiveConversationStore: ConversationStore {
         if core.follow.needsPublishing(over: follow) { follow = core.follow }
     }
 
+    private func currentAttachmentCapability() -> ChatAttachmentCapability {
+        attachmentCapability?()
+            ?? ChatAttachmentCapability.resolve(kind: kind, isConversation: false, appTransport: nil)
+    }
+
     /// B6: the draft clears in the same frame; the SDK queues the text.
     func send() {
-        if editTarget == nil, let attachments = mediaComposer.takeReadyAttachments(),
-           let payload = core.takeMediaCaption() {
-            typing?.messageSent()
-            sync()
-            enqueueAttachments(attachments, caption: payload.caption,
-                               replyToEventID: payload.replyToEventID)
-            return
+        if editTarget == nil, !mediaComposer.items.isEmpty {
+            let capability = currentAttachmentCapability()
+            if let refusal = mediaComposer.sendRefusal(for: capability) {
+                mediaComposer.showSendRefusal(refusal)
+                return
+            }
+            if let attachments = mediaComposer.takeReadyAttachments(),
+               let payload = core.takeMediaCaption() {
+                typing?.messageSent()
+                sync()
+                enqueueAttachments(attachments, caption: payload.caption,
+                                   replyToEventID: payload.replyToEventID)
+                return
+            }
+            if mediaComposer.isPreparing { return }
         }
         let outgoing = core.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !outgoing.isEmpty else { return }

@@ -4453,6 +4453,19 @@ final class LiveAppModel {
         return appBotPresentation(app)
     }
 
+    func chatAttachmentCapability(roomID: String, kind: RoomKind) -> ChatAttachmentCapability {
+        let transport: AppChatTransport? = switch appBotPresentation(roomID: roomID)?.transportMode {
+        case .botAPI: .botAPI
+        case .legacyTurn: .legacyTurn
+        case nil: nil
+        }
+        return ChatAttachmentCapability.resolve(
+            kind: kind,
+            isConversation: conversationChat(roomID: roomID) != nil,
+            appTransport: transport
+        )
+    }
+
     func appBotCatalogPresentation() -> AppBotCatalogPresentation {
         var byUserID = [String: AppBotPresentation]()
         var roomsBySlug = [String: String]()
@@ -6363,6 +6376,10 @@ final class LiveAppModel {
                                           turnStop: turnStopController(roomID: roomID, ownUserID: info.context.ownUserID),
                                           makeTyping: typingFactory(for: info))
         store.onUnsentAfterClose = unsentRestorer(for: roomID)
+        store.attachmentCapability = { [weak self, weak store] in
+            guard let self, let store else { return .all }
+            return self.chatAttachmentCapability(roomID: roomID, kind: store.kind)
+        }
         registerAIConsentFence(store, roomID: roomID)
         if let reply = unsentReplies.removeValue(forKey: roomID) {
             store.restoreUnsent(.init(text: "", replyToEventID: reply))

@@ -156,29 +156,39 @@ public enum MediaAttachmentRefusal: Equatable, Hashable, Sendable {
     /// photo, in a chat that reads only text and photos. Its words are the
     /// room's own reason (`pendingCopyKey`), not an export key.
     case photosOnly
+    /// REQ-BOT-API-PHOTOS-ONLY-01: staged media blocked at send time because
+    /// the room now resolves as a text-only (legacy-turn or unresolved) app chat.
+    case textOnly
+    /// Staged media blocked at send time because the room is a closed-files
+    /// company conversation (`ConversationCopy.attachments`).
+    case conversationClosed
 
-    /// The export key. `.photosOnly` has none yet: the composer draws
-    /// `pendingCopyKey` for it, and this is never shown.
+    /// The export key. Pending/conversation cases use their own reason copy;
+    /// this fallback is never shown for them.
     public var copyKey: ChatCopyKey {
         switch self {
         case .tooMany: .mediaTooMany
         case .tooLargePhoto: .mediaTooLargePhoto
         case .tooLargeFile: .mediaTooLargeFile
         case .tooLargeSome: .mediaTooLargeSome
-        case .unreadable, .photosOnly: .mediaUnreadable
+        case .unreadable, .photosOnly, .textOnly, .conversationClosed: .mediaUnreadable
         }
     }
 
     /// The pending words that replace `copyKey`, when the export lacks them.
     public var pendingCopyKey: AppChatMediaPendingCopy.Key? {
-        self == .photosOnly ? .readsTextAndPhotos : nil
+        switch self {
+        case .photosOnly: .readsTextAndPhotos
+        case .textOnly: .readsTextOnly
+        default: nil
+        }
     }
 
     public var numberArgument: Int? {
         switch self {
         case let .tooMany(limit): limit
         case let .tooLargeSome(count): count
-        case .tooLargePhoto, .tooLargeFile, .unreadable, .photosOnly: nil
+        case .tooLargePhoto, .tooLargeFile, .unreadable, .photosOnly, .textOnly, .conversationClosed: nil
         }
     }
 }
@@ -270,6 +280,14 @@ public enum MediaAttachmentIntakeScope: Equatable, Sendable {
         default: false
         }
     }
+
+    /// Whether a prepared outgoing attachment may be sent under this scope.
+    public func admits(_ attachment: OutgoingChatAttachment) -> Bool {
+        switch (self, attachment.kind) {
+        case (.all, _), (.photosOnly, .image): true
+        default: false
+        }
+    }
 }
 
 /// REQ-BOT-API-PHOTOS-ONLY-01: how an app bot's turns reach it
@@ -316,6 +334,29 @@ public struct ChatAttachmentCapability: Equatable, Sendable {
         return appTransport == .botAPI
             ? ChatAttachmentCapability(scope: .photosOnly, reason: .appReadsTextAndPhotos)
             : ChatAttachmentCapability(scope: .none, reason: .appReadsTextOnly)
+    }
+
+    /// Refusal shown when this capability rejects staged media at send time.
+    public var mediaRefusal: MediaAttachmentRefusal? {
+        switch reason {
+        case .appReadsTextAndPhotos: .photosOnly
+        case .appReadsTextOnly: .textOnly
+        case .conversation: .conversationClosed
+        case nil:
+            switch scope {
+            case .all: nil
+            case .photosOnly: .photosOnly
+            case .none: .textOnly
+            }
+        }
+    }
+
+    /// Returns a refusal if any prepared outgoing attachment violates this
+    /// capability at send time (e.g., a PDF staged before catalog refresh
+    /// reclassified the room as an app bot).
+    public func sendRefusal(for attachments: [OutgoingChatAttachment]) -> MediaAttachmentRefusal? {
+        guard attachments.contains(where: { !scope.admits($0) }) else { return nil }
+        return mediaRefusal
     }
 }
 

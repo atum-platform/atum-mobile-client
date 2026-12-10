@@ -164,6 +164,22 @@ final class ChatMediaComposerState {
         if let outgoing = removed.outgoing { Task { await AttachmentPreparer.shared.remove(outgoing) } }
     }
 
+    /// Refusal when any staged item violates `capability` at send time (both
+    /// prepared attachments and in-flight reserves).
+    func sendRefusal(for capability: ChatAttachmentCapability) -> MediaAttachmentRefusal? {
+        let ready = items.compactMap(\.outgoing)
+        if let refusal = capability.sendRefusal(for: ready) { return refusal }
+        let violatesPending = items.contains { item in
+            switch (capability.scope, item.hint) {
+            case (.all, _), (.photosOnly, .photo): false
+            default: true
+            }
+        }
+        return violatesPending ? capability.mediaRefusal : nil
+    }
+
+    func showSendRefusal(_ value: MediaAttachmentRefusal) { show(value) }
+
     func takeReadyAttachments() -> [OutgoingChatAttachment]? {
         guard canSend else { return nil }
         let values = items.compactMap(\.outgoing)
@@ -468,7 +484,7 @@ private extension MediaAttachmentRefusal {
         switch self {
         case .tooMany: 3
         case .tooLargePhoto, .tooLargeFile, .tooLargeSome: 2
-        case .unreadable, .photosOnly: 1
+        case .unreadable, .photosOnly, .textOnly, .conversationClosed: 1
         }
     }
     var isTooLarge: Bool {

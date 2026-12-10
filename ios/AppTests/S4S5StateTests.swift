@@ -349,8 +349,51 @@ final class S4S5StateTests: XCTestCase {
         try await settle(staged) { staged.canSend || staged.items.isEmpty }
         XCTAssertEqual(staged.items.count, 1)
         XCTAssertEqual(staged.items.first?.hint, .photo)
-        XCTAssertEqual(staged.items.first?.outgoing?.kind, .image)
+        let stagedAttachment = try XCTUnwrap(staged.items.first?.outgoing)
+        if case .image = stagedAttachment.kind {
+            // expected
+        } else {
+            XCTFail("expected .image attachment, got \(stagedAttachment.kind)")
+        }
         XCTAssertNil(staged.refusal)
         staged.discardAll()
+    }
+
+    /// Sol R1 P1 #2: a PDF staged before catalog refresh reclassifies a room as
+    /// `.appBot` must be refused at send admission while preserving both the
+    /// draft text and the staged tray.
+    func testSendRefusesStagedUnsupportedMediaAfterRoomReclassificationAndPreservesDraft() {
+        let media = ChatMediaComposerState()
+        let pdf = OutgoingChatAttachment(id: "pdf-1", kind: .file, filePath: "/tmp/atum-test-report.pdf",
+                                         filename: "report.pdf", mimetype: "application/pdf", byteSize: 512)
+        let photo = OutgoingChatAttachment(id: "img-1", kind: .image(width: 4, height: 4, isAnimated: false),
+                                           filePath: "/tmp/atum-test-photo.png", filename: "photo.png",
+                                           mimetype: "image/png", byteSize: 256)
+        media.restore([pdf])
+        let info = ConversationRoomInfo(roomID: "!room:example.test", title: "App",
+                                        context: RoomContext(kind: .person, ownUserID: "@me:example.test"))
+        let store = LiveConversationStore(info: info, draft: "Please read this", mediaComposer: media)
+
+        // Room reclassifies to Bot API app chat (.photosOnly): PDF send must be refused, draft & tray kept.
+        var capability = ChatAttachmentCapability(scope: .photosOnly, reason: .appReadsTextAndPhotos)
+        store.attachmentCapability = { capability }
+        store.reclassify(ConversationRoomInfo(
+            roomID: "!room:example.test", title: "App",
+            context: RoomContext(kind: .appBot, ownUserID: "@me:example.test",
+                                 agentUserIDs: ["@app:example.test"])
+        ))
+        store.send()
+        XCTAssertEqual(store.draft, "Please read this")
+        XCTAssertEqual(media.items.map(\.id), ["pdf-1"])
+        XCTAssertEqual(media.refusal, .photosOnly)
+
+        // Room resolves as legacy-turn text-only (.none): even a photo must be refused, draft & tray kept.
+        media.discardAll()
+        media.restore([photo])
+        capability = ChatAttachmentCapability(scope: .none, reason: .appReadsTextOnly)
+        store.send()
+        XCTAssertEqual(store.draft, "Please read this")
+        XCTAssertEqual(media.items.map(\.id), ["img-1"])
+        XCTAssertEqual(media.refusal, .textOnly)
     }
 }

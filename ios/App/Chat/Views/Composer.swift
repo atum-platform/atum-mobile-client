@@ -694,6 +694,7 @@ struct ChatComposer: View {
     }
 
     private func refusalText(_ refusal: MediaAttachmentRefusal) -> String {
+        if case .conversationClosed = refusal { return ConversationCopy(design: design).attachments }
         if let pending = refusal.pendingCopyKey { return ChatAttachmentCopy.text(design, pending) }
         if let number = refusal.numberArgument {
             return ChatCopy.text(design, refusal.copyKey, [.number(Int64(number))])

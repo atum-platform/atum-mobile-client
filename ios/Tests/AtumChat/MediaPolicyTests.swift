@@ -230,14 +230,43 @@ final class MediaPolicyTests: XCTestCase {
         }
     }
 
-    /// The photos-only refusal draws the app chat's own reason.
+    /// The photos-only and text-only refusals draw the app chat's own reason.
     func testPhotosOnlyRefusalDrawsThePendingReason() {
         XCTAssertEqual(MediaAttachmentRefusal.photosOnly.pendingCopyKey, .readsTextAndPhotos)
+        XCTAssertEqual(MediaAttachmentRefusal.textOnly.pendingCopyKey, .readsTextOnly)
+        XCTAssertNil(MediaAttachmentRefusal.conversationClosed.pendingCopyKey)
         XCTAssertNil(MediaAttachmentRefusal.photosOnly.numberArgument)
+        XCTAssertNil(MediaAttachmentRefusal.textOnly.numberArgument)
+        XCTAssertNil(MediaAttachmentRefusal.conversationClosed.numberArgument)
         for refusal: MediaAttachmentRefusal in [.tooMany(limit: 10), .tooLargePhoto, .tooLargeFile,
-                                                .tooLargeSome(count: 2), .unreadable] {
+                                                .tooLargeSome(count: 2), .unreadable, .conversationClosed] {
             XCTAssertNil(refusal.pendingCopyKey, "\(refusal)")
         }
+    }
+
+    /// Send-time capability enforcement rejects unsupported prepared attachments
+    /// after room reclassification (e.g., PDF staged before `.appBot` resolved).
+    func testSendRefusalEnforcesCapabilityOverPreparedAttachments() {
+        let photo = OutgoingChatAttachment(id: "img", kind: .image(width: 4, height: 4, isAnimated: false),
+                                           filePath: "/tmp/p.png", filename: "p.png", mimetype: "image/png",
+                                           byteSize: 64)
+        let pdf = OutgoingChatAttachment(id: "pdf", kind: .file, filePath: "/tmp/r.pdf",
+                                         filename: "r.pdf", mimetype: "application/pdf", byteSize: 128)
+
+        XCTAssertNil(ChatAttachmentCapability.all.sendRefusal(for: [photo, pdf]))
+
+        let photosOnly = ChatAttachmentCapability(scope: .photosOnly, reason: .appReadsTextAndPhotos)
+        XCTAssertNil(photosOnly.sendRefusal(for: [photo]))
+        XCTAssertEqual(photosOnly.sendRefusal(for: [pdf]), .photosOnly)
+        XCTAssertEqual(photosOnly.sendRefusal(for: [photo, pdf]), .photosOnly)
+
+        let textOnly = ChatAttachmentCapability(scope: .none, reason: .appReadsTextOnly)
+        XCTAssertEqual(textOnly.sendRefusal(for: [photo]), .textOnly)
+        XCTAssertEqual(textOnly.sendRefusal(for: [pdf]), .textOnly)
+
+        let conversation = ChatAttachmentCapability(scope: .none, reason: .conversation)
+        XCTAssertEqual(conversation.sendRefusal(for: [photo]), .conversationClosed)
+        XCTAssertEqual(conversation.sendRefusal(for: [pdf]), .conversationClosed)
     }
 
     /// The Neon-locked words, verbatim, in every pinned locale.
