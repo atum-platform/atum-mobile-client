@@ -193,6 +193,16 @@ final class BotAPIRichMessageTests: XCTestCase {
                                                 supportedFeatures: ["cards.v2"]))
     }
 
+    /// The full Matrix-HTML subset is a feature the app renders: a block
+    /// that requires it stays; any feature still unknown drops the block.
+    func testTheAppParserSupportsFullHTMLAndStillDropsUnknownFeatures() throws {
+        XCTAssertEqual(BotAPIMessage.supportedRichFeatures, ["html_full"])
+        let full = try XCTUnwrap(rich(["requires": ["html_full"], "text_html": "<h2>Tóm tắt</h2><ul><li>một</li></ul>"]))
+        XCTAssertEqual(full.text, .html("<h2>Tóm tắt</h2><ul><li>một</li></ul>"))
+        XCTAssertNil(try rich(["requires": ["html_full", "cards.v2"]]))
+        XCTAssertNil(try rich(["requires": ["html_next"]]))
+    }
+
     func testUnknownTopLevelKeysAreIgnoredAndUnknownKindsDegradeAlone() throws {
         let parsed = try XCTUnwrap(rich([
             "future_hint": ["anything": true],

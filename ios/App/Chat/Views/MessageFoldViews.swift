@@ -48,20 +48,25 @@ enum MessageFoldMeasure {
     /// where a projected greeting (`markdownBody != body`) can briefly lack its
     /// background `parsedBody`. While `parsedBody` is nil, measure raw `body`
     /// without caching; once `parsedBody` arrives, measure and cache `markdownBody`.
+    /// Matrix HTML is measured from the blocks the bubble draws (a closed
+    /// section counts as its summary), mine included, and cached under its
+    /// HTML (`MessageFoldSource`).
     static func isLong(item: ChatItem, id: String, parsedBody: AttributedString?,
                        blocks: @autoclosure () -> [MarkdownBlocks.Block],
                        gutter: CGFloat, flat: Bool, size: DynamicTypeSize) -> Bool {
-        let needsOriginal = !item.isOwn && parsedBody == nil && item.markdownBody != item.body
-        let measuredBody = (item.isOwn || needsOriginal) ? item.body : item.markdownBody
+        let source = MessageFoldSource.of(item, hasParse: parsedBody != nil)
+        let needsOriginal = !source.cacheable
         return isLong(
             id: id,
-            body: measuredBody,
+            body: source.text,
             blocks: needsOriginal ? MarkdownBlocks.blocks(MessageMarkup.parse(item.body)) : blocks(),
-            isOwn: item.isOwn,
+            isOwn: !source.measuresBlocks,
             gutter: gutter,
             flat: flat,
             size: size,
-            cacheable: !needsOriginal
+            cacheable: source.cacheable,
+            key: source.key,
+            allowsTextShortcut: source.allowsTextShortcut
         )
     }
 
@@ -69,16 +74,19 @@ enum MessageFoldMeasure {
     /// When `cacheable` is false (such as a handover's temporary fallback to the
     /// raw body before `parsedBody` for `markdownBody` arrives), bypass cache reads
     /// and writes so a transient estimate never shadows the projected markdown.
+    /// `isOwn` measures `body` as plain text; otherwise the blocks. `key`
+    /// files the answer (default: the body's hash).
     static func isLong(id: String, body: String, blocks: @autoclosure () -> [MarkdownBlocks.Block], isOwn: Bool,
-                       gutter: CGFloat, flat: Bool, size: DynamicTypeSize, cacheable: Bool = true) -> Bool {
+                       gutter: CGFloat, flat: Bool, size: DynamicTypeSize, cacheable: Bool = true,
+                       key sourceKey: Int? = nil, allowsTextShortcut: Bool = true) -> Bool {
         // Cheap first: a body this short never reaches 20 lines, even in a
-        // narrow bubble with CJK text.
-        if body.utf16.prefix(200).count < 200,
+        // narrow bubble with CJK text. Not for HTML, whose blocks can outgrow it.
+        if allowsTextShortcut, body.utf16.prefix(200).count < 200,
            body.reduce(0, { $1.isNewline ? $0 + 1 : $0 }) < MessageFold.foldsAfterLines {
             return false
         }
         let width = textWidth(gutter: gutter, flat: flat)
-        let key = CacheKey(id: id, body: body.hashValue, isOwn: isOwn, width: Int(width), size: size)
+        let key = CacheKey(id: id, body: sourceKey ?? body.hashValue, isOwn: isOwn, width: Int(width), size: size)
         if cacheable, let known = cache[key] { return known }
         let height = isOwn
             ? textHeight(body, font: font(.body, size), width: width)
@@ -142,7 +150,8 @@ enum MessageFoldMeasure {
     private static func blocksHeight(_ blocks: [MarkdownBlocks.Block], width: CGFloat, size: DynamicTypeSize) -> CGFloat {
         let body = font(.body, size)
         var total: CGFloat = 0
-        for (index, block) in blocks.enumerated() {
+        // A closed `<details>` section's content is not drawn on first layout.
+        for (index, block) in blocks.filter({ $0.collapsedBy.isEmpty }).enumerated() {
             if index > 0 { total += 8 }
             let text = String(block.text.characters)
             switch block.kind {
@@ -157,6 +166,7 @@ enum MessageFoldMeasure {
                 total += textHeight(text, font: body, width: width - CGFloat(block.depth) * 16 - 20)
             case .code:
                 total += textHeight(text, font: font(.callout, size, monospaced: true), width: width - 20) + 20
+                if block.language != nil { total += font(.caption2, size).lineHeight.rounded(.up) + 4 }
             case .quote:
                 total += textHeight(text, font: body, width: width - 10)
             case .rule:
@@ -167,6 +177,10 @@ enum MessageFoldMeasure {
                 let cellFont = isHeader ? font(.body, size, weight: .semibold) : body
                 total += cells.map { textHeight(String($0.characters), font: cellFont, width: column) }.max() ?? 0
                 if isHeader { total += 7 }
+            case .caption:
+                total += textHeight(text, font: font(.footnote, size), width: width)
+            case .summary:
+                total += textHeight(text, font: font(.body, size, weight: .semibold), width: width - 20)
             }
         }
         return total

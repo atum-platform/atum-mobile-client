@@ -5,8 +5,8 @@ import Foundation
 /// code blocks, quotes, rules and table rows, by Foundation's presentation
 /// intents. Pure: no layout, no UI framework.
 public enum MarkdownBlocks {
-    public struct Block: Identifiable, Equatable, Sendable {
-        public enum Kind: Equatable, Sendable {
+    public struct Block: Identifiable, Hashable, Sendable {
+        public enum Kind: Hashable, Sendable {
             case paragraph
             case heading(Int)
             /// The first block of a list item, with its marker ("•", "1.").
@@ -19,6 +19,12 @@ public enum MarkdownBlocks {
             /// One table row: a cell per column, in column order, empty where
             /// the markdown has none. The header row has `isHeader`.
             case tableRow(cells: [AttributedString], isHeader: Bool)
+            /// A table's caption (Matrix HTML `<caption>`), before its rows.
+            case caption
+            /// The tappable summary of a collapsible section (Matrix HTML
+            /// `<details>`): the blocks whose `collapsedBy` holds `details`
+            /// show only once it is opened.
+            case summary(details: Int)
         }
 
         /// The block's place in the message.
@@ -29,12 +35,22 @@ public enum MarkdownBlocks {
         public let text: AttributedString
         /// List nesting: 0 for a top-level item.
         public let depth: Int
+        /// A Matrix HTML code block's language (`class="language-…"`), shown
+        /// as a label; nil when none and for Markdown fences.
+        public let language: String?
+        /// The collapsible sections (`summary(details:)`) around this block,
+        /// outermost first: it shows only while every one is open. Empty for
+        /// everything Markdown makes.
+        public let collapsedBy: [Int]
 
-        public init(id: Int, kind: Kind, text: AttributedString, depth: Int) {
+        public init(id: Int, kind: Kind, text: AttributedString, depth: Int,
+                    language: String? = nil, collapsedBy: [Int] = []) {
             self.id = id
             self.kind = kind
             self.text = text
             self.depth = depth
+            self.language = language
+            self.collapsedBy = collapsedBy
         }
     }
 
@@ -65,15 +81,40 @@ public enum MarkdownBlocks {
         for (intent, range) in value.runs[\.presentationIntent] {
             var text = AttributedString(value[range])
             text.presentationIntent = nil
+            // Matrix HTML's block facts (absent from Markdown): one value per
+            // block, since the converter opens a new intent at every boundary.
+            let first = text.runs.first
+            let role = first?[MatrixRichAttributes.BlockRole.self]
+            let collapsedBy = first?[MatrixRichAttributes.Details.self] ?? []
+            if role != nil || !collapsedBy.isEmpty {
+                text[MatrixRichAttributes.BlockRole.self] = nil
+                text[MatrixRichAttributes.Details.self] = nil
+            }
             let components = intent?.components ?? []
             let id = blocks.count
             if components.contains(where: { if case .codeBlock = $0.kind { true } else { false } }) {
-                blocks.append(Block(id: id, kind: .code, text: trimmingTrailingNewlines(text), depth: 0))
+                // Only Matrix HTML labels its language; a Markdown fence's
+                // info string stays unshown, as before.
+                let language = first?[MatrixRichAttributes.CodeLanguage.self]
+                text[MatrixRichAttributes.CodeLanguage.self] = nil
+                blocks.append(Block(id: id, kind: .code, text: trimmingTrailingNewlines(text), depth: 0,
+                                    language: language, collapsedBy: collapsedBy))
                 continue
             }
             if components.contains(where: { $0.kind == .thematicBreak }) {
-                blocks.append(Block(id: id, kind: .rule, text: AttributedString(), depth: 0))
+                blocks.append(Block(id: id, kind: .rule, text: AttributedString(), depth: 0, collapsedBy: collapsedBy))
                 continue
+            }
+            switch role {
+            case .caption:
+                blocks.append(Block(id: id, kind: .caption, text: text, depth: 0, collapsedBy: collapsedBy))
+                continue
+            case let .summary(details):
+                blocks.append(Block(id: id, kind: .summary(details: details), text: text, depth: 0,
+                                    collapsedBy: collapsedBy))
+                continue
+            case nil:
+                break
             }
             if let row = components.first(where: { isTableRow($0.kind) }) {
                 // Header cells are `.tableHeaderRow`, body cells `.tableRow`;
@@ -94,7 +135,7 @@ public enum MarkdownBlocks {
                 }
                 entry.cells[column] = text
                 let block = Block(id: entry.index, kind: .tableRow(cells: entry.cells, isHeader: entry.isHeader),
-                                  text: AttributedString(), depth: 0)
+                                  text: AttributedString(), depth: 0, collapsedBy: collapsedBy)
                 if tableRows[row.identity] == nil {
                     blocks.append(block)
                 } else {
@@ -105,7 +146,7 @@ public enum MarkdownBlocks {
             }
             if let header = components.first(where: { if case .header = $0.kind { true } else { false } }),
                case let .header(level) = header.kind {
-                blocks.append(Block(id: id, kind: .heading(level), text: text, depth: 0))
+                blocks.append(Block(id: id, kind: .heading(level), text: text, depth: 0, collapsedBy: collapsedBy))
                 continue
             }
             // Components run from the innermost outwards: the first list item
@@ -122,17 +163,17 @@ public enum MarkdownBlocks {
                 if markedItems.insert(item.identity).inserted {
                     let ordered = lists.first.map { $0.kind == .orderedList } ?? false
                     blocks.append(Block(id: id, kind: .listItem(marker: ordered ? "\(ordinal)." : "•"), text: text,
-                                        depth: depth))
+                                        depth: depth, collapsedBy: collapsedBy))
                 } else {
-                    blocks.append(Block(id: id, kind: .continuation, text: text, depth: depth))
+                    blocks.append(Block(id: id, kind: .continuation, text: text, depth: depth, collapsedBy: collapsedBy))
                 }
                 continue
             }
             if components.contains(where: { $0.kind == .blockQuote }) {
-                blocks.append(Block(id: id, kind: .quote, text: text, depth: 0))
+                blocks.append(Block(id: id, kind: .quote, text: text, depth: 0, collapsedBy: collapsedBy))
                 continue
             }
-            blocks.append(Block(id: id, kind: .paragraph, text: text, depth: 0))
+            blocks.append(Block(id: id, kind: .paragraph, text: text, depth: 0, collapsedBy: collapsedBy))
         }
         return blocks
     }

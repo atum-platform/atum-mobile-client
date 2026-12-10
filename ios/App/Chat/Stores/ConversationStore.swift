@@ -474,7 +474,10 @@ final class LiveConversationStore: ConversationStore {
         refreshTranscript()
         refreshEmptyChat()
         let working = ChatScreen.agentWorking(snapshot.rows)
-        if working != agentWorking { agentWorking = working }
+        if working != agentWorking {
+            agentWorking = working
+            AtumDiagnostics.replyStreaming(started: working)
+        }
         let completed = agentUserIDs.count == 1
             && FirstWinCompanionBridgePolicy.hasCompletedFirstReply(snapshot.rows.lazy.map(\.item),
                                                                     agent: agentUserIDs.first)
@@ -602,6 +605,7 @@ final class LiveConversationStore: ConversationStore {
     /// replay into a new session's typing controller.
     @ObservationIgnored private var lastDraftEditAt: TimeInterval?
     @ObservationIgnored private let clock: @Sendable () -> Date
+    @ObservationIgnored private var scrollReasonHint: (reason: AtumDiagnostics.ScrollReason, at: Date)?
     @ObservationIgnored private var controller: TimelineController?
     @ObservationIgnored private var mapperInfo: ConversationRoomInfo
     @ObservationIgnored private var mappedSenderIDs = Set<String>()
@@ -768,11 +772,13 @@ final class LiveConversationStore: ConversationStore {
 
     func handle(_ input: FollowInput) {
         if case .jumpTapped = input { searchTargetEventID = nil }
+        if case .jumpTapped = input { noteScrollReason(.jump) }
+        if case .opened = input { noteScrollReason(.open) }
         run(core.handle(input, now: clock()))
         // Follow state and scroll requests change on geometry alone (the
         // pill); the rows do not, so only these two are mirrored here.
         publishFollow()
-        if core.scrollRequest != scrollRequest { scrollRequest = core.scrollRequest }
+        publishScrollRequest()
     }
 
     /// `follow` is republished only when what a view shows from it changes
@@ -782,7 +788,29 @@ final class LiveConversationStore: ConversationStore {
     /// (`FollowPolicy.needsPublishing(over:)`). Its distances may lag; views
     /// read only its state and pill.
     private func publishFollow() {
-        if core.follow.needsPublishing(over: follow) { follow = core.follow }
+        guard core.follow.needsPublishing(over: follow) else { return }
+        let wasFollowing = follow.isFollowing
+        follow = core.follow
+        if follow.isFollowing != wasFollowing { AtumDiagnostics.transcriptFollowChanged(follow.isFollowing) }
+    }
+
+    /// Mirrors the core's scroll request; an automatic scroll-to-bottom is a
+    /// crash breadcrumb (a runaway follow loop shows as a burst of them).
+    private func publishScrollRequest() {
+        guard core.scrollRequest != scrollRequest else { return }
+        scrollRequest = core.scrollRequest
+        if case let .scrollToBottom(animated) = scrollRequest.command {
+            var reason = AtumDiagnostics.ScrollReason.follow
+            if let hint = scrollReasonHint, clock().timeIntervalSince(hint.at) < 2 { reason = hint.reason }
+            scrollReasonHint = nil
+            AtumDiagnostics.transcriptScrollToBottom(animated: animated, reason: reason)
+        }
+    }
+
+    /// The cause of the next scroll-to-bottom request, for its breadcrumb
+    /// only; a hint older than two seconds is ignored.
+    private func noteScrollReason(_ reason: AtumDiagnostics.ScrollReason) {
+        scrollReasonHint = (reason, clock())
     }
 
     private func currentAttachmentCapability() -> ChatAttachmentCapability {
@@ -804,6 +832,8 @@ final class LiveConversationStore: ConversationStore {
                 sync()
                 enqueueAttachments(attachments, caption: payload.caption,
                                    replyToEventID: payload.replyToEventID)
+                AtumDiagnostics.sendTapped(media: true, following: follow.isFollowing)
+                noteScrollReason(.send)
                 return
             }
             if mediaComposer.isPreparing { return }
@@ -822,6 +852,8 @@ final class LiveConversationStore: ConversationStore {
             tapSeenShown = false
             ProbeLog.mark(.sendTapped, id: tapID)
         }
+        AtumDiagnostics.sendTapped(media: false, following: follow.isFollowing)
+        noteScrollReason(.send)
         sync()
         run(effects)
     }
@@ -1845,7 +1877,7 @@ final class LiveConversationStore: ConversationStore {
             refreshRowMirrors()
         }
         publishFollow()
-        if core.scrollRequest != scrollRequest { scrollRequest = core.scrollRequest }
+        publishScrollRequest()
         if core.pagination != pagination {
             pagination = core.pagination
             refreshEmptyChat()

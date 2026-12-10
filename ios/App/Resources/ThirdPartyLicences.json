@@ -35,6 +35,11 @@
     "resource": "Textual-LICENSE.txt"
   },
   {
+    "title": "SwiftSoup",
+    "bundle": "app",
+    "resource": "SwiftSoup-LICENSE.txt"
+  },
+  {
     "title": "SwiftUI Math",
     "bundle": "app",
     "resource": "SwiftUIMath-LICENSE.txt"

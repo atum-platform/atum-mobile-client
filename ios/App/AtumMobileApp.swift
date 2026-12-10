@@ -207,6 +207,7 @@ final class LiveScenePhaseRelay {
     func deliver(_ newPhase: ScenePhase) {
         guard newPhase != phase else { return }
         phase = newPhase
+        AtumDiagnostics.scenePhase(newPhase)
         for id in observers.keys.sorted() {
             observers[id]?(newPhase)
         }

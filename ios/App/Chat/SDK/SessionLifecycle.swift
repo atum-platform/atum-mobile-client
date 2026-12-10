@@ -180,6 +180,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
         case .offline: value = .offline
         }
         guard value != syncState else { return }
+        AtumDiagnostics.syncState(value)
         run(policy.handle(.syncState(value, sessionIsCurrent: sessionIsCurrent())))
         syncState = policy.syncState
         if showsConnectionGlyph != policy.showsConnectionGlyph { showsConnectionGlyph = policy.showsConnectionGlyph }

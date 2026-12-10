@@ -208,18 +208,21 @@ final class CompanyTurnProjectionTests: XCTestCase {
     }
 
     func testSameRevisionCompanyInterimKeepsAcceptedContentAndTakesIncomingMetadata() throws {
-        let accepted = try item("interim", wire(interim: true))
+        var accepted = try item("interim", wire(interim: true))
+        accepted.formattedHTML = "<b>accepted</b>"
         var projector = TimelineProjector(generation: 1, context: context())
         _ = try projector.apply([.append([accepted])], now: F.at(0))
 
         var incoming = accepted
         incoming.body = "A same-revision replacement"
+        incoming.formattedHTML = "<b>A same-revision replacement</b>"
         incoming.reactions = [ChatReaction(key: "👍", senderIDs: [F.me])]
         incoming.receiptUserIDs = [F.other]
         incoming.senderName = "Updated name"
         let projected = try projector.apply([.set(index: 0, item: incoming)], now: F.at(0))
         let row = try XCTUnwrap(projected.snapshot.rows.first?.item)
         XCTAssertEqual(row.body, accepted.body)
+        XCTAssertEqual(row.formattedHTML, "<b>accepted</b>", "the rendered HTML stays with the accepted body")
         XCTAssertEqual(row.companyTurn, accepted.companyTurn)
         XCTAssertTrue(row.interim)
         XCTAssertEqual(row.reactions, incoming.reactions)

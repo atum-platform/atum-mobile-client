@@ -139,8 +139,10 @@ class IOSProjectSourcesTests(unittest.TestCase):
             required = {"Name", "UserID", "DeviceID", "EmailsOrTextMessages", "PhotosorVideos", "OtherUserContent"}
             if target_name == "AtumMobile":
                 # OtherDataTypes: Moon's intake (date of birth, birth time, birth city, gender), REL-B2/B5.
+                # PerformanceData: Sentry app-hang reports (2026-12-10).
                 required |= {"EmailAddress", "PurchaseHistory", "CustomerSupport", "CrashData",
-                             "OtherDiagnosticData", "ProductInteraction", "AudioData", "OtherDataTypes"}
+                             "OtherDiagnosticData", "PerformanceData", "ProductInteraction", "AudioData",
+                             "OtherDataTypes"}
             if target_name == "AtumNotifications":
                 required.add("AudioData")
                 self.assertEqual(types["AudioData"]["NSPrivacyCollectedDataTypePurposes"],
@@ -152,7 +154,7 @@ class IOSProjectSourcesTests(unittest.TestCase):
             for item in types.values():
                 self.assertFalse(item["NSPrivacyCollectedDataTypeTracking"])
                 self.assertTrue(item["NSPrivacyCollectedDataTypePurposes"])
-            for name in required - {"CrashData", "OtherDiagnosticData"}:
+            for name in required - {"CrashData", "OtherDiagnosticData", "PerformanceData"}:
                 self.assertTrue(types[name]["NSPrivacyCollectedDataTypeLinked"], name)
             reasons = {item["NSPrivacyAccessedAPIType"].removeprefix("NSPrivacyAccessedAPICategory"):
                        set(item["NSPrivacyAccessedAPITypeReasons"])

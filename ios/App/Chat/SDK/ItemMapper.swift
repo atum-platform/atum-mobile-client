@@ -163,6 +163,17 @@ final class ItemMapper {
                 json: event.lazyProvider.debugInfo().originalJson, originalSender: sender)
         )
         markers.apply(to: &item)
+        // Matrix HTML for people and agents (desktop's rule): only a text,
+        // notice or emote whose `format` is exactly `org.matrix.custom.html`.
+        // A catalog bot's HTML goes through its Bot API envelope only, and an
+        // app-bot room's own bot keeps its rewritten body; people in that
+        // room keep their formatting (`ChatItem.admitsFormattedHTML`).
+        if !hiddenFromTranscript,
+           ChatItem.admitsFormattedHTML(
+               kind: kind, senderIsCatalogBot: room.catalogBotUserIDs.contains(sender),
+               senderIsAppBotRoomAgent: room.context.kind == .appBot && room.context.agentUserIDs.contains(sender)) {
+            item.formattedHTML = Self.formattedHTML(event.content)
+        }
         // Company markers are admitted separately against a fresh binding.
         // Personal outcomes only come from this chat's selected assistant.
         if room.context.companyTurnScope != nil || sender != room.context.workingLineSenderID {
@@ -389,6 +400,21 @@ final class ItemMapper {
               let formatted = text.formatted, case .html = formatted.format else { return nil }
         return PrivateCosGreeting.parse(sender: sender, body: body, format: "org.matrix.custom.html",
                                         formattedBody: formatted.body)
+    }
+
+    /// The sender's latest `formatted_body` when its format is exactly
+    /// `org.matrix.custom.html` (the SDK maps any other value to `.unknown`).
+    static func formattedHTML(_ content: TimelineItemContent) -> String? {
+        guard case let .msgLike(messageLike) = content, case let .message(message) = messageLike.kind
+        else { return nil }
+        let formatted: FormattedBody? = switch message.msgType {
+        case let .text(text): text.formatted
+        case let .notice(notice): notice.formatted
+        case let .emote(emote): emote.formatted
+        default: nil
+        }
+        guard let formatted, case .html = formatted.format, !formatted.body.isEmpty else { return nil }
+        return formatted.body
     }
 
     /// Transport mode never reaches this projection. Every formatted Bot API
