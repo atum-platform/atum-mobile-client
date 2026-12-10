@@ -428,10 +428,14 @@ struct TranscriptView: View {
         guard let report = scratch.loopMeter.record(event, at: ProcessInfo.processInfo.systemUptime) else { return }
         let counts = report.counts
         let geometry = scratch.geometry
-        // Numbers and enum cases only: safe to log as public.
+        // Numbers and enum cases only: safe to log as public. A non-finite
+        // or out-of-range sample prints "nan" instead of trapping.
+        func whole<F: BinaryFloatingPoint>(_ value: F) -> String {
+            Int(exactly: value.rounded()).map(String.init) ?? "nan"
+        }
         let fields: [String] = [
             "streak=\(report.streak)",
-            "seconds=\(Int((report.seconds * 100).rounded()))cs",
+            "seconds=\(whole(report.seconds * 100))cs",
             "geometry=\(counts.geometry)",
             "contentChanges=\(counts.contentChange)",
             "rowMoves=\(counts.rowMove)",
@@ -443,10 +447,10 @@ struct TranscriptView: View {
             "covered=\(scratch.covered)",
             "onScreen=\(scratch.isOnScreen)",
             "rows=\(scratch.positions.order.count)",
-            "fromBottom=\(Int(geometry.distanceFromBottom))",
-            "viewport=\(Int(geometry.viewportHeight))",
-            "content=\(Int(geometry.contentHeight))",
-            "insetTop=\(Int(geometry.insetTop))"
+            "fromBottom=\(whole(geometry.distanceFromBottom))",
+            "viewport=\(whole(geometry.viewportHeight))",
+            "content=\(whole(geometry.contentHeight))",
+            "insetTop=\(whole(geometry.insetTop))"
         ]
         let line = fields.joined(separator: " ")
         loopLog.error("transcript storm \(line, privacy: .public)")
