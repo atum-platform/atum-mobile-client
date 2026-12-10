@@ -208,6 +208,7 @@ struct CompanyTurnMemory: Sendable {
                     // may still have new reactions, receipts or profile data.
                     item.kind = prior.kind
                     item.body = prior.body
+                    item.formattedHTML = prior.formattedHTML
                     item.isEdited = prior.isEdited
                     item.replyTo = prior.replyTo
                     item.threadRoot = prior.threadRoot

@@ -143,7 +143,54 @@ parser.
 - `img` rendering (authenticated `mxc://` media, sizing, emoji-sized custom emotes).
 - Syntax highlighting for code blocks.
 - Composer-side formatting (sending Markdown → HTML from the phone).
-- Spoiler reason (`data-mx-spoiler="…"`) is not shown; VoiceOver reads the bubble's `body`, as
-  for every bubble, so a spoiler is not hidden from VoiceOver.
+- Spoiler reason (`data-mx-spoiler="…"`) is not shown. The bubble's spoken label is its `body`,
+  as for every bubble. Link actions follow the drawn content (Round 2).
 - Extension binary size is unaffected by design (app-only target); measure the app size delta on
   the next archive.
+
+## Round 2 (review fixes, same branch)
+
+An independent review held the branch on five P1s. All are fixed:
+
+1. **People's formatting in app-bot rooms.** The room-wide guard dropped every formatted message
+   in an app-bot room. Now `ChatItem.admitsFormattedHTML` (`ios/Sources/AtumChat/ChatItem.swift:238`,
+   used at `ios/App/Chat/SDK/ItemMapper.swift:172`) excludes only two senders. A catalog bot's
+   HTML renders through its authorised Bot API envelope only; its envelope checks are unchanged.
+   An app-bot room's own bot keeps its rewritten notice body. People, me included, keep their
+   formatting and mention links in every room.
+2. **Rejected company-turn edits.** The projection restores the accepted `formattedHTML`
+   together with `body` (`ios/Sources/AtumChat/CompanyTurnMarker.swift:211`).
+3. **Edits no longer reveal content.** Opened sections and revealed spoilers live in
+   `RichTextDisclosure` (`ios/Sources/AtumNativeAPI/RichTextDisclosure.swift`). It is keyed on
+   (source, id), where the source is a hash of the message's blocks (`source(of:)`, 0 for
+   Markdown). Any edit is a new source, so it starts closed and hidden even where the converter
+   reuses identities. Only a tap changes it.
+4. **Fold measures what is drawn.** `MessageFoldSource` (`ios/Sources/AtumChat/MessageFoldSource.swift`,
+   used at `ios/App/Chat/Views/MessageFoldViews.swift:57`) measures Matrix HTML from the drawn
+   blocks, mine included, with a closed section counted as its summary. Its cache key includes
+   the HTML, so a formatting-only edit is measured again. The plain-text shortcut no longer
+   decides an HTML message. Markdown and plain messages keep today's measure and key.
+5. **VoiceOver links follow the drawn content.** `MessageBubbleRow` owns the disclosure value
+   (`:60`) and passes it to `NativeRichText` by binding. It builds the link actions with
+   `disclosure.links(in:source:)` (`:107`) from the same blocks and state: no links in a closed
+   section or an unrevealed spoiler. Messages without sections or spoilers keep the stored
+   parse's links.
+
+P2s, also done: markup inside HTML comments no longer counts toward the nesting pre-scan, while
+the size and walk limits stay. Code-block colours are measured against the code fill, and
+caption backgrounds against the caption's quiet ink.
+
+Tests added: `RichTextDisclosureTests` (3), `MessageFoldSourceTests` (3),
+`ChatItemValueTests.testFormattedHTMLIsKeptForPeopleInAppBotRoomsAndNotForTheBot`,
+`MatrixHTMLTests.testMarkupInsideCommentsDoesNotCountTowardTheNestingBound`, and the accepted-HTML
+assertion in `CompanyTurnProjectionTests.testSameRevisionCompanyInterimKeepsAcceptedContentAndTakesIncomingMetadata`.
+
+| Round 2 check | Result |
+| --- | --- |
+| `swiftc -parse -swift-version 6` on all 15 changed/new Swift files | pass |
+| `NativeRichText.swift` typecheck, Swift 6, iOS 27.2 SDK, with stubs plus a binding caller | pass |
+| `swift test --filter` AtumRichTextTests (33), MarkdownBlocks (6), MessageMarkup (6), BotAPIRichMessage (26), ChatItemValue (3), CompanyTurnProjection (9), MessageFoldSource (3) | all pass |
+| `python3 scripts/design_lint.py` | OK |
+| `python3 -m unittest tests.test_app_review_hygiene tests.test_ios_project_sources` | pass |
+| `bash scripts/pre-push-public $(git rev-parse origin/main) HEAD` | PASS |
+| App target build / AppTests / device | not run (no Xcode build on this host) |

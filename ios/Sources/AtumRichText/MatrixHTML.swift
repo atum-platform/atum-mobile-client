@@ -476,12 +476,14 @@ private final class Builder {
 // MARK: - Pre-scan
 
 /// A cheap bound before the tree parser: the number of tags and how deep
-/// non-void, non-auto-closing elements nest. A pathological input (thousands
-/// of nested `<b>`) never reaches SwiftSoup, whose recursive tree teardown
-/// would otherwise run on a small background stack.
+/// non-void, non-auto-closing elements nest, so a pathological input
+/// (thousands of nested `<b>`) costs a regex pass instead of a full parse
+/// and walk. Markup inside comments does not count; the walk's own element
+/// and depth limits still apply.
 enum TagScan {
     // NSRegularExpression is immutable and documented thread-safe.
     nonisolated(unsafe) private static let tag = try! NSRegularExpression(pattern: "<(/?)([A-Za-z][A-Za-z0-9-]*)[^>]*?(/?)>")
+    nonisolated(unsafe) private static let comment = try! NSRegularExpression(pattern: "<!--[\\s\\S]*?(?:-->|$)")
     /// Elements that never nest: void, or closed implicitly by a sibling.
     private static let flat: Set<String> = [
         "br", "hr", "img", "wbr", "input", "meta", "link", "area", "base", "col", "embed", "source", "track",
@@ -489,6 +491,9 @@ enum TagScan {
     ]
 
     static func fits(_ html: String, maxTags: Int, maxDepth: Int) -> Bool {
+        let html = html.contains("<!--")
+            ? comment.stringByReplacingMatches(in: html, range: NSRange(html.startIndex..., in: html), withTemplate: "")
+            : html
         let range = NSRange(html.startIndex..., in: html)
         var count = 0
         var depth = 0

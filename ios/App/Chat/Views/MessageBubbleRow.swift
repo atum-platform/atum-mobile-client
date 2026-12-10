@@ -55,6 +55,9 @@ struct MessageBubbleRow: View {
     @Environment(\.appBotPresentation) private var appBot
     /// Bumped by the fold toggle: the session's fold book is not observed.
     @State private var foldTick = 0
+    /// Opened `<details>` and revealed spoilers in this message's Matrix
+    /// HTML, shared by the drawn text and its VoiceOver link actions.
+    @State private var disclosure = RichTextDisclosure()
 
     /// Mine sit on the right in a bubble, except in a team space's flat runs,
     /// where everyone's sit on the left.
@@ -98,9 +101,13 @@ struct MessageBubbleRow: View {
     private var rendersOwnRichText: Bool { row.item.isOwn && parsed != nil && searchHighlight == nil }
 
     /// Links in a person's message (mine show literally, B6, unless they
-    /// carry Matrix HTML), for VoiceOver.
-    private var links: [(text: String, url: URL)] {
+    /// carry Matrix HTML), for VoiceOver. With sections or spoilers, only the
+    /// links in what `blocks` draws now (`RichTextDisclosure`, the text's
+    /// own state): none in a closed section or a hidden spoiler.
+    private func links(_ blocks: [MarkdownBlocks.Block]) -> [(text: String, url: URL)] {
         guard !trailing || parsed != nil, case .message = row.item.kind else { return [] }
+        let source = RichTextDisclosure.source(of: blocks)
+        if source != 0 { return disclosure.links(in: blocks, source: source) }
         if let parsed { return parsed.links }
         return MarkdownBlocks.links(in: MessageMarkup.parse(row.item.markdownBody))
     }
@@ -226,7 +233,7 @@ struct MessageBubbleRow: View {
                 let fold = foldState(blocks)
                 messageText(theme, blocks: blocks, surface: theme.design.kit.color(.ground, scheme: scheme))
                     .messageFold(fold.folded, size: dynamicTypeSize)
-                    .spokenMessage(speech, links: links, actions: actions)
+                    .spokenMessage(speech, links: links(blocks), actions: actions)
                     .accessibilityIdentifier("message.body.\(row.id)")
                     .accessibilitySortPriority(1)
                 if fold.showsToggle {
@@ -361,7 +368,7 @@ struct MessageBubbleRow: View {
                                       ink: style.quoteInk)
                             messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text, surface: fill)
                                 .messageFold(fold.folded, size: dynamicTypeSize)
-                                .spokenMessage(speech, links: links, actions: actions)
+                                .spokenMessage(speech, links: links(blocks), actions: actions)
                                 .accessibilityIdentifier("message.body.\(row.id)")
                                 .accessibilitySortPriority(1)
                         }
@@ -386,7 +393,7 @@ struct MessageBubbleRow: View {
                             .padding(.horizontal, 14)
                             .padding(.top, 9)
                             .padding(.bottom, fold.showsToggle ? 0 : 9)
-                            .spokenMessage(speech, links: links, actions: actions)
+                            .spokenMessage(speech, links: links(blocks), actions: actions)
                             .accessibilityIdentifier("message.body.\(row.id)")
                         if fold.showsToggle {
                             foldToggle(theme, folded: fold.folded, ink: style.text)
@@ -648,7 +655,8 @@ struct MessageBubbleRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                NativeRichText(blocks: blocks, metaRoom: room, surface: surface, ink: textInk)
+                NativeRichText(blocks: blocks, metaRoom: room, surface: surface, ink: textInk,
+                               disclosure: $disclosure)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

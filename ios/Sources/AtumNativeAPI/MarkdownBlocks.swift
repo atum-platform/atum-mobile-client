@@ -5,8 +5,8 @@ import Foundation
 /// code blocks, quotes, rules and table rows, by Foundation's presentation
 /// intents. Pure: no layout, no UI framework.
 public enum MarkdownBlocks {
-    public struct Block: Identifiable, Equatable, Sendable {
-        public enum Kind: Equatable, Sendable {
+    public struct Block: Identifiable, Hashable, Sendable {
+        public enum Kind: Hashable, Sendable {
             case paragraph
             case heading(Int)
             /// The first block of a list item, with its marker ("•", "1.").
