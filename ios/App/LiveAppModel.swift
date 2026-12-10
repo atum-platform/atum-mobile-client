@@ -12194,6 +12194,16 @@ final class LiveAppModel {
 
     /// A pending restore can retry when its Matrix claim read settles.
     var personalChatRestoreRevision: UInt64 { liveMatrix?.personalChatClaimRevision ?? 0 }
+    /// M1 (plan §3.1): presentation-only Matrix claim for an open room whose
+    /// platform bot-DM binding has not resolved; never grants access or identity.
+    func presentationBotDMClaim(roomID: String) -> PersonalChatCompanyClaim? {
+        _ = liveMatrix?.presentationBotDMClaimRevision
+        return liveMatrix?.cachedPresentationBotDMClaim(roomID)
+    }
+    var presentationBotDMClaimScope: String? { liveMatrix?.presentationBotDMClaimScopeKey }
+    func checkPresentationBotDMClaim(roomID: String) async {
+        await liveMatrix?.checkPresentationBotDMClaim(roomID)
+    }
     var hasPersonalChatAgentRoster: Bool { agentsRead.value != nil }
     /// The SDK's first local room publication can admit a restore before sync.
     var personalChatRestoreMatrixReady: Bool {

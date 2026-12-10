@@ -198,6 +198,49 @@ final class VoiceNoteEngineTests: XCTestCase {
         engine.cancel()
         guard case .idle = engine.state else { return XCTFail() }
     }
+
+    func testLockedOrBackgroundCaptureUsesMixablePlayAndRecordFirst() throws {
+        var attempted: [CaptureAudioSessionStep] = []
+        let chosen = try CaptureAudioSessionPolicy.activate(isBackground: true, apply: { step in
+            attempted.append(step)
+            // Simulate iOS rejecting non-mixable `.record` in background with `!int` (560557684).
+            if !step.mixWithOthers {
+                throw NSError(domain: NSOSStatusErrorDomain, code: 560_557_684)
+            }
+        })
+        XCTAssertEqual(attempted.count, 1)
+        XCTAssertEqual(chosen.category, .playAndRecord)
+        XCTAssertTrue(chosen.mixWithOthers)
+        XCTAssertTrue(chosen.allowBluetoothHFP)
+    }
+
+    func testBackgroundCaptureFallsBackFromBluetoothHFPToPlainMixablePlayAndRecord() throws {
+        var failures: [String] = []
+        let chosen = try CaptureAudioSessionPolicy.activate(
+            isBackground: true,
+            apply: { step in
+                if step.allowBluetoothHFP { throw TestError.refused }
+            },
+            onFailure: { step, _ in failures.append(step.label) }
+        )
+        XCTAssertEqual(failures, ["audio_session_bg_play_and_record_hfp"])
+        XCTAssertEqual(chosen.category, .playAndRecord)
+        XCTAssertTrue(chosen.mixWithOthers)
+        XCTAssertFalse(chosen.allowBluetoothHFP)
+    }
+
+    func testForegroundCapturePrefersRecordAndFallsBackToMixablePlayAndRecordOnCannotInterruptOthers() throws {
+        var attempted: [CaptureAudioSessionStep] = []
+        let chosen = try CaptureAudioSessionPolicy.activate(isBackground: false, apply: { step in
+            attempted.append(step)
+            if step.category == .record {
+                throw NSError(domain: NSOSStatusErrorDomain, code: 560_557_684)
+            }
+        })
+        XCTAssertEqual(attempted.map(\.category), [.record, .playAndRecord])
+        XCTAssertTrue(chosen.mixWithOthers)
+        XCTAssertTrue(chosen.allowBluetoothHFP)
+    }
 }
 
 private enum TestError: Error { case refused }

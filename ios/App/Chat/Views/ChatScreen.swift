@@ -40,9 +40,14 @@ struct ChatScreen: View {
     /// the agent's photo, the catalog bot's avatar; nil for a monogram.
     var avatar: LiveProductAvatar? = nil
     var info: ChatInfoPresentation? = nil
-    /// A team space chat outside a company channel's info (scripted
-    /// captures): it reads as flat runs too.
+    /// A team space chat outside a company channel's info: a company
+    /// thread, the Team Space bot DM and "You" notes
+    /// (`RoomRootDestination.flatTeamSpaceChat`). It reads as flat runs with
+    /// Team Space faces too.
     var teamSpaceChat = false
+    /// M1 (plan §3.1): true for an unverified bot-DM claim so the header,
+    /// empty greeting and incoming rows render a neutral face.
+    var neutralRoomFace = false
     var infoActions = ChatInfoActions()
     var appBot: AppBotPresentation? = nil
     /// Reads the app's manifest for the composer's `+` while this app chat is
@@ -164,12 +169,19 @@ struct ChatScreen: View {
             || composerModelPresented
             || appBotPresenter.covers || appOnboardingPresented || mediaPresenter.covers
             || threadPanelPresented || agentScreenPresented || macCompanionSharePresented
-        let members = Dictionary(uniqueKeysWithValues: (info?.members ?? []).map { ($0.userID, $0) })
+        let members = Dictionary(uniqueKeysWithValues: (info?.members ?? []).map { member in
+            let sanitized = neutralRoomFace && !member.isCurrentUser
+                ? ChatInfoMember(userID: member.userID, name: member.name, matrixAvatarURI: nil,
+                                 isAssistant: member.isAssistant, isCurrentUser: member.isCurrentUser,
+                                 isApp: member.isApp)
+                : member
+            return (sanitized.userID, sanitized)
+        })
         let header = headerIdentity
-        let roomFace = ChatFace.room(header == nil ? avatar : header?.avatar,
-                                     matrixURI: header?.matrixAvatarURI,
-                                     sha256: header?.avatarSHA256,
-                                     candidates: header?.avatarCandidates ?? [],
+        let roomFace = ChatFace.room(neutralRoomFace ? nil : (header == nil ? avatar : header?.avatar),
+                                     matrixURI: neutralRoomFace ? nil : header?.matrixAvatarURI,
+                                     sha256: neutralRoomFace ? nil : header?.avatarSHA256,
+                                     candidates: neutralRoomFace ? [] : (header?.avatarCandidates ?? []),
                                      name: header?.title ?? store.title,
                                      kind: Self.avatarKind(store.kind), roomID: store.roomID)
         // W4-AH2: on a ground the chat column (not the bar) takes its tone.
@@ -340,7 +352,7 @@ struct ChatScreen: View {
             .toolbarVisibility(.hidden, for: .tabBar)
             // A company channel or conversation is Team Space: its faces are squircles (owner, 2026-12-01).
             .environment(\.atumAvatarSurface,
-                         info?.company != nil || conversationChat != nil ? .teamSpace : .personal)
+                         info?.company != nil || conversationChat != nil || teamSpaceChat ? .teamSpace : .personal)
             .environment(\.chatTheme, theme)
             .atumDesign(design)
             .environment(\.chatActions, actions)
@@ -364,6 +376,7 @@ struct ChatScreen: View {
             .environment(\.chatReducesMotion, reduceMotion || ChatMotion.disabledForUITests)
             .environment(\.chatFlatRuns, info?.company != nil || conversationChat != nil || teamSpaceChat
                          || thread?.flatRuns == true)
+            .environment(\.chatNeutralPeerFace, neutralRoomFace)
             // W4-AG2: Watch on the working line, and the agent's Screen.
             .modifier(AgentScreenHost(entry: agentScreen, design: design, name: info?.title ?? store.title,
                                       working: store.agentWorking,
@@ -404,7 +417,8 @@ struct ChatScreen: View {
             // for an inspector placed outside the stack (M1 follow-up).
             .atumSheet(isPresented: $infoPresented) {
                 if let info {
-                    ChatPanelHost(design: design, info: info, actions: panelActions,
+                    ChatPanelHost(design: design, info: neutralRoomFace ? info.withNeutralFace : info,
+                                  actions: panelActions,
                                   loadMatrixThumbnail: loadMatrixThumbnail,
                                   deskChat: panelActions.agentDesk == nil ? nil
                                       : AgentDeskChat(rows: store.snapshot.rows, media: mediaAccess)) {
@@ -725,7 +739,7 @@ struct ChatScreen: View {
     /// the title capsule's own face, so Atum's logo, a photo or a mark
     /// look the same in both places.
     @ViewBuilder private func greetingFace(_ roomFace: ChatFace) -> some View {
-        if let info {
+        if let info, !neutralRoomFace {
             ChatInfoAvatar(info: info, size: 64, loadMatrixThumbnail: loadMatrixThumbnail)
         } else {
             ChatFaceView(face: roomFace, size: 64)
@@ -747,11 +761,15 @@ struct ChatScreen: View {
     /// which have their own headers). A company channel's title is drawn by
     /// its own branch before the capsule's.
     private var headerIdentity: ChatHeaderIdentity? {
-        if let info { return ChatHeaderIdentity(info: info) }
-        guard conversationChat == nil, thread == nil, let headerSeed, headerSeed.roomID == store.roomID else {
-            return nil
+        let base: ChatHeaderIdentity?
+        if let info {
+            base = ChatHeaderIdentity(info: info)
+        } else if conversationChat == nil, thread == nil, let headerSeed, headerSeed.roomID == store.roomID {
+            base = ChatHeaderIdentity(seed: headerSeed, kind: store.kind)
+        } else {
+            base = nil
         }
-        return ChatHeaderIdentity(seed: headerSeed, kind: store.kind)
+        return neutralRoomFace ? base?.withNeutralFace : base
     }
 
     /// W4-AH2: the room's look with the shared preview, when the chat has one.
@@ -992,14 +1010,27 @@ struct ChatHeaderIdentity {
     let subtitle: String?
     let isAssistant: Bool
     let avatarKind: AtumAvatarKind
-    let avatar: LiveProductAvatar?
-    let matrixAvatarURI: String?
-    let avatarSHA256: String?
-    let avatarCandidates: [LiveProductRemoteArt]
+    var avatar: LiveProductAvatar?
+    var matrixAvatarURI: String?
+    var avatarSHA256: String?
+    var avatarCandidates: [LiveProductRemoteArt]
     /// An app chat's seal; nil elsewhere.
-    let appSeal: AppVerificationTier?
-    let isApp: Bool
-    let isFounder: Bool
+    var appSeal: AppVerificationTier?
+    var isApp: Bool
+    var isFounder: Bool
+
+    /// M1 (plan §3.1): neutral monogram face for an unverified bot-DM claim.
+    var withNeutralFace: ChatHeaderIdentity {
+        var copy = self
+        copy.avatar = nil
+        copy.matrixAvatarURI = nil
+        copy.avatarSHA256 = nil
+        copy.avatarCandidates = []
+        copy.appSeal = nil
+        copy.isApp = false
+        copy.isFounder = false
+        return copy
+    }
 
     init(info: ChatInfoPresentation) {
         roomID = info.roomID

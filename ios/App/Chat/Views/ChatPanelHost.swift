@@ -278,7 +278,8 @@ struct ChatMembersPage: View {
         if let members = details?.members, !members.isEmpty {
             return members.map { member in
                 Row(member: ChatInfoMember(userID: member.userID, name: member.name,
-                                           matrixAvatarURI: member.matrixAvatarURI,
+                                           matrixAvatarURI: info.isNeutralFace && member.userID != own
+                                               ? nil : member.matrixAvatarURI,
                                            isAssistant: assistants.contains(member.userID),
                                            isCurrentUser: member.userID == own,
                                            isApp: apps.contains(member.userID)),
