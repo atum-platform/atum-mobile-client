@@ -935,6 +935,16 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
     }
 }
 
+/// The iOS reviewed-route allow-list (App Store 3.1). Sent on every app
+/// manifest read and every signed route launch: with it the platform's
+/// manifest lists only the routes reviewed for iOS, and its launch endpoint
+/// refuses every other route id. Compiled in; never configurable, derived
+/// from server data or influenced by the user.
+public enum AppRouteReviewContract {
+    public static let header = "Atum-App-Route-Review"
+    public static let value = "ios-non-commerce/1"
+}
+
 public struct AppLaunchRequest: Encodable, Equatable, Sendable {
     public let appVersionID: AppCatalogID
     public let routeID: String

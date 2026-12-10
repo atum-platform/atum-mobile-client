@@ -464,6 +464,7 @@ public struct AgentsRead: Sendable {
             AppPanelContract.negotiationHeader: AppPanelContract.profile,
             LookPackContract.negotiationHeader: LookPackContract.negotiationValue,
             AppBotChatChipsContract.negotiationHeader: AppBotChatChipsContract.profile,
+            AppRouteReviewContract.header: AppRouteReviewContract.value,
         ]
         if intakeDispatchGate != nil { headers[ProviderDirectIntake.negotiationHeader] = ProviderDirectIntake.profile }
         let snapshot = try await requestWithHeaders(
@@ -839,10 +840,12 @@ public struct AgentsRead: Sendable {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
-        return try await request(AppLaunchResponse.self,
-                                 url: try appURL(slug, suffix: "launch"),
-                                 method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false)
+        return try await requestWithHeaders(AppLaunchResponse.self,
+                                            url: try appURL(slug, suffix: "launch"),
+                                            method: "POST", body: body,
+                                            acceptsAssistantNameRefusal: false,
+                                            extraHeaders: [AppRouteReviewContract.header: AppRouteReviewContract.value]
+        ).value
     }
 
     /// Only the five native-admitted Store operations; topups/tasks and the
@@ -2460,6 +2463,11 @@ public struct AgentsRead: Sendable {
                   if name == AppBotChatChipsContract.negotiationHeader {
                       return value == AppBotChatChipsContract.profile && method == "GET"
                           && isAppPath(url.path) && url.path.hasSuffix("/manifest")
+                  }
+                  if name == AppRouteReviewContract.header {
+                      return value == AppRouteReviewContract.value && isAppPath(url.path)
+                          && ((method == "GET" && url.path.hasSuffix("/manifest"))
+                              || (method == "POST" && appPathSuffix(url.path) == "launch"))
                   }
                   if name == "Accept-Language" {
                       return ["vi", "en"].contains(value) && method == "GET"

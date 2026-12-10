@@ -22,6 +22,10 @@ struct AppBotPresentation: Equatable, Sendable {
     /// The app's `+` menu (desktop's app-DM composer actions), in manifest
     /// order; empty draws no `+`.
     let composerActions: [AppBotComposerAction]
+    /// The route ids the app's held manifest declares launchable
+    /// (`AppBotChatChipsRouteGate`); empty until the manifest read lands. A
+    /// Bot API rich route button is drawn only for one of these.
+    let launchableRouteIDs: Set<String>
 
     init(appID: String, slug: String, botUserID: String, name: String,
          subtitle: String?, avatarURL: URL, avatarSHA256: String,
@@ -30,7 +34,8 @@ struct AppBotPresentation: Equatable, Sendable {
          hasProviderDirectIntake: Bool = false,
          setupComplete: Bool,
          onboardingCopy: AppOnboardingCopy? = nil,
-         composerActions: [AppBotComposerAction] = []) {
+         composerActions: [AppBotComposerAction] = [],
+         launchableRouteIDs: Set<String> = []) {
         self.appID = appID
         self.slug = slug
         self.botUserID = botUserID
@@ -46,6 +51,7 @@ struct AppBotPresentation: Equatable, Sendable {
         self.setupComplete = setupComplete
         self.onboardingCopy = onboardingCopy
         self.composerActions = composerActions
+        self.launchableRouteIDs = launchableRouteIDs
     }
 
     init?(app: AppDescriptor, locale: String,
@@ -75,6 +81,8 @@ struct AppBotPresentation: Equatable, Sendable {
         composerActions = AppComposerActionsPolicy.actions(app: app, workspace: workspace).map {
             AppBotComposerAction(routeID: $0.id, routeLabel: $0.label, locale: locale, icon: $0.icon)
         }
+        launchableRouteIDs = AppBotChatChipsRouteGate(workspace: workspace,
+                                                      purchaseRouteID: bot.purchaseRouteID).launchableRouteIDs
     }
 }
 
