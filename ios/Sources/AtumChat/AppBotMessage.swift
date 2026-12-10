@@ -247,6 +247,12 @@ public struct BotAPIMessage: Equatable, Hashable, Sendable {
         return nil
     }
 
+    /// Rich-block features this phone renders (`requires`, reader rule R3).
+    /// `html_full`: the formatted body may use the whole Matrix-HTML subset
+    /// (headings, lists, tables, details, colours, sup/sub…), which the
+    /// app's converter (`AtumRichText.MatrixHTML`) draws.
+    public static let supportedRichFeatures: Set<String> = ["html_full"]
+
     public static func parse(latestJSON: String, authorization: Authorization) -> BotAPIMessage? {
         guard !authorization.roomIsEncrypted,
               !authorization.expectedCatalogBotUserID.isEmpty,
@@ -313,7 +319,8 @@ public struct BotAPIMessage: Equatable, Hashable, Sendable {
         // Rich presentation is optional: whatever is wrong with it removes
         // only the rich block, never the authenticated v1 message.
         let rich = BotAPIRichMessage.parse(content: content, botID: botID,
-                                           publicMessageID: publicMessageID)
+                                           publicMessageID: publicMessageID,
+                                           supportedFeatures: supportedRichFeatures)
         return BotAPIMessage(botID: botID.lowercased(), publicMessageID: publicMessageID,
                              keyboard: parsedKeyboard,
                              photo: parsedPhoto, fallbackText: fallbackText,

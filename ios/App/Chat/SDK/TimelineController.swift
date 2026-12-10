@@ -1,5 +1,6 @@
 import AtumChat
 import AtumNativeAPI
+import AtumRichText
 import Foundation
 import MatrixRustSDK
 
@@ -26,8 +27,8 @@ struct TimelinePublication: Sendable {
     let projected: ProjectedTimeline
     /// Parsed markdown keyed by row ID, with the body it was parsed from
     /// (the contract's parse cache: once per `(id, body)`, off the main
-    /// actor). Only rows whose text renders as markdown: everything but my
-    /// own messages, which show literally.
+    /// actor). Only rows whose text renders as markdown or Matrix HTML:
+    /// everything but my own plain messages, which show literally.
     let parsedBodies: [String: ParsedBody]
     /// Bumped by the pipeline only when `parsedBodies` changed (an entry
     /// parsed, replaced or dropped), so the store assigns the map on a new
@@ -55,6 +56,9 @@ struct ParsedBody: Equatable, Sendable {
     let markdownBody: String
     let botAPIFormattedBody: String?
     let isBotAPI: Bool
+    /// `ChatItem.bubbleHTML` when it was parsed (people's and agents'
+    /// Matrix HTML), else nil.
+    let formattedHTML: String?
     let attributed: AttributedString
     /// `MarkdownBlocks.blocks(attributed)`, made off the main actor with the
     /// parse, so a bubble lays out without walking the text again.
@@ -63,11 +67,12 @@ struct ParsedBody: Equatable, Sendable {
     let links: [(text: String, url: URL)]
 
     init(body: String, markdownBody: String, botAPIFormattedBody: String?, isBotAPI: Bool,
-         attributed: AttributedString) {
+         formattedHTML: String? = nil, attributed: AttributedString) {
         self.body = body
         self.markdownBody = markdownBody
         self.botAPIFormattedBody = botAPIFormattedBody
         self.isBotAPI = isBotAPI
+        self.formattedHTML = formattedHTML
         self.attributed = attributed
         blocks = MarkdownBlocks.blocks(attributed)
         links = MarkdownBlocks.links(in: attributed)
@@ -76,6 +81,7 @@ struct ParsedBody: Equatable, Sendable {
     func matches(_ item: ChatItem) -> Bool {
         body == item.body && markdownBody == item.markdownBody
             && botAPIFormattedBody == item.botAPI?.displayHTML && isBotAPI == (item.botAPI != nil)
+            && formattedHTML == item.bubbleHTML
     }
 
     /// `blocks` and `links` are pure functions of `attributed`, so equal
@@ -83,7 +89,7 @@ struct ParsedBody: Equatable, Sendable {
     static func == (lhs: ParsedBody, rhs: ParsedBody) -> Bool {
         lhs.body == rhs.body && lhs.markdownBody == rhs.markdownBody
             && lhs.botAPIFormattedBody == rhs.botAPIFormattedBody && lhs.isBotAPI == rhs.isBotAPI
-            && lhs.attributed == rhs.attributed
+            && lhs.formattedHTML == rhs.formattedHTML && lhs.attributed == rhs.attributed
     }
 }
 
@@ -185,27 +191,37 @@ actor TimelinePipeline {
     private func absorb(_ touched: [ChatItem]) {
         var changed = false
         for item in touched {
-            if item.isOwn || !Self.rendersMarkdown(item.kind) {
+            // My own messages show literally (B6) unless they carry Matrix
+            // HTML (sent from desktop, or the phone's own mention links).
+            if (item.isOwn && item.bubbleHTML == nil) || !Self.rendersMarkdown(item.kind) {
                 if parsedBodies.removeValue(forKey: item.id) != nil { changed = true }
             } else if parsedBodies[item.id]?.matches(item) != true {
-                changed = true
-                let attributed: AttributedString
+                let attributed: AttributedString?
                 if let botAPI = item.botAPI {
                     // R7: a rich block's clean `text_html` or its plain body,
                     // never the v1 fallback tail that repeats its cards.
                     attributed = botAPI.displayHTML.map {
-                        MessageMarkup.parseBotAPIHTML($0, fallback: item.body)
+                        MatrixHTML.parseBotAPI($0, fallback: item.body)
                     } ?? MessageMarkup.parsePlain(item.body)
+                } else if let html = item.bubbleHTML, let rich = MatrixHTML.parse(html) {
+                    attributed = rich
                 } else {
-                    attributed = MessageMarkup.parse(item.markdownBody)
+                    // HTML past its bounds or unparseable: the body, as today.
+                    attributed = item.isOwn ? nil : MessageMarkup.parse(item.markdownBody)
                 }
-                parsedBodies[item.id] = ParsedBody(
-                    body: item.body,
-                    markdownBody: item.markdownBody,
-                    botAPIFormattedBody: item.botAPI?.displayHTML,
-                    isBotAPI: item.botAPI != nil,
-                    attributed: attributed
-                )
+                if let attributed {
+                    changed = true
+                    parsedBodies[item.id] = ParsedBody(
+                        body: item.body,
+                        markdownBody: item.markdownBody,
+                        botAPIFormattedBody: item.botAPI?.displayHTML,
+                        isBotAPI: item.botAPI != nil,
+                        formattedHTML: item.bubbleHTML,
+                        attributed: attributed
+                    )
+                } else if parsedBodies.removeValue(forKey: item.id) != nil {
+                    changed = true
+                }
             }
         }
         let live = Set(projector.buffer.items.lazy.map(\.id))

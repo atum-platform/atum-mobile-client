@@ -142,7 +142,8 @@ enum MessageFoldMeasure {
     private static func blocksHeight(_ blocks: [MarkdownBlocks.Block], width: CGFloat, size: DynamicTypeSize) -> CGFloat {
         let body = font(.body, size)
         var total: CGFloat = 0
-        for (index, block) in blocks.enumerated() {
+        // A closed `<details>` section's content is not drawn on first layout.
+        for (index, block) in blocks.filter({ $0.collapsedBy.isEmpty }).enumerated() {
             if index > 0 { total += 8 }
             let text = String(block.text.characters)
             switch block.kind {
@@ -157,6 +158,7 @@ enum MessageFoldMeasure {
                 total += textHeight(text, font: body, width: width - CGFloat(block.depth) * 16 - 20)
             case .code:
                 total += textHeight(text, font: font(.callout, size, monospaced: true), width: width - 20) + 20
+                if block.language != nil { total += font(.caption2, size).lineHeight.rounded(.up) + 4 }
             case .quote:
                 total += textHeight(text, font: body, width: width - 10)
             case .rule:
@@ -167,6 +169,10 @@ enum MessageFoldMeasure {
                 let cellFont = isHeader ? font(.body, size, weight: .semibold) : body
                 total += cells.map { textHeight(String($0.characters), font: cellFont, width: column) }.max() ?? 0
                 if isHeader { total += 7 }
+            case .caption:
+                total += textHeight(text, font: font(.footnote, size), width: width)
+            case .summary:
+                total += textHeight(text, font: font(.body, size, weight: .semibold), width: width - 20)
             }
         }
         return total

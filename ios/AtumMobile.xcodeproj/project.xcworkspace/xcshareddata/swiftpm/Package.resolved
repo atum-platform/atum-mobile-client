@@ -1,5 +1,5 @@
 {
-  "originHash" : "f6b8947a72e7e2cf6241900c8607ba9c44c145a054ebb4885368966eef67d29f",
+  "originHash" : "5cf8d59b81d3a89a3892beeab8de02b5b8d337124a17f01bc2e459a48e247723",
   "pins" : [
     {
       "identity" : "atum-matrix-rust-components-swift",
@@ -52,6 +52,15 @@
       "state" : {
         "revision" : "a00a22b90f6230d2d3a75a18adef97a3603d9d28",
         "version" : "0.0.4"
+      }
+    },
+    {
+      "identity" : "swiftsoup",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/scinfu/SwiftSoup.git",
+      "state" : {
+        "revision" : "8397a860c6955924b584c50c5265c6aac0970015",
+        "version" : "2.14.4"
       }
     },
     {
