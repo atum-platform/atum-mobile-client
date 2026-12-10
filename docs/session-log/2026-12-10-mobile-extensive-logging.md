@@ -346,3 +346,7 @@ How each finding is closed:
   ephemeral configuration, with the protocol first in `protocolClasses`, is used for POSTs. It is
   not yet verified on an iOS 26 device. Check in the first device build that a hang report
   reaches Sentry with crash reports on, and that nothing is sent after the switch is turned off.
+
+## Round 3 review follow-up (coordinator, 2026-12-10)
+
+Sol R3 verified opt-out (a), (b) and (c) FIXED. Its one P1: the egress protocol could deliver a client callback after `stopLoading()` (inner-task cancellation or an already-queued completion). Fix: a lock-protected `stopped` flag set in `stopLoading()` and checked on the loading thread before every client callback. Deferred P2s: drop the `EXC_ARM_*` and `SIGKILL` entries that are not in the SentryCrash name tables; qualify startup ordering as "before crash-report store access" (the pre-main profiler probe is unused here).
