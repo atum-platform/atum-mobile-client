@@ -350,3 +350,7 @@ How each finding is closed:
 ## Round 3 review follow-up (coordinator, 2026-12-10)
 
 Sol R3 verified opt-out (a), (b) and (c) FIXED. Its one P1: the egress protocol could deliver a client callback after `stopLoading()` (inner-task cancellation or an already-queued completion). Fix: a lock-protected `stopped` flag set in `stopLoading()` and checked on the loading thread before every client callback. Deferred P2s: drop the `EXC_ARM_*` and `SIGKILL` entries that are not in the SentryCrash name tables; qualify startup ordering as "before crash-report store access" (the pre-main profiler probe is unused here).
+
+## Ships in 1.0.16 (2026-12-11)
+
+Assembled as `release/v1016` on `main@c37fd98a` (v1.0.15, PR #180) together with the rich-text renderer (`docs/session-log/2026-12-10-rich-text-matrix-html.md`); `MARKETING_VERSION` 1.0.16. The release lane re-enables `ATUM_SENTRY_DSN` and `--upload-dsyms` for this build.
