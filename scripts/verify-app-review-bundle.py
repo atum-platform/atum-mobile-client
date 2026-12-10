@@ -58,21 +58,25 @@ HARD_BANNED = [
     "account holder", "account number", "reward claims", "scan to download", "get element x", "ph.gift",
 ]
 MAIN_EXECUTABLE = f"{APP}/AtumMobile"
-# Our four executables. Each extension statically links AtumChat, so each one
-# carries LinkPolicy.purchaseHosts in plain text: a denylist that keeps
-# third-party payment pages from opening (App Review 3.1.1).
-OUR_EXECUTABLES = (
-    MAIN_EXECUTABLE,
-    f"{APP}/PlugIns/AtumNotifications.appex/AtumNotifications",
-    f"{APP}/PlugIns/AtumShare.appex/AtumShare",
-    f"{APP}/PlugIns/AtumWidgets.appex/AtumWidgets",
+# Our four executables (bundle path, expected CFBundleExecutable). Each
+# extension statically links AtumChat, so each one carries
+# LinkPolicy.purchaseHosts in plain text: a denylist that keeps third-party
+# payment pages from opening (App Review 3.1.1).
+OUR_EXECUTABLE_BUNDLES = (
+    (APP, "AtumMobile"),
+    (f"{APP}/PlugIns/AtumNotifications.appex", "AtumNotifications"),
+    (f"{APP}/PlugIns/AtumShare.appex", "AtumShare"),
+    (f"{APP}/PlugIns/AtumWidgets.appex", "AtumWidgets"),
 )
+OUR_EXECUTABLES = tuple(f"{bundle}/{name}" for bundle, name in OUR_EXECUTABLE_BUNDLES)
+EXECUTABLE_ALLOW_TERMS = frozenset({"payos", "vietqr"})
 # Licence attribution names the upstream Matrix client; it is not a feature.
-ALLOW = {(executable, term) for executable in OUR_EXECUTABLES for term in ("payos", "vietqr")} | {
+LICENCE_ALLOW = frozenset({
     (f"{APP}/NOTICE", "element x"),
     (f"{APP}/ThirdPartyLicences.json", "element x"),
     (f"{APP}/PlugIns/AtumNotifications.appex/ElementX-NSE.md", "element x"),
-}
+})
+ALLOW = {(executable, term) for executable in OUR_EXECUTABLES for term in EXECUTABLE_ALLOW_TERMS} | set(LICENCE_ALLOW)
 WATCH = ["recipient", "wallet", "checkout", "reward", "withdraw", "seller", "coin",
          "payos.vn", "vietqr.io", "vietqr.net", "stripe.com", "stripe.network", "paypal.com", "paypal.me",
          "paddle.com", "lemonsqueezy.com", "momo.vn", "zalopay.vn", "vnpay.vn", "vnpayment.vn"]
@@ -147,27 +151,56 @@ def area(relative):
     return "frameworks" if "/Frameworks/" in f"/{relative}" else "ours"
 
 
+def validated_executables(app):
+    """Subset of OUR_EXECUTABLES confirmed as Mach-O binaries declared by each bundle's Info.plist."""
+    base = app.parent
+    valid = set()
+    for bundle_rel, expected_name in OUR_EXECUTABLE_BUNDLES:
+        bundle_dir = base / bundle_rel
+        info_plist = bundle_dir / "Info.plist"
+        executable = bundle_dir / expected_name
+        if not info_plist.is_file() or info_plist.is_symlink():
+            continue
+        if not executable.is_file() or executable.is_symlink():
+            continue
+        try:
+            with info_plist.open("rb") as handle:
+                plist = plistlib.load(handle)
+        except Exception:
+            continue
+        if plist.get("CFBundleExecutable") != expected_name:
+            continue
+        with executable.open("rb") as handle:
+            magic = handle.read(4)
+        if magic in MACHO_MAGIC:
+            valid.add(f"{bundle_rel}/{expected_name}")
+    return valid
+
+
 def scan(app):
-    """Hard-banned hits and watch counts per area, per file."""
+    """Hard-banned hits, watch counts per area/file, and validated executables."""
     hard, watch = [], {"ours": {}, "frameworks": {}}
     base = app.parent
+    executables = validated_executables(app)
     for path in sorted(p for p in app.rglob("*") if p.is_file() and not p.is_symlink()):
         relative = path.relative_to(base).as_posix()
         if "/_CodeSignature/" in f"/{relative}" or path.name == "embedded.mobileprovision":
             continue
         folded = fold("\n".join(texts_for(path)))
         for term in HARD_BANNED:
-            if fold(term) in folded and (relative, term) not in ALLOW:
+            allowed = ((relative, term) in LICENCE_ALLOW
+                       or (relative in executables and term in EXECUTABLE_ALLOW_TERMS))
+            if fold(term) in folded and not allowed:
                 hard.append({"area": area(relative), "file": relative, "term": term})
         for term in WATCH:
             count = folded.count(term)
             if count:
                 bucket = watch[area(relative)].setdefault(term, {})
                 bucket[relative] = bucket.get(relative, 0) + count
-    return hard, watch
+    return hard, watch, executables
 
 
-def compare(watch, baseline):
+def compare(watch, baseline, executables=()):
     failures, notes = [], []
     if not baseline.get("established"):
         return ["the watch-list baseline is not established yet: run --write-baseline on this build, "
@@ -183,11 +216,12 @@ def compare(watch, baseline):
             total = sum(watch[section].get(term, {}).values())
             if total < limit:
                 notes.append(f"{section}: '{term}' x{total} is under the baseline x{limit}; refresh the baseline")
+    allowed_executables = set(executables)
     for host in PAYMENT_HOSTS:
         outside = sorted(f for section in ("ours", "frameworks")
-                         for f in watch[section].get(host, {}) if f not in OUR_EXECUTABLES)
+                         for f in watch[section].get(host, {}) if f not in allowed_executables)
         if outside:
-            failures.append(f"payment host '{host}' outside our executables: {outside[:5]}")
+            failures.append(f"payment host '{host}' outside our validated executables: {outside[:5]}")
     return failures, notes
 
 
@@ -257,7 +291,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="app-review-bundle-") as temporary:
         app = locate_app(args.bundle.resolve(), Path(temporary))
         missing = [b for b in EXPECTED_BUNDLES if not (app.parent / b).is_dir()]
-        hard, watch = scan(app)
+        hard, watch, executables = scan(app)
         if args.write_baseline:
             framework_hits = [{"file": h["file"], "term": h["term"]} for h in hard if h["area"] == "frameworks"]
             recorded = {"schemaVersion": 1, "established": True, "comment": baseline.get("comment", ""),
@@ -267,7 +301,7 @@ def main():
             args.baseline.write_text(json.dumps(recorded, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
             print(f"Wrote {args.baseline}; review the counts before committing it")
             baseline = json.loads(args.baseline.read_bytes())
-        failures, notes = compare(watch, baseline)
+        failures, notes = compare(watch, baseline, executables)
         failures += [f"missing bundle: {b}" for b in missing]
         failures += [f"hard-banned '{h['term']}' in {h['file']}" for h in hard if h["area"] == "ours"]
         framework_hard = [h for h in hard if h["area"] == "frameworks"]

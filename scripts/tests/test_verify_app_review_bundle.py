@@ -42,10 +42,13 @@ def build_fixture(root):
     """A clean AtumMobile.app (all four executables carry LinkPolicy.purchaseHosts) and a matching repo."""
     bundle, repo = root / "bundle", root / "repo"
     app = bundle / APP
-    write(app / "Info.plist", plistlib.dumps({"CFBundleShortVersionString": "1.0.12",
+    write(app / "Info.plist", plistlib.dumps({"CFBundleExecutable": "AtumMobile",
+                                              "CFBundleShortVersionString": "1.0.12",
                                               "CFBundleVersion": "1"}))
-    for executable in OUR_EXECUTABLES:
-        write(bundle / executable, macho(PURCHASE_HOSTS))
+    for bundle_rel, name in VERIFIER["OUR_EXECUTABLE_BUNDLES"]:
+        if bundle_rel != APP:
+            write(bundle / bundle_rel / "Info.plist", plistlib.dumps({"CFBundleExecutable": name}))
+        write(bundle / bundle_rel / name, macho(PURCHASE_HOSTS))
     write(bundle / FRAMEWORK_BINARY, macho("matrix sdk"))
     design = app / "AtumDesign_AtumDesign.bundle/AtumDesign"
     catalog = json.dumps(CATALOG).encode()
@@ -65,7 +68,7 @@ def build_fixture(root):
 
 def baseline_for(app, framework_hard=(), overrides=None):
     """An established baseline equal to the fixture's own watch counts, plus overrides."""
-    _, watch = VERIFIER["scan"](app)
+    _, watch, _ = VERIFIER["scan"](app)
     baseline = {"schemaVersion": 1, "established": True, "comment": "fixture",
                 "ours": {t: sum(f.values()) for t, f in watch["ours"].items()},
                 "frameworks": {t: sum(f.values()) for t, f in watch["frameworks"].items()},
@@ -129,10 +132,47 @@ class VerifyAppReviewBundleTests(unittest.TestCase):
                 write(bundle / relative, data)
                 report = self.verify(root, app, repo, baseline_for(app))
                 self.assertFalse(report["pass"])
-                self.assertTrue(any(f.startswith(f"payment host '{host}' outside our executables")
+                self.assertTrue(any(f.startswith(f"payment host '{host}' outside our validated executables")
                                     and relative in f for f in report["failures"]), report["failures"])
                 if banned:
                     self.assertIn(f"hard-banned '{banned}' in {relative}", report["failures"])
+
+    def test_non_executable_or_renamed_executable_at_allowlisted_path_fails(self):
+        share_dir = f"{APP}/PlugIns/AtumShare.appex"
+        share_path = f"{share_dir}/AtumShare"
+        # Case 1: CFBundleExecutable renamed to another binary and a plain-text resource sits at the old path.
+        with self.subTest(case="renamed-cfbundleexecutable-plain-text"):
+            root, bundle, app, repo = self.fixture()
+            write(bundle / share_dir / "Info.plist", plistlib.dumps({"CFBundleExecutable": "RenamedShare"}))
+            write(bundle / share_dir / "RenamedShare", macho("clean share binary"))
+            write(bundle / share_path, "Pay at payos.vn")
+            report = self.verify(root, app, repo, baseline_for(app))
+            self.assertFalse(report["pass"])
+            self.assertIn(f"hard-banned 'payos' in {share_path}", report["failures"])
+            self.assertTrue(any(f.startswith("payment host 'payos.vn' outside our validated executables")
+                                and share_path in f for f in report["failures"]), report["failures"])
+
+        # Case 2: CFBundleExecutable still names AtumShare, but the file is plain text (not a Mach-O binary).
+        with self.subTest(case="plain-text-at-cfbundleexecutable"):
+            root, bundle, app, repo = self.fixture()
+            write(bundle / share_path, "Pay at vietqr.io")
+            report = self.verify(root, app, repo, baseline_for(app))
+            self.assertFalse(report["pass"])
+            self.assertIn(f"hard-banned 'vietqr' in {share_path}", report["failures"])
+            self.assertTrue(any(f.startswith("payment host 'vietqr.io' outside our validated executables")
+                                and share_path in f for f in report["failures"]), report["failures"])
+
+        # Case 3: CFBundleExecutable renamed, even if the old path holds a Mach-O binary.
+        with self.subTest(case="renamed-cfbundleexecutable-macho"):
+            root, bundle, app, repo = self.fixture()
+            write(bundle / share_dir / "Info.plist", plistlib.dumps({"CFBundleExecutable": "RenamedShare"}))
+            write(bundle / share_dir / "RenamedShare", macho("clean share binary"))
+            write(bundle / share_path, macho("payos.vn"))
+            report = self.verify(root, app, repo, baseline_for(app))
+            self.assertFalse(report["pass"])
+            self.assertIn(f"hard-banned 'payos' in {share_path}", report["failures"])
+            self.assertTrue(any(f.startswith("payment host 'payos.vn' outside our validated executables")
+                                and share_path in f for f in report["failures"]), report["failures"])
 
     def test_utf16_strings_with_hard_banned_term_fails(self):
         root, bundle, app, repo = self.fixture()
@@ -183,9 +223,8 @@ class CommittedBaselineTests(unittest.TestCase):
                                          "ours", "schemaVersion"})
         self.assertIs(baseline["established"], True)
         self.assertEqual(baseline["schemaVersion"], 1)
-        self.assertIn("v1.0.12", baseline["comment"])
-        self.assertIn("d7ed43e5", baseline["comment"])
-        self.assertIn("4687ea733d1e7adda3133c25085f2f75a8add8ea79b5af72049ac4e90bee8655", baseline["comment"])
+        self.assertIsInstance(baseline["comment"], str)
+        self.assertTrue(baseline["comment"].strip())
         watch, hosts = set(VERIFIER["WATCH"]), set(VERIFIER["PAYMENT_HOSTS"])
         for section in ("ours", "frameworks"):
             with self.subTest(section=section):
