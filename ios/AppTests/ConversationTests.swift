@@ -1042,19 +1042,41 @@ extension ConversationTests {
         XCTAssertNil(RoomRootDestination.authoritative(roomKind: .group, classification: .unknown))
     }
 
-    /// M1 (Team Space Slack layout, plan §3.1/§3.2): the bot DM and the verified
-    /// "You" notes opt into flat runs and Team Space faces; channels and
+    /// M1 (Team Space Slack layout, plan §3.1/§3.2): the bot DM, verified "You"
+    /// notes, and an unverified Matrix bot-DM claim opt into flat runs and Team
+    /// Space faces (with a neutral face on unverified claims); channels and
     /// conversations keep their own opt-in, and personal chats stay bubbled.
+    @MainActor
     func testTeamSpaceBotDMAndNotesSelfReadAsFlatRunsWhilePersonalChatsStayBubbled() {
         let claim = ConversationRoomClaim(companyID: company, conversationID: dmID, kind: .dm, state: .active,
                                           roomID: "!dm:example.invalid", title: "Bảo")
         XCTAssertTrue(RoomRootDestination.flatTeamSpaceChat(.privateCos(companyID: company)))
+        XCTAssertFalse(RoomRootDestination.usesNeutralBotDMFace(.privateCos(companyID: company), botDMClaim: .claimed))
         XCTAssertTrue(RoomRootDestination.flatTeamSpaceChat(.notesSelf(companyID: company)))
+        XCTAssertFalse(RoomRootDestination.shouldCheckBotDMClaim(.privateCos(companyID: company)))
         // A conversation is flat through its own presentation, not this rule.
         XCTAssertFalse(RoomRootDestination.flatTeamSpaceChat(.conversation(claim)))
         for personal: CompanyRoomClassification in [.personal, .unknown, .quarantined] {
+            XCTAssertTrue(RoomRootDestination.shouldCheckBotDMClaim(personal), "\(personal)")
             XCTAssertFalse(RoomRootDestination.flatTeamSpaceChat(personal), "\(personal)")
+            XCTAssertFalse(RoomRootDestination.flatTeamSpaceChat(personal, botDMClaim: .absent), "\(personal)")
+            XCTAssertFalse(RoomRootDestination.flatTeamSpaceChat(personal, botDMClaim: .unavailable), "\(personal)")
+            XCTAssertFalse(RoomRootDestination.usesNeutralBotDMFace(personal, botDMClaim: .absent), "\(personal)")
+            // Unverified Matrix `io.atum.company_private_cos` claim: flat layout + neutral face (§3.1).
+            XCTAssertTrue(RoomRootDestination.flatTeamSpaceChat(personal, botDMClaim: .claimed), "\(personal)")
+            XCTAssertTrue(RoomRootDestination.usesNeutralBotDMFace(personal, botDMClaim: .claimed), "\(personal)")
         }
+        // Own messages in a flat DM never borrow the peer's portrait while members load.
+        let peerFace = ChatFace.room(.eclipse, matrixURI: "mxc://atum.test/bot", sha256: nil, candidates: [],
+                                     name: "Evelyn", kind: .assistant, roomID: "!bot:example.invalid")
+        let ownItem = ChatItem(id: "$own", kind: .message, sender: "@me:example.invalid", senderName: nil,
+                               isOwn: true, timestamp: Date(timeIntervalSince1970: 1_800_000_000), body: "Hi")
+        let ownFace = ChatFace.menuSender(ownItem, kind: .assistant, roomTitle: "Evelyn",
+                                          roomFace: peerFace, members: [:], ownName: "You")
+        XCTAssertEqual(ownFace.name, "You")
+        XCTAssertNil(ownFace.matrixAvatarURI)
+        XCTAssertNil(ownFace.avatar)
+        XCTAssertEqual(ownFace.kind, .person)
         // The day line: full bleed in flat runs, inside the column in bubbles.
         XCTAssertEqual(DayDividerRow.ruleBleed(flat: true), ChatLayout.sideMargin)
         XCTAssertEqual(DayDividerRow.ruleBleed(flat: false), 0)

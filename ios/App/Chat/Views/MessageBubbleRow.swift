@@ -45,6 +45,7 @@ struct MessageBubbleRow: View {
     @Environment(\.chatRoomFace) private var roomFace
     @Environment(\.chatMembers) private var members
     @Environment(\.chatFlatRuns) private var flat
+    @Environment(\.chatNeutralPeerFace) private var neutralPeerFace
     @Environment(\.chatSeenSlotRowID) private var seenSlotRowID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.chatRowInteractions) private var interactions
@@ -61,10 +62,23 @@ struct MessageBubbleRow: View {
 
     /// The sender's face: beside the last bubble of an incoming run in a
     /// group, and at the top of a team space's flat run. Nil elsewhere.
+    /// Own messages in flat runs use `ChatFace.menuSender` so they never
+    /// borrow the DM peer's portrait while member profiles load.
     private var face: ChatFace? {
         guard flat ? row.grouping.position?.startsRun ?? true : showsAvatar else { return nil }
-        return ChatFace.incoming(row.item, kind: kind, roomTitle: roomTitle,
-                                 roomFace: roomFace, members: members)
+        if row.item.isOwn {
+            return ChatFace.menuSender(row.item, kind: kind, roomTitle: roomTitle,
+                                       roomFace: roomFace, members: members, ownName: theme?.copy.you ?? "")
+        }
+        var incoming = ChatFace.incoming(row.item, kind: kind, roomTitle: roomTitle,
+                                         roomFace: roomFace, members: members)
+        if neutralPeerFace {
+            incoming.matrixAvatarURI = nil
+            incoming.avatar = nil
+            incoming.sha256 = nil
+            incoming.candidates = []
+        }
+        return incoming
     }
 
     /// Grouping decides (`RowGrouping.showsFace`): groups only, the run's
