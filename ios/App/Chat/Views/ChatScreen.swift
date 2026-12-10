@@ -355,8 +355,7 @@ struct ChatScreen: View {
             .environment(\.appBotChatChips, appBotChatChips)
             .environment(\.appBotNoticeDisplays, appBotNoticeDisplays)
             .environment(\.chatMediaAccess, mediaAccess)
-            .environment(\.chatAttachmentsClosedReason,
-                         conversationChat == nil ? nil : ConversationCopy(design: design).attachments)
+            .environment(\.chatAttachmentCapability, attachmentCapability)
             .environment(\.chatMediaPresenter, mediaPresenter)
             .environment(\.chatLocalMediaFiles, store.localMediaFiles)
             .environment(\.chatMediaRetryGeneration, store.mediaRetryGeneration)
@@ -581,23 +580,34 @@ struct ChatScreen: View {
         }
     }
 
+    /// REQ-BOT-API-PHOTOS-ONLY-01: the one capability the `+`, the drop
+    /// target and the paste handler read. A company conversation is closed;
+    /// an app chat reads photos over the Bot API and text only otherwise,
+    /// including before its app resolves (fail closed); every other chat
+    /// takes photos and files.
+    private var attachmentCapability: ChatAttachmentCapability {
+        ChatAttachmentCapability.resolve(
+            kind: store.kind, isConversation: conversationChat != nil,
+            appTransport: appBot.map { $0.transportMode == .botAPI ? AppChatTransport.botAPI : .legacyTurn })
+    }
+
     /// REQ-2026-12-06-04 Slice 2: whether a drop on this chat stages media,
-    /// by the same room rules as the composer's `+` (`chatAttachmentsClosedReason`
-    /// is set for every conversation chat), never while editing, behind the
-    /// consent card, under a sheet or the search bar, or while a voice note
-    /// is being recorded.
+    /// by the same room rules as the composer's `+` (`attachmentCapability`),
+    /// never while editing, behind the consent card, under a sheet or the
+    /// search bar, or while a voice note is being recorded.
     private func mediaDropTarget(covered: Bool, scheme: ColorScheme) -> ChatMediaDropTarget {
         let accepts = acceptsDroppedMedia(covered: covered)
+        let scope = attachmentCapability.scope
         let store = store
-        return ChatMediaDropTarget(accepts: accepts, design: design, scheme: scheme) { providers in
-            store.mediaComposer.importItemProviders(providers, acceptsMedia: accepts)
+        return ChatMediaDropTarget(accepts: accepts, scope: scope, design: design, scheme: scheme) { providers in
+            store.mediaComposer.importItemProviders(providers, acceptsMedia: accepts, scope: scope)
         }
     }
 
     private func acceptsDroppedMedia(covered: Bool) -> Bool {
         MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
             attachmentsClosed: MediaAttachmentIntakePolicy.attachmentsClosed(
-                kind: store.kind, hasClosedReason: conversationChat != nil,
+                kind: store.kind, scope: attachmentCapability.scope,
                 isReadOnly: conversationChat?.banner != nil, isComposerHidden: search.isOpen),
             isEditing: store.editTarget != nil,
             aiConsentBlocked: aiConsentGate != nil,

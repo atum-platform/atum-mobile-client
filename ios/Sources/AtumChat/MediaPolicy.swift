@@ -152,22 +152,33 @@ public enum MediaAttachmentRefusal: Equatable, Hashable, Sendable {
     case tooLargeFile
     case tooLargeSome(count: Int)
     case unreadable
+    /// REQ-BOT-API-PHOTOS-ONLY-01: a dropped or pasted file that is not a
+    /// photo, in a chat that reads only text and photos. Its words are the
+    /// room's own reason (`pendingCopyKey`), not an export key.
+    case photosOnly
 
+    /// The export key. `.photosOnly` has none yet: the composer draws
+    /// `pendingCopyKey` for it, and this is never shown.
     public var copyKey: ChatCopyKey {
         switch self {
         case .tooMany: .mediaTooMany
         case .tooLargePhoto: .mediaTooLargePhoto
         case .tooLargeFile: .mediaTooLargeFile
         case .tooLargeSome: .mediaTooLargeSome
-        case .unreadable: .mediaUnreadable
+        case .unreadable, .photosOnly: .mediaUnreadable
         }
+    }
+
+    /// The pending words that replace `copyKey`, when the export lacks them.
+    public var pendingCopyKey: AppChatMediaPendingCopy.Key? {
+        self == .photosOnly ? .readsTextAndPhotos : nil
     }
 
     public var numberArgument: Int? {
         switch self {
         case let .tooMany(limit): limit
         case let .tooLargeSome(count): count
-        case .tooLargePhoto, .tooLargeFile, .unreadable: nil
+        case .tooLargePhoto, .tooLargeFile, .unreadable, .photosOnly: nil
         }
     }
 }
@@ -235,6 +246,79 @@ public enum MediaAttachmentPolicy {
     }
 }
 
+/// REQ-BOT-API-PHOTOS-ONLY-01: what a chat's composer may stage, one answer
+/// for the `+` menu, a drop and a paste.
+public enum MediaAttachmentIntakeScope: Equatable, Sendable {
+    /// Photos and files.
+    case all
+    /// Photos only: a Bot API app host forwards `m.image` and drops every
+    /// other media event without starting a turn.
+    case photosOnly
+    /// Text only.
+    case none
+
+    public var admitsPhotos: Bool { self != .none }
+    public var admitsFiles: Bool { self == .all }
+
+    /// Whether a classified item may be staged. In `.photosOnly`, a bare file
+    /// URL is admitted only to be resolved: the loader stages it if the file
+    /// on disk is a photo (`classifyFileURL`) and refuses it otherwise.
+    public func admits(_ classification: MediaAttachmentIntakePolicy.Classification) -> Bool {
+        switch (self, classification) {
+        case (.all, .photo), (.all, .file), (.photosOnly, .photo): true
+        case let (.photosOnly, .file(identifier)): UTType(identifier)?.conforms(to: .fileURL) == true
+        default: false
+        }
+    }
+}
+
+/// REQ-BOT-API-PHOTOS-ONLY-01: how an app bot's turns reach it
+/// (`AppBotDescriptor.TransportMode`, which this pure core cannot import).
+public enum AppChatTransport: Equatable, Sendable {
+    case botAPI
+    case legacyTurn
+}
+
+/// REQ-BOT-API-PHOTOS-ONLY-01: why a chat's `+` greys out some or all of
+/// Photos and Files. The reason heads the section; nothing is hidden.
+public enum ChatAttachmentReason: Equatable, Sendable {
+    /// A company DM or group DM: no protected-file audience yet
+    /// (`ConversationCopy.attachments`).
+    case conversation
+    /// A Bot API app chat (`AppChatMediaPendingCopy.Key.readsTextAndPhotos`).
+    case appReadsTextAndPhotos
+    /// A legacy-turn app chat, or one whose app is not resolved yet
+    /// (`AppChatMediaPendingCopy.Key.readsTextOnly`).
+    case appReadsTextOnly
+}
+
+/// REQ-BOT-API-PHOTOS-ONLY-01: the room's attachment capability, resolved
+/// once and read by the `+`, the drop target and the paste handler.
+public struct ChatAttachmentCapability: Equatable, Sendable {
+    public let scope: MediaAttachmentIntakeScope
+    public let reason: ChatAttachmentReason?
+
+    public init(scope: MediaAttachmentIntakeScope, reason: ChatAttachmentReason?) {
+        self.scope = scope
+        self.reason = reason
+    }
+
+    public static let all = ChatAttachmentCapability(scope: .all, reason: nil)
+
+    /// A company conversation stays closed for its own reason. An app chat
+    /// (by room kind, or by resolved app metadata) reads photos only over the
+    /// Bot API; a legacy-turn app, or one whose app has not resolved yet,
+    /// reads text only (fail closed). Every other chat takes photos and files.
+    public static func resolve(kind: RoomKind, isConversation: Bool,
+                               appTransport: AppChatTransport?) -> ChatAttachmentCapability {
+        if isConversation { return ChatAttachmentCapability(scope: .none, reason: .conversation) }
+        guard kind == .appBot || appTransport != nil else { return .all }
+        return appTransport == .botAPI
+            ? ChatAttachmentCapability(scope: .photosOnly, reason: .appReadsTextAndPhotos)
+            : ChatAttachmentCapability(scope: .none, reason: .appReadsTextOnly)
+    }
+}
+
 public enum MediaAttachmentIntakePolicy {
     public enum Classification: Equatable, Sendable {
         case photo(typeIdentifier: String)
@@ -250,25 +334,22 @@ public enum MediaAttachmentIntakePolicy {
     }
 
     /// Slice 2: whether this room's attachments are closed for a drop or a
-    /// paste, by the same rules as the `+`: a room with a closed-files reason
-    /// (company DMs), a read-only room, a composer the search bar replaced,
-    /// or a room whose `+` offers no Photos or Files. Every chat kind's `+`
-    /// offers them today, app chats included (REQ-COMPOSER-UNIFIED-PLUS-01).
-    public static func attachmentsClosed(kind: RoomKind, hasClosedReason: Bool,
+    /// paste, by the same rules as the `+`: a room whose capability stages
+    /// nothing (company DMs, legacy-turn or unresolved app chats), a read-only
+    /// room, a composer the search bar replaced, or a room whose `+` offers no
+    /// Photos or Files. A Bot API app chat stays open for photos
+    /// (REQ-BOT-API-PHOTOS-ONLY-01); `hasAttachableItem` and the loader narrow it.
+    public static func attachmentsClosed(kind: RoomKind, scope: MediaAttachmentIntakeScope,
                                          isReadOnly: Bool, isComposerHidden: Bool) -> Bool {
-        hasClosedReason || isReadOnly || isComposerHidden || !ComposerRules.addMenuOffersFiles(kind: kind)
+        scope == .none || isReadOnly || isComposerHidden || !ComposerRules.addMenuOffersFiles(kind: kind)
     }
 
     /// Slice 2: whether a drag carries at least one item the composer can
-    /// stage (one type-identifier list per item). Text, links and web clips
-    /// alone never light the drop target.
-    public static func hasAttachableItem(_ items: [[String]]) -> Bool {
-        items.contains { identifiers in
-            switch classify(typeIdentifiers: identifiers) {
-            case .photo, .file: true
-            case .textOnly, .unsupported: false
-            }
-        }
+    /// stage in `scope` (one type-identifier list per item). Text, links and
+    /// web clips alone never light the drop target; in a photos-only chat a
+    /// PDF, movie, audio or archive does not either.
+    public static func hasAttachableItem(_ items: [[String]], scope: MediaAttachmentIntakeScope = .all) -> Bool {
+        items.contains { scope.admits(classify(typeIdentifiers: $0)) }
     }
 
     /// Slice 2: the composer field's paste types while the gate is open: the
@@ -282,6 +363,17 @@ public enum MediaAttachmentIntakePolicy {
     public static let pasteMediaTypeIdentifiers: [String] = [
         UTType.image, .fileURL, .pdf, .movie, .audiovisualContent, .audio, .archive, .data,
     ].map(\.identifier)
+
+    /// REQ-BOT-API-PHOTOS-ONLY-01: the media paste types `scope` advertises.
+    /// A photos-only chat takes images and file URLs (a file URL is staged
+    /// only if it resolves to a photo); a closed chat adds none.
+    public static func pasteMediaTypeIdentifiers(for scope: MediaAttachmentIntakeScope) -> [String] {
+        switch scope {
+        case .all: pasteMediaTypeIdentifiers
+        case .photosOnly: [UTType.image, .fileURL].map(\.identifier)
+        case .none: []
+        }
+    }
 
     public static func classify(typeIdentifiers: [String]) -> Classification {
         let types = typeIdentifiers.compactMap { UTType($0) }

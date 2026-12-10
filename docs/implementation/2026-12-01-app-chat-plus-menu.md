@@ -104,6 +104,41 @@ files too:
 - The owner also asked for the same `+` on desktop, where the composer
   still uses a paperclip. That needs a separate change in the desktop repo.
 
+## Photos only in Bot API app chats (10 Dec, REQ-BOT-API-PHOTOS-ONLY-01)
+
+Supersedes "App chats now take files too" above. The cloud Bot API host
+forwards only `m.image` (as `kind: 'photo'`) and drops `m.file`, `m.video` and
+`m.audio` without starting a turn, so an app chat must not offer what its app
+cannot read. One pure capability decides it for the `+`, drop and paste:
+
+- `ChatAttachmentCapability.resolve(kind:isConversation:appTransport:)`
+  (`ios/Sources/AtumChat/MediaPolicy.swift`) from the room kind, the company
+  conversation flag and `AppBotPresentation.transportMode`. No app slug is named.
+  - Company DM / group DM: scope `.none`, reason `ConversationCopy.attachments` (unchanged).
+  - Bot API app (`.botAPI`, e.g. Moon): scope `.photosOnly`. Photos stays enabled,
+    Files is greyed out (still drawn) under "This app can only read text and photos."
+  - Legacy-turn app, or an `.appBot` room whose app has not resolved yet (fail
+    closed): scope `.none`. Photos and Files are greyed out under "This app can
+    only read text messages."
+  - People, groups, assistants: scope `.all`, as before.
+- Drop: `hasAttachableItem(_:scope:)` lights the target in a photos-only chat for
+  photos and bare file URLs only, never for a typed PDF, movie, audio, archive, SVG
+  or generic data item.
+- Paste: `pasteMediaTypeIdentifiers(for:)` advertises only `public.image` and
+  `public.file-url` in a photos-only chat, and no media types in a closed one.
+- Staging (`ChatMediaComposerState.importItemProviders(_:acceptsMedia:scope:)`):
+  a typed non-photo is refused before any load. A bare file URL is resolved, and
+  the loader throws `notAPhoto` before the size check or disk copy when the file is
+  not a photo. Either way nothing is staged, and the refusal line shows the room's
+  reason (`MediaAttachmentRefusal.photosOnly`).
+- Words: `AppChatMediaPendingCopy` (`MediaDropPendingCopy.swift`), Neon-locked in
+  en, vi, ja, zh and zh-Hant. The pinned export is asked first
+  (`src.matrix.mobile-copy.mobileChatCopy.appMedia.*`); nothing is hand-edited
+  into `ios/Vendor/AtumDesign`.
+- Voice notes were already closed in every `.appBot` chat
+  (`LiveAppModel.voiceNoteDestination` returns nil for `.appBot`), so `m.audio`
+  never reaches a Bot API app from the composer.
+
 ## Live Moon behaviour expected
 
 On a linked Moon chat the `+` appears once the manifest is held (prefetched

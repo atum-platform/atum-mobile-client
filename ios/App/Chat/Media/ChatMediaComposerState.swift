@@ -69,19 +69,34 @@ final class ChatMediaComposerState {
 
     /// Returns whether the media action was claimed. Reserve synchronously so
     /// overlapping picker, paste and drop events see the occupied slots.
+    ///
+    /// REQ-BOT-API-PHOTOS-ONLY-01: `scope` is the room's capability. In a
+    /// photos-only chat a file that is not a photo is never staged: a typed
+    /// document is refused here, and a bare file URL is refused by the loader
+    /// once the file on disk turns out not to be a photo.
     @discardableResult
-    func importItemProviders(_ providers: [NSItemProvider], acceptsMedia: Bool = true) -> Bool {
-        guard acceptsMedia else { return false }
+    func importItemProviders(_ providers: [NSItemProvider], acceptsMedia: Bool = true,
+                             scope: MediaAttachmentIntakeScope = .all) -> Bool {
+        guard acceptsMedia, scope != .none else { return false }
+        var refusedFile = false
         let candidates: [(NSItemProvider, String, StagedChatAttachment.Hint)] = providers.compactMap { provider in
-            switch MediaAttachmentIntakePolicy.classify(typeIdentifiers: provider.registeredTypeIdentifiers) {
+            let classification = MediaAttachmentIntakePolicy.classify(typeIdentifiers: provider.registeredTypeIdentifiers)
+            guard scope.admits(classification) else {
+                if case .file = classification { refusedFile = true }
+                return nil
+            }
+            return switch classification {
             case let .photo(identifier): (provider, identifier, .photo)
             case let .file(identifier): (provider, identifier, .file)
             case .textOnly, .unsupported: nil
             }
         }
-        guard !candidates.isEmpty else { return false }
+        guard !candidates.isEmpty || refusedFile else { return false }
 
         beginSelection()
+        if refusedFile { show(.photosOnly) }
+        guard !candidates.isEmpty else { return true }
+        let admitsFiles = scope.admitsFiles
         let batch = MediaAttachmentIntakePolicy.planBatch(incomingCount: candidates.count, existingCount: items.count)
         if batch.refusal != nil { showTooMany() }
         let jobs = candidates.prefix(batch.admittedCount).compactMap {
@@ -91,14 +106,15 @@ final class ChatMediaComposerState {
             // SwiftUI DropDelegate.performDrop requires each NSItemProvider's
             // initial request to start synchronously before performDrop returns.
             let initial = ItemProviderAttachment.startInitialLoad(
-                provider, identifier: identifier, uploadLimit: uploadLimit
+                provider, identifier: identifier, uploadLimit: uploadLimit, admitsFiles: admitsFiles
             )
             return (id, provider, identifier, hint, initial)
         }
         if !jobs.isEmpty {
             Task {
                 for (id, provider, identifier, hint, initial) in jobs {
-                    await importItemProvider(provider, id: id, identifier: identifier, hint: hint, initial: initial)
+                    await importItemProvider(provider, id: id, identifier: identifier, hint: hint,
+                                             initial: initial, admitsFiles: admitsFiles)
                 }
             }
         }
@@ -106,7 +122,8 @@ final class ChatMediaComposerState {
     }
 
     private func importItemProvider(_ provider: NSItemProvider, id: String, identifier: String,
-                                    hint: StagedChatAttachment.Hint, initial: InitialItemProviderLoad) async {
+                                    hint: StagedChatAttachment.Hint, initial: InitialItemProviderLoad,
+                                    admitsFiles: Bool) async {
         do {
             let initialResult = try await initial.value()
             guard items.contains(where: { $0.id == id }) else {
@@ -122,6 +139,7 @@ final class ChatMediaComposerState {
                 )
             }
             defer { input.removeTemporaryFile() }
+            guard admitsFiles || input.isPhoto else { return fail(id: id, failure: .notAPhoto) }
             guard let index = items.firstIndex(where: { $0.id == id }) else { return }
             switch input {
             case let .photo(data, name, type):
@@ -204,6 +222,7 @@ final class ChatMediaComposerState {
         case .tooLargePhoto: .tooLargePhoto
         case .tooLargeFile: .tooLargeFile
         case .unreadable: .unreadable
+        case .notAPhoto: .photosOnly
         }
         if case .tooLargePhoto = next, let current = refusal, current.isTooLarge {
             show(.tooLargeSome(count: current.tooLargeCount + 1))
@@ -278,11 +297,16 @@ private enum ItemProviderAttachment: Sendable {
     case file(URL, String, UTType?)
     case fileData(Data, String?, UTType?)
 
+    var isPhoto: Bool {
+        if case .photo = self { return true }
+        return false
+    }
+
     /// Starts the provider's primary load synchronously on the caller's turn so
     /// cross-app `DropDelegate.performDrop(info:)` grants stay live.
     @MainActor
     static func startInitialLoad(_ provider: NSItemProvider, identifier: String,
-                                 uploadLimit: UInt64) -> InitialItemProviderLoad {
+                                 uploadLimit: UInt64, admitsFiles: Bool = true) -> InitialItemProviderLoad {
         let name = provider.suggestedName
         let type = UTType(identifier)
         if type?.conforms(to: .fileURL) == true {
@@ -294,7 +318,7 @@ private enum ItemProviderAttachment: Sendable {
                         }
                         guard error == nil, let url else { return nil }
                         return try copyReadableContents(of: url, name: name, declaredType: nil,
-                                                        uploadLimit: uploadLimit)
+                                                        uploadLimit: uploadLimit, admitsFiles: admitsFiles)
                     })
                 }
             }
@@ -306,7 +330,7 @@ private enum ItemProviderAttachment: Sendable {
                 finish(Result {
                     guard error == nil, let url else { return nil }
                     return try copyReadableContents(of: url, name: name, declaredType: type,
-                                                    uploadLimit: uploadLimit)
+                                                    uploadLimit: uploadLimit, admitsFiles: admitsFiles)
                 })
             }
         }
@@ -385,9 +409,10 @@ private enum ItemProviderAttachment: Sendable {
     }
 
     private static func copyReadableContents(of url: URL, name: String?, declaredType: UTType?,
-                                             uploadLimit: UInt64) throws -> Self? {
+                                             uploadLimit: UInt64, admitsFiles: Bool = true) throws -> Self? {
         do {
-            return try copyContents(of: url, name: name, declaredType: declaredType, uploadLimit: uploadLimit)
+            return try copyContents(of: url, name: name, declaredType: declaredType, uploadLimit: uploadLimit,
+                                    admitsFiles: admitsFiles)
         } catch let failure as AttachmentPreparationFailure where failure != .unreadable {
             throw failure
         } catch {
@@ -398,7 +423,7 @@ private enum ItemProviderAttachment: Sendable {
     // The provider owns the URL only until its callback returns. Copy bounded
     // photo bytes or take a private disk copy of a regular file during that callback.
     private static func copyContents(of url: URL, name: String?, declaredType: UTType?,
-                                     uploadLimit: UInt64) throws -> Self {
+                                     uploadLimit: UInt64, admitsFiles: Bool) throws -> Self {
         let secured = url.startAccessingSecurityScopedResource()
         defer { if secured { url.stopAccessingSecurityScopedResource() } }
         let info = try AttachmentPreparer.inspectFile(url)
@@ -418,6 +443,8 @@ private enum ItemProviderAttachment: Sendable {
             guard data.count == info.size else { throw AttachmentPreparationFailure.unreadable }
             return .photo(data, filename, type)
         }
+        // REQ-BOT-API-PHOTOS-ONLY-01: refuse before the size check or a copy.
+        guard admitsFiles else { throw AttachmentPreparationFailure.notAPhoto }
 
         try AttachmentPreparer.checkSize(info.size, uploadLimit: uploadLimit, tooLarge: .tooLargeFile)
         let manager = FileManager.default
@@ -441,7 +468,7 @@ private extension MediaAttachmentRefusal {
         switch self {
         case .tooMany: 3
         case .tooLargePhoto, .tooLargeFile, .tooLargeSome: 2
-        case .unreadable: 1
+        case .unreadable, .photosOnly: 1
         }
     }
     var isTooLarge: Bool {

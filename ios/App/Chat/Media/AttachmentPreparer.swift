@@ -9,6 +9,9 @@ enum AttachmentPreparationFailure: Error, Equatable, Sendable {
     case tooLargePhoto
     case tooLargeFile
     case unreadable
+    /// REQ-BOT-API-PHOTOS-ONLY-01: a dropped or pasted file that is not a
+    /// photo, in a chat that reads only text and photos.
+    case notAPhoto
 }
 
 /// One tile in the composer while its local bytes are being prepared.
