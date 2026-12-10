@@ -68,7 +68,7 @@ struct MessageBubbleRow: View {
         guard flat ? row.grouping.position?.startsRun ?? true : showsAvatar else { return nil }
         if row.item.isOwn {
             return ChatFace.menuSender(row.item, kind: kind, roomTitle: roomTitle,
-                                       roomFace: roomFace, members: members, ownName: theme?.copy.you ?? "")
+                                       roomFace: roomFace, members: members, ownName: theme?.copy.text(.you) ?? "")
         }
         var incoming = ChatFace.incoming(row.item, kind: kind, roomTitle: roomTitle,
                                          roomFace: roomFace, members: members)

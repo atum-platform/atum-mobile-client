@@ -2289,8 +2289,8 @@ private struct LiveChatHost: View {
             .task(id: model.privateCosTurnKey(roomID: roomID)) {
                 await model.refreshPrivateCosTurnPresentation(roomID: roomID)
             }
-            .task(id: "\(roomID)|\(model.presentationBotDMClaimReady)") {
-                guard model.presentationBotDMClaimReady else { return }
+            .task(id: "\(roomID)|\(model.presentationBotDMClaimScope ?? "")") {
+                guard model.presentationBotDMClaimScope != nil else { return }
                 let classification = model.companyWorkspace.roomClassification(roomID)
                 if RoomRootDestination.shouldCheckBotDMClaim(classification) {
                     await model.checkPresentationBotDMClaim(roomID: roomID)

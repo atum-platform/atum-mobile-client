@@ -418,7 +418,8 @@ struct ChatScreen: View {
             // for an inspector placed outside the stack (M1 follow-up).
             .atumSheet(isPresented: $infoPresented) {
                 if let info {
-                    ChatPanelHost(design: design, info: info, actions: panelActions,
+                    ChatPanelHost(design: design, info: neutralRoomFace ? info.withNeutralFace : info,
+                                  actions: panelActions,
                                   loadMatrixThumbnail: loadMatrixThumbnail,
                                   deskChat: panelActions.agentDesk == nil ? nil
                                       : AgentDeskChat(rows: store.snapshot.rows, media: mediaAccess)) {

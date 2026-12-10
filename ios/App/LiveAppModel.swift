@@ -12174,7 +12174,7 @@ final class LiveAppModel {
         _ = liveMatrix?.presentationBotDMClaimRevision
         return liveMatrix?.cachedPresentationBotDMClaim(roomID)
     }
-    var presentationBotDMClaimReady: Bool { liveMatrix != nil }
+    var presentationBotDMClaimScope: String? { liveMatrix?.presentationBotDMClaimScopeKey }
     func checkPresentationBotDMClaim(roomID: String) async {
         await liveMatrix?.checkPresentationBotDMClaim(roomID)
     }

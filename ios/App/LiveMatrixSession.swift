@@ -473,6 +473,7 @@ final class LiveMatrixSession {
     /// M1 (plan §3.1): presentation-only cache of the `io.atum.company_private_cos`
     /// marker for open rooms whose platform binding is absent or unavailable.
     @ObservationIgnored private var presentationBotDMClaims = [String: PersonalChatCompanyClaim]()
+    @ObservationIgnored private var presentationBotDMClaimEpoch: UInt64 = 0
     private(set) var presentationBotDMClaimRevision: UInt64 = 0
 
     init(runtime: MatrixLiveRuntime,
@@ -1797,13 +1798,23 @@ final class LiveMatrixSession {
         personalChatClaimChecks = PersonalChatClaimChecks()
     }
 
+    var presentationBotDMClaimScopeKey: String {
+        "\(ObjectIdentifier(self))|\(sessionEpoch)"
+    }
+
     func cachedPresentationBotDMClaim(_ roomID: String) -> PersonalChatCompanyClaim? {
-        if let cached = presentationBotDMClaims[roomID] { return cached }
+        if presentationBotDMClaimEpoch == sessionEpoch, let cached = presentationBotDMClaims[roomID] {
+            return cached
+        }
         let restore = personalChatClaimChecks.claim(roomID)
         return restore == .claimed || restore == .absent ? restore : nil
     }
 
     func checkPresentationBotDMClaim(_ roomID: String) async {
+        if presentationBotDMClaimEpoch != sessionEpoch {
+            presentationBotDMClaims.removeAll()
+            presentationBotDMClaimEpoch = sessionEpoch
+        }
         if let cached = cachedPresentationBotDMClaim(roomID), cached == .claimed || cached == .absent {
             if presentationBotDMClaims[roomID] != cached {
                 presentationBotDMClaims[roomID] = cached
@@ -1814,6 +1825,10 @@ final class LiveMatrixSession {
         let epoch = sessionEpoch
         let claim = await readPersonalChatCompanyClaim(roomID)
         guard sessionEpoch == epoch, claim == .claimed || claim == .absent else { return }
+        if presentationBotDMClaimEpoch != epoch {
+            presentationBotDMClaims.removeAll()
+            presentationBotDMClaimEpoch = epoch
+        }
         presentationBotDMClaims[roomID] = claim
         presentationBotDMClaimRevision &+= 1
     }

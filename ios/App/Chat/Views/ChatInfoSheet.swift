@@ -65,16 +65,32 @@ struct ChatInfoPresentation {
     let title: String
     let subtitle: String?
     let kind: Kind
-    let avatar: LiveProductAvatar?
-    let matrixAvatarURI: String?
-    let avatarSHA256: String?
-    let avatarCandidates: [LiveProductRemoteArt]
+    var avatar: LiveProductAvatar?
+    var matrixAvatarURI: String?
+    var avatarSHA256: String?
+    var avatarCandidates: [LiveProductRemoteArt]
     let accent: Color?
     let isPinned: Bool
     let isMuted: Bool
     let roomIsEncrypted: Bool
     let pinLimitReached: Bool
-    let members: [ChatInfoMember]
+    var members: [ChatInfoMember]
+
+    /// M1 (plan §3.1): neutral monogram presentation for an unverified bot-DM claim.
+    var withNeutralFace: ChatInfoPresentation {
+        var copy = self
+        copy.avatar = nil
+        copy.matrixAvatarURI = nil
+        copy.avatarSHA256 = nil
+        copy.avatarCandidates = []
+        copy.members = members.map { member in
+            guard !member.isCurrentUser else { return member }
+            return ChatInfoMember(userID: member.userID, name: member.name, matrixAvatarURI: nil,
+                                  isAssistant: member.isAssistant, isCurrentUser: member.isCurrentUser,
+                                  isApp: member.isApp)
+        }
+        return copy
+    }
     let actionFailureToken: UInt64
     /// Present only while this chat is a company channel: the company roster
     /// replaces the Matrix member list and the leave path lives here.
