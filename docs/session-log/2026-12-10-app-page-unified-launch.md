@@ -97,3 +97,7 @@ the seam between the two.
 
 - A device pass on the Mac mini: Moon `+` → Nhân Duyên shows Moon's light ground on frame
   1, `⋯` switches pages, and a chip or route button with `start_param` reaches the page.
+
+## 2026-12-10 — assembled for v1.0.14
+
+Merged `main@177dec2f` (v1.0.13, PR #178) into `feat/moon-app-chat-polish` with no conflicts and bumped `MARKETING_VERSION` to 1.0.14 (`ios/project.yml`, `project.pbxproj`). Ships together with `2026-12-10-bot-api-photos-only.md`. Local checks: plist lint, Swift 6 parse of changed files, `design_lint.py`, hygiene tests, `pre-push-public`.
