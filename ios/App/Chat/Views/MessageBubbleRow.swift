@@ -105,7 +105,9 @@ struct MessageBubbleRow: View {
     /// links in what `blocks` draws now (`RichTextDisclosure`, the text's
     /// own state): none in a closed section or a hidden spoiler.
     private func links(_ blocks: [MarkdownBlocks.Block]) -> [(text: String, url: URL)] {
-        guard !trailing || parsed != nil, case .message = row.item.kind else { return [] }
+        // Mine drawn plain (no HTML, or a search's paint) offers no link
+        // actions, so none from the cached parse can reach hidden content.
+        guard !trailing || rendersOwnRichText, case .message = row.item.kind else { return [] }
         let source = RichTextDisclosure.source(of: blocks)
         if source != 0 { return disclosure.links(in: blocks, source: source) }
         if let parsed { return parsed.links }

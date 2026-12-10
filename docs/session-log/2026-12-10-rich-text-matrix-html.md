@@ -194,3 +194,7 @@ assertion in `CompanyTurnProjectionTests.testSameRevisionCompanyInterimKeepsAcce
 | `python3 -m unittest tests.test_app_review_hygiene tests.test_ios_project_sources` | pass |
 | `bash scripts/pre-push-public $(git rev-parse origin/main) HEAD` | PASS |
 | App target build / AppTests / device | not run (no Xcode build on this host) |
+
+## Round 2 review follow-up (coordinator, 2026-12-10)
+
+Sol R2 verified round-1 P1s 1-4 FIXED; P1 5 remained for one path: my own rich message under in-chat search highlight is drawn as plain `body` with no blocks, and the VoiceOver link builder fell back to the cached parse links, exposing links inside closed details/unrevealed spoilers. Fix: an outgoing bubble that is not drawing its rich text (`rendersOwnRichText == false`, which includes a search paint) offers no link actions (`MessageBubbleRow.links`). Parse-checked; app target not built.
