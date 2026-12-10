@@ -283,4 +283,124 @@ final class S4S5StateTests: XCTestCase {
                       "DropDelegate.performDrop requires loadItem for fileURL to start synchronously")
         state.discardAll()
     }
+
+    // MARK: REQ-BOT-API-PHOTOS-ONLY-01
+
+    /// A photos-only chat (Bot API app) refuses a typed document without
+    /// staging it or starting a load, and a closed chat claims nothing.
+    @MainActor
+    func testPhotosOnlyRefusesATypedDocumentAndAClosedChatClaimsNothing() {
+        let pdf = NSItemProvider()
+        pdf.registerDataRepresentation(forTypeIdentifier: UTType.pdf.identifier, visibility: .all) { completion in
+            XCTFail("a refused document must not be loaded")
+            completion(Data("%PDF".utf8), nil)
+            return nil
+        }
+        let state = ChatMediaComposerState()
+        XCTAssertTrue(state.importItemProviders([pdf], acceptsMedia: true, scope: .photosOnly),
+                      "the refusal claims the paste")
+        XCTAssertTrue(state.items.isEmpty)
+        XCTAssertEqual(state.refusal, .photosOnly)
+        XCTAssertEqual(state.refusal?.pendingCopyKey, .readsTextAndPhotos)
+
+        let closed = ChatMediaComposerState()
+        XCTAssertFalse(closed.importItemProviders([pdf], acceptsMedia: true, scope: .none))
+        XCTAssertTrue(closed.items.isEmpty)
+        XCTAssertNil(closed.refusal)
+    }
+
+    /// A bare file URL in a photos-only chat is staged only if the file on
+    /// disk is a photo: a PDF behind the URL is removed with the refusal,
+    /// and a PNG is staged as a photo.
+    @MainActor
+    func testPhotosOnlyResolvesABareFileURLAndStagesOnlyAPhoto() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("photos-only-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        func fileURLProvider(_ url: URL) -> NSItemProvider {
+            let provider = NSItemProvider()
+            provider.registerItem(forTypeIdentifier: UTType.fileURL.identifier) { completion, _, _ in
+                completion?(url as NSURL, nil)
+            }
+            return provider
+        }
+        func settle(_ state: ChatMediaComposerState, until done: () -> Bool) async throws {
+            for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(25)) }
+        }
+
+        let pdfURL = directory.appendingPathComponent("report.pdf")
+        try Data("%PDF-1.4\n%%EOF\n".utf8).write(to: pdfURL)
+        let refused = ChatMediaComposerState()
+        XCTAssertTrue(refused.importItemProviders([fileURLProvider(pdfURL)], acceptsMedia: true, scope: .photosOnly))
+        try await settle(refused) { refused.items.isEmpty }
+        XCTAssertTrue(refused.items.isEmpty, "a PDF behind a file URL was staged in a photos-only chat")
+        XCTAssertEqual(refused.refusal, .photosOnly)
+
+        let pngURL = directory.appendingPathComponent("photo.png")
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { context in
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        try png.write(to: pngURL)
+        let staged = ChatMediaComposerState()
+        XCTAssertTrue(staged.importItemProviders([fileURLProvider(pngURL)], acceptsMedia: true, scope: .photosOnly))
+        try await settle(staged) { staged.canSend || staged.items.isEmpty }
+        XCTAssertEqual(staged.items.count, 1)
+        XCTAssertEqual(staged.items.first?.hint, .photo)
+        let stagedAttachment = try XCTUnwrap(staged.items.first?.outgoing)
+        if case .image = stagedAttachment.kind {
+            // expected
+        } else {
+            XCTFail("expected .image attachment, got \(stagedAttachment.kind)")
+        }
+        XCTAssertNil(staged.refusal)
+        staged.discardAll()
+    }
+
+    /// Sol R1 P1 #2: a PDF staged before catalog refresh reclassifies a room as
+    /// `.appBot` must be refused at send admission while preserving both the
+    /// draft text and the staged tray.
+    @MainActor
+    func testSendRefusesStagedUnsupportedMediaAfterRoomReclassificationAndPreservesDraft() {
+        let media = ChatMediaComposerState()
+        let pdf = OutgoingChatAttachment(id: "pdf-1", kind: .file, filePath: "/tmp/atum-test-report.pdf",
+                                         filename: "report.pdf", mimetype: "application/pdf", byteSize: 512)
+        let photo = OutgoingChatAttachment(id: "img-1", kind: .image(width: 4, height: 4, isAnimated: false),
+                                           filePath: "/tmp/atum-test-photo.png", filename: "photo.png",
+                                           mimetype: "image/png", byteSize: 256)
+        media.restore([pdf])
+        let info = ConversationRoomInfo(
+            roomID: "!room:example.test", title: "App",
+            context: RoomContext(kind: .person, ownUserID: "@me:example.test"),
+            knownNames: [:], catalogBotUserIDs: [], languageCode: "en",
+            roomIsEncrypted: true
+        )
+        let store = LiveConversationStore(info: info, draft: "Please read this", mediaComposer: media)
+
+        // Room reclassifies to Bot API app chat (.photosOnly): PDF send must be refused, draft & tray kept.
+        var capability = ChatAttachmentCapability(scope: .photosOnly, reason: .appReadsTextAndPhotos)
+        store.attachmentCapability = { capability }
+        store.updateRoomInfo(ConversationRoomInfo(
+            roomID: "!room:example.test", title: "App",
+            context: RoomContext(kind: .appBot, ownUserID: "@me:example.test",
+                                 agentUserIDs: ["@app:example.test"]),
+            knownNames: [:], catalogBotUserIDs: ["@app:example.test"], languageCode: "en",
+            roomIsEncrypted: true
+        ))
+        store.send()
+        XCTAssertEqual(store.draft, "Please read this")
+        XCTAssertEqual(media.items.map(\.id), ["pdf-1"])
+        XCTAssertEqual(media.refusal, .photosOnly)
+
+        // Room resolves as legacy-turn text-only (.none): even a photo must be refused, draft & tray kept.
+        media.discardAll()
+        media.restore([photo])
+        capability = ChatAttachmentCapability(scope: .none, reason: .appReadsTextOnly)
+        store.send()
+        XCTAssertEqual(store.draft, "Please read this")
+        XCTAssertEqual(media.items.map(\.id), ["img-1"])
+        XCTAssertEqual(media.refusal, .textOnly)
+    }
 }

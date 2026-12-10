@@ -96,19 +96,203 @@ final class MediaPolicyTests: XCTestCase {
     }
 
     /// Slice 2: a drop or paste closes exactly where the `+` offers no Photos
-    /// or Files: a closed-files room, a read-only room and a hidden composer.
-    /// App chats take media like every other kind (REQ-COMPOSER-UNIFIED-PLUS-01).
+    /// or Files: a room whose capability stages nothing, a read-only room and
+    /// a hidden composer. A photos-only room stays open (for photos).
     func testDropAndPasteAttachmentsCloseByThePlusButtonsRoomRules() {
         for kind in RoomKind.allCases {
-            XCTAssertFalse(MediaAttachmentIntakePolicy.attachmentsClosed(
-                kind: kind, hasClosedReason: false, isReadOnly: false, isComposerHidden: false), "\(kind)")
+            for scope: MediaAttachmentIntakeScope in [.all, .photosOnly] {
+                XCTAssertFalse(MediaAttachmentIntakePolicy.attachmentsClosed(
+                    kind: kind, scope: scope, isReadOnly: false, isComposerHidden: false), "\(kind) \(scope)")
+                XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
+                    kind: kind, scope: scope, isReadOnly: true, isComposerHidden: false))
+                XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
+                    kind: kind, scope: scope, isReadOnly: false, isComposerHidden: true))
+            }
             XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
-                kind: kind, hasClosedReason: true, isReadOnly: false, isComposerHidden: false))
-            XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
-                kind: kind, hasClosedReason: false, isReadOnly: true, isComposerHidden: false))
-            XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
-                kind: kind, hasClosedReason: false, isReadOnly: false, isComposerHidden: true))
+                kind: kind, scope: .none, isReadOnly: false, isComposerHidden: false))
         }
+    }
+
+    // MARK: REQ-BOT-API-PHOTOS-ONLY-01
+
+    /// The capability: a company conversation is closed for its own reason;
+    /// a Bot API app reads text and photos; a legacy-turn app, or an app chat
+    /// whose app has not resolved, reads text only (fail closed); people,
+    /// groups and assistants take photos and files.
+    func testAttachmentCapabilityResolvesByRoomAndAppTransport() {
+        XCTAssertEqual(ChatAttachmentCapability.resolve(kind: .appBot, isConversation: false, appTransport: .botAPI),
+                       ChatAttachmentCapability(scope: .photosOnly, reason: .appReadsTextAndPhotos))
+        XCTAssertEqual(ChatAttachmentCapability.resolve(kind: .appBot, isConversation: false, appTransport: .legacyTurn),
+                       ChatAttachmentCapability(scope: .none, reason: .appReadsTextOnly))
+        XCTAssertEqual(ChatAttachmentCapability.resolve(kind: .appBot, isConversation: false, appTransport: nil),
+                       ChatAttachmentCapability(scope: .none, reason: .appReadsTextOnly),
+                       "an unresolved app chat must fail closed")
+        for kind in RoomKind.allCases {
+            for transport: AppChatTransport? in [nil, .botAPI, .legacyTurn] {
+                XCTAssertEqual(ChatAttachmentCapability.resolve(kind: kind, isConversation: true, appTransport: transport),
+                               ChatAttachmentCapability(scope: .none, reason: .conversation), "\(kind)")
+            }
+        }
+        for kind: RoomKind in [.person, .group, .assistant] {
+            XCTAssertEqual(ChatAttachmentCapability.resolve(kind: kind, isConversation: false, appTransport: nil),
+                           .all, "\(kind)")
+        }
+        // Resolved app metadata alone marks an app chat, whatever the kind says.
+        XCTAssertEqual(ChatAttachmentCapability.resolve(kind: .person, isConversation: false, appTransport: .legacyTurn).scope,
+                       MediaAttachmentIntakeScope.none)
+        XCTAssertEqual(ChatAttachmentCapability.resolve(kind: .person, isConversation: false, appTransport: .botAPI).scope,
+                       .photosOnly)
+    }
+
+    /// The `+`'s two choices per scope: everything open, Files greyed out,
+    /// or both greyed out.
+    func testIntakeScopeOpensPhotosAndFilesByCapability() {
+        XCTAssertTrue(MediaAttachmentIntakeScope.all.admitsPhotos)
+        XCTAssertTrue(MediaAttachmentIntakeScope.all.admitsFiles)
+        XCTAssertTrue(MediaAttachmentIntakeScope.photosOnly.admitsPhotos)
+        XCTAssertFalse(MediaAttachmentIntakeScope.photosOnly.admitsFiles)
+        XCTAssertFalse(MediaAttachmentIntakeScope.none.admitsPhotos)
+        XCTAssertFalse(MediaAttachmentIntakeScope.none.admitsFiles)
+    }
+
+    /// A photos-only chat lights the drop target for photos and bare file
+    /// URLs (resolved on load), never for a PDF, movie, audio, archive or
+    /// generic file; a closed chat lights for nothing.
+    func testDropTargetFollowsTheIntakeScope() {
+        let photo = [[UTType.png.identifier]]
+        let heic = [[UTType.heic.identifier, UTType.fileURL.identifier]]
+        let bareFileURL = [[UTType.fileURL.identifier]]
+        let refused: [[[String]]] = [
+            [[UTType.pdf.identifier]],
+            [[UTType.pdf.identifier, UTType.fileURL.identifier]],
+            [[UTType.mpeg4Movie.identifier]],
+            [[UTType.quickTimeMovie.identifier, UTType.fileURL.identifier]],
+            [[UTType.mp3.identifier]],
+            [[UTType.audio.identifier]],
+            [[UTType.zip.identifier]],
+            [[UTType.data.identifier]],
+            [[UTType.svg.identifier]],
+            [[UTType.plainText.identifier]],
+        ]
+        for items in [photo, heic, bareFileURL] {
+            XCTAssertTrue(MediaAttachmentIntakePolicy.hasAttachableItem(items, scope: .all), "\(items)")
+            XCTAssertTrue(MediaAttachmentIntakePolicy.hasAttachableItem(items, scope: .photosOnly), "\(items)")
+            XCTAssertFalse(MediaAttachmentIntakePolicy.hasAttachableItem(items, scope: .none), "\(items)")
+        }
+        for items in refused {
+            XCTAssertFalse(MediaAttachmentIntakePolicy.hasAttachableItem(items, scope: .photosOnly), "\(items)")
+            XCTAssertFalse(MediaAttachmentIntakePolicy.hasAttachableItem(items, scope: .none), "\(items)")
+        }
+        XCTAssertTrue(MediaAttachmentIntakePolicy.hasAttachableItem([[UTType.pdf.identifier]], scope: .all))
+        XCTAssertTrue(MediaAttachmentIntakePolicy.hasAttachableItem(
+            [[UTType.pdf.identifier], [UTType.jpeg.identifier]], scope: .photosOnly),
+                      "a mixed drag lights for its photo")
+    }
+
+    /// `admits` per classification: a photos-only chat admits photos and a
+    /// bare file URL (to resolve), and refuses every typed document.
+    func testIntakeScopeAdmitsClassifications() {
+        let photo = MediaAttachmentIntakePolicy.Classification.photo(typeIdentifier: UTType.png.identifier)
+        let fileURL = MediaAttachmentIntakePolicy.Classification.file(typeIdentifier: UTType.fileURL.identifier)
+        let documents: [MediaAttachmentIntakePolicy.Classification] = [UTType.pdf, .mpeg4Movie, .mp3, .zip, .data]
+            .map { .file(typeIdentifier: $0.identifier) }
+        XCTAssertTrue(MediaAttachmentIntakeScope.photosOnly.admits(photo))
+        XCTAssertTrue(MediaAttachmentIntakeScope.photosOnly.admits(fileURL))
+        for document in documents {
+            XCTAssertFalse(MediaAttachmentIntakeScope.photosOnly.admits(document), "\(document)")
+            XCTAssertTrue(MediaAttachmentIntakeScope.all.admits(document), "\(document)")
+            XCTAssertFalse(MediaAttachmentIntakeScope.none.admits(document), "\(document)")
+        }
+        XCTAssertFalse(MediaAttachmentIntakeScope.none.admits(photo))
+        XCTAssertFalse(MediaAttachmentIntakeScope.none.admits(fileURL))
+        for scope: MediaAttachmentIntakeScope in [.all, .photosOnly, .none] {
+            XCTAssertFalse(scope.admits(.textOnly))
+            XCTAssertFalse(scope.admits(.unsupported))
+        }
+        // A file URL that resolves to a non-photo is a file; the loader refuses it.
+        XCTAssertEqual(MediaAttachmentIntakePolicy.classifyFileURL(contentType: .pdf, isRegularFile: true),
+                       .file(typeIdentifier: UTType.pdf.identifier))
+        XCTAssertEqual(MediaAttachmentIntakePolicy.classifyFileURL(contentType: .jpeg, isRegularFile: true),
+                       .photo(typeIdentifier: UTType.jpeg.identifier))
+    }
+
+    /// A photos-only chat's field advertises only images and file URLs for
+    /// media; a closed chat advertises none; every chat keeps text paste.
+    func testPasteTypesFollowTheIntakeScope() {
+        XCTAssertEqual(MediaAttachmentIntakePolicy.pasteMediaTypeIdentifiers(for: .all),
+                       MediaAttachmentIntakePolicy.pasteMediaTypeIdentifiers)
+        XCTAssertEqual(MediaAttachmentIntakePolicy.pasteMediaTypeIdentifiers(for: .photosOnly),
+                       [UTType.image.identifier, UTType.fileURL.identifier])
+        XCTAssertEqual(MediaAttachmentIntakePolicy.pasteMediaTypeIdentifiers(for: .none), [])
+        let photosOnly = Set(MediaAttachmentIntakePolicy.pasteMediaTypeIdentifiers(for: .photosOnly))
+        for type: UTType in [.pdf, .movie, .audiovisualContent, .audio, .archive, .data] {
+            XCTAssertFalse(photosOnly.contains(type.identifier), type.identifier)
+        }
+    }
+
+    /// The photos-only and text-only refusals draw the app chat's own reason.
+    func testPhotosOnlyRefusalDrawsThePendingReason() {
+        XCTAssertEqual(MediaAttachmentRefusal.photosOnly.pendingCopyKey, .readsTextAndPhotos)
+        XCTAssertEqual(MediaAttachmentRefusal.textOnly.pendingCopyKey, .readsTextOnly)
+        XCTAssertNil(MediaAttachmentRefusal.conversationClosed.pendingCopyKey)
+        XCTAssertNil(MediaAttachmentRefusal.photosOnly.numberArgument)
+        XCTAssertNil(MediaAttachmentRefusal.textOnly.numberArgument)
+        XCTAssertNil(MediaAttachmentRefusal.conversationClosed.numberArgument)
+        for refusal: MediaAttachmentRefusal in [.tooMany(limit: 10), .tooLargePhoto, .tooLargeFile,
+                                                .tooLargeSome(count: 2), .unreadable, .conversationClosed] {
+            XCTAssertNil(refusal.pendingCopyKey, "\(refusal)")
+        }
+    }
+
+    /// Send-time capability enforcement rejects unsupported prepared attachments
+    /// after room reclassification (e.g., PDF staged before `.appBot` resolved).
+    func testSendRefusalEnforcesCapabilityOverPreparedAttachments() {
+        let photo = OutgoingChatAttachment(id: "img", kind: .image(width: 4, height: 4, isAnimated: false),
+                                           filePath: "/tmp/p.png", filename: "p.png", mimetype: "image/png",
+                                           byteSize: 64)
+        let pdf = OutgoingChatAttachment(id: "pdf", kind: .file, filePath: "/tmp/r.pdf",
+                                         filename: "r.pdf", mimetype: "application/pdf", byteSize: 128)
+
+        XCTAssertNil(ChatAttachmentCapability.all.sendRefusal(for: [photo, pdf]))
+
+        let photosOnly = ChatAttachmentCapability(scope: .photosOnly, reason: .appReadsTextAndPhotos)
+        XCTAssertNil(photosOnly.sendRefusal(for: [photo]))
+        XCTAssertEqual(photosOnly.sendRefusal(for: [pdf]), .photosOnly)
+        XCTAssertEqual(photosOnly.sendRefusal(for: [photo, pdf]), .photosOnly)
+
+        let textOnly = ChatAttachmentCapability(scope: .none, reason: .appReadsTextOnly)
+        XCTAssertEqual(textOnly.sendRefusal(for: [photo]), .textOnly)
+        XCTAssertEqual(textOnly.sendRefusal(for: [pdf]), .textOnly)
+
+        let conversation = ChatAttachmentCapability(scope: .none, reason: .conversation)
+        XCTAssertEqual(conversation.sendRefusal(for: [photo]), .conversationClosed)
+        XCTAssertEqual(conversation.sendRefusal(for: [pdf]), .conversationClosed)
+    }
+
+    /// The Neon-locked words, verbatim, in every pinned locale.
+    func testAppChatMediaPendingCopyIsVerbatimInEveryPinnedLocale() {
+        XCTAssertEqual(Set(AppChatMediaPendingCopy.locales), ["en", "vi", "ja", "zh", "zh-Hant"])
+        let expected: [String: [AppChatMediaPendingCopy.Key: String]] = [
+            "en": [.readsTextAndPhotos: "This app can only read text and photos.",
+                   .readsTextOnly: "This app can only read text messages."],
+            "vi": [.readsTextAndPhotos: "Ứng dụng này chỉ đọc được tin nhắn văn bản và ảnh.",
+                   .readsTextOnly: "Ứng dụng này chỉ đọc được tin nhắn văn bản."],
+            "ja": [.readsTextAndPhotos: "このアプリはテキストと写真のみ読み取れます。",
+                   .readsTextOnly: "このアプリはテキストメッセージのみ読み取れます。"],
+            "zh": [.readsTextAndPhotos: "此应用仅支持阅读文字和照片。",
+                   .readsTextOnly: "此应用仅支持阅读文字消息。"],
+            "zh-Hant": [.readsTextAndPhotos: "此應用程式僅支援閱讀文字與照片。",
+                        .readsTextOnly: "此應用程式僅支援閱讀文字訊息。"],
+        ]
+        for locale in AppChatMediaPendingCopy.locales {
+            for key in AppChatMediaPendingCopy.Key.allCases {
+                XCTAssertEqual(AppChatMediaPendingCopy.text(key, locale: locale), expected[locale]?[key],
+                               "\(locale) \(key)")
+            }
+        }
+        XCTAssertEqual(AppChatMediaPendingCopy.text(.readsTextOnly, locale: "zh_TW"), expected["zh-Hant"]?[.readsTextOnly])
+        XCTAssertEqual(AppChatMediaPendingCopy.text(.readsTextAndPhotos, locale: "fr"),
+                       expected["en"]?[.readsTextAndPhotos])
     }
 
     /// Slice 2: the drop target lights for a drag with one attachable item,

@@ -208,7 +208,6 @@ final class LiveAppModel {
     private(set) var appOnboarding: AppOnboardingPresentation?
     private(set) var appOnboardingReadyRoomID: String?
     private(set) var appContentPage: AppContentPage?
-    private(set) var appRouteFailed = false
     /// The open chat's avatar, from the row it was opened from (Home's
     /// identity: the eclipse, a photo, a catalog avatar).
     private(set) var conversationAvatar: LiveProductAvatar?
@@ -4454,6 +4453,19 @@ final class LiveAppModel {
         return appBotPresentation(app)
     }
 
+    func chatAttachmentCapability(roomID: String, kind: RoomKind) -> ChatAttachmentCapability {
+        let transport: AppChatTransport? = switch appBotPresentation(roomID: roomID)?.transportMode {
+        case .botAPI: .botAPI
+        case .legacyTurn: .legacyTurn
+        case nil: nil
+        }
+        return ChatAttachmentCapability.resolve(
+            kind: kind,
+            isConversation: conversationChat(roomID: roomID) != nil,
+            appTransport: transport
+        )
+    }
+
     func appBotCatalogPresentation() -> AppBotCatalogPresentation {
         var byUserID = [String: AppBotPresentation]()
         var roomsBySlug = [String: String]()
@@ -4901,50 +4913,47 @@ final class LiveAppModel {
         return appOnboardingReadyRoomID
     }
 
-    func openAppRoute(_ requested: AppBotPresentation, routeID: String) -> Bool {
-        openAppRoute(requested, routeID: routeID, startParam: nil)
-    }
-
+    /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: a route opened from the chat (the
+    /// composer's `+`, a chip, a Bot API route button, a notice) opens in the
+    /// side panel's browser sheet: presented at once, minting its own fresh
+    /// signed launch, on the app's panel look, with the app's `⋯` pages and
+    /// Stage A4-S2I container reuse. The gate is the composer route's
+    /// (`AppPanelPagesPolicy.opensChatRoute`: accepted consent, linked,
+    /// launchable manifest, a declared session route, never commerce or the
+    /// purchase route, `AppOnboardingPolicy.allowsLaunch`), checked here and
+    /// again on every mint. Nil when it cannot open here.
+    ///
     /// `startParam` (a Bot API 1.2 route button's) is appended to the
-    /// validated signed launch URL as `#atum_start_param=…`: a fragment, so
+    /// validated signed launch URL as `#atum_start_param=…` by the sheet, for
+    /// this route's launches only (`AppContentStartParamScope`): a fragment, so
     /// it never reaches a server, never alters the signed query and never
-    /// travels to another origin.
-    func openAppRoute(_ requested: AppBotPresentation, routeID: String, startParam: String?) -> Bool {
-        guard let client = domainClient,
+    /// travels to another origin or another route.
+    func appRoutePage(_ requested: AppBotPresentation, routeID: String,
+                      startParam: String?) -> AppBotPageRequest? {
+        guard domainClient != nil,
               let descriptor = appsRead.value?.apps.first(where: {
                   $0.appID.rawValue == requested.appID && $0.app == requested.slug
-              }), descriptor.bot?.consent == .accepted, descriptor.link.state == .linked,
-              let workspace = appWorkspaceReads.workspace(for: descriptor), workspace.supportsLaunch,
-              workspace.routes.contains(where: {
-                  $0.id == routeID && $0.session == .required
-              }), routeID != descriptor.bot?.purchaseRouteID,
-              AppOnboardingPolicy.allowsLaunch(slug: descriptor.app, routeID: routeID),
-              let request = try? AppLaunchRequest(appVersionID: descriptor.appVersionID,
-                                                  routeID: routeID),
-              case .signedIn = stage else { return false }
-        let generation = appAccountGeneration
+              }),
+              AppPanelPagesPolicy.opensChatRoute(routeID, workspace: appWorkspaceReads.workspace(for: descriptor),
+                                                 app: descriptor),
+              (try? AppLaunchRequest(appVersionID: descriptor.appVersionID, routeID: routeID)) != nil,
+              case .signedIn = stage,
+              // The sheet mints only under a live container authority (ready,
+              // linked, consented): without one the caller falls back now
+              // instead of presenting a sheet that can only fail.
+              appContentAuthority(slug: descriptor.app) != nil else { return nil }
         // The signed launch belongs to the chat that asked: a slow response
-        // never opens (or fails) over the next conversation.
-        let originRoomID = conversation?.roomID
-        appRouteFailed = false
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let response = try await client.launchApp(slug: descriptor.app, value: request)
-                guard self.domainClient === client, self.appAccountGeneration == generation,
-                      case .signedIn = self.stage, self.conversation?.roomID == originRoomID else { return }
-                guard let target = BotAPIRichMessage.launchURL(response.launchURL, startParam: startParam) else {
-                    self.appRouteFailed = true
-                    return
-                }
-                self.appContentPage = AppContentPage(url: target)
-            } catch {
-                guard self.domainClient === client, self.appAccountGeneration == generation,
-                      self.conversation?.roomID == originRoomID else { return }
-                self.appRouteFailed = true
-            }
+        // never opens over the next conversation.
+        let actions = appPanelActions(descriptor: descriptor, roomID: conversation?.roomID,
+                                      chatRouteID: routeID)
+        let appID = descriptor.appID
+        let slug = descriptor.app
+        return AppBotPageRequest(routeID: routeID, startParam: startParam, actions: actions) { [weak self] appearance in
+            guard let self, case .signedIn = self.stage,
+                  let app = self.appsRead.value?.apps.first(where: { $0.appID == appID && $0.app == slug })
+            else { return nil }
+            return LookResolver.appPanel(pack: self.appWorkspaceReads.look(for: app), appearance: appearance)
         }
-        return true
     }
 
     // MARK: Bot API 1.3 composer chips (`atum.chat-chips/1`)
@@ -4995,7 +5004,7 @@ final class LiveAppModel {
 
     /// The open app chat's chips context: its scope, its catalog bot, its
     /// starter chips, and the routes a chip may open, which are exactly the
-    /// routes `openAppRoute` launches (a linked app with accepted consent, a
+    /// routes `appRoutePage` opens (a linked app with accepted consent, a
     /// declared session route, no commerce or purchase route). Nil outside
     /// an app chat. The room's one-to-one and encryption checks are the
     /// store's (`AppBotChatChipsLifecycle`, `AppBotChatChipsPolicy`).
@@ -5111,7 +5120,17 @@ final class LiveAppModel {
     /// read when the panel opens, and each page's signed launch.
     func appPanelActions(roomID: String) -> AppPanelActions? {
         guard let descriptor = appDescriptor(roomID: roomID) else { return nil }
+        return appPanelActions(descriptor: descriptor, roomID: roomID)
+    }
+
+    /// The one set of page actions the side panel and a chat route's sheet
+    /// share (REQ-APP-PAGE-UNIFIED-LAUNCH-01). `chatRouteID` is the route a
+    /// chat opened, which launches behind the composer route's gate; every
+    /// other route (the `⋯` pages) behind the panel page's.
+    private func appPanelActions(descriptor: AppDescriptor, roomID: String?,
+                                 chatRouteID: String? = nil) -> AppPanelActions {
         let slug = descriptor.app
+        let appID = descriptor.appID
         return AppPanelActions(
             current: { [weak self] failed in
                 guard let self,
@@ -5124,7 +5143,8 @@ final class LiveAppModel {
             },
             refresh: { [weak self] in await self?.refreshAppWorkspace(slug: slug) ?? false },
             launch: { [weak self] routeID in
-                await self?.launchAppPage(slug: slug, routeID: routeID, roomID: roomID)
+                await self?.launchAppPage(slug: slug, appID: appID, routeID: routeID, roomID: roomID,
+                                          menuOnly: routeID != chatRouteID)
             },
             defaultPage: { [weak self] failed in
                 guard let self,
@@ -5202,13 +5222,17 @@ final class LiveAppModel {
 
     /// One panel page's signed launch URL, behind the same gate as the
     /// composer's route (`AppPanelPagesPolicy.opens`). Nil when it cannot open.
-    private func launchAppPage(slug: String, routeID: String, roomID: String) async -> URL? {
+    /// A chat-opened route (`menuOnly == false`) need not be a menu page; it
+    /// still needs every other gate, here and after the launch returns.
+    private func launchAppPage(slug: String, appID: AppCatalogID, routeID: String, roomID: String?,
+                               menuOnly: Bool = true) async -> URL? {
         guard let client = domainClient, case .signedIn = stage,
               let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
+              descriptor.appID == appID,
               AppPanelPagesPolicy.isReady(descriptor),
               let workspace = appWorkspaceReads.workspace(for: descriptor),
               let route = workspace.routes.first(where: { $0.id == routeID }),
-              route.placements.contains(.menu),
+              !menuOnly || route.placements.contains(.menu),
               AppPanelPagesPolicy.opens(route, workspace: workspace, app: descriptor),
               let request = try? AppLaunchRequest(appVersionID: descriptor.appVersionID,
                                                   routeID: routeID) else { return nil }
@@ -5231,7 +5255,7 @@ final class LiveAppModel {
                   AppPanelPagesPolicy.isReady(liveDescriptor),
                   let liveWorkspace = appWorkspaceReads.workspace(for: liveDescriptor),
                   let liveRoute = liveWorkspace.routes.first(where: { $0.id == routeID }),
-                  liveRoute.placements.contains(.menu),
+                  !menuOnly || liveRoute.placements.contains(.menu),
                   AppPanelPagesPolicy.opens(liveRoute, workspace: liveWorkspace, app: liveDescriptor),
                   appContentAuthority(slug: slug) == requestedAuthority else { return nil }
             return response.launchURL
@@ -5253,7 +5277,6 @@ final class LiveAppModel {
 
     func dismissAppContent() { appContentPage = nil }
     func openAppTerms(_ url: URL) { appContentPage = AppContentPage(url: url) }
-    func dismissAppRouteFailure() { appRouteFailed = false }
 
     private func startAppOnboarding(app: AppBotPresentation, descriptor: AppDescriptor, legalURL: URL,
                                     copy: AppOnboardingCopy,
@@ -6353,6 +6376,10 @@ final class LiveAppModel {
                                           turnStop: turnStopController(roomID: roomID, ownUserID: info.context.ownUserID),
                                           makeTyping: typingFactory(for: info))
         store.onUnsentAfterClose = unsentRestorer(for: roomID)
+        store.attachmentCapability = { [weak self, weak store] in
+            guard let self, let store else { return .all }
+            return self.chatAttachmentCapability(roomID: roomID, kind: store.kind)
+        }
         registerAIConsentFence(store, roomID: roomID)
         if let reply = unsentReplies.removeValue(forKey: roomID) {
             store.restoreUnsent(.init(text: "", replyToEventID: reply))
@@ -8747,7 +8774,6 @@ final class LiveAppModel {
         providerNoticeHistory.bind(account: nextInstallationID)
         appContentPage = nil
         appOnboardingReadyRoomID = nil
-        appRouteFailed = false
         appAccountGeneration &+= 1
         appBotChatChips.beginAccount(appAccountGeneration)
         appAccountInstallationID = nextInstallationID

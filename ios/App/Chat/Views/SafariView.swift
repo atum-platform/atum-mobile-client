@@ -151,6 +151,10 @@ struct AppContentLaunch: Sendable {
     /// visible container only while this is unchanged; it is re-read when
     /// each mint completes.
     var authority: @MainActor () -> AppContentContainerAuthority? = { nil }
+    /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: a Bot API route button's `start_param`,
+    /// carried as `#atum_start_param=…` on `routeID`'s launches (first and
+    /// Retry) only, never onto a `⋯` switch (`AppContentStartParamScope`).
+    var startParam: String? = nil
 }
 
 /// Stage A4-S2I: the mounted `WKWebView`'s SwiftUI identity. It changes only
@@ -199,6 +203,8 @@ private final class AppContentBrowserSession {
     /// authority changes before the first container is mounted, and rechecked
     /// on mint completion).
     @ObservationIgnored private var pendingMintAuthority: AppContentContainerAuthority?
+    /// The opening route's `start_param`, dropped on the first `⋯` switch.
+    @ObservationIgnored private var startParamScope = AppContentStartParamScope(startParam: nil)
     @ObservationIgnored private var started = false
     @ObservationIgnored private var loggedInitialHold = false
     /// Stage A4-S2I: privacy-safe timing/memory/crash/idle telemetry.
@@ -222,6 +228,7 @@ private final class AppContentBrowserSession {
         initialURL = nil
         allowsDirectReturn = false
         routeID = launch.routeID
+        startParamScope = AppContentStartParamScope(startParam: launch.startParam)
         policy = nil
         load = .minting()
     }
@@ -351,7 +358,10 @@ private final class AppContentBrowserSession {
     /// is created (`coldCreate`).
     func relaunch(routeID newRouteID: String? = nil) {
         guard !isClosed, !isDismissing, launch != nil else { return }
-        if let newRouteID { routeID = newRouteID }
+        if let newRouteID {
+            startParamScope.noteRouteSwitch(from: routeID, to: newRouteID)
+            routeID = newRouteID
+        }
         telemetry.noteInteraction(nowMs: telemetrySink.now())
         beginLaunchIntent()
     }
@@ -706,7 +716,8 @@ private final class AppContentBrowserSession {
 
     private func finishMint(url: URL?, intent: Int, requestedAuthority: AppContentContainerAuthority) {
         pendingMintAuthority = nil
-        guard let url else {
+        // A route button's `start_param` rides the opening route only.
+        guard let url = url.flatMap(startParamScope.target(for:)) else {
             teardownContainer(.failed(.launchUnavailable))
             resetChrome()
             load.mintFinished(generation: intent, launched: false)

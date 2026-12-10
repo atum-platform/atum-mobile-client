@@ -326,6 +326,8 @@ final class ComposerUITests: WS3UITestCase {
     /// names (the synthetic manifest places Readings and Match, and Top up,
     /// which the phone keeps off). REQ-COMPOSER-UNIFIED-PLUS-01: Photos and
     /// Files follow the app's actions, in their own section below them.
+    /// REQ-BOT-API-PHOTOS-ONLY-01: the scripted Moon is a legacy-turn app,
+    /// which reads text only, so both are drawn greyed out, never hidden.
     @MainActor
     func testAppChatPlusMenuListsTheManifestActionsInOrder() {
         let app = launchChat(.botMoonNotice, extra: [AtumLaunchArguments.scriptedAppPanelFlag, "pages"])
@@ -343,6 +345,8 @@ final class ComposerUITests: WS3UITestCase {
         let files = element(app, "chat.attach.files")
         XCTAssertTrue(photos.exists, "an app chat with actions does not offer Photos")
         XCTAssertTrue(files.exists, "an app chat with actions does not offer Files")
+        XCTAssertFalse(photos.isEnabled, "a legacy-turn app chat takes photos")
+        XCTAssertFalse(files.isEnabled, "a legacy-turn app chat takes files")
         XCTAssertLessThan(match.frame.minY, photos.frame.minY, "Photos is not below the app's actions")
         XCTAssertLessThan(photos.frame.minY, files.frame.minY, "Photos is not above Files")
     }
@@ -350,6 +354,7 @@ final class ComposerUITests: WS3UITestCase {
     /// REQ-COMPOSER-UNIFIED-PLUS-01: an app chat whose app places no route in
     /// the composer (the Skinexa case) still has the + and its menu offers
     /// Photos and Files alone, with no app-action entries.
+    /// REQ-BOT-API-PHOTOS-ONLY-01: greyed out (legacy-turn), never hidden.
     @MainActor
     func testAppChatWithoutActionsStillHasAPlusWithPhotosAndFiles() {
         let app = launchChat(.botMoonNotice)
@@ -360,6 +365,8 @@ final class ComposerUITests: WS3UITestCase {
         let files = element(app, "chat.attach.files")
         XCTAssertTrue(photos.waitForExistence(timeout: Self.waitSeconds), "the + menu did not open")
         XCTAssertTrue(files.exists)
+        XCTAssertFalse(photos.isEnabled, "a legacy-turn app chat takes photos")
+        XCTAssertFalse(files.isEnabled, "a legacy-turn app chat takes files")
         XCTAssertLessThan(photos.frame.minY, files.frame.minY, "Photos is not above Files")
         XCTAssertFalse(app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.attach.app.")).firstMatch.exists,

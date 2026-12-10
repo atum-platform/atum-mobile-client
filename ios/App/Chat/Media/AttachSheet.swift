@@ -12,8 +12,11 @@ import SwiftUI
 ///   Nothing here names an app: every row comes from the manifest.
 /// - Section B, in every chat (REQ-COMPOSER-UNIFIED-PLUS-01, app chats
 ///   included, below a divider when Section A is drawn): Photos (the system photo picker)
-///   and Files (the file importer). Both are disabled when the tray is full
-///   or attachments are closed; a closed chat's reason heads the section.
+///   and Files (the file importer). Both are disabled when the tray is full.
+///   The room's capability (REQ-BOT-API-PHOTOS-ONLY-01) greys out what it
+///   cannot stage and never hides it: a Bot API app chat greys out Files, a
+///   closed chat (company DM, legacy-turn or unresolved app) greys out both,
+///   and the reason heads the section.
 ///   The board's Drive and Website destinations need phone flows that do
 ///   not exist yet (spec F8), so they are not drawn.
 ///
@@ -33,7 +36,10 @@ struct AttachMenuContent: View {
 
     let design: LiveDesign
     let appActions: [AppAction]
-    let closedReason: String?
+    /// What the room stages (`ChatAttachmentCapability.scope`).
+    let scope: MediaAttachmentIntakeScope
+    /// Why some choices are greyed out, in the app language; nil for none.
+    let reason: String?
     /// `ComposerRules.addMenuOffersFiles`: true for every chat kind today.
     let offersFiles: Bool
     let isFull: Bool
@@ -61,17 +67,17 @@ struct AttachMenuContent: View {
                     Label(ChatCopy.text(design, ChatCopy.Key.photo),
                           image: design.symbol(AtumGlyph.photo.rawValue))
                 }
-                .disabled(isFull || closedReason != nil)
+                .disabled(isFull || !scope.admitsPhotos)
                 .accessibilityIdentifier("chat.attach.photos")
                 Button(action: openFiles) {
                     Label(design.text("desktop.atum.workspace.launcherFiles"),
                           image: design.symbol(AtumGlyph.folder.rawValue))
                 }
-                .disabled(isFull || closedReason != nil)
+                .disabled(isFull || !scope.admitsFiles)
                 .accessibilityIdentifier("chat.attach.files")
             } header: {
-                if let closedReason {
-                    Text(verbatim: closedReason)
+                if let reason {
+                    Text(verbatim: reason)
                 }
             }
         }

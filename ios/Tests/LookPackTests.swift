@@ -189,6 +189,33 @@ final class LookPackTests: XCTestCase {
         XCTAssertNil(try LookFixtures.decode(LookPack.self, raw).panel?.pageBase)
     }
 
+    /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: a page opened from the chat stands on
+    /// the target app's panel page base (Moon's light ground) in either
+    /// window appearance, exactly as from the side panel; only an app without
+    /// a pack falls back to Atum's ground (no page base).
+    func testChatOpenedAppPageTakesTheTargetAppsPageBase() throws {
+        var raw = try LookFixtures.object()
+        let ground = LookFixtures.ground(base: "#F4EFE6", tone: "light", layers: [])
+        raw["panel"] = ["chrome": LookFixtures.backgrounds(light: ground),
+                        "page_base": ["light": "#F7F6F2", "dark": NSNull()]]
+        let pack = try LookFixtures.decode(LookPack.self, raw)
+        for appearance in [LookAppearance.light, .dark] {
+            let look = LookResolver.appPanel(pack: pack, appearance: appearance)
+            XCTAssertEqual(look.pageBase, "#F7F6F2", "\(appearance)")
+            XCTAssertEqual(look.pageTone, .light, "\(appearance)")
+            XCTAssertEqual(look.ground?.tone, .light, "\(appearance)")
+        }
+        // Without a declared page base, a light ground is the page base.
+        raw["panel"] = ["chrome": LookFixtures.backgrounds(light: ground)]
+        let derived = LookResolver.appPanel(pack: try LookFixtures.decode(LookPack.self, raw), appearance: .dark)
+        XCTAssertEqual(derived.pageBase, "#F4EFE6")
+        XCTAssertEqual(derived.pageTone, .light)
+        // No pack: no page base, so the sheet keeps Atum's own ground.
+        let none = LookResolver.appPanel(pack: nil, appearance: .dark)
+        XCTAssertNil(none.pageBase)
+        XCTAssertNil(none.ground)
+    }
+
     func testExactIdentityBubblesWithBorrowedGroundAndWhenArtIsDisabled() throws {
         let moon = try LookFixtures.decode(LookPack.self, LookFixtures.object())
         var borrowedRaw = try LookFixtures.object()
