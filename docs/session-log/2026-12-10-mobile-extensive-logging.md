@@ -25,9 +25,10 @@ the hang, its main-thread stack, and what the person was doing just before.
 | Tags: `app.version`, `app.build`, `device.family`, `device.model`, `os.version`, `locale`, `screen` | `DiagnosticTags` | On every event |
 
 Everything goes through the existing consent switch (Settings › Account › "Share crash reports",
-default ON). Turning it off revokes that run's gate, cancels every upload, closes Sentry and
-deletes everything it stored (Round 2 below). MetricKit and release-health sessions are off
-(Round 2).
+default ON). Turning it off revokes that run's gate, which also fails every request to Sentry at
+its start, closes Sentry and moves it to a new cache generation. The old one is deleted at the
+next launch, and Sentry does not restart in that process (Round 3 below). MetricKit and
+release-health sessions are off (Round 2).
 
 ## Sentry options (sentry-cocoa **9.31.0**, pinned in `ios/project.yml`)
 
@@ -45,9 +46,9 @@ Checked against the SDK source at that tag (`Sources/Swift/Options.swift`,
 | `enableWatchdogTerminationTracking` | `true` | Needs the crash handler (on). |
 | `enableMetricKit` | `false` (Round 2) | Deferred: a diagnostic recorded during an opt-out could arrive after an opt-in. |
 | `enableAutoSessionTracking` | `false` (Round 2) | Release-health sessions carry the SDK's persistent installation ID. |
-| `urlSession` | app-owned `DiagnosticUploadSession` (Round 2) | Opt-out cancels every upload, including `close()`'s flush. |
-| `cacheDirectoryPath` | `Caches/AtumDiagnostics/sentry-v2` (Round 2) | App-owned, versioned store that opt-out deletes. |
-| `shutdownTimeInterval` | `0` (Round 2) | `close()` does not block the main thread on a flush the closed session cancels. |
+| `urlSession` | `DiagnosticEgress.makeSession()` (Round 3) | `DiagnosticEgressProtocol` fails every request to the DSN host once the run's gate is revoked, including `close()`'s flush. |
+| `cacheDirectoryPath` | `Caches/AtumDiagnostics/sentry-v2-g<N>` (Round 3) | App-owned; a new generation on every opt-out, and others are deleted before the next start. |
+| `shutdownTimeInterval` | `0` (Round 2) | `close()` does not block the main thread on a flush the revoked gate fails. |
 | `attachStacktrace` | `true` | Hang events take stacks from the thread inspector regardless; this adds the current thread's stack to any captured message. Frames are scrubbed to file names. |
 | `enableAutoBreadcrumbTracking` | `true` | App lifecycle (`app.lifecycle`), memory warnings (`device.event` `LOW_MEMORY`) and connectivity. UI/touch breadcrumbs need swizzling, which stays off, and the allow-list drops any other automatic crumb (battery, orientation, time-zone, keyboard). |
 | `maxBreadcrumbs` | `100` | Cap. |
@@ -167,7 +168,8 @@ The coordinator removed the DSN from the v1.0.15 build until this round lands, b
 scrubber and session gaps also exist on `main`.
 
 1. **Opt-out could still upload queued reports.** `SentryClient.close` flushes cached envelopes
-   through the transport. Fixes:
+   through the transport. Round 2's fix is **superseded by Round 3** (the task-cancel approach
+   below raced and could crash). Kept here for the record:
    - `options.urlSession` is an app-owned `DiagnosticUploadSession`
      (`ios/Sources/AtumTelemetry/DiagnosticUploads.swift`). `close()` cancels every in-flight
      task, and its delegate cancels any task the SDK creates afterwards
@@ -251,3 +253,96 @@ Sentry project: server-side IP scrubbing was enabled by the coordinator (it was 
 - MetricKit remains off (item 2).
 - No on-device check of an opt-out with a queued envelope. The behaviour is covered by the
   upload-session and cache-store unit tests, not by a device run.
+
+## Round 3 (2026-12-10): race-free opt-out
+
+The review confirmed Round 2's MetricKit, context and session fixes. It held opt-out because the
+task-cancel approach had three problems:
+
+- (a) The async `getAllTasks` cancel could run after Sentry resumed a task during `close()`.
+- (b) Cancelling in `didCreateTask` could finish a request before Sentry enqueued its operation,
+  and `addOperation` on a finished operation raises (`SentryQueueableRequestManager.m` ~48-60).
+- (c) Async SDK work left after shutdown could recreate the deleted cache folder, and a crash
+  report already loaded in memory could reach a new hub after an opt-in in the same process.
+
+The coordinator's design, as built (`ios/Sources/AtumTelemetry/DiagnosticUploads.swift`, wired in
+`ios/App/Telemetry/LiveReporting.swift`):
+
+1. **Egress is gated when a request starts.**
+   - `DiagnosticEgress.makeSession()` is the session handed to Sentry: ephemeral, with
+     `DiagnosticEgressProtocol` first in `protocolClasses`.
+   - The protocol handles only requests to the DSN host (`canInit`). In `startLoading` it fails
+     the request immediately with `URLError(.notConnectedToInternet)` if the run's gate is
+     revoked. Otherwise it forwards the request through an inner ephemeral session that does not
+     include the protocol, and relays the response, data and error on the loading thread's run
+     loop.
+   - Sentry's operation is enqueued and completes normally, just with an error, so nothing is
+     cancelled and there is no enqueue race. The task-cancel code and its tests are removed.
+   - A request that started before the opt-out finishes. It was consented when it started.
+   - Body note: inside a URLProtocol the body arrives as `httpBodyStream`. The protocol reads it
+     to EOF into `httpBody`. Assigning `httpBodyStream = nil` afterwards would clear the body,
+     because Foundation keeps both in one slot; the pass-through test caught this.
+2. **No restart in the same process.** `DiagnosticRunPolicy` lets a process start Sentry at most
+   once and never after an opt-out. A later opt-in persists the switch and starts Sentry at the
+   next launch. Nothing an old run left in memory can reach a new hub.
+3. **Cache generation.**
+   - Every revocation stores a new generation in `UserDefaults`
+     (`com.atum.mobile.reporting.sentry-cache-generation`). Sentry runs in
+     `Caches/AtumDiagnostics/sentry-v2-g<N>`.
+   - Opt-out deletes nothing, so nothing races the SDK's shutdown. A late callback that
+     recreates the old folder is harmless: it is never read again.
+   - A consented launch calls `DiagnosticCacheStore.prepare`. Synchronously, before
+     `SentrySDK.start`, it deletes every other folder under `AtumDiagnostics` (older
+     generations and Round 2's `sentry-v2`), plus the SDK's `Caches/io.sentry`, `SentryCrash`,
+     `KSCrash`, `INSTALLATION` and `async.log`. No Sentry runs in the process at that point.
+   - A launch with crash reports off deletes all of it (`purgeAll`).
+4. `shutdownTimeInterval = 0`, and `SentrySDK.close()` still runs on opt-out, **after** the gate is
+   revoked.
+5. P2s:
+   - The exception-type filter uses SentryCrash's exact Mach-exception names (`SentryCrashMach.c`)
+     and signal names (`SentryCrashSignalInfo.c`) instead of shape matching, plus
+     `Unknown Exception`.
+   - Cache containment, corrected: besides `cacheDirectoryPath`, Sentry writes
+     `Caches/async.log`, which is now purged. It also stages each envelope as `<UUID>.tmp` in the
+     temporary directory and moves it into the envelope folder immediately. Those staged files
+     are not purged (they share the app's temp folder); a leftover can only come from a write
+     interrupted mid-copy.
+
+How each finding is closed:
+
+- **(a)** There is no async cancel. A request resumed during `close()` reaches
+  `DiagnosticEgressProtocol.startLoading`, sees the revoked gate and fails before any byte leaves.
+  The gate is revoked before `close()` runs.
+- **(b)** Nothing cancels a task, so Sentry's operation always runs and completes with an error.
+- **(c)** Opt-out deletes nothing and Sentry never restarts in that process. A recreated old folder
+  is never read, and it is deleted at the next consented launch, before start.
+
+### Round 3 tests (`ios/Tests/AtumTelemetry/DiagnosticReportingPrivacyTests.swift`, renamed from the Round 2 file)
+
+- Egress protocol, using a stub "network" behind the inner session:
+  - an open gate passes a POST with its body intact;
+  - a revoked gate fails later requests with `notConnectedToInternet`, and nothing reaches the
+    stub;
+  - only the DSN host is handled (case-insensitive), so other hosts are ignored;
+  - the session puts the protocol first and has no cookie store.
+- Run policy:
+  - opt-out then opt-in in the same process does not restart, and the next launch does;
+  - a launch with consent off purges, and a first opt-in after it starts.
+- Cache store:
+  - each revocation bumps the generation;
+  - startup deletes every non-current generation (including `sentry-v2`), the SDK's default
+    store and `async.log`, and leaves unrelated caches alone;
+  - the current generation survives consented launches;
+  - `purgeAll` removes everything.
+- Exception names that look like Mach exceptions or signals but are not SentryCrash names
+  (`EXC_MADE_UP`, `SIGUSR1`) become `Exception`.
+- Removed: the Round 2 cancel-at-creation upload-session tests.
+
+### Not done (Round 3)
+
+- The app target is still not compiled on this machine. The first Xcode/CI build type-checks
+  `LiveReporting.swift`.
+- The protocol-class approach is verified with `swift test` on macOS: a session from a custom
+  ephemeral configuration, with the protocol first in `protocolClasses`, is used for POSTs. It is
+  not yet verified on an iOS 26 device. Check in the first device build that a hang report
+  reaches Sentry with crash reports on, and that nothing is sent after the switch is turned off.

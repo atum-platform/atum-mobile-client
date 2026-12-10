@@ -82,9 +82,9 @@ final class LiveReporting {
     /// Read by Sentry's `beforeSend` and `beforeBreadcrumb`, which can run on a
     /// crash thread or a background queue (`DiagnosticReportingGate`).
     private var crashGate: DiagnosticReportingGate?
-    /// The session Sentry uploads through for the current consented run;
-    /// closed (never reopened) on opt-out.
-    private var crashUploads: DiagnosticUploadSession?
+    /// At most one Sentry run per process, never restarted after an opt-out
+    /// (`DiagnosticRunPolicy`).
+    private var crashRuns = DiagnosticRunPolicy()
     private var diagnosticID: String?
     private var uploadSession: URLSession?
 
@@ -102,25 +102,28 @@ final class LiveReporting {
     func start() {
         guard !started else { return }
         started = true
-        if crashReportsEnabled {
-            startCrashReports()
-        } else {
-            // Anything stored before an opt-out (or left by a run that ended
-            // mid-shutdown) is deleted, never sent.
-            Self.purgeCrashStore()
-        }
+        // With crash reports off, everything an earlier run stored is deleted
+        // now, while no Sentry runs in this process.
+        applyCrashRun(crashRuns.launch(consented: crashReportsEnabled))
         if usageDataEnabled {
             capture(.appOpened)
         }
     }
 
+    /// The switch persists at once. An opt-in after an opt-out in the same
+    /// process takes effect at the next launch (`DiagnosticRunPolicy`).
     func setCrashReportsEnabled(_ enabled: Bool) {
         consent.setCrashReportsEnabled(enabled)
         crashReportsEnabled = enabled
-        if enabled {
-            startCrashReports()
-        } else {
-            stopCrashReports()
+        applyCrashRun(crashRuns.consentChanged(enabled))
+    }
+
+    private func applyCrashRun(_ action: DiagnosticRunPolicy.Action) {
+        switch action {
+        case .start: startCrashReports()
+        case .stop: stopCrashReports()
+        case .purge: DiagnosticCacheStore.purgeAll(caches: URL.cachesDirectory)
+        case .none: break
         }
     }
 
@@ -215,16 +218,17 @@ final class LiveReporting {
     private func startCrashReports() {
         #if canImport(Sentry)
         guard !configuration.sentryDSN.isEmpty, !sentryStarted else { return }
-        // A new gate and upload session per consented run: nothing queued
-        // under an earlier run can pass this one's callbacks or uploads.
+        // This run's gate closes callbacks, the breadcrumb queue and egress
+        // together; `DiagnosticEgressProtocol` fails every request to the DSN
+        // host once it is revoked.
         let gate = DiagnosticReportingGate()
-        let uploads = DiagnosticUploadSession()
         crashGate = gate
-        crashUploads = uploads
-        let urlSession = uploads.session
-        // The app-owned, versioned store (see DiagnosticCacheStore); older
-        // stores, including the SDK's default path, are deleted first.
-        let cacheDirectory = DiagnosticCacheStore.prepare(caches: URL.cachesDirectory).path
+        DiagnosticEgress.configure(dsn: configuration.sentryDSN, gate: gate)
+        let urlSession = DiagnosticEgress.makeSession()
+        // The current cache generation. Every other generation, the SDK's
+        // default store and async.log are deleted here, synchronously and
+        // before Sentry starts, so nothing races the SDK's writes.
+        let cacheDirectory = DiagnosticCacheStore.prepare(caches: URL.cachesDirectory, defaults: defaults).path
         // Copy build values out of this @MainActor instance before installing
         // Sentry's callbacks. The configure closure, beforeSend and
         // beforeBreadcrumb are @Sendable because the SDK invokes them from a
@@ -248,7 +252,7 @@ final class LiveReporting {
             options.urlSession = urlSession
             options.cacheDirectoryPath = cacheDirectory
             // close() must not wait on the main thread for a flush that the
-            // closed upload session cancels anyway.
+            // revoked egress gate fails anyway.
             options.shutdownTimeInterval = 0
             // Release-health sessions carry the SDK's persistent installation
             // ID as their distinct ID, so they stay off.
@@ -311,26 +315,22 @@ final class LiveReporting {
         #endif
     }
 
-    /// Opt-out: close this run's gate (callbacks drop everything from now
-    /// on), stop recording breadcrumbs, cancel every upload, shut Sentry
-    /// down, then delete everything it stored.
+    /// Opt-out. The gate closes first: from then on callbacks drop events and
+    /// breadcrumbs, and every request to Sentry fails at its start. Sentry
+    /// moves to a new cache generation, so the next consented launch starts
+    /// empty and deletes this one. Nothing is deleted now, so nothing races
+    /// the SDK's own shutdown. This process never starts Sentry again.
     private func stopCrashReports() {
         crashGate?.revoke()
         crashGate = nil
         DiagnosticTrail.shared.install(sink: nil, screenSink: nil)
-        crashUploads?.close()
-        crashUploads = nil
+        DiagnosticCacheStore.bumpGeneration(defaults)
         #if canImport(Sentry)
         if sentryStarted {
             SentrySDK.close()
             sentryStarted = false
         }
         #endif
-        Self.purgeCrashStore()
-    }
-
-    private static func purgeCrashStore() {
-        DiagnosticCacheStore.purge(caches: URL.cachesDirectory)
     }
 
     /// Technical context for every event: build, device model, OS, locale and
