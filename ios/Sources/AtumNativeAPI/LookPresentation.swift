@@ -340,9 +340,9 @@ extension LookColorComponents {
     }
 }
 
-/// REQ-MOON-LOOK-CHIPS-IOS-01: an app chat's composer chip (Bot API 1.3
+/// An app chat's composer chip (Bot API 1.3
 /// `atum.chat-chips/1`) on a look's ground takes every colour from the look.
-/// The table is Platform's, shared with Desktop (`REQ-MOON-LOOK-CHIPS-01`),
+/// The table is Platform's, shared with Desktop,
 /// so both clients match. App-agnostic: only the resolved look is read.
 ///
 /// | tone | fill | label, icon, × | border | corner |
@@ -384,8 +384,13 @@ public struct LookChipColors: Equatable, Sendable {
         guard let composer = look.composer else {
             return LookChipColors(fill: nil, ink: tone == .subtle ? ramp.inkSoft : ramp.ink, border: ramp.line)
         }
-        let neutral = LookChipColors(fill: composer.fill, ink: composer.ink, border: nil,
-                                     corner: look.composerRadius)
+        // A pill under 3:1 against the ground would vanish as a shape: it
+        // takes the derived hairline (same rule on Desktop).
+        let vanishes = LookColorComponents(hex: composer.fill).flatMap { fill in
+            LookColorComponents(hex: ground.base).map { LookColorComponents.contrast(fill, $0) < 3 }
+        } ?? false
+        let neutral = LookChipColors(fill: composer.fill, ink: composer.ink,
+                                     border: vanishes ? ramp.line : nil, corner: look.composerRadius)
         switch tone {
         case .neutral:
             return neutral

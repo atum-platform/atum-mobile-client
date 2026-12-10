@@ -363,7 +363,7 @@ struct TranscriptView: View {
             updateBottomVisible()
             return
         }
-        // REQ-CHIPS-STRIP-OVERLAP-01: the bottom bar grew or shrank (the app
+        // The bottom bar grew or shrank (the app
         // chips strip arriving, a notice line, the keyboard). The bottom size
         // anchor covers content and viewport changes, not an inset change,
         // so a following chat would leave its newest row under the bar.

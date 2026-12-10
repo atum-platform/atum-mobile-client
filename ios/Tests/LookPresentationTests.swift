@@ -375,9 +375,9 @@ final class LookChipColorsTests: XCTestCase {
     func testALightLookKeepsTheTableAndItsLabelsRead() throws {
         let light = try lightLook()
         let neutral = try XCTUnwrap(LookChipColors.resolve(.neutral, look: light))
-        XCTAssertEqual(neutral, LookChipColors(fill: "#F7F6F2", ink: "#151515", border: nil, corner: .full))
+        XCTAssertEqual(neutral, LookChipColors(fill: "#F7F6F2", ink: "#151515", border: "#151515A6", corner: .full))
         XCTAssertEqual(neutral.textContrast(on: "#F4EFE6"), 16.89, accuracy: 0.01)
-        // Reported to Platform, not substituted: the pill is 1.06:1 against a cream ground.
+        // The pill is 1.06:1 against a cream ground (under 3:1), so it takes the derived hairline.
         XCTAssertEqual(edge("#F7F6F2", ground: "#F4EFE6"), 1.06, accuracy: 0.01)
 
         let accent = try XCTUnwrap(LookChipColors.resolve(.accent, look: light))

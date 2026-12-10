@@ -123,3 +123,11 @@ strip's comment (the request ID). The strip now names no app.
 - The dismiss × hit area is still 30 × 36 pt, as it was before this change
   (not 44 pt). Growing it changes the strip's height, so it was left alone.
 - No pressed-state tint for look chips (Kit chips have none either).
+
+## Follow-up (coordinator, 2026-12-10)
+
+Agreed with Moon/Platform for both clients: a neutral chip whose fill is under 3:1 against the look ground takes the derived `line` hairline; an accent chip on a look with no `accent` uses the neutral row (already the case). Validation of `composer.ink` on `composer.fill` is a Platform look-schema item; no client substitution.
+
+## Review (2026-12-10)
+
+Cross-family review R1 returned HOLD on one item: nothing validates that a look's `composer.ink` reads on `composer.fill`, so a published look could declare a failing pair. Coordinator waiver: this is a look-publication validation on the Platform side (agreed with Moon and Platform the same day, no client substitution so both clients keep one mapping); it is not an iOS defect and does not block this change. Deferred follow-ups from the same review: resolve the ink ramp for the selected background variant when a dark ground has only a light ramp; merge the composer-grew and inset re-pin into one bottom-scroll path; reuse `LookColorComponents.tone` for the accent ink. App-named request IDs were removed from production comments. On-device check of first open, late chips and keyboard is still owed.
