@@ -385,24 +385,27 @@ public struct LookChipColors: Equatable, Sendable {
             return LookChipColors(fill: nil, ink: tone == .subtle ? ramp.inkSoft : ramp.ink, border: ramp.line)
         }
         // A pill under 3:1 against the ground would vanish as a shape: it
-        // takes the derived hairline (same rule on Desktop).
+        // takes the derived hairline, as does a colour that cannot be
+        // measured (same rules on Desktop).
         let vanishes = LookColorComponents(hex: composer.fill).flatMap { fill in
             LookColorComponents(hex: ground.base).map { LookColorComponents.contrast(fill, $0) < 3 }
-        } ?? false
+        } ?? true
+        // Every tone takes the composer corner when composer tokens exist.
+        let corner = look.composerRadius
         let neutral = LookChipColors(fill: composer.fill, ink: composer.ink,
-                                     border: vanishes ? ramp.line : nil, corner: look.composerRadius)
+                                     border: vanishes ? ramp.line : nil, corner: corner)
         switch tone {
         case .neutral:
             return neutral
         case .subtle:
-            return LookChipColors(fill: nil, ink: ramp.inkSoft, border: ramp.line)
+            return LookChipColors(fill: nil, ink: ramp.inkSoft, border: ramp.line, corner: corner)
         case .accent:
             guard let accent = look.accent, let fill = LookColorComponents(hex: accent),
                   let black = LookColorComponents(hex: black),
                   let white = LookColorComponents(hex: white) else { return neutral }
             let ink = LookColorComponents.contrast(black, fill) >= LookColorComponents.contrast(white, fill)
                 ? Self.black : Self.white
-            return LookChipColors(fill: accent, ink: ink, border: nil)
+            return LookChipColors(fill: accent, ink: ink, border: nil, corner: corner)
         }
     }
 
