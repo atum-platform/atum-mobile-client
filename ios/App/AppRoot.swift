@@ -40,6 +40,39 @@ enum RoomRootDestination: Equatable {
         case .teamSpace: .teamSpace
         }
     }
+
+    /// M1 (plan §3.1): Team Space's bot DM, its "You" notes, and an unverified
+    /// Matrix bot-DM claim (`io.atum.company_private_cos`) opt into the Team
+    /// Space look (flat runs, squircle faces) here. Layout only: threads,
+    /// actions and the bot's identity keep their own verified checks.
+    static func flatTeamSpaceChat(_ classification: CompanyRoomClassification,
+                                  botDMClaim: PersonalChatCompanyClaim? = nil) -> Bool {
+        switch classification {
+        case .privateCos, .notesSelf: true
+        case .company, .conversation: false
+        case .personal, .quarantined, .unknown: botDMClaim == .claimed
+        }
+    }
+
+    /// M1 (plan §3.1): an unverified bot-DM claim gets flat layout and a
+    /// neutral face (monogram only; never a verified company/agent photo).
+    static func usesNeutralBotDMFace(_ classification: CompanyRoomClassification,
+                                     botDMClaim: PersonalChatCompanyClaim?) -> Bool {
+        guard botDMClaim == .claimed else { return false }
+        switch classification {
+        case .privateCos, .notesSelf, .company, .conversation: return false
+        case .personal, .quarantined, .unknown: return true
+        }
+    }
+
+    /// True when the open room may carry an unverified `io.atum.company_private_cos`
+    /// claim because no verified Team Space binding resolved for it.
+    static func shouldCheckBotDMClaim(_ classification: CompanyRoomClassification) -> Bool {
+        switch classification {
+        case .personal, .quarantined, .unknown: true
+        case .privateCos, .notesSelf, .company, .conversation: false
+        }
+    }
 }
 
 enum CompanyRoomRemovalFence {
@@ -933,6 +966,7 @@ struct AppRoot: View {
             .background {
                 CaptureOverlayHost(model: model, design: design)
             }
+            .background { DiagnosticScreenReader(router: router, model: model) }
     }
 
     private func withRootLifecycleBindings<Content: View>(_ content: Content) -> some View {
@@ -1002,8 +1036,9 @@ struct AppRoot: View {
                 get: { model.appContentPage },
                 set: { if $0 == nil { model.dismissAppContent() } }
             )) { page in
-                // REL-B4: a third-party app's own page, in the browser that never
-                // reaches a checkout (`LinkPolicy.appContentDecision`).
+                // REL-B4: a third-party app's own terms page, in the browser that
+                // never reaches a checkout (`LinkPolicy.appContentDecision`). App
+                // routes open in the chat's page sheet (`ChatScreen.appPageSheet`).
                 AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
                     .ignoresSafeArea()
             }
@@ -1095,13 +1130,6 @@ struct AppRoot: View {
                    isPresented: $statusSignOutError) {
                 Button(design.text("src.matrix.chat-copy.copies.retry")) { beginStatusSignOut() }
                 Button(design.text("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
-            }
-            .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
-                   isPresented: Binding(get: { model.appRouteFailed },
-                                        set: { if !$0 { model.dismissAppRouteFailure() } })) {
-                Button(design.text("src.matrix.chat-copy.copies.dismiss"), role: .cancel) {
-                    model.dismissAppRouteFailure()
-                }
             }
             .onChange(of: model.appOnboardingReadyRoomID) { _, roomID in
                 guard roomID != nil, let canonical = model.consumeAppOnboardingReadyRoom() else { return }
@@ -2130,9 +2158,14 @@ private struct LiveChatHost: View {
 
     @ViewBuilder var body: some View {
         if let store = model.conversation, store.roomID == roomID {
+            let classification = model.companyWorkspace.roomClassification(roomID)
+            let botDMClaim = model.presentationBotDMClaim(roomID: roomID)
+            let neutralBotDMFace = RoomRootDestination.usesNeutralBotDMFace(classification, botDMClaim: botDMClaim)
             ChatScreen(
-                store: store, design: design, avatar: model.conversationAvatar,
+                store: store, design: design, avatar: neutralBotDMFace ? nil : model.conversationAvatar,
                 info: model.chatInfoPresentation(roomID: roomID),
+                teamSpaceChat: RoomRootDestination.flatTeamSpaceChat(classification, botDMClaim: botDMClaim),
+                neutralRoomFace: neutralBotDMFace,
                 infoActions: ChatInfoActions(
                     setPinned: { model.setRoomPinned($0, isPinned: $1) },
                     setMuted: { model.setRoomMuted($0, isMuted: $1) },
@@ -2204,8 +2237,7 @@ private struct LiveChatHost: View {
                     }
                 },
                 onBeginAppBotSetup: model.beginAppOnboarding,
-                onOpenAppBotRoute: model.openAppRoute,
-                onOpenAppBotRouteWithStartParam: { model.openAppRoute($0, routeID: $1, startParam: $2) },
+                onOpenAppBotPage: { model.appRoutePage($0, routeID: $1, startParam: $2) },
                 onOpenAppBotTerms: model.openAppTerms,
                 appOnboardingPresented: model.appOnboarding != nil,
                 mediaAccess: .live { [model] in model },
@@ -2250,6 +2282,13 @@ private struct LiveChatHost: View {
                                       openRoom: { await shell.openRoomAndRoute($0) }))
             .task(id: model.privateCosTurnKey(roomID: roomID)) {
                 await model.refreshPrivateCosTurnPresentation(roomID: roomID)
+            }
+            .task(id: "\(roomID)|\(model.presentationBotDMClaimScope ?? "")") {
+                guard model.presentationBotDMClaimScope != nil else { return }
+                let classification = model.companyWorkspace.roomClassification(roomID)
+                if RoomRootDestination.shouldCheckBotDMClaim(classification) {
+                    await model.checkPresentationBotDMClaim(roomID: roomID)
+                }
             }
         } else if let opening = model.appBotRoomOpening, opening.roomID == roomID {
             AppBotRoomOpeningView(opening: opening, design: design) {

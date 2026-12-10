@@ -1,5 +1,5 @@
 {
-  "originHash" : "a98f525c0b3c21893c121164d0f478b56c9b9b2101bcd967100ae87c0a67468b",
+  "originHash" : "db28d8540f684db84e496116574fff98bf318b56660df8d9481dbdc514fe66fa",
   "pins" : [
     {
       "identity" : "ogg-swift",
@@ -26,6 +26,15 @@
       "state" : {
         "revision" : "a00a22b90f6230d2d3a75a18adef97a3603d9d28",
         "version" : "0.0.4"
+      }
+    },
+    {
+      "identity" : "swiftsoup",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/scinfu/SwiftSoup.git",
+      "state" : {
+        "revision" : "8397a860c6955924b584c50c5265c6aac0970015",
+        "version" : "2.14.4"
       }
     }
   ],

@@ -20,6 +20,7 @@ SOURCES = [
     ("Voice audio — SwiftOGG, YbridOpus, YbridOgg and their codec licences",
      NOTICES + "VoiceAudio-LICENSE.txt"),
     ("Textual", NOTICES + "Textual-LICENSE.txt"),
+    ("SwiftSoup", NOTICES + "SwiftSoup-LICENSE.txt"),
     ("SwiftUI Math", NOTICES + "SwiftUIMath-LICENSE.txt"),
     ("Swift Concurrency Extras", NOTICES + "ConcurrencyExtras-LICENSE.txt"),
     ("Prism", NOTICES + "Prism-LICENSE.txt"),

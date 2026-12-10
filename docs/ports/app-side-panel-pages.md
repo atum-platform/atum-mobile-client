@@ -81,6 +81,16 @@ Since 1 Dec the composer's `+` lists every composer route of any app
 (`AppBotPresentation.composerActions`, see
 [the app chat + menu note](../implementation/2026-12-01-app-chat-plus-menu.md)).
 
+Since 10 Dec (`REQ-APP-PAGE-UNIFIED-LAUNCH-01`) every page opened from the chat (the
+composer's `+`, chat chips, Bot API route buttons, notices) opens in this same browser
+sheet, from `ChatScreen` (`AppBotPresenter.pageRequest`, `LiveAppModel.appRoutePage`):
+presented at once, on the target app's panel look (`AppPanelLookScope`, so Moon's page
+base is the ground from the first frame), with the panel's `⋯` pages and A4-S2I
+container reuse. The old `openAppRoute` → full-screen `appContentPage` path is gone;
+`appContentPage` now only shows an app's terms. A route button's `start_param` rides
+the opening route's launches (first and Retry) only (`AppContentStartParamScope`).
+See [the session log](../session-log/2026-12-10-app-page-unified-launch.md).
+
 ## Remaining differences (desktop ↔ phone)
 
 1. **Commerce pages stay closed.** Owner decision (11 Nov): every declared page

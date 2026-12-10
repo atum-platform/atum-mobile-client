@@ -40,9 +40,14 @@ struct ChatScreen: View {
     /// the agent's photo, the catalog bot's avatar; nil for a monogram.
     var avatar: LiveProductAvatar? = nil
     var info: ChatInfoPresentation? = nil
-    /// A team space chat outside a company channel's info (scripted
-    /// captures): it reads as flat runs too.
+    /// A team space chat outside a company channel's info: a company
+    /// thread, the Team Space bot DM and "You" notes
+    /// (`RoomRootDestination.flatTeamSpaceChat`). It reads as flat runs with
+    /// Team Space faces too.
     var teamSpaceChat = false
+    /// M1 (plan §3.1): true for an unverified bot-DM claim so the header,
+    /// empty greeting and incoming rows render a neutral face.
+    var neutralRoomFace = false
     var infoActions = ChatInfoActions()
     var appBot: AppBotPresentation? = nil
     /// Reads the app's manifest for the composer's `+` while this app chat is
@@ -60,9 +65,9 @@ struct ChatScreen: View {
     /// A tapped `#atum-board/…` link: Team space → that company → Board (and card).
     var onOpenCompanyBoard: @MainActor (CompanyBoardLinkTarget) -> Void = { _ in }
     var onBeginAppBotSetup: @MainActor @Sendable (AppBotPresentation, AppBotSetupNotice?) -> Bool = { _, _ in false }
-    var onOpenAppBotRoute: @MainActor @Sendable (AppBotPresentation, String) -> Bool = { _, _ in false }
-    var onOpenAppBotRouteWithStartParam:
-        @MainActor @Sendable (AppBotPresentation, String, String?) -> Bool = { _, _, _ in false }
+    /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: a chat route's page sheet request
+    /// (`LiveAppModel.appRoutePage`), or nil when it cannot open here.
+    var onOpenAppBotPage: @MainActor (AppBotPresentation, String, String?) -> AppBotPageRequest? = { _, _, _ in nil }
     var onOpenAppBotTerms: @MainActor @Sendable (URL) -> Void = { _ in }
     var appOnboardingPresented = false
     var mediaAccess = ChatMediaAccess()
@@ -164,12 +169,19 @@ struct ChatScreen: View {
             || composerModelPresented
             || appBotPresenter.covers || appOnboardingPresented || mediaPresenter.covers
             || threadPanelPresented || agentScreenPresented || macCompanionSharePresented
-        let members = Dictionary(uniqueKeysWithValues: (info?.members ?? []).map { ($0.userID, $0) })
+        let members = Dictionary(uniqueKeysWithValues: (info?.members ?? []).map { member in
+            let sanitized = neutralRoomFace && !member.isCurrentUser
+                ? ChatInfoMember(userID: member.userID, name: member.name, matrixAvatarURI: nil,
+                                 isAssistant: member.isAssistant, isCurrentUser: member.isCurrentUser,
+                                 isApp: member.isApp)
+                : member
+            return (sanitized.userID, sanitized)
+        })
         let header = headerIdentity
-        let roomFace = ChatFace.room(header == nil ? avatar : header?.avatar,
-                                     matrixURI: header?.matrixAvatarURI,
-                                     sha256: header?.avatarSHA256,
-                                     candidates: header?.avatarCandidates ?? [],
+        let roomFace = ChatFace.room(neutralRoomFace ? nil : (header == nil ? avatar : header?.avatar),
+                                     matrixURI: neutralRoomFace ? nil : header?.matrixAvatarURI,
+                                     sha256: neutralRoomFace ? nil : header?.avatarSHA256,
+                                     candidates: neutralRoomFace ? [] : (header?.avatarCandidates ?? []),
                                      name: header?.title ?? store.title,
                                      kind: Self.avatarKind(store.kind), roomID: store.roomID)
         // W4-AH2: on a ground the chat column (not the bar) takes its tone.
@@ -340,7 +352,7 @@ struct ChatScreen: View {
             .toolbarVisibility(.hidden, for: .tabBar)
             // A company channel or conversation is Team Space: its faces are squircles (owner, 2026-12-01).
             .environment(\.atumAvatarSurface,
-                         info?.company != nil || conversationChat != nil ? .teamSpace : .personal)
+                         info?.company != nil || conversationChat != nil || teamSpaceChat ? .teamSpace : .personal)
             .environment(\.chatTheme, theme)
             .atumDesign(design)
             .environment(\.chatActions, actions)
@@ -355,8 +367,7 @@ struct ChatScreen: View {
             .environment(\.appBotChatChips, appBotChatChips)
             .environment(\.appBotNoticeDisplays, appBotNoticeDisplays)
             .environment(\.chatMediaAccess, mediaAccess)
-            .environment(\.chatAttachmentsClosedReason,
-                         conversationChat == nil ? nil : ConversationCopy(design: design).attachments)
+            .environment(\.chatAttachmentCapability, attachmentCapability)
             .environment(\.chatMediaPresenter, mediaPresenter)
             .environment(\.chatLocalMediaFiles, store.localMediaFiles)
             .environment(\.chatMediaRetryGeneration, store.mediaRetryGeneration)
@@ -365,6 +376,7 @@ struct ChatScreen: View {
             .environment(\.chatReducesMotion, reduceMotion || ChatMotion.disabledForUITests)
             .environment(\.chatFlatRuns, info?.company != nil || conversationChat != nil || teamSpaceChat
                          || thread?.flatRuns == true)
+            .environment(\.chatNeutralPeerFace, neutralRoomFace)
             // W4-AG2: Watch on the working line, and the agent's Screen.
             .modifier(AgentScreenHost(entry: agentScreen, design: design, name: info?.title ?? store.title,
                                       working: store.agentWorking,
@@ -405,7 +417,8 @@ struct ChatScreen: View {
             // for an inspector placed outside the stack (M1 follow-up).
             .atumSheet(isPresented: $infoPresented) {
                 if let info {
-                    ChatPanelHost(design: design, info: info, actions: panelActions,
+                    ChatPanelHost(design: design, info: neutralRoomFace ? info.withNeutralFace : info,
+                                  actions: panelActions,
                                   loadMatrixThumbnail: loadMatrixThumbnail,
                                   deskChat: panelActions.agentDesk == nil ? nil
                                       : AgentDeskChat(rows: store.snapshot.rows, media: mediaAccess)) {
@@ -418,7 +431,18 @@ struct ChatScreen: View {
             }
             .onChange(of: panelScope) { old, new in
                 // A panel never outlives its chat or its account.
-                if !ChatPanelPolicy.staysOpen(from: old, to: new) { infoPresented = false }
+                if !ChatPanelPolicy.staysOpen(from: old, to: new) {
+                    infoPresented = false
+                    appBotPresenter.pageRequest = nil
+                }
+            }
+            // REQ-APP-PAGE-UNIFIED-LAUNCH-01: a page opened from the chat is
+            // the side panel's browser sheet (`ChatPanelHost.appPageSheet`):
+            // presented at once on the app's look, with the `⋯` pages.
+            .atumSheet(item: $appBotPresenter.pageRequest) { request in
+                appPageSheet(request)
+                    .onAppear { AtumDiagnostics.appPageOpened() }
+                    .onDisappear { AtumDiagnostics.appPageClosed() }
             }
             .atumSheet(item: $appBotPresenter.continueRequest) { request in
                 ContinueOnMacSheet(request: request, design: design) {
@@ -443,8 +467,7 @@ struct ChatScreen: View {
             .onAppear {
                 appBotPresenter.openApp = onOpenAppBot
                 appBotPresenter.beginSetup = onBeginAppBotSetup
-                appBotPresenter.openRoute = onOpenAppBotRoute
-                appBotPresenter.openRouteWithStartParam = onOpenAppBotRouteWithStartParam
+                appBotPresenter.routePage = onOpenAppBotPage
                 appBotPresenter.openTerms = onOpenAppBotTerms
                 // "Reply in thread" only where the room has threads, and never in one.
                 updateThreadAction()
@@ -573,23 +596,34 @@ struct ChatScreen: View {
         }
     }
 
+    /// REQ-BOT-API-PHOTOS-ONLY-01: the one capability the `+`, the drop
+    /// target and the paste handler read. A company conversation is closed;
+    /// an app chat reads photos over the Bot API and text only otherwise,
+    /// including before its app resolves (fail closed); every other chat
+    /// takes photos and files.
+    private var attachmentCapability: ChatAttachmentCapability {
+        ChatAttachmentCapability.resolve(
+            kind: store.kind, isConversation: conversationChat != nil,
+            appTransport: appBot.map { $0.transportMode == .botAPI ? AppChatTransport.botAPI : .legacyTurn })
+    }
+
     /// REQ-2026-12-06-04 Slice 2: whether a drop on this chat stages media,
-    /// by the same room rules as the composer's `+` (`chatAttachmentsClosedReason`
-    /// is set for every conversation chat), never while editing, behind the
-    /// consent card, under a sheet or the search bar, or while a voice note
-    /// is being recorded.
+    /// by the same room rules as the composer's `+` (`attachmentCapability`),
+    /// never while editing, behind the consent card, under a sheet or the
+    /// search bar, or while a voice note is being recorded.
     private func mediaDropTarget(covered: Bool, scheme: ColorScheme) -> ChatMediaDropTarget {
         let accepts = acceptsDroppedMedia(covered: covered)
+        let scope = attachmentCapability.scope
         let store = store
-        return ChatMediaDropTarget(accepts: accepts, design: design, scheme: scheme) { providers in
-            store.mediaComposer.importItemProviders(providers, acceptsMedia: accepts)
+        return ChatMediaDropTarget(accepts: accepts, scope: scope, design: design, scheme: scheme) { providers in
+            store.mediaComposer.importItemProviders(providers, acceptsMedia: accepts, scope: scope)
         }
     }
 
     private func acceptsDroppedMedia(covered: Bool) -> Bool {
         MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
             attachmentsClosed: MediaAttachmentIntakePolicy.attachmentsClosed(
-                kind: store.kind, hasClosedReason: conversationChat != nil,
+                kind: store.kind, scope: attachmentCapability.scope,
                 isReadOnly: conversationChat?.banner != nil, isComposerHidden: search.isOpen),
             isEditing: store.editTarget != nil,
             aiConsentBlocked: aiConsentGate != nil,
@@ -707,7 +741,7 @@ struct ChatScreen: View {
     /// the title capsule's own face, so Atum's logo, a photo or a mark
     /// look the same in both places.
     @ViewBuilder private func greetingFace(_ roomFace: ChatFace) -> some View {
-        if let info {
+        if let info, !neutralRoomFace {
             ChatInfoAvatar(info: info, size: 64, loadMatrixThumbnail: loadMatrixThumbnail)
         } else {
             ChatFaceView(face: roomFace, size: 64)
@@ -729,11 +763,15 @@ struct ChatScreen: View {
     /// which have their own headers). A company channel's title is drawn by
     /// its own branch before the capsule's.
     private var headerIdentity: ChatHeaderIdentity? {
-        if let info { return ChatHeaderIdentity(info: info) }
-        guard conversationChat == nil, thread == nil, let headerSeed, headerSeed.roomID == store.roomID else {
-            return nil
+        let base: ChatHeaderIdentity?
+        if let info {
+            base = ChatHeaderIdentity(info: info)
+        } else if conversationChat == nil, thread == nil, let headerSeed, headerSeed.roomID == store.roomID {
+            base = ChatHeaderIdentity(seed: headerSeed, kind: store.kind)
+        } else {
+            base = nil
         }
-        return ChatHeaderIdentity(seed: headerSeed, kind: store.kind)
+        return neutralRoomFace ? base?.withNeutralFace : base
     }
 
     /// W4-AH2: the room's look with the shared preview, when the chat has one.
@@ -773,6 +811,32 @@ struct ChatScreen: View {
     private func refreshToday() {
         let now = Calendar.current.startOfDay(for: Date())
         if now != today { today = now }
+    }
+
+    /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: the same sheet, launch and look scope
+    /// the side panel gives its pages, so the app's page base is the ground
+    /// from the first frame while the signed launch mints.
+    private func appPageSheet(_ request: AppBotPageRequest) -> some View {
+        AppContentBrowser(
+            design: design,
+            launch: AppContentLaunch(
+                routeID: request.routeID,
+                pages: ChatPanelHost.launchPages(request.actions.current(false), locale: design.locale),
+                accessibilityPrefix: "chat.app.page",
+                mint: request.actions.launch,
+                authority: request.actions.authority,
+                startParam: request.startParam
+            ),
+            isPresented: appBotPresenter.pageRequest?.id == request.id,
+            close: { appBotPresenter.pageRequest = nil }
+        )
+        .presentationDetents([.large])
+        // The panel's look scope (tone, accent, `\.lookPanelPage`) for the
+        // target app, read for the window's appearance. The browser paints
+        // the page base over the whole sheet, so the panel art behind it is
+        // never materialized.
+        .modifier(AppPanelLookScope(design: design, look: request.look(LookAppearance(scheme)),
+                                    materialize: nil))
     }
 
     private func dismissPresentations() {
@@ -948,14 +1012,27 @@ struct ChatHeaderIdentity {
     let subtitle: String?
     let isAssistant: Bool
     let avatarKind: AtumAvatarKind
-    let avatar: LiveProductAvatar?
-    let matrixAvatarURI: String?
-    let avatarSHA256: String?
-    let avatarCandidates: [LiveProductRemoteArt]
+    var avatar: LiveProductAvatar?
+    var matrixAvatarURI: String?
+    var avatarSHA256: String?
+    var avatarCandidates: [LiveProductRemoteArt]
     /// An app chat's seal; nil elsewhere.
-    let appSeal: AppVerificationTier?
-    let isApp: Bool
-    let isFounder: Bool
+    var appSeal: AppVerificationTier?
+    var isApp: Bool
+    var isFounder: Bool
+
+    /// M1 (plan §3.1): neutral monogram face for an unverified bot-DM claim.
+    var withNeutralFace: ChatHeaderIdentity {
+        var copy = self
+        copy.avatar = nil
+        copy.matrixAvatarURI = nil
+        copy.avatarSHA256 = nil
+        copy.avatarCandidates = []
+        copy.appSeal = nil
+        copy.isApp = false
+        copy.isFounder = false
+        return copy
+    }
 
     init(info: ChatInfoPresentation) {
         roomID = info.roomID

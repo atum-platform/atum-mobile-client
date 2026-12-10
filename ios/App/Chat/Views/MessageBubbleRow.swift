@@ -45,6 +45,7 @@ struct MessageBubbleRow: View {
     @Environment(\.chatRoomFace) private var roomFace
     @Environment(\.chatMembers) private var members
     @Environment(\.chatFlatRuns) private var flat
+    @Environment(\.chatNeutralPeerFace) private var neutralPeerFace
     @Environment(\.chatSeenSlotRowID) private var seenSlotRowID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.chatRowInteractions) private var interactions
@@ -54,6 +55,9 @@ struct MessageBubbleRow: View {
     @Environment(\.appBotPresentation) private var appBot
     /// Bumped by the fold toggle: the session's fold book is not observed.
     @State private var foldTick = 0
+    /// Opened `<details>` and revealed spoilers in this message's Matrix
+    /// HTML, shared by the drawn text and its VoiceOver link actions.
+    @State private var disclosure = RichTextDisclosure()
 
     /// Mine sit on the right in a bubble, except in a team space's flat runs,
     /// where everyone's sit on the left.
@@ -61,10 +65,23 @@ struct MessageBubbleRow: View {
 
     /// The sender's face: beside the last bubble of an incoming run in a
     /// group, and at the top of a team space's flat run. Nil elsewhere.
+    /// Own messages in flat runs use `ChatFace.menuSender` so they never
+    /// borrow the DM peer's portrait while member profiles load.
     private var face: ChatFace? {
         guard flat ? row.grouping.position?.startsRun ?? true : showsAvatar else { return nil }
-        return ChatFace.incoming(row.item, kind: kind, roomTitle: roomTitle,
-                                 roomFace: roomFace, members: members)
+        if row.item.isOwn {
+            return ChatFace.menuSender(row.item, kind: kind, roomTitle: roomTitle,
+                                       roomFace: roomFace, members: members, ownName: theme?.copy.text(.you) ?? "")
+        }
+        var incoming = ChatFace.incoming(row.item, kind: kind, roomTitle: roomTitle,
+                                         roomFace: roomFace, members: members)
+        if neutralPeerFace {
+            incoming.matrixAvatarURI = nil
+            incoming.avatar = nil
+            incoming.sha256 = nil
+            incoming.candidates = []
+        }
+        return incoming
     }
 
     /// Grouping decides (`RowGrouping.showsFace`): groups only, the run's
@@ -78,9 +95,21 @@ struct MessageBubbleRow: View {
 
     private var parsedBody: AttributedString? { parsed?.attributed }
 
-    /// Links in a person's message (mine show literally, B6), for VoiceOver.
-    private var links: [(text: String, url: URL)] {
-        guard !trailing, case .message = row.item.kind else { return [] }
+    /// My own message drawn from its Matrix HTML (sent from desktop, or with
+    /// the phone's mention links): the pipeline parses mine only then. Plain
+    /// ones show literally (B6), and so does a search's paint.
+    private var rendersOwnRichText: Bool { row.item.isOwn && parsed != nil && searchHighlight == nil }
+
+    /// Links in a person's message (mine show literally, B6, unless they
+    /// carry Matrix HTML), for VoiceOver. With sections or spoilers, only the
+    /// links in what `blocks` draws now (`RichTextDisclosure`, the text's
+    /// own state): none in a closed section or a hidden spoiler.
+    private func links(_ blocks: [MarkdownBlocks.Block]) -> [(text: String, url: URL)] {
+        // Mine drawn plain (no HTML, or a search's paint) offers no link
+        // actions, so none from the cached parse can reach hidden content.
+        guard !trailing || rendersOwnRichText, case .message = row.item.kind else { return [] }
+        let source = RichTextDisclosure.source(of: blocks)
+        if source != 0 { return disclosure.links(in: blocks, source: source) }
         if let parsed { return parsed.links }
         return MarkdownBlocks.links(in: MessageMarkup.parse(row.item.markdownBody))
     }
@@ -204,9 +233,9 @@ struct MessageBubbleRow: View {
                 }
                 let blocks = messageBlocks(theme)
                 let fold = foldState(blocks)
-                messageText(theme, blocks: blocks)
+                messageText(theme, blocks: blocks, surface: theme.design.kit.color(.ground, scheme: scheme))
                     .messageFold(fold.folded, size: dynamicTypeSize)
-                    .spokenMessage(speech, links: links, actions: actions)
+                    .spokenMessage(speech, links: links(blocks), actions: actions)
                     .accessibilityIdentifier("message.body.\(row.id)")
                     .accessibilitySortPriority(1)
                 if fold.showsToggle {
@@ -339,9 +368,9 @@ struct MessageBubbleRow: View {
                         VStack(alignment: .leading, spacing: 6) {
                             QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: style.onOwnFill,
                                       ink: style.quoteInk)
-                            messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text)
+                            messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text, surface: fill)
                                 .messageFold(fold.folded, size: dynamicTypeSize)
-                                .spokenMessage(speech, links: links, actions: actions)
+                                .spokenMessage(speech, links: links(blocks), actions: actions)
                                 .accessibilityIdentifier("message.body.\(row.id)")
                                 .accessibilitySortPriority(1)
                         }
@@ -361,12 +390,12 @@ struct MessageBubbleRow: View {
                 withMeta(theme, placement: corner, bottomPad: textBottom(fold),
                          onOwnFill: style.onOwnFill, ink: style.metaInk) {
                     BubbleStack(tightens: true) {
-                        messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text)
+                        messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text, surface: fill)
                             .messageFold(fold.folded, size: dynamicTypeSize)
                             .padding(.horizontal, 14)
                             .padding(.top, 9)
                             .padding(.bottom, fold.showsToggle ? 0 : 9)
-                            .spokenMessage(speech, links: links, actions: actions)
+                            .spokenMessage(speech, links: links(blocks), actions: actions)
                             .accessibilityIdentifier("message.body.\(row.id)")
                         if fold.showsToggle {
                             foldToggle(theme, folded: fold.folded, ink: style.text)
@@ -451,7 +480,7 @@ struct MessageBubbleRow: View {
     /// the corner on its own row.
     private func textPlacement(_ fold: FoldState, blocks: [MarkdownBlocks.Block]) -> BubbleCornerPlacement {
         let endsInText = !fold.showsToggle && !hasKeyboard
-            && (row.item.isOwn || NativeRichText.endsInText(blocks))
+            && ((row.item.isOwn && !rendersOwnRichText) || NativeRichText.endsInText(blocks))
         return cornerPlacement(endsInText: endsInText, text: row.item.body)
     }
 
@@ -600,7 +629,7 @@ struct MessageBubbleRow: View {
     /// The pipeline's blocks as they are; a search's paint or a pending parse
     /// splits them here.
     private func messageBlocks(_ theme: ChatTheme) -> [MarkdownBlocks.Block] {
-        guard !row.item.isOwn else { return [] }
+        guard !row.item.isOwn || rendersOwnRichText else { return [] }
         if searchHighlight == nil, let parsed { return parsed.blocks }
         let text = parsedBody ?? MessageMarkup.parse(row.item.markdownBody)
         let displayed = searchHighlight.map { searchPainted(text, $0, theme) } ?? text
@@ -609,10 +638,14 @@ struct MessageBubbleRow: View {
 
     /// The time and edit mark occupy `room` at the end of the last line.
     /// `ink` is a look pack's declared text colour (W4-AH2).
+    /// `surface` is what the text is drawn on (the bubble's fill), for the
+    /// Matrix HTML colour contrast rule.
     private func messageText(_ theme: ChatTheme, blocks: [MarkdownBlocks.Block], room: AttributedString? = nil,
-                             ink: Color? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if row.item.isOwn {
+                             ink: Color? = nil, surface: Color? = nil) -> some View {
+        let textInk = ink ?? (trailing ? theme.design.kit.color(.onBubbleOwn, scheme: scheme)
+                                       : theme.color("ink", scheme))
+        return VStack(alignment: .leading, spacing: 6) {
+            if row.item.isOwn && !rendersOwnRichText {
                 // B6: what I type is sent and shown as plain text.
                 if let searchHighlight {
                     CornerRoomText(searchPainted(AttributedString(row.item.body), searchHighlight, theme), room: room)
@@ -624,12 +657,12 @@ struct MessageBubbleRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                NativeRichText(blocks: blocks, metaRoom: room)
+                NativeRichText(blocks: blocks, metaRoom: room, surface: surface, ink: textInk,
+                               disclosure: $disclosure)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .foregroundStyle(ink ?? (trailing ? theme.design.kit.color(.onBubbleOwn, scheme: scheme)
-                                          : theme.color("ink", scheme)))
+        .foregroundStyle(textInk)
     }
 
     /// HC-6: desktop paints every match as a 16% ink wash and the current

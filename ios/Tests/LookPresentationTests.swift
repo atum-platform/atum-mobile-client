@@ -306,3 +306,120 @@ final class LookPresentationTests: XCTestCase {
         XCTAssertEqual(materialized.layers.first?.placement.opacity, 0.38)
     }
 }
+
+/// REQ-MOON-LOOK-CHIPS-IOS-01: the composer chips' tone → look-token table
+/// (`LookChipColors`, Platform's mapping shared with Desktop), measured
+/// against a dark navy app look (Moon's fixture) and a light look.
+final class LookChipColorsTests: XCTestCase {
+    private static let lightRamp: [String: Any] = [
+        "worst": "#E8E2D6", "ink": "#151515FF", "ink_soft": "#151515F2", "ink_muted": "#151515E6",
+        "ink_faint": "#151515B3", "line": "#151515A6", "scrim": "#F4EFE6",
+    ]
+
+    private func look(_ edit: (inout [String: Any]) throws -> Void = { _ in },
+                      selection: RoomLookSelection = .default) throws -> ResolvedConversationLook {
+        var raw = try LookFixtures.object()
+        try edit(&raw)
+        let pack = try LookFixtures.decode(LookPack.self, raw)
+        return LookResolver.conversation(selection: selection, identity: pack, available: [pack],
+                                         appearance: .light)
+    }
+
+    /// Moon's identity on a light cream ground, with a ramp for that ground.
+    private func lightLook() throws -> ResolvedConversationLook {
+        try look { raw in
+            var chat = try XCTUnwrap(raw["chat"] as? [String: Any])
+            var background = try XCTUnwrap(chat["background"] as? [String: Any])
+            var ground = try XCTUnwrap(background["light"] as? [String: Any])
+            ground["base"] = "#F4EFE6"
+            ground["tone"] = "light"
+            background["light"] = ground
+            chat["background"] = background
+            raw["chat"] = chat
+            raw["derived"] = ["light": Self.lightRamp]
+        }
+    }
+
+    private func withoutComposer(_ raw: inout [String: Any]) throws {
+        var chat = try XCTUnwrap(raw["chat"] as? [String: Any])
+        var tokens = try XCTUnwrap(chat["tokens"] as? [String: Any])
+        tokens["composer"] = NSNull()
+        chat["tokens"] = tokens
+        raw["chat"] = chat
+    }
+
+    private func edge(_ hex: String, ground: String) -> Double {
+        LookChipColors(fill: hex, ink: ground, border: nil).textContrast(on: ground)
+    }
+
+    func testMoonNavyTakesPlatformsTable() throws {
+        let moon = try look()
+        let neutral = try XCTUnwrap(LookChipColors.resolve(.neutral, look: moon))
+        XCTAssertEqual(neutral, LookChipColors(fill: "#F7F6F2", ink: "#151515", border: nil, corner: .full))
+        XCTAssertEqual(neutral.textContrast(on: "#0E1D60"), 16.89, accuracy: 0.01)
+        XCTAssertEqual(edge("#F7F6F2", ground: "#0E1D60"), 14.24, accuracy: 0.01)
+
+        // No accent ink in the look: black (5.67:1) beats white (3.70:1).
+        let accent = try XCTUnwrap(LookChipColors.resolve(.accent, look: moon))
+        XCTAssertEqual(accent, LookChipColors(fill: "#D8612F", ink: "#000000", border: nil, corner: .full))
+        XCTAssertEqual(accent.textContrast(on: "#0E1D60"), 5.67, accuracy: 0.01)
+        XCTAssertEqual(edge("#D8612F", ground: "#0E1D60"), 4.16, accuracy: 0.01)
+
+        let subtle = try XCTUnwrap(LookChipColors.resolve(.subtle, look: moon))
+        XCTAssertEqual(subtle, LookChipColors(fill: nil, ink: "#FFFFFFF2", border: "#FFFFFFA6", corner: .full))
+        XCTAssertEqual(subtle.textContrast(on: "#0E1D60"), 13.95, accuracy: 0.01)
+        XCTAssertEqual(subtle.textContrast(on: "#606A96"), 4.92, accuracy: 0.01, "the ramp's worst region")
+        XCTAssertEqual(edge("#FFFFFFA6", ground: "#0E1D60"), 7.17, accuracy: 0.01)
+    }
+
+    func testALightLookKeepsTheTableAndItsLabelsRead() throws {
+        let light = try lightLook()
+        let neutral = try XCTUnwrap(LookChipColors.resolve(.neutral, look: light))
+        XCTAssertEqual(neutral, LookChipColors(fill: "#F7F6F2", ink: "#151515", border: "#151515A6", corner: .full))
+        XCTAssertEqual(neutral.textContrast(on: "#F4EFE6"), 16.89, accuracy: 0.01)
+        // The pill is 1.06:1 against a cream ground (under 3:1), so it takes the derived hairline.
+        XCTAssertEqual(edge("#F7F6F2", ground: "#F4EFE6"), 1.06, accuracy: 0.01)
+
+        let accent = try XCTUnwrap(LookChipColors.resolve(.accent, look: light))
+        XCTAssertEqual(accent, LookChipColors(fill: "#D8612F", ink: "#000000", border: nil, corner: .full))
+        XCTAssertEqual(edge("#D8612F", ground: "#F4EFE6"), 3.23, accuracy: 0.01)
+
+        let subtle = try XCTUnwrap(LookChipColors.resolve(.subtle, look: light))
+        XCTAssertEqual(subtle, LookChipColors(fill: nil, ink: "#151515F2", border: "#151515A6", corner: .full))
+        XCTAssertEqual(subtle.textContrast(on: "#F4EFE6"), 14.20, accuracy: 0.01)
+        XCTAssertEqual(subtle.textContrast(on: "#E8E2D6"), 12.71, accuracy: 0.01)
+    }
+
+    func testNoComposerTokensDrawEveryToneInTheDerivedInksAndLine() throws {
+        let plain = try look(withoutComposer)
+        XCTAssertEqual(LookChipColors.resolve(.neutral, look: plain),
+                       LookChipColors(fill: nil, ink: "#FFFFFFFF", border: "#FFFFFFA6"))
+        XCTAssertEqual(LookChipColors.resolve(.accent, look: plain),
+                       LookChipColors(fill: nil, ink: "#FFFFFFFF", border: "#FFFFFFA6"))
+        XCTAssertEqual(LookChipColors.resolve(.subtle, look: plain),
+                       LookChipColors(fill: nil, ink: "#FFFFFFF2", border: "#FFFFFFA6"))
+        for tone in [AppBotChatChipTone.neutral, .accent, .subtle] {
+            let colors = try XCTUnwrap(LookChipColors.resolve(tone, look: plain))
+            XCTAssertGreaterThanOrEqual(colors.textContrast(on: "#0E1D60"), 4.5)
+            XCTAssertGreaterThanOrEqual(colors.textContrast(on: "#606A96"), 4.5)
+        }
+    }
+
+    func testAccentLabelPicksTheHigherContrastEndAndAMissingAccentIsNeutral() throws {
+        let navyAccent = try look { raw in raw["accent"] = ["light": "#0E1D60", "dark": NSNull()] }
+        let accent = try XCTUnwrap(LookChipColors.resolve(.accent, look: navyAccent))
+        XCTAssertEqual(accent.ink, "#FFFFFF")
+        XCTAssertGreaterThanOrEqual(accent.textContrast(on: "#0E1D60"), 4.5)
+
+        let noAccent = try look { raw in raw["accent"] = NSNull() }
+        XCTAssertNil(noAccent.accent)
+        XCTAssertEqual(LookChipColors.resolve(.accent, look: noAccent),
+                       LookChipColors.resolve(.neutral, look: noAccent))
+    }
+
+    func testNoLookGroundKeepsTheKitChip() throws {
+        for tone in [AppBotChatChipTone.neutral, .accent, .subtle] {
+            XCTAssertNil(LookChipColors.resolve(tone, look: try look(selection: .none)))
+        }
+    }
+}

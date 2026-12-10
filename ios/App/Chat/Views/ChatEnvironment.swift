@@ -81,6 +81,9 @@ extension EnvironmentValues {
     /// Team space channels and conversations read like Slack (STYLE §10,
     /// FlowPhone3 › Team channel): flat runs, edge to edge, no bubbles.
     @Entry var chatFlatRuns = false
+    /// M1 (plan §3.1): an unverified bot-DM claim renders peer faces neutrally
+    /// (monogram only, no unverified portrait).
+    @Entry var chatNeutralPeerFace = false
 }
 
 enum ChatMotion {

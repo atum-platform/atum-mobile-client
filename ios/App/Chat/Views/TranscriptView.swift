@@ -1,5 +1,6 @@
 import AtumChat
 import Observation
+import OSLog
 import SwiftUI
 import UIKit
 
@@ -156,8 +157,7 @@ struct TranscriptView: View {
     }
 
     private func scrollBody(_ rows: [ChatRow], following: Bool, growing: Set<String>) -> some View {
-        @Bindable var viewport = viewport
-        return ScrollView {
+        ScrollView {
             // An eager stack: every loaded row is laid out. A lazy stack
             // estimates rows it has not laid out, and with rows as different
             // as one-liners and 40-line code blocks its estimates flip-flopped
@@ -174,7 +174,9 @@ struct TranscriptView: View {
             .padding(.bottom, 12)
             .coordinateSpace(.named(Self.contentSpace))
         }
-        .scrollPosition($viewport.position)
+        // v1.0.14 watchdog kills: SwiftUI's write-backs of the position must
+        // not re-render anything (`ScrollCommandSlot`).
+        .modifier(TranscriptScrollPosition(slot: viewport.scroll))
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(sizeChangeAnchor(following: following), for: .sizeChanges)
         // TOUCH1 (spec X9): Element X hides the keyboard as soon as the
@@ -330,6 +332,8 @@ struct TranscriptView: View {
         scratch.geometry = new
         defer { noteReading() }
         let contentChanged = abs(new.contentHeight - old.contentHeight) > 0.5
+        noteLoop(.geometry)
+        if contentChanged { noteLoop(.contentChange) }
         #if DEBUG
         scratch.holdProbe?.observe(new, contentChanged: contentChanged)
         scratch.holdProbe?.inset(new.insetTop)
@@ -346,7 +350,8 @@ struct TranscriptView: View {
             scratch.deferredBottomUntil = nil
             if Date() < until, store.follow.isFollowing, !scratch.placingSearchMatch, scratch.motion != .user,
                new.distanceFromBottom > TranscriptRows.pinnedTolerance {
-                viewport.position.scrollTo(edge: .bottom)
+                noteLoop(.scrollCommand)
+                viewport.scroll.command { $0.scrollTo(edge: .bottom) }
                 #if DEBUG
                 ChatBlipProbe.record("scroll-applied reason=deferred")
                 #endif
@@ -360,6 +365,23 @@ struct TranscriptView: View {
                 scratch.searchAttempts = 0
             }
             scheduleSearchPlacement()
+            updateBottomVisible()
+            return
+        }
+        // The bottom bar grew or shrank (the app
+        // chips strip arriving, a notice line, the keyboard). The bottom size
+        // anchor covers content and viewport changes, not an inset change,
+        // so a following chat would leave its newest row under the bar.
+        // Re-pin it here, where the new inset has landed; a chat I scrolled
+        // up in keeps its offset (nothing jumps). The first measurement is
+        // the open's own (`defaultScrollAnchor(.bottom, for: .initialOffset)`).
+        if old.viewportHeight > 0, abs(new.insetBottom - old.insetBottom) > 0.5, store.follow.isFollowing,
+           scratch.motion != .user, new.distanceFromBottom > TranscriptRows.pinnedTolerance {
+            scratch.pendingHold = nil
+            viewport.scroll.command { $0.scrollTo(edge: .bottom) }
+            #if DEBUG
+            ChatBlipProbe.record("scroll-applied reason=inset")
+            #endif
             updateBottomVisible()
             return
         }
@@ -387,6 +409,55 @@ struct TranscriptView: View {
         updateBottomVisible()
     }
 
+    // MARK: Callback-storm breadcrumb (v1.0.14 watchdog diagnosis)
+
+    /// Counts this transcript's scroll callbacks and automatic scroll
+    /// commands. A whole second above the display's rate (`ScrollLoopMeter`)
+    /// is logged once a second, Release included, with counts and states
+    /// only (no row IDs, no text), so a sysdiagnose or a Console capture
+    /// shows whether the transcript was re-laying itself out when the main
+    /// thread stalled. Otherwise one comparison per callback.
+    private func noteLoop(_ event: ScrollLoopMeter.Event) {
+        Self.noteLoop(event, store: store, viewport: viewport, scratch: scratch)
+    }
+
+    private static func noteLoop(_ event: ScrollLoopMeter.Event,
+                                 store: LiveConversationStore,
+                                 viewport: TranscriptViewportState,
+                                 scratch: TranscriptScratch) {
+        guard let report = scratch.loopMeter.record(event, at: ProcessInfo.processInfo.systemUptime) else { return }
+        let counts = report.counts
+        let geometry = scratch.geometry
+        // Numbers and enum cases only: safe to log as public. A non-finite
+        // or out-of-range sample prints "nan" instead of trapping.
+        func whole<F: BinaryFloatingPoint>(_ value: F) -> String {
+            Int(exactly: value.rounded()).map(String.init) ?? "nan"
+        }
+        let fields: [String] = [
+            "streak=\(report.streak)",
+            "seconds=\(whole(report.seconds * 100))cs",
+            "geometry=\(counts.geometry)",
+            "contentChanges=\(counts.contentChange)",
+            "rowMoves=\(counts.rowMove)",
+            "scrolls=\(counts.scrollCommand)",
+            "following=\(store.follow.isFollowing)",
+            "held=\(viewport.held != nil)",
+            "motion=\(scratch.motion)",
+            "phase=\(scratch.scenePhase)",
+            "covered=\(scratch.covered)",
+            "onScreen=\(scratch.isOnScreen)",
+            "rows=\(scratch.positions.order.count)",
+            "fromBottom=\(whole(geometry.distanceFromBottom))",
+            "viewport=\(whole(geometry.viewportHeight))",
+            "content=\(whole(geometry.contentHeight))",
+            "insetTop=\(whole(geometry.insetTop))"
+        ]
+        let line = fields.joined(separator: " ")
+        loopLog.error("transcript storm \(line, privacy: .public)")
+    }
+
+    private static let loopLog = Logger(subsystem: "app.atum.mobile", category: "transcript-loop")
+
     // MARK: Holding the row being read (§2.4 "Prepend", B4, B5)
 
     private func chooseAnchor(_ geometry: TranscriptGeometry) {
@@ -399,6 +470,7 @@ struct TranscriptView: View {
 
     /// A row's top moved in the content: something above it changed height.
     private func rowMoved(_ id: String, minY: Double) {
+        noteLoop(.rowMove)
         scratch.positions.updateMinY(minY, for: id)
         if id == scratch.searchRowID {
             scratch.searchAttempts = 0
@@ -425,9 +497,10 @@ struct TranscriptView: View {
         anchor.minY = minY
         scratch.anchor = anchor
         scratch.pendingHold = (target: target, attempts: 0)
+        noteLoop(.scrollCommand)
         // `scrollTo(y:)` takes the point at the top of the visible area,
         // below the navigation bar; the offset includes the bar's inset.
-        viewport.position.scrollTo(y: target + geometry.insetTop)
+        viewport.scroll.command { $0.scrollTo(y: target + geometry.insetTop) }
         scheduleSettle(after: Self.settleSeconds)
         return true
     }
@@ -499,7 +572,8 @@ struct TranscriptView: View {
         }
         pending.attempts += 1
         scratch.pendingHold = pending
-        viewport.position.scrollTo(y: pending.target + geometry.insetTop)
+        Self.noteLoop(.scrollCommand, store: store, viewport: viewport, scratch: scratch)
+        viewport.scroll.command { $0.scrollTo(y: pending.target + geometry.insetTop) }
         Self.scheduleSettle(after: 0.1, store: store, chrome: chrome, viewport: viewport, scratch: scratch)
         return true
     }
@@ -557,10 +631,11 @@ struct TranscriptView: View {
             #if DEBUG
             ChatBlipProbe.record("scroll-applied reason=\(animated ? "jump" : forced ? "open" : "follow")")
             #endif
+            noteLoop(.scrollCommand)
             if animated {
-                withAnimation(.smooth(duration: 0.3)) { viewport.position.scrollTo(edge: .bottom) }
+                withAnimation(.smooth(duration: 0.3)) { viewport.scroll.command { $0.scrollTo(edge: .bottom) } }
             } else {
-                viewport.position.scrollTo(edge: .bottom)
+                viewport.scroll.command { $0.scrollTo(edge: .bottom) }
             }
         }
     }
@@ -656,7 +731,7 @@ struct TranscriptView: View {
     private static func showOriginal(_ eventID: String, store: LiveConversationStore,
                                      viewport: TranscriptViewportState) {
         guard let row = store.snapshot.rows.first(where: { $0.item.eventID == eventID }) else { return }
-        withAnimation(.smooth(duration: 0.35)) { viewport.position.scrollTo(id: row.id, anchor: .center) }
+        withAnimation(.smooth(duration: 0.35)) { viewport.scroll.command { $0.scrollTo(id: row.id, anchor: .center) } }
     }
 
     /// Show more keeps the message where it is on screen (owner,
@@ -696,7 +771,7 @@ struct TranscriptView: View {
               minY < scratch.geometry.distanceFromTop else { return }
         scratch.anchor = nil
         scratch.pendingHold = nil
-        withAnimation(.smooth(duration: 0.3)) { viewport.position.scrollTo(id: rowID, anchor: .top) }
+        withAnimation(.smooth(duration: 0.3)) { viewport.scroll.command { $0.scrollTo(id: rowID, anchor: .top) } }
     }
 
     /// A long message folds once it is final (owner, 2026-11-12), unless
@@ -905,9 +980,9 @@ struct TranscriptView: View {
             let animate = !scratch.searchHasScrolled
             scratch.searchHasScrolled = true
             if animate {
-                withAnimation(.smooth(duration: 0.25)) { viewport.position.scrollTo(y: desired) }
+                withAnimation(.smooth(duration: 0.25)) { viewport.scroll.command { $0.scrollTo(y: desired) } }
             } else {
-                viewport.position.scrollTo(y: desired)
+                viewport.scroll.command { $0.scrollTo(y: desired) }
             }
             scheduleSearchPlacement(after: animate ? 0.3 : 0.12)
         }
@@ -980,6 +1055,9 @@ struct TranscriptGeometry: Equatable {
     var offsetY: Double
     /// The navigation bar's inset.
     var insetTop: Double
+    /// The bottom bar's inset: the composer with everything stacked above
+    /// it (the app chips strip, notices) and the keyboard.
+    var insetBottom: Double = 0
 
     static let zero = TranscriptGeometry(distanceFromBottom: 0, distanceFromTop: 0, viewportHeight: 0,
                                          contentHeight: 0, offsetY: 0, insetTop: 0)
@@ -1012,6 +1090,7 @@ struct TranscriptGeometry: Equatable {
         contentHeight = half(geometry.contentSize.height)
         offsetY = half(geometry.contentOffset.y)
         insetTop = half(geometry.contentInsets.top)
+        insetBottom = half(geometry.contentInsets.bottom)
     }
 }
 
@@ -1102,7 +1181,12 @@ private struct HeldTranscript: Equatable {
 /// capturing `TranscriptView` (`self`) and leaking its `@State` and store.
 @MainActor @Observable
 private final class TranscriptViewportState {
-    var position = ScrollPosition(edge: .bottom)
+    /// The scroll position: SwiftUI's write-backs land unobserved, and only
+    /// the transcript's own commands (`scroll.command`) re-render the
+    /// modifier that binds it (`TranscriptScrollPosition`). As a plain
+    /// observed property here, every write-back re-ran the binding's reader
+    /// and SwiftUI queued the request again, forever (v1.0.14 watchdog kills).
+    let scroll = ScrollCommandSlot(ScrollPosition(edge: .bottom))
     /// The follow state, mirrored from the store only when it changes, so the
     /// body does not depend on the store's per-frame geometry (its
     /// `FollowPolicy` records every scroll distance).
@@ -1110,6 +1194,19 @@ private final class TranscriptViewportState {
     /// The rows on screen while I drag or fling a detached chat: the store's
     /// transcript as it was when the motion began (nil otherwise).
     var held: HeldTranscript?
+}
+
+/// Binds the transcript's scroll position (`ScrollCommandSlot`). The body
+/// tracks only `commands`, so it hands SwiftUI the position once per scroll
+/// command, in that command's transaction. SwiftUI's write-backs go through
+/// the binding's setter into the unobserved `position` and re-render nothing.
+private struct TranscriptScrollPosition: ViewModifier {
+    let slot: ScrollCommandSlot<ScrollPosition>
+
+    func body(content: Content) -> some View {
+        let _ = slot.commands
+        content.scrollPosition(Binding(get: { slot.position }, set: { slot.position = $0 }))
+    }
 }
 
 /// The rows' interactions (`ChatRowInteractions`) and the rich text's link
@@ -1179,6 +1276,8 @@ private final class TranscriptScratch {
     /// pass before this time applies it after all if the bottom did not
     /// stay pinned.
     var deferredBottomUntil: Date?
+    /// v1.0.14 watchdog diagnosis: this transcript's callback rate.
+    var loopMeter = ScrollLoopMeter()
     var searchTickScheduled = false
     /// The latest `showSearchMatch` (older ones stop).
     var searchGeneration: UInt64 = 0

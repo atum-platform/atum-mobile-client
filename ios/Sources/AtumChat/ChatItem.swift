@@ -114,6 +114,16 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
         set { storedMedia = newValue.map(TimelinePayload.init) }
     }
     private var storedMedia: TimelinePayload<ChatMedia>?
+    /// The sender's `formatted_body` when its `format` is exactly
+    /// `org.matrix.custom.html` (an `m.text`, `m.notice` or `m.emote`; the
+    /// SDK's content is the latest edit). The bubble renders it through the
+    /// Matrix-HTML converter instead of Markdown from `body`; search, chat
+    /// previews, notifications, copy and forwarding keep `body`.
+    public var formattedHTML: String? {
+        get { storedFormattedHTML?.value }
+        set { storedFormattedHTML = newValue.map(TimelinePayload.init) }
+    }
+    private var storedFormattedHTML: TimelinePayload<String>?
     public var isEdited: Bool
     /// Event ID this message replies to (`MsgLikeContent.inReplyTo`).
     public var replyTo: String?
@@ -209,6 +219,26 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// still copies `body`.
     public var markdownBody: String {
         privateCosGreeting?.markdown(body: body) ?? body
+    }
+
+    /// The Matrix HTML the bubble renders instead of `markdownBody`: the
+    /// sender's `formattedHTML`, unless a Bot API envelope (its own
+    /// authorised HTML) or the Chief of Staff greeting's projection owns the
+    /// rendering. Nil keeps today's Markdown-from-`body` path.
+    public var bubbleHTML: String? {
+        botAPI == nil && privateCosGreeting == nil ? formattedHTML : nil
+    }
+
+    /// Whether the mapper keeps an event's `formatted_body` (desktop's
+    /// people/agent rule) for a text, notice or emote. A catalog bot's HTML
+    /// renders only through its authorised Bot API envelope (`botAPI`), and
+    /// an app-bot room rewrites its bot's notice bodies, so those keep
+    /// `body`. Everyone else, in any room (app-bot rooms included), keeps
+    /// their formatting and mention links.
+    public static func admitsFormattedHTML(kind: Kind, senderIsCatalogBot: Bool,
+                                           senderIsAppBotRoomAgent: Bool) -> Bool {
+        guard kind == .message || kind == .notice else { return false }
+        return !senderIsCatalogBot && !senderIsAppBotRoomAgent
     }
 
     public init(id: String, kind: Kind, sender: String = "", senderName: String? = nil,

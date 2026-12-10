@@ -530,6 +530,32 @@ public enum AppContentRecovery: Equatable, Sendable {
     }
 }
 
+// MARK: - REQ-APP-PAGE-UNIFIED-LAUNCH-01: a route button's start_param
+
+/// A Bot API route button's `start_param` belongs to the one route the sheet
+/// was opened for: its first launch and every Retry of it carry
+/// `#atum_start_param=…` (`BotAPIRichMessage.launchURL`), and the first `⋯`
+/// switch to another page drops it for the rest of the presentation, so it
+/// never reaches another route (nor the opening route again).
+public struct AppContentStartParamScope: Equatable, Sendable {
+    public private(set) var startParam: String?
+
+    public init(startParam: String?) {
+        self.startParam = startParam
+    }
+
+    /// A route switch (`⋯`) away from the current route ends the scope.
+    public mutating func noteRouteSwitch(from current: String?, to next: String) {
+        if current != next { startParam = nil }
+    }
+
+    /// The URL the container loads for a freshly minted signed launch; nil
+    /// when the parameter cannot be applied (the mint then counts as failed).
+    public func target(for minted: URL) -> URL? {
+        BotAPIRichMessage.launchURL(minted, startParam: startParam)
+    }
+}
+
 // MARK: - Stage A4-S2I: one visible container, reused across route switches
 
 /// The authority a signed container was opened under: who, which account

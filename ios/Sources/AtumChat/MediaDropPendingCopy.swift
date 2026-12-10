@@ -44,3 +44,42 @@ public enum MediaDropPendingCopy {
         tables[PhoneApprovalPendingCopy.normalized(locale)]?[key] ?? tables["en"]?[key] ?? key.rawValue
     }
 }
+
+/// REQ-BOT-API-PHOTOS-ONLY-01: why an app chat's `+` greys out Files (a Bot
+/// API app reads text and photos) or both Photos and Files (a legacy-turn
+/// app reads text only). The words are Neon-locked in five locales and are
+/// not in the vendored export yet, so they resolve here first; nothing is
+/// hand-edited into `ios/Vendor/AtumDesign`.
+public enum AppChatMediaPendingCopy {
+    public enum Key: String, CaseIterable, Sendable {
+        /// A Bot API app chat: Files greyed out, Photos open.
+        case readsTextAndPhotos
+        /// A legacy-turn (or unresolved) app chat: Photos and Files greyed out.
+        case readsTextOnly
+
+        /// The export key the pin will carry.
+        public var exportKey: String {
+            "src.matrix.mobile-copy.mobileChatCopy.appMedia." + rawValue
+        }
+    }
+
+    public static let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
+
+    static let tables: [String: [Key: String]] = [
+        "en": [.readsTextAndPhotos: "This app can only read text and photos.",
+               .readsTextOnly: "This app can only read text messages."],
+        "vi": [.readsTextAndPhotos: "Ứng dụng này chỉ đọc được tin nhắn văn bản và ảnh.",
+               .readsTextOnly: "Ứng dụng này chỉ đọc được tin nhắn văn bản."],
+        "ja": [.readsTextAndPhotos: "このアプリはテキストと写真のみ読み取れます。",
+               .readsTextOnly: "このアプリはテキストメッセージのみ読み取れます。"],
+        "zh": [.readsTextAndPhotos: "此应用仅支持阅读文字和照片。",
+               .readsTextOnly: "此应用仅支持阅读文字消息。"],
+        "zh-Hant": [.readsTextAndPhotos: "此應用程式僅支援閱讀文字與照片。",
+                    .readsTextOnly: "此應用程式僅支援閱讀文字訊息。"],
+    ]
+
+    /// The pending value in `locale` (English for a locale without a table).
+    public static func text(_ key: Key, locale: String) -> String {
+        tables[PhoneApprovalPendingCopy.normalized(locale)]?[key] ?? tables["en"]?[key] ?? key.rawValue
+    }
+}

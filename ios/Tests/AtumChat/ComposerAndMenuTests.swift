@@ -142,17 +142,24 @@ final class ComposerRulesTests: XCTestCase {
     }
 
     /// REQ-COMPOSER-UNIFIED-PLUS-01: an app chat whose app places no route in
-    /// the composer (Skinexa) still gets the `+`, its menu still offers
-    /// Photos and Files, and a drop or a paste of media is accepted.
-    func testAnAppChatWithoutComposerActionsKeepsThePlusAndTakesMedia() {
+    /// the composer (Skinexa) still gets the `+` and its menu still draws
+    /// Photos and Files. REQ-BOT-API-PHOTOS-ONLY-01: a Bot API app chat takes
+    /// a dropped or pasted photo (Files greyed out); a legacy-turn app chat,
+    /// or one whose app has not resolved, takes no media (both greyed out).
+    func testAnAppChatWithoutComposerActionsKeepsThePlusAndTakesMediaByTransport() {
         XCTAssertTrue(ComposerRules.showsAddButton(isEditing: false))
         XCTAssertTrue(ComposerRules.addMenuOffersFiles(kind: .appBot))
-        let closed = MediaAttachmentIntakePolicy.attachmentsClosed(
-            kind: .appBot, hasClosedReason: false, isReadOnly: false, isComposerHidden: false)
-        XCTAssertFalse(closed)
-        XCTAssertTrue(MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
-            attachmentsClosed: closed, isEditing: false, aiConsentBlocked: false,
-            isCovered: false, isVoiceNoteLedgeShown: false))
+        func accepts(_ transport: AppChatTransport?) -> Bool {
+            let capability = ChatAttachmentCapability.resolve(kind: .appBot, isConversation: false,
+                                                              appTransport: transport)
+            return MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
+                attachmentsClosed: MediaAttachmentIntakePolicy.attachmentsClosed(
+                    kind: .appBot, scope: capability.scope, isReadOnly: false, isComposerHidden: false),
+                isEditing: false, aiConsentBlocked: false, isCovered: false, isVoiceNoteLedgeShown: false)
+        }
+        XCTAssertTrue(accepts(.botAPI))
+        XCTAssertFalse(accepts(.legacyTurn))
+        XCTAssertFalse(accepts(nil))
     }
 
     func testTheMicIsInEveryRowUnlessEditing() {

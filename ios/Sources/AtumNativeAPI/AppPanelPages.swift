@@ -189,7 +189,7 @@ public enum AppPanelPagesPolicy {
     }
 
     /// The phone opens a page through the same signed launch the composer's
-    /// route uses (`LiveAppModel.openAppRoute`), so the same gate applies: a
+    /// route uses (`LiveAppModel.appRoutePage`), so the same gate applies: a
     /// launchable manifest, a session the account holds, and a route the phone
     /// admits (`AppOnboardingPolicy.allowsLaunch`: any declared page but commerce).
     public static func opens(_ route: AppWorkspaceSnapshot.Route, workspace: AppWorkspaceSnapshot,
@@ -198,6 +198,18 @@ public enum AppPanelPagesPolicy {
               app.bot?.consent == .accepted, app.link.state == .linked,
               route.id != app.bot?.purchaseRouteID else { return false }
         return AppOnboardingPolicy.allowsLaunch(slug: app.app, routeID: route.id)
+    }
+
+    /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: a route opened from the chat (the
+    /// composer's `+`, a chip, a Bot API route button, a notice) opens in the
+    /// panel's browser sheet behind the composer route's gate: the declared
+    /// route exists in the app's current manifest and `opens` admits it. It
+    /// need not be a menu page. Fails closed without a manifest.
+    public static func opensChatRoute(_ routeID: String, workspace: AppWorkspaceSnapshot?,
+                                      app: AppDescriptor) -> Bool {
+        guard let workspace, workspace.slug == app.app, workspace.appVersionID == app.appVersionID,
+              let route = workspace.routes.first(where: { $0.id == routeID }) else { return false }
+        return opens(route, workspace: workspace, app: app)
     }
 
     /// Stage A4-S1I (master spec T11): the declared `default_page` to open

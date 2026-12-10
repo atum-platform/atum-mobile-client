@@ -338,7 +338,7 @@ struct AppStarterChipList: Decodable {
 // MARK: - Policy (pure)
 
 /// Which routes a chip may open on this phone: the app manifest's declared
-/// routes that the signed launch accepts (`LiveAppModel.openAppRoute`), minus
+/// routes that the signed launch accepts (`LiveAppModel.appRoutePage`), minus
 /// every commerce route and the catalog's purchase route. Built from the
 /// app's own manifest; no app is named anywhere.
 public struct AppBotChatChipsRouteGate: Equatable, Sendable {

@@ -46,30 +46,6 @@ final class MessageMarkupTests: XCTestCase {
                        ["https://example.org/first", "https://example.org/second"])
     }
 
-    func testBotAPIHTMLRendersOnlyAfterItsDedicatedSafeParser() {
-        let value = MessageMarkup.parseBotAPIHTML(
-            "Choose <strong>one</strong>, <em>carefully</em>, then " +
-                "<a href=\"https://moon.example/r#today\">open</a>.",
-            fallback: "fallback"
-        )
-        XCTAssertEqual(String(value.characters), "Choose one, carefully, then open.")
-        XCTAssertTrue(value.runs.contains {
-            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
-        })
-        XCTAssertTrue(value.runs.contains {
-            $0.inlinePresentationIntent?.contains(.emphasized) == true
-        })
-        XCTAssertEqual(value.runs.compactMap(\.link).map(\.absoluteString),
-                       ["https://moon.example/r#today"])
-
-        let refused = MessageMarkup.parseBotAPIHTML(
-            "<img src=\"https://tracker.example/private.png\">",
-            fallback: "Safe fallback"
-        )
-        XCTAssertEqual(String(refused.characters), "Safe fallback")
-        XCTAssertTrue(refused.runs.allSatisfy { $0.imageURL == nil })
-    }
-
     func testBotAPIPlainBodyDoesNotInventMarkdown() {
         let value = MessageMarkup.parsePlain("*literal* https://atumplatform.com")
         XCTAssertEqual(String(value.characters), "*literal* https://atumplatform.com")

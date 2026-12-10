@@ -7,12 +7,20 @@ import SwiftUI
 /// `.atum-divider` in `styles.css`): a hairline across the column with the
 /// day in a pill at its centre, the pill on the page's ground with a `line`
 /// border and `soft` semibold caption words.
+///
+/// M1 (plan §3.2): in Team Space's flat runs the row is its own full-bleed
+/// hairline, edge to edge past the transcript's side margin like Slack and
+/// Mattermost; a bubbled personal chat keeps the line inside its column.
 struct DayDividerRow: View {
     let day: Date
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.chatToday) private var today
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.chatFlatRuns) private var flat
+
+    /// How far the hairline runs past the column on each side.
+    static func ruleBleed(flat: Bool) -> CGFloat { flat ? ChatLayout.sideMargin : 0 }
 
     var body: some View {
         if let theme {
@@ -32,6 +40,8 @@ struct DayDividerRow: View {
                 .frame(maxWidth: .infinity, minHeight: 28)
                 .background {
                     Rectangle().fill(line).frame(height: 1)
+                        .padding(.horizontal, -Self.ruleBleed(flat: flat))
+                        .accessibilityHidden(true)
                 }
                 .padding(.bottom, 4)
                 .accessibilityAddTraits(.isHeader)

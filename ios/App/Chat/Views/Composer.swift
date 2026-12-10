@@ -57,7 +57,7 @@ struct ChatComposer: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatMediaPresenter) private var mediaPresenter
     @Environment(\.chatMediaAccess) private var mediaAccess
-    @Environment(\.chatAttachmentsClosedReason) private var attachmentsClosedReason
+    @Environment(\.chatAttachmentCapability) private var attachmentCapability
     @Environment(\.appBotPresentation) private var appBot
     @Environment(\.appBotPresenter) private var appBotPresenter
     @Environment(\.appBotChatChips) private var appBotChatChips
@@ -246,12 +246,13 @@ struct ChatComposer: View {
     }
 
     /// REQ-2026-12-06-04 Slice 2: whether a photo or file pasted into the
-    /// field is staged, by the `+`'s own rules (a closed-files room, an app
-    /// chat's actions, editing, a picker over the chat, the ledge).
+    /// field is staged, by the `+`'s own rules (the room's capability,
+    /// editing, a picker over the chat, the ledge). A photos-only app chat
+    /// stays open for photos; the paste handler narrows it by scope.
     private var acceptsPastedMedia: Bool {
         MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
             attachmentsClosed: MediaAttachmentIntakePolicy.attachmentsClosed(
-                kind: store.kind, hasClosedReason: attachmentsClosedReason != nil,
+                kind: store.kind, scope: attachmentCapability.scope,
                 isReadOnly: false, isComposerHidden: false),
             isEditing: store.editTarget != nil,
             aiConsentBlocked: false,
@@ -283,7 +284,8 @@ struct ChatComposer: View {
                           prompt: placeholder ?? ChatCopy.text(design, ChatCopy.Key.composerPlaceholder,
                                                                [.text(store.title)]),
                           focused: $focused,
-                          acceptsPastedMedia: acceptsPastedMedia)
+                          acceptsPastedMedia: acceptsPastedMedia,
+                          pasteScope: attachmentCapability.scope)
                 .padding(.horizontal, 8)
             HStack(alignment: .center, spacing: 8) {
                 if showsAddButton { addButton }
@@ -593,7 +595,8 @@ struct ChatComposer: View {
         Menu {
             AttachMenuContent(design: design,
                               appActions: appComposerActions,
-                              closedReason: attachmentsClosedReason,
+                              scope: attachmentCapability.scope,
+                              reason: attachmentCapability.reason.map { ChatAttachmentCopy.reason(design, $0) },
                               offersFiles: ComposerRules.addMenuOffersFiles(kind: store.kind),
                               isFull: store.mediaComposer.isFull,
                               openPhotos: { mediaPresenter?.photoPickerPresented = true },
@@ -691,6 +694,8 @@ struct ChatComposer: View {
     }
 
     private func refusalText(_ refusal: MediaAttachmentRefusal) -> String {
+        if case .conversationClosed = refusal { return ConversationCopy(design: design).attachments }
+        if let pending = refusal.pendingCopyKey { return ChatAttachmentCopy.text(design, pending) }
         if let number = refusal.numberArgument {
             return ChatCopy.text(design, refusal.copyKey, [.number(Int64(number))])
         }
@@ -1454,6 +1459,8 @@ private struct ComposerField: View {
     let prompt: String
     let focused: FocusState<Bool>.Binding
     let acceptsPastedMedia: Bool
+    /// REQ-BOT-API-PHOTOS-ONLY-01: what a paste may stage in this room.
+    let pasteScope: MediaAttachmentIntakeScope
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -1467,8 +1474,9 @@ private struct ComposerField: View {
             // Slice 2: Paste (edit menu or Command-V) of a photo or file
             // stages it in the tray; text keeps pasting into the draft.
             .background {
-                ComposerMediaPasteBridge(accepts: acceptsPastedMedia) { providers in
-                    store.mediaComposer.importItemProviders(providers, acceptsMedia: acceptsPastedMedia)
+                ComposerMediaPasteBridge(accepts: acceptsPastedMedia, scope: pasteScope) { providers in
+                    store.mediaComposer.importItemProviders(providers, acceptsMedia: acceptsPastedMedia,
+                                                            scope: pasteScope)
                 }
             }
             // A vertical field keeps the height of the largest text size it

@@ -226,4 +226,63 @@ final class AppSidePanelStateTests: XCTestCase {
         XCTAssertEqual(try design.copy.text(AppPanelCopy.openIn, locale: "en", arguments: [.text("Moon")]),
                        "Open in Moon")
     }
+    /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: every chat entry point (`+`, chips,
+    /// Bot API route buttons, notices) asks the presenter, which opens the
+    /// model's page request in the chat's browser sheet at once, or reports
+    /// false (the caller hands off) when the model's gate refuses.
+    func testChatRoutesOpenTheModelsPageSheetOrFailClosed() throws {
+        let app = AppBotPresentation(appID: "00000000-0000-4000-8000-00000000a001", slug: "moon",
+                                     botUserID: "@app-moon:atumplatform.com", name: "Moon", subtitle: nil,
+                                     avatarURL: try XCTUnwrap(URL(string: "https://moon.atumplatform.com/a.png")),
+                                     avatarSHA256: String(repeating: "a", count: 64), accentHex: nil,
+                                     verification: nil, purchaseRouteID: "top-up", setupComplete: true)
+        let presenter = AppBotPresenter()
+        XCTAssertFalse(presenter.openRoute(app, "readings"), "no model gate wired: fails closed")
+        XCTAssertNil(presenter.pageRequest)
+        XCTAssertFalse(presenter.covers)
+
+        var asked = [(String, String, String?)]()
+        presenter.routePage = { requested, routeID, startParam in
+            asked.append((requested.slug, routeID, startParam))
+            guard routeID == "readings" else { return nil }
+            return AppBotPageRequest(routeID: routeID, startParam: startParam,
+                                     actions: AppPanelActions(current: { _ in .loading }, refresh: { true },
+                                                              launch: { _ in nil }),
+                                     look: { _ in nil })
+        }
+        XCTAssertFalse(presenter.openRouteWithStartParam(app, "top-up", nil))
+        XCTAssertNil(presenter.pageRequest)
+        XCTAssertTrue(presenter.openRouteWithStartParam(app, "readings", "reading_42"))
+        XCTAssertEqual(presenter.pageRequest?.routeID, "readings")
+        XCTAssertEqual(presenter.pageRequest?.startParam, "reading_42")
+        XCTAssertTrue(presenter.covers)
+        XCTAssertTrue(presenter.openRoute(app, "readings"))
+        XCTAssertNil(presenter.pageRequest?.startParam, "a plain route carries no start_param")
+        XCTAssertEqual(asked.map { $0.1 }, ["top-up", "readings", "readings"])
+        // Push-tap navigation and room change close it (`dismissPresentations`).
+        presenter.dismissAll()
+        XCTAssertNil(presenter.pageRequest)
+        XCTAssertFalse(presenter.covers)
+    }
+
+    /// The live model's gate fails closed signed out, and a chat route never
+    /// touches `appContentPage`, which stays the app terms page's.
+    func testSignedOutModelRefusesRoutesAndTermsStayOnTheirOwnPage() throws {
+        let model = LiveAppModel()
+        let app = AppBotPresentation(appID: "00000000-0000-4000-8000-00000000a001", slug: "moon",
+                                     botUserID: "@app-moon:atumplatform.com", name: "Moon", subtitle: nil,
+                                     avatarURL: try XCTUnwrap(URL(string: "https://moon.atumplatform.com/a.png")),
+                                     avatarSHA256: String(repeating: "a", count: 64), accentHex: nil,
+                                     verification: nil, purchaseRouteID: "top-up", setupComplete: true)
+        XCTAssertNil(model.appRoutePage(app, routeID: "readings", startParam: nil))
+        XCTAssertNil(model.appRoutePage(app, routeID: "readings", startParam: "reading_42"))
+        XCTAssertNil(model.appContentPage)
+        let terms = try XCTUnwrap(URL(string: "https://moon.atumplatform.com/terms"))
+        model.openAppTerms(terms)
+        XCTAssertEqual(model.appContentPage?.url, terms)
+        XCTAssertNil(model.appRoutePage(app, routeID: "readings", startParam: nil))
+        XCTAssertEqual(model.appContentPage?.url, terms, "a refused route leaves the terms page alone")
+        model.dismissAppContent()
+        XCTAssertNil(model.appContentPage)
+    }
 }

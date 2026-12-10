@@ -84,14 +84,36 @@ final class ChatMediaPresenter {
 
 extension EnvironmentValues {
     @Entry var chatMediaAccess = ChatMediaAccess()
-    /// Why files cannot be attached in this chat, or nil when they can. A company DM or
-    /// group DM has no protected-file audience yet, so its `+` shows the reason and no
-    /// photo or file choice.
-    @Entry var chatAttachmentsClosedReason: String? = nil
+    /// What this chat's composer may stage, and why it greys out Photos or Files
+    /// (REQ-BOT-API-PHOTOS-ONLY-01). A company DM or group DM has no protected-file
+    /// audience yet; a Bot API app reads text and photos; a legacy-turn app, or an app
+    /// chat whose app has not resolved yet, reads text only. The `+` shows the reason
+    /// over its greyed choices; the drop target and the paste handler follow the scope.
+    @Entry var chatAttachmentCapability: ChatAttachmentCapability = .all
     @Entry var chatMediaPresenter: ChatMediaPresenter?
     @Entry var chatLocalMediaFiles: [String: URL] = [:]
     @Entry var chatMediaRetryGeneration: UInt64 = 0
     @Entry var chatMediaNamespace: Namespace.ID?
+}
+
+/// The words over a chat's greyed `+` choices (REQ-BOT-API-PHOTOS-ONLY-01):
+/// a conversation's own reason, else the app chat's pending reason (the
+/// pinned export first, once it carries the keys).
+@MainActor
+enum ChatAttachmentCopy {
+    static func reason(_ design: LiveDesign, _ reason: ChatAttachmentReason) -> String {
+        switch reason {
+        case .conversation: ConversationCopy(design: design).attachments
+        case .appReadsTextAndPhotos: text(design, .readsTextAndPhotos)
+        case .appReadsTextOnly: text(design, .readsTextOnly)
+        }
+    }
+
+    static func text(_ design: LiveDesign, _ key: AppChatMediaPendingCopy.Key) -> String {
+        // PENDING-COPY: src.matrix.mobile-copy.mobileChatCopy.appMedia.readsTextAndPhotos / readsTextOnly
+        if design.copy.contains(key.exportKey) { return design.text(key.exportKey) }
+        return AppChatMediaPendingCopy.text(key, locale: design.locale)
+    }
 }
 
 // MARK: - Drop and paste (REQ-2026-12-06-04 Slice 2)
@@ -114,15 +136,19 @@ enum ChatMediaDropCopy {
 /// shows no badge and no overlay. A drag of text alone never lights it.
 struct ChatMediaDropTarget: ViewModifier {
     let accepts: Bool
+    /// REQ-BOT-API-PHOTOS-ONLY-01: what the room stages; a photos-only chat
+    /// lights only for photos and file URLs.
+    let scope: MediaAttachmentIntakeScope
     let design: LiveDesign
     /// The chat column's scheme (a look's ground tone, or the system's).
     let scheme: ColorScheme
     let importProviders: @MainActor ([NSItemProvider]) -> Bool
     @State private var targeted = false
 
-    init(accepts: Bool, design: LiveDesign, scheme: ColorScheme,
+    init(accepts: Bool, scope: MediaAttachmentIntakeScope = .all, design: LiveDesign, scheme: ColorScheme,
          importProviders: @escaping @MainActor ([NSItemProvider]) -> Bool) {
         self.accepts = accepts
+        self.scope = scope
         self.design = design
         self.scheme = scheme
         self.importProviders = importProviders
@@ -144,7 +170,7 @@ struct ChatMediaDropTarget: ViewModifier {
                 .chatMotion(.quick, value: shown)
             }
             .onDrop(of: accepts ? Self.types : [],
-                    delegate: ChatMediaDropDelegate(accepts: accepts, targeted: $targeted,
+                    delegate: ChatMediaDropDelegate(accepts: accepts, scope: scope, targeted: $targeted,
                                                     importProviders: importProviders))
             .onChange(of: accepts) { _, open in
                 if !open { targeted = false }
@@ -160,12 +186,13 @@ struct ChatMediaDropTarget: ViewModifier {
 @MainActor
 private struct ChatMediaDropDelegate: DropDelegate {
     let accepts: Bool
+    let scope: MediaAttachmentIntakeScope
     @Binding var targeted: Bool
     let importProviders: @MainActor ([NSItemProvider]) -> Bool
 
     func validateDrop(info: DropInfo) -> Bool {
         accepts && MediaAttachmentIntakePolicy.hasAttachableItem(
-            info.itemProviders(for: [.item]).map(\.registeredTypeIdentifiers))
+            info.itemProviders(for: [.item]).map(\.registeredTypeIdentifiers), scope: scope)
     }
 
     func dropEntered(info: DropInfo) { targeted = validateDrop(info: info) }
@@ -255,12 +282,15 @@ struct ChatMediaDropOverlay: View {
 /// If the text view cannot be found the field simply pastes text as before.
 struct ComposerMediaPasteBridge: UIViewRepresentable {
     let accepts: Bool
+    /// REQ-BOT-API-PHOTOS-ONLY-01: the media paste types follow the room.
+    var scope: MediaAttachmentIntakeScope = .all
     let claim: @MainActor ([NSItemProvider]) -> Bool
 
     func makeUIView(context: Context) -> ComposerMediaPasteProbe { ComposerMediaPasteProbe() }
 
     func updateUIView(_ view: ComposerMediaPasteProbe, context: Context) {
         view.handler.claim = claim
+        view.handler.scope = scope
         view.handler.accepts = accepts
         view.attachIfNeeded()
     }
@@ -344,6 +374,7 @@ final class ComposerMediaPasteProbe: UIView {
 @MainActor
 final class ComposerMediaPasteHandler: NSObject, UITextPasteDelegate {
     var accepts = false
+    var scope: MediaAttachmentIntakeScope = .all
     var claim: @MainActor ([NSItemProvider]) -> Bool = { _ in false }
     /// The delegate the text view had before (SwiftUI's, if any): every
     /// method this handler does not implement is forwarded to it.
@@ -352,14 +383,24 @@ final class ComposerMediaPasteHandler: NSObject, UITextPasteDelegate {
     private var media: UIPasteConfiguration?
     private weak var installedOn: UITextView?
     private var appliedAccepts = false
+    private var appliedScope: MediaAttachmentIntakeScope = .all
 
     func apply(to view: UITextView) {
         if installedOn !== view {
             guard !(view.pasteDelegate is ComposerMediaPasteHandler) else { return }
             original = view.pasteConfiguration
-            media = Self.mediaConfiguration(extending: original)
+            media = Self.mediaConfiguration(extending: original, scope: scope)
+            appliedScope = scope
             installedOn = view
             appliedAccepts = false
+        } else if appliedScope != scope {
+            // The room's capability changed (an app resolved): rebuild the media types.
+            media = Self.mediaConfiguration(extending: original, scope: scope)
+            appliedScope = scope
+            if appliedAccepts {
+                view.pasteConfiguration = original
+                appliedAccepts = false
+            }
         }
         if accepts {
             if view.pasteDelegate !== self {
@@ -388,10 +429,11 @@ final class ComposerMediaPasteHandler: NSObject, UITextPasteDelegate {
         appliedAccepts = false
     }
 
-    static func mediaConfiguration(extending base: UIPasteConfiguration?) -> UIPasteConfiguration {
+    static func mediaConfiguration(extending base: UIPasteConfiguration?,
+                                   scope: MediaAttachmentIntakeScope = .all) -> UIPasteConfiguration {
         var identifiers = base?.acceptableTypeIdentifiers ?? []
         for identifier in MediaAttachmentIntakePolicy.pasteTextTypeIdentifiers
-            + MediaAttachmentIntakePolicy.pasteMediaTypeIdentifiers where !identifiers.contains(identifier) {
+            + MediaAttachmentIntakePolicy.pasteMediaTypeIdentifiers(for: scope) where !identifiers.contains(identifier) {
             identifiers.append(identifier)
         }
         return UIPasteConfiguration(acceptableTypeIdentifiers: identifiers)
