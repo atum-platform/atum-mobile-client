@@ -171,7 +171,7 @@ public enum CrashEventScrubber {
     /// Exception names the platform or the SDK writes. Anything else (an
     /// app-defined NSException name, a Swift error type) becomes `Exception`.
     public static let knownExceptionTypes: Set<String> = [
-        "Exception", "NSException", "C++ Exception",
+        "Exception", "NSException", "C++ Exception", "Unknown Exception",
         "NSInvalidArgumentException", "NSRangeException", "NSInternalInconsistencyException",
         "NSGenericException", "NSMallocException", "NSObjectInaccessibleException",
         "NSObjectNotAvailableException", "NSDestinationInvalidException", "NSPortTimeoutException",
@@ -188,14 +188,26 @@ public enum CrashEventScrubber {
         "MXCPUException", "MXDiskWriteException", "MXHangDiagnostic", "MXCrashDiagnostic"
     ]
 
-    /// `EXC_*` Mach exceptions and `SIG*` signals pass by shape; other names
-    /// must be in `knownExceptionTypes`.
+    /// Mach exception names exactly as SentryCrash writes them
+    /// (`SentryCrashMach.c`, `sentrycrashmach_exceptionName`, 9.31.0).
+    public static let machExceptionNames: Set<String> = [
+        "EXC_BAD_ACCESS", "EXC_BAD_INSTRUCTION", "EXC_ARITHMETIC", "EXC_EMULATION", "EXC_SOFTWARE",
+        "EXC_BREAKPOINT", "EXC_SYSCALL", "EXC_MACH_SYSCALL", "EXC_RPC_ALERT", "EXC_CRASH",
+        "EXC_ARM_DA_ALIGN", "EXC_ARM_DA_DEBUG", "EXC_ARM_SP_ALIGN", "EXC_ARM_SWP", "EXC_ARM_PAC_FAIL"
+    ]
+
+    /// Signal names exactly as SentryCrash writes them
+    /// (`SentryCrashSignalInfo.c`, 9.31.0).
+    public static let signalNames: Set<String> = [
+        "SIGABRT", "SIGBUS", "SIGFPE", "SIGILL", "SIGKILL", "SIGPIPE", "SIGSEGV", "SIGSYS",
+        "SIGTERM", "SIGTRAP"
+    ]
+
+    /// Known NSException/SDK names, SentryCrash's Mach exception and signal
+    /// names; anything else becomes `Exception`.
     public static func exceptionType(_ type: String) -> String {
-        if knownExceptionTypes.contains(type) { return type }
-        let upper = type.utf8.allSatisfy { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) || $0 == UInt8(ascii: "_") }
-        if upper, type.hasPrefix("EXC_"), (5...36).contains(type.count) { return type }
-        if upper, type.hasPrefix("SIG"), (5...11).contains(type.count), !type.contains("_") { return type }
-        return "Exception"
+        knownExceptionTypes.contains(type) || machExceptionNames.contains(type) || signalNames.contains(type)
+            ? type : "Exception"
     }
 
     /// ASCII letters, digits, spaces and `. , : ( ) _ - %`, at most 200
