@@ -81,7 +81,7 @@ struct AppOnboardingSheet: View {
         .interactiveDismissDisabled(!presentation.phase.canDismiss)
         .atumFullScreenCover(item: $termsPage) { page in
             // REL-B4: the app's own terms, in the browser that never reaches a checkout.
-            AppContentBrowser(url: page.url, design: design) { termsPage = nil }.ignoresSafeArea()
+            AppContentBrowser(url: page.url, design: design, entry: .legalPage) { termsPage = nil }.ignoresSafeArea()
         }
         .accessibilityIdentifier("app.onboarding.sheet")
     }

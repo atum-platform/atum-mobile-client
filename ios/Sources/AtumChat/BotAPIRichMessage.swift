@@ -599,14 +599,16 @@ extension BotAPIRichMessage {
 
     /// A route is drawn only for the chat's own app, when the app's held
     /// manifest declares it launchable, it is no commerce or purchase route,
-    /// and its fallback page would pass the link gate too. The fallback page
-    /// is never opened (a route opens only through the signed launch); it
-    /// stays a visibility condition so a route pointing at a checkout page is
-    /// still held.
+    /// and its fallback page is a valid `https` page on no payment host and no
+    /// commerce path or hash route (`LinkPolicy.appContentDecision`). The
+    /// fallback page is never opened (a route opens only through the signed
+    /// launch), so it is a visibility condition only, without the hold on
+    /// links to a registered app origin: a reviewed route whose fallback sits
+    /// on the app's own host is still drawn.
     public static func opens(_ target: RouteTarget, in context: DisplayContext) -> Bool {
         context.knowsApp && context.launchableRouteIDs.contains(target.routeID)
             && !LinkPolicy.holdsAppRoute(target.routeID, purchaseRouteID: context.purchaseRouteID)
-            && opens(target.fallbackURL)
+            && LinkPolicy.appContentDecision(for: target.fallbackURL) == .allow
     }
 
     public static func availability(of button: Button, in context: DisplayContext) -> Availability {

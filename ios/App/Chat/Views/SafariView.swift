@@ -56,6 +56,13 @@ final class ChatLinkRouter {
             if routesAppChat, LinkPolicy.appContentDecision(for: url) == .block {
                 showsHeld = true
             } else {
+                if !routesAppChat, !LinkPolicy.isAppOriginLink(url) {
+                    // This page opens in Safari (`isAppChat` is false).
+                    SafariRedirectHold.register(url) { [weak self] in
+                        self?.presented = nil
+                        self?.showHeldAfterCover()
+                    }
+                }
                 presented = Page(url: url)
             }
         case .hold: showsHeld = true
@@ -76,6 +83,34 @@ final class ChatLinkRouter {
 
     /// The routed chat is a third-party app's.
     private var routesAppChat: Bool { routedStore?.kind == .appBot }
+
+    /// The held line once the dismissed page's cover has gone, so the alert
+    /// is not lost to the cover's dismissal.
+    private func showHeldAfterCover() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            self?.showsHeld = true
+        }
+    }
+}
+
+/// Item 4 (iOS reviewed-route allow-list): `SFSafariViewController` has no
+/// navigation policy, but its first load's redirect is reported. When a page
+/// opened in Safari first redirects onto a registered app origin, the page's
+/// opener closes it and shows the existing held-link line. Openers register
+/// by the URL they present; a page with no opener is only dismissed. Later
+/// in-page taps inside Safari are not covered (the same limit as the
+/// commerce hold since 1.0).
+@MainActor
+enum SafariRedirectHold {
+    private static var openers: [URL: @MainActor () -> Void] = [:]
+
+    static func register(_ url: URL, _ opener: @escaping @MainActor () -> Void) { openers[url] = opener }
+
+    static func take(_ url: URL) -> (@MainActor () -> Void)? { openers.removeValue(forKey: url) }
+
+    /// Whether Safari's first-load redirect lands on a registered app origin.
+    static func holds(redirectTo url: URL) -> Bool { LinkPolicy.isRegisteredAppOrigin(url) }
 }
 
 /// A link page from a chat surface outside the chat screen (shared links):
@@ -100,15 +135,44 @@ struct ChatLinkPage: View {
 struct SafariView: UIViewControllerRepresentable {
     let url: URL
 
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+
     func makeUIViewController(context: Context) -> SFSafariViewController {
         let configuration = SFSafariViewController.Configuration()
         configuration.entersReaderIfAvailable = false
         let controller = SFSafariViewController(url: url, configuration: configuration)
         controller.dismissButtonStyle = .close
+        controller.delegate = context.coordinator
+        context.coordinator.dismiss = context.environment.dismiss
         return controller
     }
 
-    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {
+        context.coordinator.dismiss = context.environment.dismiss
+    }
+
+    static func dismantleUIViewController(_ controller: SFSafariViewController, coordinator: Coordinator) {
+        _ = SafariRedirectHold.take(coordinator.url)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, @preconcurrency SFSafariViewControllerDelegate {
+        let url: URL
+        var dismiss: DismissAction?
+        private var held = false
+
+        init(url: URL) { self.url = url }
+
+        func safariViewController(_ controller: SFSafariViewController, initialLoadDidRedirectTo URL: URL) {
+            guard !held, SafariRedirectHold.holds(redirectTo: URL) else { return }
+            held = true
+            if let opener = SafariRedirectHold.take(url) {
+                opener()
+            } else {
+                dismiss?()
+            }
+        }
+    }
 }
 
 /// Pinned copy keys reused by `AppContentBrowser` (no new copy keys and no
@@ -192,6 +256,8 @@ private final class AppContentBrowserSession {
     let launch: AppContentLaunch?
     @ObservationIgnored private(set) var initialURL: URL?
     @ObservationIgnored private var allowsDirectReturn: Bool
+    /// Who opened a URL-only session (`AppContentBrowserPolicy.Entry`).
+    @ObservationIgnored private var entry: AppContentBrowserPolicy.Entry
     /// The one-time URL the current intent loads; never reloaded in place.
     @ObservationIgnored private(set) var launchURL: URL?
     @ObservationIgnored weak var webView: WKWebView?
@@ -212,11 +278,13 @@ private final class AppContentBrowserSession {
     /// Injectable emission (os.Logger + `onTelemetry` callback).
     @ObservationIgnored var telemetrySink = AppContentBrowserTelemetrySink()
 
-    init(initialURL: URL, allowsDirectReturn: Bool) {
+    init(initialURL: URL, allowsDirectReturn: Bool, entry: AppContentBrowserPolicy.Entry) {
         launch = nil
         self.initialURL = initialURL
         self.allowsDirectReturn = allowsDirectReturn
-        let policy = AppContentBrowserPolicy(initialURL: initialURL, allowsDirectReturn: allowsDirectReturn)
+        self.entry = entry
+        let policy = AppContentBrowserPolicy(initialURL: initialURL, allowsDirectReturn: allowsDirectReturn,
+                                             entry: entry)
         self.policy = policy
         load = .loading(isLaunch: true)
         launchURL = AppContentBrowserPolicy.isDirectReturnSafe(url: initialURL) ? nil : initialURL
@@ -227,6 +295,7 @@ private final class AppContentBrowserSession {
         self.launch = launch
         initialURL = nil
         allowsDirectReturn = false
+        entry = .signedLaunch
         routeID = launch.routeID
         startParamScope = AppContentStartParamScope(startParam: launch.startParam)
         policy = nil
@@ -343,7 +412,8 @@ private final class AppContentBrowserSession {
         resetChrome()
         initialURL = newURL
         self.allowsDirectReturn = allowsDirectReturn
-        let policy = AppContentBrowserPolicy(initialURL: newURL, allowsDirectReturn: allowsDirectReturn)
+        let policy = AppContentBrowserPolicy(initialURL: newURL, allowsDirectReturn: allowsDirectReturn,
+                                             entry: entry)
         self.policy = policy
         launchURL = AppContentBrowserPolicy.isDirectReturnSafe(url: newURL) ? nil : newURL
         load.beginLoad(isLaunch: true)
@@ -675,7 +745,8 @@ private final class AppContentBrowserSession {
         guard !isClosed, launch == nil, let initialURL else { return }
         teardownContainer(.superseded)
         resetChrome()
-        let policy = AppContentBrowserPolicy(initialURL: initialURL, allowsDirectReturn: allowsDirectReturn)
+        let policy = AppContentBrowserPolicy(initialURL: initialURL, allowsDirectReturn: allowsDirectReturn,
+                                             entry: entry)
         self.policy = policy
         load.beginLoad(isLaunch: true)
         beginStaticIntent(policy: policy)
@@ -724,7 +795,7 @@ private final class AppContentBrowserSession {
             LiveFlowLog.session(.appContent, outcome: "launch_failed")
             return
         }
-        let newPolicy = AppContentBrowserPolicy(initialURL: url)
+        let newPolicy = AppContentBrowserPolicy(initialURL: url, entry: .signedLaunch)
         // Re-read authority now: never trust the value seen at intent start.
         let authority = launch?.authority()
         let admission = container.admit(
@@ -819,9 +890,12 @@ struct AppContentBrowser: View {
     @Environment(\.lookPanelPage) private var lookPage
     @State private var session: AppContentBrowserSession
 
+    /// `entry` is who opened the page: `.link` (no exemption on a registered
+    /// app origin) unless a declared legal page opener says `.legalPage`.
     init(
         url: URL,
         design: LiveDesign,
+        entry: AppContentBrowserPolicy.Entry = .link,
         allowsDirectReturn: Bool = false,
         isPresented: Bool = true,
         close: @escaping () -> Void
@@ -834,7 +908,8 @@ struct AppContentBrowser: View {
         _session = State(
             initialValue: AppContentBrowserSession(
                 initialURL: url,
-                allowsDirectReturn: allowsDirectReturn
+                allowsDirectReturn: allowsDirectReturn,
+                entry: entry
             )
         )
     }

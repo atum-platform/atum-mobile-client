@@ -1038,7 +1038,7 @@ struct AppRoot: View {
                 // REL-B4: a third-party app's own terms page, in the browser that
                 // never reaches a checkout (`LinkPolicy.appContentDecision`). App
                 // routes open in the chat's page sheet (`ChatScreen.appPageSheet`).
-                AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
+                AppContentBrowser(url: page.url, design: design, entry: .legalPage) { model.dismissAppContent() }
                     .ignoresSafeArea()
             }
             .atumSheet(item: Binding(

@@ -672,7 +672,18 @@ final class SharedCollectionsPresenter {
                 self.quickLook = file
             case let .link(decision):
                 switch decision {
-                case let .openInApp(url): self.page = ChatLinkRouter.Page(url: url)
+                case let .openInApp(url):
+                    // `ChatLinkPage` opens this in Safari unless it is an app origin.
+                    if !LinkPolicy.isAppOriginLink(url) {
+                        SafariRedirectHold.register(url) { [weak self] in
+                            self?.page = nil
+                            Task { @MainActor [weak self] in
+                                try? await Task.sleep(for: .milliseconds(450))
+                                self?.showsHeld = true
+                            }
+                        }
+                    }
+                    self.page = ChatLinkRouter.Page(url: url)
                 case .hold: self.showsHeld = true
                 case .refuse: break
                 }

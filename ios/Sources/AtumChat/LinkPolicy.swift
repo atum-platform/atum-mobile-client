@@ -295,15 +295,19 @@ public enum LinkPolicy {
     /// Whether a top-level document in the app-content browser stays on what
     /// iOS may show of a registered app origin (`appOrigins`): a path that is,
     /// or sits under, one of the app's reviewed route paths
-    /// (`AppOrigins.isReviewedPath`), or the session's own entry path
-    /// (`entryPath`: the signed launch URL's, or a legal page's). Query and
-    /// fragment never take part (commerce rules check them separately). Any
-    /// other origin is not governed by this rule.
-    public static func isReviewedAppPage(_ url: URL, entryPath: String?) -> Bool {
+    /// (`AppOrigins.isReviewedPath`). Query and fragment never take part
+    /// (commerce rules check them separately). Any other origin is not
+    /// governed by this rule. A session's own entry is admitted only by
+    /// `AppContentBrowserPolicy.Entry`, never here.
+    public static func isReviewedAppPage(_ url: URL) -> Bool {
         guard let host = normalizedHost(of: url), appOrigins.contains(host: host) else { return true }
-        let path = AppOrigins.routePath(url.path)
-        if let entryPath, path == AppOrigins.routePath(entryPath) { return true }
-        return appOrigins.isReviewedPath(path, host: host)
+        return appOrigins.isReviewedPath(url.path, host: host)
+    }
+
+    /// Whether `url` is on a registered app origin (`appOrigins`).
+    public static func isRegisteredAppOrigin(_ url: URL) -> Bool {
+        guard let host = normalizedHost(of: url), !host.isEmpty else { return false }
+        return appOrigins.contains(host: host)
     }
 
     /// Hosts that are Atum's own (`atumplatform.com` and its subdomains:
@@ -417,15 +421,17 @@ public enum LinkPolicy {
         /// the paths of its reviewed routes (every route iOS does not hold;
         /// `AppWorkspaceSnapshot.reviewedRoutePaths`). An origin that is not an
         /// http(s) URL with a host is ignored.
-        public func record(origin: URL, commerceRoutePaths: [String], reviewedRoutePaths: [String] = []) {
+        /// `reviewedRoutePaths` nil (a catalog registration) leaves the host's
+        /// reviewed set as it is: none until its manifest records one.
+        public func record(origin: URL, commerceRoutePaths: [String], reviewedRoutePaths: [String]? = nil) {
             guard let scheme = origin.scheme?.lowercased(), scheme == "https" || scheme == "http",
                   let host = LinkPolicy.normalizedHost(of: origin), !host.isEmpty else { return }
             let paths = commerceRoutePaths.compactMap(Self.normalizedPath)
-            let reviewed = Set(reviewedRoutePaths.map(Self.routePath))
+            let reviewed = reviewedRoutePaths.map { Set($0.map(Self.routePath)) }
             lock.lock()
             defer { lock.unlock() }
             commercePaths[host, default: []].formUnion(paths)
-            reviewedPaths[host] = reviewed
+            if let reviewed { reviewedPaths[host] = reviewed }
         }
 
         /// Whether `path` is, or sits under (whole segments: `/reader` admits

@@ -402,8 +402,36 @@ final class BotAPIRichMessageTests: XCTestCase {
         let checkout = BotAPIRichMessage.RouteTarget(routeID: "items", startParam: nil,
                                                      fallbackURL: URL(string: "https://panel.zephyr.example/checkout")!)
         XCTAssertFalse(BotAPIRichMessage.opens(checkout, in: declared), "a checkout fallback still holds the route")
+        let paymentFallback = BotAPIRichMessage.RouteTarget(routeID: "items", startParam: nil,
+                                                            fallbackURL: URL(string: "https://checkout.stripe.com/c/pay")!)
+        XCTAssertFalse(BotAPIRichMessage.opens(paymentFallback, in: declared), "a payment-host fallback holds too")
         XCTAssertEqual(BotAPIRichMessage.availability(of: .url(label: "Items", url: page), in: noManifest), .enabled,
                        "url buttons are unchanged")
+    }
+
+    /// Regression (round 2 review): a reviewed, launchable route whose
+    /// fallback page sits on the app's own registered host is still drawn;
+    /// the fallback is never opened, so the registered-host link hold does
+    /// not apply to it. Commerce-path and payment-host fallbacks still hide.
+    func testARouteWithAFallbackOnTheRegisteredAppHostIsDrawn() {
+        LinkPolicy.appOrigins.record(origin: URL(string: "https://own-host.rr-rich.example")!,
+                                     commerceRoutePaths: ["/wallet"], reviewedRoutePaths: ["/items"])
+        let context = BotAPIRichMessage.DisplayContext(purchaseRouteID: nil, acceptsReplies: true,
+                                                       launchableRouteIDs: ["items"])
+        let own = URL(string: "https://own-host.rr-rich.example/items/1")!
+        XCTAssertEqual(LinkPolicy.decision(for: own), .hold, "the link itself is held")
+        let target = BotAPIRichMessage.RouteTarget(routeID: "items", startParam: "i1", fallbackURL: own)
+        XCTAssertEqual(BotAPIRichMessage.availability(of: .route(label: "Items", target: target), in: context), .enabled)
+        XCTAssertEqual(BotAPIRichMessage.visibleAction(of: .init(title: "T", action: .route(target)), in: context),
+                       .route(target))
+        for held in ["https://own-host.rr-rich.example/wallet/top", "https://own-host.rr-rich.example/checkout",
+                     "https://pay.payos.vn/web/x", "http://own-host.rr-rich.example/items/1"] {
+            let target = BotAPIRichMessage.RouteTarget(routeID: "items", startParam: nil, fallbackURL: URL(string: held)!)
+            XCTAssertEqual(BotAPIRichMessage.availability(of: .route(label: "Items", target: target), in: context),
+                           .hidden, held)
+        }
+        XCTAssertEqual(BotAPIRichMessage.availability(of: .url(label: "Items", url: own), in: context), .hidden,
+                       "a url button to the app host stays held")
     }
 
     func testLinkPreviewURLIsOffByDefaultAndNeverAPaymentPage() {

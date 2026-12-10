@@ -208,7 +208,7 @@ final class AppContentBrowserPolicyTests: XCTestCase {
                                      commerceRoutePaths: ["/wallet/refill"],
                                      reviewedRoutePaths: ["/reader/tarot", "/library"])
         let launch = url("https://reviewed.rr-browser.example/atum/launch?code=one#atum_start_param=x")
-        var policy = AppContentBrowserPolicy(initialURL: launch)
+        var policy = AppContentBrowserPolicy(initialURL: launch, entry: .signedLaunch)
         XCTAssertEqual(policy.state, .active(sessionID: 1))
         XCTAssertEqual(policy.evaluateNavigationAction(url: launch, isMainFrame: true, sessionID: 1), .allow)
         for allowed in ["https://reviewed.rr-browser.example/reader/tarot",
@@ -226,25 +226,74 @@ final class AppContentBrowserPolicyTests: XCTestCase {
                         "https://reviewed.rr-browser.example/wallet/refill",
                         "https://reviewed.rr-browser.example/settings",
                         "https://reviewed.rr-browser.example/atum/launch/other"] {
-            var fresh = AppContentBrowserPolicy(initialURL: launch)
+            var fresh = AppContentBrowserPolicy(initialURL: launch, entry: .signedLaunch)
             XCTAssertEqual(fresh.evaluateNavigationAction(url: url(refused), isMainFrame: true, sessionID: 1),
                            .holdTopLevel(newlyHeld: true), refused)
             XCTAssertTrue(fresh.isHeld, refused)
-            var observed = AppContentBrowserPolicy(initialURL: launch)
+            var observed = AppContentBrowserPolicy(initialURL: launch, entry: .signedLaunch)
             XCTAssertEqual(observed.evaluateCooperativePreflight(urlString: refused, isMainFrame: true, sessionID: 1),
                            .holdTopLevel(newlyHeld: true), refused)
         }
-        // A URL-only legal page on the app origin keeps its own path.
-        var terms = AppContentBrowserPolicy(initialURL: url("https://reviewed.rr-browser.example/legal/privacy"))
-        XCTAssertEqual(terms.state, .active(sessionID: 1))
-        XCTAssertEqual(terms.evaluateObservedDocumentURL(url("https://reviewed.rr-browser.example/legal/privacy#s2"),
-                                                         sessionID: 1), .allow)
-        XCTAssertEqual(terms.evaluateNavigationAction(url: url("https://reviewed.rr-browser.example/settings"),
-                                                      isMainFrame: true, sessionID: 1), .holdTopLevel(newlyHeld: true))
+        // The launch path keeps any query on that one path for the session.
+        var relaunch = AppContentBrowserPolicy(initialURL: launch, entry: .signedLaunch)
+        XCTAssertEqual(relaunch.evaluateNavigationResponse(
+            url: url("https://reviewed.rr-browser.example/atum/launch?code=two"), isForMainFrame: true, sessionID: 1),
+            .allow)
         // An unregistered origin is not governed by the rule.
         var plain = AppContentBrowserPolicy(initialURL: url("https://app.example/home"))
         XCTAssertEqual(plain.evaluateNavigationAction(url: url("https://app.example/anything/else"),
                                                       isMainFrame: true, sessionID: 1), .allow)
+    }
+
+    /// Only a declared legal-page opener pins its own page: exactly its path
+    /// and query, any fragment; everything else on the app origin must be a
+    /// reviewed path.
+    func testLegalPageEntryPinsItsPathAndQuery() {
+        LinkPolicy.appOrigins.record(origin: url("https://legal.rr-browser.example"), commerceRoutePaths: [],
+                                     reviewedRoutePaths: ["/library"])
+        let terms = url("https://legal.rr-browser.example/legal?doc=privacy")
+        var policy = AppContentBrowserPolicy(initialURL: terms, entry: .legalPage)
+        XCTAssertEqual(policy.state, .active(sessionID: 1))
+        XCTAssertEqual(policy.evaluateNavigationAction(url: terms, isMainFrame: true, sessionID: 1), .allow)
+        XCTAssertEqual(policy.evaluateObservedDocumentURL(url("https://legal.rr-browser.example/legal?doc=privacy#s2"),
+                                                          sessionID: 1), .allow)
+        XCTAssertEqual(policy.evaluateObservedDocumentURL(url("https://legal.rr-browser.example/library/1"),
+                                                          sessionID: 1), .allow, "reviewed paths stay open")
+        for refused in ["https://legal.rr-browser.example/legal?doc=other", "https://legal.rr-browser.example/legal",
+                        "https://legal.rr-browser.example/legal/more?doc=privacy",
+                        "https://legal.rr-browser.example/settings"] {
+            var fresh = AppContentBrowserPolicy(initialURL: terms, entry: .legalPage)
+            XCTAssertEqual(fresh.evaluateNavigationAction(url: url(refused), isMainFrame: true, sessionID: 1),
+                           .holdTopLevel(newlyHeld: true), refused)
+        }
+    }
+
+    /// A link session (chat, shared links, an app chat's links) gets no entry
+    /// exemption: a page on a registered app origin that is no reviewed path
+    /// is held from the start, even if it was the URL the session opened,
+    /// and a session that began before the host registered holds its next
+    /// navigation there.
+    func testLinkSessionGetsNoEntryExemption() {
+        LinkPolicy.appOrigins.record(origin: url("https://linked.rr-browser.example"), commerceRoutePaths: [],
+                                     reviewedRoutePaths: ["/library"])
+        let unreviewed = AppContentBrowserPolicy(initialURL: url("https://linked.rr-browser.example/settings"))
+        XCTAssertEqual(unreviewed.entry, .link, "link is the default")
+        XCTAssertTrue(unreviewed.isHeld)
+        var reviewed = AppContentBrowserPolicy(initialURL: url("https://linked.rr-browser.example/library/2"))
+        XCTAssertEqual(reviewed.state, .active(sessionID: 1))
+        XCTAssertEqual(reviewed.evaluateNavigationAction(url: url("https://linked.rr-browser.example/library"),
+                                                         isMainFrame: true, sessionID: 1), .allow)
+        XCTAssertEqual(reviewed.evaluateNavigationAction(url: url("https://linked.rr-browser.example/library/2?x=1"),
+                                                         isMainFrame: true, sessionID: 1), .allow)
+        XCTAssertEqual(reviewed.evaluateNavigationAction(url: url("https://linked.rr-browser.example/settings"),
+                                                         isMainFrame: true, sessionID: 1), .holdTopLevel(newlyHeld: true))
+
+        // Opened before its host registered, then the catalog registers it.
+        let early = url("https://late.rr-browser.example/account")
+        var session = AppContentBrowserPolicy(initialURL: early)
+        XCTAssertEqual(session.state, .active(sessionID: 1))
+        LinkPolicy.appOrigins.record(origin: url("https://late.rr-browser.example"), commerceRoutePaths: [])
+        XCTAssertEqual(session.evaluateObservedDocumentURL(early, sessionID: 1), .holdTopLevel(newlyHeld: true))
     }
 
     // MARK: - Top-level vs subframe separation

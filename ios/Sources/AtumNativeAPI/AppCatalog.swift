@@ -1,3 +1,4 @@
+import AtumChat
 import Foundation
 
 /// Server-authored display data for eligible remote applications. A catalog is
@@ -22,6 +23,17 @@ public struct AppCatalogResponse: Decodable, Equatable, Sendable {
                   slugs.insert(app.app).inserted else {
                 throw ContractViolation.invariant
             }
+        }
+    }
+
+    /// Register every app's catalog `web_origin` with `LinkPolicy` before the
+    /// app's manifest is read: links to it are held at once, and its pages
+    /// stay held in the browser until the manifest records reviewed paths.
+    /// Manifest registration (`AppWorkspaceSnapshot.recordCommerceOrigin`)
+    /// is unchanged.
+    public func recordWebOrigins() {
+        for origin in apps.compactMap(\.webOrigin) {
+            LinkPolicy.appOrigins.record(origin: origin, commerceRoutePaths: [])
         }
     }
 }
@@ -99,6 +111,10 @@ public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {
     /// Negotiated presentation from the catalog, independent of launch authority.
     public let hasLookProjection: Bool
     public let look: LookPack?
+    /// The app's optional additive `web_origin`, when it is an `https` URL
+    /// with a host; anything else is dropped without failing the catalog.
+    /// Used only to hold links to the app (`AppCatalogResponse.recordWebOrigins`).
+    public let webOrigin: URL?
 
     public var id: AppCatalogID { appID }
 
@@ -159,6 +175,11 @@ public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {
         link = try c.value("link")
         hasLookProjection = c.contains(Field("look"))
         look = c.lossyNullable("look")
+        webOrigin = c.lossyNullable("web_origin", as: String.self).flatMap { raw -> URL? in
+            guard let url = URL(string: raw), url.scheme?.lowercased() == "https",
+                  let host = url.host, !host.isEmpty else { return nil }
+            return url
+        }
 
         if let accent {
             _ = try checkedString(accent, minimum: 7, maximum: 7, pattern: "#[0-9a-fA-F]{6}")

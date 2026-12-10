@@ -10223,6 +10223,9 @@ final class LiveAppModel {
         if canPublishCatalog {
             switch appsResult {
             case .success(let catalog):
+                // Held before the roster publishes: links to a catalog app's
+                // origin never open while its manifest is still unread.
+                catalog.recordWebOrigins()
                 appsRead.receive(catalog)
                 appWorkspaceReads.updateCatalog(catalog)
                 try? providerRoomStarts.reconcile(account: current.installation.id, catalog: catalog)

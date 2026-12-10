@@ -105,14 +105,25 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
         return !segments.contains(where: { nonReplayablePathSegments.contains($0) })
     }
 
+    /// Who started the session, as the caller declares it (never inferred
+    /// from the URL). On a registered app origin top-level documents must be
+    /// reviewed paths (`LinkPolicy.isReviewedAppPage`); only a verified
+    /// caller's own entry is admitted beyond them.
+    public enum Entry: Equatable, Sendable {
+        /// A link (chat, shared links, an app chat's links): no exemption.
+        case link
+        /// The signed route launch (`AppContentLaunch`): the launch URL's
+        /// path, any query, for the policy's life (the app redirects from it
+        /// to the route; the endpoint itself refuses unreviewed routes).
+        case signedLaunch
+        /// A declared legal page (catalog / copy-export terms or privacy):
+        /// exactly its path and query; any fragment.
+        case legalPage
+    }
+
     public let initialURL: URL
     public let allowedOrigin: LinkPolicy.HTTPSOrigin?
-    /// The entry's own path, admitted for this policy's whole life on a
-    /// registered app origin even when it is no reviewed route path: the
-    /// signed launch endpoint (from which the app redirects to the route), or
-    /// a legal page opened by URL. Only this path (any query) is admitted
-    /// beyond the reviewed paths (`LinkPolicy.isReviewedAppPage`).
-    public let entryPath: String
+    public let entry: Entry
     public let canReturnToInitialEntry: Bool
     public private(set) var state: State
     private var nextSessionID: Int
@@ -125,15 +136,15 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
     ///     Defaults to `false` (Close-only) so signed/one-time launch entries
     ///     never replay a launch code. Even when `true`, query-bearing or
     ///     launch/auth-path URLs remain Close-only.
-    public init(initialURL: URL, allowsDirectReturn: Bool = false) {
+    public init(initialURL: URL, allowsDirectReturn: Bool = false, entry: Entry = .link) {
         self.initialURL = initialURL
-        self.entryPath = initialURL.path
+        self.entry = entry
         let origin = LinkPolicy.HTTPSOrigin(url: initialURL)
         let allowed = origin != nil && LinkPolicy.appContentDecision(
             for: initialURL,
             isMainFrame: true,
             allowedOrigin: origin
-        ) == .allow
+        ) == .allow && Self.admitsTopLevel(initialURL, entry: entry, initialURL: initialURL)
         self.allowedOrigin = allowed ? origin : nil
         self.canReturnToInitialEntry = allowed
             && allowsDirectReturn
@@ -225,7 +236,8 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
                   for: initialURL,
                   isMainFrame: true,
                   allowedOrigin: allowedOrigin
-              ) == .allow else {
+              ) == .allow,
+              Self.admitsTopLevel(initialURL, entry: entry, initialURL: initialURL) else {
             state = .held
             return nil
         }
@@ -251,7 +263,7 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
               ) == .allow,
               // iOS reviewed-route allow-list: a top-level document on a
               // registered app origin stays on reviewed paths (or the entry).
-              !isMainFrame || LinkPolicy.isReviewedAppPage(url, entryPath: entryPath) else {
+              !isMainFrame || Self.admitsTopLevel(url, entry: entry, initialURL: initialURL) else {
             if isMainFrame {
                 state = .held
                 return .holdTopLevel(newlyHeld: true)
@@ -259,5 +271,20 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
             return .blockSubframe
         }
         return .allow
+    }
+
+    /// The reviewed-path rule plus the declared entry's exemption.
+    static func admitsTopLevel(_ url: URL, entry: Entry, initialURL: URL) -> Bool {
+        if LinkPolicy.isReviewedAppPage(url) { return true }
+        guard LinkPolicy.HTTPSOrigin(url: url) == LinkPolicy.HTTPSOrigin(url: initialURL) else { return false }
+        let samePath = LinkPolicy.AppOrigins.routePath(url.path) == LinkPolicy.AppOrigins.routePath(initialURL.path)
+        switch entry {
+        case .link:
+            return false
+        case .signedLaunch:
+            return samePath
+        case .legalPage:
+            return samePath && url.query == initialURL.query
+        }
     }
 }

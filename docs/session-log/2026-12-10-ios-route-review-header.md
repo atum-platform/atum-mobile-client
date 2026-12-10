@@ -142,3 +142,50 @@ and commerce ids), and guarantees reviewed and other paths are disjoint.
   replace each other's reviewed set (fails closed). If an app's launch
   redirects through an intermediate path that is neither the entry nor a
   reviewed path, the sheet holds.
+
+## Round 3 (2026-12-10): review-held fixes
+
+1. **Rich route fallback regression.** `BotAPIRichMessage.opens(_:in:)` checks the
+   fallback with `LinkPolicy.appContentDecision(for:)` only (valid `https`, no
+   payment host, no commerce path or hash route), not with `decision(for:)`,
+   so the registered-app-host link hold no longer hides a reviewed route whose
+   fallback sits on the app's own host. The fallback is still never opened;
+   `url` buttons to the app host stay held.
+2. **Entry exemption only for verified callers.** `AppContentBrowserPolicy.Entry`
+   is passed in by the caller, never inferred: `.signedLaunch` (the
+   `AppContentLaunch` session: launch path, any query), `.legalPage` (the
+   `openAppTerms` / notice terms sheet in `AppRoot` and the onboarding terms
+   sheet: exactly the declared path and query, any fragment) and `.link`
+   (default: chat links via `ChatLinkPage` and the chat link cover, app-chat
+   links; no exemption). On a registered app origin a `.link` session's top-level
+   documents must be reviewed paths, including its first URL, and a session that
+   started before its host registered holds at its next navigation there.
+   `LinkPolicy.isReviewedAppPage` no longer takes an entry.
+3. **Catalog origins.** `AppDescriptor.webOrigin` decodes the optional catalog
+   `web_origin` leniently (`https` with a host, else nil; never fails the
+   catalog). `AppCatalogResponse.recordWebOrigins()` registers each with
+   `LinkPolicy.appOrigins` (no reviewed paths: `record(... reviewedRoutePaths: nil)`
+   leaves a host's reviewed set as it is, so a catalog-only host holds every page
+   until its manifest records reviewed paths). `LiveAppModel` calls it in the
+   catalog publish step, right before `appsRead.receive`. Ordering limit: the
+   Matrix chat list does not wait for the domain catalog read, so a link tapped
+   in the window between sign-in/launch and the first catalog response is still
+   decided without that origin (first-party hosts open in the origin-pinned
+   browser as a `.link` session, which holds at its next navigation once the
+   origin registers). Closing that window would mean gating the chat list on the
+   catalog read; not done. This only takes effect once Platform ships the field.
+4. **Safari first-load redirect.** `SafariView` is the controller's
+   `SFSafariViewControllerDelegate` (`@preconcurrency` conformance; the SDK
+   protocol is not main-actor annotated). On
+   `safariViewController(_:initialLoadDidRedirectTo:)` onto a registered app
+   origin it hands off to the page's opener (`SafariRedirectHold`, registered by
+   the chat link router and the Shared Links presenter for pages that open in
+   Safari), which closes the page and shows the existing held-link line about
+   0.45 s later so the alert is not lost to the cover's dismissal. A page with no
+   registered opener is only dismissed. **Not covered:** later in-page taps
+   inside Safari (pre-existing; the same limit as the commerce hold since 1.0).
+
+Not device-verified: the Safari redirect handoff and the held line's timing, and
+the app-target compile of `SafariView.swift`, `SharedCollectionsSection.swift`,
+`AppRoot.swift`, `AppOnboardingViews.swift` and `LiveAppModel.swift` (parse-checked
+only; no Xcode build on this host).

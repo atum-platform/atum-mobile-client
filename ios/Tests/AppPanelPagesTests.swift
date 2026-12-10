@@ -290,8 +290,8 @@ final class AppWorkspaceCommerceOriginTests: XCTestCase {
         // held; its reviewed route opens only in the signed launch's browser.
         let readings = URL(string: "https://gem-app.r19-workspace.test/readings/7")!
         XCTAssertEqual(LinkPolicy.decision(for: readings), .hold)
-        XCTAssertTrue(LinkPolicy.isReviewedAppPage(readings, entryPath: nil))
-        XCTAssertFalse(LinkPolicy.isReviewedAppPage(shop, entryPath: nil), "the purchase route is hold-only")
+        XCTAssertTrue(LinkPolicy.isReviewedAppPage(readings))
+        XCTAssertFalse(LinkPolicy.isReviewedAppPage(shop), "the purchase route is hold-only")
     }
 
     /// The reviewed paths are the manifest's routes iOS does not hold: the

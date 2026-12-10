@@ -1566,6 +1566,32 @@ import AtumChat
         XCTAssertEqual(step, 6)
     }
 
+    /// The catalog's optional `web_origin`: an `https` origin with a host is
+    /// kept and registered with `LinkPolicy` (every page held until the
+    /// manifest records reviewed paths); anything else is dropped without
+    /// failing the catalog.
+    func testCatalogWebOriginIsLenientAndRegistersTheAppOrigin() throws {
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: appCatalogBody()) as? [String: Any])
+        func catalog(_ value: Any?) throws -> AppCatalogResponse {
+            var apps = try XCTUnwrap(root["apps"] as? [[String: Any]])
+            apps[0]["web_origin"] = value
+            root["apps"] = apps
+            return try NativeAPI.decode(AppCatalogResponse.self, from: JSONSerialization.data(withJSONObject: root))
+        }
+        XCTAssertNil(try NativeAPI.decode(AppCatalogResponse.self, from: appCatalogBody()).apps[0].webOrigin)
+        for bad: Any in ["http://catalog-origin.rr-catalog.test", "not a url", "https://", 42, NSNull(),
+                         "ftp://catalog-origin.rr-catalog.test"] {
+            XCTAssertNil(try catalog(bad).apps[0].webOrigin, "\(bad)")
+        }
+        let good = try catalog("https://catalog-origin.rr-catalog.test")
+        XCTAssertEqual(good.apps[0].webOrigin, URL(string: "https://catalog-origin.rr-catalog.test"))
+        let page = URL(string: "https://catalog-origin.rr-catalog.test/library")!
+        guard case .openInApp = LinkPolicy.decision(for: page) else { return XCTFail("unregistered origin opens") }
+        good.recordWebOrigins()
+        XCTAssertEqual(LinkPolicy.decision(for: page), .hold)
+        XCTAssertFalse(LinkPolicy.isReviewedAppPage(page), "no reviewed path before the manifest")
+    }
+
     func testAppCatalogAcceptsOnlyKnownProfileAndSafePresentationExtensions() throws {
         let body = appCatalogBody()
         let catalog = try NativeAPI.decode(AppCatalogResponse.self, from: body)

@@ -110,18 +110,18 @@ final class AppCommerceLinkTests: XCTestCase {
         // Any other origin behaves exactly as before.
         guard case .openInApp = decision(other.absoluteString) else { return XCTFail("other origin opens") }
         XCTAssertTrue(BotAPIRichMessage.opens(other))
-        XCTAssertTrue(LinkPolicy.isReviewedAppPage(other, entryPath: nil), "no rule off a registered origin")
+        XCTAssertTrue(LinkPolicy.isReviewedAppPage(other), "no rule off a registered origin")
     }
 
     /// The browser's reviewed-path rule: whole path segments under a reviewed
-    /// route path; query and fragment ignored; the entry path admitted; hold-
-    /// only (commerce) and undeclared paths refused.
-    func testReviewedPathsMatchWholeSegmentsAndAdmitTheEntry() {
+    /// route path; query and fragment ignored; hold-only (commerce) and
+    /// undeclared paths refused. Entry exemptions are the browser policy's.
+    func testReviewedPathsMatchWholeSegments() {
         LinkPolicy.appOrigins.record(origin: URL(string: "https://paths-app.rr-fixture.test")!,
                                      commerceRoutePaths: ["/wallet/refill", "/gems"],
                                      reviewedRoutePaths: ["/reader/tarot", "/Library/", "/"])
-        func reviewed(_ path: String, entry: String? = nil) -> Bool {
-            LinkPolicy.isReviewedAppPage(URL(string: "https://paths-app.rr-fixture.test" + path)!, entryPath: entry)
+        func reviewed(_ path: String) -> Bool {
+            LinkPolicy.isReviewedAppPage(URL(string: "https://paths-app.rr-fixture.test" + path)!)
         }
         for path in ["/reader/tarot", "/reader/tarot/", "/reader/tarot/123", "/reader/tarot?focus=birth",
                      "/reader/tarot/123#notes", "/READER/Tarot", "/library", "/library/a/b", "/", ""] {
@@ -133,10 +133,7 @@ final class AppCommerceLinkTests: XCTestCase {
         }
         // A reviewed `/` admits only the root, never the whole site.
         XCTAssertFalse(reviewed("/anything"))
-        // The session's entry (the signed launch endpoint, or a legal page).
-        XCTAssertTrue(reviewed("/atum/launch?code=abc#atum_start_param=x", entry: "/atum/launch"))
-        XCTAssertFalse(reviewed("/atum/launch/other", entry: "/atum/launch"))
-        XCTAssertFalse(reviewed("/atum/launch"))
+        XCTAssertFalse(reviewed("/atum/launch"), "no entry is admitted here")
         // The latest manifest replaces the reviewed set.
         LinkPolicy.appOrigins.record(origin: URL(string: "https://paths-app.rr-fixture.test")!,
                                      commerceRoutePaths: [], reviewedRoutePaths: ["/library"])
@@ -144,6 +141,15 @@ final class AppCommerceLinkTests: XCTestCase {
         XCTAssertTrue(reviewed("/library/a"))
         XCTAssertTrue(LinkPolicy.isAppCommerceLink(URL(string: "https://paths-app.rr-fixture.test/gems")!),
                       "commerce paths are never dropped")
+        // A catalog registration (no reviewed paths given) keeps the set.
+        LinkPolicy.appOrigins.record(origin: URL(string: "https://paths-app.rr-fixture.test")!, commerceRoutePaths: [])
+        XCTAssertTrue(reviewed("/library/a"))
+        // An origin known only from the catalog holds every page.
+        LinkPolicy.appOrigins.record(origin: URL(string: "https://catalog-only.rr-fixture.test")!, commerceRoutePaths: [])
+        XCTAssertFalse(LinkPolicy.isReviewedAppPage(URL(string: "https://catalog-only.rr-fixture.test/library")!))
+        XCTAssertEqual(decision("https://catalog-only.rr-fixture.test/library"), .hold)
+        XCTAssertTrue(LinkPolicy.isRegisteredAppOrigin(URL(string: "https://catalog-only.rr-fixture.test/x")!))
+        XCTAssertFalse(LinkPolicy.isRegisteredAppOrigin(URL(string: "https://not-registered.rr-fixture.test/x")!))
     }
 
     /// Payment hosts keep their hold through the same gate.
