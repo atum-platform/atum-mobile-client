@@ -68,7 +68,7 @@ def build_fixture(root):
 
 def baseline_for(app, framework_hard=(), overrides=None):
     """An established baseline equal to the fixture's own watch counts, plus overrides."""
-    _, watch, _ = VERIFIER["scan"](app)
+    _, watch = VERIFIER["scan"](app)
     baseline = {"schemaVersion": 1, "established": True, "comment": "fixture",
                 "ours": {t: sum(f.values()) for t, f in watch["ours"].items()},
                 "frameworks": {t: sum(f.values()) for t, f in watch["frameworks"].items()},

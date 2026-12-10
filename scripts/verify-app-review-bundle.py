@@ -177,11 +177,11 @@ def validated_executables(app):
     return valid
 
 
-def scan(app):
-    """Hard-banned hits, watch counts per area/file, and validated executables."""
+def scan(app, executables=None):
+    """Hard-banned hits and watch counts per area, per file."""
     hard, watch = [], {"ours": {}, "frameworks": {}}
     base = app.parent
-    executables = validated_executables(app)
+    valid_executables = validated_executables(app) if executables is None else set(executables)
     for path in sorted(p for p in app.rglob("*") if p.is_file() and not p.is_symlink()):
         relative = path.relative_to(base).as_posix()
         if "/_CodeSignature/" in f"/{relative}" or path.name == "embedded.mobileprovision":
@@ -189,7 +189,7 @@ def scan(app):
         folded = fold("\n".join(texts_for(path)))
         for term in HARD_BANNED:
             allowed = ((relative, term) in LICENCE_ALLOW
-                       or (relative in executables and term in EXECUTABLE_ALLOW_TERMS))
+                       or (relative in valid_executables and term in EXECUTABLE_ALLOW_TERMS))
             if fold(term) in folded and not allowed:
                 hard.append({"area": area(relative), "file": relative, "term": term})
         for term in WATCH:
@@ -197,7 +197,7 @@ def scan(app):
             if count:
                 bucket = watch[area(relative)].setdefault(term, {})
                 bucket[relative] = bucket.get(relative, 0) + count
-    return hard, watch, executables
+    return hard, watch
 
 
 def compare(watch, baseline, executables=()):
@@ -291,7 +291,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="app-review-bundle-") as temporary:
         app = locate_app(args.bundle.resolve(), Path(temporary))
         missing = [b for b in EXPECTED_BUNDLES if not (app.parent / b).is_dir()]
-        hard, watch, executables = scan(app)
+        executables = validated_executables(app)
+        hard, watch = scan(app, executables)
         if args.write_baseline:
             framework_hits = [{"file": h["file"], "term": h["term"]} for h in hard if h["area"] == "frameworks"]
             recorded = {"schemaVersion": 1, "established": True, "comment": baseline.get("comment", ""),
