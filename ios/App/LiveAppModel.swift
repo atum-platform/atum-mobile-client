@@ -171,9 +171,13 @@ final class LiveAppModel {
     /// Settings › Your devices › Approve on this iPhone for the signed-in
     /// account (phone approvals slice 2b). Nil without a domain client.
     private(set) var phoneApprovals: PhoneApprovalSettingsModel?
+    /// REQ-APPLE-INTEGRATIONS-01 Wave 3 (default off): the iPhone's Apple
+    /// sources engine. S4u reads `appleSources.state` and `.prompts`.
+    let appleSources = AppleSourcesEngine()
     private(set) var liveMatrix: LiveMatrixSession? {
         didSet {
             guard oldValue !== liveMatrix else { return }
+            liveMatrix?.appleSources = bindAppleSources(for: liveMatrix)
             oldValue?.stopObservingRoomLook()
             // A replaced session's rows are never served from the memo.
             productRoomsMemo.reset()
@@ -1310,6 +1314,7 @@ final class LiveAppModel {
         if usesLiveAccountCleanup { await removePushForSignOut(using: current.runtime) }
         // Bump the creation generation before `stop()` yields.
         roomCreation.clear()
+        appleSources.beginSignOut()
         if let liveMatrix { await liveMatrix.stop() }
         do {
             guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
@@ -1349,6 +1354,7 @@ final class LiveAppModel {
             lockedCaptureOwner = nil
             resetRetiredCaptureState()
             VoiceCaptureTranscriptionConsentCache.clear(for: current.runtime.ticket.session.userID)
+            appleSources.purge(accountID: current.runtime.ticket.session.userID)
             replayPendingOIDCRevocations()
             recoverySavedStore.clear(installationID: current.installation.id)
             context = nil
@@ -1384,6 +1390,7 @@ final class LiveAppModel {
             // person's already-authorized transaction forward from its
             // non-secret journal.
             ModelNameMemory.clear(accountID: current.runtime.ticket.session.userID)
+            appleSources.purge(accountID: current.runtime.ticket.session.userID)
             modelBootstrapStore.reset(clearDurableCache: true, accountID: current.runtime.ticket.session.userID)
             RetiredCaptureRoomStore.clear(generation: current.installation.generation)
             CapturePrimaryAssistantCache.clear(generation: current.installation.generation, defaults: captureDefaults)
@@ -2543,6 +2550,23 @@ final class LiveAppModel {
         }
     }
 
+    /// REQ-APPLE-INTEGRATIONS-01: binds the engine to this session's account
+    /// (nil while the flag is off). Its inputs are read fresh per request.
+    private func bindAppleSources(for matrix: LiveMatrixSession?) -> AppleSourcesEngine? {
+        guard let matrix, let current = context, current.runtime === matrix.runtime else { return nil }
+        let session = current.runtime.ticket.session
+        guard appleSources.bind(accountID: session.userID, deviceID: session.deviceID,
+                                installGeneration: current.installation.generation.uuidString) else { return nil }
+        appleSources.ownAssistantIDs = { [weak self] in
+            Set(self?.agentsRead.value?.agents.compactMap { $0.matrixUser?.rawValue } ?? [])
+        }
+        appleSources.assistantForRoom = { [weak self] in self?.agentForRoom($0)?.matrixUser?.rawValue }
+        appleSources.aiConsentGranted = { [weak self] in
+            AIProviderConsentPolicy.allowsAssistantContent(self?.aiProviderConsent)
+        }
+        return appleSources
+    }
+
     /// Shared protected-account guard for `m.ignored_user_list` writes and the
     /// invite preview's Decline & Block button. Fails closed until agents, apps,
     /// and official accounts have loaded, and refuses self, own assistants,
@@ -3288,6 +3312,7 @@ final class LiveAppModel {
                   self.appAccountGeneration == accountGeneration,
                   self.assistantLifecycleGeneration == generation,
                   self.assistantTurnStopRoute(roomID: roomID) == route else { return .failed }
+            if case let .turn(eventID) = intent.target { self.appleSources.cancelPending(ownerEventID: eventID) }
             var unavailableTarget: AssistantTurnStopIntent.Target?
             let result = await route.stop(intent, using: client,
                                           unavailableTargets: self.assistantTurnStopUnavailable[route.agentPrincipal] ?? [],

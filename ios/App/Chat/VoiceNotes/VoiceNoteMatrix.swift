@@ -286,6 +286,11 @@ struct VoiceNoteAssistantRoom: Sendable {
 }
 
 enum VoiceNoteMatrixSend {
+    /// REQ-APPLE-INTEGRATIONS-01: told each raw send's room and event ID so a
+    /// voice-only owner turn gets its `io.atum.origin` hint (raw sends skip
+    /// the client send queue). Nil unless the Apple bridge runs.
+    @MainActor static var onRawSendCompleted: (@MainActor (_ roomID: String, _ eventID: String) -> Void)?
+
     struct Prepared: Sendable {
         let ciphertext: Data
         let descriptor: Descriptor
@@ -361,7 +366,9 @@ enum VoiceNoteMatrixSend {
         try Task.checkCancellation()
         // Persist ambiguous state before submission so termination cannot erase it.
         try willSubmit()
-        return try await room.sendRaw(eventType: "m.room.message", content: content)
+        let eventID = try await room.sendRaw(eventType: "m.room.message", content: content)
+        onRawSendCompleted?(room.id(), eventID)
+        return eventID
     }
 
     static func content(prepared: Descriptor, metadata: VoiceNoteMetadata, filename: String,
