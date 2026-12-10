@@ -62,26 +62,6 @@ struct LiveReportingConfiguration {
     }
 }
 
-/// The switch is read by Sentry's `beforeSend`, which can run on a crash
-/// thread. The lock keeps the opt-out effective for events already queued,
-/// including the SDK's flush during `close()`.
-private final class CrashReportingGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var allowed = true
-
-    var isAllowed: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return allowed
-    }
-
-    func setAllowed(_ value: Bool) {
-        lock.lock()
-        allowed = value
-        lock.unlock()
-    }
-}
-
 /// The app's one reporting coordinator. Crash reports go to Sentry and the
 /// three audited product events go to PostHog through a plain URLSession.
 /// Both channels default ON, persist their own switch, and are independent.
@@ -99,7 +79,9 @@ final class LiveReporting {
     private let defaults: UserDefaults
     private var started = false
     private var sentryStarted = false
-    private let crashGate = CrashReportingGate()
+    /// Read by Sentry's `beforeSend` and `beforeBreadcrumb`, which can run on a
+    /// crash thread or a background queue (`DiagnosticReportingGate`).
+    private let crashGate = DiagnosticReportingGate()
     private var diagnosticID: String?
     private var uploadSession: URLSession?
 
@@ -240,33 +222,90 @@ final class LiveReporting {
             + "+\(TelemetrySanitizer.build(configuration.buildNumber))"
         let dist = TelemetrySanitizer.build(configuration.buildNumber)
         let gate = crashGate
+        // sentry-cocoa 9.31.0 (ios/project.yml). See
+        // docs/session-log/2026-12-10-mobile-extensive-logging.md for why each
+        // option is set.
         SentrySDK.start { @Sendable options in
             options.dsn = dsn
             options.environment = environment
             options.releaseName = release
             options.dist = dist
             options.sendDefaultPii = false
-            options.attachStacktrace = false
-            options.enableAutoBreadcrumbTracking = false
+            // Errors, crashes and hangs are all kept; no performance tracing
+            // (tracesSampleRate stays unset).
+            options.sampleRate = 1
+            // Hangs: the SDK's V2 tracker (the iOS default in 9.x) reports a
+            // main thread blocked for 2 s with every thread's stack, and a
+            // hang the watchdog killed is sent as a fatal hang next launch.
+            options.enableAppHangTracking = true
+            options.appHangTimeoutInterval = 2
+            // Watchdog and out-of-memory terminations, reported next launch.
+            options.enableWatchdogTerminationTracking = true
+            // MetricKit hang, CPU and disk-write diagnostics with call stacks.
+            options.enableMetricKit = true
+            options.enableMetricKitRawPayload = false
+            // Stack traces on any captured message, not only exceptions.
+            options.attachStacktrace = true
+            // App lifecycle, memory-warning and connectivity breadcrumbs. UI
+            // and network breadcrumbs need swizzling, which stays off; the
+            // allow-list below drops any other automatic crumb.
+            options.enableAutoBreadcrumbTracking = true
+            options.maxBreadcrumbs = 100
             options.enableNetworkBreadcrumbs = false
+            options.enableCaptureFailedRequests = false
             options.enableUserInteractionTracing = false
-            options.enableAppHangTracking = false
             options.enableSwizzling = false
-            options.beforeBreadcrumb = { @Sendable _ in nil }
+            options.beforeBreadcrumb = { @Sendable crumb in
+                LiveReporting.filter(crumb, gate: gate)
+            }
             options.beforeSend = { @Sendable event in
                 gate.isAllowed ? LiveReporting.scrub(event) : nil
             }
         }
         sentryStarted = true
+        let tags = Self.diagnosticTags(configuration: configuration)
+        SentrySDK.configureScope { scope in
+            for (key, value) in tags {
+                scope.setTag(value: value, key: key)
+            }
+        }
+        DiagnosticTrail.shared.install(
+            sink: { @Sendable crumb in
+                LiveReporting.breadcrumbQueue.async {
+                    SentrySDK.addBreadcrumb(LiveReporting.breadcrumb(crumb))
+                }
+            },
+            screenSink: { @Sendable screen in
+                LiveReporting.breadcrumbQueue.async {
+                    SentrySDK.configureScope { $0.setTag(value: screen.token, key: "screen") }
+                }
+            })
         #endif
     }
 
     private func stopCrashReports() {
         #if canImport(Sentry)
         guard sentryStarted else { return }
+        DiagnosticTrail.shared.install(sink: nil, screenSink: nil)
         SentrySDK.close()
         sentryStarted = false
         #endif
+    }
+
+    /// Technical context for every event: build, device model, OS, locale and
+    /// the screen on top. Never an account, a room or a name.
+    private static func diagnosticTags(configuration: LiveReportingConfiguration) -> [String: String] {
+        var system = utsname()
+        uname(&system)
+        let machine = withUnsafeBytes(of: &system.machine) { buffer in
+            String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return DiagnosticTags.make(appVersion: configuration.appVersion,
+                                   build: configuration.buildNumber,
+                                   machine: machine,
+                                   osVersion: configuration.osVersion,
+                                   localeIdentifier: Locale.current.identifier,
+                                   screen: DiagnosticTrail.shared.currentScreen)
     }
 
     #if canImport(Sentry)
@@ -279,6 +318,7 @@ final class LiveReporting {
             hasUser: event.user != nil,
             hasRequest: event.request != nil,
             breadcrumbCount: event.breadcrumbs?.count ?? 0,
+            breadcrumbs: (event.breadcrumbs ?? []).map(raw),
             extraKeyCount: event.extra?.count ?? 0,
             transaction: event.transaction,
             tags: event.tags ?? [:],
@@ -306,7 +346,7 @@ final class LiveReporting {
         event.message = clean.message.map { SentryMessage(formatted: $0) }
         if !clean.hasUser { event.user = nil }
         if !clean.hasRequest { event.request = nil }
-        if clean.breadcrumbCount == 0 { event.breadcrumbs = nil }
+        event.breadcrumbs = clean.breadcrumbs.isEmpty ? nil : clean.breadcrumbs.map(breadcrumb)
         if clean.extraKeyCount == 0 { event.extra = nil }
         event.transaction = clean.transaction
         event.tags = clean.tags.isEmpty ? nil : clean.tags
@@ -335,6 +375,60 @@ final class LiveReporting {
             }
         }
         return event
+    }
+
+    /// Breadcrumbs reach Sentry's scope from a serial queue, so recording one
+    /// never waits on the SDK's scope lock on the main thread, and a main
+    /// thread stuck in a hang still gets its last crumbs in.
+    nonisolated static let breadcrumbQueue = DispatchQueue(label: "com.atum.mobile.diagnostics.breadcrumbs",
+                                                           qos: .utility)
+
+    /// `beforeBreadcrumb`: the allow-list in `DiagnosticBreadcrumbPolicy`,
+    /// applied to the app's own crumbs and the SDK's automatic ones alike.
+    nonisolated private static func filter(_ crumb: Breadcrumb, gate: DiagnosticReportingGate) -> Breadcrumb? {
+        guard let clean = gate.breadcrumb(raw(crumb)) else { return nil }
+        apply(clean, to: crumb)
+        return crumb
+    }
+
+    nonisolated private static func raw(_ crumb: Breadcrumb) -> DiagnosticBreadcrumb.Raw {
+        var data: [String: String] = [:]
+        for (key, value) in crumb.data ?? [:] {
+            switch value {
+            case let text as String: data[key] = text
+            case let number as NSNumber: data[key] = number.stringValue
+            default: continue
+            }
+        }
+        let level: DiagnosticBreadcrumb.Level = switch crumb.level {
+        case .debug: .debug
+        case .warning: .warning
+        case .error, .fatal: .error
+        default: .info
+        }
+        return DiagnosticBreadcrumb.Raw(category: crumb.category, type: crumb.type, level: level,
+                                        message: crumb.message, data: data, timestamp: crumb.timestamp)
+    }
+
+    nonisolated static func breadcrumb(_ clean: DiagnosticBreadcrumb.Raw) -> Breadcrumb {
+        let crumb = Breadcrumb(level: .info, category: clean.category)
+        apply(clean, to: crumb)
+        if let timestamp = clean.timestamp { crumb.timestamp = timestamp }
+        return crumb
+    }
+
+    nonisolated private static func apply(_ clean: DiagnosticBreadcrumb.Raw, to crumb: Breadcrumb) {
+        crumb.category = clean.category
+        crumb.type = clean.type
+        crumb.message = clean.message
+        crumb.origin = nil
+        crumb.data = clean.data.isEmpty ? nil : clean.data
+        crumb.level = switch clean.level {
+        case .debug: .debug
+        case .info: .info
+        case .warning: .warning
+        case .error: .error
+        }
     }
 
     nonisolated private static func plain(_ frame: Frame) -> ScrubbableCrashEvent.Frame {

@@ -441,6 +441,8 @@ struct ChatScreen: View {
             // presented at once on the app's look, with the `⋯` pages.
             .atumSheet(item: $appBotPresenter.pageRequest) { request in
                 appPageSheet(request)
+                    .onAppear { AtumDiagnostics.appPageOpened() }
+                    .onDisappear { AtumDiagnostics.appPageClosed() }
             }
             .atumSheet(item: $appBotPresenter.continueRequest) { request in
                 ContinueOnMacSheet(request: request, design: design) {
