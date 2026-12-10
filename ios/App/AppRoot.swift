@@ -966,6 +966,7 @@ struct AppRoot: View {
             .background {
                 CaptureOverlayHost(model: model, design: design)
             }
+            .background { DiagnosticScreenReader(router: router, model: model) }
     }
 
     private func withRootLifecycleBindings<Content: View>(_ content: Content) -> some View {

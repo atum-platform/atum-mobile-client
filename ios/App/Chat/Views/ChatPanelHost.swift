@@ -80,6 +80,8 @@ struct ChatPanelHost: View {
         // look scope, so the sheet's ground is the look's page base).
         .atumSheet(item: $appSheet) { route in
             appPageSheet(route)
+                .onAppear { AtumDiagnostics.appPageOpened() }
+                .onDisappear { AtumDiagnostics.appPageClosed() }
         }
         .environment(\.appPanelDefaultPage, AppPanelDefaultPageAction { offerDefaultPage($0) })
         .atumDesign(visual: atum)
@@ -90,6 +92,8 @@ struct ChatPanelHost: View {
         .presentationDetents([.medium, .large], selection: $height)
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("info.sheet")
+        .onAppear { AtumDiagnostics.panelOpened() }
+        .onDisappear { AtumDiagnostics.panelClosed() }
         .onChange(of: path) { old, new in
             guard new.count > old.count, let page = new.last else { return }
             height = Self.detent(ChatPanelPolicy.height(afterPushing: page, from: Self.height(height)))

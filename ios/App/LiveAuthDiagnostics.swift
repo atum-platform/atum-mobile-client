@@ -28,6 +28,7 @@ enum LiveAuthDiagnostics {
         sessionLog.notice(
             "atum.auth failure phase=\(phaseName, privacy: .public) code=\(classification, privacy: .public)"
         )
+        AtumDiagnostics.sessionFlow(stage: phaseName, outcome: "failure", code: classification)
         #if DEBUG
         let payload: [String: Any] = [
             "schemaVersion": 1,
@@ -52,6 +53,7 @@ enum LiveAuthDiagnostics {
 
     static func recordSuccess(phase: StaticString = "signed_in") {
         sessionLog.notice("atum.auth phase=\(phase.description, privacy: .public) code=success")
+        AtumDiagnostics.sessionFlow(stage: phase.description, outcome: "success")
         #if DEBUG
         let payload: [String: Any] = [
             "schemaVersion": 1,
@@ -75,6 +77,7 @@ enum LiveAuthDiagnostics {
     nonisolated static func transport(_ phase: MASHTTP.Phase, error: (any Error)?) {
         let result = error.map(code) ?? "success"
         sessionLog.notice("atum.auth phase=\(phase.rawValue, privacy: .public) code=\(result, privacy: .public)")
+        if error != nil { AtumDiagnostics.requestFailed(phase: phase.rawValue.lowercased(), code: result) }
     }
 
     /// Closed classification of an error. It never includes the error's
@@ -334,6 +337,7 @@ enum LiveFlowLog {
     enum CreationStage: String { case assistant, founder }
 
     static func creation(_ stage: CreationStage, outcome: String, code: String? = nil) {
+        AtumDiagnostics.sessionFlow(stage: "creation." + stage.rawValue, outcome: outcome, code: code)
         let codeText = code ?? "none"
         creationLog.notice(
             "atum.creation stage=\(stage.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) code=\(codeText, privacy: .public)"
@@ -342,6 +346,7 @@ enum LiveFlowLog {
 
     /// `outcome` and `code` must come from closed sets in code.
     static func recovery(_ stage: RecoveryStage, outcome: String, code: String? = nil) {
+        AtumDiagnostics.recoveryFlow(stage: stage.rawValue, outcome: outcome, code: code)
         let codeText = code ?? "none"
         recoveryLog.notice(
             "atum.recovery stage=\(stage.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) code=\(codeText, privacy: .public)"
@@ -356,6 +361,7 @@ enum LiveFlowLog {
     }
 
     static func session(_ stage: SessionStage, outcome: String) {
+        AtumDiagnostics.sessionFlow(stage: stage.rawValue, outcome: outcome)
         sessionLog.notice(
             "atum.session stage=\(stage.rawValue, privacy: .public) outcome=\(outcome, privacy: .public)"
         )
@@ -364,6 +370,7 @@ enum LiveFlowLog {
     /// With a closed failure class (`LiveAuthDiagnostics.code`), so a device
     /// round can tell a custody refusal from a network drop (W4 E3).
     static func session(_ stage: SessionStage, outcome: String, code: String) {
+        AtumDiagnostics.sessionFlow(stage: stage.rawValue, outcome: outcome, code: code)
         sessionLog.notice(
             "atum.session stage=\(stage.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) code=\(code, privacy: .public)"
         )
@@ -380,6 +387,7 @@ enum LiveFlowLog {
 
     /// `roomKind` is `plain`, `encrypted` or `unknown`; never message text.
     static func send(outcome: String, roomKind: String, roomID: String?) {
+        AtumDiagnostics.chatFlow(stage: "send", outcome: outcome)
         let room = roomID.map(fingerprint) ?? "none"
         sendLog.notice(
             "atum.send outcome=\(outcome, privacy: .public) room_kind=\(roomKind, privacy: .public) room=\(room, privacy: .public)"
@@ -388,6 +396,7 @@ enum LiveFlowLog {
 
     /// Never message text, error text or a full room ID.
     static func sendQueue(_ event: SendQueueEvent, outcome: String, roomID: String?) {
+        AtumDiagnostics.chatFlow(stage: "send_queue." + event.rawValue, outcome: outcome)
         let room = roomID.map(fingerprint) ?? "none"
         sendLog.notice(
             "atum.send_queue event=\(event.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) room=\(room, privacy: .public)"
@@ -405,6 +414,7 @@ enum LiveFlowLog {
     }
 
     static func push(_ stage: PushStage, outcome: String, code: String? = nil) {
+        AtumDiagnostics.pushFlow(stage: stage.rawValue, outcome: outcome, code: code)
         let codeText = code ?? "none"
         pushLog.notice(
             "atum.push stage=\(stage.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) code=\(codeText, privacy: .public)"
