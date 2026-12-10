@@ -363,6 +363,23 @@ struct TranscriptView: View {
             updateBottomVisible()
             return
         }
+        // REQ-CHIPS-STRIP-OVERLAP-01: the bottom bar grew or shrank (the app
+        // chips strip arriving, a notice line, the keyboard). The bottom size
+        // anchor covers content and viewport changes, not an inset change,
+        // so a following chat would leave its newest row under the bar.
+        // Re-pin it here, where the new inset has landed; a chat I scrolled
+        // up in keeps its offset (nothing jumps). The first measurement is
+        // the open's own (`defaultScrollAnchor(.bottom, for: .initialOffset)`).
+        if old.viewportHeight > 0, abs(new.insetBottom - old.insetBottom) > 0.5, store.follow.isFollowing,
+           scratch.motion != .user, new.distanceFromBottom > TranscriptRows.pinnedTolerance {
+            scratch.pendingHold = nil
+            viewport.position.scrollTo(edge: .bottom)
+            #if DEBUG
+            ChatBlipProbe.record("scroll-applied reason=inset")
+            #endif
+            updateBottomVisible()
+            return
+        }
         if retryPendingHold() { return }
         // Rows change only while the scroll is still (`held`), so where
         // the row being read sat when it was chosen is where it goes back to.
@@ -980,6 +997,9 @@ struct TranscriptGeometry: Equatable {
     var offsetY: Double
     /// The navigation bar's inset.
     var insetTop: Double
+    /// The bottom bar's inset: the composer with everything stacked above
+    /// it (the app chips strip, notices) and the keyboard.
+    var insetBottom: Double = 0
 
     static let zero = TranscriptGeometry(distanceFromBottom: 0, distanceFromTop: 0, viewportHeight: 0,
                                          contentHeight: 0, offsetY: 0, insetTop: 0)
@@ -1012,6 +1032,7 @@ struct TranscriptGeometry: Equatable {
         contentHeight = half(geometry.contentSize.height)
         offsetY = half(geometry.contentOffset.y)
         insetTop = half(geometry.contentInsets.top)
+        insetBottom = half(geometry.contentInsets.bottom)
     }
 }
 

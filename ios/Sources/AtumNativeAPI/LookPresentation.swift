@@ -339,3 +339,80 @@ extension LookColorComponents {
         "#" + [red, green, blue].map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
     }
 }
+
+/// REQ-MOON-LOOK-CHIPS-IOS-01: an app chat's composer chip (Bot API 1.3
+/// `atum.chat-chips/1`) on a look's ground takes every colour from the look.
+/// The table is Platform's, shared with Desktop (`REQ-MOON-LOOK-CHIPS-01`),
+/// so both clients match. App-agnostic: only the resolved look is read.
+///
+/// | tone | fill | label, icon, × | border | corner |
+/// |---|---|---|---|---|
+/// | neutral | `composer.fill` | `composer.ink` | none | `radii.composer` |
+/// | subtle | none | derived `ink_soft` | derived `line` | capsule |
+/// | accent | pack `accent` | black or white, the higher contrast on the fill | none | capsule |
+/// | any, with no `chat.tokens.composer` | none | derived `ink` (`ink_soft` for subtle) | derived `line` | capsule |
+///
+/// An accent tone on a look with no accent takes the neutral row. Nothing is
+/// substituted when a pair misses AA: `textContrast(on:)` measures it so
+/// tests (and Platform) see the exact ratio.
+public struct LookChipColors: Equatable, Sendable {
+    /// Nil draws no fill.
+    public let fill: String?
+    /// The label, the icon and the dismiss ×.
+    public let ink: String
+    /// Nil draws no border.
+    public let border: String?
+    /// Nil keeps the capsule.
+    public let corner: LookBubbleCorners.Radius?
+
+    public init(fill: String?, ink: String, border: String?, corner: LookBubbleCorners.Radius? = nil) {
+        self.fill = fill
+        self.ink = ink
+        self.border = border
+        self.corner = corner
+    }
+
+    /// The accent label: the higher-contrast end of black and white.
+    static let black = "#000000"
+    static let white = "#FFFFFF"
+
+    /// The chip's colours on `look`; nil when the chat has no look ground,
+    /// and the Kit chip draws exactly as before.
+    public static func resolve(_ tone: AppBotChatChipTone, look: ResolvedConversationLook) -> LookChipColors? {
+        guard let ground = look.ground else { return nil }
+        let ramp = ground.ink
+        guard let composer = look.composer else {
+            return LookChipColors(fill: nil, ink: tone == .subtle ? ramp.inkSoft : ramp.ink, border: ramp.line)
+        }
+        let neutral = LookChipColors(fill: composer.fill, ink: composer.ink, border: nil,
+                                     corner: look.composerRadius)
+        switch tone {
+        case .neutral:
+            return neutral
+        case .subtle:
+            return LookChipColors(fill: nil, ink: ramp.inkSoft, border: ramp.line)
+        case .accent:
+            guard let accent = look.accent, let fill = LookColorComponents(hex: accent),
+                  let black = LookColorComponents(hex: black),
+                  let white = LookColorComponents(hex: white) else { return neutral }
+            let ink = LookColorComponents.contrast(black, fill) >= LookColorComponents.contrast(white, fill)
+                ? Self.black : Self.white
+            return LookChipColors(fill: accent, ink: ink, border: nil)
+        }
+    }
+
+    /// WCAG ratio of the label against what is under it: the chip's fill,
+    /// or `ground` (a look hex, usually the ground's base or its ramp's
+    /// `worst`) when there is no fill. Alpha is composited over `ground`.
+    public func textContrast(on ground: String) -> Double {
+        guard let base = LookColorComponents(hex: ground) else { return 0 }
+        func flat(_ hex: String) -> LookColorComponents? {
+            guard let color = LookColorComponents(hex: hex) else { return nil }
+            func mix(_ x: Double, _ y: Double) -> Double { x * color.alpha + y * (1 - color.alpha) }
+            return LookColorComponents(red: mix(color.red, base.red), green: mix(color.green, base.green),
+                                       blue: mix(color.blue, base.blue))
+        }
+        guard let under = flat(fill ?? ground), let label = LookColorComponents(hex: ink) else { return 0 }
+        return LookSecondaryInk.contrast(label, at: 1, over: under)
+    }
+}

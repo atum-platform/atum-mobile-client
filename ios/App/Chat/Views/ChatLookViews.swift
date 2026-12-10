@@ -290,6 +290,9 @@ extension EnvironmentValues {
     /// The look's send accent (desktop `--look-accent` on the composer's send),
     /// with the ink that reads on it (`LookAccentFill`, review r1).
     @Entry var chatSendAccent: LookAccentFill? = nil
+    /// The open chat's resolved look, for the composer chips' colours
+    /// (`LookChipColors`); nil keeps the Kit chips.
+    @Entry var chatLook: ResolvedConversationLook? = nil
     /// An app panel's ground tone: its page capsules take the ground's material.
     @Entry var lookPanelTone: LookAppearance? = nil
     /// An app panel's accent for its one primary action, with its ink.
@@ -334,6 +337,7 @@ struct ChatLookScope: ViewModifier {
             .environment(\.colorScheme, look?.ground.map { $0.tone.colorScheme } ?? scheme)
             .environment(\.chatBubbleLook, ChatBubbleLook(look?.bubbles))
             .environment(\.chatSendAccent, LookAccentFill(accentHex: look?.accent))
+            .environment(\.chatLook, look)
     }
 }
 
