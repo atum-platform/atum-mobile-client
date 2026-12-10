@@ -76,12 +76,23 @@ public struct ScrubbableCrashEvent: Equatable, Sendable {
     public var exceptions: [Exception]
     public var threads: [Thread]
     public var debugImages: [DebugImage]
+    /// The event's `contexts` (`os`, `device`, `app`, ...) as plain scalars.
+    /// Only `DiagnosticContextPolicy`'s technical fields survive scrubbing.
+    public var contexts: [String: [String: ContextValue]]
+
+    public enum ContextValue: Equatable, Sendable {
+        case string(String)
+        case int(Int64)
+        case double(Double)
+        case bool(Bool)
+    }
 
     public init(message: String? = nil, hasUser: Bool = false, hasRequest: Bool = false,
                 breadcrumbCount: Int = 0, breadcrumbs: [DiagnosticBreadcrumb.Raw] = [],
                 extraKeyCount: Int = 0, transaction: String? = nil,
                 tags: [String: String] = [:], exceptions: [Exception] = [],
-                threads: [Thread] = [], debugImages: [DebugImage] = []) {
+                threads: [Thread] = [], debugImages: [DebugImage] = [],
+                contexts: [String: [String: ContextValue]] = [:]) {
         self.message = message
         self.hasUser = hasUser
         self.hasRequest = hasRequest
@@ -93,6 +104,7 @@ public struct ScrubbableCrashEvent: Equatable, Sendable {
         self.exceptions = exceptions
         self.threads = threads
         self.debugImages = debugImages
+        self.contexts = contexts
     }
 }
 
@@ -121,15 +133,21 @@ public enum CrashEventScrubber {
         clean.extraKeyCount = 0
         clean.transaction = nil
         clean.tags = DiagnosticTags.sanitize(event.tags)
+        clean.contexts = DiagnosticContextPolicy.sanitize(event.contexts)
         clean.exceptions = event.exceptions.map { exception in
             var cleanException = exception
-            cleanException.value = exception.type
+            // The SDK copies an uncaught exception's own name into `type`;
+            // only known system names survive (`exceptionType`).
+            cleanException.type = exception.type.map(exceptionType)
+            cleanException.value = cleanException.type
             if let mechanism = exception.mechanism?.type, sdkDiagnosticMechanisms.contains(mechanism),
                let value = exception.value, sdkDiagnosticValue(value) {
                 cleanException.value = value
             }
             if let mechanism = exception.mechanism {
-                cleanException.mechanism = ScrubbableCrashEvent.Mechanism(type: mechanism.type, hasData: false)
+                cleanException.mechanism = ScrubbableCrashEvent.Mechanism(
+                    type: mechanism.type.map { DiagnosticBreadcrumbPolicy.token($0.lowercased()) == nil ? "generic" : $0 },
+                    hasData: false)
             }
             cleanException.frames = exception.frames?.map(sanitize)
             return cleanException
@@ -150,6 +168,36 @@ public enum CrashEventScrubber {
         return clean
     }
 
+    /// Exception names the platform or the SDK writes. Anything else (an
+    /// app-defined NSException name, a Swift error type) becomes `Exception`.
+    public static let knownExceptionTypes: Set<String> = [
+        "Exception", "NSException", "C++ Exception",
+        "NSInvalidArgumentException", "NSRangeException", "NSInternalInconsistencyException",
+        "NSGenericException", "NSMallocException", "NSObjectInaccessibleException",
+        "NSObjectNotAvailableException", "NSDestinationInvalidException", "NSPortTimeoutException",
+        "NSInvalidSendPortException", "NSInvalidReceivePortException", "NSPortSendException",
+        "NSPortReceiveException", "NSFileHandleOperationException", "NSInvalidArchiveOperationException",
+        "NSInvalidUnarchiveOperationException", "NSUndefinedKeyException", "NSCharacterConversionException",
+        "NSParseErrorException", "NSInconsistentArchiveException", "NSDecimalNumberOverflowException",
+        "NSDecimalNumberUnderflowException", "NSDecimalNumberDivideByZeroException",
+        "NSDecimalNumberExactnessException", "CALayerInvalidGeometry", "UIViewControllerHierarchyInconsistency",
+        "NSUnknownKeyException",
+        "App Hanging", "App Hang Fully Blocked", "App Hang Non Fully Blocked",
+        "Fatal App Hang Fully Blocked", "Fatal App Hang Non Fully Blocked",
+        "WatchdogTermination",
+        "MXCPUException", "MXDiskWriteException", "MXHangDiagnostic", "MXCrashDiagnostic"
+    ]
+
+    /// `EXC_*` Mach exceptions and `SIG*` signals pass by shape; other names
+    /// must be in `knownExceptionTypes`.
+    public static func exceptionType(_ type: String) -> String {
+        if knownExceptionTypes.contains(type) { return type }
+        let upper = type.utf8.allSatisfy { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) || $0 == UInt8(ascii: "_") }
+        if upper, type.hasPrefix("EXC_"), (5...36).contains(type.count) { return type }
+        if upper, type.hasPrefix("SIG"), (5...11).contains(type.count), !type.contains("_") { return type }
+        return "Exception"
+    }
+
     /// ASCII letters, digits, spaces and `. , : ( ) _ - %`, at most 200
     /// characters: SDK sentences such as "App hanging for 3.2 seconds." or
     /// "MXHangDiagnostic hangDuration:4 sec". No IDs, paths or URLs fit.
@@ -168,6 +216,12 @@ public enum CrashEventScrubber {
         }
     }
 
+    /// One frame's rule, for stack traces outside exceptions and threads
+    /// (an event's top-level `stacktrace`).
+    public static func scrubFrame(_ frame: ScrubbableCrashEvent.Frame) -> ScrubbableCrashEvent.Frame {
+        sanitize(frame)
+    }
+
     private static func sanitize(_ frame: ScrubbableCrashEvent.Frame) -> ScrubbableCrashEvent.Frame {
         var clean = frame
         if let fileName = frame.fileName {
@@ -176,5 +230,51 @@ public enum CrashEventScrubber {
         clean.package = nil
         clean.contextLine = nil
         return clean
+    }
+}
+
+/// The technical fields an event's `contexts` may keep. Everything else is
+/// removed: the app context's `device_app_hash` (derived from the vendor
+/// identifier) and `app_id`, the device's locale and screen size, the OS
+/// kernel and jailbreak flag, culture, runtime and any context the SDK copies
+/// from an uncaught exception's `userInfo`.
+public enum DiagnosticContextPolicy {
+    public static let allowedFields: [String: Set<String>] = [
+        "os": ["name", "version", "build"],
+        "device": ["family", "model", "model_id", "arch", "simulator", "memory_size", "free_memory",
+                   "usable_memory", "app_memory", "thermal_state", "low_memory", "processor_count",
+                   "connection_type"],
+        "app": ["app_version", "app_build", "build_type", "in_foreground"]
+    ]
+
+    public static func sanitize(_ contexts: [String: [String: ScrubbableCrashEvent.ContextValue]])
+        -> [String: [String: ScrubbableCrashEvent.ContextValue]] {
+        var clean: [String: [String: ScrubbableCrashEvent.ContextValue]] = [:]
+        for (name, fields) in contexts {
+            guard let allowed = allowedFields[name] else { continue }
+            var kept: [String: ScrubbableCrashEvent.ContextValue] = [:]
+            for (key, value) in fields where allowed.contains(key) {
+                if case let .string(text) = value, !safeString(text) { continue }
+                kept[key] = value
+            }
+            if !kept.isEmpty { clean[name] = kept }
+        }
+        return clean
+    }
+
+    /// Short ASCII technical strings (`iOS`, `26.2`, `23C55`, `iPhone17,1`,
+    /// `arm64e`, `nominal`). No spaces beyond single words, no paths or IDs.
+    static func safeString(_ value: String) -> Bool {
+        guard !value.isEmpty, value.utf8.count <= 40 else { return false }
+        return value.utf8.allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "."), UInt8(ascii: ","),
+                 UInt8(ascii: "_"), UInt8(ascii: "-"), UInt8(ascii: " "):
+                true
+            default:
+                false
+            }
+        }
     }
 }

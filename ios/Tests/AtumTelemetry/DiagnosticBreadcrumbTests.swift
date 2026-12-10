@@ -170,12 +170,16 @@ final class DiagnosticConsentTests: XCTestCase {
         XCTAssertNotNil(gate.breadcrumb(crumb))
         XCTAssertNotNil(gate.event(event))
 
-        gate.setAllowed(false)
+        gate.revoke()
         XCTAssertNil(gate.breadcrumb(crumb))
         XCTAssertNil(gate.event(event))
+        XCTAssertFalse(gate.isAllowed, "a revoked gate never reopens")
 
-        gate.setAllowed(true)
-        XCTAssertNotNil(gate.breadcrumb(crumb))
+        // A later opt-in starts with a new gate; the old one stays closed, so
+        // callbacks and queued crumbs from the earlier run still drop.
+        let next = DiagnosticReportingGate()
+        XCTAssertNotNil(next.breadcrumb(crumb))
+        XCTAssertNil(gate.breadcrumb(crumb))
     }
 
     func testTrailForwardsNothingWithoutAnInstalledSink() {

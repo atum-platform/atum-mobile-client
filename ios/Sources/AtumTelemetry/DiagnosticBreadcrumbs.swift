@@ -74,7 +74,9 @@ public enum DiagnosticScrollReason: String, Sendable {
     case follow
     /// The jump pill or another explicit jump.
     case jump
-    /// Opening the chat, or a send that re-pins the transcript.
+    /// Opening the chat.
+    case open
+    /// The person's own send re-pinned the transcript.
     case send
 }
 
@@ -392,15 +394,15 @@ public enum DiagnosticTags {
     }
 }
 
-/// The crash-report switch, read from Sentry's callbacks on any thread. The
-/// lock keeps an opt-out effective for events and breadcrumbs already queued.
+/// The crash-report switch for one consented Sentry run, read from Sentry's
+/// callbacks on any thread. It is one-way: `revoke()` closes it for good, and
+/// the next opt-in starts Sentry with a new gate, so callbacks, queued events
+/// and breadcrumbs from an earlier run can never pass a later consent.
 public final class DiagnosticReportingGate: @unchecked Sendable {
     private let lock = NSLock()
-    private var allowed: Bool
+    private var allowed = true
 
-    public init(allowed: Bool = true) {
-        self.allowed = allowed
-    }
+    public init() {}
 
     public var isAllowed: Bool {
         lock.lock()
@@ -408,9 +410,9 @@ public final class DiagnosticReportingGate: @unchecked Sendable {
         return allowed
     }
 
-    public func setAllowed(_ value: Bool) {
+    public func revoke() {
         lock.lock()
-        allowed = value
+        allowed = false
         lock.unlock()
     }
 

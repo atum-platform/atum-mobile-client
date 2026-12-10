@@ -21,13 +21,13 @@ the hang, its main-thread stack, and what the person was doing just before.
 | App hangs ≥ 2 s, with **every thread's stack** | SDK hang tracker V2 (iOS default in 9.x) | When the hang ends |
 | Fatal hangs (the watchdog killed the app mid-hang) | Same tracker: the hang is stored to disk at detection and sent as `Fatal App Hang Fully Blocked` | Next launch |
 | Watchdog / out-of-memory terminations | `enableWatchdogTerminationTracking` | Next launch |
-| MetricKit hang, CPU-exception, disk-write and crash diagnostics, with call-stack trees | `enableMetricKit` | When iOS delivers them (usually within a day) |
 | Breadcrumbs (the last 100 allow-listed steps) | `AtumTelemetry/DiagnosticBreadcrumbs.swift` | Attached to each of the above |
 | Tags: `app.version`, `app.build`, `device.family`, `device.model`, `os.version`, `locale`, `screen` | `DiagnosticTags` | On every event |
 
 Everything goes through the existing consent switch (Settings › Account › "Share crash reports",
-default ON). Turning it off closes Sentry, uninstalls the breadcrumb sink, and the
-`DiagnosticReportingGate` drops any queued event or breadcrumb.
+default ON). Turning it off revokes that run's gate, cancels every upload, closes Sentry and
+deletes everything it stored (Round 2 below). MetricKit and release-health sessions are off
+(Round 2).
 
 ## Sentry options (sentry-cocoa **9.31.0**, pinned in `ios/project.yml`)
 
@@ -40,11 +40,14 @@ Checked against the SDK source at that tag (`Sources/Swift/Options.swift`,
 | `sendDefaultPii` | `false` | Unchanged. No IP, no user. |
 | `sampleRate` | `1` | Every error, crash and hang. |
 | `tracesSampleRate` | unset | No performance tracing (owner has not asked for it). |
-| `enableAppHangTracking` | `true` | V2 tracker on iOS; distinguishes fully- and non-fully-blocking hangs; fatal hangs are persisted and sent next launch. 9.31 marks this tracker deprecated for v10 in favour of MetricKit, so both are on. |
+| `enableAppHangTracking` | `true` | V2 tracker on iOS; distinguishes fully- and non-fully-blocking hangs; fatal hangs are persisted and sent next launch. 9.31 marks this tracker deprecated for v10 in favour of MetricKit. |
 | `appHangTimeoutInterval` | `2` | Matches the brief; also the threshold the watchdog tracker uses. |
 | `enableWatchdogTerminationTracking` | `true` | Needs the crash handler (on). |
-| `enableMetricKit` | `true` | System hang/CPU diagnostics with stacks (iOS 15+; app targets 26). |
-| `enableMetricKitRawPayload` | `false` | The raw payload is an attachment we do not scrub. |
+| `enableMetricKit` | `false` (Round 2) | Deferred: a diagnostic recorded during an opt-out could arrive after an opt-in. |
+| `enableAutoSessionTracking` | `false` (Round 2) | Release-health sessions carry the SDK's persistent installation ID. |
+| `urlSession` | app-owned `DiagnosticUploadSession` (Round 2) | Opt-out cancels every upload, including `close()`'s flush. |
+| `cacheDirectoryPath` | `Caches/AtumDiagnostics/sentry-v2` (Round 2) | App-owned, versioned store that opt-out deletes. |
+| `shutdownTimeInterval` | `0` (Round 2) | `close()` does not block the main thread on a flush the closed session cancels. |
 | `attachStacktrace` | `true` | Hang events take stacks from the thread inspector regardless; this adds the current thread's stack to any captured message. Frames are scrubbed to file names. |
 | `enableAutoBreadcrumbTracking` | `true` | App lifecycle (`app.lifecycle`), memory warnings (`device.event` `LOW_MEMORY`) and connectivity. UI/touch breadcrumbs need swizzling, which stays off, and the allow-list drops any other automatic crumb (battery, orientation, time-zone, keyboard). |
 | `maxBreadcrumbs` | `100` | Cap. |
@@ -108,8 +111,8 @@ the base screen changes). `LiveFlowLog` room fingerprints are not sent.
 ## Reading it in Sentry
 
 - Issues › filter `mechanism:AppHang` (or search "App Hang") for hangs; `Fatal App Hang Fully
-  Blocked` is the watchdog-kill case. `mechanism:watchdog_termination` for watchdog/OOM kills,
-  `mechanism:mx_hang_diagnostic` for MetricKit hangs.
+  Blocked` is the watchdog-kill case. `mechanism:watchdog_termination` for watchdog/OOM kills
+  (MetricKit is off since Round 2).
 - Open the event: the exception stack is the main thread at detection (`snapshot: true`), all
   other threads are listed. Symbolication needs the build's dSYMs (release lane uploads them).
 - Breadcrumbs panel: read upward from the hang: `nav screen to=chat:agent`, `chat send_tapped
@@ -119,14 +122,10 @@ the base screen changes). `LiveFlowLog` room fingerprints are not sent.
 
 ## Calls requested from other file owners
 
-- **`ios/App/Chat/Views/TranscriptView.swift` (loop-fix owner)**: follow-state changes and
-  automatic scroll-to-bottom requests are already recorded from `LiveConversationStore`, which owns
-  `FollowPolicy`. One optional line marks the scrolls the view actually performs for the person;
-  add it next to `ChatBlipProbe.record("scroll-applied …")` in `apply(_:)` (outside the `#if DEBUG`):
-
-  ```swift
-  if animated || forced { AtumDiagnostics.transcriptJumpedToBottom(jump: animated, animated: animated) }
-  ```
+- **`ios/App/Chat/Views/TranscriptView.swift` (loop-fix owner)**: nothing. Follow-state changes
+  and scroll-to-bottom requests (with their real reason since Round 2) are recorded from
+  `LiveConversationStore`, which owns `FollowPolicy`. The optional one-liner offered in Round 1 is
+  withdrawn and its helper removed.
 
 - No hooks were needed in the chip, rich-text, route or app-page-browser files: app pages are
   recorded at their two sheet call sites (`ChatPanelHost.atumSheet(item: $appSheet)`,
@@ -156,8 +155,99 @@ check for `LiveReporting.swift` and the hooks.
 
 ## Known risks and follow-ups
 
-- Hang tracker V2 is deprecated for sentry-cocoa v10; on that upgrade keep MetricKit and
-  re-check fatal-hang reporting.
-- MetricKit events from an earlier run carry no breadcrumbs (SDK 9.31.0 behaviour).
+- Hang tracker V2 is deprecated for sentry-cocoa v10; on that upgrade re-check fatal-hang
+  reporting and revisit MetricKit (deferred, Round 2).
 - Breadcrumb volume is bounded by the throttle; if the Sentry quota is tight, lower
   `perCategoryLimit` before turning categories off.
+
+## Round 2 (2026-12-10): privacy P1 fixes
+
+The independent review held Round 1 with four P1s, each checked against sentry-cocoa 9.31.0.
+The coordinator removed the DSN from the v1.0.15 build until this round lands, because the
+scrubber and session gaps also exist on `main`.
+
+1. **Opt-out could still upload queued reports.** `SentryClient.close` flushes cached envelopes
+   through the transport. Fixes:
+   - `options.urlSession` is an app-owned `DiagnosticUploadSession`
+     (`ios/Sources/AtumTelemetry/DiagnosticUploads.swift`). `close()` cancels every in-flight
+     task, and its delegate cancels any task the SDK creates afterwards
+     (`urlSession(_:didCreateTask:)`, iOS 16+) and any delayed request. It is deliberately never
+     invalidated: creating a task on an invalidated session raises, and the transport may still
+     ask. One small session object leaks per opt-out; that is accepted.
+   - `options.cacheDirectoryPath` is `Caches/AtumDiagnostics/sentry-v2`
+     (`DiagnosticCacheStore`). In 9.31.0 everything the SDK stores lives under this path:
+     `io.sentry/<dsn-hash>/` (envelopes, `session.*`, `app.hang.event.json`, app state and
+     watchdog breadcrumb files), `SentryCrash/<bundle>/` (crash reports) and `INSTALLATION`.
+     Opt-out runs `SentrySDK.close()` and then deletes it, along with the SDK's old default paths.
+     A launch with consent off deletes it again, catching anything a shutdown left behind.
+   - The gate is one-way (`DiagnosticReportingGate.revoke()`), and every consented run creates a
+     new gate and a new upload session. The breadcrumb queue's blocks re-check their own run's
+     gate, so a crumb or tag still queued at opt-out never reaches a Sentry started by a later
+     opt-in.
+   - `shutdownTimeInterval = 0`, so the opt-out toggle does not block the main thread.
+2. **MetricKit** is off (`enableMetricKit = false`). Deferred until a diagnostic's time range can
+   be checked against consented periods. The native hang tracker and watchdog-termination
+   tracking stay on.
+3. **Context and exception type.**
+   - `ScrubbableCrashEvent.contexts` and `DiagnosticContextPolicy` keep only
+     `os.{name,version,build}`,
+     `device.{family,model,model_id,arch,simulator,memory_size,free_memory,usable_memory,app_memory,thermal_state,low_memory,processor_count,connection_type}`
+     and `app.{app_version,app_build,build_type,in_foreground}`, with short ASCII strings only.
+   - Everything else is dropped: `device_app_hash`, `app_id`, `app_name`, bundle ID, start time,
+     locale, screen size, kernel version, jailbreak flag, culture, runtime, and any context copied
+     from an `NSException.userInfo`.
+   - Exception `type` is normalised by `CrashEventScrubber.exceptionType`: known
+     NSException/SDK names, plus `EXC_*` and `SIG*` by shape. Anything else becomes `Exception`.
+   - The value follows the type, except for the SDK's safe hang/watchdog sentences.
+   - Mechanism types that are not plain tokens become `generic`. The adapter also clears
+     `mechanism.desc`, `helpLink`, `exception.module`, `event.error` and `serverName`, and scrubs
+     the top-level `event.stacktrace` frames.
+4. **Release-health sessions** are off (`enableAutoSessionTracking = false`). The first start under
+   this policy deletes the SDK's default-path store (`Caches/io.sentry`, `SentryCrash`,
+   `INSTALLATION`), and with it any previously cached sessions, before `SentrySDK.start`. The
+   versioned directory means older stored state is never read under the new policy.
+
+P2s done:
+- Scroll-to-bottom breadcrumbs carry their real reason: `follow`, `jump` (pill), `open` or `send`.
+  The store notes it on `.jumpTapped`, `.opened` and `send()`; a hint expires after 2 s.
+- `send_tapped` uses the current store's `follow.isFollowing`.
+- Fresh cache namespace: see item 1.
+
+### Privacy manifest (Round 2)
+
+`NSPrivacyCollectedDataTypePerformanceData` is added (not linked, no tracking, App Functionality).
+App-hang reports are hang-rate data, and the Sentry SDK's own `PrivacyInfo.xcprivacy` at 9.31.0
+declares Crash Data, Performance Data and Other Diagnostic Data. There is no performance tracing
+or profiling. `tests/test_ios_project_sources.py` and `docs/ports/release-blockers.md` are updated.
+
+### App Store Connect › App Privacy changes needed (owner)
+
+1. **Crash Data**: collected, not linked to the user, not used for tracking, purpose App
+   Functionality. No change if already listed.
+2. **Performance Data**: add it. Not linked, no tracking, App Functionality.
+3. **Other Diagnostic Data**: not linked, no tracking, App Functionality and Analytics. No change
+   if already listed.
+4. **Product Interaction**: add the **App Functionality** purpose next to Analytics. It stays
+   linked because of PostHog.
+
+Sentry project: server-side IP scrubbing was enabled by the coordinator (it was off).
+
+### Round 2 tests
+
+- `ios/Tests/AtumTelemetry/DiagnosticReportingRound2Tests.swift`:
+  - context allow-list and unsafe strings;
+  - exception-type normalisation and mechanism tokens;
+  - upload session: an open session lets a loopback request try, a closed one cancels a new
+    task, and each run gets its own session;
+  - cache store: prepare deletes legacy and older-policy stores, keeps the current store across
+    launches and leaves unrelated caches alone; purge deletes every Sentry store.
+- `DiagnosticBreadcrumbTests`: the gate is one-way and a new run's gate does not reopen the old
+  one.
+
+### Not done
+
+- The app target is still not compiled on this machine. The first Xcode/CI build type-checks
+  `LiveReporting.swift`.
+- MetricKit remains off (item 2).
+- No on-device check of an opt-out with a queued envelope. The behaviour is covered by the
+  upload-session and cache-store unit tests, not by a device run.

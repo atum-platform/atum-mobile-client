@@ -605,6 +605,7 @@ final class LiveConversationStore: ConversationStore {
     /// replay into a new session's typing controller.
     @ObservationIgnored private var lastDraftEditAt: TimeInterval?
     @ObservationIgnored private let clock: @Sendable () -> Date
+    @ObservationIgnored private var scrollReasonHint: (reason: AtumDiagnostics.ScrollReason, at: Date)?
     @ObservationIgnored private var controller: TimelineController?
     @ObservationIgnored private var mapperInfo: ConversationRoomInfo
     @ObservationIgnored private var mappedSenderIDs = Set<String>()
@@ -771,6 +772,8 @@ final class LiveConversationStore: ConversationStore {
 
     func handle(_ input: FollowInput) {
         if case .jumpTapped = input { searchTargetEventID = nil }
+        if case .jumpTapped = input { noteScrollReason(.jump) }
+        if case .opened = input { noteScrollReason(.open) }
         run(core.handle(input, now: clock()))
         // Follow state and scroll requests change on geometry alone (the
         // pill); the rows do not, so only these two are mirrored here.
@@ -797,8 +800,17 @@ final class LiveConversationStore: ConversationStore {
         guard core.scrollRequest != scrollRequest else { return }
         scrollRequest = core.scrollRequest
         if case let .scrollToBottom(animated) = scrollRequest.command {
-            AtumDiagnostics.transcriptScrollToBottom(animated: animated)
+            var reason = AtumDiagnostics.ScrollReason.follow
+            if let hint = scrollReasonHint, clock().timeIntervalSince(hint.at) < 2 { reason = hint.reason }
+            scrollReasonHint = nil
+            AtumDiagnostics.transcriptScrollToBottom(animated: animated, reason: reason)
         }
+    }
+
+    /// The cause of the next scroll-to-bottom request, for its breadcrumb
+    /// only; a hint older than two seconds is ignored.
+    private func noteScrollReason(_ reason: AtumDiagnostics.ScrollReason) {
+        scrollReasonHint = (reason, clock())
     }
 
     private func currentAttachmentCapability() -> ChatAttachmentCapability {
@@ -820,7 +832,8 @@ final class LiveConversationStore: ConversationStore {
                 sync()
                 enqueueAttachments(attachments, caption: payload.caption,
                                    replyToEventID: payload.replyToEventID)
-                AtumDiagnostics.sendTapped(media: true)
+                AtumDiagnostics.sendTapped(media: true, following: follow.isFollowing)
+                noteScrollReason(.send)
                 return
             }
             if mediaComposer.isPreparing { return }
@@ -839,7 +852,8 @@ final class LiveConversationStore: ConversationStore {
             tapSeenShown = false
             ProbeLog.mark(.sendTapped, id: tapID)
         }
-        AtumDiagnostics.sendTapped(media: false)
+        AtumDiagnostics.sendTapped(media: false, following: follow.isFollowing)
+        noteScrollReason(.send)
         sync()
         run(effects)
     }
