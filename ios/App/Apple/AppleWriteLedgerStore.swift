@@ -17,7 +17,8 @@ import Foundation
 //   saved, so it becomes terminal `outcome_unknown` and is never re-run.
 // - `begin` persists the `pending` record before it returns `.proceed`; if
 //   that write fails nothing runs.
-// - Sign-out and account deletion delete the account's whole folder.
+// - Sign-out and account deletion delete the whole `AppleSources` folder
+//   (`AppleSourcesEngine.purge`), retried at launch until it succeeds.
 
 /// Atomic, file-protected JSON files under Application Support.
 enum AppleProtectedFile {
@@ -47,9 +48,17 @@ enum AppleProtectedFile {
         return try Data(contentsOf: file)
     }
 
+    /// Removes a file or folder. Already absent is success; any other
+    /// failure throws, so a sign-out never believes a file is gone when it
+    /// is not.
     static func remove(_ url: URL) throws {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        try FileManager.default.removeItem(at: url)
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            return
+        }
     }
 }
 
@@ -132,9 +141,15 @@ final class AppleWriteLedgerStore {
 
     /// Sign-out or account deletion while this store is open.
     func purge() throws {
+        markPurged()
+        try AppleProtectedFile.remove(file)
+    }
+
+    /// Forgets every record and stops persisting, so a write still in
+    /// flight never recreates the file; the caller removes the folder.
+    func markPurged() {
         isPurged = true
         ledger.purge()
-        try AppleProtectedFile.remove(file)
     }
 
     /// Sign-out or account deletion: every generation's ledger and the

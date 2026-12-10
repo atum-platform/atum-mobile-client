@@ -475,7 +475,7 @@ final class AppleDeviceBridgeTests: XCTestCase {
         await h.bridge.receive(h.request(id: "w1", effectID: "e1", args: Self.reminder(external: false), nonce: nonce))
         let folder = AppleWriteLedgerStore.folder(accountID: Self.owner, directory: directory)
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
-        h.engine.purge(accountID: Self.owner)
+        try h.engine.purge()
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
         XCTAssertTrue(h.engine.gate.ownSends.entries.isEmpty)
         XCTAssertNil(h.engine.ledger)
@@ -491,6 +491,415 @@ final class AppleDeviceBridgeTests: XCTestCase {
         XCTAssertNil(engine.ledger)
         XCTAssertFalse(engine.state.isBound)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    // MARK: Sol R1 P1 #1: the fence at the save boundary
+
+    /// A local, verified destination auto-saves, so the only gate between
+    /// dispatch and `save` is the fence the service reads on its executor.
+    private func dispatchLocalReminder(_ h: Harness, effectID: String = "e1") async throws {
+        h.service.target = AppleWriteTarget(calendarID: "local", name: "On My iPhone", verifiedPersonal: true)
+        let nonce = try await h.turn("$turn1")
+        await h.bridge.receive(h.request(id: "w-\(effectID)", effectID: effectID, args: Self.reminder(external: false),
+                                         nonce: nonce))
+    }
+
+    func testStopAfterDispatchBeforeTheSaveBoundaryNeverSaves() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.reminders)
+        h.service.onBeforeSave = { @MainActor in h.engine.cancelPending(ownerEventID: "$turn1") }
+        try await dispatchLocalReminder(h)
+        XCTAssertEqual(h.service.calls, ["writeTarget", "createReminder"], "the bridge did dispatch the write")
+        XCTAssertEqual(h.service.saveCount, 0)
+        XCTAssertEqual(try h.statuses(), [.cancelled])
+        let record = h.engine.ledger?.ledger.record(effectID: "e1")
+        XCTAssertEqual(record?.state, .done)
+        XCTAssertEqual(record?.outcome?.status, .cancelled, "nothing was saved: a known outcome")
+    }
+
+    func testConsentWithdrawalOrSwitchOffAfterDispatchBeforeTheSaveBoundaryNeverSaves() async throws {
+        let consent = try await Harness(directory: directory.appendingPathComponent("consent"))
+        await consent.enable(.reminders)
+        consent.service.onBeforeSave = { @MainActor in consent.setConsent(false) }
+        try await dispatchLocalReminder(consent)
+        XCTAssertEqual(consent.service.saveCount, 0)
+        XCTAssertEqual(try consent.statuses(), [.sourceOff])
+        XCTAssertEqual(consent.engine.ledger?.ledger.record(effectID: "e1")?.outcome?.status, .sourceOff)
+
+        let switchOff = try await Harness(directory: directory.appendingPathComponent("switch"))
+        await switchOff.enable(.reminders)
+        switchOff.service.onBeforeSave = { @MainActor in await switchOff.engine.state.setSwitch(.reminders, on: false) }
+        try await dispatchLocalReminder(switchOff)
+        XCTAssertEqual(switchOff.service.saveCount, 0)
+        XCTAssertEqual(try switchOff.statuses(), [.sourceOff])
+    }
+
+    func testTeardownSignOutOrBackgroundAfterDispatchBeforeTheSaveBoundaryNeverSaves() async throws {
+        let teardown = try await Harness(directory: directory.appendingPathComponent("teardown"))
+        await teardown.enable(.reminders)
+        teardown.service.onBeforeSave = { @MainActor in teardown.bridge.stop() }
+        try await dispatchLocalReminder(teardown)
+        XCTAssertEqual(teardown.service.saveCount, 0)
+        XCTAssertTrue(teardown.transport.sent(.response).isEmpty, "a torn-down session answers nothing")
+        XCTAssertEqual(teardown.engine.ledger?.ledger.record(effectID: "e1")?.outcome?.status, .phoneNotOpen)
+
+        let signOut = try await Harness(directory: directory.appendingPathComponent("signout"))
+        await signOut.enable(.reminders)
+        signOut.service.onBeforeSave = { @MainActor in signOut.engine.beginSignOut() }
+        try await dispatchLocalReminder(signOut)
+        XCTAssertEqual(signOut.service.saveCount, 0)
+
+        let background = try await Harness(directory: directory.appendingPathComponent("background"))
+        await background.enable(.reminders)
+        background.service.onBeforeSave = { @MainActor in
+            background.scene(.background)
+            background.scene(.active)
+        }
+        try await dispatchLocalReminder(background)
+        XCTAssertEqual(background.service.saveCount, 0)
+        XCTAssertEqual(try background.statuses(), [.phoneNotOpen])
+    }
+
+    // MARK: Sol R1 P1 #2: no data leaves after authorization ends
+
+    func testConsentWithdrawalOrStopAfterTheSaveSuppressesTheEchoAndKeepsDone() async throws {
+        let revocations: [@MainActor @Sendable (Harness) -> Void] = [
+            { $0.setConsent(false) },
+            { $0.engine.cancelPending(ownerEventID: "$turn1") }
+        ]
+        for (index, revoke) in revocations.enumerated() {
+            let h = try await Harness(directory: directory.appendingPathComponent("after-save-\(index)"))
+            await h.enable(.reminders)
+            h.service.onAfterSave = { @MainActor in revoke(h) }
+            try await dispatchLocalReminder(h)
+            XCTAssertEqual(h.service.saveCount, 1)
+            let record = h.engine.ledger?.ledger.record(effectID: "e1")
+            XCTAssertEqual(record?.state, .done, "the committed save is never rolled back")
+            XCTAssertEqual(record?.outcome?.status, .ok)
+            XCTAssertNotNil(record?.outcome?.result)
+            let sent = h.transport.sent(.response)
+            XCTAssertEqual(sent.count, 1)
+            let response = try AppleDeviceResponse.parse(sent[0].content)
+            XCTAssertEqual(response.status, .outcomeUnknown, "never claims nothing was saved (spec §5.2)")
+            XCTAssertNil(response.result)
+            for leaked in ["Buy milk", "On My iPhone", "rem-1"] { XCTAssertFalse(sent[0].content.contains(leaked)) }
+        }
+    }
+
+    func testRevocationBetweenAFailedSendAndItsRetrySuppressesReadData() async throws {
+        let revocations: [(String, @MainActor @Sendable (Harness) -> Void, AppleDeviceStatus)] = [
+            ("consent", { $0.setConsent(false) }, .sourceOff),
+            ("stop", { $0.engine.cancelPending(ownerEventID: "$turn1") }, .cancelled),
+            ("background", { $0.scene(.background); $0.scene(.active) }, .phoneNotOpen)
+        ]
+        for (name, revoke, expected) in revocations {
+            let h = try await Harness(directory: directory.appendingPathComponent("retry-read-\(name)"))
+            await h.enable(.calendar)
+            h.service.events = [AppleCalendarEventRow(title: "Private dinner", start: h.knobs.now, end: h.knobs.now + 60,
+                                                      allDay: false, location: nil, calendarName: "Home")]
+            let nonce = try await h.turn("$turn1")
+            h.transport.failures = [[Self.assistant: [Self.assistantDevice]]]
+            h.transport.onSend = { @MainActor sent in
+                if sent.eventType == AppleDeviceWire.EventType.response.rawValue,
+                   h.transport.sent(.response).count == 1 { revoke(h) }
+            }
+            await h.bridge.receive(h.request(id: "r1", args: .calendarEvents(start: h.knobs.now, end: h.knobs.now + 600,
+                                                                             limit: 5), nonce: nonce))
+            let sent = h.transport.sent(.response)
+            XCTAssertEqual(sent.count, 2, name)
+            XCTAssertTrue(sent[0].content.contains("Private dinner"), "the first attempt was authorized")
+            XCTAssertFalse(sent[1].content.contains("Private dinner"), "\(name): the retry must not resend the data")
+            XCTAssertEqual(try AppleDeviceResponse.parse(sent[1].content).status, expected, name)
+        }
+    }
+
+    func testRevocationBetweenAFailedSendAndItsRetrySuppressesTheWriteEcho() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.reminders)
+        h.transport.onSend = { @MainActor sent in
+            if sent.eventType == AppleDeviceWire.EventType.response.rawValue,
+               h.transport.sent(.response).count == 1 { h.setConsent(false) }
+        }
+        h.service.target = AppleWriteTarget(calendarID: "local", name: "On My iPhone", verifiedPersonal: true)
+        let nonce = try await h.turn("$turn1")
+        h.transport.failures = [[Self.assistant: [Self.assistantDevice]]]
+        await h.bridge.receive(h.request(id: "w1", effectID: "e1", args: Self.reminder(external: false), nonce: nonce))
+        let sent = h.transport.sent(.response)
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertFalse(sent[1].content.contains("Buy milk"))
+        XCTAssertEqual(try AppleDeviceResponse.parse(sent[1].content).status, .outcomeUnknown)
+        XCTAssertEqual(h.engine.ledger?.ledger.record(effectID: "e1")?.state, .done)
+        XCTAssertEqual(h.service.saveCount, 1)
+    }
+
+    func testTeardownBetweenAFailedSendAndItsRetryDropsTheRetry() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.calendar)
+        let nonce = try await h.turn("$turn1")
+        h.transport.failures = [[Self.assistant: [Self.assistantDevice]]]
+        h.transport.onSend = { @MainActor sent in
+            if sent.eventType == AppleDeviceWire.EventType.response.rawValue { h.knobs.sessionCurrent = false }
+        }
+        await h.bridge.receive(h.request(id: "r1", args: .calendarEvents(start: h.knobs.now, end: h.knobs.now + 600,
+                                                                         limit: 5), nonce: nonce))
+        XCTAssertEqual(h.transport.sent(.response).count, 1)
+    }
+
+    // MARK: Sol R1 P1 #3: background invalidation is sticky per request
+
+    func testBackgroundWhileProgressIsSuspendedPreventsTheConsentPromptEvenAfterForeground() async throws {
+        let h = try await Harness(directory: directory)
+        let nonce = try await h.turn("$turn1")
+        h.transport.onSend = { @MainActor sent in
+            guard sent.eventType == AppleDeviceWire.EventType.progress.rawValue else { return }
+            h.scene(.background)
+            h.scene(.active)
+        }
+        let task = Task { await h.bridge.receive(h.request(id: "r1", args: .calendarEvents(
+            start: h.knobs.now, end: h.knobs.now + 600, limit: 5), nonce: nonce)) }
+        try await h.waitForResponses(1)
+        let queued = h.engine.prompts.active
+        // Unblocks a regressed bridge so the test fails instead of hanging.
+        h.engine.prompts.cancelAllForSignOut()
+        await task.value
+        XCTAssertEqual(h.transport.sent(.progress).count, 1)
+        XCTAssertNil(queued, "no prompt is queued for an invalidated request")
+        XCTAssertEqual(try h.statuses(), [.phoneNotOpen])
+        XCTAssertTrue(h.service.requestAccessCalls.isEmpty)
+        XCTAssertTrue(h.service.calls.isEmpty)
+    }
+
+    func testBackgroundWhileProgressIsSuspendedPreventsTheOSPermissionCall() async throws {
+        let h = try await Harness(directory: directory)
+        h.service.grantOnRequest[.calendar] = .notDetermined
+        await h.engine.state.setSwitch(.calendar, on: true)
+        let asked = h.service.requestAccessCalls.count
+        let nonce = try await h.turn("$turn1")
+        h.transport.onSend = { @MainActor sent in
+            guard sent.eventType == AppleDeviceWire.EventType.progress.rawValue else { return }
+            h.scene(.background)
+            h.scene(.active)
+        }
+        await h.bridge.receive(h.request(id: "r1", args: .calendarEvents(start: h.knobs.now, end: h.knobs.now + 600,
+                                                                         limit: 5), nonce: nonce))
+        XCTAssertEqual(try AppleDeviceProgress.parse(h.transport.sent(.progress)[0].content).waiting, .consent)
+        XCTAssertEqual(h.service.requestAccessCalls.count, asked, "the OS dialog is never requested")
+        XCTAssertEqual(try h.statuses(), [.phoneNotOpen])
+        XCTAssertTrue(h.service.calls.isEmpty)
+    }
+
+    func testBackgroundDuringASuspendedReadAnswersPhoneNotOpenEvenAfterForeground() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.calendar)
+        h.service.events = [AppleCalendarEventRow(title: "Private dinner", start: h.knobs.now, end: h.knobs.now + 60,
+                                                  allDay: false, location: nil, calendarName: "Home")]
+        h.service.onRead = { @MainActor in
+            h.scene(.background)
+            h.scene(.active)
+        }
+        let nonce = try await h.turn("$turn1")
+        await h.bridge.receive(h.request(id: "r1", args: .calendarEvents(start: h.knobs.now, end: h.knobs.now + 600,
+                                                                         limit: 5), nonce: nonce))
+        XCTAssertEqual(try h.statuses(), [.phoneNotOpen])
+        XCTAssertFalse(h.transport.sent(.response).contains { $0.content.contains("Private dinner") })
+        // A request admitted after the return to the front is not affected.
+        h.service.onRead = nil
+        await h.bridge.receive(h.request(id: "r2", args: .calendarEvents(start: h.knobs.now, end: h.knobs.now + 600,
+                                                                         limit: 5), nonce: nonce))
+        XCTAssertEqual(try h.statuses(), [.phoneNotOpen, .ok])
+    }
+
+    func testInactiveDuringTheOSPermissionDialogStillCompletes() async throws {
+        let h = try await Harness(directory: directory)
+        h.service.grantOnRequest[.calendar] = .notDetermined
+        await h.engine.state.setSwitch(.calendar, on: true)
+        h.service.grantOnRequest[.calendar] = .fullAccess
+        h.service.auth[.calendar] = .notDetermined
+        h.service.events = [AppleCalendarEventRow(title: "Standup", start: h.knobs.now, end: h.knobs.now + 60,
+                                                  allDay: false, location: nil, calendarName: "Work")]
+        h.service.onRequestAccess = { @MainActor in h.scene(.inactive) }
+        h.service.onRead = { @MainActor in h.scene(.active) }
+        let nonce = try await h.turn("$turn1")
+        await h.bridge.receive(h.request(id: "r1", args: .calendarEvents(start: h.knobs.now, end: h.knobs.now + 600,
+                                                                         limit: 5), nonce: nonce))
+        XCTAssertEqual(try h.statuses(), [.ok], "F4-11c: `.inactive` never invalidates a request")
+        XCTAssertTrue(h.transport.sent(.response)[0].content.contains("Standup"))
+    }
+
+    // MARK: Sol R1 P1 #4: sign-out purge
+
+    func testSignOutPurgeRemovesTheLedgerAndSourcesStateFiles() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.reminders)
+        try await dispatchLocalReminder(h)
+        let ledgerFile = try XCTUnwrap(h.engine.ledger?.file)
+        let stateFile = AppleWriteLedgerStore.folder(accountID: Self.owner, directory: directory)
+            .appendingPathComponent("sources-state.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ledgerFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stateFile.path))
+        try h.engine.purge()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ledgerFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stateFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertFalse(h.engine.isPurgePending)
+    }
+
+    func testContextlessPurgeFromAFreshEngineRemovesEveryAccountsFiles() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.reminders)
+        try await dispatchLocalReminder(h)
+        // `signOutFromStatus` and a resumed bootstrap have no account context.
+        let fresh = AppleSourcesEngine(service: FakeAppleSourcesService(), directory: directory, isFeatureEnabled: true,
+                                       defaults: h.defaults)
+        try fresh.purge()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testPurgeIsIdempotentWhenTheFolderIsAlreadyAbsent() throws {
+        let defaults = UserDefaults(suiteName: "AppleDeviceBridgeTests-\(UUID().uuidString)")!
+        let engine = AppleSourcesEngine(service: FakeAppleSourcesService(), directory: directory, isFeatureEnabled: true,
+                                        defaults: defaults)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertNoThrow(try engine.purge())
+        XCTAssertNoThrow(try engine.purge())
+        XCTAssertFalse(engine.isPurgePending)
+        XCTAssertNoThrow(try AppleProtectedFile.remove(directory.appendingPathComponent("missing.json")))
+    }
+
+    func testPurgeThatCannotRemoveAFileThrowsAndTheNextLaunchFinishesIt() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.reminders)
+        try await dispatchLocalReminder(h)
+        let folder = AppleWriteLedgerStore.folder(accountID: Self.owner, directory: directory)
+        // A folder whose entries cannot be removed.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        XCTAssertThrowsError(try h.engine.purge())
+        XCTAssertTrue(h.engine.isPurgePending, "a failed purge is never forgotten")
+        XCTAssertNil(h.engine.ledger)
+        XCTAssertFalse(h.engine.state.isBound)
+        // The relaunch (bootstrap) retries before any account binds.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        let relaunched = AppleSourcesEngine(service: FakeAppleSourcesService(), directory: directory,
+                                            isFeatureEnabled: true, defaults: h.defaults)
+        XCTAssertTrue(relaunched.isPurgePending)
+        try relaunched.resumePendingPurge()
+        XCTAssertFalse(relaunched.isPurgePending)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        // Nothing pending: a later launch does nothing.
+        XCTAssertNoThrow(try relaunched.resumePendingPurge())
+    }
+
+    // MARK: Sol R1 P1 #5 and spec `{contacts, picked}`
+
+    func testContactsLimitOneWithTwoMatchingPeopleStillRequiresThePicker() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.contacts)
+        h.service.contacts = [
+            AppleContactCandidate(id: "A", givenName: "Lan", familyName: "Nguyen", organization: "",
+                                  phones: [AppleContactValue(id: "A#p0", kind: .phone, label: "mobile", value: "+84900000001")],
+                                  emails: []),
+            AppleContactCandidate(id: "B", givenName: "Lan", familyName: "Tran", organization: "",
+                                  phones: [AppleContactValue(id: "B#p0", kind: .phone, label: "work", value: "+84900000002")],
+                                  emails: [])
+        ]
+        let nonce = try await h.turn("$turn1")
+        let task = Task { await h.bridge.receive(h.request(id: "c1", args: .contactsSearch(query: "Lan", limit: 1),
+                                                           nonce: nonce)) }
+        let prompt = try await h.waitForPrompt()
+        guard case let .pickContact(_, _, _, candidates) = prompt else { return XCTFail("expected picker") }
+        XCTAssertEqual(candidates.map(\.id), ["A", "B"], "every match is offered locally, whatever the limit")
+        XCTAssertTrue(h.transport.sent(.response).isEmpty, "nothing leaves before the person chooses")
+        h.engine.prompts.resolve(id: prompt.id, outcome: .dismissed)
+        await task.value
+        XCTAssertEqual(try h.statuses(), [.cancelled])
+        for leaked in ["+84900000001", "+84900000002", "Nguyen", "Tran"] {
+            XCTAssertFalse(h.transport.sent(.response)[0].content.contains(leaked))
+        }
+    }
+
+    func testContactsResultCarriesPickedTrueOnlyForThePickersOneValue() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.contacts)
+        h.service.contacts = [AppleContactCandidate(
+            id: "A", givenName: "An", familyName: "Vo", organization: "",
+            phones: [AppleContactValue(id: "A#p0", kind: .phone, label: "a", value: "+84900000004"),
+                     AppleContactValue(id: "A#p1", kind: .phone, label: "b", value: "+84900000005")],
+            emails: [AppleContactValue(id: "A#e0", kind: .email, label: "home", value: "an@example.test")])]
+        let nonce = try await h.turn("$turn1")
+        // One person with two phones is ambiguous too.
+        let task = Task { await h.bridge.receive(h.request(id: "c1", args: .contactsSearch(query: "An", limit: 5),
+                                                           nonce: nonce)) }
+        let prompt = try await h.waitForPrompt()
+        h.engine.prompts.resolve(id: prompt.id, outcome: .picked(contactID: "A", valueID: "A#p1"))
+        await task.value
+        let picked = try Self.contactsResult(h.transport.sent(.response)[0].content)
+        XCTAssertEqual(picked.picked, true)
+        XCTAssertEqual(picked.contacts.count, 1)
+        XCTAssertEqual(picked.contacts[0]["phones"] as? [[String: String]], [["label": "b", "value": "+84900000005"]])
+        XCTAssertEqual((picked.contacts[0]["emails"] as? [Any])?.count, 0)
+
+        h.service.contacts = [AppleContactCandidate(
+            id: "M", givenName: "Minh", familyName: "Le", organization: "",
+            phones: [AppleContactValue(id: "M#p0", kind: .phone, label: "mobile", value: "+84900000003")], emails: [])]
+        await h.bridge.receive(h.request(id: "c2", args: .contactsSearch(query: "Minh", limit: 5), nonce: nonce))
+        let direct = try Self.contactsResult(h.transport.sent(.response)[1].content)
+        XCTAssertEqual(direct.picked, false)
+        XCTAssertEqual(direct.contacts.count, 1)
+
+        h.service.contacts = []
+        await h.bridge.receive(h.request(id: "c3", args: .contactsSearch(query: "Nobody", limit: 5), nonce: nonce))
+        let none = try Self.contactsResult(h.transport.sent(.response)[2].content)
+        XCTAssertEqual(none.picked, false)
+        XCTAssertTrue(none.contacts.isEmpty)
+    }
+
+    // MARK: spec `rules.recorded_write`
+
+    func testRefusedRepeatOfARecordedWriteAnswersOutcomeUnknownWithoutTheEcho() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.reminders)
+        try await dispatchLocalReminder(h)
+        XCTAssertEqual(try h.statuses(), [.ok])
+        let nonce = try XCTUnwrap(h.engine.gate.ownSends.entry(for: "$turn1", now: h.knobs.now)?.nonce)
+        // The response was lost; the owner turned Reminders off; the retransmit
+        // would be refused `source_off` (or offered the card).
+        await h.engine.state.setSwitch(.reminders, on: false)
+        let task = Task { await h.bridge.receive(h.request(id: "w-retx", effectID: "e1",
+                                                           args: Self.reminder(external: false), nonce: nonce)) }
+        try await h.waitForResponses(2)
+        let queued = h.engine.prompts.active
+        h.engine.prompts.cancelAllForSignOut()
+        await task.value
+        XCTAssertNil(queued, "no consent card for a recorded write")
+        // The phone went to the background: a fresh write's refusal stands.
+        h.scene(.background)
+        await h.bridge.receive(h.request(id: "w-retx2", effectID: "e1", args: Self.reminder(external: false), nonce: nonce))
+        await h.bridge.receive(h.request(id: "w-new", effectID: "e2", args: Self.reminder(external: false), nonce: nonce))
+        let responses = try h.responses()
+        XCTAssertEqual(responses.map(\.status), [.ok, .outcomeUnknown, .outcomeUnknown, .phoneNotOpen])
+        for response in responses.dropFirst() { XCTAssertNil(response.result) }
+        for sent in h.transport.sent(.response).dropFirst() { XCTAssertFalse(sent.content.contains("Buy milk")) }
+        XCTAssertEqual(h.engine.ledger?.ledger.record(effectID: "e1")?.state, .done, "read-only: begin never ran")
+        XCTAssertNil(h.engine.ledger?.ledger.record(effectID: "e2"))
+        XCTAssertEqual(h.service.saveCount, 1)
+    }
+
+    // MARK: Sol R1 P2: the Stop hook does nothing while the flag is off
+
+    func testFeatureFlagOffStopTracksNoOwnerEvent() {
+        let engine = AppleSourcesEngine(service: FakeAppleSourcesService(), directory: directory, isFeatureEnabled: false)
+        engine.cancelPending(ownerEventID: "$turn1")
+        XCTAssertFalse(engine.prompts.isOwnerEventCancelled("$turn1"))
+        engine.aiConsentDidChange()
+        XCTAssertEqual(engine.fence.decision(for: "r1"), .phoneNotOpen)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    private static func contactsResult(_ content: String) throws -> (picked: Bool?, contacts: [[String: Any]]) {
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+        let result = try XCTUnwrap(object["result"] as? [String: Any])
+        return (result["picked"] as? Bool, try XCTUnwrap(result["contacts"] as? [[String: Any]]))
     }
 
     // MARK: Fixtures
@@ -516,15 +925,19 @@ final class AppleDeviceBridgeTests: XCTestCase {
         let service: FakeAppleSourcesService
         let engine: AppleSourcesEngine
         let bridge: AppleDeviceBridge
+        let defaults: UserDefaults
         private var sceneHandler: (@MainActor (ScenePhase) -> Void)?
 
-        init(directory: URL) async throws {
+        init(directory: URL, defaults: UserDefaults? = nil) async throws {
             let knobs = Knobs(), transport = FakeToDeviceTransport(), service = FakeAppleSourcesService()
             self.knobs = knobs
             self.transport = transport
             self.service = service
+            let defaults = defaults ?? UserDefaults(suiteName: "AppleDeviceBridgeTests-\(UUID().uuidString)")!
+            self.defaults = defaults
             engine = AppleSourcesEngine(service: service, directory: directory, isFeatureEnabled: true,
-                                        prompts: ApplePromptQueue(sleep: { _ in try await Task.sleep(for: .seconds(3_600)) }))
+                                        prompts: ApplePromptQueue(sleep: { _ in try await Task.sleep(for: .seconds(3_600)) }),
+                                        defaults: defaults)
             engine.ownAssistantIDs = { [assistant] }
             engine.assistantForRoom = { $0 == room ? assistant : nil }
             engine.aiConsentGranted = { knobs.consent }
@@ -545,6 +958,24 @@ final class AppleDeviceBridgeTests: XCTestCase {
 
         func scene(_ phase: ScenePhase) {
             sceneHandler?(phase)
+        }
+
+        /// What `LiveAppModel` does on every consent revision.
+        func setConsent(_ granted: Bool) {
+            knobs.consent = granted
+            engine.aiConsentDidChange()
+        }
+
+        func responses() throws -> [AppleDeviceResponse] {
+            try transport.sent(.response).map { try AppleDeviceResponse.parse($0.content) }
+        }
+
+        func waitForResponses(_ count: Int) async throws {
+            for _ in 0..<2_000 {
+                if transport.sent(.response).count >= count { return }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            XCTFail("expected \(count) responses")
         }
 
         func enable(_ source: AppleSource) async {
@@ -616,6 +1047,9 @@ final class FakeToDeviceTransport: AppleToDeviceTransport {
     private(set) var subscriptions: [FakeSubscription] = []
     private(set) var onMessage: (@Sendable (AppleInboundToDevice) -> Void)?
     private(set) var onSent: (@Sendable (String, String) -> Void)?
+    /// Runs inside each send, after it is logged and before it returns: the
+    /// moment the bridge is suspended on that send.
+    var onSend: (@MainActor (Sent) -> Void)?
 
     func sent(_ type: AppleDeviceWire.EventType) -> [Sent] {
         log.filter { $0.eventType == type.rawValue }
@@ -624,8 +1058,11 @@ final class FakeToDeviceTransport: AppleToDeviceTransport {
     func ownDeviceID() -> String? { deviceID }
 
     func send(eventType: String, recipients: [String: [String]], content: String) async throws -> [String: [String]] {
-        log.append(Sent(eventType: eventType, recipients: recipients, content: content))
-        return failures.isEmpty ? [:] : failures.removeFirst()
+        let sent = Sent(eventType: eventType, recipients: recipients, content: content)
+        log.append(sent)
+        let outcome = failures.isEmpty ? [:] : failures.removeFirst()
+        onSend?(sent)
+        return outcome
     }
 
     func subscribeToDeviceMessages(eventTypes: [String],
@@ -659,6 +1096,10 @@ final class FakeAppleSourcesService: AppleSourcesProviding, @unchecked Sendable 
     private var _target = AppleWriteTarget(calendarID: "icloud", name: "Reminders", verifiedPersonal: false)
     private var _saveError: AppleSourcesServiceError?
     private var _onRead: (@MainActor @Sendable () -> Void)?
+    private var _onBeforeSave: (@MainActor @Sendable () async -> Void)?
+    private var _onAfterSave: (@MainActor @Sendable () async -> Void)?
+    private var _onRequestAccess: (@MainActor @Sendable () async -> Void)?
+    private var _saveCount = 0
 
     private func locked<T>(_ body: () -> T) -> T { lock.withLock(body) }
 
@@ -685,6 +1126,21 @@ final class FakeAppleSourcesService: AppleSourcesProviding, @unchecked Sendable 
     var onRead: (@MainActor @Sendable () -> Void)? {
         get { locked { _onRead } } set { locked { _onRead = newValue } }
     }
+    /// Runs inside a write after the bridge dispatched it to the service and
+    /// before the save boundary (where the fence is consulted).
+    var onBeforeSave: (@MainActor @Sendable () async -> Void)? {
+        get { locked { _onBeforeSave } } set { locked { _onBeforeSave = newValue } }
+    }
+    /// Runs after a save committed, before the service returns.
+    var onAfterSave: (@MainActor @Sendable () async -> Void)? {
+        get { locked { _onAfterSave } } set { locked { _onAfterSave = newValue } }
+    }
+    /// Runs while the OS permission dialog would be on screen.
+    var onRequestAccess: (@MainActor @Sendable () async -> Void)? {
+        get { locked { _onRequestAccess } } set { locked { _onRequestAccess = newValue } }
+    }
+    /// Saves that actually committed (the `EKEventStore.save` stand-in).
+    var saveCount: Int { locked { _saveCount } }
 
     private func record(_ call: String) { locked { _calls.append(call) } }
 
@@ -693,7 +1149,8 @@ final class FakeAppleSourcesService: AppleSourcesProviding, @unchecked Sendable 
     }
 
     func requestAccess(for source: AppleSource) async -> AppleSourceAuthorization {
-        locked {
+        if let onRequestAccess { await onRequestAccess() }
+        return locked {
             _requestAccessCalls.append(source)
             if (_auth[source] ?? .notDetermined) == .notDetermined { _auth[source] = _grantOnRequest[source] ?? .denied }
             return _auth[source] ?? .denied
@@ -718,28 +1175,45 @@ final class FakeAppleSourcesService: AppleSourcesProviding, @unchecked Sendable 
         return target
     }
 
-    func createCalendarEvent(_ args: AppleDeviceArgs.CalendarCreate,
-                             in target: AppleWriteTarget) async throws -> AppleSavedItem {
-        record("createCalendarEvent")
+    /// Mirrors `LiveAppleSourcesService`: the fence is consulted right
+    /// before the save and a refusal saves nothing.
+    private func save(_ authorize: AppleWriteAuthorization) async throws {
+        if let onBeforeSave { await onBeforeSave() }
+        if let blocked = authorize() { throw AppleSourcesServiceError.notSaved(blocked) }
         if let saveError { throw saveError }
+        locked { _saveCount += 1 }
+        if let onAfterSave { await onAfterSave() }
+    }
+
+    func createCalendarEvent(_ args: AppleDeviceArgs.CalendarCreate, in target: AppleWriteTarget,
+                             authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem {
+        record("createCalendarEvent")
+        try await save(authorize)
         return AppleSavedItem(id: "evt-1", title: args.title, destinationName: target.name, start: args.start,
                               end: args.end, allDay: args.allDay)
     }
 
-    func createReminder(_ args: AppleDeviceArgs.ReminderCreate, in target: AppleWriteTarget) async throws -> AppleSavedItem {
+    func createReminder(_ args: AppleDeviceArgs.ReminderCreate, in target: AppleWriteTarget,
+                        authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem {
         record("createReminder")
-        if let saveError { throw saveError }
+        try await save(authorize)
         return AppleSavedItem(id: "rem-1", title: args.title, destinationName: target.name, due: args.due)
     }
 
-    func completeReminder(id: String, in target: AppleWriteTarget) async throws -> AppleSavedItem {
+    func completeReminder(id: String, in target: AppleWriteTarget,
+                          authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem {
         record("completeReminder")
-        if let saveError { throw saveError }
+        try await save(authorize)
         return AppleSavedItem(id: id, title: "Done", destinationName: target.name, completed: true)
     }
 
-    func searchContacts(query: String, maxRows: Int) async throws -> [AppleContactCandidate] {
+    /// Mirrors `LiveAppleSourcesService`: every match is counted before
+    /// the limit.
+    func searchContacts(query: String, maxRows: Int) async throws -> AppleContactsSearchResult {
         record("searchContacts")
-        return Array(contacts.prefix(maxRows))
+        let all = contacts
+        return AppleContactsSearchResult(
+            candidates: Array(all.prefix(AppleContactsSearchResult.candidateLimit(maxRows: maxRows))),
+            totalMatchCount: all.count)
     }
 }

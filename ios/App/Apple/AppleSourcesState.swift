@@ -40,15 +40,21 @@ final class AppleSourcesState {
     @ObservationIgnored private let directory: URL?
     @ObservationIgnored private var file: URL?
     @ObservationIgnored private let now: @MainActor () -> Date
+    /// The bridge's authorization fence: told synchronously whenever a
+    /// switch changes, so a switch turned off reaches a write already
+    /// waiting for the service (Sol R1 P1 #1).
+    @ObservationIgnored private let fence: AppleRequestFence?
 
     private static let allOff = Dictionary(uniqueKeysWithValues: AppleSource.allCases.map { ($0, AppleSourceUIState.off) })
 
     init(service: any AppleSourcesProviding, directory: URL? = nil,
-         isFeatureEnabled: Bool = AppleSourcesFeatureFlag.isEnabled, now: @escaping @MainActor () -> Date = { Date() }) {
+         isFeatureEnabled: Bool = AppleSourcesFeatureFlag.isEnabled, now: @escaping @MainActor () -> Date = { Date() },
+         fence: AppleRequestFence? = nil) {
         self.service = service
         self.directory = directory
         self.isFeatureEnabled = isFeatureEnabled
         self.now = now
+        self.fence = fence
     }
 
     func state(for source: AppleSource) -> AppleSourceUIState {
@@ -82,6 +88,7 @@ final class AppleSourcesState {
         }
         policy = loaded
         isBound = true
+        syncFence()
         refreshAuthorization()
     }
 
@@ -90,6 +97,7 @@ final class AppleSourcesState {
         policy?.purge()
         if let file { try? AppleProtectedFile.remove(file) }
         policy = nil
+        syncFence()
         file = nil
         isBound = false
         authorizations = [:]
@@ -105,6 +113,7 @@ final class AppleSourcesState {
     func setSwitch(_ source: AppleSource, on: Bool) async -> AppleSourceUIState {
         guard isBound, policy != nil else { return .off }
         policy?.setSwitch(source, on: on)
+        syncFence()
         persist()
         refreshAuthorization()
         if on, service.authorizationStatus(for: source) == .notDetermined {
@@ -162,6 +171,10 @@ final class AppleSourcesState {
         return policy.contextualPrompt(for: source, authorization: authorizations[source] ?? .notDetermined,
                                        turnTypedOnThisPhone: turnTypedOnThisPhone, sceneIsActive: sceneIsActive,
                                        aiConsentGranted: aiConsentGranted, now: now())
+    }
+
+    private func syncFence() {
+        fence?.setSwitchesOn(policy.map { policy in Set(AppleSource.allCases.filter { policy.isOn($0) }) } ?? [])
     }
 
     private func persist() {

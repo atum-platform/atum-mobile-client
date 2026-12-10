@@ -828,7 +828,11 @@ final class LiveAppModel {
     /// store is the device's cache of it. `aiConsentRevision` makes a write
     /// observable.
     @ObservationIgnored private let aiConsentStore = AIProviderConsentStore()
-    private var aiConsentRevision: UInt64 = 0
+    private var aiConsentRevision: UInt64 = 0 {
+        // REQ-APPLE-INTEGRATIONS-01 (Sol R1 P1 #1): a withdrawal reaches the
+        // Apple write fence synchronously, before any awaited save.
+        didSet { appleSources.aiConsentDidChange() }
+    }
     /// The account whose account-data copy has been read this session (or
     /// whose read gave up), so the post-sign-in question can ask.
     private var aiConsentSettledAccount: String?
@@ -1329,6 +1333,11 @@ final class LiveAppModel {
             guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
             if usesLiveAccountCleanup { try await shareIntake.suspendIntake() }
             guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
+            // REQ-APPLE-INTEGRATIONS-01 (Sol R1 P1 #4): the Apple ledger and
+            // sources state go before the irreversible local purge. A removal
+            // failure fails this sign-out (and the next launch retries it), so
+            // `.signedOut` never leaves saved titles or destinations on disk.
+            try appleSources.purge()
             let recoverySavePresent = try checkedReceipt()
             if preserveHistory {
                 _ = try strandedArchive.archive(revocations: oidcRevocations, expectedInstallation: current.installation)
@@ -1354,7 +1363,6 @@ final class LiveAppModel {
             lockedCaptureOwner = nil
             resetRetiredCaptureState()
             VoiceCaptureTranscriptionConsentCache.clear(for: current.runtime.ticket.session.userID)
-            appleSources.purge(accountID: current.runtime.ticket.session.userID)
             replayPendingOIDCRevocations()
             recoverySavedStore.clear(installationID: current.installation.id)
             context = nil
@@ -1390,7 +1398,9 @@ final class LiveAppModel {
             // person's already-authorized transaction forward from its
             // non-secret journal.
             ModelNameMemory.clear(accountID: current.runtime.ticket.session.userID)
-            appleSources.purge(accountID: current.runtime.ticket.session.userID)
+            // Already purged before the local sign-out; a failure here stays
+            // marked and the next launch retries it (`resumePendingPurge`).
+            try? appleSources.purge()
             modelBootstrapStore.reset(clearDurableCache: true, accountID: current.runtime.ticket.session.userID)
             RetiredCaptureRoomStore.clear(generation: current.installation.generation)
             CapturePrimaryAssistantCache.clear(generation: current.installation.generation, defaults: captureDefaults)
@@ -1489,6 +1499,10 @@ final class LiveAppModel {
                 await withdrawContextlessDrive(reason: .signOut)
                 try await shareIntake.suspendIntake()
             }
+            // REQ-APPLE-INTEGRATIONS-01 (Sol R1 P1 #4): no account context,
+            // so the whole Apple folder goes; a failure fails this sign-out.
+            appleSources.beginSignOut()
+            try appleSources.purge()
             _ = try strandedArchive.archive(revocations: oidcRevocations,
                                              expectedInstallation: installation)
             try localSignOut?.archiveJournalAfterRecovery()
@@ -2564,6 +2578,7 @@ final class LiveAppModel {
         appleSources.aiConsentGranted = { [weak self] in
             AIProviderConsentPolicy.allowsAssistantContent(self?.aiProviderConsent)
         }
+        appleSources.aiConsentDidChange()
         return appleSources
     }
 
@@ -3312,7 +3327,9 @@ final class LiveAppModel {
                   self.appAccountGeneration == accountGeneration,
                   self.assistantLifecycleGeneration == generation,
                   self.assistantTurnStopRoute(roomID: roomID) == route else { return .failed }
-            if case let .turn(eventID) = intent.target { self.appleSources.cancelPending(ownerEventID: eventID) }
+            if AppleSourcesFeatureFlag.isEnabled, case let .turn(eventID) = intent.target {
+                self.appleSources.cancelPending(ownerEventID: eventID)
+            }
             var unavailableTarget: AssistantTurnStopIntent.Target?
             let result = await route.stop(intent, using: client,
                                           unavailableTargets: self.assistantTurnStopUnavailable[route.agentPrincipal] ?? [],
@@ -8270,6 +8287,8 @@ final class LiveAppModel {
             if let receipt = try localSignOut?.resumePending() {
                 LiveFlowLog.session(.continuity, outcome: "sign_out_local_resumed",
                                     code: receipt.purgePending ? "purge_pending" : "purged")
+                // REQ-APPLE-INTEGRATIONS-01 (Sol R1 P1 #4).
+                try appleSources.purge()
                 RetiredCaptureRoomStore.clearAll()
                 CaptureOwnerCache.clear(defaults: captureDefaults)
                 lockedCaptureOwner = nil
@@ -8277,6 +8296,9 @@ final class LiveAppModel {
                 bindWidgetPublisher(nil)
                 await shareIntake.clearAccount()
             }
+            // A sign-out whose Apple purge failed or was interrupted finishes
+            // it here, before any account can bind (Sol R1 P1 #4).
+            try appleSources.resumePendingPurge()
             try localSignOut?.requireReadyForExplicitSignIn()
             let recoveryNeedsAction = await recoverPendingSDKExchange()
             replayPendingOIDCRevocations()

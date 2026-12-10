@@ -114,3 +114,35 @@ the F4 live-proof path. The flag must stay off until S4u and F4 pass.
   - the purpose strings and the `PrivacyInfo` Contacts entry;
   - hiding the section while `isFeatureEnabled` is false.
 - Lock the wire fixtures, including result shapes, and add a fixture round-trip test.
+
+## R2: Sol R1 fixes (5 P1 + 1 P2) and two `spec/apple-device/v1` rules
+
+Branch `feat/apple-integrations-s4m-bridge-r2`, from `4b973127`. Local commit only: no push, PR or
+`xcodebuild`. `project.yml`, `project.pbxproj`, `ios/Notifications/*` and `ios/Sources/AtumChat/Apple*.swift` are
+unchanged. No new files, so the R1 assembly note (`xcodegen generate`) is unchanged.
+
+| Finding | Fix |
+|---|---|
+| **P1 #1**: the final write check ran before the hop to the service actor | `AppleRequestFence` is a new lock-backed (`OSAllocatedUnfairLock`, no actor) snapshot. It holds AI consent, the switches that are on, and a table of admitted requests with `cancelled` and `backgroundInvalidated` flags. The main actor updates it synchronously on: a consent revision (`LiveAppModel.aiConsentRevision` `didSet`), a switch change (`AppleSourcesState`), Stop, a remote cancel, the background, a bridge `stop()`, and sign-out (`beginSignOut`/`purge` call `revokeAll`). The three service writes take `authorize: AppleWriteAuthorization` and call it on the actor's executor right before `EKEventStore.save`, after the OS grant and writability checks. A refusal throws `notSaved(status)`, nothing is saved, and the ledger records `done(status)`. An unknown request ID fails closed with `phone_not_open`. |
+| **P1 #2**: data could leave after authorization ended | `respond` builds the content separately for each send attempt, the retry included. A response carrying `result` is re-checked first: the session, the fence, the scene, consent, the switch and the OS grant. A torn-down session drops the message. A refused read sends only the status. A refused echo of a committed save sends `outcome_unknown` with no result, and its ledger record stays `done`. |
+| **P1 #3**: backgrounding left in-flight requests eligible | On `.background`, every admitted request is marked `backgroundInvalidated`. The mark is sticky, so a request suspended across a return to the front is still refused. `.inactive` never sets it (F4-11c). `announce` re-checks liveness after `progress` with no suspension before the enqueue or the OS dialog. Reads, writes and every data send go through `releaseBlock`, which includes the fence. |
+| **P1 #4**: a successful sign-out could leave Apple files | `AppleSourcesEngine.purge() throws` deletes the whole `AppleSources` folder. Already absent is success; any other removal error throws. A `UserDefaults` marker (`AtumAppleSourcesPurgePending`) is set before removal and cleared only after it succeeds. The purge is wired into ordinary `signOut`, account deletion (same path) and contextless `signOutFromStatus`; in each, it runs before the irreversible local purge or archive, so a failure fails the sign-out. A resumed sign-out transaction in `performBootstrap` purges again, and `resumePendingPurge()` runs at every bootstrap. |
+| **P1 #5**: the Contacts limit bypassed disambiguation | `searchContacts` returns `AppleContactsSearchResult {candidates, totalMatchCount}`. The count is taken before any limit, and candidates are capped at `max(limit, 25)`. The bridge answers directly only when exactly one contact matches with at most one phone and one email. Every other case goes to the picker. |
+| **P2**: Stop ran Apple work with the flag off | The Stop hook is guarded by `AppleSourcesFeatureFlag.isEnabled`. `engine.cancelPending` and `aiConsentDidChange` also do nothing while the engine's flag is off. |
+| Spec `rules.recorded_write` (coordinator steer) | A write that the gate (or the first release re-check) would refuse with one of `limit_reached`, `unavailable`, `phone_not_open`, `source_off` or `needs_permission` checks the ledger first. If the ledger already has a record for the same owner event, operation and arguments digest, the answer is `outcome_unknown` with no result. This is a read-only lookup: `begin` is never called. |
+| Spec `{contacts, picked}` (coordinator steer) | `picked: true` only for the picker's single chosen value. A direct answer has `picked: false`, and so does no match (`{contacts: [], picked: false}`). |
+
+**Decision: post-save revocation answers `outcome_unknown`.** Sol R1 asked for `cancelled`/`source_off`/`phone_not_open` here. `spec/apple-device/v1` §5.1–§6 says something different: once a save has committed, the phone never answers `source_off` for that write again, and a cancel never hides a save. `outcome_unknown` with no result satisfies both: no data leaves, and the phone never claims that nothing was saved. A refusal before the save still answers the precise status.
+
+**Not done (out of this brief):** the spec's write-echo shape (`saved`, `destination: {name, verified_personal}`, `confirmed`) differs from the R1 echo. It stays a follow-up for the fixture-lock row. Also, if `requireCurrent()` invalidates a session without a bridge `stop()`, the fence sees that only at the next main-actor re-check. Every teardown path we know of calls `stop()`.
+
+### R2 verification (MacBook Air)
+
+- **Scratch harness.** `AtumChat`, the pinned SDK stub and `App/Apple`. Swift 6 with `-strict-concurrency=complete -warnings-as-errors` on the app and test targets: 0 diagnostics. The only warning is the pre-existing `AtumChat/ObservedMemo.swift`, which is outside scope. `swift test` passed 65/65 three times (46 R1 tests and 19 new). The iOS Simulator SDK build (`arm64-apple-ios26.0-simulator`, with tests) completed.
+- **Mutation check.** Each fix was disabled in turn (fence always allows, no per-attempt re-check, no background invalidation, recorded-write lookup off, match count ignored). The matching new tests fail every time.
+- **Other checks.**
+  - `swiftc -parse` (iOS Simulator SDK, Swift 6): all 6 modified files OK.
+  - `AtumChatTests`: 1,384/0.
+  - App review hygiene: 17/17.
+  - Design lint: OK.
+- **Not run on the Air.** The `LiveAppModel` hooks were not typechecked against the real SDK; that needs the mini or CI.
