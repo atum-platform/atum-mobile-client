@@ -77,8 +77,11 @@ struct ChatInfoPresentation {
     var members: [ChatInfoMember]
 
     /// M1 (plan §3.1): neutral monogram presentation for an unverified bot-DM claim.
+    var isNeutralFace = false
+
     var withNeutralFace: ChatInfoPresentation {
         var copy = self
+        copy.isNeutralFace = true
         copy.avatar = nil
         copy.matrixAvatarURI = nil
         copy.avatarSHA256 = nil
