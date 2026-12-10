@@ -270,10 +270,18 @@ enum AppleWireTime {
         return formatter.date(from: text)
     }
 
+    /// UTC with `Z`. A whole second is written without a fraction; any
+    /// sub-second part is written as milliseconds, the precision the parser
+    /// keeps, so a parsed fractional instant re-encodes without loss.
     static func string(_ date: Date) -> String {
+        let millis = (date.timeIntervalSince1970 * 1_000).rounded()
         let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.string(from: date)
+        guard millis.truncatingRemainder(dividingBy: 1_000) != 0 else {
+            formatter.formatOptions = [.withInternetDateTime]
+            return formatter.string(from: Date(timeIntervalSince1970: millis / 1_000))
+        }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: Date(timeIntervalSince1970: millis / 1_000))
     }
 
     private static func hasExplicitOffset(_ text: String) -> Bool {

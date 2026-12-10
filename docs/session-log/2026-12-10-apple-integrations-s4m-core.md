@@ -37,7 +37,7 @@ The platform's Apple `device-protocol` fixtures are not on this Mac (searched `a
 - **Effect IDs:** writes require a non-empty `effect_id`. Reads may omit it or send `null`.
 - **The OD-2 flag:** `external_content_read_in_turn` is required on every write, so a missing flag never reads as "no external content".
 - **Response:** `result` must be an object and travels only with `ok`.
-- **Replay and limits:** a request dropped at checks 1–6 does not consume its ID. A request admitted at check 7 counts as served even if check 8 then answers `phone_not_open`, `source_off` or `needs_permission`.
+- **Replay and limits:** a request dropped at checks 1–6 does not consume its ID. A request admitted at check 7 counts as served even if check 8 then answers `phone_not_open`, `source_off` or `needs_permission`. A request refused with `limit_reached` is not remembered (R2).
 - **Failed parse:** a malformed request, or one with an unknown operation, is **dropped** with no answer. The platform shares the closed map, so it never sends one.
 - **Ledger edge cases:**
   - An effect ID reused for a different operation or owner event returns `conflict` and never runs.
@@ -58,3 +58,37 @@ The platform's Apple `device-protocol` fixtures are not on this Mac (searched `a
 
 - **S4m-Bridge (mini, `xcodebuild`):** build `App/Apple/AppleDeviceBridge.swift`, `AppleSourcesService.swift`, `AppleSourcesState.swift`, `ApplePromptQueue.swift` and `AppleWriteLedgerStore.swift` on these types, following audit §3.1.
 - **Coordinator:** lock the §2.3 wire fixtures in the platform `device-protocol` set, copy them to `ios/Tests/AtumChat/Fixtures/apple-device-v1/`, and add a fixture round-trip test.
+
+## R2: Sol R1 fixes (branch `feat/apple-integrations-s4m-core-r2`, from `03ffd7d7`)
+
+Sol R1 returned four P1 blockers and two P2 follow-ups. All six are fixed, each with regression tests. Commits are local only.
+
+| Finding | Fix |
+|---|---|
+| **P1 #1** Ledger eviction could drop a live record, allowing a second save or a fourth completion | `AppleWriteRecord` now stores `turnExpiresAt`. It defaults to `now + 10 min`, which is never earlier than the real turn end; the bridge passes the own send + 10 min. `prune` reclaims only terminal (`done`/`outcome_unknown`) records with `turnExpiresAt <= now`, oldest first. A pending record is never reclaimed. When the ledger is full and nothing can be reclaimed, `begin` returns the new `.unavailable` (status `unavailable`) and evicts nothing. |
+| **P1 #2** A changed write was accepted as a retry | Follows Desktop's `UtilityWriteLedger` (`write-ledger.ts:33-57`). Every record carries `argumentsDigest`: SHA-256 (CryptoKit) over the sorted-key canonical JSON of `{"args", "op"}` built from the validated `AppleDeviceArgs`. The effect ID must match on owner event, operation and digest. Any mismatch returns `conflict`, in any state. `begin` now takes `args:` instead of `operation:`; `begin(_ request:)` is a convenience. |
+| **P1 #3** The replay guard could forget an admitted ID while its turn was live | Only admitted IDs enter the seen set; a `limit_reached` request takes no slot. Each ID and per-turn counter stores `turnExpiresAt` (the own send + 10 min, passed by the gate). Entries are reclaimed only when `now >= turnExpiresAt`. A guard full of live entries returns `.unavailable`, which the gate answers with `unavailable`. It evicts nothing. The fixed `retention` constant is removed. |
+| **P1 #4** An already-enabled source skipped the AI-consent prerequisite | `contextualPrompt` returns `notNeeded` only when the source is ready **and** AI consent is on. Otherwise it returns `aiConsentFirst`, or `none(noPromptAuthority)` without prompt authority. `capableSources` and `originHint` take a required `aiConsentGranted`, and while it is false the list is `apple: []` (still `apple_capable: true`). `AppleDeviceContextFacts` has a required `aiConsentGranted`. Check 8 enforces it after `phone_not_open` and before the source switch, answering `source_off` for **every** operation, `status` included. |
+| **P2 #1** Timestamps lost fractional seconds | `AppleWireTime.string` writes whole seconds bare. Any sub-second part is written as milliseconds, the precision the parser keeps, so a parsed fractional instant re-encodes without loss. The digest therefore also distinguishes sub-second changes. |
+| **P2 #2** A cancel was not bound to the pending request's sender | `screenCancel` now takes `expectedSenderID` and `expectedDeviceID` (the pending `AppleDeviceAdmission`'s reply address). It returns `Result<AppleDeviceCancel, AppleDeviceGateDrop>`; a different sender or device is dropped with the new `cancel_mismatch`, using a constant-time compare where empty never matches. |
+
+**Decisions:**
+
+- **Consent-off status.** The wire has no consent status, and the brief requires one consistent with it, so consent off answers `source_off`. The origin hint already advertises `apple: []`, and the phone can still show the AI-consent prerequisite card, because a `respond` verdict past check 8a implies prompt authority. `status` is blocked as well, so no source state leaves the phone without consent.
+- **`AppleDeviceJSON` and `AppBotMessage.JSONValue` stay decoupled.** `JSONValue` is internal and `Decodable` only, and its integers are `Int`; about 20 call sites in `BotAPIRichMessage.swift` rely on that. `AppleDeviceJSON` is public, `Codable`, `Hashable` and `Sendable`, and its integers are `Int64`. Sharing them would either widen the public API or change the internal integer type the chat parsers rely on, which is not a change under 15 lines with zero risk. Adding `Encodable` to `JSONValue` alone would remove no duplication.
+- **Pending ledger records past their turn are still never reclaimed.** `markInFlightAsOutcomeUnknown()` at launch turns them terminal, and after that they can be reclaimed. A ledger full of pending records fails closed.
+- **`AppleWriteRecord` gained two persisted fields** (`argumentsDigest`, `turnExpiresAt`). No persisted ledger exists yet: `AppleWriteLedgerStore` is S4m-Bridge work, so no migration is needed.
+
+**Verification (MacBook Air, Swift 6.4.2):**
+
+- `swift test --package-path ios --filter AtumChatTests.Apple`: 88 tests (72 → 88), 0 failures.
+- `swift test --package-path ios --filter AtumChatTests`: 1,384 tests, 0 failures.
+- The four sources pass `swiftc -swift-version 6 -strict-concurrency=complete -warnings-as-errors -typecheck` with exit 0.
+- `swift build --build-tests -Xswiftc -strict-concurrency=complete` reports 0 warnings in the eight Apple files.
+- `tests.test_app_review_hygiene`: 17/17 OK. `design_lint`: OK. `pre-push-public main HEAD`: see the commit hand-off.
+
+**S4m-Bridge must:**
+
+- pass `aiConsentGranted` (read per request) into the gate facts and into `originHint`;
+- pass `turnExpiresAt = ownSend.sentAt + 10 min` to `AppleWriteLedger.begin`;
+- call `screenCancel` with the pending admission's `replyUserID` and `replyDeviceID`.

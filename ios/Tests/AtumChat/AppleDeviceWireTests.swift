@@ -183,7 +183,7 @@ final class AppleDeviceWireTests: XCTestCase {
         }
     }
 
-    func testReadBounds() {
+    func testReadBounds() throws {
         func events(_ start: String, _ end: String, limit: String = "") -> String {
             let limitField = limit.isEmpty ? "" : #","limit":\#(limit)"#
             return self.request(op: "calendar.events", args: #"{"start":"\#(start)","end":"\#(end)"\#(limitField)}"#)
@@ -201,6 +201,11 @@ final class AppleDeviceWireTests: XCTestCase {
         XCTAssertEqual(try AppleDeviceRequest.parse(events("2026-12-01T00:00:00.250Z", "2026-12-02T00:00:00Z")).args,
                        .calendarEvents(start: AppleWireTime.instant("2026-12-01T00:00:00.250Z")!,
                                        end: AppleWireTime.instant("2026-12-02T00:00:00Z")!, limit: 50))
+        let fractional = try AppleDeviceRequest.parse(events("2026-12-01T00:00:00.250Z", "2026-12-02T07:00:00.125+07:00"))
+        XCTAssertTrue(fractional.contentJSON.contains(#""start":"2026-12-01T00:00:00.250Z""#),
+                      "fractional seconds survive the canonical encode (Sol R1 P2 #1)")
+        XCTAssertTrue(fractional.contentJSON.contains(#""end":"2026-12-02T00:00:00.125Z""#))
+        XCTAssertEqual(try AppleDeviceRequest.parse(fractional.contentJSON), fractional, "lossless round trip")
 
         assertWireError(.invalidField("days")) {
             try AppleDeviceRequest.parse(self.request(op: "reminders.list", args: #"{"scope":"due","days":31}"#))
@@ -289,5 +294,19 @@ final class AppleDeviceWireTests: XCTestCase {
         XCTAssertEqual(first.count, 64)
         XCTAssertTrue(first.allSatisfy(\.isHexDigit))
         XCTAssertNotEqual(first, second)
+    }
+
+    func testWireTimeWritesWholeSecondsBareAndSubSecondsAsMilliseconds() {
+        let whole = Date(timeIntervalSince1970: 1_796_000_000)
+        XCTAssertEqual(AppleWireTime.string(whole), "2026-11-30T00:53:20Z")
+        XCTAssertEqual(AppleWireTime.string(whole.addingTimeInterval(0.5)), "2026-11-30T00:53:20.500Z")
+        XCTAssertEqual(AppleWireTime.string(whole.addingTimeInterval(0.001)), "2026-11-30T00:53:20.001Z")
+        XCTAssertEqual(AppleWireTime.string(whole.addingTimeInterval(0.9996)), "2026-11-30T00:53:21Z",
+                       "rounded to the millisecond the parser keeps")
+        for text in ["2026-11-30T00:53:20.123Z", "2026-11-30T00:53:20.999Z", "2026-11-30T00:53:20Z"] {
+            XCTAssertEqual(AppleWireTime.string(AppleWireTime.instant(text)!), text)
+        }
+        XCTAssertEqual(AppleWireTime.instant(AppleWireTime.string(whole.addingTimeInterval(0.25))),
+                       whole.addingTimeInterval(0.25))
     }
 }

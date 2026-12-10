@@ -16,11 +16,13 @@ final class AppleDeviceGateTests: XCTestCase {
 
     private func context(now: TimeInterval = 30, active: Bool = true, current: Bool = true,
                          provenRoom: String?? = .none,
-                         sources: [AppleSource: AppleSourceUIState] = [.calendar: .on, .reminders: .on, .contacts: .limited])
+                         sources: [AppleSource: AppleSourceUIState] = [.calendar: .on, .reminders: .on, .contacts: .limited],
+                         aiConsent: Bool = true)
         -> AppleDeviceContextFacts {
         AppleDeviceContextFacts(ownAssistantIDs: [assistant, "@other-own:atum.chat"],
                                 provenRoomAssistantID: provenRoom ?? assistant, now: sentAt.addingTimeInterval(now),
-                                sceneIsActive: active, sessionIsCurrent: current, sources: sources)
+                                sceneIsActive: active, sessionIsCurrent: current, sources: sources,
+                                aiConsentGranted: aiConsent)
     }
 
     private func gate() -> AppleDeviceGate {
@@ -176,9 +178,73 @@ final class AppleDeviceGateTests: XCTestCase {
         }
         XCTAssertEqual(status(gate.evaluate(content: request(id: "rq-21"), transport: trusted, context: context())),
                        .limitReached)
-        XCTAssertEqual(gate.evaluate(content: request(id: "rq-21"), transport: trusted, context: context()),
-                       .drop(.replay))
+        XCTAssertEqual(status(gate.evaluate(content: request(id: "rq-21"), transport: trusted, context: context())),
+                       .limitReached, "a refused ID is not remembered, so a repeat is refused the same way")
+        XCTAssertFalse(gate.replay.hasSeen(requestID: "rq-21", now: context().now))
         XCTAssertEqual(gate.replay.servedCount(ownerEventID: owner), 20)
+    }
+
+    // MARK: Sol R1 P1 #3: the replay guard never forgets a live admitted ID
+
+    func testOverLimitRequestsNeitherTakeASlotNorEvictAdmittedIDs() {
+        var gate = gate()
+        for index in 1...20 {
+            XCTAssertTrue(gate.evaluate(content: request(id: "rq-\(index)"), transport: trusted, context: context()).isExecute)
+        }
+        for index in 21...(20 + RequestReplayGuard.seenCapacity + 50) {
+            XCTAssertEqual(status(gate.evaluate(content: request(id: "rq-\(index)"), transport: trusted,
+                                                context: context())), .limitReached)
+        }
+        XCTAssertEqual(gate.replay.seen.count, 20, "only admitted IDs are remembered")
+        for index in 1...20 {
+            XCTAssertEqual(gate.evaluate(content: request(id: "rq-\(index)"), transport: trusted, context: context(now: 100)),
+                           .drop(.replay), "admitted rq-\(index) is still refused as a replay")
+        }
+    }
+
+    func testAFullReplayGuardOfLiveTurnsRefusesNewAdmissionsInsteadOfEvicting() {
+        var guardrail = RequestReplayGuard()
+        let turnEnd = sentAt.addingTimeInterval(OwnSendLog.window)
+        for index in 0..<RequestReplayGuard.seenCapacity {
+            XCTAssertEqual(guardrail.admit(requestID: "live-\(index)", ownerEventID: "$turn\(index / 20)",
+                                           turnExpiresAt: turnEnd, now: sentAt), .admitted)
+        }
+        XCTAssertEqual(guardrail.admit(requestID: "new", ownerEventID: "$fresh", turnExpiresAt: turnEnd,
+                                       now: sentAt.addingTimeInterval(599)), .unavailable)
+        XCTAssertEqual(guardrail.seen.count, RequestReplayGuard.seenCapacity)
+        XCTAssertEqual(guardrail.servedCount(ownerEventID: "$fresh"), 0, "a refused admission is not counted")
+        for index in 0..<RequestReplayGuard.seenCapacity {
+            XCTAssertEqual(guardrail.admit(requestID: "live-\(index)", ownerEventID: "$turn\(index / 20)",
+                                           turnExpiresAt: turnEnd, now: sentAt.addingTimeInterval(599)), .replay)
+        }
+
+        // Through the gate: a full guard answers `unavailable`, never runs.
+        var gate = gate()
+        gate.replay = guardrail
+        XCTAssertEqual(status(gate.evaluate(content: request(), transport: trusted, context: context())), .unavailable)
+        XCTAssertFalse(gate.replay.hasSeen(requestID: "rq-1", now: context().now))
+    }
+
+    func testExpiredReplayEntriesAreReclaimedOnceTheirTurnEnds() {
+        var guardrail = RequestReplayGuard()
+        let early = sentAt.addingTimeInterval(OwnSendLog.window)
+        let late = sentAt.addingTimeInterval(OwnSendLog.window + 120)
+        for index in 0..<(RequestReplayGuard.seenCapacity / 2) {
+            _ = guardrail.admit(requestID: "early-\(index)", ownerEventID: "$early\(index / 20)", turnExpiresAt: early,
+                                now: sentAt)
+            _ = guardrail.admit(requestID: "late-\(index)", ownerEventID: "$late\(index / 20)", turnExpiresAt: late,
+                                now: sentAt)
+        }
+        XCTAssertEqual(guardrail.admit(requestID: "new", ownerEventID: "$new", turnExpiresAt: late,
+                                       now: early.addingTimeInterval(-1)), .unavailable, "one second before the end")
+        XCTAssertEqual(guardrail.admit(requestID: "new", ownerEventID: "$new", turnExpiresAt: late, now: early), .admitted,
+                       "at turnExpiresAt the early turn's entries are reclaimed")
+        XCTAssertEqual(guardrail.seen.count, RequestReplayGuard.seenCapacity / 2 + 1)
+        XCTAssertEqual(guardrail.servedCount(ownerEventID: "$early0"), 0)
+        XCTAssertEqual(guardrail.servedCount(ownerEventID: "$late0"), 20)
+        XCTAssertTrue(guardrail.hasSeen(requestID: "late-0", now: early))
+        XCTAssertEqual(guardrail.admit(requestID: "late-0", ownerEventID: "$late0", turnExpiresAt: late, now: early),
+                       .replay, "the live turn's IDs survive")
     }
 
     func testRejectedRequestsBeforeAdmissionDoNotConsumeTheID() {
@@ -211,6 +277,28 @@ final class AppleDeviceGateTests: XCTestCase {
         XCTAssertTrue(verdict(request(args: .contactsSearch(query: "Linh", limit: 3))).isExecute)
     }
 
+    // MARK: Sol R1 P1 #4: AI consent is a prerequisite for every execution
+
+    func testAnEnabledAuthorizedSourceIsBlockedWhileAIConsentIsOff() {
+        let ready: [AppleSource: AppleSourceUIState] = [.calendar: .on, .reminders: .on, .contacts: .on]
+        let operations: [AppleDeviceArgs] = [
+            .calendarEvents(start: sentAt, end: sentAt.addingTimeInterval(86_400), limit: 10),
+            .remindersCreate(.init(title: "Milk", externalContentReadInTurn: false)),
+            .remindersComplete(reminderID: "R1", externalContentReadInTurn: false),
+            .contactsSearch(query: "Linh", limit: 3),
+            .status
+        ]
+        for (index, args) in operations.enumerated() {
+            let blocked = verdict(request(id: "rq-\(index)", args: args), context: context(sources: ready, aiConsent: false))
+            XCTAssertEqual(status(blocked), .sourceOff, "\(args.operation): no execution, no Apple data")
+            XCTAssertFalse(blocked.isExecute)
+            XCTAssertTrue(verdict(request(id: "rq-\(index)", args: args), context: context(sources: ready)).isExecute,
+                          "\(args.operation) runs once consent is on")
+        }
+        XCTAssertEqual(status(verdict(request(), context: context(active: false, sources: ready, aiConsent: false))),
+                       .phoneNotOpen, "foreground is checked first")
+    }
+
     func testAWriteNeedsItsOwnSourceOnly() {
         let create = AppleDeviceArgs.remindersCreate(.init(title: "Milk", externalContentReadInTurn: false))
         XCTAssertTrue(verdict(request(args: create), context: context(sources: [.reminders: .on])).isExecute)
@@ -219,13 +307,42 @@ final class AppleDeviceGateTests: XCTestCase {
 
     // MARK: Cancel
 
+    private func screenCancel(_ content: String, transport: AppleDeviceTransportFacts? = nil,
+                              ownAssistantIDs: Set<String>? = nil, expectedSender: String? = nil,
+                              expectedDevice: String = "ASSISTDEV") -> Result<AppleDeviceCancel, AppleDeviceGateDrop> {
+        AppleDeviceGate.screenCancel(content: content, transport: transport ?? trusted,
+                                     ownAssistantIDs: ownAssistantIDs ?? [assistant, "@other-own:atum.chat"],
+                                     expectedSenderID: expectedSender ?? assistant, expectedDeviceID: expectedDevice)
+    }
+
     func testCancelPassesTheSameTransportChecks() {
         let cancel = AppleDeviceCancel(id: "rq-1").contentJSON
-        XCTAssertEqual(AppleDeviceGate.screenCancel(content: cancel, transport: trusted, ownAssistantIDs: [assistant]),
-                       AppleDeviceCancel(id: "rq-1"))
-        let cleartext = AppleDeviceTransportFacts(isEncrypted: false, attestedSenderID: assistant, senderDeviceID: "D")
-        XCTAssertNil(AppleDeviceGate.screenCancel(content: cancel, transport: cleartext, ownAssistantIDs: [assistant]))
-        XCTAssertNil(AppleDeviceGate.screenCancel(content: cancel, transport: trusted, ownAssistantIDs: []))
+        XCTAssertEqual(screenCancel(cancel), .success(AppleDeviceCancel(id: "rq-1")))
+        let cleartext = AppleDeviceTransportFacts(isEncrypted: false, attestedSenderID: assistant, senderDeviceID: "ASSISTDEV")
+        XCTAssertEqual(screenCancel(cancel, transport: cleartext), .failure(.cleartext))
+        XCTAssertEqual(screenCancel(cancel, ownAssistantIDs: []), .failure(.senderNotOwnAssistant))
+        XCTAssertEqual(screenCancel("{}"), .failure(.malformed))
+    }
+
+    func testCancelFromAnotherSenderOrDeviceIsDropped() {
+        let cancel = AppleDeviceCancel(id: "rq-1").contentJSON
+        let otherAssistant = AppleDeviceTransportFacts(isEncrypted: true, attestedSenderID: "@other-own:atum.chat",
+                                                       senderDeviceID: "ASSISTDEV")
+        XCTAssertEqual(screenCancel(cancel, transport: otherAssistant), .failure(.cancelMismatch),
+                       "another of the owner's own assistants may not cancel this request")
+        let otherDevice = AppleDeviceTransportFacts(isEncrypted: true, attestedSenderID: assistant,
+                                                    senderDeviceID: "OTHERDEV")
+        XCTAssertEqual(screenCancel(cancel, transport: otherDevice), .failure(.cancelMismatch),
+                       "the same assistant on another device may not cancel it either")
+        XCTAssertEqual(screenCancel(cancel, expectedDevice: ""), .failure(.cancelMismatch), "empty never matches")
+
+        // The pending request's admission names the only valid canceller.
+        var gate = gate()
+        guard case let .execute(admission) = gate.evaluate(content: request(), transport: trusted, context: context()) else {
+            return XCTFail("expected execute")
+        }
+        XCTAssertEqual(screenCancel(cancel, expectedSender: admission.replyUserID, expectedDevice: admission.replyDeviceID),
+                       .success(AppleDeviceCancel(id: admission.request.id)))
     }
 
     // MARK: Own-send log and replay guard
@@ -257,13 +374,17 @@ final class AppleDeviceGateTests: XCTestCase {
         XCTAssertEqual(gate.replay.servedCount(ownerEventID: owner), 0)
     }
 
-    func testReplayGuardPrunesAfterRetention() {
+    func testReplayGuardPrunesWhenTheTurnEnds() {
         var guardrail = RequestReplayGuard()
-        XCTAssertEqual(guardrail.admit(requestID: "a", ownerEventID: owner, now: sentAt), .admitted)
-        XCTAssertEqual(guardrail.admit(requestID: "a", ownerEventID: owner, now: sentAt.addingTimeInterval(60)), .replay)
-        let later = sentAt.addingTimeInterval(RequestReplayGuard.retention + 1)
-        guardrail.prune(now: later)
+        let turnEnd = sentAt.addingTimeInterval(OwnSendLog.window)
+        XCTAssertEqual(guardrail.admit(requestID: "a", ownerEventID: owner, turnExpiresAt: turnEnd, now: sentAt), .admitted)
+        XCTAssertEqual(guardrail.admit(requestID: "a", ownerEventID: owner, turnExpiresAt: turnEnd,
+                                       now: sentAt.addingTimeInterval(60)), .replay)
+        guardrail.prune(now: turnEnd.addingTimeInterval(-1))
+        XCTAssertEqual(guardrail.servedCount(ownerEventID: owner), 1, "kept while the turn is live")
+        guardrail.prune(now: turnEnd)
         XCTAssertEqual(guardrail.servedCount(ownerEventID: owner), 0)
+        XCTAssertFalse(guardrail.hasSeen(requestID: "a", now: turnEnd))
     }
 }
 

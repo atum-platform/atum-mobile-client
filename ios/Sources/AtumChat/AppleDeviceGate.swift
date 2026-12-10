@@ -21,9 +21,16 @@ import Foundation
 //     (closes G1: the hint is Olm-encrypted to the assistant).
 //  6. `now < min(expires_at, ownSend + 10 min)` on the phone's own clock.
 //  7. `id` is unseen and fewer than 20 requests were served for that owner
-//     event. The 21st gets `limit_reached` (no device call).
-//  8. Foreground and session currency (`phone_not_open`), then the source
-//     switch (`source_off`), then the OS grant (`needs_permission`).
+//     event. The 21st gets `limit_reached` (no device call) and its ID is
+//     not remembered. Admitted IDs are kept until their turn ends; a full
+//     replay guard answers `unavailable` rather than forget a live ID.
+//  8. Foreground and session currency (`phone_not_open`), then third-party
+//     AI consent, then the source switch (`source_off`), then the OS grant
+//     (`needs_permission`). AI consent off answers `source_off` for every
+//     operation, `status` included: the wire has no consent status, the
+//     origin hint already says `apple: []`, and no Apple data or source
+//     state leaves the phone (plan §7.2 P1-5, audit F4 §2.3 "consent is a
+//     prerequisite, not a replacement").
 //
 // A `respond` verdict for `source_off` / `needs_permission` has already
 // passed checks 5 and 8a, so the turn was typed on this phone and the app is
@@ -68,15 +75,19 @@ public struct AppleDeviceContextFacts: Hashable, Sendable {
     public var sessionIsCurrent: Bool
     /// Per source, from `AppleSourcesPolicy.uiState`; a missing source is off.
     public var sources: [AppleSource: AppleSourceUIState]
+    /// Third-party AI consent (`AIProviderConsentPolicy`), read per request.
+    /// Off blocks every execution, whatever the source switches say.
+    public var aiConsentGranted: Bool
 
     public init(ownAssistantIDs: Set<String>, provenRoomAssistantID: String?, now: Date, sceneIsActive: Bool,
-                sessionIsCurrent: Bool, sources: [AppleSource: AppleSourceUIState]) {
+                sessionIsCurrent: Bool, sources: [AppleSource: AppleSourceUIState], aiConsentGranted: Bool) {
         self.ownAssistantIDs = ownAssistantIDs
         self.provenRoomAssistantID = provenRoomAssistantID
         self.now = now
         self.sceneIsActive = sceneIsActive
         self.sessionIsCurrent = sessionIsCurrent
         self.sources = sources
+        self.aiConsentGranted = aiConsentGranted
     }
 }
 
@@ -91,6 +102,8 @@ public enum AppleDeviceGateDrop: String, Error, Hashable, Sendable {
     case nonceMismatch = "nonce_mismatch"
     case expired
     case replay
+    /// A cancel from a sender or device other than the pending request's.
+    case cancelMismatch = "cancel_mismatch"
 }
 
 /// A request that passed checks 1–7, with the only address its answer may
@@ -131,11 +144,20 @@ public struct AppleDeviceGate: Hashable, Sendable {
         return .success(request)
     }
 
-    /// `io.atum.device.cancel` passes the same transport checks (1–3).
+    /// `io.atum.device.cancel` passes the same transport checks (1–3) and
+    /// must come from the pending request's own sender and device: the
+    /// `replyUserID` and `replyDeviceID` of its `AppleDeviceAdmission`. The
+    /// bridge then matches the cancel's `id` to that pending request.
     public static func screenCancel(content: String, transport: AppleDeviceTransportFacts,
-                                    ownAssistantIDs: Set<String>) -> AppleDeviceCancel? {
-        guard screenTransport(transport, ownAssistantIDs: ownAssistantIDs) == nil else { return nil }
-        return try? AppleDeviceCancel.parse(content)
+                                    ownAssistantIDs: Set<String>, expectedSenderID: String,
+                                    expectedDeviceID: String) -> Result<AppleDeviceCancel, AppleDeviceGateDrop> {
+        if let drop = screenTransport(transport, ownAssistantIDs: ownAssistantIDs) { return .failure(drop) }
+        guard constantTimeEqual(transport.attestedSenderID ?? "", expectedSenderID),
+              constantTimeEqual(transport.senderDeviceID ?? "", expectedDeviceID) else {
+            return .failure(.cancelMismatch)
+        }
+        guard let cancel = try? AppleDeviceCancel.parse(content) else { return .failure(.malformed) }
+        return .success(cancel)
     }
 
     /// All nine checks. Admission (check 7) records the request ID and counts
@@ -163,16 +185,20 @@ public struct AppleDeviceGate: Hashable, Sendable {
         let deadline = min(request.expiresAt, sent.sentAt.addingTimeInterval(OwnSendLog.window))
         guard context.now < deadline else { return .drop(.expired) }
 
-        // 7. Replay and the per-turn cap.
+        // 7. Replay and the per-turn cap, remembered until the turn ends.
         let admission = AppleDeviceAdmission(request: request, replyUserID: sender, replyDeviceID: device)
-        switch replay.admit(requestID: request.id, ownerEventID: request.ownerEventID, now: context.now) {
+        let turnExpiresAt = sent.sentAt.addingTimeInterval(OwnSendLog.window)
+        switch replay.admit(requestID: request.id, ownerEventID: request.ownerEventID, turnExpiresAt: turnExpiresAt,
+                            now: context.now) {
         case .replay: return .drop(.replay)
         case .limitReached: return .respond(admission, .limitReached)
+        case .unavailable: return .respond(admission, .unavailable)
         case .admitted: break
         }
 
-        // 8. In front, current session, switch on, OS grant present.
+        // 8. In front, current session, AI consent, switch on, OS grant.
         guard context.sceneIsActive, context.sessionIsCurrent else { return .respond(admission, .phoneNotOpen) }
+        guard context.aiConsentGranted else { return .respond(admission, .sourceOff) }
         if let source = request.operation.source,
            let status = (context.sources[source] ?? .off).gateStatus {
             return .respond(admission, status)
@@ -267,41 +293,46 @@ public struct OwnSendLog: Hashable, Sendable {
     }
 }
 
-/// Seen request IDs and the per-owner-event served count (cap 20). Entries
-/// outlive the 10-minute own-send window by a margin, so an evicted ID can
-/// only belong to a turn the gate already refuses at checks 5–6.
+/// Admitted request IDs and the per-owner-event served count (cap 20), each
+/// kept until its turn ends (`turnExpiresAt`, the own send + 10 minutes).
+/// Only admitted IDs are remembered: a refused over-limit request never
+/// takes a slot. An entry is reclaimed only once `now >= turnExpiresAt`, when
+/// checks 5–6 already refuse its turn; if the guard is full of live entries it
+/// answers `unavailable` and admits nothing, so a live ID is never forgotten
+/// and replayed.
 public struct RequestReplayGuard: Hashable, Sendable {
     public static let perTurnCap = 20
     public static let seenCapacity = 1_024
-    public static let retention: TimeInterval = OwnSendLog.window + 300
 
     public enum Admission: Hashable, Sendable {
         case admitted
         case replay
         case limitReached
+        /// Full of live entries: refuse rather than evict.
+        case unavailable
     }
 
     struct Served: Hashable, Sendable {
         var count: Int
-        var lastAt: Date
+        var turnExpiresAt: Date
     }
 
+    /// Admitted request ID → the end of its turn.
     private(set) var seen: [String: Date] = [:]
     private(set) var served: [String: Served] = [:]
 
     public init() {}
 
-    public mutating func admit(requestID: String, ownerEventID: String, now: Date) -> Admission {
+    public mutating func admit(requestID: String, ownerEventID: String, turnExpiresAt: Date,
+                               now: Date) -> Admission {
         prune(now: now)
         guard seen[requestID] == nil else { return .replay }
-        seen[requestID] = now
-        while seen.count > Self.seenCapacity, let oldest = seen.min(by: { $0.value < $1.value })?.key {
-            seen[oldest] = nil
-        }
-        var turn = served[ownerEventID] ?? Served(count: 0, lastAt: now)
+        var turn = served[ownerEventID] ?? Served(count: 0, turnExpiresAt: turnExpiresAt)
         guard turn.count < Self.perTurnCap else { return .limitReached }
+        guard seen.count < Self.seenCapacity else { return .unavailable }
+        seen[requestID] = turnExpiresAt
         turn.count += 1
-        turn.lastAt = now
+        turn.turnExpiresAt = max(turn.turnExpiresAt, turnExpiresAt)
         served[ownerEventID] = turn
         return .admitted
     }
@@ -310,9 +341,16 @@ public struct RequestReplayGuard: Hashable, Sendable {
         served[ownerEventID]?.count ?? 0
     }
 
+    /// Whether this request ID was admitted and its turn is still live.
+    public func hasSeen(requestID: String, now: Date) -> Bool {
+        guard let expiry = seen[requestID] else { return false }
+        return now < expiry
+    }
+
+    /// Reclaims only entries whose turn has ended.
     public mutating func prune(now: Date) {
-        seen = seen.filter { now.timeIntervalSince($0.value) < Self.retention }
-        served = served.filter { now.timeIntervalSince($0.value.lastAt) < Self.retention }
+        seen = seen.filter { now < $0.value }
+        served = served.filter { now < $0.value.turnExpiresAt }
     }
 
     public mutating func clear() {

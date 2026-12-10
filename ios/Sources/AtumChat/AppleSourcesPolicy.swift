@@ -125,26 +125,34 @@ public struct AppleSourcesPolicy: Codable, Hashable, Sendable {
     }
 
     /// The `apple` list of the origin hint: sources that are on and
-    /// authorized, in canonical order. Empty when every source is off; the
-    /// hint is still sent (`apple_capable: true, apple: []`, P1-4).
-    public func capableSources(authorizations: [AppleSource: AppleSourceAuthorization]) -> [AppleSource] {
-        AppleSource.allCases.filter { isOn($0) && (authorizations[$0] ?? .notDetermined).permitsAccess }
+    /// authorized, in canonical order. Empty when every source is off, and
+    /// always empty while third-party AI consent is off, whatever the
+    /// switches say; the hint is still sent (`apple_capable: true, apple: []`,
+    /// P1-4) so the phone can show the consent prerequisite.
+    public func capableSources(authorizations: [AppleSource: AppleSourceAuthorization],
+                               aiConsentGranted: Bool) -> [AppleSource] {
+        guard aiConsentGranted else { return [] }
+        return AppleSource.allCases.filter { isOn($0) && (authorizations[$0] ?? .notDetermined).permitsAccess }
     }
 
     /// The origin hint for one owner turn sent from this phone.
     public func originHint(roomID: String, eventID: String, nonce: String,
-                           authorizations: [AppleSource: AppleSourceAuthorization],
+                           authorizations: [AppleSource: AppleSourceAuthorization], aiConsentGranted: Bool,
                            foreground: Bool = true) -> AppleOriginHint {
         AppleOriginHint(roomID: roomID, eventID: eventID, deviceID: deviceID, nonce: nonce,
-                        sources: capableSources(authorizations: authorizations), foreground: foreground)
+                        sources: capableSources(authorizations: authorizations, aiConsentGranted: aiConsentGranted),
+                        foreground: foreground)
     }
 
     /// Whether the card or the OS dialog may show for this turn.
-    /// `turnTypedOnThisPhone` comes from `OwnSendLog.contains`.
+    /// `turnTypedOnThisPhone` comes from `OwnSendLog.contains`. A source is
+    /// `notNeeded` only when it is ready *and* third-party AI consent is on:
+    /// an enabled, authorized source never reads as ready while consent is
+    /// off or withdrawn.
     public func contextualPrompt(for source: AppleSource, authorization: AppleSourceAuthorization,
                                  turnTypedOnThisPhone: Bool, sceneIsActive: Bool, aiConsentGranted: Bool,
                                  now: Date) -> AppleContextualPrompt {
-        if uiState(source, authorization: authorization).gateStatus == nil { return .notNeeded }
+        if aiConsentGranted, uiState(source, authorization: authorization).gateStatus == nil { return .notNeeded }
         guard turnTypedOnThisPhone, sceneIsActive else { return .none(.noPromptAuthority) }
         if authorization == .restricted { return .none(.restricted) }
         guard aiConsentGranted else { return .aiConsentFirst }

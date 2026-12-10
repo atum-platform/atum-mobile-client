@@ -18,7 +18,7 @@ final class AppleSourcesPolicyTests: XCTestCase {
             XCTAssertFalse(policy.isOn(source))
             XCTAssertEqual(policy.uiState(source, authorization: .fullAccess), .off)
         }
-        XCTAssertEqual(policy.capableSources(authorizations: granted), [])
+        XCTAssertEqual(policy.capableSources(authorizations: granted, aiConsentGranted: true), [])
     }
 
     func testSwitchAndAuthorizationProjectToTheRowState() {
@@ -67,14 +67,16 @@ final class AppleSourcesPolicyTests: XCTestCase {
         policy.setSwitch(.calendar, on: true)
         policy.setSwitch(.reminders, on: true)
         let hint = policy.originHint(roomID: "!r:x", eventID: "$e", nonce: "n",
-                                     authorizations: [.calendar: .fullAccess, .reminders: .denied, .contacts: .limited])
+                                     authorizations: [.calendar: .fullAccess, .reminders: .denied, .contacts: .limited],
+                                     aiConsentGranted: true)
         XCTAssertEqual(hint.sources, [.calendar, .contacts])
         XCTAssertEqual(hint.deviceID, "PHONEA")
         XCTAssertTrue(hint.foreground)
     }
 
     func testOriginHintWithEverySourceOffIsAppleCapableWithAnEmptyList() throws {
-        let hint = policy().originHint(roomID: "!r:x", eventID: "$e", nonce: "n", authorizations: granted)
+        let hint = policy().originHint(roomID: "!r:x", eventID: "$e", nonce: "n", authorizations: granted,
+                                       aiConsentGranted: true)
         XCTAssertEqual(hint.sources, [])
         XCTAssertTrue(hint.contentJSON.contains(#""apple":[],"apple_capable":true"#))
     }
@@ -89,6 +91,38 @@ final class AppleSourcesPolicyTests: XCTestCase {
                        .none(.noPromptAuthority))
         XCTAssertEqual(policy.contextualPrompt(for: .calendar, authorization: .notDetermined, turnTypedOnThisPhone: true,
                                                sceneIsActive: true, aiConsentGranted: true, now: now), .consentCard)
+    }
+
+    // MARK: Sol R1 P1 #4: AI consent before an already-enabled source
+
+    func testAnEnabledAuthorizedSourceIsNeverReadyWhileAIConsentIsOff() {
+        var policy = policy()
+        for source in AppleSource.allCases { policy.setSwitch(source, on: true) }
+        for (source, authorization) in [(AppleSource.calendar, AppleSourceAuthorization.fullAccess),
+                                        (.reminders, .fullAccess), (.contacts, .limited)] {
+            XCTAssertEqual(policy.contextualPrompt(for: source, authorization: authorization, turnTypedOnThisPhone: true,
+                                                   sceneIsActive: true, aiConsentGranted: false, now: now),
+                           .aiConsentFirst, "\(source) on and authorized still needs AI consent")
+            XCTAssertEqual(policy.contextualPrompt(for: source, authorization: authorization, turnTypedOnThisPhone: false,
+                                                   sceneIsActive: true, aiConsentGranted: false, now: now),
+                           .none(.noPromptAuthority), "\(source): never notNeeded without consent")
+            XCTAssertEqual(policy.contextualPrompt(for: source, authorization: authorization, turnTypedOnThisPhone: false,
+                                                   sceneIsActive: false, aiConsentGranted: true, now: now),
+                           .notNeeded, "\(source) is ready once consent is on")
+        }
+    }
+
+    func testTheOriginHintListsNoSourceWhileAIConsentIsOff() {
+        var policy = policy()
+        for source in AppleSource.allCases { policy.setSwitch(source, on: true) }
+        XCTAssertEqual(policy.capableSources(authorizations: granted, aiConsentGranted: false), [])
+        XCTAssertEqual(policy.capableSources(authorizations: granted, aiConsentGranted: true),
+                       [.calendar, .reminders, .contacts])
+        let hint = policy.originHint(roomID: "!r:x", eventID: "$e", nonce: "n", authorizations: granted,
+                                     aiConsentGranted: false)
+        XCTAssertEqual(hint.sources, [])
+        XCTAssertTrue(hint.contentJSON.contains(#""apple":[],"apple_capable":true"#),
+                      "still apple-capable so the phone can show the consent prerequisite")
     }
 
     func testThirdPartyAIConsentComesFirst() {
