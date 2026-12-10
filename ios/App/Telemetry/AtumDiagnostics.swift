@@ -32,10 +32,10 @@ enum AtumDiagnostics {
 
     // MARK: chat
 
-    /// The person tapped send. The follow state comes from the last
-    /// `transcriptFollowChanged` the store recorded.
-    static func sendTapped(media: Bool) {
-        trail.record(.sendTapped(following: trail.lastFollowing, media: media))
+    /// The person tapped send; `following` is the open chat's transcript
+    /// follow state at that moment.
+    static func sendTapped(media: Bool, following: Bool) {
+        trail.record(.sendTapped(following: following, media: media))
     }
 
     /// The transcript started or stopped following the newest row. Repeats of
@@ -44,16 +44,27 @@ enum AtumDiagnostics {
         trail.record(.transcriptFollow(following: following))
     }
 
-    /// The store asked the transcript to scroll to the bottom (an automatic
-    /// follow command).
-    static func transcriptScrollToBottom(animated: Bool) {
-        trail.record(.transcriptScrollToBottom(.follow, animated: animated))
+    /// Why a scroll-to-bottom was requested.
+    enum ScrollReason {
+        /// New rows while following.
+        case follow
+        /// The jump pill.
+        case jump
+        /// The chat opened.
+        case open
+        /// The person's own send.
+        case send
     }
 
-    /// The transcript scrolled to the bottom for the person: the jump pill
-    /// (`jump: true`) or a send that re-pins it (`jump: false`).
-    static func transcriptJumpedToBottom(jump: Bool, animated: Bool) {
-        trail.record(.transcriptScrollToBottom(jump ? .jump : .send, animated: animated))
+    /// The store asked the transcript to scroll to the bottom.
+    static func transcriptScrollToBottom(animated: Bool, reason: ScrollReason) {
+        let value: DiagnosticScrollReason = switch reason {
+        case .follow: .follow
+        case .jump: .jump
+        case .open: .open
+        case .send: .send
+        }
+        trail.record(.transcriptScrollToBottom(value, animated: animated))
     }
 
     static func replyStreaming(started: Bool) {

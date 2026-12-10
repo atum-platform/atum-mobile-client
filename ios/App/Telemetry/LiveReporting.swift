@@ -81,7 +81,10 @@ final class LiveReporting {
     private var sentryStarted = false
     /// Read by Sentry's `beforeSend` and `beforeBreadcrumb`, which can run on a
     /// crash thread or a background queue (`DiagnosticReportingGate`).
-    private let crashGate = DiagnosticReportingGate()
+    private var crashGate: DiagnosticReportingGate?
+    /// The session Sentry uploads through for the current consented run;
+    /// closed (never reopened) on opt-out.
+    private var crashUploads: DiagnosticUploadSession?
     private var diagnosticID: String?
     private var uploadSession: URLSession?
 
@@ -101,6 +104,10 @@ final class LiveReporting {
         started = true
         if crashReportsEnabled {
             startCrashReports()
+        } else {
+            // Anything stored before an opt-out (or left by a run that ended
+            // mid-shutdown) is deleted, never sent.
+            Self.purgeCrashStore()
         }
         if usageDataEnabled {
             capture(.appOpened)
@@ -110,7 +117,6 @@ final class LiveReporting {
     func setCrashReportsEnabled(_ enabled: Bool) {
         consent.setCrashReportsEnabled(enabled)
         crashReportsEnabled = enabled
-        crashGate.setAllowed(enabled)
         if enabled {
             startCrashReports()
         } else {
@@ -209,7 +215,16 @@ final class LiveReporting {
     private func startCrashReports() {
         #if canImport(Sentry)
         guard !configuration.sentryDSN.isEmpty, !sentryStarted else { return }
-        crashGate.setAllowed(true)
+        // A new gate and upload session per consented run: nothing queued
+        // under an earlier run can pass this one's callbacks or uploads.
+        let gate = DiagnosticReportingGate()
+        let uploads = DiagnosticUploadSession()
+        crashGate = gate
+        crashUploads = uploads
+        let urlSession = uploads.session
+        // The app-owned, versioned store (see DiagnosticCacheStore); older
+        // stores, including the SDK's default path, are deleted first.
+        let cacheDirectory = DiagnosticCacheStore.prepare(caches: URL.cachesDirectory).path
         // Copy build values out of this @MainActor instance before installing
         // Sentry's callbacks. The configure closure, beforeSend and
         // beforeBreadcrumb are @Sendable because the SDK invokes them from a
@@ -221,7 +236,6 @@ final class LiveReporting {
         let release = "atum-mobile@\(version)"
             + "+\(TelemetrySanitizer.build(configuration.buildNumber))"
         let dist = TelemetrySanitizer.build(configuration.buildNumber)
-        let gate = crashGate
         // sentry-cocoa 9.31.0 (ios/project.yml). See
         // docs/session-log/2026-12-10-mobile-extensive-logging.md for why each
         // option is set.
@@ -231,6 +245,14 @@ final class LiveReporting {
             options.releaseName = release
             options.dist = dist
             options.sendDefaultPii = false
+            options.urlSession = urlSession
+            options.cacheDirectoryPath = cacheDirectory
+            // close() must not wait on the main thread for a flush that the
+            // closed upload session cancels anyway.
+            options.shutdownTimeInterval = 0
+            // Release-health sessions carry the SDK's persistent installation
+            // ID as their distinct ID, so they stay off.
+            options.enableAutoSessionTracking = false
             // Errors, crashes and hangs are all kept; no performance tracing
             // (tracesSampleRate stays unset).
             options.sampleRate = 1
@@ -241,9 +263,11 @@ final class LiveReporting {
             options.appHangTimeoutInterval = 2
             // Watchdog and out-of-memory terminations, reported next launch.
             options.enableWatchdogTerminationTracking = true
-            // MetricKit hang, CPU and disk-write diagnostics with call stacks.
-            options.enableMetricKit = true
-            options.enableMetricKitRawPayload = false
+            // MetricKit stays off: iOS delivers a diagnostic up to a day later,
+            // so one recorded while crash reports were off could be sent after
+            // an opt-in. Deferred until diagnostics can be filtered by their
+            // time range against consented periods.
+            options.enableMetricKit = false
             // Stack traces on any captured message, not only exceptions.
             options.attachStacktrace = true
             // App lifecycle, memory-warning and connectivity breadcrumbs. UI
@@ -269,27 +293,44 @@ final class LiveReporting {
                 scope.setTag(value: value, key: key)
             }
         }
+        // Each queued block re-checks this run's gate, so a crumb or tag
+        // still queued at opt-out never reaches a Sentry started later.
         DiagnosticTrail.shared.install(
             sink: { @Sendable crumb in
                 LiveReporting.breadcrumbQueue.async {
+                    guard gate.isAllowed else { return }
                     SentrySDK.addBreadcrumb(LiveReporting.breadcrumb(crumb))
                 }
             },
             screenSink: { @Sendable screen in
                 LiveReporting.breadcrumbQueue.async {
+                    guard gate.isAllowed else { return }
                     SentrySDK.configureScope { $0.setTag(value: screen.token, key: "screen") }
                 }
             })
         #endif
     }
 
+    /// Opt-out: close this run's gate (callbacks drop everything from now
+    /// on), stop recording breadcrumbs, cancel every upload, shut Sentry
+    /// down, then delete everything it stored.
     private func stopCrashReports() {
-        #if canImport(Sentry)
-        guard sentryStarted else { return }
+        crashGate?.revoke()
+        crashGate = nil
         DiagnosticTrail.shared.install(sink: nil, screenSink: nil)
-        SentrySDK.close()
-        sentryStarted = false
+        crashUploads?.close()
+        crashUploads = nil
+        #if canImport(Sentry)
+        if sentryStarted {
+            SentrySDK.close()
+            sentryStarted = false
+        }
         #endif
+        Self.purgeCrashStore()
+    }
+
+    private static func purgeCrashStore() {
+        DiagnosticCacheStore.purge(caches: URL.cachesDirectory)
     }
 
     /// Technical context for every event: build, device model, OS, locale and
@@ -339,9 +380,23 @@ final class LiveReporting {
             },
             debugImages: (event.debugMeta ?? []).map {
                 ScrubbableCrashEvent.DebugImage(codeFile: $0.codeFile)
+            },
+            contexts: (event.context ?? [:]).mapValues { fields in
+                fields.compactMapValues(contextValue)
             }
         )
         let clean = CrashEventScrubber.scrub(snapshot)
+
+        // Fields outside the scrubbable shape that can carry identity or
+        // content are cleared outright.
+        event.error = nil
+        event.serverName = nil
+        event.context = clean.contexts.isEmpty ? nil : clean.contexts.mapValues { fields in
+            fields.mapValues(contextObject)
+        }
+        if let stacktrace = event.stacktrace {
+            apply(stacktrace.frames.map(plain).map(CrashEventScrubber.scrubFrame), to: stacktrace)
+        }
 
         event.message = clean.message.map { SentryMessage(formatted: $0) }
         if !clean.hasUser { event.user = nil }
@@ -353,7 +408,14 @@ final class LiveReporting {
         event.exceptions = event.exceptions?.enumerated().map { index, exception in
             guard index < clean.exceptions.count else { return exception }
             let cleanException = clean.exceptions[index]
+            exception.type = cleanException.type
             exception.value = cleanException.value
+            exception.module = nil
+            if let mechanism = exception.mechanism {
+                if let type = cleanException.mechanism?.type { mechanism.type = type }
+                mechanism.desc = nil
+                mechanism.helpLink = nil
+            }
             exception.mechanism?.data = cleanException.mechanism?.hasData == true
                 ? exception.mechanism?.data : nil
             apply(cleanException.frames, to: exception.stacktrace)
@@ -428,6 +490,28 @@ final class LiveReporting {
         case .info: .info
         case .warning: .warning
         case .error: .error
+        }
+    }
+
+    nonisolated private static func contextValue(_ value: Any) -> ScrubbableCrashEvent.ContextValue? {
+        switch value {
+        case let text as String:
+            return .string(text)
+        case let number as NSNumber:
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return .bool(number.boolValue) }
+            if CFNumberIsFloatType(number as CFNumber) { return .double(number.doubleValue) }
+            return .int(number.int64Value)
+        default:
+            return nil
+        }
+    }
+
+    nonisolated private static func contextObject(_ value: ScrubbableCrashEvent.ContextValue) -> Any {
+        switch value {
+        case let .string(text): text
+        case let .int(number): NSNumber(value: number)
+        case let .double(number): NSNumber(value: number)
+        case let .bool(flag): NSNumber(value: flag)
         }
     }
 
