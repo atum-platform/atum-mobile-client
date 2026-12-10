@@ -135,3 +135,5 @@ Cross-family review R1 returned HOLD on one item: nothing validates that a look'
 Update, same day: Platform confirmed look submissions already refuse `composer.ink` on `composer.fill` under 4.5:1 at publication (`atum-platform` `packages/protocol/src/look-pack.ts:471-486`, run by the publish pipeline), so the review blocker is covered upstream and needs no client check.
 
 Alignment with Desktop PR #334 (2026-12-10): every tone takes `radii.composer` when composer tokens exist (was neutral only), and an unmeasurable composer fill draws the hairline (was no hairline). Hover has no iOS equivalent (touch); no pressed state on either look or Kit chips.
+
+Ships as 1.0.15: rebased onto `main@db419f1a` (v1.0.14, PR #179) and `MARKETING_VERSION` bumped to 1.0.15.
