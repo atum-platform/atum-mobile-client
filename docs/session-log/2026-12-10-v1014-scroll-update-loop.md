@@ -175,3 +175,5 @@ alternate between values (a pending request against a resolved one).
 - Run the existing transcript UI tests (G-scroll and blip suites) on the build to confirm follow,
   hold, the pill and search placement are unchanged.
 - Decide on hang telemetry: MetricKit (no account) or a Sentry DSN plus app-hang tracking.
+
+Coordinator follow-up after Sol R1 APPROVE: the loop log line now formats geometry with a failable conversion (prints "nan" for a non-finite sample instead of trapping in Int(_:)).
