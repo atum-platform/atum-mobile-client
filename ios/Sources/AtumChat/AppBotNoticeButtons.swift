@@ -24,13 +24,19 @@ public enum AppBotNoticeButtons {
         /// Absence means the target catalog/room is unavailable and the button
         /// must not appear.
         public var botRoomIDByApp: [String: String]
+        /// The routes the current app's held manifest declares launchable
+        /// (`AppBotPresentation.launchableRouteIDs`); a route button for any
+        /// other route is not drawn. Empty until the manifest read lands.
+        public var launchableRouteIDs: Set<String>
 
         public init(currentRoomID: String?, botIsSetUp: Bool,
-                    purchaseRouteID: String?, botRoomIDByApp: [String: String]) {
+                    purchaseRouteID: String?, botRoomIDByApp: [String: String],
+                    launchableRouteIDs: Set<String> = []) {
             self.currentRoomID = currentRoomID
             self.botIsSetUp = botIsSetUp
             self.purchaseRouteID = purchaseRouteID
             self.botRoomIDByApp = botRoomIDByApp
+            self.launchableRouteIDs = launchableRouteIDs
         }
     }
 
@@ -51,7 +57,8 @@ public enum AppBotNoticeButtons {
             case .openSetup:
                 guard !context.botIsSetUp else { continue }
             case let .openAppRoute(_, routeID):
-                guard !LinkPolicy.holdsAppRoute(routeID, purchaseRouteID: context.purchaseRouteID) else { continue }
+                guard context.launchableRouteIDs.contains(routeID),
+                      !LinkPolicy.holdsAppRoute(routeID, purchaseRouteID: context.purchaseRouteID) else { continue }
             case let .openBotDM(app):
                 guard let targetRoomID = context.botRoomIDByApp[app], !targetRoomID.isEmpty,
                       targetRoomID != context.currentRoomID else { continue }

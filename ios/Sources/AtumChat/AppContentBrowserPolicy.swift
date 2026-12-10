@@ -107,6 +107,12 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
 
     public let initialURL: URL
     public let allowedOrigin: LinkPolicy.HTTPSOrigin?
+    /// The entry's own path, admitted for this policy's whole life on a
+    /// registered app origin even when it is no reviewed route path: the
+    /// signed launch endpoint (from which the app redirects to the route), or
+    /// a legal page opened by URL. Only this path (any query) is admitted
+    /// beyond the reviewed paths (`LinkPolicy.isReviewedAppPage`).
+    public let entryPath: String
     public let canReturnToInitialEntry: Bool
     public private(set) var state: State
     private var nextSessionID: Int
@@ -121,6 +127,7 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
     ///     launch/auth-path URLs remain Close-only.
     public init(initialURL: URL, allowsDirectReturn: Bool = false) {
         self.initialURL = initialURL
+        self.entryPath = initialURL.path
         let origin = LinkPolicy.HTTPSOrigin(url: initialURL)
         let allowed = origin != nil && LinkPolicy.appContentDecision(
             for: initialURL,
@@ -241,7 +248,10 @@ public struct AppContentBrowserPolicy: Equatable, Sendable {
                   for: url,
                   isMainFrame: isMainFrame,
                   allowedOrigin: allowedOrigin
-              ) == .allow else {
+              ) == .allow,
+              // iOS reviewed-route allow-list: a top-level document on a
+              // registered app origin stays on reviewed paths (or the entry).
+              !isMainFrame || LinkPolicy.isReviewedAppPage(url, entryPath: entryPath) else {
             if isMainFrame {
                 state = .held
                 return .holdTopLevel(newlyHeld: true)

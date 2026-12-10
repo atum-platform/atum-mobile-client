@@ -49,7 +49,8 @@ enum AppBotNoticeProjection {
                 // provider-owned form reported by an authenticated bot.
                 botIsSetUp: app.setupComplete && !app.hasProviderDirectIntake,
                 purchaseRouteID: app.purchaseRouteID,
-                botRoomIDByApp: input.catalog.roomIDBySlug
+                botRoomIDByApp: input.catalog.roomIDBySlug,
+                launchableRouteIDs: app.launchableRouteIDs
             )
             visibleActions.merge(AppBotNoticeButtons.actions(for: notices, context: context)) {
                 _, latest in latest

@@ -54,10 +54,13 @@ final class AppCommerceLinkTests: XCTestCase {
             XCTAssertEqual(decision(text), .hold, text)
             XCTAssertEqual(LinkPolicy.appContentDecision(for: URL(string: text)!), .block, text)
         }
+        // iOS reviewed-route allow-list: every other page on the registered
+        // origin is held too (it opens only through the signed launch).
         for text in ["https://shop-app.r19-fixture.test/credits-faq", "https://shop-app.r19-fixture.test/",
                      "https://shop-app.r19-fixture.test/readings"] {
-            guard case .openInApp = decision(text) else { return XCTFail("\(text) should open") }
+            XCTAssertEqual(decision(text), .hold, text)
             XCTAssertTrue(LinkPolicy.isAppOriginLink(URL(string: text)!), text)
+            XCTAssertEqual(LinkPolicy.appContentDecision(for: URL(string: text)!), .allow, "no commerce: \(text)")
         }
         // Another host never inherits the recorded paths.
         guard case .openInApp = decision("https://other.r19-fixture.test/credits") else {
@@ -71,11 +74,76 @@ final class AppCommerceLinkTests: XCTestCase {
         LinkPolicy.appOrigins.record(origin: URL(string: "https://root-only.r19-fixture.test")!,
                                      commerceRoutePaths: ["/", ""])
         XCTAssertFalse(LinkPolicy.appOrigins.contains(host: "ignored.r19-fixture.test"))
-        // `/` is never a commerce path: the app's home page still opens.
-        guard case .openInApp = decision("https://root-only.r19-fixture.test/") else {
-            return XCTFail("root opens")
-        }
+        // `/` is never a commerce path, but every link to a registered app
+        // origin is held (iOS reviewed-route allow-list).
+        XCTAssertFalse(LinkPolicy.isAppCommerceLink(URL(string: "https://root-only.r19-fixture.test/")!))
+        XCTAssertEqual(decision("https://root-only.r19-fixture.test/"), .hold)
         XCTAssertEqual(decision("https://root-only.r19-fixture.test/checkout"), .hold)
+    }
+
+    /// iOS reviewed-route allow-list (App Store 3.1): every entry decision
+    /// that goes through `LinkPolicy.decision` holds a registered app origin:
+    /// the chat link router, Bot API rich `url` buttons, card URL actions and
+    /// link previews, and shared links. An unregistered origin is unchanged.
+    func testEveryLinkToARegisteredAppOriginIsHeldFromEveryEntry() {
+        let page = URL(string: "https://reviewed-app.rr-fixture.test/reader/tarot?focus=birth")!
+        let other = URL(string: "https://unregistered.rr-fixture.test/reader/tarot")!
+        guard case .openInApp = decision(page.absoluteString) else { return XCTFail("unregistered origin opens") }
+        LinkPolicy.appOrigins.record(origin: URL(string: "https://reviewed-app.rr-fixture.test")!,
+                                     commerceRoutePaths: ["/shop"], reviewedRoutePaths: ["/reader/tarot"])
+
+        // Chat link router (`ChatLinkRouter.open`) and every text link.
+        XCTAssertEqual(decision(page.absoluteString), .hold)
+        XCTAssertEqual(decision("http://REVIEWED-APP.rr-fixture.test./"), .hold)
+        // Bot API rich `url` buttons and card URL actions: not drawn.
+        let button = BotAPIRichMessage.Button.url(label: "Open", url: page)
+        let context = BotAPIRichMessage.DisplayContext(purchaseRouteID: nil, acceptsReplies: true)
+        XCTAssertFalse(BotAPIRichMessage.opens(page))
+        XCTAssertEqual(BotAPIRichMessage.availability(of: button, in: context), .hidden)
+        XCTAssertNil(BotAPIRichMessage.visibleAction(of: .init(title: "T", action: .url(page)), in: context))
+        // Shared links: still listed, but a tap is held.
+        XCTAssertEqual(SharedCollectionsPolicy.links(in: "see " + page.absoluteString), [page.absoluteString])
+        let shared = SharedCollectionItem(id: "l", eventID: "$e", sender: "@a:b.test", timestamp: Date(),
+                                          kind: .link, name: nil, url: page.absoluteString, media: nil, thumbnail: nil)
+        XCTAssertEqual(shared.linkDecision, .hold)
+
+        // Any other origin behaves exactly as before.
+        guard case .openInApp = decision(other.absoluteString) else { return XCTFail("other origin opens") }
+        XCTAssertTrue(BotAPIRichMessage.opens(other))
+        XCTAssertTrue(LinkPolicy.isReviewedAppPage(other, entryPath: nil), "no rule off a registered origin")
+    }
+
+    /// The browser's reviewed-path rule: whole path segments under a reviewed
+    /// route path; query and fragment ignored; the entry path admitted; hold-
+    /// only (commerce) and undeclared paths refused.
+    func testReviewedPathsMatchWholeSegmentsAndAdmitTheEntry() {
+        LinkPolicy.appOrigins.record(origin: URL(string: "https://paths-app.rr-fixture.test")!,
+                                     commerceRoutePaths: ["/wallet/refill", "/gems"],
+                                     reviewedRoutePaths: ["/reader/tarot", "/Library/", "/"])
+        func reviewed(_ path: String, entry: String? = nil) -> Bool {
+            LinkPolicy.isReviewedAppPage(URL(string: "https://paths-app.rr-fixture.test" + path)!, entryPath: entry)
+        }
+        for path in ["/reader/tarot", "/reader/tarot/", "/reader/tarot/123", "/reader/tarot?focus=birth",
+                     "/reader/tarot/123#notes", "/READER/Tarot", "/library", "/library/a/b", "/", ""] {
+            XCTAssertTrue(reviewed(path), path)
+        }
+        for path in ["/reader/tarot-extra", "/reader", "/reader/tarotx/1", "/wallet/refill", "/gems/1",
+                     "/settings", "/reader/tarot/../../settings", "/libraryx"] {
+            XCTAssertFalse(reviewed(path), path)
+        }
+        // A reviewed `/` admits only the root, never the whole site.
+        XCTAssertFalse(reviewed("/anything"))
+        // The session's entry (the signed launch endpoint, or a legal page).
+        XCTAssertTrue(reviewed("/atum/launch?code=abc#atum_start_param=x", entry: "/atum/launch"))
+        XCTAssertFalse(reviewed("/atum/launch/other", entry: "/atum/launch"))
+        XCTAssertFalse(reviewed("/atum/launch"))
+        // The latest manifest replaces the reviewed set.
+        LinkPolicy.appOrigins.record(origin: URL(string: "https://paths-app.rr-fixture.test")!,
+                                     commerceRoutePaths: [], reviewedRoutePaths: ["/library"])
+        XCTAssertFalse(reviewed("/reader/tarot"))
+        XCTAssertTrue(reviewed("/library/a"))
+        XCTAssertTrue(LinkPolicy.isAppCommerceLink(URL(string: "https://paths-app.rr-fixture.test/gems")!),
+                      "commerce paths are never dropped")
     }
 
     /// Payment hosts keep their hold through the same gate.

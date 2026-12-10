@@ -286,8 +286,21 @@ final class AppWorkspaceCommerceOriginTests: XCTestCase {
         guard case .openInApp = LinkPolicy.decision(for: shop) else { return XCTFail("unrecorded origin opens") }
         value.recordCommerceOrigin(purchaseRouteID: "gems")
         XCTAssertEqual(LinkPolicy.decision(for: shop), .hold)
-        guard case .openInApp = LinkPolicy.decision(for: URL(string: "https://gem-app.r19-workspace.test/readings")!) else {
-            return XCTFail("non-commerce route opens")
-        }
+        // iOS reviewed-route allow-list: a link to the registered origin is
+        // held; its reviewed route opens only in the signed launch's browser.
+        let readings = URL(string: "https://gem-app.r19-workspace.test/readings/7")!
+        XCTAssertEqual(LinkPolicy.decision(for: readings), .hold)
+        XCTAssertTrue(LinkPolicy.isReviewedAppPage(readings, entryPath: nil))
+        XCTAssertFalse(LinkPolicy.isReviewedAppPage(shop, entryPath: nil), "the purchase route is hold-only")
+    }
+
+    /// The reviewed paths are the manifest's routes iOS does not hold: the
+    /// catalog purchase route and commerce ids are hold-only.
+    func testReviewedRoutePathsAreTheRoutesIOSDoesNotHold() throws {
+        let value = try workspace(origin: #""https://moon.atumplatform.com""#,
+                                  routes: [("readings", "/reader/tarot"), ("top-up", "/wallet/refill"),
+                                           ("gems", "/gems"), ("library", "/library")])
+        XCTAssertEqual(value.reviewedRoutePaths(purchaseRouteID: "gems"), ["/reader/tarot", "/library"])
+        XCTAssertEqual(value.reviewedRoutePaths(purchaseRouteID: nil), ["/reader/tarot", "/gems", "/library"])
     }
 }

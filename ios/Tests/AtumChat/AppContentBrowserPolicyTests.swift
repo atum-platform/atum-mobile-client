@@ -197,6 +197,56 @@ final class AppContentBrowserPolicyTests: XCTestCase {
         }
     }
 
+    // MARK: - iOS reviewed-route allow-list
+
+    /// On a registered app origin the signed launch's entry path is admitted
+    /// (its redirect lands on the route), then top-level documents stay on
+    /// reviewed paths; a sibling prefix, a hold-only route and an undeclared
+    /// path hold the sheet. Subframes are not governed by this rule.
+    func testLaunchSessionKeepsTopLevelDocumentsOnReviewedPaths() {
+        LinkPolicy.appOrigins.record(origin: url("https://reviewed.rr-browser.example"),
+                                     commerceRoutePaths: ["/wallet/refill"],
+                                     reviewedRoutePaths: ["/reader/tarot", "/library"])
+        let launch = url("https://reviewed.rr-browser.example/atum/launch?code=one#atum_start_param=x")
+        var policy = AppContentBrowserPolicy(initialURL: launch)
+        XCTAssertEqual(policy.state, .active(sessionID: 1))
+        XCTAssertEqual(policy.evaluateNavigationAction(url: launch, isMainFrame: true, sessionID: 1), .allow)
+        for allowed in ["https://reviewed.rr-browser.example/reader/tarot",
+                        "https://reviewed.rr-browser.example/reader/tarot/123?focus=birth",
+                        "https://reviewed.rr-browser.example/library#top"] {
+            XCTAssertEqual(policy.evaluateNavigationResponse(url: url(allowed), isForMainFrame: true, sessionID: 1),
+                           .allow, allowed)
+            XCTAssertEqual(policy.evaluateObservedDocumentURL(url(allowed), sessionID: 1), .allow, allowed)
+        }
+        XCTAssertEqual(policy.evaluateNavigationAction(url: url("https://reviewed.rr-browser.example/settings"),
+                                                       isMainFrame: false, sessionID: 1), .allow,
+                       "subframes keep their own rules")
+
+        for refused in ["https://reviewed.rr-browser.example/reader/tarot-extra",
+                        "https://reviewed.rr-browser.example/wallet/refill",
+                        "https://reviewed.rr-browser.example/settings",
+                        "https://reviewed.rr-browser.example/atum/launch/other"] {
+            var fresh = AppContentBrowserPolicy(initialURL: launch)
+            XCTAssertEqual(fresh.evaluateNavigationAction(url: url(refused), isMainFrame: true, sessionID: 1),
+                           .holdTopLevel(newlyHeld: true), refused)
+            XCTAssertTrue(fresh.isHeld, refused)
+            var observed = AppContentBrowserPolicy(initialURL: launch)
+            XCTAssertEqual(observed.evaluateCooperativePreflight(urlString: refused, isMainFrame: true, sessionID: 1),
+                           .holdTopLevel(newlyHeld: true), refused)
+        }
+        // A URL-only legal page on the app origin keeps its own path.
+        var terms = AppContentBrowserPolicy(initialURL: url("https://reviewed.rr-browser.example/legal/privacy"))
+        XCTAssertEqual(terms.state, .active(sessionID: 1))
+        XCTAssertEqual(terms.evaluateObservedDocumentURL(url("https://reviewed.rr-browser.example/legal/privacy#s2"),
+                                                         sessionID: 1), .allow)
+        XCTAssertEqual(terms.evaluateNavigationAction(url: url("https://reviewed.rr-browser.example/settings"),
+                                                      isMainFrame: true, sessionID: 1), .holdTopLevel(newlyHeld: true))
+        // An unregistered origin is not governed by the rule.
+        var plain = AppContentBrowserPolicy(initialURL: url("https://app.example/home"))
+        XCTAssertEqual(plain.evaluateNavigationAction(url: url("https://app.example/anything/else"),
+                                                      isMainFrame: true, sessionID: 1), .allow)
+    }
+
     // MARK: - Top-level vs subframe separation
 
     func testTopLevelRejectsNonHTTPSAndCrossOriginWhileSubframeStaysScoped() {

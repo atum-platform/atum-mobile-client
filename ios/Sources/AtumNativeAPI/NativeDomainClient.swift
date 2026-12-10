@@ -2466,7 +2466,7 @@ public struct AgentsRead: Sendable {
                   }
                   if name == AppRouteReviewContract.header {
                       return value == AppRouteReviewContract.value && isAppPath(url.path)
-                          && ((method == "GET" && url.path.hasSuffix("/manifest"))
+                          && ((method == "GET" && appPathSuffix(url.path) == "manifest")
                               || (method == "POST" && appPathSuffix(url.path) == "launch"))
                   }
                   if name == "Accept-Language" {

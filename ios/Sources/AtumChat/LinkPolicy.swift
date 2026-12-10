@@ -275,11 +275,35 @@ public enum LinkPolicy {
     /// (REL-B4, fix round r19): payment hosts are held, and so is a known Atum
     /// app's commerce page (`isAppCommerceLink`): `https://moon.atumplatform.com/top-up`
     /// pasted into a people chat is held exactly as in Moon's own chat.
+    ///
+    /// iOS reviewed-route allow-list (App Store 3.1): every page on a catalog
+    /// app's registered `web_origin` (`appOrigins`) is held too. An app's
+    /// pages open on iPhone only through its signed route launch, whose
+    /// browser keeps to the reviewed paths (`isReviewedAppPage`); a link,
+    /// bot `url` button or shared link is never a second door. The app's
+    /// legal pages and the Platform's app-link callback do not come through
+    /// this decision.
     public static func decision(for url: URL) -> Decision {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
               let host = normalizedHost(of: url), !host.isEmpty else { return .refuse }
-        if isPurchaseHost(host) || isAppCommerceLink(url, host: host) { return .hold }
+        if isPurchaseHost(host) || isAppCommerceLink(url, host: host) || appOrigins.contains(host: host) {
+            return .hold
+        }
         return .openInApp(url)
+    }
+
+    /// Whether a top-level document in the app-content browser stays on what
+    /// iOS may show of a registered app origin (`appOrigins`): a path that is,
+    /// or sits under, one of the app's reviewed route paths
+    /// (`AppOrigins.isReviewedPath`), or the session's own entry path
+    /// (`entryPath`: the signed launch URL's, or a legal page's). Query and
+    /// fragment never take part (commerce rules check them separately). Any
+    /// other origin is not governed by this rule.
+    public static func isReviewedAppPage(_ url: URL, entryPath: String?) -> Bool {
+        guard let host = normalizedHost(of: url), appOrigins.contains(host: host) else { return true }
+        let path = AppOrigins.routePath(url.path)
+        if let entryPath, path == AppOrigins.routePath(entryPath) { return true }
+        return appOrigins.isReviewedPath(path, host: host)
     }
 
     /// Hosts that are Atum's own (`atumplatform.com` and its subdomains:
@@ -373,26 +397,53 @@ public enum LinkPolicy {
 
     /// The catalog apps' web origins and commerce route paths, as their
     /// workspaces declare them (`AppWorkspaceSnapshot.webOrigin`,
-    /// `AppWorkspaceReads`). Process-wide and only ever added to: a stale
-    /// entry can only hold a link, never open one.
+    /// `AppWorkspaceReads`). Origins and commerce paths are process-wide and
+    /// only ever added to: a stale entry can only hold a link, never open one.
+    /// Reviewed paths are each host's latest manifest's, replaced on every
+    /// read, so a route the platform stops listing stops opening.
     public static let appOrigins = AppOrigins()
 
     public final class AppOrigins: @unchecked Sendable {
         private let lock = NSLock()
         /// Host (normalized) → that app's commerce route paths (normalized).
         private var commercePaths: [String: Set<String>] = [:]
+        /// Host (normalized) → its latest manifest's reviewed route paths
+        /// (`routePath`); absent or empty shows no page on that host.
+        private var reviewedPaths: [String: Set<String>] = [:]
 
         init() {}
 
-        /// Record an app's `web_origin` and the paths of its commerce routes.
-        /// An origin that is not an http(s) URL with a host is ignored.
-        public func record(origin: URL, commerceRoutePaths: [String]) {
+        /// Record an app's `web_origin`, the paths of its commerce routes, and
+        /// the paths of its reviewed routes (every route iOS does not hold;
+        /// `AppWorkspaceSnapshot.reviewedRoutePaths`). An origin that is not an
+        /// http(s) URL with a host is ignored.
+        public func record(origin: URL, commerceRoutePaths: [String], reviewedRoutePaths: [String] = []) {
             guard let scheme = origin.scheme?.lowercased(), scheme == "https" || scheme == "http",
                   let host = LinkPolicy.normalizedHost(of: origin), !host.isEmpty else { return }
             let paths = commerceRoutePaths.compactMap(Self.normalizedPath)
+            let reviewed = Set(reviewedRoutePaths.map(Self.routePath))
             lock.lock()
             defer { lock.unlock() }
             commercePaths[host, default: []].formUnion(paths)
+            reviewedPaths[host] = reviewed
+        }
+
+        /// Whether `path` is, or sits under (whole segments: `/reader` admits
+        /// `/reader/1`, never `/reader-extra`), one of `host`'s reviewed route
+        /// paths. A reviewed `/` admits only `/` itself, never the whole site.
+        public func isReviewedPath(_ path: String, host: String) -> Bool {
+            let path = Self.routePath(path)
+            lock.lock()
+            let paths = reviewedPaths[host] ?? []
+            lock.unlock()
+            return paths.contains { path == $0 || ($0 != "/" && path.hasPrefix($0 + "/")) }
+        }
+
+        /// A route path as the reviewed-path rule compares it: lowercased,
+        /// dot-segment-resolved, without query, fragment or trailing slash;
+        /// the root is `/`.
+        static func routePath(_ raw: String) -> String {
+            LinkPolicy.resolveNormalizedRoutePath(raw) ?? "/"
         }
 
         public func contains(host: String) -> Bool {

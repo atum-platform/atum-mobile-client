@@ -77,3 +77,68 @@ would all disappear for that app.
 ## Follow-up (coordinator, 2026-12-10)
 
 The launchable route set is empty unless the app bot consent is accepted and the account is linked, matching the chips gate, so a route button is hidden rather than drawn and inert in that state.
+
+## Round 2 (2026-12-10): app-origin URLs bounded by reviewed paths
+
+Review finding: the allow-list covered signed launches only; the same app pages
+were still reachable on iOS as plain HTTPS links. Platform now projects, for
+this client, reviewed routes plus hold-only routes (the catalog purchase route
+and commerce ids), and guarantees reviewed and other paths are disjoint.
+
+- **Reviewed paths, defined once:** `AppWorkspaceSnapshot.reviewedRoutePaths(purchaseRouteID:)`
+  (`ios/Sources/AtumNativeAPI/AppOnboarding.swift`): paths of routes not held by
+  `LinkPolicy.holdsAppRoute`. Recorded with the origin and commerce paths in
+  `LinkPolicy.appOrigins` on every manifest read (`recordCommerceOrigin`, from
+  `AppWorkspaceReads.finish`). Unlike origins and commerce paths (add-only),
+  a host's reviewed set is **replaced** by its latest manifest, so a route the
+  platform stops listing stops opening.
+- **Change A, links:** `LinkPolicy.decision(for:)` holds every URL on a
+  registered app origin (`appOrigins.contains(host:)`). Every caller inherits
+  it: the chat link router (`ChatLinkRouter.open`), Bot API rich `url` buttons,
+  card URL actions and link previews (`BotAPIRichMessage.opens`), legacy bot
+  URL keyboards (through the router), Shared Links (`linkDecision`) and link
+  previews (`LinkPreview`). First-party `atumplatform.com` hosts that are not a
+  registered app origin, and every other origin, behave as before.
+- **Exceptions (not routed through the held decision):** the app's legal pages
+  (`LiveAppModel.openAppTerms`, `NoticeRow` → `AppBotPresenter.openTerms`,
+  `AppOnboardingSheet` terms page) open `AppContentBrowser(url:)` directly; the
+  app-link flow opens the Platform-issued `authorize_url` in
+  `ASWebAuthenticationSession` with the Platform callback
+  (`AppOnboardingPolicy.callbackOrigin` + `callbackPathPrefix`); provider-direct
+  intake is a native form over the API. No exemption by path pattern or name.
+- **Change B, browser:** `AppContentBrowserPolicy` gains `entryPath` (the
+  initial URL's path) and, for top-level documents only, requires
+  `LinkPolicy.isReviewedAppPage(url, entryPath:)`: on a registered origin the
+  path must be a reviewed path or under one by whole segments (`/reader/tarot`
+  admits `/reader/tarot/123`, not `/reader/tarot-extra`; a reviewed `/` admits
+  only `/`), or the entry path. Query and fragment never take part; commerce
+  and hash rules are unchanged. A violation is the existing `.held` state.
+  - *Entry decision:* the entry path (any query) is admitted for the policy's
+    life, not just once. The launch endpoint is server-gated (one-time code,
+    refuses non-reviewed route ids), so a later hit can only land on a reviewed
+    route or fail, and a "close after landing" state would race WebKit's URL
+    KVO against the redirect's navigation action. Any other path on the launch
+    endpoint (`/atum/launch/other`) is held. A route switch mints a new policy
+    with its own entry.
+  - *Data source:* read live from `LinkPolicy.appOrigins` at each navigation, so
+    a manifest re-read while the sheet is open applies to the next navigation.
+    This replaces threading a set through `AppContentLaunch`; legal pages opened
+    by URL need the same data.
+  - *Legal pages by URL* on the app origin keep their own path (the entry) and
+    reviewed paths; on any other host the rule does not apply.
+- **Change C:** the header rule's GET branch now requires the app path suffix
+  to be exactly `manifest`. Typed route notices
+  (`AppBotNoticeButtons.Context.launchableRouteIDs`, fed from
+  `AppBotPresentation.launchableRouteIDs` in `AppBotNoticeProjection`) draw a
+  route button only for a launchable route.
+- **Tests whose expectations changed:** `AppCommerceLinkTests`
+  (non-commerce pages on a recorded origin, and its root, are now held),
+  `AppPanelPagesTests.testRecordingHoldsTheAppsPurchasePathEverywhere` (the
+  recorded app's `/readings` link is now held), `AppBotPolicyTests` (route
+  notice context now declares its route).
+- **Known gaps:** an app origin is registered only once its manifest is read
+  (sign-in prefetch covers the catalog); before that, a first-party app link
+  opens as before in the pinned browser. Two apps sharing one host would
+  replace each other's reviewed set (fails closed). If an app's launch
+  redirects through an intermediate path that is neither the entry nor a
+  reviewed path, the sheet holds.

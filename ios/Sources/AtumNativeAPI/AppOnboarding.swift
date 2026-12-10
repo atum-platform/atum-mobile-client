@@ -835,12 +835,29 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         }
     }
 
-    /// Record this app's origin and commerce route paths with `LinkPolicy`,
-    /// so its checkout pages are held in every room (REL-B4, fix round r19).
+    /// The reviewed paths of this app on iOS: the paths of every route iOS
+    /// does not hold (`LinkPolicy.holdsAppRoute`). With the
+    /// `Atum-App-Route-Review` header the platform lists only reviewed
+    /// routes plus hold-only ones (the purchase route, commerce ids), and
+    /// guarantees reviewed and other paths are disjoint, so a page is a
+    /// reviewed page exactly when its path is, or sits under, one of these.
+    public func reviewedRoutePaths(purchaseRouteID: String?) -> [String] {
+        routes.compactMap { route in
+            guard let path = route.path,
+                  !LinkPolicy.holdsAppRoute(route.id, purchaseRouteID: purchaseRouteID) else { return nil }
+            return path
+        }
+    }
+
+    /// Record this app's origin, commerce route paths and reviewed route
+    /// paths with `LinkPolicy`, so its checkout pages are held in every room
+    /// (REL-B4, fix round r19), every link to its origin is held, and its
+    /// browser keeps to reviewed paths (iOS reviewed-route allow-list).
     public func recordCommerceOrigin(purchaseRouteID: String?) {
         guard let webOrigin else { return }
         LinkPolicy.appOrigins.record(origin: webOrigin,
-                                     commerceRoutePaths: commerceRoutePaths(purchaseRouteID: purchaseRouteID))
+                                     commerceRoutePaths: commerceRoutePaths(purchaseRouteID: purchaseRouteID),
+                                     reviewedRoutePaths: reviewedRoutePaths(purchaseRouteID: purchaseRouteID))
     }
 
     private struct WorkspaceDescriptor: Decodable {

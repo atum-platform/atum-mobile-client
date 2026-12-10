@@ -234,9 +234,31 @@ final class AppBotPolicyTests: XCTestCase {
         let latest = AppBotNoticeButtons.Notice(id: "new", message: .init(code: .needsIntake, action: .openSetup(app: appSlug)))
         let route = AppBotNoticeButtons.Notice(id: "route", message: .init(code: .busy, action: .openAppRoute(app: appSlug, routeID: "readings")))
         let context = AppBotNoticeButtons.Context(currentRoomID: "!current", botIsSetUp: false,
-                                                  purchaseRouteID: "top_up", botRoomIDByApp: [:])
+                                                  purchaseRouteID: "top_up", botRoomIDByApp: [:],
+                                                  launchableRouteIDs: ["readings"])
         XCTAssertEqual(AppBotNoticeButtons.actions(for: [older, latest, route], context: context),
                        ["new": .openSetup(app: appSlug), "route": .openAppRoute(app: appSlug, routeID: "readings")])
+    }
+
+    /// iOS reviewed-route allow-list: a typed route notice draws its button
+    /// only for a route the app's held manifest declares launchable; with no
+    /// manifest held, none. A declared commerce route stays hidden.
+    func testNoticeRouteButtonsNeedTheHeldManifestToDeclareTheRoute() {
+        let route = AppBotNoticeButtons.Notice(id: "route", message: .init(code: .busy,
+                                                                            action: .openAppRoute(app: appSlug, routeID: "readings")))
+        func context(_ ids: Set<String>) -> AppBotNoticeButtons.Context {
+            .init(currentRoomID: "!current", botIsSetUp: true, purchaseRouteID: "top_up", botRoomIDByApp: [:],
+                  launchableRouteIDs: ids)
+        }
+        let noManifest = AppBotNoticeButtons.Context(currentRoomID: "!current", botIsSetUp: true,
+                                                     purchaseRouteID: "top_up", botRoomIDByApp: [:])
+        XCTAssertTrue(AppBotNoticeButtons.actions(for: [route], context: noManifest).isEmpty)
+        XCTAssertTrue(AppBotNoticeButtons.actions(for: [route], context: context(["library"])).isEmpty)
+        XCTAssertEqual(AppBotNoticeButtons.actions(for: [route], context: context(["readings"])),
+                       ["route": .openAppRoute(app: appSlug, routeID: "readings")])
+        let purchase = AppBotNoticeButtons.Notice(id: "p", message: .init(code: .busy,
+                                                                           action: .openAppRoute(app: appSlug, routeID: "top_up")))
+        XCTAssertTrue(AppBotNoticeButtons.actions(for: [purchase], context: context(["top_up"])).isEmpty)
     }
 
     func testNoticeButtonsHideCompletedSetupAndDoNotResurrectOlderNotice() {
