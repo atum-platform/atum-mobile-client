@@ -22,6 +22,7 @@ struct TypingRow: View {
     @Environment(\.chatRoomFace) private var roomFace
     @Environment(\.chatMembers) private var members
     @Environment(\.chatFlatRuns) private var flat
+    @Environment(\.chatNeutralPeerFace) private var neutralPeerFace
     @Environment(\.agentScreenWatch) private var watch
     @Environment(\.colorScheme) private var scheme
 
@@ -76,7 +77,14 @@ struct TypingRow: View {
     private var typingFaces: [ChatFace] {
         guard row.showsTypingDots, kind.showsSenderFace || flat else { return [] }
         return row.typingParticipants.prefix(TypingFaces.maximum).map {
-            ChatFace.typing($0, kind: kind, roomTitle: roomTitle, roomFace: roomFace, members: members)
+            var face = ChatFace.typing($0, kind: kind, roomTitle: roomTitle, roomFace: roomFace, members: members)
+            if neutralPeerFace {
+                face.matrixAvatarURI = nil
+                face.avatar = nil
+                face.sha256 = nil
+                face.candidates = []
+            }
+            return face
         }
     }
 
