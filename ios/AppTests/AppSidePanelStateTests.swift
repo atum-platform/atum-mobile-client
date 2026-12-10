@@ -118,6 +118,8 @@ final class AppSidePanelStateTests: XCTestCase {
                                                        workspace: workspace))
         XCTAssertFalse(pending.setupComplete)
         XCTAssertEqual(pending.composerActions.map(\.routeID), ["readings", "about"])
+        // Consent not accepted: the signed launch cannot start, so no route button is drawn.
+        XCTAssertEqual(pending.launchableRouteIDs, [])
         // No manifest yet: no `+` until the read lands.
         XCTAssertEqual(AppBotPresentation(app: try moon(consent: "accepted"), locale: "vi")?.composerActions, [])
         XCTAssertEqual(AppBotPresentation(app: try moon(consent: "accepted"), locale: "vi")?.launchableRouteIDs, [])

@@ -81,8 +81,12 @@ struct AppBotPresentation: Equatable, Sendable {
         composerActions = AppComposerActionsPolicy.actions(app: app, workspace: workspace).map {
             AppBotComposerAction(routeID: $0.id, routeLabel: $0.label, locale: locale, icon: $0.icon)
         }
-        launchableRouteIDs = AppBotChatChipsRouteGate(workspace: workspace,
-                                                      purchaseRouteID: bot.purchaseRouteID).launchableRouteIDs
+        // The signed launch also needs accepted consent and a linked account
+        // (as the chips gate does); without them no route button is drawn.
+        launchableRouteIDs = bot.consent == .accepted && app.link.state == .linked
+            ? AppBotChatChipsRouteGate(workspace: workspace,
+                                       purchaseRouteID: bot.purchaseRouteID).launchableRouteIDs
+            : []
     }
 }
 

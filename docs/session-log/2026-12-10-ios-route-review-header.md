@@ -73,3 +73,7 @@ This build must ship **only after** the Moon catalog version that lists its iOS
 routes is live on the Platform. Before that, the header makes the server return
 a manifest without reviewed routes, so app pages, chips and rich route buttons
 would all disappear for that app.
+
+## Follow-up (coordinator, 2026-12-10)
+
+The launchable route set is empty unless the app bot consent is accepted and the account is linked, matching the chips gate, so a route button is hidden rather than drawn and inert in that state.
