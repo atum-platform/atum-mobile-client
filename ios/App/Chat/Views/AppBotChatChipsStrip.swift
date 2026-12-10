@@ -86,6 +86,9 @@ struct AppBotChatChipsStrip: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appBotPresentation) private var appBot
     @Environment(\.appBotPresenter) private var presenter
+    /// On a look's ground every chip colour is
+    /// the look's (`LookChipColors`); without one the Kit chip draws.
+    @Environment(\.chatLook) private var look
 
     var body: some View {
         if AppBotChatChipsPolicy.stripVisible(facts) {
@@ -124,7 +127,8 @@ struct AppBotChatChipsStrip: View {
     }
 
     private func chipView(_ chip: AppBotChatChipDisplay) -> some View {
-        HStack(spacing: 0) {
+        let lookColors = look.flatMap { LookChipColors.resolve(chip.tone, look: $0) }
+        return HStack(spacing: 0) {
             Button {
                 perform(chip)
             } label: {
@@ -140,7 +144,8 @@ struct AppBotChatChipsStrip: View {
                         .font(.subheadline)
                         .lineLimit(1)
                 }
-                .foregroundStyle(design.color(chip.tone == .subtle ? "soft" : "ink", scheme: scheme))
+                .foregroundStyle(lookColors.map { Color(lookHex: $0.ink) }
+                    ?? design.color(chip.tone == .subtle ? "soft" : "ink", scheme: scheme))
                 .padding(.leading, design.kit.space(.s3))
                 .padding(.trailing, chip.dismissInstanceID == nil ? design.kit.space(.s3) : design.kit.space(.s1))
                 .frame(minHeight: 36)
@@ -156,7 +161,8 @@ struct AppBotChatChipsStrip: View {
                 } label: {
                     Image(design.symbol("X"))
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(design.color("muted", scheme: scheme))
+                        .foregroundStyle(lookColors.map { Color(lookHex: $0.ink) }
+                            ?? design.color("muted", scheme: scheme))
                         .frame(width: 30, height: 36)
                         .contentShape(Rectangle())
                 }
@@ -166,8 +172,21 @@ struct AppBotChatChipsStrip: View {
                 .padding(.trailing, design.kit.space(.s1))
             }
         }
-        .overlay(Capsule().strokeBorder(design.color(chip.tone == .accent ? "ink" : "frame", scheme: scheme),
-                                        lineWidth: 1))
+        .background { if let lookColors { lookEdge(lookColors) } }
+        .overlay {
+            if lookColors == nil {
+                Capsule().strokeBorder(design.color(chip.tone == .accent ? "ink" : "frame", scheme: scheme),
+                                       lineWidth: 1)
+            }
+        }
+    }
+
+    /// A look chip's fill, border and corner (`LookChipColors`).
+    private func lookEdge(_ colors: LookChipColors) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ChatBubbleLook.radius(colors.corner ?? .full, design.kit),
+                                     style: .continuous)
+        return shape.fill(colors.fill.map { Color(lookHex: $0) } ?? .clear)
+            .overlay { shape.strokeBorder(colors.border.map { Color(lookHex: $0) } ?? .clear, lineWidth: 1) }
     }
 
     /// Re-judged at the tap: a reply only fills an empty draft; a route

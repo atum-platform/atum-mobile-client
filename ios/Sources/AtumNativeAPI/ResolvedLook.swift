@@ -115,6 +115,10 @@ public struct ResolvedConversationLook: Equatable, Sendable {
     public let bubbles: ResolvedLookBubbles
     public let interfaceFont: LookPhoneFont
     public let bodyFont: LookPhoneFont
+    /// The identity's composer colours (`chat.tokens.composer`), when declared.
+    public var composer: LookChatTokens.Composer? = nil
+    /// The identity's composer corner (`chat.tokens.radii.composer`).
+    public var composerRadius: LookBubbleCorners.Radius? = nil
 }
 
 public struct ResolvedAppPanelLook: Equatable, Sendable {
@@ -198,7 +202,9 @@ public enum LookResolver {
         return ResolvedConversationLook(selection: selection, backgroundPack: background, ground: ground,
             accent: identity?.accent?.value(for: appearance), bubbles: bubbles,
             interfaceFont: tokens.map { LookPhoneFont($0.fonts.ui) } ?? .sans,
-            bodyFont: tokens.map { LookPhoneFont($0.fonts.body) } ?? .sans)
+            bodyFont: tokens.map { LookPhoneFont($0.fonts.body) } ?? .sans,
+            composer: tokens?.composer,
+            composerRadius: tokens.map { LookBubbleCorners($0.radii.composer).top })
     }
 
     public static func preview(_ pack: LookPack, appearance: LookAppearance,
