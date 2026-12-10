@@ -362,6 +362,7 @@ final class S4S5StateTests: XCTestCase {
     /// Sol R1 P1 #2: a PDF staged before catalog refresh reclassifies a room as
     /// `.appBot` must be refused at send admission while preserving both the
     /// draft text and the staged tray.
+    @MainActor
     func testSendRefusesStagedUnsupportedMediaAfterRoomReclassificationAndPreservesDraft() {
         let media = ChatMediaComposerState()
         let pdf = OutgoingChatAttachment(id: "pdf-1", kind: .file, filePath: "/tmp/atum-test-report.pdf",
@@ -370,17 +371,23 @@ final class S4S5StateTests: XCTestCase {
                                            filePath: "/tmp/atum-test-photo.png", filename: "photo.png",
                                            mimetype: "image/png", byteSize: 256)
         media.restore([pdf])
-        let info = ConversationRoomInfo(roomID: "!room:example.test", title: "App",
-                                        context: RoomContext(kind: .person, ownUserID: "@me:example.test"))
+        let info = ConversationRoomInfo(
+            roomID: "!room:example.test", title: "App",
+            context: RoomContext(kind: .person, ownUserID: "@me:example.test"),
+            knownNames: [:], catalogBotUserIDs: [], languageCode: "en",
+            roomIsEncrypted: true
+        )
         let store = LiveConversationStore(info: info, draft: "Please read this", mediaComposer: media)
 
         // Room reclassifies to Bot API app chat (.photosOnly): PDF send must be refused, draft & tray kept.
         var capability = ChatAttachmentCapability(scope: .photosOnly, reason: .appReadsTextAndPhotos)
         store.attachmentCapability = { capability }
-        store.reclassify(ConversationRoomInfo(
+        store.updateRoomInfo(ConversationRoomInfo(
             roomID: "!room:example.test", title: "App",
             context: RoomContext(kind: .appBot, ownUserID: "@me:example.test",
-                                 agentUserIDs: ["@app:example.test"])
+                                 agentUserIDs: ["@app:example.test"]),
+            knownNames: [:], catalogBotUserIDs: ["@app:example.test"], languageCode: "en",
+            roomIsEncrypted: true
         ))
         store.send()
         XCTAssertEqual(store.draft, "Please read this")
