@@ -295,18 +295,20 @@ final class AppleRequestFence: Sendable {
         { [self] in decision(for: requestID) }
     }
 
-    /// The OS permission dialog (Sol R2 P1 #2): liveness plus AI consent.
-    /// The switch is not read: Allow is turning it on.
+    /// The OS permission dialog (Sol R2 P1 #2, Sol R3 P1 #2): liveness, AI
+    /// consent and the source switch must all still hold on the service
+    /// executor right before the OS dialog. On `.osPermission` the switch is
+    /// already on; on contextual Allow `AppleSourcesState.setSwitch` turns it
+    /// on and syncs the fence synchronously before awaiting `requestAccess`.
+    /// Turning the source off during that actor hop therefore blocks the OS
+    /// dialog. User-initiated Settings toggles use `AppleSourcesState.unfenced`.
     func permissionDecision(for requestID: String) -> AppleDeviceStatus? {
-        state.withLock { state in
-            if let blocked = Self.live(state, requestID) { return blocked }
-            return state.consentGranted ? nil : .sourceOff
-        }
+        decision(for: requestID)
     }
 
     /// What the service calls on its executor right before the OS dialog.
     func permissionAuthorizer(for requestID: String) -> AppleRequestAuthorization {
-        { [self] in permissionDecision(for: requestID) }
+        authorizer(for: requestID)
     }
 
     /// The receipt of a save that already committed (spec §6, Sol R2 P1 #1):
@@ -663,6 +665,39 @@ final class AppleDeviceBridge {
         return .outcomeUnknown
     }
 
+    /// A local Stop after a write is already recorded in the ledger (Sol R3
+    /// P1 #1, spec §6): if the first reply was lost and the assistant
+    /// retransmits with a new request ID, Stop alone never turns a committed
+    /// or ambiguous write into `cancelled` (which tells the platform nothing
+    /// was saved).
+    private func stoppedRecordedWriteReply(_ admission: AppleDeviceAdmission)
+        -> (status: AppleDeviceStatus, result: AppleDeviceJSON?, committedWrite: Bool)? {
+        let request = admission.request
+        guard request.operation.isWrite, let effectID = request.effectID,
+              let record = engine.ledger?.ledger.record(effectID: effectID) else { return nil }
+        guard record.ownerEventID == request.ownerEventID, record.operation == request.operation,
+              record.argumentsDigest == AppleWriteLedger.argumentsDigest(request.args) else {
+            return (.conflict, nil, false)
+        }
+        switch record.state {
+        case .pending, .outcomeUnknown:
+            return (.outcomeUnknown, nil, false)
+        case .done:
+            guard let outcome = record.outcome else { return (.outcomeUnknown, nil, false) }
+            switch outcome.status {
+            case .ok:
+                if let result = outcome.result { return (.ok, result, true) }
+                return (.outcomeUnknown, nil, false)
+            case .outcomeUnknown:
+                return (.outcomeUnknown, nil, false)
+            case .conflict:
+                return (.conflict, nil, false)
+            default:
+                return nil
+            }
+        }
+    }
+
     static let nothingSavedStatuses: Set<AppleDeviceStatus> = [
         .limitReached, .unavailable, .phoneNotOpen, .sourceOff, .needsPermission
     ]
@@ -844,6 +879,9 @@ final class AppleDeviceBridge {
 
     private func execute(_ admission: AppleDeviceAdmission) async {
         if let blocked = releaseBlock(admission) {
+            if blocked == .cancelled, let reply = stoppedRecordedWriteReply(admission) {
+                return await respond(admission, reply.status, result: reply.result, committedWrite: reply.committedWrite)
+            }
             return await respond(admission, recordedWriteRefusal(admission, blocked) ?? blocked)
         }
         let service = engine.service
@@ -1125,10 +1163,14 @@ enum AppleDeviceResults {
     static let identifierMax = 255
 
     static func time(_ date: Date) -> AppleDeviceJSON {
+        let millis = (date.timeIntervalSince1970 * 1_000).rounded()
+        let rounded = Date(timeIntervalSince1970: millis / 1_000)
         let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
         formatter.timeZone = .current
-        return .string(formatter.string(from: date))
+        formatter.formatOptions = millis.truncatingRemainder(dividingBy: 1_000) == 0
+            ? [.withInternetDateTime]
+            : [.withInternetDateTime, .withFractionalSeconds]
+        return .string(formatter.string(from: rounded))
     }
 
     static func due(_ due: AppleReminderDue) -> AppleDeviceJSON {
@@ -1257,13 +1299,14 @@ enum AppleDeviceResults {
     /// (`confirmed`). Nil for a read.
     static func saved(_ item: AppleSavedItem, args: AppleDeviceArgs, target: AppleWriteTarget,
                       confirmed: Bool) -> AppleDeviceJSON? {
+        guard let id = wireIdentifier(item.id) else { return nil }
         let fallback = args.operation == .calendarCreate ? "Calendar" : "Reminders"
         let destination = AppleDeviceJSON.object([
             "name": .string(listName(item.destinationName.isEmpty ? target.name : item.destinationName,
                                      fallback: fallback)),
             "verified_personal": .bool(target.verifiedPersonal)
         ])
-        var object: [String: AppleDeviceJSON] = ["id": .string(item.id), "destination": destination,
+        var object: [String: AppleDeviceJSON] = ["id": .string(id), "destination": destination,
                                                  "confirmed": .bool(confirmed)]
         switch args {
         case let .calendarCreate(value):
