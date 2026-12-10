@@ -122,6 +122,36 @@ final class AppPanelPagesTests: XCTestCase {
         XCTAssertTrue(AppPanelPagesPolicy.pages(noLaunch, app: try app()).allSatisfy { !$0.opens })
     }
 
+    /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: a chat route (composer `+`, chip, Bot
+    /// API route button, notice) opens in the panel's browser sheet behind the
+    /// composer route's gate; every gate fails closed.
+    func testChatRouteGateMatchesTheComposerRouteAndFailsClosed() throws {
+        let composerRoutes = moonRoutes + [route("birth_intake", "Intake", placements: #"["composer"]"#),
+                                           route("about", "About", session: "none"),
+                                           route("pricing", "Pricing", placements: #"["composer"]"#)]
+        let value = try workspace(routes: composerRoutes)
+        let linked = try app()
+        // A declared session route opens, menu page or not.
+        XCTAssertTrue(AppPanelPagesPolicy.opensChatRoute("readings", workspace: value, app: linked))
+        XCTAssertTrue(AppPanelPagesPolicy.opensChatRoute("birth_intake", workspace: value, app: linked))
+        // No manifest, another version, an undeclared route.
+        XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("readings", workspace: nil, app: linked))
+        let stale = try workspace(routes: composerRoutes, version: "00000000-0000-4000-8000-000000000bad")
+        XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("readings", workspace: stale, app: linked))
+        XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("nope", workspace: value, app: linked))
+        // No session, the purchase route, a commerce route.
+        XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("about", workspace: value, app: linked))
+        XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("top-up", workspace: value, app: linked))
+        XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("pricing", workspace: value, app: linked))
+        // Consent not accepted, account not linked.
+        XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("readings", workspace: value, app: try app(consent: "required")))
+        XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("readings", workspace: value, app: try app(link: "unlinked")))
+        // A manifest without a launch (whose routes then declare no session).
+        let noLaunch = try workspace(routes: composerRoutes.map { $0.replacingOccurrences(of: "required", with: "none") },
+                                     launch: "null")
+        XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("readings", workspace: noLaunch, app: linked))
+    }
+
     private func declared(_ ids: [String], defaultPage: String?) -> String {
         let pages = ids.map { #"{"route_id":"\#($0)","glyph":"book"}"# }.joined(separator: ",")
         let fallback = defaultPage.map { #","default_page":"\#($0)""# } ?? ""

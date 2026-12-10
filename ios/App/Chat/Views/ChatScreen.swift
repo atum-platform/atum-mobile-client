@@ -60,9 +60,9 @@ struct ChatScreen: View {
     /// A tapped `#atum-board/…` link: Team space → that company → Board (and card).
     var onOpenCompanyBoard: @MainActor (CompanyBoardLinkTarget) -> Void = { _ in }
     var onBeginAppBotSetup: @MainActor @Sendable (AppBotPresentation, AppBotSetupNotice?) -> Bool = { _, _ in false }
-    var onOpenAppBotRoute: @MainActor @Sendable (AppBotPresentation, String) -> Bool = { _, _ in false }
-    var onOpenAppBotRouteWithStartParam:
-        @MainActor @Sendable (AppBotPresentation, String, String?) -> Bool = { _, _, _ in false }
+    /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: a chat route's page sheet request
+    /// (`LiveAppModel.appRoutePage`), or nil when it cannot open here.
+    var onOpenAppBotPage: @MainActor (AppBotPresentation, String, String?) -> AppBotPageRequest? = { _, _, _ in nil }
     var onOpenAppBotTerms: @MainActor @Sendable (URL) -> Void = { _ in }
     var appOnboardingPresented = false
     var mediaAccess = ChatMediaAccess()
@@ -418,7 +418,16 @@ struct ChatScreen: View {
             }
             .onChange(of: panelScope) { old, new in
                 // A panel never outlives its chat or its account.
-                if !ChatPanelPolicy.staysOpen(from: old, to: new) { infoPresented = false }
+                if !ChatPanelPolicy.staysOpen(from: old, to: new) {
+                    infoPresented = false
+                    appBotPresenter.pageRequest = nil
+                }
+            }
+            // REQ-APP-PAGE-UNIFIED-LAUNCH-01: a page opened from the chat is
+            // the side panel's browser sheet (`ChatPanelHost.appPageSheet`):
+            // presented at once on the app's look, with the `⋯` pages.
+            .atumSheet(item: $appBotPresenter.pageRequest) { request in
+                appPageSheet(request)
             }
             .atumSheet(item: $appBotPresenter.continueRequest) { request in
                 ContinueOnMacSheet(request: request, design: design) {
@@ -443,8 +452,7 @@ struct ChatScreen: View {
             .onAppear {
                 appBotPresenter.openApp = onOpenAppBot
                 appBotPresenter.beginSetup = onBeginAppBotSetup
-                appBotPresenter.openRoute = onOpenAppBotRoute
-                appBotPresenter.openRouteWithStartParam = onOpenAppBotRouteWithStartParam
+                appBotPresenter.routePage = onOpenAppBotPage
                 appBotPresenter.openTerms = onOpenAppBotTerms
                 // "Reply in thread" only where the room has threads, and never in one.
                 updateThreadAction()
@@ -773,6 +781,32 @@ struct ChatScreen: View {
     private func refreshToday() {
         let now = Calendar.current.startOfDay(for: Date())
         if now != today { today = now }
+    }
+
+    /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: the same sheet, launch and look scope
+    /// the side panel gives its pages, so the app's page base is the ground
+    /// from the first frame while the signed launch mints.
+    private func appPageSheet(_ request: AppBotPageRequest) -> some View {
+        AppContentBrowser(
+            design: design,
+            launch: AppContentLaunch(
+                routeID: request.routeID,
+                pages: ChatPanelHost.launchPages(request.actions.current(false), locale: design.locale),
+                accessibilityPrefix: "chat.app.page",
+                mint: request.actions.launch,
+                authority: request.actions.authority,
+                startParam: request.startParam
+            ),
+            isPresented: appBotPresenter.pageRequest?.id == request.id,
+            close: { appBotPresenter.pageRequest = nil }
+        )
+        .presentationDetents([.large])
+        // The panel's look scope (tone, accent, `\.lookPanelPage`) for the
+        // target app, read for the window's appearance. The browser paints
+        // the page base over the whole sheet, so the panel art behind it is
+        // never materialized.
+        .modifier(AppPanelLookScope(design: design, look: request.look(LookAppearance(scheme)),
+                                    materialize: nil))
     }
 
     private func dismissPresentations() {

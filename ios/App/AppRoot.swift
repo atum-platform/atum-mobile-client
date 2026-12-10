@@ -1002,8 +1002,9 @@ struct AppRoot: View {
                 get: { model.appContentPage },
                 set: { if $0 == nil { model.dismissAppContent() } }
             )) { page in
-                // REL-B4: a third-party app's own page, in the browser that never
-                // reaches a checkout (`LinkPolicy.appContentDecision`).
+                // REL-B4: a third-party app's own terms page, in the browser that
+                // never reaches a checkout (`LinkPolicy.appContentDecision`). App
+                // routes open in the chat's page sheet (`ChatScreen.appPageSheet`).
                 AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
                     .ignoresSafeArea()
             }
@@ -1095,13 +1096,6 @@ struct AppRoot: View {
                    isPresented: $statusSignOutError) {
                 Button(design.text("src.matrix.chat-copy.copies.retry")) { beginStatusSignOut() }
                 Button(design.text("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
-            }
-            .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
-                   isPresented: Binding(get: { model.appRouteFailed },
-                                        set: { if !$0 { model.dismissAppRouteFailure() } })) {
-                Button(design.text("src.matrix.chat-copy.copies.dismiss"), role: .cancel) {
-                    model.dismissAppRouteFailure()
-                }
             }
             .onChange(of: model.appOnboardingReadyRoomID) { _, roomID in
                 guard roomID != nil, let canonical = model.consumeAppOnboardingReadyRoom() else { return }
@@ -2204,8 +2198,7 @@ private struct LiveChatHost: View {
                     }
                 },
                 onBeginAppBotSetup: model.beginAppOnboarding,
-                onOpenAppBotRoute: model.openAppRoute,
-                onOpenAppBotRouteWithStartParam: { model.openAppRoute($0, routeID: $1, startParam: $2) },
+                onOpenAppBotPage: { model.appRoutePage($0, routeID: $1, startParam: $2) },
                 onOpenAppBotTerms: model.openAppTerms,
                 appOnboardingPresented: model.appOnboarding != nil,
                 mediaAccess: .live { [model] in model },

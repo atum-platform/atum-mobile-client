@@ -865,3 +865,47 @@ final class AppContentContainerReuseTests: XCTestCase {
         XCTAssertEqual(floor.barrier, [1])
     }
 }
+
+/// REQ-APP-PAGE-UNIFIED-LAUNCH-01: a Bot API route button's `start_param`
+/// rides the opening route's launches (first and Retry) and never a `⋯`
+/// switch, nor the opening route again after one.
+final class AppContentStartParamScopeTests: XCTestCase {
+    private let minted = URL(string: "https://app.example.test/atum/launch/panel?code=one-time")!
+
+    func testStartParamRidesTheOpeningRouteAndItsRetry() throws {
+        let scope = AppContentStartParamScope(startParam: "reading_42")
+        let first = try XCTUnwrap(scope.target(for: minted))
+        XCTAssertEqual(first.absoluteString, minted.absoluteString + "#atum_start_param=reading_42")
+        // Retry re-mints the same route (`relaunch()` with no new route).
+        let retried = try XCTUnwrap(scope.target(for: URL(string: "https://app.example.test/atum/launch/panel?code=two")!))
+        XCTAssertEqual(retried.fragment, "atum_start_param=reading_42")
+        // A no-op "switch" to the same route keeps it.
+        var same = scope
+        same.noteRouteSwitch(from: "readings", to: "readings")
+        XCTAssertEqual(same.startParam, "reading_42")
+    }
+
+    func testRouteSwitchDropsTheStartParamForGood() throws {
+        var scope = AppContentStartParamScope(startParam: "reading_42")
+        scope.noteRouteSwitch(from: "readings", to: "library")
+        XCTAssertNil(scope.startParam)
+        XCTAssertEqual(scope.target(for: minted), minted, "the switched-to route loads its bare signed launch")
+        // Switching back to the opening route does not resurrect it.
+        scope.noteRouteSwitch(from: "library", to: "readings")
+        XCTAssertNil(scope.startParam)
+        XCTAssertNil(try XCTUnwrap(scope.target(for: minted)).fragment)
+    }
+
+    func testWithoutStartParamTheMintedURLIsLoadedUnchanged() {
+        XCTAssertEqual(AppContentStartParamScope(startParam: nil).target(for: minted), minted)
+    }
+
+    func testUnappliableStartParamFailsTheMintClosed() {
+        // A malformed parameter, or a launch URL that already has a fragment or
+        // is not https, never loads (`BotAPIRichMessage.launchURL`).
+        XCTAssertNil(AppContentStartParamScope(startParam: "bad param!").target(for: minted))
+        let scope = AppContentStartParamScope(startParam: "ok")
+        XCTAssertNil(scope.target(for: URL(string: "https://app.example.test/launch#x")!))
+        XCTAssertNil(scope.target(for: URL(string: "http://app.example.test/launch")!))
+    }
+}

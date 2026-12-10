@@ -192,21 +192,53 @@ struct AppBotContinueRequest: Identifiable, Equatable, Sendable {
     var id: String { app.appID + ":" + String(describing: kind) }
 }
 
+/// REQ-APP-PAGE-UNIFIED-LAUNCH-01: one app page opened from the chat (the
+/// composer's `+`, a chip, a Bot API route button, a notice). It opens in the
+/// same browser sheet as the side panel's pages (`AppContentBrowser(design:launch:)`,
+/// presented at once, minting the signed launch itself) on the target app's
+/// panel look, with the panel's own page actions (`LiveAppModel.appRoutePage`).
+struct AppBotPageRequest: Identifiable {
+    let id = UUID()
+    let routeID: String
+    /// A Bot API route button's `start_param`: `routeID`'s launches only.
+    let startParam: String?
+    /// The app's pages, launches and container authority, as the panel has them.
+    let actions: AppPanelActions
+    /// The target app's panel look for the window's appearance.
+    let look: @MainActor (LookAppearance) -> ResolvedAppPanelLook?
+}
+
 @MainActor
 @Observable
 final class AppBotPresenter {
     var continueRequest: AppBotContinueRequest?
+    /// The chat's open app page sheet.
+    var pageRequest: AppBotPageRequest?
     @ObservationIgnored var openApp: @MainActor @Sendable (String) -> Void = { _ in }
     @ObservationIgnored var beginSetup: @MainActor @Sendable (AppBotPresentation, AppBotSetupNotice?) -> Bool = { _, _ in false }
-    @ObservationIgnored var openRoute: @MainActor @Sendable (AppBotPresentation, String) -> Bool = { _, _ in false }
+    /// The model's gate for a chat route: the sheet's request, or nil when the
+    /// route cannot open here (the caller then hands off or falls back).
+    @ObservationIgnored var routePage:
+        @MainActor (AppBotPresentation, String, String?) -> AppBotPageRequest? = { _, _, _ in nil }
+    @ObservationIgnored var openTerms: @MainActor @Sendable (URL) -> Void = { _ in }
+    var covers: Bool { continueRequest != nil || pageRequest != nil }
+
+    func openRoute(_ app: AppBotPresentation, _ routeID: String) -> Bool {
+        openRouteWithStartParam(app, routeID, nil)
+    }
+
     /// A Bot API 1.2 route button: the route's signed launch, with its
     /// `start_param` carried as the client-side `#atum_start_param` fragment.
-    @ObservationIgnored var openRouteWithStartParam:
-        @MainActor @Sendable (AppBotPresentation, String, String?) -> Bool = { _, _, _ in false }
-    @ObservationIgnored var openTerms: @MainActor @Sendable (URL) -> Void = { _ in }
-    var covers: Bool { continueRequest != nil }
+    func openRouteWithStartParam(_ app: AppBotPresentation, _ routeID: String, _ startParam: String?) -> Bool {
+        guard let request = routePage(app, routeID, startParam) else { return false }
+        pageRequest = request
+        return true
+    }
 
-    func dismissAll() { continueRequest = nil }
+    func dismissAll() {
+        continueRequest = nil
+        pageRequest = nil
+    }
 }
 
 extension EnvironmentValues {
