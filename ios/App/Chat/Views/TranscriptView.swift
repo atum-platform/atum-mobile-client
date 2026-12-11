@@ -761,17 +761,19 @@ struct TranscriptView: View {
                             viewport: viewport, scratch: scratch)
     }
 
-    /// Show less on a long message whose top has scrolled out of view: the
-    /// fold would leave the reader below it, so its top comes back into view
-    /// (Telegram does the same). While following, the bottom stays pinned and
-    /// the folded message is already in view.
+    /// Show less on a long message: the fold would leave the reader below
+    /// it, so the folded message's end (its fade and the Show more / time
+    /// row the reader just tapped) comes back to the bottom of the view.
+    /// A folded body is about 1.75 screens tall (`MessageFold.rule`), so
+    /// bringing its top into view, as before 2026-12-11, put that footer a
+    /// screen below the view. While following, the bottom stays pinned and
+    /// the rows under the message keep the footer where it was.
     private static func rowFolded(_ rowID: String, store: LiveConversationStore,
                                   viewport: TranscriptViewportState, scratch: TranscriptScratch) {
-        guard !store.follow.isFollowing, let minY = scratch.positions.minY[rowID],
-              minY < scratch.geometry.distanceFromTop else { return }
+        guard !store.follow.isFollowing, scratch.positions.minY[rowID] != nil else { return }
         scratch.anchor = nil
         scratch.pendingHold = nil
-        withAnimation(.smooth(duration: 0.3)) { viewport.scroll.command { $0.scrollTo(id: rowID, anchor: .top) } }
+        withAnimation(.smooth(duration: 0.3)) { viewport.scroll.command { $0.scrollTo(id: rowID, anchor: .bottom) } }
     }
 
     /// A long message folds once it is final (owner, 2026-11-12), unless

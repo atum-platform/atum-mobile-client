@@ -189,3 +189,50 @@ are attached to the hand-off report.
 - Run the UI tests on the build host: `TranscriptKeyboardAndFoldUITests` (it
   asserts the toggle is still ≥ 44 pt and that Show more leaves the body's top
   in place), U2, and G-scroll check 8.
+
+## Review round 1 (Sol R1 on `8b7c59ce`: HOLD, two P1s) — fixes
+
+1. **Show less scrolled past the folded footer.** `TranscriptView.rowFolded`
+   brought the folded message's *top* into view. That was fine for a 12-line
+   fold, but a folded body is now about 1.75 screens tall, so the fade and the
+   Show more / time row landed about a screen below the view, which breaks
+   `TranscriptKeyboardAndFoldUITests` ("the folded answer is out of view").
+   - **Fix:** in a detached chat, Show less now scrolls the row's *bottom* into
+     view (`scrollTo(id:anchor: .bottom)`, still through
+     `viewport.scroll.command`, `ScrollCommandSlot`). The fade and the toggle
+     the reader just tapped stay on screen.
+   - While following, nothing changes: the bottom stays pinned and the rows
+     under the message keep the footer in place.
+   - The old "only if its top is above the view" guard was dropped. With a
+     2.25-screen expanded body that was always true whenever the toggle was
+     tappable.
+2. **Footer overlap at accessibility text sizes.** In a narrow bubble, Show
+   more and the time no longer fit on one baseline.
+   - **Fix:** `BubbleCornerLayout.accessoryRow` checks the side-by-side width
+     against the bubble's widest width. When it does not fit, the two stack:
+     Show more on its own row at the leading edge, and the time under it at the
+     trailing edge, as before 2026-12-11.
+   - The fallback lives in the layout that already measures both parts, rather
+     than in a `ViewThatFits` wrapper, which would measure the bubble twice.
+   - The native `Button` and its 44 pt frame are unchanged.
+- **P2 (b), done.** `ChatViewsOptimizationTests.testAFoldedBubbleTakesTheSameWidthAsTheOpenOne`
+  sizes the real `BubbleStack` and `messageFold` with `UIHostingController`.
+  At widths from 240 to 330 pt, the folded and open bubbles take the same
+  width. This is a regression test at the width-proposal level; it runs with
+  the AppTests on the build host.
+- **P2 (a), deferred.** `UIWindow.bounds` is read without a SwiftUI dependency,
+  so an iPad height-only resize can leave the fold threshold stale until the
+  row re-renders for another reason. The cache key includes the threshold, so
+  the next render measures correctly. This is rare and harmless (only the fold
+  point is off), so it is left as a backlog item.
+
+**R1 verification**
+- The updated `BubbleCornerLayout`, toggle and fold typecheck clean under
+  Swift 6 against the iOS 26 Simulator SDK.
+- The macOS `ImageRenderer` harness shows:
+  - at accessibility-sized fonts in a 260 pt bubble, the footer stacks with no
+    overlap;
+  - at normal size in the same bubble, it stays on one row;
+  - the no-reflow pixel check still finds 0 bytes differing by more than 2/255
+    above the fold.
+- `xcodebuild` / AppTests run on the Mac mini (coordinator).

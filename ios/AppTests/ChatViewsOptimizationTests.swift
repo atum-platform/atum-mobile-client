@@ -92,6 +92,31 @@ final class ChatViewsOptimizationTests: XCTestCase {
         XCTAssertEqual(positions.readingAnchor(geometry)?.id, "fourth")
     }
 
+    /// Show more must not reflow what was read (owner, 2026-12-11): a
+    /// foldable bubble's stack is offered, and takes, the same width folded
+    /// as open, so its text wraps the same. The one-space trim used to give
+    /// a folded body (a fixed-height clip, which "keeps its height" at any
+    /// width) a narrower width than the open one.
+    func testAFoldedBubbleTakesTheSameWidthAsTheOpenOne() {
+        let text = (1...400).map { index in
+            "Dòng \(index): kế hoạch tuần tới gồm các cuộc họp quan trọng và việc cần chuẩn bị."
+        }.joined(separator: " ")
+        func bubble(folded: Bool) -> some View {
+            BubbleStack(tightens: MessageFold.tightensBubble(showsToggle: true)) {
+                Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
+                    .messageFold(folded, size: .large)
+                    .padding(.horizontal, 14)
+            }
+        }
+        for width in stride(from: 240.0, through: 330.0, by: 9.0) {
+            let offered = CGSize(width: width, height: .greatestFiniteMagnitude)
+            let folded = UIHostingController(rootView: bubble(folded: true)).sizeThatFits(in: offered)
+            let open = UIHostingController(rootView: bubble(folded: false)).sizeThatFits(in: offered)
+            XCTAssertEqual(folded.width, open.width, accuracy: 0.01, "folded and open widths differ at \(width)")
+            XCTAssertLessThan(folded.height, open.height, "the fold hides nothing at \(width)")
+        }
+    }
+
     func testMessageFoldMeasureUncacheableCallDoesNotPoisonSubsequentCachedResult() {
         let id = "b5-uncacheable-\(UUID().uuidString)"
         let body = (1...160).map { "Long paragraph \($0) for fold threshold." }.joined(separator: "\n\n")

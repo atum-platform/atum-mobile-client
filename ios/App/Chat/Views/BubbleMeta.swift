@@ -237,7 +237,8 @@ struct BubbleCornerAccessory: LayoutValueKey {
 /// A part marked `BubbleCornerAccessory` (the fold's toggle) puts the corner
 /// on its own row and sits on that row too, at `accessoryInset` from the
 /// leading edge, baseline to baseline with the time: one row for both, not
-/// a row each. With no corner to draw it has the row to itself.
+/// a row each. With no corner to draw it has the row to itself; when the
+/// two do not fit side by side (accessibility text sizes) they stack.
 struct BubbleCornerLayout: Layout {
     var placement: BubbleCornerPlacement
     /// The content's own padding at the bottom, which a corner on its own
@@ -352,27 +353,42 @@ struct BubbleCornerLayout: Layout {
     }
 
     /// The accessory at the leading edge and the corner at the trailing one,
-    /// on one row under the content, their text baselines level. The row is
-    /// as tall as the taller of the two needs.
+    /// on one row under the content, their text baselines level; the row is
+    /// as tall as the taller of the two needs. When both do not fit side by
+    /// side in the widest bubble (the accessibility text sizes in a narrow
+    /// bubble), they stack: the accessory on its own row, the corner under
+    /// it at the trailing edge, as the footer was before 2026-12-11.
     private func accessoryRow(_ limit: CGFloat?, whole: CGSize, accessory: LayoutSubview,
                               meta: LayoutSubview?) -> Frame {
         let accessorySize = accessory.sizeThatFits(.unspecified)
         let metaSize = meta?.sizeThatFits(.unspecified) ?? .zero
+        let finite = limit.flatMap { $0.isFinite ? $0 : nil }
+        let y = max(whole.height - contentBottom, 0)
         let accessoryLine = accessory.dimensions(in: ProposedViewSize(accessorySize))[VerticalAlignment.firstTextBaseline]
         let metaLine = meta?.dimensions(in: ProposedViewSize(metaSize))[VerticalAlignment.firstTextBaseline] ?? accessoryLine
-        let line = max(accessoryLine, metaLine)
-        let y = max(whole.height - contentBottom, 0)
-        let accessoryY = y + line - accessoryLine
-        let metaY = y + line - metaLine
-        let rowBottom = max(accessoryY + accessorySize.height, meta == nil ? 0 : metaY + metaSize.height)
-        let finite = limit.flatMap { $0.isFinite ? $0 : nil }
-        let needed = accessoryInset + accessorySize.width + (meta == nil ? 0 : accessoryGap + metaSize.width + edge)
+        let accessoryFrame: CGRect
+        let metaY: CGFloat
+        let bottomEdge: CGFloat
+        let needed: CGFloat
+        let sideBySide = accessoryInset + accessorySize.width + (meta == nil ? 0 : accessoryGap + metaSize.width + edge)
+        if sideBySide <= max(whole.width, finite ?? .infinity) {
+            let line = max(accessoryLine, metaLine)
+            accessoryFrame = CGRect(x: accessoryInset, y: y + line - accessoryLine,
+                                    width: accessorySize.width, height: accessorySize.height)
+            metaY = y + line - metaLine
+            bottomEdge = max(accessoryFrame.maxY, meta == nil ? 0 : metaY + metaSize.height)
+            needed = sideBySide
+        } else {
+            accessoryFrame = CGRect(x: accessoryInset, y: y, width: accessorySize.width, height: accessorySize.height)
+            metaY = accessoryFrame.maxY + (meta == nil ? 0 : 2)
+            bottomEdge = meta == nil ? accessoryFrame.maxY : metaY + metaSize.height
+            needed = max(accessoryInset + accessorySize.width, metaSize.width + 2 * edge)
+        }
         let width = min(max(whole.width, needed), finite ?? .infinity)
-        return Frame(size: CGSize(width: width, height: rowBottom + bottom),
+        return Frame(size: CGSize(width: width, height: bottomEdge + bottom),
                      contentSize: CGSize(width: width, height: whole.height),
                      metaFrame: CGRect(x: max(width - edge - metaSize.width, 0), y: metaY,
                                        width: metaSize.width, height: metaSize.height),
-                     accessoryFrame: CGRect(x: accessoryInset, y: accessoryY,
-                                            width: accessorySize.width, height: accessorySize.height))
+                     accessoryFrame: accessoryFrame)
     }
 }
