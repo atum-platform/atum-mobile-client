@@ -18,7 +18,7 @@ final class VoiceCaptureLiveActivityTests: XCTestCase {
             .recording: ("capture.la.recording", "capture.la.tapToSend"),
             .saving: ("capture.la.saving", nil),
             .sent: ("capture.la.sent", "capture.la.sentDetail"),
-            .savedOnPhone: ("capture.la.savedOnPhone", "capture.la.savedOnPhoneDetail"),
+            .savedOnPhone: ("capture.la.savedOnPhone", "capture.la.originalAccountDetail"),
             .sending: ("capture.la.sending", "capture.la.sendingDetail"),
             .needsAction: ("capture.la.needsAction", "capture.la.needsActionDetail"),
             .tooShort: ("capture.la.tooShort", nil),

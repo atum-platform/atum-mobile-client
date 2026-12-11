@@ -21,7 +21,7 @@ PLACEHOLDERS = {
     "la.sent": ("Sent", "Đã gửi"),
     "la.sentDetail": ("Results appear in Voice capture", "Kết quả hiện trong Voice capture"),
     "la.savedOnPhone": ("Saved on iPhone", "Đã lưu trên iPhone"),
-    "la.savedOnPhoneDetail": ("Sends when you're online", "Sẽ gửi khi có mạng"),
+    "la.originalAccountDetail": ("Open Voice capture in the original account", "Mở Ghi âm nhanh trong tài khoản ban đầu"),
     "la.sending": ("Saved · still sending", "Đã lưu · vẫn đang gửi"),
     "la.sendingDetail": ("Tap to see its status", "Chạm để xem trạng thái"),
     "la.needsAction": ("Saved · not sent", "Đã lưu · chưa gửi"),

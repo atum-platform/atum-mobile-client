@@ -107,7 +107,7 @@ struct CaptureCopy {
     var sent: String { text("la.sent") }
     var sentDetail: String { text("la.sentDetail") }
     var savedOnPhone: String { text("la.savedOnPhone") }
-    var savedOnPhoneDetail: String { text("la.savedOnPhoneDetail") }
+    var savedOnPhoneDetail: String { text("la.originalAccountDetail") }
     var tooShort: String { text("la.tooShort") }
     var micBusy: String { text("la.micBusy") }
     var failed: String { text("la.failed") }
@@ -396,12 +396,12 @@ enum CapturePendingCopy {
             "zh": "已存储在 iPhone 上",
             "zh-Hant": "已儲存在 iPhone 上",
         ],
-        "la.savedOnPhoneDetail": [
-            "en": "Sends when you’re online",
-            "vi": "Sẽ gửi khi có mạng",
-            "ja": "オンラインになると送信します",
-            "zh": "联网后会发送",
-            "zh-Hant": "連上網路後會傳送",
+        "la.originalAccountDetail": [
+            "en": "Open Voice capture in the original account",
+            "vi": "Mở Ghi âm nhanh trong tài khoản ban đầu",
+            "ja": "元のアカウントで音声キャプチャを開いてください",
+            "zh": "请在原账户中打开语音录制",
+            "zh-Hant": "請在原帳號中開啟語音錄製",
         ],
         "la.saving": [
             "en": "Saving…",

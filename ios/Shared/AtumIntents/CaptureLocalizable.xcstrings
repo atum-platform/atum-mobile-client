@@ -145,20 +145,20 @@
         }
       }
     },
-    "capture.la.savedOnPhoneDetail": {
-      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.savedOnPhoneDetail",
+    "capture.la.originalAccountDetail": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.originalAccountDetail",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sends when you're online"
+            "value": "Open Voice capture in the original account"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sẽ gửi khi có mạng"
+            "value": "Mở Ghi âm nhanh trong tài khoản ban đầu"
           }
         }
       }

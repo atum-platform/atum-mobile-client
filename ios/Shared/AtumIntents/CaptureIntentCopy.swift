@@ -11,7 +11,7 @@ enum CaptureIntentCopy {
     static let sent = LocalizedStringResource("capture.la.sent", table: "CaptureLocalizable")
     static let sentDetail = LocalizedStringResource("capture.la.sentDetail", table: "CaptureLocalizable")
     static let savedOnPhone = LocalizedStringResource("capture.la.savedOnPhone", table: "CaptureLocalizable")
-    static let savedOnPhoneDetail = LocalizedStringResource("capture.la.savedOnPhoneDetail", table: "CaptureLocalizable")
+    static let savedOnPhoneDetail = LocalizedStringResource("capture.la.originalAccountDetail", table: "CaptureLocalizable")
     static let sending = LocalizedStringResource("capture.la.sending", table: "CaptureLocalizable")
     static let sendingDetail = LocalizedStringResource("capture.la.sendingDetail", table: "CaptureLocalizable")
     static let needsAction = LocalizedStringResource("capture.la.needsAction", table: "CaptureLocalizable")

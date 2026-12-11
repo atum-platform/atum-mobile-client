@@ -11,3 +11,4 @@
 - Details and verification: `docs/implementation/2026-12-11-capture-recording-status.md`.
 - Open: new copy pending Neon lock; full app build and AppTests/WidgetsTests run by the
   coordinator.
+- Assembled for 1.0.18. Account-switch completion directs the person to Voice capture in the original account. Its dedicated localization key avoids older catalog text that inferred connectivity.
