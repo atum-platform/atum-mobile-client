@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "id": "2f6d1c1e-7a41-4c1b-9f0e-5b2a8d3c4e06",
+  "status": "ok",
+  "result": {
+    "contacts": [
+      {
+        "name": "Linh Tran",
+        "organization": "Lotus Lane Studio",
+        "phones": [
+          {
+            "label": "mobile",
+            "value": "+1 202 555 0143"
+          }
+        ],
+        "emails": [
+          {
+            "label": "work",
+            "value": "linh.tran@lotus-lane.example"
+          }
+        ]
+      }
+    ],
+    "picked": false
+  }
+}

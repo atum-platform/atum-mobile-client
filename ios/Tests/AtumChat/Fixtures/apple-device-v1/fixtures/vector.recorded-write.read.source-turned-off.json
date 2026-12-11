@@ -1,0 +1,8 @@
+{
+  "facts": {
+    "gate_status": "source_off",
+    "kind": "read",
+    "record": "absent"
+  },
+  "status": "source_off"
+}

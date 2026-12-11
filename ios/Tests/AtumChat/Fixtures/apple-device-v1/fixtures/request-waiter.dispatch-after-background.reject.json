@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "awaiting_hint",
+      "to": "not_dispatched",
+      "event": "presence_background"
+    },
+    {
+      "from": "not_dispatched",
+      "to": "dispatched",
+      "event": "fresh_hint"
+    }
+  ]
+}

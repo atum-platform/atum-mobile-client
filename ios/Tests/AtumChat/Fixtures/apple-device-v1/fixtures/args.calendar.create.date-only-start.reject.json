@@ -1,0 +1,9 @@
+{
+  "title": "Dentist check-up",
+  "start": "2026-12-15",
+  "end": "2026-12-15T14:45:00+07:00",
+  "all_day": false,
+  "location": "22 Ly Thuong Kiet",
+  "notes": "Bring the insurance card.",
+  "external_content_read_in_turn": false
+}

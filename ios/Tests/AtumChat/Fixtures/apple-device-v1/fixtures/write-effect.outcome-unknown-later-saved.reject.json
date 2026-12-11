@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "pending",
+      "to": "outcome_unknown",
+      "event": "launch_found_pending"
+    },
+    {
+      "from": "outcome_unknown",
+      "to": "done",
+      "event": "saved"
+    }
+  ]
+}

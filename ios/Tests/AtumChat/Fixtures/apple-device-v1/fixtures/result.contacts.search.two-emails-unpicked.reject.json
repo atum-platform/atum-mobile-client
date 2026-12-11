@@ -1,0 +1,17 @@
+{
+  "contacts": [
+    {
+      "name": "Linh Tran",
+      "phones": [],
+      "emails": [
+        {
+          "value": "linh.tran@lotus-lane.example"
+        },
+        {
+          "value": "linh@riverside.example"
+        }
+      ]
+    }
+  ],
+  "picked": false
+}

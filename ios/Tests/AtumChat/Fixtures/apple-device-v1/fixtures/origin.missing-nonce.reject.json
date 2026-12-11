@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "room_id": "!hN4wQpZrT8sLm2VxYc:atum.example",
+  "event_id": "$b7Qm1xT9cVe2LkR8sWz4YpA6nUdJ3hGfO5iKtBr0EwM",
+  "device_id": "PHONEDEVICEA",
+  "apple_capable": true,
+  "apple": [
+    "calendar",
+    "reminders",
+    "contacts"
+  ],
+  "fg": true
+}

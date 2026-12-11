@@ -440,6 +440,10 @@ final class LiveMatrixSession {
     private var roomEntries: RoomListEntriesWithDynamicAdaptersResult?
     private var roomEntriesController: RoomListDynamicEntriesController?
     private var roomEntriesStream: TaskHandle?
+    /// REQ-APPLE-INTEGRATIONS-01: the account's Apple engine (nil while
+    /// `AppleSourcesFeatureFlag` is off) and this epoch's to-device bridge.
+    @ObservationIgnored var appleSources: AppleSourcesEngine?
+    @ObservationIgnored private var appleBridge: AppleDeviceBridge?
     private var roomListener: LiveMatrixRoomListListener?
     @ObservationIgnored private var rosterIgnoredUsers: TypingIgnoredUsers?
     @ObservationIgnored private var rosterPreviews = RosterPreview()
@@ -2210,6 +2214,8 @@ final class LiveMatrixSession {
         if let retained = roomListener?.deactivate() { rosterPreviews = retained }
         rosterSubscriptionTask?.cancel()
         appliedRoomSubscriptions.removeAll()
+        appleBridge?.stop()
+        appleBridge = nil
         return sessionEpoch
     }
 
@@ -2318,10 +2324,31 @@ final class LiveMatrixSession {
                 await service.stop()
                 return
             }
+            startAppleBridge(sessionEpoch: expectedEpoch)
             onSessionReady?()
         } catch {
             await failSessionStart(after: error, expectedSessionEpoch: expectedEpoch)
         }
+    }
+
+    /// REQ-APPLE-INTEGRATIONS-01: one bridge per session epoch, default off.
+    private func startAppleBridge(sessionEpoch expectedEpoch: UInt64) {
+        appleBridge?.stop()
+        appleBridge = nil
+        guard AppleSourcesFeatureFlag.isEnabled, let engine = appleSources else { return }
+        let sessionRuntime = runtime
+        let bridge = AppleDeviceBridge(
+            transport: MatrixSDKAppleToDeviceTransport(client: sessionRuntime.client), engine: engine,
+            sessionIsCurrent: { [weak self] in
+                self?.sessionEpoch == expectedEpoch && (try? sessionRuntime.requireCurrent()) != nil
+            },
+            roomProof: { [weak self] roomID, assistantID in
+                guard let self, self.sessionEpoch == expectedEpoch, let room = try? self.room(id: roomID) else { return false }
+                return (try? await self.requireVoiceNoteAssistantRoom(room, assistantID: assistantID)) == true
+            })
+        appleBridge = bridge
+        VoiceNoteMatrixSend.onRawSendCompleted = { [weak bridge] in bridge?.recordOwnVoiceOrRawSend(roomID: $0, eventID: $1) }
+        Task { @MainActor in await bridge.start() }
     }
 
     private func failSessionStart(after error: any Error,
@@ -2344,6 +2371,8 @@ final class LiveMatrixSession {
         roomEntriesStream?.cancel()
         roomLoadingStream?.cancel()
         roomListStateStream?.cancel()
+        appleBridge?.stop()
+        appleBridge = nil
         roomEntriesStream = nil
         roomLoadingStream = nil
         roomListStateStream = nil

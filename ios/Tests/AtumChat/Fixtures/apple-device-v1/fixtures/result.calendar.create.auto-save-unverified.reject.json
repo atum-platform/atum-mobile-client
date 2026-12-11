@@ -1,0 +1,16 @@
+{
+  "id": "4C3B2A19-0F8E-4D7C-B6A5-94837261F0E1:5D6E7F80-91A2-4B3C-8D4E-5F60718293A4",
+  "saved": {
+    "title": "Dentist check-up",
+    "start": "2026-12-15T07:00:00Z",
+    "end": "2026-12-15T07:45:00Z",
+    "all_day": false,
+    "location": "22 Ly Thuong Kiet",
+    "notes": "Bring the insurance card."
+  },
+  "destination": {
+    "name": "Home",
+    "verified_personal": false
+  },
+  "confirmed": false
+}

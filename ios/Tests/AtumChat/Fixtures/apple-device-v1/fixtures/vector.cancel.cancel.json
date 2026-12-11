@@ -1,0 +1,13 @@
+{
+  "facts": {
+    "encrypted": true,
+    "sender_in_own_assistants": true,
+    "sender_device_present": true,
+    "shield_strict": "none",
+    "sender_matches_pending": true,
+    "device_matches_pending": true,
+    "parses": true,
+    "id_matches_pending": true
+  },
+  "verdict": "cancel"
+}

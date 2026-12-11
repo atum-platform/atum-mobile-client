@@ -1,0 +1,14 @@
+{
+  "id": "E7091B34-5F61-43A4-8EDF-4251607F8E9D",
+  "saved": {
+    "title": "Pay the electricity bill",
+    "due": "2026-12-20",
+    "notes": "Customer code 0042.",
+    "repeat": "monthly"
+  },
+  "destination": {
+    "name": "On My iPhone",
+    "verified_personal": true
+  },
+  "confirmed": false
+}

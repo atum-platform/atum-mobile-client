@@ -1,0 +1,15 @@
+{
+  "contacts": [
+    {
+      "name": "Linh Pham",
+      "phones": [],
+      "emails": [
+        {
+          "label": "home",
+          "value": "linh.pham@riverside.example"
+        }
+      ]
+    }
+  ],
+  "picked": true
+}

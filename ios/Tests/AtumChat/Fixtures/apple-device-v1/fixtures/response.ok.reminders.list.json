@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "id": "2f6d1c1e-7a41-4c1b-9f0e-5b2a8d3c4e03",
+  "effect_id": "9a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c03",
+  "status": "ok",
+  "result": {
+    "reminders": [
+      {
+        "id": "A3C5E7F9-1B2D-4F60-8A9C-0E1D2C3B4A59",
+        "title": "Buy jasmine rice",
+        "list": "Groceries",
+        "due": "2026-12-11T18:00:00+07:00",
+        "notes": "The five-kilo bag."
+      },
+      {
+        "id": "B4D6F801-2C3E-4071-9BAD-1F2E3D4C5B6A",
+        "title": "Gia hạn hộ chiếu",
+        "list": "Giấy tờ",
+        "due": "2026-12-14"
+      },
+      {
+        "id": "C5E70912-3D4F-4182-ACBE-203F4E5D6C7B",
+        "title": "Water the fig tree",
+        "list": "Home"
+      }
+    ],
+    "more": true
+  }
+}

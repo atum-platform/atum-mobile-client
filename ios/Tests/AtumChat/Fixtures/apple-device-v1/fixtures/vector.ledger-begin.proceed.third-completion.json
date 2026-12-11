@@ -1,0 +1,9 @@
+{
+  "facts": {
+    "record": "absent",
+    "completion": true,
+    "completions_begun_for_owner_event": 2,
+    "ledger_full": false
+  },
+  "begin": "proceed"
+}

@@ -1,0 +1,9 @@
+{
+  "facts": {
+    "gate_status": "limit_reached",
+    "kind": "write",
+    "record": "done",
+    "same_write": true
+  },
+  "status": "outcome_unknown"
+}

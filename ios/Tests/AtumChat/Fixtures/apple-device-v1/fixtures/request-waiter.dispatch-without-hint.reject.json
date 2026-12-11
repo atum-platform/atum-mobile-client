@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "dispatched",
+      "to": "answered",
+      "event": "response"
+    }
+  ]
+}

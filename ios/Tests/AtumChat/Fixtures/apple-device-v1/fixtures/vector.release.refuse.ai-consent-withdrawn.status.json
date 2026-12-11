@@ -1,0 +1,10 @@
+{
+  "facts": {
+    "holding": "result",
+    "ai_consent": false,
+    "source": "none",
+    "source_state": "ready"
+  },
+  "verdict": "refuse",
+  "status": "source_off"
+}

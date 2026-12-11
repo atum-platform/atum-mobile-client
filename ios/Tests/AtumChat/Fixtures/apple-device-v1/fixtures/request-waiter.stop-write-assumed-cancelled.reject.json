@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "from": "awaiting_hint",
+      "to": "dispatched",
+      "event": "fresh_hint"
+    },
+    {
+      "from": "dispatched",
+      "to": "cancelling",
+      "event": "stop_write"
+    },
+    {
+      "from": "cancelling",
+      "to": "stopped",
+      "event": "assume_cancelled"
+    }
+  ]
+}

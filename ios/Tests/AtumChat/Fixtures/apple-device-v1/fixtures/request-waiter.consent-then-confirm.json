@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "from": "awaiting_hint",
+      "to": "dispatched",
+      "event": "fresh_hint"
+    },
+    {
+      "from": "dispatched",
+      "to": "prompting",
+      "event": "progress"
+    },
+    {
+      "from": "prompting",
+      "to": "prompting",
+      "event": "progress"
+    },
+    {
+      "from": "prompting",
+      "to": "answered",
+      "event": "response"
+    }
+  ]
+}

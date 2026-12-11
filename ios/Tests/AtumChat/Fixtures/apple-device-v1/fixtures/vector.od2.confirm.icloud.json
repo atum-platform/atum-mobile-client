@@ -1,0 +1,13 @@
+{
+  "facts": {
+    "kind": "create",
+    "live_owner_turn": true,
+    "external_content_read_in_turn": false,
+    "destination": {
+      "type": "caldav",
+      "subscribed": false
+    }
+  },
+  "decision": "confirm_required",
+  "reason": "destination_unverified"
+}
