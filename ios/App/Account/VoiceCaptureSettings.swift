@@ -730,7 +730,6 @@ struct VoiceCaptureSettingsRow: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     static func value(_ summary: VoiceCaptureSettingsState.Summary, copy: CaptureCopy) -> String {
         switch summary {
@@ -745,31 +744,44 @@ struct VoiceCaptureSettingsRow: View {
     }
 
     var body: some View {
+        Button(action: action) {
+            VoiceCaptureRowLabel(design: design, summary: summary, drawsChevron: true)
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(AtumVisualSystem(design: design).kitColor(.surface, scheme: scheme))
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+struct VoiceCaptureRowLabel: View {
+    let design: LiveDesign
+    let summary: VoiceCaptureSettingsState.Summary
+    let drawsChevron: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
         let atum = AtumVisualSystem(design: design)
         let copy = CaptureCopy(design: design)
-        let value = Self.value(summary, copy: copy)
-        Button(action: action) {
-            HStack(spacing: design.kit.space(.s3)) {
-                Image(design.symbol("Mic"))
-                    .font(.title3.weight(.light))
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
-                    .frame(width: 28)
-                    .accessibilityHidden(true)
-                labels(atum, title: copy.title, value: value)
+        let value = VoiceCaptureSettingsRow.value(summary, copy: copy)
+        HStack(spacing: design.kit.space(.s3)) {
+            Image(design.symbol("Mic"))
+                .font(.title3.weight(.light))
+                .foregroundStyle(atum.color(.soft, scheme: scheme))
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            labels(atum, title: copy.title, value: value)
+            if drawsChevron {
                 Image(atum.symbol(.chevronRight))
                     .font(.footnote)
                     .foregroundStyle(atum.kitColor(.ink4, scheme: scheme))
                     .accessibilityHidden(true)
             }
-            .frame(minHeight: 52)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .listRowBackground(atum.kitColor(.surface, scheme: scheme))
+        .frame(minHeight: 52)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(copy.title + ", " + value)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder private func labels(_ atum: AtumVisualSystem, title: String, value: String) -> some View {

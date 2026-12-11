@@ -957,9 +957,13 @@ struct AccountSettingsDetail: View {
                         indicator: .external,
                         identifier: "account.settings.notifications.permission",
                         action: callbacks.notificationTapped)
-            VoiceCaptureSettingsRow(design: design, summary: voiceCaptureModel.summary) {
-                showsVoiceCapture = true
+            NavigationLink {
+                VoiceCaptureSettingsPage(design: design, model: voiceCaptureModel)
+            } label: {
+                VoiceCaptureRowLabel(design: design, summary: voiceCaptureModel.summary, drawsChevron: false)
             }
+            .accessibilityIdentifier("account.settings.voiceCapture")
+            .listRowBackground(atum.kitColor(.surface, scheme: scheme))
             .id(AccountSettingsRow.voiceCapture)
         } header: {
             Text(copy("src.matrix.settings-copy.copy.notifications"))
