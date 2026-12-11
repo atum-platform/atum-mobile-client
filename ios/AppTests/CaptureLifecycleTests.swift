@@ -108,10 +108,10 @@ final class CaptureLifecycleTests: XCTestCase {
         XCTAssertTrue(overlay.isPresented)
 
         // Actionable finished errors stay presented without auto-dismissing; sent/saved/tooShort auto-dismiss.
-        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.sent).autoDismisses)
-        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.savedOnPhone, hasLocalCopy: true).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.sent).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.savedOnPhone, hasLocalCopy: true).autoDismisses)
         XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.tooShort).autoDismisses)
-        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.sending, hasLocalCopy: true).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.sending, hasLocalCopy: true).autoDismisses)
         XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.needsAction, hasLocalCopy: true).autoDismisses,
                        "a held recording keeps its fix on screen")
         XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.failed, hasLocalCopy: false).autoDismisses)

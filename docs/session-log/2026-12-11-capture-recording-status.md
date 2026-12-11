@@ -12,3 +12,4 @@
 - Open: new copy pending Neon lock; full app build and AppTests/WidgetsTests run by the
   coordinator.
 - Assembled for 1.0.18. Account-switch completion directs the person to Voice capture in the original account. Its dedicated localization key avoids older catalog text that inferred connectivity.
+- Completed overlays now keep the Voice capture history action visible until dismissed. Settings distinguishes stopped and cancelled commands from successful processing and retains the actual intake destination. Regenerated and checked the catalog on the current vendor pin; nine generator tests passed.

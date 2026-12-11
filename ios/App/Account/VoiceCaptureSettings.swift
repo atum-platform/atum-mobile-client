@@ -83,7 +83,7 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
         enum Processing: Equatable, Sendable {
             /// Direct assistant delivery reports no result to the phone.
             case notReported
-            case inProgress, needsConfirmation, done, failed
+            case inProgress, needsConfirmation, done, failed, stopped, cancelled
         }
 
         let id: UUID
@@ -252,7 +252,7 @@ extension VoiceCaptureSettingsState {
             }
             rows[item.id] = Recording(
                 id: item.id, recordedAt: item.recordedAt,
-                assistantUserID: record?.assistantUserID ?? item.targetAssistantUserID ?? primaryAssistantUserID,
+                assistantUserID: record.map { $0.assistantUserID } ?? (item.targetAssistantUserID ?? primaryAssistantUserID),
                 delivery: delivery,
                 processing: delivery.isDelivered ? processing(latestJob[item.id]) : nil,
                 recovered: item.recoveredAt != nil
@@ -280,7 +280,9 @@ extension VoiceCaptureSettingsState {
         case .command:
             switch job.command?.state {
             case .queued?, .dispatched?: return .inProgress
-            case .completed?, .replyPublished?, .stopped?, .cancelled?: return .done
+            case .completed?, .replyPublished?: return .done
+            case .stopped?: return .stopped
+            case .cancelled?: return .cancelled
             case .failed?: return .failed
             case .uncertain?, nil: return .notReported
             }
@@ -1044,7 +1046,7 @@ struct VoiceCaptureSettingsPage: View {
     @ViewBuilder private func recordingRow(_ recording: VoiceCaptureSettingsState.Recording) -> some View {
         let agent = recording.assistantUserID.map { state.agentName($0) }
         VStack(alignment: .leading, spacing: kit.space(.s1)) {
-            Text([Self.timestamp(recording.recordedAt, locale: design.locale), agent].compactMap { $0 }
+            Text([Self.timestamp(recording.recordedAt, locale: design.locale), agent ?? copy.title].compactMap { $0 }
                 .joined(separator: " · "))
                 .font(.footnote)
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
@@ -1100,6 +1102,8 @@ struct VoiceCaptureSettingsPage: View {
         case .needsConfirmation: copy.recordingNeedsConfirmation
         case .done: copy.recordingProcessed
         case .failed: copy.recordingProcessingFailed
+        case .stopped: copy.receiptStopped(agent ?? copy.title)
+        case .cancelled: copy.noticeCancelled
         }
     }
 

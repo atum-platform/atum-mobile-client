@@ -46,8 +46,8 @@ struct VoiceCaptureOverlay: View {
             switch self {
             case let .finished(result, _):
                 switch result {
-                case .sent, .savedOnPhone, .sending, .tooShort: true
-                case .needsAction, .micBusy, .failed, .recording, .saving: false
+                case .tooShort: true
+                case .sent, .savedOnPhone, .sending, .needsAction, .micBusy, .failed, .recording, .saving: false
                 }
             default:
                 false
@@ -438,7 +438,7 @@ struct VoiceCaptureOverlay: View {
 
             if !phase.autoDismisses {
                 VStack(spacing: kit.space(.s3)) {
-                    if (result == .failed && hasLocalCopy) || result == .needsAction,
+                    if (result == .failed && hasLocalCopy) || [.sent, .savedOnPhone, .sending, .needsAction].contains(result),
                        let onOpenVoiceCaptureSettings {
                         Button {
                             onOpenVoiceCaptureSettings()
@@ -448,7 +448,7 @@ struct VoiceCaptureOverlay: View {
                         }
                         .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
                         .accessibilityIdentifier("capture.overlay.openVoiceCapture")
-                    } else if result != .needsAction, let onRetry {
+                    } else if [.micBusy, .failed].contains(result), let onRetry {
                         Button {
                             onRetry()
                         } label: {

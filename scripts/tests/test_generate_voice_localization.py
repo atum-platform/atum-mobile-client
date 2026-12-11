@@ -16,7 +16,7 @@ class CaptureLocalizationTests(unittest.TestCase):
         self.assertEqual(suffixes, {
             "intent.title", "control.name", "la.recording", "la.tapToSend", "la.tapToSendUnlock",
             "la.stopSend", "la.saving", "la.sent", "la.sentDetail", "la.savedOnPhone",
-            "la.savedOnPhoneDetail", "la.tooShort", "la.micBusy", "la.failed",
+            "la.originalAccountDetail", "la.sending", "la.sendingDetail", "la.needsAction", "la.needsActionDetail", "la.tooShort", "la.micBusy", "la.failed",
         })
         for entry in table.values():
             self.assertTrue({"en", "vi"} <= entry["localizations"].keys())

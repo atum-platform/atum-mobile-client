@@ -109,6 +109,24 @@
         }
       }
     },
+    "capture.la.originalAccountDetail": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.originalAccountDetail",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Voice capture in the original account"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở Ghi âm nhanh trong tài khoản ban đầu"
+          }
+        }
+      }
+    },
     "capture.la.recording": {
       "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.recording",
       "extractionState": "manual",
@@ -141,24 +159,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Đã lưu trên iPhone"
-          }
-        }
-      }
-    },
-    "capture.la.originalAccountDetail": {
-      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.originalAccountDetail",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Voice capture in the original account"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mở Ghi âm nhanh trong tài khoản ban đầu"
           }
         }
       }
