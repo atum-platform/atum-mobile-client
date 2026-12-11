@@ -1,3 +1,4 @@
+import CoreText
 import XCTest
 @testable import AtumChat
 
@@ -16,13 +17,79 @@ final class MessageFoldTests: XCTestCase {
 
     private let typing = ChatRow(item: ChatItem(id: "atum.typing", kind: .typing(names: ["Atum"])))
 
-    func testMoreThanTwentyLinesFoldToTwelve() {
-        XCTAssertEqual(MessageFold.foldsAfterLines, 20)
-        XCTAssertEqual(MessageFold.foldedLines, 12)
-        XCTAssertFalse(MessageFold.isLong(lines: 20))
-        XCTAssertTrue(MessageFold.isLong(lines: 21))
-        XCTAssertGreaterThanOrEqual(MessageFold.foldsAfterLines - MessageFold.foldedLines, 8,
+    func testAMessageFoldsByHeightAtAboutTwoScreens() {
+        // An iPhone 15's window and body text: 852 pt, 21 pt lines.
+        let rule = MessageFold.rule(screenHeight: 852, lineHeight: 21)
+        XCTAssertEqual(rule.foldedLines, 71, "folded, it shows about 1.75 screens (WhatsApp runs almost two)")
+        XCTAssertEqual(rule.foldsAfterLines, 91, "it folds past about 2.25 screens")
+        XCTAssertFalse(rule.isLong(lines: 91))
+        XCTAssertTrue(rule.isLong(lines: 92))
+        XCTAssertFalse(rule.isLong(lines: 20), "the old 20-line threshold no longer folds anything")
+        XCTAssertGreaterThanOrEqual(rule.foldsAfterLines - rule.foldedLines, MessageFold.minimumHiddenLines,
                                     "a fold always hides several lines")
+    }
+
+    func testTheRuleFollowsTheWindowAndTheTextSize() {
+        let phone = MessageFold.rule(screenHeight: 852, lineHeight: 21)
+        let pad = MessageFold.rule(screenHeight: 1366, lineHeight: 21)
+        XCTAssertGreaterThan(pad.foldedLines, phone.foldedLines, "a taller window shows more before the fold")
+        let large = MessageFold.rule(screenHeight: 852, lineHeight: 42)
+        XCTAssertEqual(Double(large.foldedLines) * 42, Double(phone.foldedLines) * 21, accuracy: 42,
+                       "larger text: fewer lines, about the same height")
+    }
+
+    func testAShortWindowStillFoldsWithSlack() {
+        let tiny = MessageFold.rule(screenHeight: 120, lineHeight: 60)
+        XCTAssertEqual(tiny.foldedLines, MessageFold.minimumFoldedLines)
+        XCTAssertEqual(tiny.foldsAfterLines, MessageFold.minimumFoldedLines + MessageFold.minimumHiddenLines)
+        XCTAssertEqual(MessageFold.rule(screenHeight: 0, lineHeight: 0), tiny, "no window yet: the floor")
+    }
+
+    func testAFoldableBubbleKeepsTheWidthItsTextSets() {
+        XCTAssertFalse(MessageFold.tightensBubble(showsToggle: true),
+                       "a trim probe passes any width for a folded body's fixed clip")
+        XCTAssertTrue(MessageFold.tightensBubble(showsToggle: false))
+    }
+
+    /// Show more must not reflow what was read (owner, 2026-12-11). The fold
+    /// lays the full text out once at the bubble's one width and clips it:
+    /// with CoreText standing in for the text system, the lines a clip shows
+    /// are the open layout's first lines, break for break. Laid out a space
+    /// narrower (the trimmed width a folded bubble used to get), the breaks
+    /// move: the reflow the reader saw.
+    func testTheFoldedLinesAreThePrefixOfTheOpenLayout() {
+        let font = CTFontCreateWithName("Helvetica" as CFString, 17, nil)
+        let lineHeight = (CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)).rounded(.up)
+        let text = (1...60).map { index in
+            "Dòng \(index): " + Array(repeating: "một hai ba bốn năm", count: index % 5 + 2).joined(separator: " ")
+        }.joined(separator: "\n")
+        let rule = MessageFold.rule(screenHeight: 400, lineHeight: Double(lineHeight))
+        let foldHeight = CGFloat(rule.foldedLines) * lineHeight
+        var reflowsWhenTrimmed = false
+        for width in stride(from: 240.0, through: 340.0, by: 7.0) {
+            let open = Self.lineRanges(text, font: font, width: width, height: 100_000)
+            let folded = Self.lineRanges(text, font: font, width: width, height: foldHeight)
+            XCTAssertGreaterThan(open.count, folded.count, "the fold hides lines at \(width)")
+            XCTAssertFalse(folded.isEmpty)
+            XCTAssertEqual(folded, Array(open.prefix(folded.count)), "same breaks above the fold at \(width)")
+            let trimmed = Self.lineRanges(text, font: font, width: width - 6, height: foldHeight)
+            if trimmed != folded { reflowsWhenTrimmed = true }
+        }
+        XCTAssertTrue(reflowsWhenTrimmed, "a space's trim moves line breaks somewhere in the range")
+    }
+
+    /// Each laid-out line's character range, for `text` in a `width` by
+    /// `height` box.
+    private static func lineRanges(_ text: String, font: CTFont, width: CGFloat, height: CGFloat) -> [Range<Int>] {
+        let attributed = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+        let setter = CTFramesetterCreateWithAttributedString(attributed)
+        let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: height), transform: nil)
+        let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0), path, nil)
+        let lines = CTFrameGetLines(frame) as? [CTLine] ?? []
+        return lines.map { line in
+            let range = CTLineGetStringRange(line)
+            return range.location..<(range.location + range.length)
+        }
     }
 
     func testLinesAreCountedFromTheRenderedHeight() {

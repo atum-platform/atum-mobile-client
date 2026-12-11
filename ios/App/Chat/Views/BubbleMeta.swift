@@ -216,6 +216,13 @@ enum BubbleCornerPlacement: Equatable {
     case row
 }
 
+/// Marks the one part of a `BubbleCornerLayout` that shares the corner's
+/// row at its leading edge: the fold's Show more (`MessageFoldToggle`),
+/// WhatsApp's Read more beside the time (owner, 2026-12-11).
+struct BubbleCornerAccessory: LayoutValueKey {
+    static let defaultValue = false
+}
+
 /// A bubble's content with its `BubbleMeta` in its corner.
 ///
 /// The content is never narrowed for the corner: with `.inline` the text
@@ -226,6 +233,11 @@ enum BubbleCornerPlacement: Equatable {
 /// frame worked out while sizing, never a fresh measure. With nothing to
 /// show the content passes through (it keeps its place and identity either
 /// way, so a file's download state survives the corner changing).
+///
+/// A part marked `BubbleCornerAccessory` (the fold's toggle) puts the corner
+/// on its own row and sits on that row too, at `accessoryInset` from the
+/// leading edge, baseline to baseline with the time: one row for both, not
+/// a row each. With no corner to draw it has the row to itself.
 struct BubbleCornerLayout: Layout {
     var placement: BubbleCornerPlacement
     /// The content's own padding at the bottom, which a corner on its own
@@ -235,11 +247,16 @@ struct BubbleCornerLayout: Layout {
     /// from the bottom.
     var edge: CGFloat
     var bottom: CGFloat
+    /// The accessory's inset from the leading edge: the text's own.
+    var accessoryInset: CGFloat = 14
+    /// The least room between the accessory and the corner.
+    var accessoryGap: CGFloat = 12
 
     struct Frame {
         var size: CGSize
         var contentSize: CGSize
         var metaFrame: CGRect
+        var accessoryFrame: CGRect = .zero
     }
 
     struct Cache {
@@ -279,9 +296,10 @@ struct BubbleCornerLayout: Layout {
         let frame = cache.frame(for: bounds.width) ?? frame(proposal.width, subviews: subviews, cache: &cache)
         guard let content = subviews.first else { return }
         content.place(at: bounds.origin, proposal: ProposedViewSize(frame.contentSize))
-        for meta in subviews.dropFirst() {
-            meta.place(at: CGPoint(x: bounds.minX + frame.metaFrame.minX, y: bounds.minY + frame.metaFrame.minY),
-                       proposal: ProposedViewSize(frame.metaFrame.size))
+        for part in subviews.dropFirst() {
+            let box = part[BubbleCornerAccessory.self] ? frame.accessoryFrame : frame.metaFrame
+            part.place(at: CGPoint(x: bounds.minX + box.minX, y: bounds.minY + box.minY),
+                       proposal: ProposedViewSize(box.size))
         }
     }
 
@@ -296,10 +314,14 @@ struct BubbleCornerLayout: Layout {
         let proposal = ProposedViewSize(width: limit, height: nil)
         guard let content = subviews.first else { return Frame(size: .zero, contentSize: .zero, metaFrame: .zero) }
         let whole = content.sizeThatFits(proposal)
-        guard placement != .hidden, subviews.count > 1 else {
+        let parts = subviews.dropFirst()
+        if let accessory = parts.first(where: { $0[BubbleCornerAccessory.self] }) {
+            let meta = placement == .hidden ? nil : parts.first { !$0[BubbleCornerAccessory.self] }
+            return accessoryRow(limit, whole: whole, accessory: accessory, meta: meta)
+        }
+        guard placement != .hidden, let meta = parts.first else {
             return Frame(size: whole, contentSize: whole, metaFrame: .zero)
         }
-        let meta = subviews[1]
         let metaSize = meta.sizeThatFits(.unspecified)
 
         switch placement {
@@ -327,5 +349,30 @@ struct BubbleCornerLayout: Layout {
                          metaFrame: CGRect(x: max(width - edge - metaSize.width, 0), y: y,
                                            width: metaSize.width, height: metaSize.height))
         }
+    }
+
+    /// The accessory at the leading edge and the corner at the trailing one,
+    /// on one row under the content, their text baselines level. The row is
+    /// as tall as the taller of the two needs.
+    private func accessoryRow(_ limit: CGFloat?, whole: CGSize, accessory: LayoutSubview,
+                              meta: LayoutSubview?) -> Frame {
+        let accessorySize = accessory.sizeThatFits(.unspecified)
+        let metaSize = meta?.sizeThatFits(.unspecified) ?? .zero
+        let accessoryLine = accessory.dimensions(in: ProposedViewSize(accessorySize))[VerticalAlignment.firstTextBaseline]
+        let metaLine = meta?.dimensions(in: ProposedViewSize(metaSize))[VerticalAlignment.firstTextBaseline] ?? accessoryLine
+        let line = max(accessoryLine, metaLine)
+        let y = max(whole.height - contentBottom, 0)
+        let accessoryY = y + line - accessoryLine
+        let metaY = y + line - metaLine
+        let rowBottom = max(accessoryY + accessorySize.height, meta == nil ? 0 : metaY + metaSize.height)
+        let finite = limit.flatMap { $0.isFinite ? $0 : nil }
+        let needed = accessoryInset + accessorySize.width + (meta == nil ? 0 : accessoryGap + metaSize.width + edge)
+        let width = min(max(whole.width, needed), finite ?? .infinity)
+        return Frame(size: CGSize(width: width, height: rowBottom + bottom),
+                     contentSize: CGSize(width: width, height: whole.height),
+                     metaFrame: CGRect(x: max(width - edge - metaSize.width, 0), y: metaY,
+                                       width: metaSize.width, height: metaSize.height),
+                     accessoryFrame: CGRect(x: accessoryInset, y: accessoryY,
+                                            width: accessorySize.width, height: accessorySize.height))
     }
 }

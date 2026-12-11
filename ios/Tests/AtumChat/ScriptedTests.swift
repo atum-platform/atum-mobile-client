@@ -714,7 +714,7 @@ final class ScriptedTests: XCTestCase {
         XCTAssertEqual(bodies.map(\.count), bodies.map(\.count).sorted(), "it only grows")
         XCTAssertTrue(typingWhileGrowing, "Atum types while it grows")
         XCTAssertTrue(player.typingUserIDs.isEmpty, "typing stops once it is whole")
-        XCTAssertEqual(bodies.last, ScriptedChats.twoScreenAnswer(seed: 52))
+        XCTAssertEqual(bodies.last, ScriptedChats.longAnswer(seed: 52))
     }
 
     func testRepliesCarryTheDetailsTheSDKWouldGive() throws {

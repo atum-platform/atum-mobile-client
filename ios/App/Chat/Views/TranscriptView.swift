@@ -780,9 +780,9 @@ struct TranscriptView: View {
     /// Told on every pass for the messages still growing, so what is on
     /// screen when one turns final decides. While following, the bottom
     /// stays pinned as it folds; otherwise the row being read is above it
-    /// or is held (`holdAnchor`). The fold line is put at 12 body lines
-    /// below the row's top (its quote and padding put the real one lower),
-    /// so a line that may be on screen counts as being read. Reads only
+    /// or is held (`holdAnchor`). The fold line is put at the folded
+    /// height (`MessageFoldMeasure.foldedHeight`) below the row's top (its
+    /// quote and padding put the real one lower), so a line that may be on screen counts as being read. Reads only
     /// the scratch; the book is not observed, so nothing re-renders.
     private func noteReading() {
         Self.noteReading(store: store, scratch: scratch)
@@ -796,7 +796,7 @@ struct TranscriptView: View {
             let geometry = scratch.geometry
             let top = geometry.offsetY + geometry.insetTop
             let bottom = top + geometry.viewportHeight
-            let foldLine = Double(MessageFoldMeasure.lineHeight(scratch.dynamicTypeSize)) * Double(MessageFold.foldedLines)
+            let foldLine = Double(MessageFoldMeasure.foldedHeight(scratch.dynamicTypeSize))
             let order = scratch.positions.order
             for id in growing {
                 guard let minY = scratch.positions.minY[id] else { continue }

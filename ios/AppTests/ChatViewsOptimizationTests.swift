@@ -94,10 +94,10 @@ final class ChatViewsOptimizationTests: XCTestCase {
 
     func testMessageFoldMeasureUncacheableCallDoesNotPoisonSubsequentCachedResult() {
         let id = "b5-uncacheable-\(UUID().uuidString)"
-        let body = (1...25).map { "Long paragraph \($0) for fold threshold." }.joined(separator: "\n\n")
+        let body = (1...160).map { "Long paragraph \($0) for fold threshold." }.joined(separator: "\n\n")
         let shortBlocks = MarkdownBlocks.blocks(MessageMarkup.parse("Short"))
         let longBlocks = MarkdownBlocks.blocks(MessageMarkup.parse(body))
-        XCTAssertEqual(longBlocks.count, 25)
+        XCTAssertEqual(longBlocks.count, 160)
 
         // Transient uncacheable estimate (e.g. handover fallback) must not cache under `id`.
         XCTAssertFalse(MessageFoldMeasure.isLong(id: id, body: body, blocks: shortBlocks,
@@ -121,7 +121,7 @@ final class ChatViewsOptimizationTests: XCTestCase {
         let sender = "@private-cos:atum.example"
         let boardURL = "https://atumplatform.com/#atum-board/11111111-1111-1111-1111-111111111111/22222222-2222-2222-2222-222222222222"
         let title = "Open company board"
-        let lines = (1...25).map { "Line \($0)" }.joined(separator: "\n\n")
+        let lines = (1...160).map { "Line \($0)" }.joined(separator: "\n\n")
         let body = "\(PrivateCosGreeting.agentLabel) welcome.\n\n\(lines)\n\n\(title): \(boardURL)"
         let formatted = "<a href=\"https://matrix.to/#/\(sender)\">\(PrivateCosGreeting.agentLabel)</a> welcome.<br><br><a href=\"\(boardURL)\">\(title)</a>"
         let greeting = try XCTUnwrap(PrivateCosGreeting.parse(sender: sender, body: body,
@@ -134,7 +134,7 @@ final class ChatViewsOptimizationTests: XCTestCase {
         let shortParsed = MessageMarkup.parse("Short projected body")
         let shortBlocks = MarkdownBlocks.blocks(shortParsed)
         let longBlocks = MarkdownBlocks.blocks(MessageMarkup.parse(body))
-        XCTAssertGreaterThan(longBlocks.count, MessageFold.foldsAfterLines)
+        XCTAssertGreaterThan(longBlocks.count, MessageFoldMeasure.rule(.large).foldsAfterLines)
 
         // Pass 1 (handover, parsedBody == nil): measures raw `body` without caching or evaluating `blocks`.
         var blocksEvaluated = false
@@ -175,7 +175,7 @@ final class ChatViewsOptimizationTests: XCTestCase {
         let sender = "@private-cos:atum.example"
         let boardURL = "https://atumplatform.com/#atum-board/11111111-1111-1111-1111-111111111111/22222222-2222-2222-2222-222222222222"
         let title = "Open company board"
-        let lines = (1...25).map { "Line \($0)" }.joined(separator: "\n\n")
+        let lines = (1...160).map { "Line \($0)" }.joined(separator: "\n\n")
         let body = "\(PrivateCosGreeting.agentLabel) welcome.\n\n\(lines)\n\n\(title): \(boardURL)"
         let formatted = "<a href=\"https://matrix.to/#/\(sender)\">\(PrivateCosGreeting.agentLabel)</a> welcome.<br><br><a href=\"\(boardURL)\">\(title)</a>"
         let greeting = try XCTUnwrap(PrivateCosGreeting.parse(sender: sender, body: body,
@@ -188,7 +188,7 @@ final class ChatViewsOptimizationTests: XCTestCase {
         let parsedProjected = MessageMarkup.parse(item.markdownBody)
         let projectedBlocks = MarkdownBlocks.blocks(parsedProjected)
         let shortBlocks = MarkdownBlocks.blocks(MessageMarkup.parse("Short"))
-        XCTAssertGreaterThan(projectedBlocks.count, MessageFold.foldsAfterLines)
+        XCTAssertGreaterThan(projectedBlocks.count, MessageFoldMeasure.rule(.large).foldsAfterLines)
         XCTAssertFalse(projectedBlocks.contains { String($0.text.characters).contains(boardURL) })
         XCTAssertTrue(projectedBlocks.contains { String($0.text.characters).contains(title) })
 

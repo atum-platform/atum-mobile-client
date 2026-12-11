@@ -22,7 +22,7 @@ extension ScriptedChats {
         writer.add(from: Cast.atum, at: env.ago(minutes: 29), body: "Chào bạn! Mình giúp gì được?")
         let question = writer.add(from: Cast.me, at: env.ago(minutes: 20),
                                   body: "Lên giúp mình kế hoạch cả tuần tới nhé: việc chính mỗi ngày, giờ họp và những gì cần chuẩn bị trước.")
-        let long = writer.add(from: Cast.atum, at: env.ago(minutes: 19), body: twoScreenAnswer(seed: 41),
+        let long = writer.add(from: Cast.atum, at: env.ago(minutes: 19), body: longAnswer(seed: 41),
                               replyTo: question.eventID)
         writer.add(from: Cast.me, at: env.ago(minutes: 10), body: "Cảm ơn nhé!", receipts: [Cast.atum])
         writer.add(from: Cast.atum, at: env.ago(minutes: 9),
@@ -34,7 +34,9 @@ extension ScriptedChats {
     }
 
     /// The same in a group, with faces: the far-side gap holds and the face
-    /// gutter narrows bubbles on the near side; Quân's long message folds.
+    /// gutter narrows bubbles on the near side. Quân's long message is under
+    /// a screen and a half, so it stays open since the fold moved to about
+    /// 2.25 screens (2026-12-11; `MessageFold`).
     static func chatBubblesGroup(_ env: ScriptedEnvironment) -> ScriptedScript {
         let name = ScriptedScenario.chatBubblesGroup.rawValue
         let context = RoomContext(kind: .group, ownUserID: Cast.me)
@@ -66,14 +68,14 @@ extension ScriptedChats {
     /// The fold's reader rules (owner, 2026-11-12), in my assistant's chat.
     /// Nothing happens until I send (the trigger, so a UI test sees every
     /// phase however long the launch takes): Atum types 0.8 s after the send,
-    /// its answer arrives at 1.5 s and grows in place every 8 s, to about two
+    /// its answer arrives at 1.5 s and grows in place every 8 s, to several
     /// screens, while it types; typing stops 8 s after the last growth, the
     /// (8 s, not 4: the hosted runner needs the room to see it growing.)
     /// answer is final and folds, its "Show more" at the bottom of the chat.
     static func chatBubblesLive(_ env: ScriptedEnvironment) -> ScriptedScript {
         let name = ScriptedScenario.chatBubblesLive.rawValue
         let initial = shortTranscript(name: name, messages: 12, env: env, seed: 51, minutesAgo: 5)
-        let full = twoScreenAnswer(seed: 52)
+        let full = longAnswer(seed: 52)
         let paragraphs = full.components(separatedBy: "\n\n")
         func part(_ count: Int) -> String { paragraphs.prefix(count).joined(separator: "\n\n") }
         // UI automation can take longer than the normal stream to dismiss
