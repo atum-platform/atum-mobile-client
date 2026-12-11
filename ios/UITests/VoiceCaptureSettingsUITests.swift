@@ -32,6 +32,13 @@ class VoiceCaptureUITestCase: AtumUITestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
+    @MainActor
+    func waitForAbsence(_ element: XCUIElement, timeout: TimeInterval = 3) -> Bool {
+        let gone = NSPredicate(format: "exists == false")
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: element)],
+                                timeout: timeout) == .completed
+    }
+
     @MainActor func probe(_ app: XCUIApplication, _ name: String) -> String {
         element(app, "capture.scripted." + name).label
     }
@@ -397,15 +404,6 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         assertFullyInside(row, app.collectionViews.firstMatch)
     }
 
-
-    // MARK: Helpers
-
-    @MainActor
-    func waitForAbsence(_ element: XCUIElement, timeout: TimeInterval = 3) -> Bool {
-        let gone = NSPredicate(format: "exists == false")
-        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: element)],
-                                timeout: timeout) == .completed
-    }
 }
 
 /// Owner report on 1.0.17: "I can't find my recordings". The Voice capture

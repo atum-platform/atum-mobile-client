@@ -20,3 +20,4 @@
 - Synchronized the checked-in Xcode project marketing version with project.yml (1.0.18), matching the generated project used by the mini.
 - Native run: 51 focused unit tests passed, including room-rebind interruption. The no-tabs boot UI and legacy-item recorder history test passed. Removed a redundant parent accessibility identifier from the scripted Settings launcher after the top-level navigation test could not find its button.
 - On 1e7be60f the top-level Settings, no-tabs launch, locked owner and explicit room confirmation UI checks passed. The legacy list test timed out counting SwiftUI containers under load. All four reads in its probe showed two rows, one held, the same digest. The UI regression now waits for both distinct user-facing delivery labels and checks their order; the probe independently checks the exact count and immutable store.
+- Moved waitForAbsence to the common VoiceCaptureUITestCase so the settings and cold-start suites can both compile.
