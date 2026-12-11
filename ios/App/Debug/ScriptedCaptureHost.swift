@@ -589,7 +589,6 @@ private struct ScriptedCaptureHistoryShell: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(design.color("ground", scheme: scheme).ignoresSafeArea())
-        .accessibilityIdentifier("capture.history.home")
     }
 
     private var settings: some View {
