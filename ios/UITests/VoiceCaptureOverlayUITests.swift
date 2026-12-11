@@ -57,9 +57,12 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
         XCTAssertEqual(status.label, "Sent to Raymond, Replies appear in Raymond’s chat")
         XCTAssertEqual(probe(app, "stops"), "1")
 
-        let gone = NSPredicate(format: "exists == false")
-        expectation(for: gone, evaluatedWith: cover)
-        waitForExpectations(timeout: 4)
+        let history = app.buttons["capture.overlay.openVoiceCapture"]
+        XCTAssertTrue(history.waitForExistence(timeout: 3))
+        history.tap()
+        XCTAssertTrue(element(app, "capture.settings").waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForAbsence(cover))
+        XCTAssertEqual(probe(app, "stops"), "1")
     }
 
     /// Switching the cloud assistant destination chip updates the live target
