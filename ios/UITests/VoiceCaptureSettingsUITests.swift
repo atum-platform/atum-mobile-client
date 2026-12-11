@@ -515,8 +515,12 @@ final class VoiceCaptureHistoryColdStartUITests: VoiceCaptureUITestCase {
 
         // The existing recovery control still works when the owner asks for it.
         row.tap()
-        let delete = element(app, "capture.held.delete")
-        XCTAssertTrue(reveal(delete, in: app))
+        let history = app.collectionViews["capture.settings"]
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
+        let delete = history.buttons["capture.held.delete"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 10))
+        if !delete.isHittable { history.swipeUp() }
+        XCTAssertTrue(delete.isHittable)
         delete.tap()
         XCTAssertTrue(waitForAbsence(held))
         XCTAssertTrue(legacy.exists)
