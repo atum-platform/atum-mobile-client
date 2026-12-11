@@ -452,3 +452,7 @@ same rule, and whichever client is first wins.
 | `swift test --filter AppBotChatChips` | 59 tests, 0 failures |
 | `swift test` (all six package suites) | all passed |
 | App target (`RoomNotificationController.swift`, `LiveAppModel.swift`, `LiveAuthDiagnostics.swift`) | **not compiled here**; Mac mini build required |
+
+## Release
+
+Bumped `MARKETING_VERSION` to 1.0.17 in `ios/project.yml` and `project.pbxproj`. v1.0.17 carries this PR (#183) and the message fold polish (#182) to TestFlight.
