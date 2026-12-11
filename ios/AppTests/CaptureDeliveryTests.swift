@@ -1535,8 +1535,11 @@ final class CaptureHeldRecoveryTests: XCTestCase {
         XCTAssertEqual(item.attempts, 1)
         XCTAssertNotNil(try delivery.nextDeliveryRetry())
 
-        // A proven room change still holds.
-        h.destinations = []
+        // A different joined room for the same assistant still requires confirmation,
+        // including when the failed first check left no room in the journal.
+        h.destinations = [.init(assistantUserID: primary.assistantUserID, roomID: "!moved:test",
+                                name: primary.name, isPrimary: true)]
+        h.transcription = .allowed(.openai)
         h.date += 3_600
         try await delivery.deliverToAssistant(syncObservedAt: start + 3_600)
         XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")

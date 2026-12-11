@@ -594,7 +594,9 @@ final class CaptureDelivery {
             target = resolved
         }
         try requireCurrent()
-        guard progress.roomID == nil || progress.roomID == target.roomID else { throw Failure.roomChanged }
+        guard item.targetAssistantUserID == nil || item.targetAssistantUserID == target.assistantUserID,
+              item.targetRoomID == nil || item.targetRoomID == target.roomID,
+              progress.roomID == nil || progress.roomID == target.roomID else { throw Failure.roomChanged }
 
         // Enforce the exact same AI provider & per-assistant transcription
         // consent proofs as composer voice notes, fenced on the locally observed
