@@ -413,6 +413,27 @@ final class AppBotChatChipsCachedControllerTests: XCTestCase {
         XCTAssertFalse(chips.noteSignal(scope(1), revision: 2))
     }
 
+    /// Review round 2: replaying a signal whose read is already scheduled or
+    /// in flight starts no second read that could supersede it.
+    func testReplayingAnInFlightSignalDoesNotStartASecondRead() async throws {
+        let shell = Shell()
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        shell.reads = [.success(response(2, [b])), .success(response(2, [b]))]
+        shell.readGate = release
+        let chips = controller(shell)
+        chips.confirmRoom(scope(1), botUserID: bot)
+        XCTAssertTrue(chips.noteSignal(scope(1), revision: 2))
+        while shell.readScopes.isEmpty { await Task.yield() }
+        XCTAssertFalse(chips.noteSignal(scope(1), revision: 2), "the same revision is already being read")
+        gate.finish()
+        for _ in 0..<200 where chips.state(for: scope(1))?.response.revision != 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(shell.readScopes.count, 1)
+        XCTAssertEqual(chips.state(for: scope(1))?.visibleChips, [b])
+    }
+
     // MARK: Review round 1, fix 5: room facts by room ID
 
     func testRoomFactsPurgeTheRoomUnderEveryScope() async {

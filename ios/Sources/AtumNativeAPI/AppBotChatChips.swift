@@ -642,6 +642,10 @@ public final class AppBotChatChipsController {
     @ObservationIgnored private var requestTokens = [Scope: UInt64]()
     @ObservationIgnored private var nextToken: UInt64 = 0
     @ObservationIgnored private var coalesced = [Scope: Task<Void, Never>]()
+    /// The highest signal revision whose read is scheduled or in flight, so a
+    /// replay of the same signal (the lifecycle's after-first-read replay, or
+    /// a second `onChange`) does not start a read that supersedes it.
+    @ObservationIgnored private var signalInFlight = [Scope: Int64]()
 
     public init(accountGeneration: UInt64 = 0, transport: Transport,
                 coalesceDelay: Duration = .milliseconds(750),
@@ -736,8 +740,13 @@ public final class AppBotChatChipsController {
     @discardableResult
     public func noteSignal(_ scope: Scope, revision: Int64) -> Bool {
         guard scope.accountGeneration == accountGeneration, revision > 0,
-              revision > (states[scope]?.response.revision ?? 0) else { return false }
-        scheduleRefresh(scope)
+              revision > (states[scope]?.response.revision ?? 0),
+              revision > (signalInFlight[scope] ?? 0) else { return false }
+        signalInFlight[scope] = revision
+        scheduleRefresh(scope) { [weak self] in
+            // Done, read or failed: a later replay may ask again.
+            if self?.signalInFlight[scope] == revision { self?.signalInFlight[scope] = nil }
+        }
         return true
     }
 
@@ -758,6 +767,7 @@ public final class AppBotChatChipsController {
     }
 
     private func dropState(_ scope: Scope) {
+        signalInFlight.removeValue(forKey: scope)
         states.removeValue(forKey: scope)
         savedAt.removeValue(forKey: scope)
         pendingDismissals = pendingDismissals.filter { $0.scope != scope }
@@ -778,11 +788,12 @@ public final class AppBotChatChipsController {
     }
 
     /// Several bot messages in a row make one read.
-    public func scheduleRefresh(_ scope: Scope) {
+    public func scheduleRefresh(_ scope: Scope, completion: (@MainActor () -> Void)? = nil) {
         guard scope.accountGeneration == accountGeneration else { return }
         coalesced[scope]?.cancel()
         let delay = coalesceDelay
         coalesced[scope] = Task { @MainActor [weak self] in
+            defer { completion?() }
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             self.coalesced[scope] = nil

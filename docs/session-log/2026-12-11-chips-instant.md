@@ -387,3 +387,11 @@ chip hidden.
 | `swift test --filter AppBotChatChips` | 54 tests, 0 failures |
 | `swift test` (all six package suites) | all passed |
 | App target (`ConversationStore`, `AppBotChatChipsStrip`, `SDKTimelineSource`, `LiveAppModel`) | **not compiled here**; Mac mini build required |
+
+## Review round 2 (coordinator fix)
+
+Sol R2 on `e0b878a6`: one P1. A signal heard during a slow opening GET started a coalesced read through `onChange`. The lifecycle then replayed the same revision after the first read. If the signal's read was still in flight, the replay scheduled a second GET whose token superseded it, so a good response could be discarded.
+
+Fix (`AppBotChatChips.swift`): the controller keeps `signalInFlight[scope]`, the highest signal revision whose read is scheduled or in flight. `noteSignal` ignores a revision at or below it. The entry clears when that read finishes or fails (a `scheduleRefresh` completion), so a later replay can retry after a failure. It is also dropped with the room's state.
+
+Test: `testReplayingAnInFlightSignalDoesNotStartASecondRead`. `swift test --filter AppBotChatChips` passes 55 tests with 0 failures.
