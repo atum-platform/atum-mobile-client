@@ -718,6 +718,9 @@ final class LiveConversationStore: ConversationStore {
             || info.context.kind != updated.context.kind {
             chatChipsFactsRevision &+= 1
         }
+        // Positive encryption evidence applies at once (fail closed): the
+        // chips strip and its cache must not wait for a reattach.
+        if updated.roomIsEncrypted == true, roomIsEncrypted != true { roomIsEncrypted = true }
         info = updated
         if scopeChanged || mappingChanged { contextRevision &+= 1 }
         if let makeTyping { self.makeTyping = makeTyping }
@@ -907,32 +910,40 @@ final class LiveConversationStore: ConversationStore {
             liveBotUserID: chatChipsBotUserID, roomIsEncrypted: roomIsEncrypted)
     }
 
-    /// Bot API 1.3 chips signal: the highest `io.atum.chat_chips` revision
-    /// this room's confirmed app bot announced while the chat is open.
-    /// The chips lifecycle turns a newer one into one coalesced read.
-    private(set) var chatChipsSignalRevision: Int64?
+    /// Bot API 1.3 chips signals heard since this chat opened, the highest
+    /// revision per sender (`AppBotChatChipsSignalLedger`). Held from the
+    /// moment the subscription starts, before the room is verified, so the
+    /// chips lifecycle can replay the app bot's revision once it is.
+    private(set) var chatChipsSignals = AppBotChatChipsSignalLedger()
 
-    /// One `io.atum.chat_chips` event from the SDK's sync handler. Only the
-    /// room's confirmed app bot counts (matched by user ID), only plain
-    /// events in a room not known to be encrypted, and only a higher
-    /// revision than the one already seen.
+    /// The highest `io.atum.chat_chips` revision the app's declared bot
+    /// announced in this chat (matched by user ID, never by slug).
+    func chatChipsSignalRevision(from botUserID: String) -> Int64? {
+        chatChipsSignals.revision(from: botUserID)
+    }
+
+    /// One `io.atum.chat_chips` event from the SDK's sync handler: plain
+    /// events in a room not known to be encrypted, from anyone but me, and
+    /// only a higher revision than that sender's last one.
     func receiveChatChipsSignal(sender: String, eventIsEncrypted: Bool, contentJSON: String) {
-        guard !isClosed,
-              let revision = AppBotChatChipsSignal.revision(
-                  sender: sender, botUserID: chatChipsBotUserID, eventIsEncrypted: eventIsEncrypted,
-                  roomIsEncrypted: roomIsEncrypted, contentJSON: contentJSON),
-              revision > (chatChipsSignalRevision ?? 0) else { return }
-        chatChipsSignalRevision = revision
+        guard !isClosed else { return }
+        var ledger = chatChipsSignals
+        guard ledger.record(sender: sender, ownUserID: ownUserID, eventIsEncrypted: eventIsEncrypted,
+                            roomIsEncrypted: roomIsEncrypted, contentJSON: contentJSON) else { return }
+        chatChipsSignals = ledger
     }
 
     /// The SDK drops custom message-like events from every timeline
     /// (`default_event_filter`), so the signal is heard through the room's
     /// sync event handler (`Room.subscribeToMessageLikeEvents`), like the
     /// typing controller's `m.room.message` watch. Never a row, preview or
-    /// unread count. Plain, non-thread app bot chats only.
+    /// unread count. Started at the top of `attach(room:)`, before the
+    /// timeline is built and before any chips read can finish, on every
+    /// non-thread chat (its kind may still be settling); stopped by
+    /// `closeTimeline()` and `close()`.
     private func observeChatChipsSignals(in room: Room, generation: UInt64) {
         stopChatChipsSignals()
-        guard kind == .appBot, info.threadRootID == nil else { return }
+        guard info.threadRootID == nil else { return }
         let (signals, continuation) = AsyncStream.makeStream(of: ChatChipsSignalListener.Signal.self,
                                                              bufferingPolicy: .bufferingNewest(16))
         chatChipsSignalHandle = room.subscribeToMessageLikeEvents(
@@ -1228,6 +1239,9 @@ final class LiveConversationStore: ConversationStore {
         roomIsCurrent = isCurrent
         generation &+= 1
         let generation = generation
+        // Before the timeline (and before the chips read can land), so a
+        // chips signal sent while the chat opens is never missed.
+        observeChatChipsSignals(in: room, generation: generation)
         mapperInfo = info
         let isEncrypted = TimelineController.cachedEncryption(of: room)
         roomIsEncrypted = isEncrypted
@@ -1260,7 +1274,6 @@ final class LiveConversationStore: ConversationStore {
                 return
             }
             startTyping(on: room)
-            observeChatChipsSignals(in: room, generation: generation)
             await install(controller, generation: generation, awaitingInitialBatch: true)
             guard generation == self.generation, !isClosed, !Task.isCancelled, isCurrent() else { return }
             if let timeline = controller.rosterTimeline { onRosterTimeline?(timeline) }
@@ -1419,6 +1432,7 @@ final class LiveConversationStore: ConversationStore {
         searchPage = nil
         sync()
         stopTyping()
+        stopChatChipsSignals()
         readWake?.cancel()
         pageWake?.cancel()
         noAnswerWake?.cancel()

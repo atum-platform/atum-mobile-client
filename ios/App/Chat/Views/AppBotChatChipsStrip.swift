@@ -76,6 +76,9 @@ struct AppBotChatChipsLifecycle: ViewModifier {
         let scope = eligibleScope
         let controller = context?.controller
         let botUserID = context?.botUserID
+        // The app bot's highest chips signal, held by the store from before
+        // the room was verified (`AppBotChatChipsSignalLedger`).
+        let heldSignal = botUserID.flatMap { store.chatChipsSignalRevision(from: $0) }
         content
             .task(id: scope) {
                 guard let scope, let controller, let botUserID else { return }
@@ -83,12 +86,17 @@ struct AppBotChatChipsLifecycle: ViewModifier {
                 // next open renders at once, then read quietly.
                 controller.confirmRoom(scope, botUserID: botUserID)
                 await controller.refresh(scope)
+                // Replay a signal heard while the room was still being
+                // verified, or while that first read was in flight.
+                if !Task.isCancelled, let held = store.chatChipsSignalRevision(from: botUserID) {
+                    controller.noteSignal(scope, revision: held)
+                }
             }
             .onChange(of: dropCheck, initial: true) { _, check in
                 guard let check, check.drop, let controller else { return }
                 controller.forgetRoom(check.scope)
             }
-            .onChange(of: store.chatChipsSignalRevision) { _, revision in
+            .onChange(of: heldSignal) { _, revision in
                 guard let revision, let scope, let controller else { return }
                 controller.noteSignal(scope, revision: revision)
             }

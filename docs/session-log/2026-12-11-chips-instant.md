@@ -65,9 +65,11 @@ encrypted (`roomIsEncrypted == false`), and both arrive after the chat opens.
     accepted dismissal, but only for verified rooms. A dismissal that is still
     pending stays memory-only, as before, so the cache never diverges from the
     Shell.
-  - A read replaces the chips **only when its revision differs**. A
-    same-revision read keeps what is on screen. Nothing is cleared while a
-    read is in flight, and a failed read keeps the last good state.
+  - ~~A read replaces the chips only when its revision differs.~~
+    *Superseded in review round 1 (fix 2):* any served chip set that differs
+    replaces the one on screen, at any revision; an identical one is a no-op.
+    Nothing is cleared while a read is in flight, and a failed read keeps the
+    last good state.
   - `forgetRoom(scope)` (the same as `invalidate`) drops the room's state, its
     verified bot, and its disk entry. `invalidate` from the Shell's
     "not the canonical room" check now also removes the disk entry.
@@ -212,7 +214,9 @@ SDK `patches/source.json`.
 - **Pending dismissals are not persisted.** This is unchanged. A relaunch
   after an offline dismissal can show that chip again until the next read, as
   before.
-- **No app-level timeline filter**, because of SDK finding 1.
+- **No app-level timeline filter**, because of SDK finding 1. *Superseded
+  in review round 1:* a redacted signal event passes the SDK's default filter
+  as a redacted row, so the chat timeline now excludes the exact type.
 
 ## Files
 
@@ -280,3 +284,106 @@ New tests:
      about a second of a bot publishing them, and no row, preview or unread
      badge should appear.
 - `ios/.build` was deleted after the checks (disk).
+
+## Review round 1 (Sol R1 on `bcd84536`: HOLD, 5 × P1 + 1 × P2)
+
+All five P1s and the user-visible P2 are fixed. The App target still has not
+been compiled here. Every new SDK call was checked against the exact pinned
+bindings, `atum-platform/atum-matrix-rust-components-swift@b76612d8`:
+`timelineEventTypeFromString(s:)` (`ruma_events.swift:3371`),
+`TimelineEventCondition.eventType` (`matrix_sdk_ui.swift:1317`),
+`Room.subscribeToMessageLikeEvents` (`matrix_sdk_ffi.swift:13963`), and
+`RoomMessageLikeEvent.contentJson` / `.encryptionInfo`.
+
+1. **A publish was missed while the chat opened.** Two causes: the sync
+   listener registered only after `TimelineController.make`, and a signal that
+   arrived before the room was verified was discarded.
+   - `LiveConversationStore.attach(room:)` now calls `observeChatChipsSignals`
+     at the top, before the timeline is built and before any chips read can
+     land. It does this for every non-thread chat, because the kind may still
+     be settling.
+   - The store keeps a new `AppBotChatChipsSignalLedger`
+     (`AppBotChatChipsCache.swift`). It holds the highest revision per sender
+     (not me, plain events only, a room not known to be encrypted, at most 8
+     senders) from the moment the subscription starts. It is never cleared by
+     a reattach.
+   - `AppBotChatChipsLifecycle` reads the app bot's held revision by user ID
+     (`chatChipsSignalRevision(from:)`). Once the room is verified and the
+     first read returns, the `.task` replays it through `noteSignal`. Later
+     raises also reach `noteSignal` through `.onChange(of: heldSignal)`.
+2. **A dismissal could strand the old chip set.**
+   - `RoomState.response` is now always the last chip set a GET served, with
+     that GET's revision.
+   - An accepted dismissal goes into `RoomState.dismissedAt`
+     (instance → answer revision). From that come `dismissalRevision`,
+     `knownRevision` (used only as the next dismissal's `expected_revision`)
+     and `visibleChips`.
+   - The `.dismissed` branch no longer bumps the request token, so it never
+     fences or overrides a GET. The old `response.removing(...)` stamping is
+     deleted.
+   - `apply` replaces the state whenever the served set differs, at any
+     revision. A chip with an accepted dismissal stays hidden only while the
+     GET predates the answer (`response.revision < answer`). A GET at or after
+     that revision is the Shell's word.
+   - `noteSignal` compares against the GET revision only, so the signal that
+     matches a duplicate-dismiss answer still triggers the read.
+   - The cache leaves out chips whose dismissal was accepted.
+3. **Back navigation leaked the stream consumer.** `close()` now calls
+   `stopChatChipsSignals()`, which cancels the SDK `TaskHandle` and the
+   consumer task, so the suspended `for await` ends.
+4. **Sign-out from recovery left chip text on disk.**
+   - Every `stage = .signedOut(...)` now goes through
+     `LiveAppModel.enterSignedOut(_:)`, which calls
+     `appBotChatChips.beginAccount(appAccountGeneration, accountKey: nil)`.
+     That clears memory and every account's file.
+   - This covers five sites: account sign-out, the contextless
+     `signOutFromStatus` stranded-session archive, and the three launch paths
+     that find no account. No direct `.signedOut` assignment remains.
+5. **Room updates left eligibility stale.**
+   - `updateRoomInfo` now applies `roomIsEncrypted = true` as soon as the
+     update reports it (fail closed).
+   - The new `AppBotChatChipsController.reconcileRoomFacts(roomID:ownUserID:confirmedMemberUserIDs:roomIsEncrypted:)`
+     purges the room under every scope of the current account, in memory and
+     on disk. It does this when the room is known to be encrypted, or when the
+     confirmed members are not exactly me plus the bot it was verified with.
+     Unknown facts change nothing.
+   - `LiveAppModel.reconcileAppBotChatChips(_:)` calls it from
+     `openConversation` and `refreshConversationIdentity`, by room ID. So it
+     still works after a third member makes the app chat context (and the
+     lifecycle's `dropCheck` scope) disappear.
+6. **P2: a redacted signal event shown as a placeholder.** The
+   `SDKTimelineSource.configuration` filter, which threads inherit, now also
+   excludes `.eventType(timelineEventTypeFromString(s: "io.atum.chat_chips"))`.
+   Its conditions are evaluated in
+   `crates/matrix-sdk-ui/src/timeline/event_filter.rs` (`EventType` matches
+   `event.event_type()`, redacted or not).
+
+Optional P2s that are **not done** (deferred): moving cache I/O off the main
+actor or coalescing its writes (the file is at most 256 KiB, usually a few
+KiB), and strict decoding of the signal (additive keys stay tolerated, as in
+C).
+
+Tests added:
+
+- **Fix 1:** `testSignalLedgerHoldsTheBotsHighestRevisionUntilConsumed` and
+  `testASignalDuringTheFirstReadStillReadsTheNewerRevision`.
+- **Fix 2:** `testADuplicateDismissAnswerNeverStrandsTheOldSet`,
+  `testALateDismissAnswerNeverCancelsANewerGet`,
+  `testAGetAtTheAnswersRevisionDecidesAndTheCacheDropsAcceptedDismissals`, and
+  `testAServedChipSetThatDiffersReplacesItAtAnyRevision` (which replaces the
+  old same-revision test).
+- **Fix 5:** `testRoomFactsPurgeTheRoomUnderEveryScope` and
+  `testKnownEncryptionOrAnotherBotPurgesTheRoom`.
+
+The existing dismiss tests in `AppBotChatChipsTests` now assert
+`visibleChips` and `dismissalRevision` instead of a rewritten `response`. The
+delayed-GET test now shows that the stale GET lands but keeps the dismissed
+chip hidden.
+
+| Check | Result |
+| --- | --- |
+| `swift build --target AtumNativeAPI` | pass |
+| `swift build --build-tests` | pass |
+| `swift test --filter AppBotChatChips` | 54 tests, 0 failures |
+| `swift test` (all six package suites) | all passed |
+| App target (`ConversationStore`, `AppBotChatChipsStrip`, `SDKTimelineSource`, `LiveAppModel`) | **not compiled here**; Mac mini build required |

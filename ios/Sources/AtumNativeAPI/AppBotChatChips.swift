@@ -217,12 +217,6 @@ public struct AppBotChatChipsResponse: Codable, Equatable, Sendable {
         try c.encode(cleared, forKey: Field("cleared"))
         try c.encode(chips.filter { $0.kind != .url }, forKey: Field("chips"))
     }
-
-    /// This response after the Shell accepted one dismissal.
-    func removing(_ instanceID: String, revision newRevision: Int64) -> AppBotChatChipsResponse {
-        AppBotChatChipsResponse(revision: max(revision, newRevision), cleared: cleared,
-                                chips: chips.filter { $0.instanceID != instanceID })
-    }
 }
 
 // MARK: - Wire: dismiss
@@ -568,9 +562,15 @@ public enum AppBotChatChipsPolicy {
 /// With a disk cache, the last read of each verified room is kept per
 /// account (`AppBotChatChipsDiskCache`) and seeded at `beginAccount`, so a
 /// chat shows its last chips at once and the next read refreshes them
-/// quietly: a read replaces the chips only when its revision differs, and
-/// nothing is blanked while a read is in flight. A room the live checks
-/// disprove is dropped (`forgetRoom`).
+/// quietly: nothing is blanked while a read is in flight, and a read that
+/// serves a different chip set replaces it (at any revision). A room the
+/// live checks disprove is dropped (`forgetRoom`, `reconcileRoomFacts`).
+///
+/// Revisions: `response` is always the last chip set a GET served, with
+/// that GET's revision. A dismissal the Shell accepted never rewrites it;
+/// its acknowledged revision is kept apart (`RoomState.dismissedAt`), the
+/// chip stays hidden until a GET at or after that revision decides, and an
+/// ack never cancels or overrides a GET in flight.
 @available(macOS 14.0, *)
 @MainActor
 @Observable
@@ -587,9 +587,24 @@ public final class AppBotChatChipsController {
     }
 
     public struct RoomState: Equatable, Sendable {
+        /// The last chip set a GET served, with that GET's revision.
         public var response: AppBotChatChipsResponse
-        /// Instance IDs dismissed on this phone, hidden at once.
+        /// Instance IDs dismissed on this phone, hidden at once (optimistic,
+        /// pending, or accepted by the Shell).
         public var hidden: Set<String>
+        /// Dismissals the Shell accepted: instance → the revision its answer
+        /// carried. Hidden until a GET at or after that revision decides.
+        public var dismissedAt: [String: Int64] = [:]
+
+        /// The newest revision a dismissal answer reported (0 when none);
+        /// never the chip set's own revision.
+        public var dismissalRevision: Int64 { dismissedAt.values.max() ?? 0 }
+
+        /// The newest revision this phone knows the Shell reached.
+        public var knownRevision: Int64 { max(response.revision, dismissalRevision) }
+
+        /// The served chips minus every chip hidden here.
+        public var visibleChips: [AppBotChatChip] { response.chips.filter { !hidden.contains($0.instanceID) } }
     }
 
     public struct PendingDismiss: Hashable, Sendable {
@@ -696,9 +711,28 @@ public final class AppBotChatChipsController {
         invalidate(scope)
     }
 
+    /// The room's latest facts from the room list, whatever app chat (if
+    /// any) is still bound to it: a known encrypted room, or confirmed
+    /// members other than me plus exactly the bot it was verified with,
+    /// drops the room's chips under every scope of this account, here and
+    /// on disk. Unknown facts change nothing.
+    public func reconcileRoomFacts(roomID: String, ownUserID: String, confirmedMemberUserIDs: Set<String>?,
+                                   roomIsEncrypted: Bool?) {
+        let scopes = Set(states.keys).union(verifiedBots.keys)
+            .filter { $0.roomID == roomID && $0.accountGeneration == accountGeneration }
+        let others = confirmedMemberUserIDs?.subtracting([ownUserID])
+        for scope in scopes {
+            let membersDisprove = others.map { others in
+                others.count != 1 || verifiedBots[scope].map { others != [$0] } == true
+            } ?? false
+            if roomIsEncrypted == true || membersDisprove { invalidate(scope) }
+        }
+    }
+
     /// A chips signal (`io.atum.chat_chips`) from the room's app bot: one
-    /// coalesced read when it announces a newer revision than the one
-    /// already read; anything older or equal is ignored.
+    /// coalesced read when it announces a newer revision than the last chip
+    /// set read (a GET's revision, never a dismissal answer's); anything
+    /// older or equal is ignored.
     @discardableResult
     public func noteSignal(_ scope: Scope, revision: Int64) -> Bool {
         guard scope.accountGeneration == accountGeneration, revision > 0,
@@ -771,7 +805,7 @@ public final class AppBotChatChipsController {
               state.response.chips.contains(where: { $0.instanceID == instanceID && $0.dismissible }) else { return }
         state.hidden.insert(instanceID)
         states[scope] = state
-        await send(scope, instanceID: instanceID, revision: state.response.revision, retriesConflict: true)
+        await send(scope, instanceID: instanceID, revision: state.knownRevision, retriesConflict: true)
     }
 
     private func isCurrent(_ scope: Scope, token: UInt64) -> Bool {
@@ -785,19 +819,29 @@ public final class AppBotChatChipsController {
         for instance in pending where !present.contains(instance) {
             pendingDismissals.remove(PendingDismiss(scope: scope, instanceID: instance))
         }
-        let hidden = (states[scope]?.hidden ?? []).union(pending).intersection(present)
-        // The chips on screen stay as they are unless the revision moved
-        // (a cached or earlier read of the same revision is the same set).
-        let kept = states[scope].flatMap { $0.response.revision == response.revision ? $0.response : nil }
-        let next = RoomState(response: kept ?? response, hidden: hidden)
-        if states[scope] != next { states[scope] = next }
+        let previous = states[scope]
+        var hidden = (previous?.hidden ?? []).union(pending).intersection(present)
+        // An accepted dismissal stays hidden while this GET predates its
+        // answer; a GET at or after that revision is the Shell's word.
+        var dismissedAt = [String: Int64]()
+        for (instance, revision) in previous?.dismissedAt ?? [:] where present.contains(instance) {
+            if response.revision < revision {
+                dismissedAt[instance] = revision
+            } else {
+                hidden.remove(instance)
+            }
+        }
+        // Any served chip set that differs replaces the one on screen, at
+        // any revision; an identical one changes nothing.
+        let next = RoomState(response: response, hidden: hidden, dismissedAt: dismissedAt)
+        if previous != next { states[scope] = next }
         persist(scope)
     }
 
     /// Write this room's last read to the account's cache, when the room
-    /// was verified and the cache is on. A dismissal the Shell accepted is
-    /// already gone from the response; one still pending stays in memory
-    /// only (as before), so the cache never diverges from the Shell.
+    /// was verified and the cache is on. Chips whose dismissal the Shell
+    /// accepted are left out; one still pending stays in memory only (as
+    /// before), so the cache never shows what the Shell already removed.
     private func persist(_ scope: Scope) {
         guard cache != nil, accountKey != nil, verifiedBots[scope] != nil, states[scope] != nil else { return }
         savedAt[scope] = nowMs()
@@ -809,8 +853,11 @@ public final class AppBotChatChipsController {
         let entries: [AppBotChatChipsCacheEntry] = states.compactMap { scope, state in
             guard scope.accountGeneration == accountGeneration, let bot = verifiedBots[scope],
                   let saved = savedAt[scope] else { return nil }
-            return AppBotChatChipsCacheEntry(slug: scope.slug, roomID: scope.roomID, botUserID: bot,
-                                             savedAtMs: saved, response: state.response)
+            let kept = state.response.chips.filter { state.dismissedAt[$0.instanceID] == nil }
+            return AppBotChatChipsCacheEntry(
+                slug: scope.slug, roomID: scope.roomID, botUserID: bot, savedAtMs: saved,
+                response: AppBotChatChipsResponse(revision: state.response.revision,
+                                                  cleared: state.response.cleared, chips: kept))
         }
         cache.save(accountKey: key, entries: entries, nowMs: nowMs())
     }
@@ -822,7 +869,7 @@ public final class AppBotChatChipsController {
             guard state.response.chips.contains(where: { $0.instanceID == intent.instanceID }) else { continue }
             pendingDismissals.remove(intent)
             await send(scope, instanceID: intent.instanceID,
-                       revision: states[scope]?.response.revision ?? state.response.revision,
+                       revision: states[scope]?.knownRevision ?? state.knownRevision,
                        retriesConflict: true)
         }
     }
@@ -840,13 +887,12 @@ public final class AppBotChatChipsController {
             pendingDismissals.remove(intent)
             switch outcome {
             case let .dismissed(newRevision):
-                // Fence any in-flight GET that started before this accepted dismissal
-                // so a delayed stale read can never restore the dismissed chip.
-                nextToken &+= 1
-                requestTokens[scope] = nextToken
-                if var state = states[scope] {
-                    state.response = state.response.removing(instanceID, revision: newRevision)
-                    state.hidden.remove(instanceID)
+                // Kept apart from the chip set's revision, and no GET is
+                // fenced: a stale GET (older than this answer) keeps the
+                // chip hidden in `apply`, and a newer publish still lands.
+                if var state = states[scope], state.response.chips.contains(where: { $0.instanceID == instanceID }) {
+                    state.hidden.insert(instanceID)
+                    state.dismissedAt[instanceID] = max(state.dismissedAt[instanceID] ?? 0, newRevision)
                     states[scope] = state
                     persist(scope)
                 }
@@ -859,7 +905,7 @@ public final class AppBotChatChipsController {
                       let state = states[scope], state.hidden.contains(instanceID),
                       state.response.chips.contains(where: { $0.instanceID == instanceID }) else { return }
                 if retriesConflict {
-                    await send(scope, instanceID: instanceID, revision: state.response.revision,
+                    await send(scope, instanceID: instanceID, revision: state.knownRevision,
                                retriesConflict: false)
                 } else {
                     unhide(instanceID, in: scope)
@@ -879,6 +925,7 @@ public final class AppBotChatChipsController {
     private func unhide(_ instanceID: String, in scope: Scope) {
         guard var state = states[scope] else { return }
         state.hidden.remove(instanceID)
+        state.dismissedAt.removeValue(forKey: instanceID)
         states[scope] = state
     }
 }

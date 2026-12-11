@@ -33,7 +33,14 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
         // results. Keep the SDK indices intact and let Projection make the
         // one compatibility exception for group main transcripts.
         focus: .live(hideThreadedEvents: false),
-        filter: .eventFilter(filter: .exclude([.membershipChange(.any), .profileChange])),
+        // `io.atum.chat_chips` (Bot API 1.3 chips signal) is never a row.
+        // The SDK's default filter already drops it while it has content,
+        // but a redacted one would pass as a redacted placeholder; the
+        // exact type is excluded here (`TimelineEventCondition.eventType`).
+        filter: .eventFilter(filter: .exclude([
+            .membershipChange(.any), .profileChange,
+            .eventType(timelineEventTypeFromString(s: AppBotChatChipsSignal.eventType)),
+        ])),
         internalIdPrefix: nil,
         dateDividerMode: .daily,
         trackReadReceipts: .messageLikeEvents,

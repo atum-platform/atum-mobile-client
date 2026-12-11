@@ -422,8 +422,12 @@ final class AppBotChatChipsControllerTests: XCTestCase {
         XCTAssertEqual(request.roomID, AppBotChatChipsTests.room)
         XCTAssertEqual(request.instanceID, a.instanceID)
         XCTAssertEqual(request.expectedRevision, 1)
-        XCTAssertEqual(chips.state(for: scope)?.response.chips.map(\.instanceID), [b.instanceID])
-        XCTAssertEqual(chips.state(for: scope)?.response.revision, 2)
+        // The served set and its revision stay the GET's; the answer's
+        // revision is kept apart and the chip stays hidden.
+        XCTAssertEqual(chips.state(for: scope)?.visibleChips.map(\.instanceID), [b.instanceID])
+        XCTAssertEqual(chips.state(for: scope)?.response.revision, 1)
+        XCTAssertEqual(chips.state(for: scope)?.dismissalRevision, 2)
+        XCTAssertEqual(chips.state(for: scope)?.knownRevision, 2)
         XCTAssertTrue(chips.pendingDismissals.isEmpty)
     }
 
@@ -441,7 +445,7 @@ final class AppBotChatChipsControllerTests: XCTestCase {
         await chips.refresh(scope)
         await chips.dismiss(scope, instanceID: a.instanceID)
         XCTAssertEqual(probe.hidden, [a.instanceID])
-        XCTAssertEqual(chips.state(for: scope)?.response.chips, [])
+        XCTAssertEqual(chips.state(for: scope)?.visibleChips, [])
     }
 
     func testUndismissibleOrUnknownChipsAreNotSent() async {
@@ -465,8 +469,9 @@ final class AppBotChatChipsControllerTests: XCTestCase {
         await chips.dismiss(scope, instanceID: a.instanceID)
         XCTAssertEqual(shell.dismissRequests.map(\.expectedRevision), [1, 4])
         XCTAssertEqual(shell.readScopes.count, 2)
-        XCTAssertEqual(chips.state(for: scope)?.response.chips.map(\.instanceID), [b.instanceID])
-        XCTAssertEqual(chips.state(for: scope)?.response.revision, 5)
+        XCTAssertEqual(chips.state(for: scope)?.visibleChips.map(\.instanceID), [b.instanceID])
+        XCTAssertEqual(chips.state(for: scope)?.response.revision, 4)
+        XCTAssertEqual(chips.state(for: scope)?.dismissalRevision, 5)
     }
 
     func testConflictWhoseChipIsGoneSettlesWithoutRetry() async {
@@ -499,7 +504,7 @@ final class AppBotChatChipsControllerTests: XCTestCase {
         await chips.reconcilePendingDismissals()
         XCTAssertEqual(shell.dismissRequests.map(\.expectedRevision), [1, 3])
         XCTAssertTrue(chips.pendingDismissals.isEmpty)
-        XCTAssertEqual(chips.state(for: scope)?.response.chips.map(\.instanceID), [b.instanceID])
+        XCTAssertEqual(chips.state(for: scope)?.visibleChips.map(\.instanceID), [b.instanceID])
     }
 
     func testPendingDismissWhoseChipIsGoneIsDropped() async {
@@ -582,14 +587,16 @@ final class AppBotChatChipsControllerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         await controller.dismiss(scope, instanceID: chip.instanceID)
-        XCTAssertEqual(controller.state(for: scope)?.response.revision, 8)
-        XCTAssertEqual(controller.state(for: scope)?.response.chips.count, 0)
+        XCTAssertEqual(controller.state(for: scope)?.dismissalRevision, 8)
+        XCTAssertEqual(controller.state(for: scope)?.visibleChips.count, 0)
 
-        // Complete the delayed GET returning stale rev 7; it MUST be fenced and ignored.
+        // The delayed GET lands (no ack fences a GET) but predates the
+        // answer at 8, so the dismissed chip stays hidden.
         resumeDelayedGet?.resume(returning: rev7)
         await delayedGetTask.value
-        XCTAssertEqual(controller.state(for: scope)?.response.revision, 8)
-        XCTAssertEqual(controller.state(for: scope)?.response.chips.count, 0)
+        XCTAssertEqual(controller.state(for: scope)?.response.revision, 7)
+        XCTAssertEqual(controller.state(for: scope)?.visibleChips.count, 0)
+        XCTAssertEqual(controller.state(for: scope)?.dismissalRevision, 8)
     }
 
     @MainActor

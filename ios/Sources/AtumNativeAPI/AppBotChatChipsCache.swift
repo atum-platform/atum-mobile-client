@@ -49,6 +49,40 @@ public enum AppBotChatChipsSignal {
     }
 }
 
+/// The open chat's chip signals, held per sender from the moment the room's
+/// subscription starts (before its timeline or any chips read), so a signal
+/// that lands before the room is verified is not lost: once the chips
+/// lifecycle knows the app's bot and has verified the room, it reads that
+/// bot's highest revision here and replays it (`noteSignal`). Only the
+/// highest revision per sender is kept, for at most `maximumSenders`.
+public struct AppBotChatChipsSignalLedger: Equatable, Sendable {
+    public static let maximumSenders = 8
+    public private(set) var revisions = [String: Int64]()
+
+    public init() {}
+
+    /// Records one `io.atum.chat_chips` event; true when it raised that
+    /// sender's revision. My own events never count; the content and
+    /// encryption rules are `AppBotChatChipsSignal.revision`'s.
+    @discardableResult
+    public mutating func record(sender: String, ownUserID: String, eventIsEncrypted: Bool, roomIsEncrypted: Bool?,
+                                contentJSON: String) -> Bool {
+        guard !sender.isEmpty, sender != ownUserID,
+              let revision = AppBotChatChipsSignal.revision(
+                  sender: sender, botUserID: sender, eventIsEncrypted: eventIsEncrypted,
+                  roomIsEncrypted: roomIsEncrypted, contentJSON: contentJSON),
+              revision > (revisions[sender] ?? 0),
+              revisions[sender] != nil || revisions.count < Self.maximumSenders else { return false }
+        revisions[sender] = revision
+        return true
+    }
+
+    /// The highest revision the room's declared app bot announced.
+    public func revision(from botUserID: String) -> Int64? {
+        botUserID.isEmpty ? nil : revisions[botUserID]
+    }
+}
+
 // MARK: - On-device cache
 
 /// One room's last chips read, with the facts that let it render before the

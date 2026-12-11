@@ -1387,7 +1387,7 @@ final class LiveAppModel {
             if usesLiveAccountCleanup { await clearAccountCaches(accountID: current.runtime.ticket.session.userID) }
             signOutInProgress = false
             signInRetryUntil = nil
-            stage = .signedOut(nil)
+            enterSignedOut(nil)
             LiveAuthDiagnostics.recordSuccess(phase: "local_sign_out")
             return .signedOut
         } catch let failure as LocalSignOutFailure where failure == .rollbackIncomplete {
@@ -1530,7 +1530,7 @@ final class LiveAppModel {
             signInRetryUntil = nil
             sdkMatrixRetryRequiresSignIn = false
             rejectedCombinedBearer = nil
-            stage = .signedOut(nil)
+            enterSignedOut(nil)
             LiveAuthDiagnostics.recordSuccess(phase: "stranded_session_archive")
             return .signedOut
         } catch {
@@ -5049,6 +5049,15 @@ final class LiveAppModel {
         cache: AppBotChatChipsDiskCache()
     )
 
+    /// Every path to `.signedOut` goes through here, including the
+    /// contextless sign-out from the recovery and status screens and the
+    /// launch paths that find no account: no app chat chip text stays in
+    /// memory or on disk (`AppBotChatChipsDiskCache`, every account's file).
+    private func enterSignedOut(_ notice: LiveSignInNotice?) {
+        appBotChatChips.beginAccount(appAccountGeneration, accountKey: nil)
+        stage = .signedOut(notice)
+    }
+
     /// The open app chat's chips context: its scope, its catalog bot, its
     /// starter chips, and the routes a chip may open, which are exactly the
     /// routes `appRoutePage` opens (a linked app with accepted consent, a
@@ -6405,6 +6414,7 @@ final class LiveAppModel {
               let info = conversationInfo(roomID: roomID, title: title,
                                                                  ownUserID: current.runtime.ticket.session.userID)
         else { return }
+        reconcileAppBotChatChips(info)
         let lastChat = LastPersonalChatStore(matrixUserID: info.context.ownUserID)
         if !isRestore { lastChat.clearExit(roomID) }
         if conversation?.roomID == roomID {
@@ -6593,6 +6603,16 @@ final class LiveAppModel {
         }
     }
 
+    /// Bot API 1.3 chips: a room now known to be encrypted, or whose
+    /// confirmed members are no longer me plus its verified bot, loses its
+    /// chips under every scope at once, here and on disk. By room ID, so it
+    /// works even after a third member made the app chat context disappear.
+    private func reconcileAppBotChatChips(_ info: ConversationRoomInfo) {
+        appBotChatChips.reconcileRoomFacts(roomID: info.roomID, ownUserID: info.context.ownUserID,
+                                           confirmedMemberUserIDs: info.confirmedMemberUserIDs,
+                                           roomIsEncrypted: info.roomIsEncrypted)
+    }
+
     /// `/agents` and room membership can arrive after a deep link opened the
     /// chat. Rebuild only when that identity changes what the SDK mapped.
     @discardableResult
@@ -6607,6 +6627,7 @@ final class LiveAppModel {
             }
             return false
         }
+        reconcileAppBotChatChips(info)
         guard conversation.updateRoomInfo(info, makeTyping: typingFactory(for: info)) else { return false }
         stopConversationAttach()
         attachConversation()
@@ -8021,7 +8042,7 @@ final class LiveAppModel {
             } else {
                 do {
                     try localSignOut?.requireReadyForExplicitSignIn()
-                    stage = .signedOut(notice)
+                    enterSignedOut(notice)
                 } catch {
                     launchFailureOutcome = .retryLaunch
                     stage = .unavailable
@@ -8127,7 +8148,7 @@ final class LiveAppModel {
                     }
                     try requireCleanSignInNamespace()
                     launchFailureOutcome = nil
-                    stage = .signedOut(notice)
+                    enterSignedOut(notice)
                     return
                 } catch {
                     LiveAuthDiagnostics.record(phase: "sdk_matrix_pre_custody_cleanup", error: error)
@@ -8357,7 +8378,7 @@ final class LiveAppModel {
                     stage = .recoveryRequired
                 } else {
                     launchFailureOutcome = nil
-                    stage = .signedOut(nil)
+                    enterSignedOut(nil)
                 }
                 return
             }

@@ -134,6 +134,38 @@ final class AppBotChatChipsCacheTests: XCTestCase {
         XCTAssertNil(revision(oversize))
     }
 
+    /// Review round 1, fix 1: the store holds every sender's highest signal
+    /// from before the room is verified; the lifecycle later reads the app
+    /// bot's (by user ID) and replays it.
+    func testSignalLedgerHoldsTheBotsHighestRevisionUntilConsumed() {
+        var ledger = AppBotChatChipsSignalLedger()
+        func record(_ json: String, sender: String = AppBotChatChipsCacheTests.bot, encrypted: Bool = false,
+                    room: Bool? = nil) -> Bool {
+            ledger.record(sender: sender, ownUserID: Self.me, eventIsEncrypted: encrypted, roomIsEncrypted: room,
+                          contentJSON: json)
+        }
+        XCTAssertNil(ledger.revision(from: Self.bot))
+        // Encryption still unknown (not yet verified): held.
+        XCTAssertTrue(record(#"{"revision":3}"#))
+        XCTAssertFalse(record(#"{"revision":2}"#))
+        XCTAssertFalse(record(#"{"revision":3}"#))
+        XCTAssertTrue(record(#"{"revision":5}"#))
+        XCTAssertEqual(ledger.revision(from: Self.bot), 5)
+        // Never mine, never encrypted, never a message.
+        XCTAssertFalse(record(#"{"revision":9}"#, sender: Self.me))
+        XCTAssertFalse(record(#"{"revision":9}"#, encrypted: true))
+        XCTAssertFalse(record(#"{"revision":9}"#, room: true))
+        XCTAssertFalse(record(#"{"revision":9,"body":"x"}"#))
+        // Another sender is kept apart and never read as the app bot's.
+        XCTAssertTrue(record(#"{"revision":9}"#, sender: "@impostor:example.test"))
+        XCTAssertEqual(ledger.revision(from: Self.bot), 5)
+        XCTAssertNil(ledger.revision(from: ""))
+        // Bounded senders.
+        for index in 0..<20 { _ = record(#"{"revision":1}"#, sender: "@s\(index):example.test") }
+        XCTAssertEqual(ledger.revisions.count, AppBotChatChipsSignalLedger.maximumSenders)
+        XCTAssertEqual(ledger.revision(from: Self.bot), 5)
+    }
+
     // MARK: Room evidence
 
     func testRoomEvidenceNeedsPositiveProofEitherWay() {
@@ -268,17 +300,169 @@ final class AppBotChatChipsCachedControllerTests: XCTestCase {
         XCTAssertEqual(chips.state(for: scope(2))?.response.chips, [a])
     }
 
-    func testOnlyADifferentRevisionReplacesTheChips() async {
+    /// Review round 1, fix 2: a served chip set that differs replaces the
+    /// one on screen even at the same revision; an identical one is a no-op.
+    func testAServedChipSetThatDiffersReplacesItAtAnyRevision() async {
         let shell = Shell()
-        shell.reads = [.success(response(4, [a])), .success(response(4, [a, b])), .success(response(5, [b]))]
+        shell.reads = [.success(response(4, [a])), .success(response(4, [a])), .success(response(4, [a, b])),
+                       .success(response(5, [b]))]
         let chips = controller(shell)
         chips.confirmRoom(scope(1), botUserID: bot)
         await chips.refresh(scope(1))
         await chips.refresh(scope(1))
         XCTAssertEqual(chips.state(for: scope(1))?.response.chips, [a])
         await chips.refresh(scope(1))
+        XCTAssertEqual(chips.state(for: scope(1))?.response.chips, [a, b])
+        await chips.refresh(scope(1))
         XCTAssertEqual(chips.state(for: scope(1))?.response.chips, [b])
         XCTAssertEqual(controller(Shell(), generation: 2).state(for: scope(2))?.response.revision, 5)
+    }
+
+    // MARK: Review round 1, fix 2: dismissal revisions
+
+    /// Platform answers a duplicate dismissal `dismissed: true` with the
+    /// current revision. That revision must not be stamped onto the old chip
+    /// set: the matching signal and the GET at that revision still apply.
+    func testADuplicateDismissAnswerNeverStrandsTheOldSet() async throws {
+        let c = AppBotChatChipsTests.chip("c", kind: .reply(text: "c"))
+        let shell = Shell()
+        shell.reads = [.success(response(4, [a, b]))]
+        shell.dismissals = [.success(.dismissed(revision: 5))]
+        let chips = controller(shell)
+        chips.confirmRoom(scope(1), botUserID: bot)
+        await chips.refresh(scope(1))
+        await chips.dismiss(scope(1), instanceID: a.instanceID)
+        XCTAssertEqual(chips.state(for: scope(1))?.response.revision, 4)
+        XCTAssertEqual(chips.state(for: scope(1))?.dismissalRevision, 5)
+
+        // The bot published revision 5 = [c]: its signal is not swallowed.
+        shell.reads = [.success(response(5, [c]))]
+        XCTAssertTrue(chips.noteSignal(scope(1), revision: 5))
+        for _ in 0..<200 where chips.state(for: scope(1))?.response.revision != 5 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(chips.state(for: scope(1))?.visibleChips, [c])
+        XCTAssertEqual(chips.state(for: scope(1))?.dismissedAt, [:])
+        XCTAssertEqual(chips.state(for: scope(1))?.hidden, [])
+    }
+
+    /// A dismissal answer that arrives while a GET for a newer publish is in
+    /// flight never cancels or overrides that GET.
+    func testALateDismissAnswerNeverCancelsANewerGet() async {
+        let c = AppBotChatChipsTests.chip("c", kind: .reply(text: "c"))
+        let shell = Shell()
+        shell.reads = [.success(response(1, [a, b]))]
+        let chips = controller(shell)
+        chips.confirmRoom(scope(1), botUserID: bot)
+        await chips.refresh(scope(1))
+
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        shell.reads = [.success(response(3, [c]))]
+        shell.readGate = release
+        let newer = Task { await chips.refresh(scope(1)) }
+        while shell.readScopes.count < 2 { await Task.yield() }
+        shell.dismissals = [.success(.dismissed(revision: 2))]
+        await chips.dismiss(scope(1), instanceID: a.instanceID)
+        gate.finish()
+        await newer.value
+        XCTAssertEqual(chips.state(for: scope(1))?.response.revision, 3)
+        XCTAssertEqual(chips.state(for: scope(1))?.visibleChips, [c])
+        XCTAssertEqual(chips.state(for: scope(1))?.dismissedAt, [:])
+    }
+
+    /// A GET at or after the answer's revision is the Shell's word, and the
+    /// cache never keeps a chip whose dismissal the Shell accepted.
+    func testAGetAtTheAnswersRevisionDecidesAndTheCacheDropsAcceptedDismissals() async {
+        let shell = Shell()
+        shell.reads = [.success(response(4, [a, b]))]
+        shell.dismissals = [.success(.dismissed(revision: 5))]
+        let chips = controller(shell)
+        chips.confirmRoom(scope(1), botUserID: bot)
+        await chips.refresh(scope(1))
+        await chips.dismiss(scope(1), instanceID: a.instanceID)
+        XCTAssertEqual(controller(Shell(), generation: 2).state(for: scope(2))?.response.chips, [b])
+
+        shell.reads = [.success(response(5, [b]))]
+        await chips.refresh(scope(1))
+        XCTAssertEqual(chips.state(for: scope(1))?.visibleChips, [b])
+        XCTAssertEqual(chips.state(for: scope(1))?.dismissedAt, [:])
+    }
+
+    // MARK: Review round 1, fix 1: a signal during the open
+
+    /// A signal that lands while the first read is in flight (or before the
+    /// room was verified and replayed) still produces a read of the newer
+    /// revision after that first read returns an older one.
+    func testASignalDuringTheFirstReadStillReadsTheNewerRevision() async throws {
+        let shell = Shell()
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        shell.reads = [.success(response(1, [a])), .success(response(2, [b]))]
+        shell.readGate = release
+        let chips = controller(shell)
+        chips.confirmRoom(scope(1), botUserID: bot)
+        let first = Task { await chips.refresh(scope(1)) }
+        while shell.readScopes.isEmpty { await Task.yield() }
+        XCTAssertTrue(chips.noteSignal(scope(1), revision: 2))
+        gate.finish()
+        await first.value
+        for _ in 0..<200 where chips.state(for: scope(1))?.response.revision != 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(chips.state(for: scope(1))?.visibleChips, [b])
+        // The replay after verification is the same call; a stale one is a no-op.
+        XCTAssertFalse(chips.noteSignal(scope(1), revision: 2))
+    }
+
+    // MARK: Review round 1, fix 5: room facts by room ID
+
+    func testRoomFactsPurgeTheRoomUnderEveryScope() async {
+        let shell = Shell()
+        shell.reads = [.success(response(4, [a])), .success(response(4, [a])), .success(response(4, [a]))]
+        let chips = controller(shell)
+        let other = Scope(accountGeneration: 1, slug: "other-app", roomID: AppBotChatChipsTests.room)
+        let elsewhere = Scope(accountGeneration: 1, slug: "sample-app", roomID: "!elsewhere:example.test")
+        for each in [scope(1), other, elsewhere] {
+            chips.confirmRoom(each, botUserID: bot)
+            await chips.refresh(each)
+        }
+        let me = AppBotChatChipsCacheTests.me
+        // Unknown facts, and exactly me plus the verified bot, change nothing.
+        chips.reconcileRoomFacts(roomID: AppBotChatChipsTests.room, ownUserID: me, confirmedMemberUserIDs: nil,
+                                 roomIsEncrypted: nil)
+        chips.reconcileRoomFacts(roomID: AppBotChatChipsTests.room, ownUserID: me,
+                                 confirmedMemberUserIDs: [me, bot], roomIsEncrypted: false)
+        XCTAssertNotNil(chips.state(for: scope(1)))
+        XCTAssertNotNil(chips.state(for: other))
+
+        // A third member joins: both scopes of that room go, here and on disk.
+        chips.reconcileRoomFacts(roomID: AppBotChatChipsTests.room, ownUserID: me,
+                                 confirmedMemberUserIDs: [me, bot, "@friend:example.test"], roomIsEncrypted: false)
+        XCTAssertNil(chips.state(for: scope(1)))
+        XCTAssertNil(chips.state(for: other))
+        XCTAssertNotNil(chips.state(for: elsewhere))
+        let relaunch = controller(Shell(), generation: 2)
+        XCTAssertNil(relaunch.state(for: scope(2)))
+        XCTAssertNotNil(relaunch.state(for: Scope(accountGeneration: 2, slug: "sample-app",
+                                                  roomID: "!elsewhere:example.test")))
+    }
+
+    func testKnownEncryptionOrAnotherBotPurgesTheRoom() async {
+        let shell = Shell()
+        shell.reads = [.success(response(4, [a])), .success(response(4, [a]))]
+        let chips = controller(shell)
+        chips.confirmRoom(scope(1), botUserID: bot)
+        await chips.refresh(scope(1))
+        let me = AppBotChatChipsCacheTests.me
+        chips.reconcileRoomFacts(roomID: AppBotChatChipsTests.room, ownUserID: me, confirmedMemberUserIDs: nil,
+                                 roomIsEncrypted: true)
+        XCTAssertNil(chips.state(for: scope(1)))
+
+        chips.confirmRoom(scope(1), botUserID: bot)
+        await chips.refresh(scope(1))
+        chips.reconcileRoomFacts(roomID: AppBotChatChipsTests.room, ownUserID: me,
+                                 confirmedMemberUserIDs: [me, "@other-bot:example.test"], roomIsEncrypted: false)
+        XCTAssertNil(chips.state(for: scope(1)))
+        XCTAssertNil(chips.verifiedBots[scope(1)])
     }
 
     func testForgettingADisprovenRoomDropsItHereAndOnDisk() async {
