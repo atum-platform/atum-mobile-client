@@ -11,3 +11,4 @@
 - Details, observed versus inferred cause, and verification:
   `docs/implementation/2026-12-11-held-recording-recovery.md`.
 - Open: copy pending Neon lock; full build and AppTests by the coordinator.
+- The recovery confirmation now displays the verified Matrix room ID alongside the assistant name. A scripted UI regression checks that dismissing the proposal leaves the row held and that only explicit confirmation queues it.

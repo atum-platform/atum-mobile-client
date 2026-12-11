@@ -1214,6 +1214,11 @@ struct VoiceCaptureSettingsPage: View {
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("capture.held.recovery.destination")
+                    Text(verbatim: proposal.destination.roomID)
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("capture.held.recovery.room")
                     if proposal.roomChanged {
                         Text(copy.recoveryRoomChanged(agent))
                             .font(.footnote)

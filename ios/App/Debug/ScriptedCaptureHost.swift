@@ -212,6 +212,19 @@ final class ScriptedCaptureWorld {
             setAliases: { [unowned self] userID, aliases in try self.setAliases(userID, aliases) },
             retryNow: { [unowned self] in self.state.waiting = 0 },
             allowHeldTranscription: { [unowned self] id in self.state.held.removeAll { $0.id == id } },
+            checkHeldRecovery: { id in
+                guard id == Self.roomChangedID else { return .blocked(.notHeld) }
+                let destination = CaptureDestination(assistantUserID: Self.raymond, roomID: "!recovery:atum.test",
+                                                     name: "Raymond", isPrimary: true)
+                return .confirm(.init(id: id, destination: destination, previousRoomID: "!previous:atum.test",
+                                      attempts: 1))
+            },
+            confirmHeldRecovery: { [unowned self] proposal in
+                guard self.state.held.contains(where: { $0.id == proposal.id }) else { return .blocked(.notHeld) }
+                self.state.held.removeAll { $0.id == proposal.id }
+                self.state.waiting += 1
+                return .queued
+            },
             deleteHeld: { [unowned self] id in self.state.held.removeAll { $0.id == id } },
             openChat: { [unowned self] in self.openedChat += 1 },
             openSystemSettings: { [unowned self] in self.openedSettings += 1 })

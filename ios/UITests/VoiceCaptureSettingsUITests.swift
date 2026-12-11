@@ -230,6 +230,28 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
     }
 
     @MainActor
+    func testHeldRecordingShowsRoomAndWaitsForOwnerConfirmation() {
+        let app = launchCapture("held", page: true)
+        let check = element(app, "capture.held.recovery.check")
+        XCTAssertTrue(reveal(check, in: app))
+        check.tap()
+        let room = element(app, "capture.held.recovery.room")
+        XCTAssertTrue(room.waitForExistence(timeout: 5))
+        XCTAssertEqual(room.label, "!recovery:atum.test")
+        let cancel = element(app, "capture.held.recovery.cancel")
+        XCTAssertTrue(reveal(cancel, in: app))
+        cancel.tap()
+        XCTAssertTrue(reveal(check, in: app))
+        check.tap()
+        let confirm = element(app, "capture.held.recovery.confirm")
+        XCTAssertTrue(reveal(confirm, in: app))
+        XCTAssertTrue(confirm.label.contains("Raymond"))
+        confirm.tap()
+        XCTAssertTrue(waitForAbsence(confirm))
+        XCTAssertTrue(reveal(element(app, "capture.status.waiting"), in: app))
+    }
+
+    @MainActor
     func testHeldTooLargeOffersShareAndDelete() {
         let app = launchCapture("held", page: true)
         let reasons = app.descendants(matching: .any).matching(identifier: "capture.held.reason")
