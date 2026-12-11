@@ -74,6 +74,10 @@ struct AccountScreen: View {
     @State private var founderDraftPresented = false
     @State private var confirmsSignOut = false
     @State private var signOutError = false
+    @Environment(\.voiceCaptureSettings) private var voiceCapture
+    @State private var showsVoiceCapture = false
+    @State private var unavailableVoiceCapture = VoiceCaptureSettingsModel.unavailable()
+    private var voiceCaptureModel: VoiceCaptureSettingsModel { voiceCapture ?? unavailableVoiceCapture }
 
     init(design: LiveDesign,
          presentation: AccountPresentation,
@@ -157,6 +161,14 @@ struct AccountScreen: View {
                         ) {
                             settingsState.select(section)
                         }
+                        // Voice capture's recordings, one tap from the index
+                        // (not only inside Notifications), drawn in every state.
+                        if section == .notifications {
+                            VoiceCaptureSettingsRow(design: design, summary: voiceCaptureModel.summary,
+                                                    identifier: "account.settings.index.voiceCapture") {
+                                showsVoiceCapture = true
+                            }
+                        }
                     }
                 } header: {
                     groupName(group)
@@ -171,6 +183,10 @@ struct AccountScreen: View {
             ToolbarItem(placement: .topBarTrailing) { ConnectionGlyph(design: design) }
         }
         .task { await refreshNotifications() }
+        .task { await voiceCaptureModel.refresh() }
+        .navigationDestination(isPresented: $showsVoiceCapture) {
+            VoiceCaptureSettingsPage(design: design, model: voiceCaptureModel)
+        }
         // An entrance's section opens once per ask; Back returns to the index.
         .task(id: routeGeneration) { applyRoute() }
         .onChange(of: scenePhase) { _, phase in

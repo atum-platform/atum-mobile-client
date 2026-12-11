@@ -20,11 +20,14 @@ struct CaptureActivityState: Equatable, Sendable {
             : nil
     }
 
-    fileprivate var dismissalDelay: TimeInterval {
+    /// A held recording stays on the Lock Screen (system default) so its fix
+    /// is one tap away; other outcomes leave after a few seconds.
+    fileprivate var dismissalPolicy: ActivityUIDismissalPolicy {
         switch phase {
-        case .tooShort: 2
-        case .micBusy: 3
-        default: 4
+        case .needsAction: .default
+        case .tooShort: .after(.now + 2)
+        case .micBusy: .after(.now + 3)
+        default: .after(.now + 4)
         }
     }
 }
@@ -90,8 +93,7 @@ final class CaptureActivityDriver: CaptureActivityDriving {
     func end(_ state: CaptureActivityState) async {
         guard let entry = running.removeValue(forKey: state.captureID) else { return }
         entry.dismissal.cancel()
-        await Self.end(Call(activity: entry.activity, content: content(state)),
-                       policy: .after(.now + state.dismissalDelay))
+        await Self.end(Call(activity: entry.activity, content: content(state)), policy: state.dismissalPolicy)
     }
 
     func cancel(_ captureID: UUID) async {

@@ -788,6 +788,7 @@ struct AppRoot: View {
     @State private var signInEntry: SignInEntry?
     @State private var confirmsStatusSignOut = false
     @State private var statusRecoverySheet = false
+    @State private var showsColdCaptureHistory = false
     @State private var statusPendingRecoverySave: PendingRecoverySave?
     @State private var statusSavedPendingKey = false
     @State private var statusRecoverySignOutTimedOut = false
@@ -940,7 +941,9 @@ struct AppRoot: View {
             .environment(\.atumAIProviderConsentAllowed,
                          AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent))
             .environment(\.atumAllowAIProviderConsent, { model.setAIProviderConsent(.allowed) })
-            .environment(\.voiceCaptureSettings, model.voiceCaptureSettings)
+            // Never nil while signed in: before delivery attaches it reads the
+            // owner's recordings from this iPhone, or says they are locked.
+            .environment(\.voiceCaptureSettings, model.voiceCaptureHistory)
             .focusEffectDisabled()
     }
 
@@ -952,6 +955,8 @@ struct AppRoot: View {
                     routePendingWidget()
                 } else if let id = CaptureStopURL.captureID(from: url), let controller = model.captureController {
                     Task { await controller.stopAndSend(captureID: id, trigger: .islandCompactTap) }
+                } else if CaptureStopURL.statusCaptureID(from: url) != nil {
+                    model.openVoiceCaptureSettings()
                 }
             }
             .onChange(of: router.widgetArrival) { _, _ in routePendingWidget() }
@@ -1010,7 +1015,12 @@ struct AppRoot: View {
                 shell.validatePendingPush()
             }
             .onChange(of: model.captureSetupRequest, initial: true) { _, request in
-                router.presentCaptureSetup(request: request)
+                guard request > 0 else { return }
+                if case .booting = model.stage {
+                    showsColdCaptureHistory = true
+                } else {
+                    router.presentCaptureSetup(request: request)
+                }
             }
             .onChange(of: model.captureChatRequest) { _, request in
                 guard let request else { return }
@@ -1029,6 +1039,7 @@ struct AppRoot: View {
 
     private func withRootSheetPresentations<Content: View>(_ content: Content) -> some View {
         content
+            .coldCaptureHistory(isPresented: $showsColdCaptureHistory, design: design, model: model.voiceCaptureHistory)
             .atumFullScreenCover(item: Bindable(shell.legalLinks).presented) { page in
                 SafariView(url: page.url).ignoresSafeArea()
             }
@@ -1142,6 +1153,7 @@ struct AppRoot: View {
                 // routes. The first account after none keeps a notification
                 // tapped while booting; each scope then reopens its last chat.
                 let replacesAccount = appliedAccountScopeID != nil
+                if replacesAccount { showsColdCaptureHistory = false }
                 appliedAccountScopeID = model.accountScopeID
                 router.applyAccountScope(replacesAccount: replacesAccount)
             }
@@ -2346,9 +2358,9 @@ struct CaptureOverlayPresentation {
 
     private static func requiresForegroundAttention(_ phase: CaptureActivityState.Phase) -> Bool {
         switch phase {
-        case .failed, .micBusy:
+        case .failed, .micBusy, .needsAction:
             true
-        case .recording, .saving, .sent, .savedOnPhone, .tooShort:
+        case .recording, .saving, .sent, .savedOnPhone, .sending, .tooShort:
             false
         }
     }
@@ -2598,6 +2610,11 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                             dismiss: {
                                 request.controller.dismissAttention()
                                 onDismissAttention()
+                            },
+                            openRecordings: {
+                                request.controller.dismissAttention()
+                                onDismissAttention()
+                                request.onOpenVoiceCaptureSettings()
                             }
                         )
                     )

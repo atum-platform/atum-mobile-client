@@ -74,6 +74,69 @@ enum CapturePreparedFiles {
 final class CaptureDelivery {
     enum Failure: Error {
         case admission, mediaTooLarge, invalidUpload, roomChanged, transcriptionConsentRequired
+        /// The assistant publishes no transcription provider yet (or the
+        /// homeserver lacks MSC4133). A lookup result, not a proven room
+        /// change: delivery retries instead of holding.
+        case transcriptionUnavailable
+    }
+
+    /// The live roster a held-recording recovery checks against: active
+    /// joined cloud assistant rooms (never the cold-launch cache), and
+    /// whether roster and room list have settled.
+    struct HeldRecoveryRoster: Equatable, Sendable {
+        var destinations: [CaptureDestination]
+        var settled: Bool
+    }
+
+    /// What the owner confirms for a `roomChanged` hold: the assistant and
+    /// room it will go to, and the room it was bound to when that changed.
+    struct HeldRecoveryProposal: Equatable, Sendable {
+        let id: UUID
+        let destination: CaptureDestination
+        /// Set only when the recording was bound to another room of the same assistant.
+        let previousRoomID: String?
+        /// Manifest attempts when checked: a retry, delete or second
+        /// recovery in between voids this confirmation.
+        let attempts: Int
+
+        var roomChanged: Bool { previousRoomID != nil }
+
+        /// Same assistant, room and binding; the display name may refresh.
+        func confirms(_ other: HeldRecoveryProposal) -> Bool {
+            id == other.id && attempts == other.attempts && previousRoomID == other.previousRoomID
+                && destination.assistantUserID == other.destination.assistantUserID
+                && destination.roomID == other.destination.roomID
+        }
+    }
+
+    enum HeldRecoveryBlock: Equatable, Sendable {
+        /// A transient check: roster still hydrating, a room/consent lookup
+        /// failed, or room history is not checkable yet. Try again later.
+        case checking
+        /// Proven: the intended assistant is no longer an active joined cloud assistant.
+        case assistantUnavailable
+        /// The intended destination or an earlier send cannot be proven; it stays held.
+        case ambiguous
+        case aiConsentRequired
+        case transcriptionConsentRequired
+        /// No longer a `roomChanged` hold (deleted, already recovered, or account changed).
+        case notHeld
+    }
+
+    enum HeldRecoveryCheck: Equatable, Sendable {
+        case confirm(HeldRecoveryProposal)
+        /// The original send was found; recorded as delivered without sending again.
+        case delivered
+        case blocked(HeldRecoveryBlock)
+    }
+
+    enum HeldRecoveryResult: Equatable, Sendable {
+        /// Released to delivery, pinned to the confirmed assistant and room.
+        case queued
+        case delivered
+        case blocked(HeldRecoveryBlock)
+        /// A fresh check found a different destination: the owner must confirm again.
+        case changed(HeldRecoveryCheck)
     }
 
     enum TargetResolution: Equatable, Sendable {
@@ -140,13 +203,23 @@ final class CaptureDelivery {
         }
     }
 
-    private struct Progress: Codable {
+    private struct Progress: Codable, Equatable {
         var roomID: String?
         var mxc: String?
         var boundary: String?
         var send = CaptureEventSend()
         var locale: String?
         var nextAttemptAt: Date?
+        /// When and how this phone learned the event ID; kept across relaunch
+        /// so a replayed pass records the original acknowledgement.
+        var acknowledgedAt: Date?
+        var acknowledgedVia: CaptureDeliveryEvidence.Acknowledgement?
+
+        mutating func acknowledge(_ via: CaptureDeliveryEvidence.Acknowledgement, at date: Date) {
+            guard send.state == .posted, acknowledgedAt == nil else { return }
+            acknowledgedAt = date
+            acknowledgedVia = via
+        }
     }
 
     private struct ManifestOwner: Decodable {
@@ -164,12 +237,14 @@ final class CaptureDelivery {
     private let isCurrent: NativeDispatchGate
     private let now: @MainActor () -> Date
     private let statusStore: CaptureStatusStore
+    private let evidenceStore: CaptureDeliveryEvidenceStore
     private var delivering = false
     private var polling = false
     private var postingReceipts = false
     private var statusPollSuspended = false
     private var statusPollBackoffUntil: Date?
     private var statusPollFailureCount = 0
+    private var recoveringHeld: Set<UUID> = []
 
     private(set) var lastIntakeAt: Date?
 
@@ -183,6 +258,7 @@ final class CaptureDelivery {
         self.isCurrent = isCurrent
         self.now = now
         statusStore = CaptureStatusStore(root: root, owner: owner, now: now)
+        evidenceStore = CaptureDeliveryEvidenceStore(root: root, userID: owner.account.userID)
     }
 
     init(queue: CaptureQueue, root: URL, owner: CaptureQueue.Owner, assistantOperations: AssistantDeliveryOperations,
@@ -195,6 +271,7 @@ final class CaptureDelivery {
         self.isCurrent = isCurrent
         self.now = now
         statusStore = CaptureStatusStore(root: root, owner: owner, now: now)
+        evidenceStore = CaptureDeliveryEvidenceStore(root: root, userID: owner.account.userID)
     }
 
     convenience init(
@@ -354,6 +431,24 @@ final class CaptureDelivery {
         try statusStore.delete()
     }
 
+    /// Network acknowledgements recorded for this account, newest first.
+    func deliveryEvidence() throws -> [CaptureDeliveryEvidence] {
+        try requireCurrent()
+        try evidenceStore.pruneExpired(now: now())
+        return try evidenceStore.records().sorted { $0.acknowledgedAt > $1.acknowledgedAt }
+    }
+
+    /// Captures whose last send left no confirmed event yet: the request
+    /// may or may not have reached the homeserver, so status says "checking".
+    func unconfirmedSends() throws -> Set<UUID> {
+        try requireCurrent()
+        var result = Set<UUID>()
+        for item in try ownedItems() where [.queued, .uploading, .sent].contains(item.state) {
+            if (try? readProgress(progressURL(item)))?.send.state == .unconfirmed { result.insert(item.id) }
+        }
+        return result
+    }
+
     /// Hermes-native direct delivery: sends queued recordings as `m.audio` +
     /// MSC4133 transcription voice notes straight into the chosen cloud
     /// assistant's verified Matrix room.
@@ -361,6 +456,7 @@ final class CaptureDelivery {
         guard !delivering, let assistantOperations else { return }
         delivering = true
         defer { delivering = false }
+        try? evidenceStore.pruneExpired(now: now())
         for item in try ownedItems() where Self.isRetryable(item) {
             try requireCurrent()
             do {
@@ -378,6 +474,7 @@ final class CaptureDelivery {
     /// instance coalesces overlapping entry points and fences account changes.
     func deliver(consentVersion: Int, locale: String, syncObservedAt: Date?) async throws {
         guard !delivering, consentVersion == 1, let operations else { return }
+        try evidenceStore.pruneExpired(now: now())
         delivering = true
         defer { delivering = false }
         for item in try ownedItems() where Self.isRetryable(item) {
@@ -497,7 +594,9 @@ final class CaptureDelivery {
             target = resolved
         }
         try requireCurrent()
-        guard progress.roomID == nil || progress.roomID == target.roomID else { throw Failure.roomChanged }
+        guard item.targetAssistantUserID == nil || item.targetAssistantUserID == target.assistantUserID,
+              item.targetRoomID == nil || item.targetRoomID == target.roomID,
+              progress.roomID == nil || progress.roomID == target.roomID else { throw Failure.roomChanged }
 
         // Enforce the exact same AI provider & per-assistant transcription
         // consent proofs as composer voice notes, fenced on the locally observed
@@ -514,7 +613,7 @@ final class CaptureDelivery {
         case .required:
             throw Failure.transcriptionConsentRequired
         case .unavailable:
-            throw Failure.roomChanged
+            throw Failure.transcriptionUnavailable
         }
         try requireCurrent()
         guard assistantOps.consentRevision() == consentRev else { return }
@@ -546,6 +645,7 @@ final class CaptureDelivery {
             let result = try await assistantOps.reconcile(target.roomID, .capture(item.id), progress.boundary)
             try requireCurrent()
             try progress.send.reconcile(result)
+            progress.acknowledge(.historyCheck, at: now())
             try CaptureProtectedFiles.write(progress, at: file)
         }
         if progress.send.state == .pending {
@@ -561,7 +661,7 @@ final class CaptureDelivery {
             case .required:
                 throw Failure.transcriptionConsentRequired
             case .unavailable:
-                throw Failure.roomChanged
+                throw Failure.transcriptionUnavailable
             }
             try requireCurrent()
             guard assistantOps.consentRevision() == consentRev else { return }
@@ -580,13 +680,24 @@ final class CaptureDelivery {
             }
             try requireCurrent()
             try progress.send.posted(eventID)
+            progress.acknowledge(.sendResponse, at: now())
             try CaptureProtectedFiles.write(progress, at: file)
         }
-        guard let eventID = progress.send.eventID else { return }
+        guard progress.send.eventID != nil else { return }
+        try finishAssistantDelivery(item, progress: progress, file: file,
+                                    assistantUserID: target.assistantUserID, roomID: target.roomID)
+    }
+
+    /// Direct delivery has no capture job: persist the ACK before the queue drops the media.
+    private func finishAssistantDelivery(_ item: CaptureQueue.Item, progress: Progress, file: URL,
+                                         assistantUserID: String?, roomID: String) throws {
+        guard let eventID = progress.send.eventID else { throw CaptureQueue.Failure.invalidState }
+        try recordEvidence(item, route: .assistant, assistantUserID: assistantUserID,
+                           roomID: roomID, eventID: eventID, progress: progress)
         try queue.updateDelivery(id: item.id, owner: item.owner) {
             $0.state = .intakeAccepted
             $0.eventID = eventID
-            $0.mxc = url
+            if let url = progress.mxc { $0.mxc = url }
             $0.receiptPosted = true
             $0.lastError = nil
         }
@@ -594,6 +705,200 @@ final class CaptureDelivery {
         do { try FileManager.default.removeItem(at: file) }
         catch CocoaError.fileNoSuchFile {}
         lastIntakeAt = now()
+    }
+
+    // MARK: Owner-confirmed recovery of `roomChanged` holds
+
+    /// Checks a held `roomChanged` recording against today's live roster
+    /// without sending anything. The intended assistant is the recording's
+    /// own target, or the assistant of the room it was bound to; a recording
+    /// that never chose either was made for the primary assistant. Another
+    /// assistant is never proposed. A room change of that same assistant is
+    /// proposed only when the journal proves no earlier send is outstanding
+    /// (an unconfirmed send is reconciled in its original room first, and a
+    /// send found there is recorded as delivered, never sent twice).
+    func checkHeldRecovery(id: UUID, roster: @MainActor () -> HeldRecoveryRoster,
+                           syncObservedAt: Date?) async throws -> HeldRecoveryCheck {
+        guard let assistantOps = assistantOperations else { return .blocked(.notHeld) }
+        try requireCurrent()
+        guard !recoveringHeld.contains(id) else { return .blocked(.checking) }
+        recoveringHeld.insert(id)
+        defer { recoveringHeld.remove(id) }
+        return try await evaluateHeldRecovery(id: id, using: assistantOps, roster: roster,
+                                              syncObservedAt: syncObservedAt).check
+    }
+
+    /// Releases a held `roomChanged` recording only for the destination the
+    /// owner saw. Every gate is checked again first; any difference returns
+    /// `.changed` for a new confirmation instead of retargeting. The release
+    /// pins the confirmed assistant and room on the manifest and journal, so
+    /// a later room change holds it again rather than sending elsewhere.
+    func confirmHeldRecovery(_ proposal: HeldRecoveryProposal, roster: @MainActor () -> HeldRecoveryRoster,
+                             syncObservedAt: Date?) async throws -> HeldRecoveryResult {
+        guard let assistantOps = assistantOperations else { return .blocked(.notHeld) }
+        try requireCurrent()
+        // A second tap, or a check still running for this row, never doubles up.
+        guard !recoveringHeld.contains(proposal.id) else { return .blocked(.checking) }
+        recoveringHeld.insert(proposal.id)
+        defer { recoveringHeld.remove(proposal.id) }
+        let evaluation = try await evaluateHeldRecovery(id: proposal.id, using: assistantOps, roster: roster,
+                                                        syncObservedAt: syncObservedAt)
+        switch evaluation.check {
+        case .delivered: return .delivered
+        case let .blocked(block): return .blocked(block)
+        case let .confirm(fresh):
+            guard fresh.confirms(proposal), let snapshot = evaluation.snapshot else {
+                return .changed(evaluation.check)
+            }
+            // No suspension from here: the final reads and both writes are one main-actor step.
+            try requireCurrent()
+            guard assistantOps.consentRevision() == snapshot.consentRevision else { return .blocked(.checking) }
+            guard let item = try ownedItems().first(where: { $0.id == proposal.id }),
+                  Self.isRecoverableHold(item), item.attempts == proposal.attempts else {
+                return .blocked(.notHeld)
+            }
+            let file = try progressURL(item)
+            var progress = try readProgress(file)
+            guard progress == snapshot.progress else { return .blocked(.checking) }
+            progress.roomID = fresh.destination.roomID
+            progress.nextAttemptAt = nil
+            if fresh.roomChanged { progress.boundary = nil }
+            // Commit the manifest first. On interruption the original journal
+            // still fences delivery to its old room and retains its scan boundary.
+            try queue.releaseRoomChangedHold(id: item.id, owner: item.owner, expectedAttempts: proposal.attempts,
+                                             assistantUserID: fresh.destination.assistantUserID,
+                                             roomID: fresh.destination.roomID)
+            try CaptureProtectedFiles.write(progress, at: file)
+            return .queued
+        }
+    }
+
+    /// True while a check or confirmation for `id` is running; Delete waits for it.
+    func isRecoveringHeld(_ id: UUID) -> Bool { recoveringHeld.contains(id) }
+
+    private struct RecoverySnapshot {
+        let progress: Progress
+        let consentRevision: UInt64
+    }
+
+    private func evaluateHeldRecovery(id: UUID, using assistantOps: AssistantDeliveryOperations,
+                                      roster: @MainActor () -> HeldRecoveryRoster,
+                                      syncObservedAt: Date?) async throws
+        -> (check: HeldRecoveryCheck, snapshot: RecoverySnapshot?) {
+        guard let item = try ownedItems().first(where: { $0.id == id }), Self.isRecoverableHold(item) else {
+            return (.blocked(.notHeld), nil)
+        }
+        let files = try queue.files(id: item.id, owner: item.owner)
+        let file = try progressURL(item)
+        var progress = try readProgress(file)
+        let originalRoom = progress.roomID ?? item.targetRoomID
+        let live = roster()
+
+        func assistant(inRoom roomID: String?) -> String? {
+            guard let roomID else { return nil }
+            return live.destinations.first(where: { $0.roomID == roomID })?.assistantUserID
+        }
+
+        // A send already on record is finished truthfully, never sent again.
+        if progress.send.state == .posted {
+            guard let roomID = progress.roomID else { return (.blocked(.ambiguous), nil) }
+            try finishAssistantDelivery(item, progress: progress, file: file,
+                                        assistantUserID: item.targetAssistantUserID ?? assistant(inRoom: roomID),
+                                        roomID: roomID)
+            return (.delivered, nil)
+        }
+        guard FileManager.default.fileExists(atPath: files.ogg.path), item.voiceMetadata != nil else {
+            return (.blocked(.ambiguous), nil)
+        }
+
+        let intended: String
+        if let target = item.targetAssistantUserID {
+            intended = target
+        } else if let originalRoom {
+            guard let found = assistant(inRoom: originalRoom) else {
+                return (.blocked(live.settled ? .ambiguous : .checking), nil)
+            }
+            intended = found
+        } else {
+            guard let primary = live.destinations.first(where: \.isPrimary) ?? live.destinations.first else {
+                return (.blocked(live.settled ? .assistantUnavailable : .checking), nil)
+            }
+            intended = primary.assistantUserID
+        }
+        guard let destination = live.destinations.first(where: { $0.assistantUserID == intended }) else {
+            return (.blocked(live.settled ? .assistantUnavailable : .checking), nil)
+        }
+        let previousRoomID = originalRoom.flatMap { $0 == destination.roomID ? nil : $0 }
+
+        // The original room is the only place an earlier attempt could have landed.
+        if previousRoomID != nil || progress.send.state == .unconfirmed {
+            if progress.send.state == .unconfirmed {
+                guard let room = progress.roomID, progress.send.canReconcile(syncObservedAt: syncObservedAt) else {
+                    return (.blocked(.checking), nil)
+                }
+                let result: CaptureReconcile.Result
+                do { result = try await assistantOps.reconcile(room, .capture(item.id), progress.boundary) }
+                catch { try requireCurrent(); return (.blocked(.checking), nil) }
+                try requireCurrent()
+                guard try readProgress(file) == progress else { return (.blocked(.checking), nil) }
+                try progress.send.reconcile(result)
+                progress.acknowledge(.historyCheck, at: now())
+                try CaptureProtectedFiles.write(progress, at: file)
+                if progress.send.state == .posted {
+                    try finishAssistantDelivery(item, progress: progress, file: file,
+                                                assistantUserID: item.targetAssistantUserID ?? assistant(inRoom: room),
+                                                roomID: room)
+                    return (.delivered, nil)
+                }
+                guard progress.send.state == .pending else {
+                    return (.blocked(result == .incomplete ? .checking : .ambiguous), nil)
+                }
+            } else if progress.send.attempts > 0 {
+                // An earlier attempt was found absent once; check its room again before binding another.
+                guard let room = progress.roomID else { return (.blocked(.ambiguous), nil) }
+                let result: CaptureReconcile.Result
+                do { result = try await assistantOps.reconcile(room, .capture(item.id), progress.boundary) }
+                catch { try requireCurrent(); return (.blocked(.checking), nil) }
+                try requireCurrent()
+                switch result {
+                case .absent: break
+                case .incomplete: return (.blocked(.checking), nil)
+                case .found: return (.blocked(.ambiguous), nil)
+                }
+            }
+        }
+
+        // Fresh proofs for the destination the owner will see: joined room and both consents.
+        let consentRevision = assistantOps.consentRevision()
+        do { _ = try await assistantOps.verifyAssistantRoom(destination) }
+        catch { try requireCurrent(); return (.blocked(.checking), nil) }
+        try requireCurrent()
+        guard await assistantOps.admitsAIConsent(destination.roomID) else {
+            try requireCurrent()
+            return (.blocked(.aiConsentRequired), nil)
+        }
+        try requireCurrent()
+        let decision: VoiceNoteTranscription.Decision
+        do { decision = try await assistantOps.checkTranscriptionConsent(destination) }
+        catch { try requireCurrent(); return (.blocked(.checking), nil) }
+        try requireCurrent()
+        switch decision {
+        case .allowed: break
+        case .required: return (.blocked(.transcriptionConsentRequired), nil)
+        case .unavailable: return (.blocked(.checking), nil)
+        }
+        guard assistantOps.consentRevision() == consentRevision,
+              let current = try ownedItems().first(where: { $0.id == id }),
+              Self.isRecoverableHold(current), current.attempts == item.attempts else {
+            return (.blocked(.checking), nil)
+        }
+        let proposal = HeldRecoveryProposal(id: item.id, destination: destination, previousRoomID: previousRoomID,
+                                            attempts: item.attempts)
+        return (.confirm(proposal), RecoverySnapshot(progress: progress, consentRevision: consentRevision))
+    }
+
+    private nonisolated static func isRecoverableHold(_ item: CaptureQueue.Item) -> Bool {
+        [.queued, .uploading, .sent].contains(item.state) && item.lastError == Hold.roomChanged.rawValue
     }
 
     private func deliver(_ item: CaptureQueue.Item, using operations: Operations,
@@ -629,6 +934,7 @@ final class CaptureDelivery {
             let result = try await operations.reconcile(roomID, .capture(item.id), progress.boundary)
             try requireCurrent()
             try progress.send.reconcile(result)
+            progress.acknowledge(.historyCheck, at: now())
             try CaptureProtectedFiles.write(progress, at: file)
         }
         if progress.send.state == .pending {
@@ -642,9 +948,12 @@ final class CaptureDelivery {
             }
             try requireCurrent()
             try progress.send.posted(eventID)
+            progress.acknowledge(.sendResponse, at: now())
             try CaptureProtectedFiles.write(progress, at: file)
         }
         guard let eventID = progress.send.eventID else { return }
+        try recordEvidence(item, route: .intake, assistantUserID: nil, roomID: roomID, eventID: eventID,
+                           progress: progress)
         try queue.updateDelivery(id: item.id, owner: item.owner) {
             $0.state = .sent
             $0.eventID = eventID
@@ -703,6 +1012,20 @@ final class CaptureDelivery {
         try queue.removeAfterReceipt(id: item.id, owner: item.owner)
     }
 
+    private func recordEvidence(_ item: CaptureQueue.Item, route: CaptureDeliveryEvidence.Route,
+                                assistantUserID: String?, roomID: String, eventID: String,
+                                progress: Progress) throws {
+        try requireCurrent()
+        try evidenceStore.persist(CaptureDeliveryEvidence(
+            captureID: item.id, recordedAt: item.recordedAt, tz: item.tz, source: item.source, route: route,
+            assistantUserID: assistantUserID, roomID: roomID, eventID: eventID,
+            submittedAt: progress.send.attemptAt,
+            acknowledgedAt: progress.acknowledgedAt ?? now(),
+            acknowledgement: progress.acknowledgedVia ?? .sendResponse,
+            recovered: item.recoveredAt != nil
+        ))
+    }
+
     private func saveReceipt(send: inout CaptureEventSend, result: CaptureReconcile.Result,
                              id: UUID, revision: Int64) throws {
         try send.reconcile(result)
@@ -736,9 +1059,12 @@ final class CaptureDelivery {
         case Failure.transcriptionConsentRequired: hold = .transcriptionConsentRequired
         default: hold = nil
         }
+        var token = error is CaptureIntakeClient.Failure ? "intakeRefused" : "deliveryFailed"
+        if case Failure.transcriptionUnavailable = error { token = "transcriptionUnavailable" }
+        if let hold { token = hold.rawValue }
         let current = try queue.updateDelivery(id: item.id, owner: item.owner) {
             $0.attempts += 1
-            $0.lastError = hold?.rawValue ?? (error is CaptureIntakeClient.Failure ? "intakeRefused" : "deliveryFailed")
+            $0.lastError = token
         }
         // The manifest is the durable hold. A stale journal date cannot make it eligible.
         if hold != nil || current.state == .intakeAccepted { return }

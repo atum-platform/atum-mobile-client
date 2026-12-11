@@ -73,6 +73,60 @@
         }
       }
     },
+    "capture.la.needsAction": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.needsAction",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved · not sent"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã lưu · chưa gửi"
+          }
+        }
+      }
+    },
+    "capture.la.needsActionDetail": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.needsActionDetail",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs your action. Tap to fix it"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cần bạn xử lý. Chạm để khắc phục"
+          }
+        }
+      }
+    },
+    "capture.la.originalAccountDetail": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.originalAccountDetail",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Voice capture in the original account"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở Ghi âm nhanh trong tài khoản ban đầu"
+          }
+        }
+      }
+    },
     "capture.la.recording": {
       "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.recording",
       "extractionState": "manual",
@@ -109,24 +163,6 @@
         }
       }
     },
-    "capture.la.savedOnPhoneDetail": {
-      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.savedOnPhoneDetail",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sends when you're online"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sẽ gửi khi có mạng"
-          }
-        }
-      }
-    },
     "capture.la.saving": {
       "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.saving",
       "extractionState": "manual",
@@ -141,6 +177,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "Đang lưu…"
+          }
+        }
+      }
+    },
+    "capture.la.sending": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.sending",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved · awaiting delivery confirmation"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã lưu · đang chờ xác nhận giao"
+          }
+        }
+      }
+    },
+    "capture.la.sendingDetail": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-capture-copy.copy.la.sendingDetail",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap to see its status"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chạm để xem trạng thái"
           }
         }
       }

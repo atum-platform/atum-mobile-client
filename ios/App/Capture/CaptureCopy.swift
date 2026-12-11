@@ -107,7 +107,7 @@ struct CaptureCopy {
     var sent: String { text("la.sent") }
     var sentDetail: String { text("la.sentDetail") }
     var savedOnPhone: String { text("la.savedOnPhone") }
-    var savedOnPhoneDetail: String { text("la.savedOnPhoneDetail") }
+    var savedOnPhoneDetail: String { text("la.originalAccountDetail") }
     var tooShort: String { text("la.tooShort") }
     var micBusy: String { text("la.micBusy") }
     var failed: String { text("la.failed") }
@@ -208,6 +208,56 @@ struct CaptureCopy {
 
     var hermesAllowTranscription: String {
         CaptureOverlayExtraCopy.text("settings.hermes.allowTranscription", locale: design.locale)
+    }
+
+    // MARK: Held recording recovery (5 locales, pending Neon copy lock)
+
+    var recoveryCheck: String { extra("settings.hermes.recovery.check") }
+    func recoveryDestination(_ agent: String) -> String {
+        extra("settings.hermes.recovery.destination", ["agent": agent])
+    }
+    func recoveryRoomChanged(_ agent: String) -> String {
+        extra("settings.hermes.recovery.roomChanged", ["agent": agent])
+    }
+    var recoveryNotNow: String { extra("settings.hermes.recovery.notNow") }
+    var recoveryChecking: String { extra("settings.hermes.recovery.checking") }
+    var recoveryAssistantUnavailable: String { extra("settings.hermes.recovery.assistantUnavailable") }
+    var recoveryAmbiguous: String { extra("settings.hermes.recovery.ambiguous") }
+    var recoveryAIConsent: String { extra("settings.hermes.recovery.aiConsent") }
+
+    // MARK: Per-recording delivery status (5 locales, pending copy lock)
+
+    var overlaySending: String { extra("la.sending") }
+    var overlayNeedsAction: String { extra("la.needsAction") }
+    func statusNeedsAction(_ count: Int) -> String { extra("settings.statusNeedsAction", ["count": String(count)]) }
+    var recordingsTitle: String { extra("recordings.title") }
+    var recordingSaving: String { extra("recordings.saving") }
+    var recordingOnPhone: String { extra("recordings.onPhone") }
+    var recordingSending: String { extra("recordings.sending") }
+    var recordingRetrying: String { extra("recordings.retrying") }
+    var recordingChecking: String { extra("recordings.checking") }
+    func recordingDelivered(_ agent: String?) -> String {
+        agent.map { extra("recordings.delivered", ["agent": $0]) } ?? extra("recordings.delivered.none")
+    }
+    func recordingProcessingUnknown(_ agent: String?) -> String {
+        agent.map { extra("recordings.processingUnknown", ["agent": $0]) } ?? extra("recordings.processingUnknown.none")
+    }
+    var recordingProcessing: String { extra("recordings.processing") }
+    var recordingProcessed: String { extra("recordings.processed") }
+    var recordingProcessingFailed: String { extra("recordings.processingFailed") }
+    var recordingNeedsConfirmation: String { extra("recordings.needsConfirmation") }
+
+    // MARK: Recording history before delivery attaches (5 locales, pending copy lock)
+
+    var recordingsOpen: String { extra("recordings.open") }
+    var recordingsLocked: String { extra("recordings.locked") }
+    var recordingsConnecting: String { extra("recordings.connecting") }
+    var recordingsEmpty: String { extra("recordings.empty") }
+    var statusConnecting: String { extra("settings.statusConnecting") }
+    var statusUnavailable: String { extra("settings.statusUnavailable") }
+
+    private func extra(_ suffix: String, _ arguments: KeyValuePairs<String, String> = [:]) -> String {
+        CaptureOverlayExtraCopy.text(suffix, locale: design.locale, arguments: arguments)
     }
 
     func overlayGuideAgentPhrase(_ agent: String) -> String {
@@ -370,12 +420,12 @@ enum CapturePendingCopy {
             "zh": "已存储在 iPhone 上",
             "zh-Hant": "已儲存在 iPhone 上",
         ],
-        "la.savedOnPhoneDetail": [
-            "en": "Sends when you’re online",
-            "vi": "Sẽ gửi khi có mạng",
-            "ja": "オンラインになると送信します",
-            "zh": "联网后会发送",
-            "zh-Hant": "連上網路後會傳送",
+        "la.originalAccountDetail": [
+            "en": "Open Voice capture in the original account",
+            "vi": "Mở Ghi âm nhanh trong tài khoản ban đầu",
+            "ja": "元のアカウントで音声キャプチャを開いてください",
+            "zh": "请在原账户中打开语音录制",
+            "zh-Hant": "請在原帳號中開啟語音錄製",
         ],
         "la.saving": [
             "en": "Saving…",
@@ -1115,6 +1165,225 @@ enum CaptureOverlayExtraCopy {
             "ja": "文字起こしを許可",
             "zh": "允许转写",
             "zh-Hant": "允許轉寫",
+        ],
+        // PENDING-COPY (Neon lock): per-recording delivery status, 2026-12-11.
+        "la.sending": [
+            "en": "Saved · awaiting delivery confirmation",
+            "vi": "Đã lưu · đang chờ xác nhận giao",
+            "ja": "保存済み · 配信確認待ち",
+            "zh": "已保存 · 等待送达确认",
+            "zh-Hant": "已儲存 · 等待送達確認",
+        ],
+        "la.needsAction": [
+            "en": "Saved · not sent",
+            "vi": "Đã lưu · chưa gửi",
+            "ja": "保存済み · 未送信",
+            "zh": "已保存 · 未发送",
+            "zh-Hant": "已儲存 · 未傳送",
+        ],
+        "settings.statusNeedsAction": [
+            "en": "Action needed · {count}",
+            "vi": "Cần xử lý · {count}",
+            "ja": "対応が必要 · {count}",
+            "zh": "需要处理 · {count}",
+            "zh-Hant": "需要處理 · {count}",
+        ],
+        "recordings.title": [
+            "en": "Recordings",
+            "vi": "Bản ghi",
+            "ja": "録音",
+            "zh": "录音",
+            "zh-Hant": "錄音",
+        ],
+        "recordings.saving": [
+            "en": "Saving on this iPhone",
+            "vi": "Đang lưu trên iPhone này",
+            "ja": "このiPhoneに保存中",
+            "zh": "正在保存到这台 iPhone",
+            "zh-Hant": "正在儲存到這台 iPhone",
+        ],
+        "recordings.onPhone": [
+            "en": "On this iPhone · waiting to send",
+            "vi": "Trên iPhone này · đang chờ gửi",
+            "ja": "このiPhone内 · 送信待ち",
+            "zh": "在这台 iPhone 上 · 等待发送",
+            "zh-Hant": "在這台 iPhone 上 · 等待傳送",
+        ],
+        "recordings.sending": [
+            "en": "Sending…",
+            "vi": "Đang gửi…",
+            "ja": "送信中…",
+            "zh": "正在发送…",
+            "zh-Hant": "正在傳送…",
+        ],
+        "recordings.retrying": [
+            "en": "Not sent yet · will try again",
+            "vi": "Chưa gửi được · sẽ thử lại",
+            "ja": "未送信 · 再試行します",
+            "zh": "尚未发送 · 将再次尝试",
+            "zh-Hant": "尚未傳送 · 將再次嘗試",
+        ],
+        "recordings.checking": [
+            "en": "Sent · checking it arrived",
+            "vi": "Đã gửi · đang kiểm tra đã đến chưa",
+            "ja": "送信済み · 到着を確認中",
+            "zh": "已发送 · 正在确认是否送达",
+            "zh-Hant": "已傳送 · 正在確認是否送達",
+        ],
+        "recordings.delivered": [
+            "en": "Delivered to {agent}",
+            "vi": "Đã gửi đến {agent}",
+            "ja": "{agent}に届きました",
+            "zh": "已送达 {agent}",
+            "zh-Hant": "已送達 {agent}",
+        ],
+        "recordings.delivered.none": [
+            "en": "Delivered",
+            "vi": "Đã gửi thành công",
+            "ja": "届きました",
+            "zh": "已送达",
+            "zh-Hant": "已送達",
+        ],
+        "recordings.processingUnknown": [
+            "en": "Its result isn’t reported here. Check {agent}’s chat.",
+            "vi": "Kết quả không hiển thị ở đây. Hãy xem cuộc trò chuyện với {agent}.",
+            "ja": "結果はここには表示されません。{agent}のチャットを確認してください。",
+            "zh": "结果不会显示在这里。请查看 {agent} 的聊天。",
+            "zh-Hant": "結果不會顯示在這裡。請查看 {agent} 的聊天。",
+        ],
+        "recordings.processingUnknown.none": [
+            "en": "Its result isn’t reported here.",
+            "vi": "Kết quả không hiển thị ở đây.",
+            "ja": "結果はここには表示されません。",
+            "zh": "结果不会显示在这里。",
+            "zh-Hant": "結果不會顯示在這裡。",
+        ],
+        "recordings.processing": [
+            "en": "Processing…",
+            "vi": "Đang xử lý…",
+            "ja": "処理中…",
+            "zh": "正在处理…",
+            "zh-Hant": "正在處理…",
+        ],
+        "recordings.processed": [
+            "en": "Processed",
+            "vi": "Đã xử lý",
+            "ja": "処理済み",
+            "zh": "已处理",
+            "zh-Hant": "已處理",
+        ],
+        "recordings.processingFailed": [
+            "en": "Processing failed",
+            "vi": "Xử lý không thành công",
+            "ja": "処理できませんでした",
+            "zh": "处理失败",
+            "zh-Hant": "處理失敗",
+        ],
+        "recordings.needsConfirmation": [
+            "en": "Needs your OK",
+            "vi": "Cần bạn xác nhận",
+            "ja": "確認待ち",
+            "zh": "待你确认",
+            "zh-Hant": "待你確認",
+        ],
+        // PENDING-COPY: held-recording recovery, for Neon to lock.
+        "settings.hermes.recovery.check": [
+            "en": "Check and send",
+            "vi": "Kiểm tra và gửi",
+            "ja": "確認して送信",
+            "zh": "检查并发送",
+            "zh-Hant": "檢查並傳送",
+        ],
+        "settings.hermes.recovery.destination": [
+            "en": "Send this recording to {agent}?",
+            "vi": "Gửi bản ghi này cho {agent}?",
+            "ja": "この録音を{agent}に送信しますか？",
+            "zh": "将这条录音发送给 {agent}？",
+            "zh-Hant": "將這則錄音傳送給 {agent}？",
+        ],
+        "settings.hermes.recovery.roomChanged": [
+            "en": "Your chat with {agent} changed after you recorded this. It will go to your current chat with {agent}.",
+            "vi": "Cuộc trò chuyện với {agent} đã thay đổi sau khi bạn ghi âm. Bản ghi sẽ được gửi vào cuộc trò chuyện hiện tại với {agent}.",
+            "ja": "録音後に{agent}とのチャットが変わりました。現在の{agent}とのチャットに送信されます。",
+            "zh": "录音后，你与 {agent} 的聊天已更换。录音将发送到你与 {agent} 的当前聊天。",
+            "zh-Hant": "錄音後，你與 {agent} 的聊天已更換。錄音將傳送到你與 {agent} 的目前聊天。",
+        ],
+        "settings.hermes.recovery.notNow": [
+            "en": "Not now",
+            "vi": "Để sau",
+            "ja": "今はしない",
+            "zh": "暂不",
+            "zh-Hant": "暫不",
+        ],
+        "settings.hermes.recovery.checking": [
+            "en": "Couldn’t check right now. Try again in a moment.",
+            "vi": "Chưa kiểm tra được lúc này. Hãy thử lại sau giây lát.",
+            "ja": "今は確認できませんでした。しばらくしてからもう一度お試しください。",
+            "zh": "暂时无法检查，请稍后再试。",
+            "zh-Hant": "暫時無法檢查，請稍後再試。",
+        ],
+        "settings.hermes.recovery.assistantUnavailable": [
+            "en": "The assistant this was recorded for isn’t available. You can share or delete it.",
+            "vi": "Trợ lý nhận bản ghi này hiện không khả dụng. Bạn có thể chia sẻ hoặc xóa bản ghi.",
+            "ja": "この録音の送信先のアシスタントは利用できません。共有または削除できます。",
+            "zh": "这条录音对应的助手目前不可用。你可以分享或删除它。",
+            "zh-Hant": "這則錄音對應的助理目前無法使用。你可以分享或刪除它。",
+        ],
+        "settings.hermes.recovery.ambiguous": [
+            "en": "Atum can’t confirm where this should go, so it won’t send it. You can share or delete it.",
+            "vi": "Atum không xác nhận được nơi cần gửi nên sẽ không gửi bản ghi này. Bạn có thể chia sẻ hoặc xóa bản ghi.",
+            "ja": "送信先を確認できないため、Atumはこの録音を送信しません。共有または削除できます。",
+            "zh": "Atum 无法确认这条录音应发送到哪里，因此不会发送。你可以分享或删除它。",
+            "zh-Hant": "Atum 無法確認這則錄音應傳送到哪裡，因此不會傳送。你可以分享或刪除它。",
+        ],
+        "settings.hermes.recovery.aiConsent": [
+            "en": "Turn on AI features to send this recording.",
+            "vi": "Bật tính năng AI để gửi bản ghi này.",
+            "ja": "この録音を送信するには、AI機能をオンにしてください。",
+            "zh": "开启 AI 功能以发送这条录音。",
+            "zh-Hant": "開啟 AI 功能以傳送這則錄音。",
+        ],
+        "recordings.open": [
+            "en": "See recordings",
+            "vi": "Xem bản ghi",
+            "ja": "録音を見る",
+            "zh": "查看录音",
+            "zh-Hant": "查看錄音",
+        ],
+        "recordings.locked": [
+            "en": "Recordings can’t be shown right now. Unlock your iPhone and make sure you’re signed in to Atum, then try again.",
+            "vi": "Hiện chưa thể hiển thị bản ghi. Hãy mở khóa iPhone và đảm bảo bạn đã đăng nhập Atum, rồi thử lại.",
+            "ja": "現在、録音を表示できません。iPhoneのロックを解除し、Atumにログインしていることを確認してから、もう一度お試しください。",
+            "zh": "暂时无法显示录音。请解锁 iPhone 并确认已登录 Atum，然后重试。",
+            "zh-Hant": "暫時無法顯示錄音。請解鎖 iPhone 並確認已登入 Atum，然後再試一次。",
+        ],
+        "recordings.connecting": [
+            "en": "Showing recordings saved on this iPhone. Sending and setup continue once Atum finishes connecting.",
+            "vi": "Đang hiển thị các bản ghi lưu trên iPhone này. Việc gửi và thiết lập sẽ tiếp tục khi Atum kết nối xong.",
+            "ja": "このiPhoneに保存された録音を表示しています。Atumの接続が完了すると、送信と設定が再開されます。",
+            "zh": "正在显示保存在这台 iPhone 上的录音。Atum 连接完成后将继续发送和设置。",
+            "zh-Hant": "正在顯示儲存在這台 iPhone 上的錄音。Atum 連線完成後將繼續傳送和設定。",
+        ],
+        "recordings.empty": [
+            "en": "No recordings on this iPhone.",
+            "vi": "Không có bản ghi nào trên iPhone này.",
+            "ja": "このiPhoneに録音はありません。",
+            "zh": "这台 iPhone 上没有录音。",
+            "zh-Hant": "這台 iPhone 上沒有錄音。",
+        ],
+        "settings.statusConnecting": [
+            "en": "Connecting…",
+            "vi": "Đang kết nối…",
+            "ja": "接続中…",
+            "zh": "正在连接…",
+            "zh-Hant": "正在連線…",
+        ],
+        "settings.statusUnavailable": [
+            "en": "Unavailable",
+            "vi": "Không khả dụng",
+            "ja": "利用できません",
+            "zh": "不可用",
+            "zh-Hant": "無法使用",
         ],
     ]
 }

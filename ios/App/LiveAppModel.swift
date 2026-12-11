@@ -10871,7 +10871,58 @@ final class LiveAppModel {
 
     func openVoiceCaptureSettings() {
         captureSetupRequest &+= 1
-        Task { await voiceCaptureSettings?.refresh() }
+        Task { await voiceCaptureHistory.refresh() }
+    }
+
+    /// Settings › Voice capture as every entry opens it: the owner-bound page
+    /// once delivery has attached, and before that a read-only page that lists
+    /// the current owner's recordings from this iPhone (or says they are
+    /// locked). It is never nil, so the Settings rows never disappear.
+    var voiceCaptureHistory: VoiceCaptureSettingsModel {
+        let owner = currentCaptureOwner
+        if let owner, captureSession?.owner == owner, let voiceCaptureSettings { return voiceCaptureSettings }
+        if let cached = captureHistoryFallback, cached.owner == owner { return cached.model }
+        let read: @MainActor () -> VoiceCaptureSettingsState = { [weak self] in
+            guard let self, let owner, self.currentCaptureOwner == owner else { return .locked }
+            return self.captureHistoryState(owner: owner)
+        }
+        let fallback = VoiceCaptureSettingsModel(state: read(), operations: .readOnly(
+            refresh: read,
+            deleteHeld: { [weak self] id in
+                guard let self, let owner, UIApplication.shared.isProtectedDataAvailable,
+                      self.currentCaptureOwner == owner, let queue = self.captureQueue,
+                      let item = try queue.items(accountUserID: owner.account.userID).first(where: { $0.id == id }) else {
+                    throw CaptureQueue.Failure.accountChanged
+                }
+                try queue.deleteHeld(id: id, owner: item.owner)
+            },
+            openSystemSettings: {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+        ))
+        captureHistoryFallback = (owner, fallback)
+        return fallback
+    }
+
+    @ObservationIgnored private var captureHistoryFallback: (owner: CaptureQueue.Owner?, model: VoiceCaptureSettingsModel)?
+
+    private func captureHistoryState(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsState {
+        // Names only: the live roster, else the cached primary assistant. Nothing is written back.
+        var destinations = captureDestinations
+        if destinations.isEmpty,
+           let cached = CapturePrimaryAssistantCache.load(generation: owner.account.generation,
+                                                          defaults: captureDefaults) {
+            destinations = [cached]
+        }
+        return VoiceCaptureSettingsState.history(
+            owner: owner,
+            queue: captureQueue,
+            protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable,
+            agents: destinations.map {
+                VoiceCaptureSettingsState.Agent(userID: $0.assistantUserID, name: $0.name, aliases: [])
+            },
+            primaryAssistantUserID: destinations.first?.assistantUserID
+        )
     }
 
     func startVoiceCaptureFromHero() async {
@@ -11021,7 +11072,6 @@ final class LiveAppModel {
         scheduleDelivery: @MainActor (Date?) -> Void = LiveCaptureRuntime.scheduleDelivery
     ) {
         if let session = captureSession, session.owner == owner {
-            session.captureAwaitingIntake = id
             scheduleDelivery(.now)
             wakeCaptureWork()
         } else if currentCaptureOwner == owner {
@@ -11207,10 +11257,42 @@ final class LiveAppModel {
                 guard let target else { throw CaptureDelivery.Failure.roomChanged }
                 try await self.grantCaptureTranscriptionConsent(for: target, owner: owner)
             },
+            checkHeldRecovery: { [weak self] id in
+                guard let self, self.currentCaptureOwner == owner, let session = self.captureSession,
+                      session.owner == owner, session.isCurrent() else {
+                    throw CaptureQueue.Failure.accountChanged
+                }
+                self.syncPrimaryCaptureDestinationCache()
+                return try await session.delivery.checkHeldRecovery(
+                    id: id,
+                    roster: { [weak self] in self?.captureRecoveryRoster() ?? .init(destinations: [], settled: false) },
+                    syncObservedAt: session.syncObservedAt
+                )
+            },
+            confirmHeldRecovery: { [weak self] proposal in
+                guard let self, self.currentCaptureOwner == owner, let session = self.captureSession,
+                      session.owner == owner, session.isCurrent() else {
+                    throw CaptureQueue.Failure.accountChanged
+                }
+                self.syncPrimaryCaptureDestinationCache()
+                let result = try await session.delivery.confirmHeldRecovery(
+                    proposal,
+                    roster: { [weak self] in self?.captureRecoveryRoster() ?? .init(destinations: [], settled: false) },
+                    syncObservedAt: session.syncObservedAt
+                )
+                if result == .queued, self.captureSession === session, session.isCurrent() {
+                    _ = await self.wakeCaptureWork()?.value
+                }
+                return result
+            },
             deleteHeld: { [weak self] id in
                 guard let self, self.currentCaptureOwner == owner, let queue = self.captureQueue,
                       let item = try queue.items(accountUserID: userID).first(where: { $0.id == id }) else {
                     throw CaptureQueue.Failure.accountChanged
+                }
+                // A recovery check or release for this recording finishes first.
+                if self.captureSession?.delivery.isRecoveringHeld(id) == true {
+                    throw CaptureQueue.Failure.invalidState
                 }
                 try queue.deleteHeld(id: id, owner: item.owner)
             },
@@ -11226,17 +11308,35 @@ final class LiveAppModel {
         ))
     }
 
+    /// Held-recording recovery checks today's joined cloud assistant rooms
+    /// only, never the cold-launch primary cache.
+    private func captureRecoveryRoster() -> CaptureDelivery.HeldRecoveryRoster {
+        .init(destinations: liveCaptureDestinations(),
+              settled: agentsRead.condition == .fresh && liveMatrix?.roomRosterProvenance == .synced)
+    }
+
     private func captureSettingsState(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsState {
-        guard currentCaptureOwner == owner, let queue = captureQueue, captureSession != nil else {
-            return .init(signedIn: false)
-        }
+        // Another account (or none) is current: this page shows nothing of `owner`'s.
+        guard UIApplication.shared.isProtectedDataAvailable, currentCaptureOwner == owner,
+              let queue = captureQueue else { return .locked }
+        // Delivery detached (relaunch, reconnect): keep listing the recordings, read-only.
+        guard captureSession != nil else { return captureHistoryState(owner: owner) }
         syncPrimaryCaptureDestinationCache()
         let userID = owner.account.userID
-        let local = VoiceCaptureSettingsState.project(queue: (try? queue.items(accountUserID: userID)) ?? [], file: { item in
+        let items = (try? queue.items(accountUserID: userID)) ?? []
+        let local = VoiceCaptureSettingsState.project(queue: items, file: { item in
             guard item.state != .unrecoverable, let ogg = try? queue.files(id: item.id, owner: item.owner).ogg,
                   FileManager.default.fileExists(atPath: ogg.path) else { return nil }
             return ogg
         })
+        let delivery = captureSession?.delivery
+        let recordings = VoiceCaptureSettingsState.projectRecordings(
+            queue: items,
+            evidence: (try? delivery?.deliveryEvidence()) ?? [],
+            unconfirmed: (try? delivery?.unconfirmedSends()) ?? [],
+            jobs: (try? delivery?.jobs()) ?? [],
+            primaryAssistantUserID: captureDestinations.first?.assistantUserID
+        )
         let microphone: VoiceCaptureSettingsState.Microphone = switch AVAudioApplication.shared.recordPermission {
         case .granted: .allowed
         case .denied: .denied
@@ -11271,7 +11371,8 @@ final class LiveAppModel {
             confirmations: [],
             waiting: local.waiting,
             recovered: local.recovered,
-            held: local.held
+            held: local.held,
+            recordings: recordings
         )
     }
 
@@ -11511,12 +11612,9 @@ final class LiveAppModel {
         var success = true
         do {
             try await session.delivery.deliverToAssistant(syncObservedAt: observedAt)
-            if let id = session.captureAwaitingIntake, let queue = captureQueue,
-               (try? queue.items(owner: session.owner).contains { $0.id == id && $0.state == .intakeAccepted }) == true {
-                session.captureAwaitingIntake = nil
-                await captureController?.intakeAccepted(captureID: id)
-            }
         } catch { success = false }
+        // Settle completion UI even when another capture in the pass failed.
+        if session.isCurrent() { await captureController?.refreshDeliveryFeedback(owner: session.owner) }
         if session.isCurrent() { await voiceCaptureSettings?.refresh() }
         return success
     }
@@ -12965,7 +13063,6 @@ private final class LiveCaptureSession {
     var checkedTranscriptionConsent = false
     var checkedAssistantUserID: String?
     var syncObservedAt: Date?
-    var captureAwaitingIntake: UUID?
 
     init(owner: CaptureQueue.Owner, matrix: LiveMatrixSession, intake: CaptureIntakeClient,
          room: CaptureRoom, delivery: CaptureDelivery, isCurrent: @escaping NativeDispatchGate) {

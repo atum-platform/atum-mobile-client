@@ -13,7 +13,7 @@ final class CaptureLifecycleTests: XCTestCase {
 
     func testBackgroundCompletionStaysHiddenOnReturn() async {
         let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
-        for quietPhase in [CaptureActivityState.Phase.sent, .savedOnPhone, .tooShort] {
+        for quietPhase in [CaptureActivityState.Phase.sent, .savedOnPhone, .sending, .tooShort] {
             var overlay = CaptureOverlayPresentation()
             overlay.update(.recording(capture), isBackground: true)
             XCTAssertNil(overlay.presentedID)
@@ -25,7 +25,7 @@ final class CaptureLifecycleTests: XCTestCase {
     }
 
     func testBackgroundFailureAndMicBusyPresentOnForegroundUntilDismissed() async {
-        for failurePhase in [CaptureActivityState.Phase.failed, .micBusy] {
+        for failurePhase in [CaptureActivityState.Phase.failed, .micBusy, .needsAction] {
             let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
             var overlay = CaptureOverlayPresentation()
 
@@ -108,9 +108,12 @@ final class CaptureLifecycleTests: XCTestCase {
         XCTAssertTrue(overlay.isPresented)
 
         // Actionable finished errors stay presented without auto-dismissing; sent/saved/tooShort auto-dismiss.
-        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.sent).autoDismisses)
-        XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.savedOnPhone, hasLocalCopy: true).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.sent).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.savedOnPhone, hasLocalCopy: true).autoDismisses)
         XCTAssertTrue(VoiceCaptureOverlay.Phase.finished(.tooShort).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.sending, hasLocalCopy: true).autoDismisses)
+        XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.needsAction, hasLocalCopy: true).autoDismisses,
+                       "a held recording keeps its fix on screen")
         XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.failed, hasLocalCopy: false).autoDismisses)
         XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.micBusy, hasLocalCopy: false).autoDismisses)
     }

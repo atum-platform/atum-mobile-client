@@ -27,6 +27,17 @@ enum VoiceCaptureTiming {
         guard let id = UUID(uuidString: captureID) else { return nil }
         return URL(string: "atum-capture://stop?id=\(id.uuidString.lowercased())")
     }
+
+    /// Every other phase opens that recording's status in Settings › Voice capture,
+    /// where a held recording's recovery controls live.
+    static func statusURL(captureID: String) -> URL? {
+        guard let id = UUID(uuidString: captureID) else { return nil }
+        return URL(string: "atum-capture://status?id=\(id.uuidString.lowercased())")
+    }
+
+    static func url(captureID: String, stops: Bool) -> URL? {
+        stops ? stopURL(captureID: captureID) : statusURL(captureID: captureID)
+    }
 }
 
 /// Per-phase copy and affordances (action-button-voice.md §3.3 table).
@@ -58,6 +69,12 @@ struct VoiceCapturePresentation: Equatable {
         case .savedOnPhone:
             VoiceCapturePresentation(title: CaptureIntentCopy.savedOnPhone, detail: CaptureIntentCopy.savedOnPhoneDetail,
                                      showsTimer: false, glyph: .clock, stops: false)
+        case .sending:
+            VoiceCapturePresentation(title: CaptureIntentCopy.sending, detail: CaptureIntentCopy.sendingDetail,
+                                     showsTimer: false, glyph: .clock, stops: false)
+        case .needsAction:
+            VoiceCapturePresentation(title: CaptureIntentCopy.needsAction, detail: CaptureIntentCopy.needsActionDetail,
+                                     showsTimer: false, glyph: .microphone, stops: false)
         case .tooShort:
             VoiceCapturePresentation(title: CaptureIntentCopy.tooShort, detail: nil, showsTimer: false,
                                      glyph: .microphone, stops: false)
@@ -129,7 +146,7 @@ struct VoiceCaptureLiveActivity: Widget {
             } minimal: {
                 VoiceCaptureCompactGlyph(phase: state.phase)
             }
-            .widgetURL(presentation.stops ? VoiceCaptureTiming.stopURL(captureID: captureID) : nil)
+            .widgetURL(VoiceCaptureTiming.url(captureID: captureID, stops: presentation.stops))
             .keylineTint(WidgetPalette.danger)
         }
     }
@@ -151,6 +168,7 @@ struct VoiceCaptureLockScreenView: View {
             }
             .padding(VoiceCaptureMetrics.inset)
         }
+        .widgetURL(presentation.stops ? nil : VoiceCaptureTiming.statusURL(captureID: captureID))
     }
 }
 

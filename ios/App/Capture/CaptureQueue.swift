@@ -314,6 +314,11 @@ final class CaptureQueue {
         return item.state.isDeliveryState
     }
 
+    /// The non-discarded capture for this owner, if any.
+    func item(id: UUID, owner: Owner) -> Item? {
+        try? ownedItem(id, owner: owner)
+    }
+
     func items(owner: Owner) throws -> [Item] {
         try allItems().filter { $0.owner == owner }
     }
@@ -365,6 +370,25 @@ final class CaptureQueue {
         }
     }
 
+    /// Owner-confirmed recovery of a `roomChanged` hold: pins the confirmed
+    /// assistant and room and returns the recording to delivery. Refuses
+    /// anything but the exact hold that was checked, with its audio intact.
+    func releaseRoomChangedHold(id: UUID, owner: Owner, expectedAttempts: Int,
+                                assistantUserID: String, roomID: String) throws {
+        guard !assistantUserID.isEmpty, !roomID.isEmpty else { throw Failure.invalidState }
+        var item = try ownedItem(id, owner: owner)
+        let audio = try? files(id).ogg.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard [.queued, .uploading, .sent].contains(item.state), item.lastError == "roomChanged",
+              item.attempts == expectedAttempts, item.voiceMetadata != nil,
+              audio?.isRegularFile == true, (audio?.fileSize ?? 0) > 0 else {
+            throw Failure.invalidState
+        }
+        item.lastError = nil
+        item.targetAssistantUserID = assistantUserID
+        item.targetRoomID = roomID
+        try write(item)
+    }
+
     func deleteUnrecoverable(id: UUID, owner: Owner) throws {
         guard try ownedItem(id, owner: owner).state == .unrecoverable else { throw Failure.invalidState }
         try fm.removeItem(at: files(id).directory)
@@ -391,8 +415,7 @@ final class CaptureQueue {
     }
 
     private func statusDirectory(userID: String) -> URL {
-        let scope = SHA256.hash(data: Data(userID.utf8)).map { String(format: "%02x", $0) }.joined()
-        return root.appendingPathComponent("Status", isDirectory: true).appendingPathComponent(scope, isDirectory: true)
+        CaptureStatusStore.accountDirectory(root: root, userID: userID)
     }
 
     func deleteAccount(userID: String) throws {

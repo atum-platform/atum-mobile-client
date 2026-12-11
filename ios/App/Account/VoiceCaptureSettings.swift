@@ -58,6 +58,44 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
         var targetAssistantUserID: String? = nil
     }
 
+    /// One recording's truthful status: where it went and when, whether it is
+    /// still only on this iPhone, the homeserver's actual acknowledgement, and
+    /// a processing result only when one was reported (never inferred from
+    /// the event or upload).
+    struct Recording: Identifiable, Equatable, Sendable {
+        enum Delivery: Equatable, Sendable {
+            /// Still being written or encoded on this iPhone.
+            case saving
+            /// Saved on this iPhone; no send attempted yet.
+            case onPhone
+            case sending
+            /// A send failed and delivery will retry.
+            case retrying
+            /// A send went out but its acknowledgement was lost; delivery
+            /// checks the room history before ever sending again.
+            case checking
+            /// The homeserver acknowledged the event at this time (nil for a
+            /// recording delivered before acknowledgements were recorded).
+            case delivered(at: Date?)
+            case held(HeldRecording.Reason)
+        }
+
+        enum Processing: Equatable, Sendable {
+            /// Direct assistant delivery reports no result to the phone.
+            case notReported
+            case inProgress, needsConfirmation, done, failed, stopped, cancelled
+        }
+
+        let id: UUID
+        let recordedAt: Date
+        let assistantUserID: String?
+        let delivery: Delivery
+        /// Nil until the homeserver acknowledged the event.
+        let processing: Processing?
+        let recovered: Bool
+        var acknowledgedBeforeHold: Date? = nil
+    }
+
     var signedIn = true
     var microphone = Microphone.undetermined
     var routingConsent = false
@@ -71,6 +109,28 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
     /// Captures recovered after Atum closed mid-recording.
     var recovered = 0
     var held: [HeldRecording] = []
+    /// Every recording this account still has on record, newest first.
+    var recordings: [Recording] = []
+
+    /// What the page may show and do right now.
+    enum Access: Equatable, Sendable {
+        /// Delivery is attached for this account: setup, sending and
+        /// recovery all work.
+        case live
+        /// Atum knows the account and read its recordings from this iPhone,
+        /// but delivery is not attached yet (a cold start before the session
+        /// is ready). The page lists the recordings and keeps Share and
+        /// Delete; it never sends, records or asks for consent.
+        case historyOnly
+        /// Atum can't tell which account is signed in, or can't read the
+        /// protected recordings on this iPhone yet. Nothing is listed.
+        case locked
+    }
+
+    var access = Access.live
+
+    /// Nothing can be shown: no current account, or its recordings are unreadable.
+    static let locked = VoiceCaptureSettingsState(signedIn: false, access: .locked)
 
     /// Every step that gates intake is done.
     var isSetUp: Bool { signedIn && microphone == .allowed && routingConsent && room == .ready }
@@ -86,10 +146,26 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
     }
 
     /// The Settings row's subtitle (§3.5): Set up / {n} need your OK /
-    /// {n} waiting to send / On.
-    enum Summary: Equatable, Sendable { case setUp, confirm(Int), waiting(Int), on }
+    /// action needed on held recordings / {n} waiting to send / On, plus
+    /// Connecting before delivery attaches and Unavailable when locked.
+    enum Summary: Equatable, Sendable {
+        case setUp, confirm(Int), needsAction(Int), waiting(Int), on, connecting, unavailable
+    }
 
     var summary: Summary {
+        switch access {
+        case .locked:
+            return .unavailable
+        case .historyOnly:
+            if !held.isEmpty { return .needsAction(held.count) }
+            if waiting > 0 { return .waiting(waiting) }
+            return .connecting
+        case .live:
+            break
+        }
+        // A held recording waits on the owner even when setup has lapsed
+        // (a transcription-consent hold is exactly that case).
+        if signedIn, !held.isEmpty { return .needsAction(held.count) }
         guard isSetUp else { return .setUp }
         if !confirmations.isEmpty { return .confirm(confirmations.count) }
         if waiting > 0 { return .waiting(waiting) }
@@ -170,6 +246,122 @@ extension VoiceCaptureSettingsState {
             }
         }
         return (waiting, items.filter { $0.recoveredAt != nil && $0.state != .intakeAccepted }.count, held)
+    }
+
+    /// Per-recording status from the App Group queue (including recordings
+    /// queued before this build or on another generation of the account),
+    /// the account's acknowledgement evidence (which outlives the queue's
+    /// media), the delivery journal's unconfirmed sends, and capture jobs
+    /// where a route reports them. Newest first, one row per capture.
+    static func projectRecordings(queue items: [CaptureQueue.Item],
+                                  evidence: [CaptureDeliveryEvidence],
+                                  unconfirmed: Set<UUID> = [],
+                                  jobs: [CaptureJob] = [],
+                                  primaryAssistantUserID: String? = nil) -> [Recording] {
+        var acknowledged: [UUID: CaptureDeliveryEvidence] = [:]
+        for record in evidence where acknowledged[record.captureID] == nil { acknowledged[record.captureID] = record }
+        var latestJob: [UUID: CaptureJob] = [:]
+        for job in jobs {
+            guard let id = job.captureID else { continue }
+            if (latestJob[id]?.statusRevision ?? 0) < job.statusRevision { latestJob[id] = job }
+        }
+        var rows: [UUID: Recording] = [:]
+        for item in items where rows[item.id] == nil {
+            let record = acknowledged[item.id]
+            let delivery: Recording.Delivery
+            if let reason = heldReason(item) {
+                delivery = .held(reason)
+            } else {
+                switch item.state {
+                case .recording, .encoding: delivery = .saving
+                case .discarded, .unrecoverable: continue
+                case .intakeAccepted: delivery = .delivered(at: record?.acknowledgedAt)
+                case .queued, .uploading, .sent:
+                    if let record { delivery = .delivered(at: record.acknowledgedAt) }
+                    else if unconfirmed.contains(item.id) { delivery = .checking }
+                    else if item.attempts > 0 { delivery = .retrying }
+                    else if item.state == .uploading { delivery = .sending }
+                    else { delivery = .onPhone }
+                }
+            }
+            rows[item.id] = Recording(
+                id: item.id, recordedAt: item.recordedAt,
+                assistantUserID: record.map { $0.assistantUserID } ?? (item.targetAssistantUserID ?? primaryAssistantUserID),
+                delivery: delivery,
+                processing: delivery.isDelivered ? processing(latestJob[item.id]) : nil,
+                recovered: item.recoveredAt != nil,
+                acknowledgedBeforeHold: item.isHeld ? record?.acknowledgedAt : nil
+            )
+        }
+        // The queue drops a delivered recording after its retention; its evidence still tells.
+        for record in acknowledged.values where rows[record.captureID] == nil {
+            rows[record.captureID] = Recording(
+                id: record.captureID, recordedAt: record.recordedAt, assistantUserID: record.assistantUserID,
+                delivery: .delivered(at: record.acknowledgedAt), processing: processing(latestJob[record.captureID]),
+                recovered: record.recovered
+            )
+        }
+        return rows.values.sorted { ($0.recordedAt, $0.id.uuidString) > ($1.recordedAt, $1.id.uuidString) }
+    }
+
+    /// The page before delivery attaches (or without it): `owner`'s
+    /// recordings read straight from this iPhone's capture store, including
+    /// ones queued by an earlier build or another generation of the account,
+    /// with the acknowledgements and reported results kept beside them.
+    /// It only reads: no queue, journal, consent or cache is written, and no
+    /// recording is sent. With no owner, no queue, or protected data that
+    /// can't be read yet, it is `.locked` and lists nothing.
+    @MainActor
+    static func history(owner: CaptureQueue.Owner?, queue: CaptureQueue?, protectedDataAvailable: Bool,
+                        agents: [Agent] = [], primaryAssistantUserID: String? = nil) -> VoiceCaptureSettingsState {
+        guard let owner, let queue, protectedDataAvailable,
+              let items = try? queue.items(accountUserID: owner.account.userID) else { return .locked }
+        let local = project(queue: items, file: { item in
+            guard item.state != .unrecoverable, let ogg = try? queue.files(id: item.id, owner: item.owner).ogg,
+                  FileManager.default.fileExists(atPath: ogg.path) else { return nil }
+            return ogg
+        })
+        let evidence = (try? CaptureDeliveryEvidenceStore(root: queue.root, userID: owner.account.userID)
+            .records().sorted { $0.acknowledgedAt > $1.acknowledgedAt }) ?? []
+        let jobs = (try? CaptureStatusStore(root: queue.root, owner: owner).records().map(\.job)) ?? []
+        // Nothing is uploading while delivery is detached: an interrupted
+        // send is still on this iPhone, and delivery checks the room before
+        // it ever sends again.
+        let recordings = projectRecordings(queue: items, evidence: evidence, jobs: jobs,
+                                           primaryAssistantUserID: primaryAssistantUserID).map { row in
+            guard case .sending = row.delivery else { return row }
+            return Recording(id: row.id, recordedAt: row.recordedAt, assistantUserID: row.assistantUserID,
+                             delivery: .onPhone, processing: row.processing, recovered: row.recovered)
+        }
+        return VoiceCaptureSettingsState(agents: agents, waiting: local.waiting, recovered: local.recovered,
+                                         held: local.held, recordings: recordings, access: .historyOnly)
+    }
+
+    /// Only a reported job is a result; an event or upload never is.
+    private static func processing(_ job: CaptureJob?) -> Recording.Processing {
+        guard let job else { return .notReported }
+        switch job.state {
+        case .received, .transcribing, .routing, .delivering: return .inProgress
+        case .needsConfirmation: return .needsConfirmation
+        case .done: return .done
+        case .failed: return .failed
+        case .command:
+            switch job.command?.state {
+            case .queued?, .dispatched?: return .inProgress
+            case .completed?, .replyPublished?: return .done
+            case .stopped?: return .stopped
+            case .cancelled?: return .cancelled
+            case .failed?: return .failed
+            case .uncertain?, nil: return .notReported
+            }
+        }
+    }
+}
+
+extension VoiceCaptureSettingsState.Recording.Delivery {
+    var isDelivered: Bool {
+        if case .delivered = self { return true }
+        return false
     }
 }
 
@@ -262,14 +454,58 @@ final class VoiceCaptureSettingsModel {
         var setAliases: @MainActor (String, [String]) async throws -> Void
         var retryNow: @MainActor () async -> Void
         var allowHeldTranscription: @MainActor (UUID) async throws -> Void = { _ in }
+        /// Checks a `roomChanged` hold against today's roster without sending.
+        var checkHeldRecovery: @MainActor (UUID) async throws -> CaptureDelivery.HeldRecoveryCheck = { _ in
+            .blocked(.notHeld)
+        }
+        /// Sends a `roomChanged` hold only to the destination the owner confirmed.
+        var confirmHeldRecovery: @MainActor (CaptureDelivery.HeldRecoveryProposal) async throws
+            -> CaptureDelivery.HeldRecoveryResult = { _ in .blocked(.notHeld) }
         var deleteHeld: @MainActor (UUID) async throws -> Void
         var openChat: @MainActor () -> Void
         var openSystemSettings: @MainActor () -> Void
+
+        /// A page that can only read its state and delete a held recording
+        /// the owner asks to delete: every setup, send and decision route
+        /// refuses, so opening it never records, sends or grants consent.
+        static func readOnly(refresh: @escaping @MainActor () async -> VoiceCaptureSettingsState,
+                             deleteHeld: @escaping @MainActor (UUID) async throws -> Void = { _ in
+                                 throw CancellationError()
+                             },
+                             openSystemSettings: @escaping @MainActor () -> Void = {}) -> Operations {
+            Operations(
+                refresh: refresh,
+                allowMicrophone: {},
+                allowRouting: { throw CancellationError() },
+                createRoom: { throw CancellationError() },
+                cancel: { _ in throw CancellationError() },
+                decide: { _, _ in throw CancellationError() },
+                setAliases: { _, _ in throw CancellationError() },
+                retryNow: {},
+                allowHeldTranscription: { _ in throw CancellationError() },
+                deleteHeld: deleteHeld,
+                openChat: {},
+                openSystemSettings: openSystemSettings
+            )
+        }
+    }
+
+    /// For a host that has no capture store to read (no signed-in owner):
+    /// the page says so and lists nothing.
+    static func unavailable() -> VoiceCaptureSettingsModel {
+        VoiceCaptureSettingsModel(state: .locked, operations: .readOnly(refresh: { .locked }))
     }
 
     enum Busy: Hashable {
         case microphone, consent, room, retry
-        case command(UUID), decision(UUID), aliases(String), held(UUID), heldConsent(UUID)
+        case command(UUID), decision(UUID), aliases(String), held(UUID), heldConsent(UUID), heldRecovery(UUID)
+    }
+
+    /// What a `roomChanged` row shows after the owner checked it.
+    enum HeldRecoveryPrompt: Equatable {
+        /// The destination to confirm, visible before anything is sent.
+        case confirm(CaptureDelivery.HeldRecoveryProposal)
+        case blocked(CaptureDelivery.HeldRecoveryBlock)
     }
 
     enum AliasResult: Equatable { case saved, conflict, failed }
@@ -287,6 +523,8 @@ final class VoiceCaptureSettingsModel {
     private(set) var outcomeToken = 0
     /// Whether the page action behind the latest `outcomeToken` failed.
     private(set) var lastActionFailed = false
+    /// Recovery prompts on `roomChanged` rows, until sent, dismissed, or no longer held.
+    private(set) var heldRecovery: [UUID: HeldRecoveryPrompt] = [:]
 
     /// Captures whose Stop was pressed here: their outcome stays on the page.
     @ObservationIgnored private var stoppedHere: Set<UUID> = []
@@ -331,6 +569,9 @@ final class VoiceCaptureSettingsModel {
         stopping = stopping.filter { id in next.commands.contains { $0.captureID == id && $0.phase.isActive } }
         cancelled = cancelled.filter { id in next.commands.contains { $0.captureID == id && $0.phase.isActive } }
         decided = decided.filter { id in next.confirmations.contains { $0.captureID == id } }
+        heldRecovery = heldRecovery.filter { id, _ in
+            next.held.contains { $0.id == id && $0.reason == .roomChanged }
+        }
     }
 
     func allowMicrophone() async {
@@ -354,7 +595,50 @@ final class VoiceCaptureSettingsModel {
     }
 
     func deleteHeld(_ id: UUID) async {
-        await run(.held(id)) { try await self.operations.deleteHeld(id) }
+        // A running recovery check or send finishes before the recording can go.
+        guard !busy.contains(.heldRecovery(id)) else { return }
+        await run(.held(id)) {
+            self.heldRecovery[id] = nil
+            try await self.operations.deleteHeld(id)
+        }
+    }
+
+    /// Checks a `roomChanged` hold. Nothing is sent: a destination comes
+    /// back only for the owner to confirm.
+    func checkHeldRecovery(_ id: UUID) async {
+        guard state.access == .live else { return }
+        guard !busy.contains(.held(id)) else { return }
+        await run(.heldRecovery(id)) {
+            self.heldRecovery[id] = nil
+            switch try await self.operations.checkHeldRecovery(id) {
+            case let .confirm(proposal): self.heldRecovery[id] = .confirm(proposal)
+            case let .blocked(block): self.heldRecovery[id] = .blocked(block)
+            case .delivered: break
+            }
+        }
+    }
+
+    /// Sends only the destination this row is showing; a fresh check that
+    /// disagrees shows the new result for another confirmation.
+    func confirmHeldRecovery(_ proposal: CaptureDelivery.HeldRecoveryProposal) async {
+        guard state.access == .live else { return }
+        let id = proposal.id
+        guard !busy.contains(.held(id)), heldRecovery[id] == .confirm(proposal) else { return }
+        await run(.heldRecovery(id)) {
+            self.heldRecovery[id] = nil
+            switch try await self.operations.confirmHeldRecovery(proposal) {
+            case .queued, .delivered: break
+            case let .blocked(block): self.heldRecovery[id] = .blocked(block)
+            case let .changed(.confirm(fresh)): self.heldRecovery[id] = .confirm(fresh)
+            case let .changed(.blocked(block)): self.heldRecovery[id] = .blocked(block)
+            case .changed(.delivered): break
+            }
+        }
+    }
+
+    func dismissHeldRecovery(_ id: UUID) {
+        guard !busy.contains(.heldRecovery(id)) else { return }
+        heldRecovery[id] = nil
     }
 
     /// Stop on a queued command cancels it (`200 cancelled`); after dispatch
@@ -435,52 +719,69 @@ final class VoiceCaptureSettingsModel {
 
 // MARK: - Settings row
 
-/// The Settings row after Notifications (§3.5): "Voice capture" with
-/// On / Set up / {n} waiting to send / {n} need your OK. Drawn like
-/// `AtumSettingsRow`, with the microphone glyph.
+/// The Settings row after Notifications (§3.5), and on the Settings index
+/// itself: "Voice capture" with On / Set up / {n} waiting to send / {n} need
+/// your OK. Drawn like `AtumSettingsRow`, with the microphone glyph. It is
+/// always drawn, so the recordings stay findable even before delivery attaches.
 struct VoiceCaptureSettingsRow: View {
     let design: LiveDesign
     let summary: VoiceCaptureSettingsState.Summary
+    var identifier = "account.settings.voiceCapture"
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     static func value(_ summary: VoiceCaptureSettingsState.Summary, copy: CaptureCopy) -> String {
         switch summary {
         case .setUp: copy.statusSetup
         case let .confirm(count): copy.statusConfirm(count)
+        case let .needsAction(count): copy.statusNeedsAction(count)
         case let .waiting(count): copy.statusWaiting(count)
         case .on: copy.statusOn
+        case .connecting: copy.statusConnecting
+        case .unavailable: copy.statusUnavailable
         }
     }
 
     var body: some View {
+        Button(action: action) {
+            VoiceCaptureRowLabel(design: design, summary: summary, drawsChevron: true)
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(AtumVisualSystem(design: design).kitColor(.surface, scheme: scheme))
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+struct VoiceCaptureRowLabel: View {
+    let design: LiveDesign
+    let summary: VoiceCaptureSettingsState.Summary
+    let drawsChevron: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
         let atum = AtumVisualSystem(design: design)
         let copy = CaptureCopy(design: design)
-        let value = Self.value(summary, copy: copy)
-        Button(action: action) {
-            HStack(spacing: design.kit.space(.s3)) {
-                Image(design.symbol("Mic"))
-                    .font(.title3.weight(.light))
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
-                    .frame(width: 28)
-                    .accessibilityHidden(true)
-                labels(atum, title: copy.title, value: value)
+        let value = VoiceCaptureSettingsRow.value(summary, copy: copy)
+        HStack(spacing: design.kit.space(.s3)) {
+            Image(design.symbol("Mic"))
+                .font(.title3.weight(.light))
+                .foregroundStyle(atum.color(.soft, scheme: scheme))
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            labels(atum, title: copy.title, value: value)
+            if drawsChevron {
                 Image(atum.symbol(.chevronRight))
                     .font(.footnote)
                     .foregroundStyle(atum.kitColor(.ink4, scheme: scheme))
                     .accessibilityHidden(true)
             }
-            .frame(minHeight: 52)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .listRowBackground(atum.kitColor(.surface, scheme: scheme))
+        .frame(minHeight: 52)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(copy.title + ", " + value)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("account.settings.voiceCapture")
     }
 
     @ViewBuilder private func labels(_ atum: AtumVisualSystem, title: String, value: String) -> some View {
@@ -515,17 +816,30 @@ struct VoiceCaptureSettingsPage: View {
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
     private var copy: CaptureCopy { CaptureCopy(design: design) }
-    private var state: VoiceCaptureSettingsState { model.state }
+    @State private var historyUnlocked = UIApplication.shared.isProtectedDataAvailable
+    private var state: VoiceCaptureSettingsState { historyUnlocked ? model.state : .locked }
 
     var body: some View {
         List {
             header
-            if state.signedIn {
+            switch state.access {
+            case .locked:
+                EmptyView()
+            case .historyOnly:
+                // Before delivery attaches: the recordings and their
+                // recovery controls only. Setup, Try now and the chat link
+                // return once delivery is attached.
+                if state.recordings.isEmpty { emptyHistory } else { recordings }
+                historyStatus
+            case .live where state.signedIn:
                 setup
                 if !state.liveActivitiesEnabled { liveActivities }
                 if !model.commands.isEmpty { inProgress }
                 if !model.confirmations.isEmpty { confirmations }
+                if !state.recordings.isEmpty { recordings }
                 status
+            case .live:
+                EmptyView()
             }
         }
         .listStyle(.insetGrouped)
@@ -534,6 +848,16 @@ struct VoiceCaptureSettingsPage: View {
         .phoneScreenName(copy.title)
         .accessibilityIdentifier("capture.settings")
         .task { await model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+            historyUnlocked = false
+            editingAgent = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            Task {
+                await model.refresh()
+                historyUnlocked = UIApplication.shared.isProtectedDataAvailable
+            }
+        }
         .onChange(of: model.outcomeToken) { _, _ in
             // The spoken-names sheet shows its own result in place.
             if editingAgent == nil { announceOutcome() }
@@ -567,16 +891,83 @@ struct VoiceCaptureSettingsPage: View {
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
-                Text(state.signedIn ? copy.hermesIntro(agent: state.exampleAgent) : copy.signedOut)
+                Text(headerText)
                     .font(kit.font(.callout))
                     .foregroundStyle(atum.color(.soft, scheme: scheme))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier(state.signedIn ? "capture.settings.intro" : "capture.signedOut")
+                    .accessibilityIdentifier(headerIdentifier)
+                if state.access == .historyOnly {
+                    Text(copy.recordingsConnecting)
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("capture.history.connecting")
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, kit.space(.s4))
             .listRowBackground(Color.clear)
+        }
+    }
+
+    private var headerText: String {
+        switch state.access {
+        case .locked: copy.recordingsLocked
+        case .historyOnly, .live: state.signedIn ? copy.hermesIntro(agent: state.exampleAgent) : copy.signedOut
+        }
+    }
+
+    private var headerIdentifier: String {
+        switch state.access {
+        case .locked: "capture.history.locked"
+        case .historyOnly, .live: state.signedIn ? "capture.settings.intro" : "capture.signedOut"
+        }
+    }
+
+    // MARK: History before delivery attaches
+
+    private var emptyHistory: some View {
+        Section {
+            Text(copy.recordingsEmpty)
+                .font(.subheadline)
+                .foregroundStyle(atum.color(.soft, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 44, alignment: .leading)
+                .accessibilityIdentifier("capture.history.empty")
+        } header: {
+            Text(copy.recordingsTitle)
+                .accessibilityIdentifier("capture.recordings.header")
+        }
+    }
+
+    /// The waiting and recovered counts, and held recordings the Recordings
+    /// list does not show. No Try now: nothing sends until delivery attaches.
+    @ViewBuilder private var historyStatus: some View {
+        let unlisted = state.held.filter { held in !state.recordings.contains { $0.id == held.id } }
+        if state.waiting > 0 || state.recovered > 0 || !unlisted.isEmpty {
+            Section {
+                if state.waiting > 0 {
+                    Text(copy.statusWaiting(state.waiting))
+                        .font(.body)
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .accessibilityIdentifier("capture.status.waiting")
+                }
+                if state.recovered > 0 {
+                    Text(copy.recovered(state.recovered))
+                        .font(.subheadline)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .accessibilityIdentifier("capture.status.recovered")
+                }
+                ForEach(unlisted) { recording in
+                    heldRow(recording)
+                }
+            }
         }
     }
 
@@ -889,7 +1280,8 @@ struct VoiceCaptureSettingsPage: View {
                     .frame(minHeight: 44, alignment: .leading)
                     .accessibilityIdentifier("capture.status.recovered")
             }
-            ForEach(state.held) { recording in
+            // Held recordings not listed under Recordings keep their own row.
+            ForEach(state.held.filter { held in !state.recordings.contains { $0.id == held.id } }) { recording in
                 heldRow(recording)
             }
             if state.room == .ready {
@@ -903,6 +1295,89 @@ struct VoiceCaptureSettingsPage: View {
         }
     }
 
+    // MARK: Recordings (per-recording delivery status)
+
+    private var recordings: some View {
+        Section {
+            ForEach(state.recordings) { recording in
+                recordingRow(recording)
+            }
+        } header: {
+            Text(copy.recordingsTitle)
+                .accessibilityIdentifier("capture.recordings.header")
+        }
+    }
+
+    @ViewBuilder private func recordingRow(_ recording: VoiceCaptureSettingsState.Recording) -> some View {
+        let agent = recording.assistantUserID.map { state.agentName($0) }
+        VStack(alignment: .leading, spacing: kit.space(.s1)) {
+            Text([Self.timestamp(recording.recordedAt, locale: design.locale), agent ?? copy.title].compactMap { $0 }
+                .joined(separator: " · "))
+                .font(.footnote)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .accessibilityIdentifier("capture.recording.when")
+            Text(deliveryText(recording.delivery, agent: agent))
+                .font(.body)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("capture.recording.delivery")
+            if let acknowledged = recording.acknowledgedBeforeHold {
+                Text(deliveryText(.delivered(at: acknowledged), agent: agent))
+                    .font(.footnote)
+                    .accessibilityIdentifier("capture.recording.ack")
+            }
+            if let processing = recording.processing {
+                Text(processingText(processing, agent: agent))
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("capture.recording.processing")
+            }
+            if case .held = recording.delivery, let held = state.held.first(where: { $0.id == recording.id }) {
+                heldRecoveryNote(held)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: kit.space(.s2)) { heldActions(held) }
+                    VStack(alignment: .leading, spacing: kit.space(.s2)) { heldActions(held) }
+                }
+                .padding(.top, kit.space(.s1))
+            }
+        }
+        .padding(.vertical, kit.space(.s2))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.recording")
+    }
+
+    static func timestamp(_ date: Date, locale: String) -> String {
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(Locale(identifier: locale)))
+    }
+
+    private func deliveryText(_ delivery: VoiceCaptureSettingsState.Recording.Delivery, agent: String?) -> String {
+        switch delivery {
+        case .saving: copy.recordingSaving
+        case .onPhone: copy.recordingOnPhone
+        case .sending: copy.recordingSending
+        case .retrying: copy.recordingRetrying
+        case .checking: copy.recordingChecking
+        case let .delivered(at):
+            [copy.recordingDelivered(agent), at.map { Self.timestamp($0, locale: design.locale) }]
+                .compactMap { $0 }.joined(separator: " · ")
+        case let .held(reason): heldText(reason)
+        }
+    }
+
+    private func processingText(_ processing: VoiceCaptureSettingsState.Recording.Processing,
+                                agent: String?) -> String {
+        switch processing {
+        case .notReported: copy.recordingProcessingUnknown(agent)
+        case .inProgress: copy.recordingProcessing
+        case .needsConfirmation: copy.recordingNeedsConfirmation
+        case .done: copy.recordingProcessed
+        case .failed: copy.recordingProcessingFailed
+        case .stopped: copy.receiptStopped(agent ?? copy.title)
+        case .cancelled: copy.noticeCancelled
+        }
+    }
+
     @ViewBuilder private func heldRow(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
         VStack(alignment: .leading, spacing: kit.space(.s2)) {
             Text(heldText(recording.reason))
@@ -910,6 +1385,7 @@ struct VoiceCaptureSettingsPage: View {
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("capture.held.reason")
+            heldRecoveryNote(recording)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: kit.space(.s2)) { heldActions(recording) }
                 VStack(alignment: .leading, spacing: kit.space(.s2)) { heldActions(recording) }
@@ -929,11 +1405,83 @@ struct VoiceCaptureSettingsPage: View {
         }
     }
 
+    /// The destination a `roomChanged` row asks the owner to confirm, or why it can't be sent.
+    @ViewBuilder private func heldRecoveryNote(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
+        if state.access == .live, recording.reason == .roomChanged, let prompt = model.heldRecovery[recording.id] {
+            VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                switch prompt {
+                case let .confirm(proposal):
+                    let agent = recoveryAgentName(proposal)
+                    Text(copy.recoveryDestination(agent))
+                        .font(kit.font(.bodyStrong))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("capture.held.recovery.destination")
+                    Text(verbatim: proposal.destination.roomID)
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("capture.held.recovery.room")
+                    if proposal.roomChanged {
+                        Text(copy.recoveryRoomChanged(agent))
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("capture.held.recovery.roomChanged")
+                    }
+                case let .blocked(block):
+                    Text(recoveryBlockedText(block))
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("capture.held.recovery.blocked")
+                }
+            }
+            .padding(.top, kit.space(.s1))
+        }
+    }
+
+    private func recoveryAgentName(_ proposal: CaptureDelivery.HeldRecoveryProposal) -> String {
+        proposal.destination.name.isEmpty
+            ? state.agentName(proposal.destination.assistantUserID)
+            : proposal.destination.name
+    }
+
+    private func recoveryBlockedText(_ block: CaptureDelivery.HeldRecoveryBlock) -> String {
+        switch block {
+        case .checking, .notHeld: copy.recoveryChecking
+        case .assistantUnavailable: copy.recoveryAssistantUnavailable
+        case .ambiguous: copy.recoveryAmbiguous
+        case .aiConsentRequired: copy.recoveryAIConsent
+        case .transcriptionConsentRequired: copy.hermesHeldConsent
+        }
+    }
+
     @ViewBuilder private func heldActions(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
-        if recording.reason == .transcriptionConsentRequired {
+        let recovering = model.busy.contains(.heldRecovery(recording.id))
+        let prompt = model.heldRecovery[recording.id]
+        if state.access == .live, recording.reason == .transcriptionConsentRequired
+            || (recording.reason == .roomChanged && prompt == .blocked(.transcriptionConsentRequired)) {
             actionButton(copy.hermesAllowTranscription, kind: .primary,
                          busy: .heldConsent(recording.id), id: "capture.held.allowTranscription") {
                 await model.allowHeldTranscription(recording.id)
+            }
+        }
+        if state.access == .live, recording.reason == .roomChanged {
+            if case let .confirm(proposal) = prompt {
+                actionButton(copy.confirmSend(recoveryAgentName(proposal)), kind: .primary,
+                             busy: .heldRecovery(recording.id), id: "capture.held.recovery.confirm") {
+                    await model.confirmHeldRecovery(proposal)
+                }
+                actionButton(copy.recoveryNotNow, kind: .secondary, busy: nil,
+                             id: "capture.held.recovery.cancel", disabled: recovering) {
+                    model.dismissHeldRecovery(recording.id)
+                }
+            } else {
+                actionButton(copy.recoveryCheck, kind: prompt == nil ? .primary : .secondary,
+                             busy: .heldRecovery(recording.id), id: "capture.held.recovery.check") {
+                    await model.checkHeldRecovery(recording.id)
+                }
             }
         }
         if let file = recording.file {
@@ -945,7 +1493,8 @@ struct VoiceCaptureSettingsPage: View {
             .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .regular))
             .accessibilityIdentifier("capture.held.share")
         }
-        actionButton(copy.delete, kind: .danger, busy: .held(recording.id), id: "capture.held.delete") {
+        actionButton(copy.delete, kind: .danger, busy: .held(recording.id), id: "capture.held.delete",
+                     disabled: recovering) {
             await model.deleteHeld(recording.id)
         }
     }
@@ -996,6 +1545,7 @@ struct VoiceCaptureSettingsPage: View {
 
     @ViewBuilder private func actionButton(_ title: String, kind: AtumKitButtonStyle.Kind,
                                            busy key: VoiceCaptureSettingsModel.Busy?, id: String,
+                                           disabled: Bool = false,
                                            action: @escaping @MainActor () async -> Void) -> some View {
         let isBusy = key.map { model.busy.contains($0) } ?? false
         VStack(alignment: .leading, spacing: kit.space(.s1)) {
@@ -1008,7 +1558,7 @@ struct VoiceCaptureSettingsPage: View {
                 }
             }
             .buttonStyle(AtumKitButtonStyle(kind: kind, height: .regular))
-            .disabled(isBusy)
+            .disabled(isBusy || disabled)
             .accessibilityIdentifier(id)
             if let key, model.failed == key, !Self.inlineErrors(key) { errorLine }
         }
@@ -1298,6 +1848,26 @@ struct VoiceCaptureAliasesSheet: View {
             if added { draft = "" }
         case .conflict, .failed:
             problem = result
+        }
+    }
+}
+
+extension View {
+    /// Mounted outside the stage switch, so Action Button completion has a
+    /// presenter even while only the boot screen exists.
+    func coldCaptureHistory(isPresented: Binding<Bool>, design: LiveDesign,
+                            model: VoiceCaptureSettingsModel) -> some View {
+        atumSheet(isPresented: isPresented) {
+            NavigationStack {
+                VoiceCaptureSettingsPage(design: design, model: model)
+                    .id(ObjectIdentifier(model))
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(CaptureCopy(design: design).dismiss) { isPresented.wrappedValue = false }
+                        }
+                    }
+            }
+            .atumDesign(design)
         }
     }
 }

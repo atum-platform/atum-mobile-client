@@ -27,7 +27,8 @@ final class WidgetCopyCoverageTests: XCTestCase {
         CaptureIntentCopy.controlName, CaptureIntentCopy.recording, CaptureIntentCopy.tapToSend,
         CaptureIntentCopy.tapToSendUnlock, CaptureIntentCopy.stopSend, CaptureIntentCopy.saving,
         CaptureIntentCopy.sent, CaptureIntentCopy.sentDetail, CaptureIntentCopy.savedOnPhone,
-        CaptureIntentCopy.savedOnPhoneDetail, CaptureIntentCopy.tooShort, CaptureIntentCopy.micBusy,
+        CaptureIntentCopy.savedOnPhoneDetail, CaptureIntentCopy.sending, CaptureIntentCopy.sendingDetail,
+        CaptureIntentCopy.needsAction, CaptureIntentCopy.needsActionDetail, CaptureIntentCopy.tooShort, CaptureIntentCopy.micBusy,
         CaptureIntentCopy.failed,
     ].map(\.key)
 

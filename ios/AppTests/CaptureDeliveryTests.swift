@@ -83,6 +83,20 @@ final class CaptureDeliveryTests: XCTestCase {
         for url in [files.caf, files.ogg, files.encrypted, files.descriptor] {
             XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         }
+        // The intake route records the same late network ACK, and only its job reports processing.
+        let evidence = try XCTUnwrap(resumed.deliveryEvidence().first)
+        XCTAssertEqual(evidence.route, .intake)
+        XCTAssertEqual(evidence.eventID, "$recordedEvent")
+        XCTAssertEqual(evidence.acknowledgement, .historyCheck)
+        XCTAssertEqual(evidence.acknowledgedAt, date)
+        XCTAssertEqual(evidence.submittedAt, start + 6)
+        let recordings = VoiceCaptureSettingsState.projectRecordings(
+            queue: try relaunched.items(owner: owner), evidence: [evidence], jobs: try resumed.jobs())
+        XCTAssertEqual(recordings.map(\.delivery), [.delivered(at: date)])
+        XCTAssertEqual(recordings.map(\.processing), [.done])
+        XCTAssertEqual(VoiceCaptureSettingsState.projectRecordings(
+            queue: try relaunched.items(owner: owner), evidence: [evidence]).map(\.processing), [.notReported],
+                       "an acknowledged event without a reported job is never shown as processed")
 
         try await resumed.postReceipts(syncObservedAt: date, body: { _ in "Saved to Inbox" })
         XCTAssertEqual(try relaunched.items(owner: owner).first?.receiptPosted, true)
@@ -852,6 +866,200 @@ final class CaptureHermesDeliveryTests: XCTestCase {
         XCTAssertNil(item.eventID)
     }
 
+    // MARK: Per-recording status evidence (Action Button incident)
+
+    private func operations(send: @escaping @MainActor (@MainActor () throws -> Void) async throws -> String,
+                            reconcile: @escaping @MainActor () async throws -> CaptureReconcile.Result = { .absent },
+                            uploads: @escaping @MainActor () -> Void = {})
+        -> CaptureDelivery.AssistantDeliveryOperations {
+        .init(
+            resolveTarget: { _ in .resolved(self.primary) },
+            admitsAIConsent: { _ in true },
+            checkTranscriptionConsent: { _ in .allowed(.openai) },
+            verifyAssistantRoom: { _ in true },
+            upload: { _, _ in
+                uploads()
+                return "mxc://test/statusMedia"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, _, _, _, willSubmit in try await send(willSubmit) },
+            reconcile: { _, _, _ in try await reconcile() }
+        )
+    }
+
+    func testDirectDeliveryPersistsAccountEvidenceBeforeDroppingMediaAndNeverClaimsProcessing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let files = try enqueue(id, in: queue, target: primary)
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(send: {
+            try $0()
+            return "$delivered"
+        }), isCurrent: { true }, now: { self.start })
+
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files.ogg.path))
+        let evidence = try XCTUnwrap(delivery.deliveryEvidence().first)
+        XCTAssertEqual(evidence.captureID, id)
+        XCTAssertEqual(evidence.eventID, "$delivered")
+        XCTAssertEqual(evidence.route, .assistant)
+        XCTAssertEqual(evidence.assistantUserID, primary.assistantUserID)
+        XCTAssertEqual(evidence.roomID, primary.roomID)
+        XCTAssertEqual(evidence.acknowledgement, .sendResponse)
+        XCTAssertEqual(evidence.acknowledgedAt, start)
+        XCTAssertEqual(evidence.submittedAt, start)
+
+        // The evidence is account-scoped: a rebound generation on another device still reads it,
+        // even after the queue has dropped the recording entirely.
+        let rebound = CaptureQueue.Owner(account: ShareAccount(userID: owner.account.userID, generation: UUID()),
+                                         deviceID: "OTHER-DEVICE")
+        try FileManager.default.removeItem(at: files.directory)
+        let other = CaptureDelivery(queue: CaptureQueue(root: root), root: root, owner: rebound,
+                                    assistantOperations: operations(send: { _ in "$never" }),
+                                    isCurrent: { true }, now: { self.start })
+        let recordings = VoiceCaptureSettingsState.projectRecordings(
+            queue: try queue.items(accountUserID: owner.account.userID), evidence: try other.deliveryEvidence())
+        XCTAssertEqual(recordings, [.init(id: id, recordedAt: start, assistantUserID: primary.assistantUserID,
+                                          delivery: .delivered(at: start), processing: .notReported,
+                                          recovered: false)])
+    }
+
+    func testLateAcknowledgementAfterInterruptedSendIsCheckedNotResentAndRecordedOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        _ = try enqueue(id, in: queue, target: primary)
+        var date = start
+        var sends = 0
+        var reconciles = 0
+        let ops = operations(send: { willSubmit in
+            try willSubmit()
+            sends += 1
+            throw URLError(.timedOut)
+        }, reconcile: {
+            reconciles += 1
+            return .found("$arrivedLate")
+        })
+        let first = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                    isCurrent: { true }, now: { date })
+        try await first.deliverToAssistant(syncObservedAt: date)
+        XCTAssertEqual(try first.unconfirmedSends(), [id])
+        XCTAssertEqual(VoiceCaptureSettingsState.projectRecordings(
+            queue: try queue.items(owner: owner), evidence: try first.deliveryEvidence(),
+            unconfirmed: try first.unconfirmedSends()).map(\.delivery), [.checking])
+
+        // Relaunch: the history check finds the event; nothing is sent twice.
+        date += 130
+        let relaunched = CaptureQueue(root: root, now: { date })
+        let resumed = CaptureDelivery(queue: relaunched, root: root, owner: owner, assistantOperations: ops,
+                                      isCurrent: { true }, now: { date })
+        try await resumed.deliverToAssistant(syncObservedAt: date)
+        try await resumed.deliverToAssistant(syncObservedAt: date + 200)
+        XCTAssertEqual(sends, 1)
+        XCTAssertEqual(reconciles, 1)
+        let evidence = try resumed.deliveryEvidence()
+        XCTAssertEqual(evidence.count, 1)
+        XCTAssertEqual(evidence.first?.eventID, "$arrivedLate")
+        XCTAssertEqual(evidence.first?.acknowledgement, .historyCheck)
+        XCTAssertEqual(evidence.first?.acknowledgedAt, start + 130)
+        XCTAssertEqual(evidence.first?.submittedAt, start)
+        XCTAssertTrue(try resumed.unconfirmedSends().isEmpty)
+        XCTAssertEqual(VoiceCaptureSettingsState.projectRecordings(
+            queue: try relaunched.items(owner: owner), evidence: evidence).map(\.delivery),
+                       [.delivered(at: start + 130)])
+    }
+
+    func testRetryAfterFailedSendShowsRetryingThenOneAcknowledgementAcrossRestart() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        _ = try enqueue(id, in: queue, target: nil)
+        var date = start
+        var online = false
+        var uploads = 0
+        let ops = operations(send: { willSubmit in
+            guard online else { throw URLError(.notConnectedToInternet) }
+            try willSubmit()
+            return "$afterRetry"
+        }, uploads: { uploads += 1 })
+        let first = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                    isCurrent: { true }, now: { date })
+        try await first.deliverToAssistant(syncObservedAt: date)
+        let failed = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(failed.attempts, 1)
+        XCTAssertFalse(failed.isHeld)
+        XCTAssertEqual(VoiceCaptureSettingsState.projectRecordings(
+            queue: [failed], evidence: [], primaryAssistantUserID: primary.assistantUserID),
+                       [.init(id: id, recordedAt: start, assistantUserID: primary.assistantUserID,
+                              delivery: .retrying, processing: nil, recovered: false)])
+
+        online = true
+        date += 5
+        let relaunched = CaptureQueue(root: root, now: { date })
+        let resumed = CaptureDelivery(queue: relaunched, root: root, owner: owner, assistantOperations: ops,
+                                      isCurrent: { true }, now: { date })
+        try await resumed.deliverToAssistant(syncObservedAt: date)
+        try await resumed.deliverToAssistant(syncObservedAt: date)
+        XCTAssertEqual(uploads, 1, "the ciphertext upload is reused across the retry")
+        let evidence = try resumed.deliveryEvidence()
+        XCTAssertEqual(evidence.map(\.eventID), ["$afterRetry"])
+        XCTAssertEqual(evidence.first?.acknowledgedAt, start + 5)
+
+        // First write wins: a replayed record cannot move the acknowledgement.
+        let store = CaptureDeliveryEvidenceStore(root: root, userID: owner.account.userID)
+        let original = try XCTUnwrap(evidence.first)
+        let replay = CaptureDeliveryEvidence(captureID: id, recordedAt: start, tz: "GMT", source: .control,
+                                             route: .assistant, assistantUserID: nil, roomID: primary.roomID,
+                                             eventID: "$duplicate", submittedAt: nil, acknowledgedAt: start + 999,
+                                             acknowledgement: .historyCheck, recovered: false)
+        XCTAssertEqual(try store.persist(replay), original)
+        XCTAssertEqual(try store.records(), [original])
+
+        // Retention follows the queue's seven days.
+        try store.pruneExpired(now: start + 5 + CaptureDeliveryEvidenceStore.retention)
+        XCTAssertTrue(try store.records().isEmpty)
+    }
+
+    func testPreexistingPendingAndLegacyDeliveredRecordingsAreListed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let pending = UUID()
+        let legacy = UUID()
+        let held = UUID()
+        _ = try enqueue(pending, in: queue, target: nil)
+        _ = try enqueue(legacy, in: queue, target: secondary)
+        _ = try enqueue(held, in: queue, target: secondary)
+        // Delivered before evidence existed: the queue keeps its event, with no ACK time on record.
+        try queue.updateDelivery(id: legacy, owner: owner) {
+            $0.state = .intakeAccepted
+            $0.eventID = "$legacy"
+            $0.receiptPosted = true
+        }
+        try queue.updateDelivery(id: held, owner: owner) { $0.lastError = "transcriptionConsentRequired" }
+
+        let rows = VoiceCaptureSettingsState.projectRecordings(
+            queue: try queue.items(accountUserID: owner.account.userID), evidence: [],
+            primaryAssistantUserID: primary.assistantUserID)
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(byID[pending]?.delivery, .onPhone)
+        XCTAssertEqual(byID[pending]?.assistantUserID, primary.assistantUserID)
+        XCTAssertNil(byID[pending]?.processing)
+        XCTAssertEqual(byID[legacy]?.delivery, .delivered(at: nil))
+        XCTAssertEqual(byID[legacy]?.processing, .notReported)
+        XCTAssertEqual(byID[held]?.delivery, .held(.transcriptionConsentRequired))
+        XCTAssertEqual(byID[held]?.assistantUserID, secondary.assistantUserID)
+
+        var state = VoiceCaptureSettingsState(signedIn: true)
+        state.held = VoiceCaptureSettingsState.project(queue: try queue.items(owner: owner)).held
+        XCTAssertEqual(state.summary, .needsAction(1), "a hold is reachable from the Settings row")
+    }
+
     private func enqueue(_ id: UUID, in queue: CaptureQueue, target: CaptureDestination?) throws -> CaptureQueue.Files {
         let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control,
                                   targetAssistantUserID: target?.assistantUserID, targetRoomID: target?.roomID)
@@ -861,5 +1069,503 @@ final class CaptureHermesDeliveryTests: XCTestCase {
         try queue.markEncoding(id)
         try queue.enqueue(id, metadata: XCTUnwrap(VoiceNoteMetadata(duration: 1_500, waveform: [12, 24])))
         return files
+    }
+}
+
+/// Owner-confirmed recovery of `roomChanged` holds (owner's 1.0.17 Settings:
+/// three rows "Couldn't file this recording. It's still here." with only
+/// Share and Delete). Items are seeded on disk exactly as the pre-update
+/// build left them: a v2 manifest with `lastError = "roomChanged"`, no
+/// target fields, and the delivery journal of whatever stage it reached.
+@MainActor
+final class CaptureHeldRecoveryTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let owner = CaptureQueue.Owner(account: ShareAccount(userID: "@owner:test", generation: UUID()),
+                                           deviceID: "HERMES-DEVICE")
+    private let primary = CaptureDestination(assistantUserID: "@atum:test", roomID: "!atum:test",
+                                             name: "Atum", isPrimary: true)
+    private let secondary = CaptureDestination(assistantUserID: "@raymond:test", roomID: "!raymond:test",
+                                               name: "Raymond", isPrimary: false)
+    private let oldRaymondRoom = "!raymond-old:test"
+
+    /// Mutable fakes for one test's network and consent answers.
+    @MainActor private final class Harness {
+        var date = Date(timeIntervalSince1970: 1_800_000_600)
+        var destinations: [CaptureDestination]
+        var settled = true
+        var aiAllowed = true
+        var revision: UInt64 = 1
+        var transcription: VoiceNoteTranscription.Decision = .allowed(.openai)
+        var verifyFails = false
+        var current = true
+        var reconcile: [String: CaptureReconcile.Result] = [:]
+        var reconcileFails = false
+        var onVerify: @MainActor () -> Void = {}
+        var reconciledRooms: [String] = []
+        var uploads = 0
+        var sends: [(UUID, CaptureDestination)] = []
+
+        init(destinations: [CaptureDestination]) { self.destinations = destinations }
+
+        var roster: CaptureDelivery.HeldRecoveryRoster { .init(destinations: destinations, settled: settled) }
+    }
+
+    private func operations(_ h: Harness) -> CaptureDelivery.AssistantDeliveryOperations {
+        .init(
+            resolveTarget: { item in
+                if let target = item.targetAssistantUserID {
+                    if let match = h.destinations.first(where: { $0.assistantUserID == target }) { return .resolved(match) }
+                    return h.settled ? .unavailable : .pendingHydration
+                }
+                if let first = h.destinations.first { return .resolved(first) }
+                return h.settled ? .unavailable : .pendingHydration
+            },
+            admitsAIConsent: { _ in h.aiAllowed },
+            consentRevision: { h.revision },
+            checkTranscriptionConsent: { _ in h.transcription },
+            verifyAssistantRoom: { _ in
+                h.onVerify()
+                if h.verifyFails { throw VoiceNoteMatrixError.unavailable }
+                return true
+            },
+            upload: { _, _ in
+                h.uploads += 1
+                return "mxc://test/recovered"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, target, _, marker, willSubmit in
+                try willSubmit()
+                h.sends.append((UUID(uuidString: marker.id)!, target))
+                return "$recovered-\(h.sends.count)"
+            },
+            reconcile: { room, _, _ in
+                h.reconciledRooms.append(room)
+                if h.reconcileFails { throw URLError(.notConnectedToInternet) }
+                return h.reconcile[room] ?? .absent
+            }
+        )
+    }
+
+    private func makeDelivery(_ queue: CaptureQueue, root: URL, _ h: Harness) -> CaptureDelivery {
+        CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(h),
+                        isCurrent: { h.current }, now: { h.date })
+    }
+
+    private func check(_ delivery: CaptureDelivery, _ id: UUID, _ h: Harness,
+                       sync: Date? = nil) async throws -> CaptureDelivery.HeldRecoveryCheck {
+        try await delivery.checkHeldRecovery(id: id, roster: { h.roster }, syncObservedAt: sync)
+    }
+
+    private func confirm(_ delivery: CaptureDelivery, _ proposal: CaptureDelivery.HeldRecoveryProposal,
+                         _ h: Harness, sync: Date? = nil) async throws -> CaptureDelivery.HeldRecoveryResult {
+        try await delivery.confirmHeldRecovery(proposal, roster: { h.roster }, syncObservedAt: sync)
+    }
+
+    private struct Journal {
+        var roomID: String?
+        var state = "pending"
+        var attempts = 0
+        var attemptAt: Date?
+        var eventID: String?
+        var boundary: String?
+    }
+
+    /// A held item exactly as 1.0.17 persisted it.
+    @discardableResult
+    private func seedLegacyHold(_ id: UUID, in queue: CaptureQueue, root: URL, state: String = "queued",
+                                attempts: Int = 1, target: (String, String)? = nil,
+                                journal: Journal? = nil) throws -> CaptureQueue.Files {
+        let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control)
+        try Data([1]).write(to: caf)
+        let files = try queue.files(id: id, owner: owner)
+        try CaptureContractFixture.oggHeader.write(to: files.ogg)
+        try queue.markEncoding(id)
+        try queue.enqueue(id, metadata: XCTUnwrap(VoiceNoteMetadata(duration: 1_500, waveform: [12, 24])))
+        let meta = files.directory.appendingPathComponent("meta.json")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: meta)) as? [String: Any])
+        object.removeValue(forKey: "targetAssistantUserID")
+        object.removeValue(forKey: "targetRoomID")
+        if let target {
+            object["targetAssistantUserID"] = target.0
+            object["targetRoomID"] = target.1
+        }
+        object["state"] = state
+        object["attempts"] = attempts
+        object["lastError"] = "roomChanged"
+        try JSONSerialization.data(withJSONObject: object).write(to: meta)
+        if let journal {
+            var send: [String: Any] = ["state": journal.state, "attempts": journal.attempts]
+            if let at = journal.attemptAt { send["attemptAt"] = at.timeIntervalSinceReferenceDate }
+            if let event = journal.eventID { send["eventID"] = event }
+            var progress: [String: Any] = ["send": send]
+            if let room = journal.roomID { progress["roomID"] = room }
+            if let boundary = journal.boundary { progress["boundary"] = boundary }
+            if journal.state == "posted" { progress["mxc"] = "mxc://test/before" }
+            try JSONSerialization.data(withJSONObject: progress)
+                .write(to: files.directory.appendingPathComponent("delivery.json"))
+        }
+        return files
+    }
+
+    private func makeRoot() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    }
+
+    private func journalRoom(_ files: CaptureQueue.Files) throws -> String? {
+        let data = try Data(contentsOf: files.directory.appendingPathComponent("delivery.json"))
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["roomID"] as? String
+    }
+
+    func testSeededLegacyHoldNeverSendsUntilTheOwnerConfirmsTheVisibleDestination() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let files = try seedLegacyHold(id, in: queue, root: root)
+        let h = Harness(destinations: [primary, secondary])
+        let delivery = makeDelivery(queue, root: root, h)
+
+        // Background delivery and retries leave it alone.
+        try await delivery.deliverToAssistant(syncObservedAt: start + 600)
+        XCTAssertTrue(h.sends.isEmpty)
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")
+
+        // A recording that never chose an assistant was made for the primary.
+        let checked = try await check(delivery, id, h)
+        guard case let .confirm(proposal) = checked else { return XCTFail("expected a proposal, got \(checked)") }
+        XCTAssertEqual(proposal.destination, primary)
+        XCTAssertFalse(proposal.roomChanged)
+        XCTAssertTrue(h.sends.isEmpty, "checking never sends")
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged", "checking never releases")
+
+        do { let value = try await confirm(delivery, proposal, h); XCTAssertEqual(value, .queued) }
+        let released = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertNil(released.lastError)
+        XCTAssertEqual(released.targetAssistantUserID, primary.assistantUserID)
+        XCTAssertEqual(released.targetRoomID, primary.roomID)
+        XCTAssertEqual(try journalRoom(files), primary.roomID, "the confirmed room is pinned")
+
+        try await delivery.deliverToAssistant(syncObservedAt: start + 600)
+        XCTAssertEqual(h.sends.map { $0.1 }, [primary])
+        XCTAssertEqual(try delivery.deliveryEvidence().map(\.roomID), [primary.roomID])
+    }
+
+    func testSameAssistantRoomChangeNeedsExplicitConfirmationAndOtherAssistantsAreNeverProposed() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let files = try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, oldRaymondRoom),
+                                       journal: Journal(roomID: oldRaymondRoom))
+        let h = Harness(destinations: [primary, secondary])
+        let delivery = makeDelivery(queue, root: root, h)
+
+        let checked = try await check(delivery, id, h)
+        guard case let .confirm(proposal) = checked else { return XCTFail("expected a proposal, got \(checked)") }
+        XCTAssertEqual(proposal.destination, secondary)
+        XCTAssertEqual(proposal.previousRoomID, oldRaymondRoom)
+        XCTAssertTrue(proposal.roomChanged)
+        XCTAssertTrue(h.reconciledRooms.isEmpty, "no attempt was ever submitted")
+
+        do { let value = try await confirm(delivery, proposal, h); XCTAssertEqual(value, .queued) }
+        XCTAssertEqual(try journalRoom(files), secondary.roomID)
+        try await delivery.deliverToAssistant(syncObservedAt: start + 600)
+        XCTAssertEqual(h.sends.map { $0.1 }, [secondary])
+
+        // The intended assistant gone: the primary is never offered instead.
+        let other = UUID()
+        let otherFiles = try seedLegacyHold(other, in: queue, root: root,
+                                            target: (secondary.assistantUserID, oldRaymondRoom))
+        h.destinations = [primary]
+        do { let value = try await check(delivery, other, h); XCTAssertEqual(value, .blocked(.assistantUnavailable)) }
+        h.settled = false
+        do { let value = try await check(delivery, other, h); XCTAssertEqual(value, .blocked(.checking), "a hydrating roster is not proof") }
+        XCTAssertEqual(h.sends.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherFiles.ogg.path), "audio stays on failure")
+    }
+
+    func testTargetlessJournalRoomThatNoLongerResolvesIsAmbiguousNotRetargeted() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let files = try seedLegacyHold(id, in: queue, root: root, journal: Journal(roomID: "!gone:test"))
+        let h = Harness(destinations: [primary, secondary])
+        let delivery = makeDelivery(queue, root: root, h)
+
+        do { let value = try await check(delivery, id, h); XCTAssertEqual(value, .blocked(.ambiguous)) }
+        h.settled = false
+        do { let value = try await check(delivery, id, h); XCTAssertEqual(value, .blocked(.checking)) }
+        XCTAssertTrue(h.sends.isEmpty)
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path))
+    }
+
+    func testUnconfirmedSendIsReconciledInItsOriginalRoomAndFoundIsRecordedWithoutResending() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        try seedLegacyHold(id, in: queue, root: root, state: "uploading",
+                           target: (secondary.assistantUserID, oldRaymondRoom),
+                           journal: Journal(roomID: oldRaymondRoom, state: "unconfirmed", attempts: 1,
+                                            attemptAt: start, boundary: "$anchor"))
+        let h = Harness(destinations: [primary, secondary])
+        let delivery = makeDelivery(queue, root: root, h)
+
+        // Without a sync checkpoint after the attempt, history can't prove anything yet.
+        do { let value = try await check(delivery, id, h); XCTAssertEqual(value, .blocked(.checking)) }
+        XCTAssertTrue(h.reconciledRooms.isEmpty)
+
+        h.reconcileFails = true
+        do { let value = try await check(delivery, id, h, sync: start + 130); XCTAssertEqual(value, .blocked(.checking)) }
+        XCTAssertEqual(try delivery.unconfirmedSends(), [id], "the journal is kept on a failed check")
+
+        h.reconcileFails = false
+        h.reconcile[oldRaymondRoom] = .found("$arrivedEarlier")
+        do { let value = try await check(delivery, id, h, sync: start + 130); XCTAssertEqual(value, .delivered) }
+        XCTAssertEqual(h.reconciledRooms.last, oldRaymondRoom)
+        XCTAssertTrue(h.sends.isEmpty, "never sent twice")
+        let evidence = try XCTUnwrap(delivery.deliveryEvidence().first)
+        XCTAssertEqual(evidence.eventID, "$arrivedEarlier")
+        XCTAssertEqual(evidence.roomID, oldRaymondRoom)
+        XCTAssertEqual(evidence.acknowledgement, .historyCheck)
+        XCTAssertEqual(try queue.items(owner: owner).first?.state, .intakeAccepted)
+    }
+
+    func testUnconfirmedSendProvenAbsentRebindsOnceAfterConfirmation() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let incomplete = UUID()
+        try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, oldRaymondRoom),
+                           journal: Journal(roomID: oldRaymondRoom, state: "unconfirmed", attempts: 1, attemptAt: start))
+        try seedLegacyHold(incomplete, in: queue, root: root, target: (secondary.assistantUserID, "!raymond-other:test"),
+                           journal: Journal(roomID: "!raymond-other:test", state: "unconfirmed", attempts: 1,
+                                            attemptAt: start))
+        let h = Harness(destinations: [primary, secondary])
+        h.reconcile["!raymond-other:test"] = .incomplete
+        let delivery = makeDelivery(queue, root: root, h)
+
+        do { let value = try await check(delivery, incomplete, h, sync: start + 130); XCTAssertEqual(value, .blocked(.checking)) }
+        XCTAssertEqual(try delivery.unconfirmedSends(), [id, incomplete])
+
+        let checked = try await check(delivery, id, h, sync: start + 130)
+        guard case let .confirm(proposal) = checked else { return XCTFail("expected a proposal, got \(checked)") }
+        XCTAssertEqual(proposal.previousRoomID, oldRaymondRoom)
+        do { let value = try await confirm(delivery, proposal, h, sync: start + 130); XCTAssertEqual(value, .queued) }
+        try await delivery.deliverToAssistant(syncObservedAt: start + 130)
+        XCTAssertEqual(h.sends.map { $0.0 }, [id])
+        XCTAssertEqual(h.sends.map { $0.1 }, [secondary])
+        XCTAssertEqual(try queue.items(owner: owner).first(where: { $0.id == incomplete })?.lastError, "roomChanged")
+    }
+
+    func testAbsentEarlierAttemptIsRecheckedInItsOriginalRoomBeforeRebinding() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, oldRaymondRoom),
+                           journal: Journal(roomID: oldRaymondRoom, state: "pending", attempts: 1, attemptAt: start))
+        let h = Harness(destinations: [primary, secondary])
+        let delivery = makeDelivery(queue, root: root, h)
+
+        h.reconcile[oldRaymondRoom] = .found("$surprise")
+        do { let value = try await check(delivery, id, h); XCTAssertEqual(value, .blocked(.ambiguous)) }
+        h.reconcileFails = true
+        do { let value = try await check(delivery, id, h); XCTAssertEqual(value, .blocked(.checking)) }
+        h.reconcileFails = false
+        h.reconcile[oldRaymondRoom] = .absent
+        guard case .confirm = try await check(delivery, id, h) else { return XCTFail("expected a proposal") }
+        XCTAssertEqual(h.reconciledRooms, [oldRaymondRoom, oldRaymondRoom, oldRaymondRoom])
+        XCTAssertTrue(h.sends.isEmpty)
+    }
+
+    func testInterruptedRoomRebindRetainsOriginalAttemptForReconciliation() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        let queue = CaptureQueue(root: root)
+        let files = try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, oldRaymondRoom),
+                                       journal: Journal(roomID: oldRaymondRoom, state: "pending", attempts: 1,
+                                                        attemptAt: start))
+        let item = try XCTUnwrap(queue.items(owner: owner).first)
+        // Simulate process death after the manifest commit but before the journal write.
+        try queue.releaseRoomChangedHold(id: id, owner: owner, expectedAttempts: item.attempts,
+                                         assistantUserID: secondary.assistantUserID, roomID: secondary.roomID)
+        let h = Harness(destinations: [primary, secondary])
+        let delivery = makeDelivery(CaptureQueue(root: root), root: root, h)
+        try await delivery.deliverToAssistant(syncObservedAt: start + 600)
+        XCTAssertEqual(try journalRoom(files), oldRaymondRoom)
+        h.reconcile[oldRaymondRoom] = .found("$lateOriginal")
+        let result = try await check(delivery, id, h)
+        XCTAssertEqual(result, .blocked(.ambiguous))
+        XCTAssertEqual(h.reconciledRooms, [oldRaymondRoom])
+        XCTAssertTrue(h.sends.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path))
+    }
+
+    func testPostedJournalFinishesAsDeliveredWithoutSending() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        try seedLegacyHold(id, in: queue, root: root, state: "sent",
+                           journal: Journal(roomID: primary.roomID, state: "posted", attempts: 1,
+                                            attemptAt: start, eventID: "$alreadyThere"))
+        let h = Harness(destinations: [primary])
+        let delivery = makeDelivery(queue, root: root, h)
+
+        do { let value = try await check(delivery, id, h); XCTAssertEqual(value, .delivered) }
+        XCTAssertTrue(h.sends.isEmpty)
+        let evidence = try XCTUnwrap(delivery.deliveryEvidence().first)
+        XCTAssertEqual(evidence.eventID, "$alreadyThere")
+        XCTAssertEqual(evidence.assistantUserID, primary.assistantUserID)
+        XCTAssertEqual(try queue.items(owner: owner).first?.state, .intakeAccepted)
+    }
+
+    func testChangedDestinationVoidsConfirmationAndTransientChecksKeepTheHold() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let files = try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, secondary.roomID))
+        let h = Harness(destinations: [primary, secondary])
+        let delivery = makeDelivery(queue, root: root, h)
+        guard case let .confirm(seen) = try await check(delivery, id, h) else { return XCTFail("expected a proposal") }
+        XCTAssertFalse(seen.roomChanged)
+
+        // Between seeing and confirming, Raymond's room changed: nothing is sent there silently.
+        let moved = CaptureDestination(assistantUserID: secondary.assistantUserID, roomID: "!raymond-new:test",
+                                       name: "Raymond", isPrimary: false)
+        h.destinations = [primary, moved]
+        let result = try await confirm(delivery, seen, h)
+        guard case let .changed(.confirm(fresh)) = result else { return XCTFail("expected a new proposal, got \(result)") }
+        XCTAssertEqual(fresh.destination, moved)
+        XCTAssertEqual(fresh.previousRoomID, secondary.roomID)
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")
+
+        // Consent and lookups, freshly checked: each keeps the hold and the audio.
+        h.aiAllowed = false
+        do { let value = try await confirm(delivery, fresh, h); XCTAssertEqual(value, .blocked(.aiConsentRequired)) }
+        h.aiAllowed = true
+        h.transcription = .required(.openai)
+        do { let value = try await confirm(delivery, fresh, h); XCTAssertEqual(value, .blocked(.transcriptionConsentRequired)) }
+        h.transcription = .unavailable
+        do { let value = try await confirm(delivery, fresh, h); XCTAssertEqual(value, .blocked(.checking)) }
+        h.transcription = .allowed(.openai)
+        h.verifyFails = true
+        do { let value = try await confirm(delivery, fresh, h); XCTAssertEqual(value, .blocked(.checking)) }
+        h.verifyFails = false
+        h.onVerify = { h.revision += 1 }
+        do { let value = try await confirm(delivery, fresh, h); XCTAssertEqual(value, .blocked(.checking), "a consent change mid-check") }
+        h.onVerify = {}
+        XCTAssertTrue(h.sends.isEmpty)
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path))
+
+        do { let value = try await confirm(delivery, fresh, h); XCTAssertEqual(value, .queued) }
+        try await delivery.deliverToAssistant(syncObservedAt: start + 600)
+        XCTAssertEqual(h.sends.map { $0.1 }, [moved])
+    }
+
+    func testRepeatedRestartedAndRacedConfirmationsSendOnce() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let deleted = UUID()
+        try seedLegacyHold(id, in: queue, root: root)
+        let deletedFiles = try seedLegacyHold(deleted, in: queue, root: root)
+        let h = Harness(destinations: [primary])
+        let first = makeDelivery(queue, root: root, h)
+        guard case let .confirm(proposal) = try await check(first, id, h) else { return XCTFail("expected a proposal") }
+
+        // Restart between seeing and confirming: the value still confirms only after a fresh check.
+        let relaunched = CaptureQueue(root: root)
+        let second = makeDelivery(relaunched, root: root, h)
+        do { let value = try await confirm(second, proposal, h); XCTAssertEqual(value, .queued) }
+        do { let value = try await confirm(second, proposal, h); XCTAssertEqual(value, .blocked(.notHeld), "a second tap is a no-op") }
+        do { let value = try await confirm(first, proposal, h); XCTAssertEqual(value, .blocked(.notHeld)) }
+        try await second.deliverToAssistant(syncObservedAt: start + 600)
+        try await CaptureDelivery(queue: CaptureQueue(root: root), root: root, owner: owner,
+                                  assistantOperations: operations(h), isCurrent: { true },
+                                  now: { self.start + 600 }).deliverToAssistant(syncObservedAt: start + 600)
+        XCTAssertEqual(h.sends.map { $0.0 }, [id])
+
+        // A check in flight blocks a concurrent confirmation; a delete in between voids it.
+        guard case let .confirm(other) = try await check(second, deleted, h) else { return XCTFail("expected a proposal") }
+        h.onVerify = { XCTAssertTrue(second.isRecoveringHeld(deleted)) }
+        _ = try await check(second, deleted, h)
+        h.onVerify = {}
+        XCTAssertFalse(second.isRecoveringHeld(deleted))
+        try relaunched.deleteHeld(id: deleted, owner: owner)
+        let raced = try await confirm(second, other, h)
+        XCTAssertEqual(raced, .blocked(.notHeld))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deletedFiles.directory.path))
+        XCTAssertEqual(h.sends.count, 1)
+    }
+
+    func testIdentityChangeDuringRecoveryAbortsWithoutReleasing() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let files = try seedLegacyHold(id, in: queue, root: root)
+        let h = Harness(destinations: [primary])
+        let delivery = makeDelivery(queue, root: root, h)
+        guard case let .confirm(proposal) = try await check(delivery, id, h) else { return XCTFail("expected a proposal") }
+
+        h.onVerify = { h.current = false }
+        do {
+            _ = try await confirm(delivery, proposal, h)
+            XCTFail("an account change must abort")
+        } catch CaptureDelivery.Failure.admission {}
+        h.current = true
+        h.onVerify = {}
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path))
+
+        // Another account on this iPhone never sees or recovers this recording.
+        let stranger = CaptureDelivery(
+            queue: queue, root: root,
+            owner: .init(account: ShareAccount(userID: "@other:test", generation: UUID()), deviceID: "HERMES-DEVICE"),
+            assistantOperations: operations(h), isCurrent: { true }, now: { self.start })
+        do { let value = try await stranger.checkHeldRecovery(id: id, roster: { h.roster }, syncObservedAt: nil); XCTAssertEqual(value, .blocked(.notHeld)) }
+        do { let value = try await stranger.confirmHeldRecovery(proposal, roster: { h.roster }, syncObservedAt: nil); XCTAssertEqual(value, .blocked(.notHeld)) }
+        XCTAssertTrue(h.sends.isEmpty)
+    }
+
+    func testMissingTranscriptionProviderRetriesInsteadOfHoldingAsRoomChanged() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control,
+                                  targetAssistantUserID: primary.assistantUserID, targetRoomID: primary.roomID)
+        try Data([1]).write(to: caf)
+        try CaptureContractFixture.oggHeader.write(to: queue.files(id: id, owner: owner).ogg)
+        try queue.markEncoding(id)
+        try queue.enqueue(id, metadata: XCTUnwrap(VoiceNoteMetadata(duration: 1_500, waveform: [12, 24])))
+        let h = Harness(destinations: [primary])
+        h.transcription = .unavailable
+        let delivery = makeDelivery(queue, root: root, h)
+
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        let item = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(item.lastError, "transcriptionUnavailable")
+        XCTAssertFalse(item.isHeld)
+        XCTAssertEqual(item.attempts, 1)
+        XCTAssertNotNil(try delivery.nextDeliveryRetry())
+
+        // A different joined room for the same assistant still requires confirmation,
+        // including when the failed first check left no room in the journal.
+        h.destinations = [.init(assistantUserID: primary.assistantUserID, roomID: "!moved:test",
+                                name: primary.name, isPrimary: true)]
+        h.transcription = .allowed(.openai)
+        h.date += 3_600
+        try await delivery.deliverToAssistant(syncObservedAt: start + 3_600)
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")
     }
 }

@@ -46,8 +46,8 @@ struct VoiceCaptureOverlay: View {
             switch self {
             case let .finished(result, _):
                 switch result {
-                case .sent, .savedOnPhone, .tooShort: true
-                case .micBusy, .failed, .recording, .saving: false
+                case .tooShort: true
+                case .sent, .savedOnPhone, .sending, .needsAction, .micBusy, .failed, .recording, .saving: false
                 }
             default:
                 false
@@ -85,7 +85,7 @@ struct VoiceCaptureOverlay: View {
     var onFinished: () -> Void = {}
     /// Retries recording from an actionable failure state (`.failed` / `.micBusy`).
     var onRetry: (() -> Void)? = nil
-    /// Opens Settings › Voice capture when a failed capture still has a local copy.
+    /// Opens Settings › Voice capture when a failed or held capture still has a local copy.
     var onOpenVoiceCaptureSettings: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
@@ -438,7 +438,8 @@ struct VoiceCaptureOverlay: View {
 
             if !phase.autoDismisses {
                 VStack(spacing: kit.space(.s3)) {
-                    if result == .failed && hasLocalCopy, let onOpenVoiceCaptureSettings {
+                    if (result == .failed && hasLocalCopy) || [.sent, .savedOnPhone, .sending, .needsAction].contains(result),
+                       let onOpenVoiceCaptureSettings {
                         Button {
                             onOpenVoiceCaptureSettings()
                         } label: {
@@ -447,7 +448,7 @@ struct VoiceCaptureOverlay: View {
                         }
                         .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
                         .accessibilityIdentifier("capture.overlay.openVoiceCapture")
-                    } else if let onRetry {
+                    } else if [.micBusy, .failed].contains(result), let onRetry {
                         Button {
                             onRetry()
                         } label: {
@@ -456,6 +457,17 @@ struct VoiceCaptureOverlay: View {
                         }
                         .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
                         .accessibilityIdentifier("capture.overlay.retry")
+                        // Earlier recordings stay one tap away when this one never started.
+                        if let onOpenVoiceCaptureSettings {
+                            Button {
+                                onOpenVoiceCaptureSettings()
+                            } label: {
+                                Text(copy.recordingsOpen)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            }
+                            .buttonStyle(AtumKitButtonStyle(kind: .plain, height: .regular))
+                            .accessibilityIdentifier("capture.overlay.openRecordings")
+                        }
                     }
 
                     Button {
@@ -514,8 +526,8 @@ struct VoiceCaptureOverlay: View {
         let side = min(finishBadgeSide, dynamicTypeSize.isAccessibilitySize ? 96 : 120)
         let (glyph, fillRole, inkRole): (AtumGlyph, AtumKit.ColorRole, AtumKit.ColorRole) = switch result {
         case .sent: (.checkCircle, .okFill, .ok)
-        case .savedOnPhone: (.clock, .fillQuiet, .ink)
-        case .tooShort: (.alertCircle, .warnFill, .warn)
+        case .savedOnPhone, .sending: (.clock, .fillQuiet, .ink)
+        case .tooShort, .needsAction: (.alertCircle, .warnFill, .warn)
         case .micBusy, .failed: (.alertCircle, .dangerFill, .danger)
         case .recording, .saving: (.checkCircle, .fillQuiet, .ink)
         }
@@ -583,6 +595,8 @@ struct VoiceCaptureOverlay: View {
                 copy.sent
             }
         case .savedOnPhone: copy.savedOnPhone
+        case .sending: copy.overlaySending
+        case .needsAction: copy.overlayNeedsAction
         case .tooShort: copy.tooShort
         case .micBusy: copy.micBusy
         case .failed: hasLocalCopy ? copy.failed : copy.overlayFailedStart
@@ -598,6 +612,8 @@ struct VoiceCaptureOverlay: View {
                 copy.sentDetail
             }
         case .savedOnPhone: copy.savedOnPhoneDetail
+        // Past the 8 s window delivery is still running; never guess it is offline.
+        case .sending, .needsAction: copy.overlayFailedKept
         case .failed: hasLocalCopy ? copy.overlayFailedKept : nil
         default: nil
         }
@@ -646,6 +662,10 @@ struct VoiceCaptureAttentionOverlay: View {
         var recordNow: (@MainActor () async -> Void)?
         var openSystemSettings: (@MainActor () -> Void)?
         var dismiss: @MainActor () -> Void
+        /// Settings › Voice capture, without recording, sending or granting
+        /// anything: the recordings stay reachable from every blocked state,
+        /// including a cold start before delivery attaches.
+        var openRecordings: (@MainActor () -> Void)? = nil
     }
 
     let design: LiveDesign
@@ -769,6 +789,16 @@ struct VoiceCaptureAttentionOverlay: View {
 
             case .signedOut, .roomUnavailable:
                 dismissButton(kind: .primary)
+            }
+            if let openRecordings = actions.openRecordings {
+                Button {
+                    openRecordings()
+                } label: {
+                    Text(copy.recordingsOpen)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                }
+                .buttonStyle(AtumKitButtonStyle(kind: .plain, height: .regular))
+                .accessibilityIdentifier("capture.attention.openRecordings")
             }
         }
     }
