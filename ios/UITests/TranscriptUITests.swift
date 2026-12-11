@@ -37,7 +37,7 @@ final class TranscriptUITests: TranscriptUITestCase {
         XCTAssertEqual(followValue(app), "following")
         wait(until: start.addingTimeInterval(4))
         XCTAssertFalse(workingRow(app).exists, "U2: working footer after the answer and typing ended")
-        // The answer is two screens long and final: it folds (owner,
+        // The answer is several screens long and final: it folds (owner,
         // 2026-11-12), and the end of its folded bubble, "Show more", sits
         // at the bottom. (A folded row's frame spans its unclipped text.)
         let toggle = element(app, "message.fold.\(ScriptedScenario.chatLongAnswer.rawValue).answer")

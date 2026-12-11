@@ -4,7 +4,7 @@ import Foundation
 /// The focused scenarios: one behaviour each, short timings for UI tests.
 extension ScriptedChats {
     /// U1 open at the bottom with dividers and grouping; G-scroll check 8 and
-    /// B3: an answer about two screens tall arrives at the bottom (dots at
+    /// B3: an answer several screens tall arrives at the bottom (dots at
     /// 1.5 s, answer at 3 s) and stays pinned to its end.
     static func chatLongAnswer(_ env: ScriptedEnvironment) -> ScriptedScript {
         let name = ScriptedScenario.chatLongAnswer.rawValue
@@ -12,7 +12,7 @@ extension ScriptedChats {
         let question = initial.last { $0.isOwn && $0.kind == .message }?.eventID
         return ScriptedScript(name: name, title: "Atum", context: assistant, initial: initial, steps: [
             ScriptedStep(at: 1.5, .typing([Cast.atum])),
-            ScriptedStep(at: 3, .arrive(answer("\(name).answer", twoScreenAnswer(seed: 3), replyTo: question))),
+            ScriptedStep(at: 3, .arrive(answer("\(name).answer", longAnswer(seed: 3), replyTo: question))),
             ScriptedStep(at: 3, .typing([]))
         ], replies: atumReplies, names: Cast.names)
     }

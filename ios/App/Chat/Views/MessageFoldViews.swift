@@ -32,8 +32,8 @@ final class MessageFoldStore {
 /// state set after appearing, no geometry feedback). TextKit measures each
 /// markdown block with the fonts `NativeRichText` draws it in, at the widest
 /// bubble's text width for this window. An estimate for a threshold with
-/// eight lines of slack (`MessageFold`); the fold itself clips the real
-/// layout.
+/// a fold's worth of slack (`MessageFold.rule`); the fold itself clips the
+/// real layout.
 @MainActor
 enum MessageFoldMeasure {
     /// The bubble's horizontal padding on both sides (`MessageBubbleRow`).
@@ -42,6 +42,18 @@ enum MessageFoldMeasure {
     /// The body's line height at `size`: the unit of the fold.
     static func lineHeight(_ size: DynamicTypeSize) -> CGFloat {
         font(.body, size).lineHeight.rounded(.up)
+    }
+
+    /// The fold for this window at `size` (`MessageFold.rule`): by the
+    /// window's height, never the transcript's, so the keyboard coming up
+    /// does not refold anything.
+    static func rule(_ size: DynamicTypeSize) -> MessageFold.Rule {
+        MessageFold.rule(screenHeight: Double(window()?.bounds.height ?? 844), lineHeight: Double(lineHeight(size)))
+    }
+
+    /// A folded body's height: whole body lines, about 1.75 screens.
+    static func foldedHeight(_ size: DynamicTypeSize) -> CGFloat {
+        lineHeight(size) * CGFloat(rule(size).foldedLines)
     }
 
     /// Measures a message row's fold state, handling the Private CoS handover
@@ -70,7 +82,7 @@ enum MessageFoldMeasure {
         )
     }
 
-    /// Whether the body folds: longer than `MessageFold.foldsAfterLines`.
+    /// Whether the body folds: longer than the rule's `foldsAfterLines`.
     /// When `cacheable` is false (such as a handover's temporary fallback to the
     /// raw body before `parsedBody` for `markdownBody` arrives), bypass cache reads
     /// and writes so a transient estimate never shadows the projected markdown.
@@ -79,20 +91,23 @@ enum MessageFoldMeasure {
     static func isLong(id: String, body: String, blocks: @autoclosure () -> [MarkdownBlocks.Block], isOwn: Bool,
                        gutter: CGFloat, flat: Bool, size: DynamicTypeSize, cacheable: Bool = true,
                        key sourceKey: Int? = nil, allowsTextShortcut: Bool = true) -> Bool {
-        // Cheap first: a body this short never reaches 20 lines, even in a
-        // narrow bubble with CJK text. Not for HTML, whose blocks can outgrow it.
+        let rule = Self.rule(size)
+        // Cheap first: under 200 characters wrap to well under half the
+        // threshold even in a narrow bubble with CJK text, so with fewer
+        // than half its lines in breaks such a body never reaches it. Not
+        // for HTML, whose blocks can outgrow it.
         if allowsTextShortcut, body.utf16.prefix(200).count < 200,
-           body.reduce(0, { $1.isNewline ? $0 + 1 : $0 }) < MessageFold.foldsAfterLines {
+           body.reduce(0, { $1.isNewline ? $0 + 1 : $0 }) < rule.foldsAfterLines / 2 {
             return false
         }
         let width = textWidth(gutter: gutter, flat: flat)
-        let key = CacheKey(id: id, body: sourceKey ?? body.hashValue, isOwn: isOwn, width: Int(width), size: size)
+        let key = CacheKey(id: id, body: sourceKey ?? body.hashValue, isOwn: isOwn, width: Int(width),
+                           threshold: rule.foldsAfterLines, size: size)
         if cacheable, let known = cache[key] { return known }
         let height = isOwn
             ? textHeight(body, font: font(.body, size), width: width)
             : blocksHeight(blocks(), width: width, size: size)
-        let long = MessageFold.isLong(lines: MessageFold.lines(height: Double(height),
-                                                               lineHeight: Double(lineHeight(size))))
+        let long = rule.isLong(lines: MessageFold.lines(height: Double(height), lineHeight: Double(lineHeight(size))))
         if cacheable {
             if cache.count > 2_000 { cache.removeAll() }
             cache[key] = long
@@ -117,16 +132,21 @@ enum MessageFoldMeasure {
         var body: Int
         var isOwn: Bool
         var width: Int
+        /// The rule's threshold in lines: the window's height changes it.
+        var threshold: Int
         var size: DynamicTypeSize
     }
 
     private static var cache: [CacheKey: Bool] = [:]
 
     private static func windowWidth() -> CGFloat {
+        window()?.bounds.width ?? 390
+    }
+
+    private static func window() -> UIWindow? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
-        let window = scene?.keyWindow ?? scene?.windows.first
-        return window?.bounds.width ?? 390
+        return scene?.keyWindow ?? scene?.windows.first
     }
 
     private static func font(_ style: UIFont.TextStyle, _ size: DynamicTypeSize, weight: UIFont.Weight? = nil,
@@ -188,14 +208,20 @@ enum MessageFoldMeasure {
 }
 
 extension View {
-    /// A folded body: its first `MessageFold.foldedLines` lines, the last one
-    /// fading out. The text keeps its full layout under the clip, so its
-    /// width (and the bubble's) does not change when it folds.
+    /// A folded body: the open layout clipped to its first
+    /// `MessageFoldMeasure.foldedHeight`, the last line fading out. The text
+    /// is laid out whole at its one width (`fixedSize`: the clip never
+    /// offers it a shorter height to fit) and only its frame is shortened,
+    /// so Show more grows the frame and every line already read keeps its
+    /// breaks and its place (owner, 2026-12-11). Element X never proposes a
+    /// height to message text either (`FormattedBodyText`, `fixedSize`);
+    /// the pattern is reused, not its code.
     @ViewBuilder func messageFold(_ folded: Bool, size: DynamicTypeSize) -> some View {
         if folded {
             let lineHeight = MessageFoldMeasure.lineHeight(size)
             self
-                .frame(height: lineHeight * CGFloat(MessageFold.foldedLines), alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(height: MessageFoldMeasure.foldedHeight(size), alignment: .top)
                 .clipped()
                 .mask {
                     VStack(spacing: 0) {
@@ -210,10 +236,17 @@ extension View {
     }
 }
 
-/// The fold's toggle: a full-width label at the bottom of the bubble, "Show
-/// more" when folded and "Show less" when open (`MessageFoldPendingCopy`
-/// until the export carries the keys). Its own button for VoiceOver; the
-/// message element above it reads the whole text either way.
+/// The fold's toggle: "Show more" when folded and "Show less" when open
+/// (`MessageFoldPendingCopy` until the export carries the keys). In a bubble
+/// it sits on the time row, leading, with the time trailing
+/// (`BubbleCornerLayout`'s accessory, WhatsApp's Read more, owner
+/// 2026-12-11), so it adds no row of its own. It lays out at its words'
+/// height and reaches 44 pt only for touch and VoiceOver (the Kit's smallest
+/// tap target, the accessibility audit's hit-area rule): the reach overhangs
+/// the row above and below without thickening it. It keeps the wider word's
+/// width either way, so the time row (and the bubble) do not change width
+/// when it flips. Its own button for VoiceOver; the message element above it
+/// reads the whole text either way.
 struct MessageFoldToggle: View {
     let rowID: String
     let folded: Bool
@@ -221,21 +254,30 @@ struct MessageFoldToggle: View {
 
     @Environment(\.chatTheme) private var theme
 
+    /// How far the touch target reaches above and below the words.
+    static let reach: CGFloat = 12
+
     var body: some View {
         Button(action: action) {
-            Text(verbatim: word)
-                .font(.subheadline.weight(.semibold))
-                // 44 pt: the Kit's smallest tap target (the accessibility
-                // audit's hit-area rule).
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+            ZStack(alignment: .leading) {
+                Text(verbatim: word(.showMore)).hidden()
+                Text(verbatim: word(.showLess)).hidden()
+                Text(verbatim: word(folded ? .showMore : .showLess))
+            }
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.vertical, Self.reach)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: word(folded ? .showMore : .showLess)))
         .accessibilityIdentifier("message.fold.\(rowID)")
+        .padding(.vertical, -Self.reach)
     }
 
-    private var word: String {
-        let key: MessageFoldPendingCopy.Key = folded ? .showMore : .showLess
+    private func word(_ key: MessageFoldPendingCopy.Key) -> String {
         guard let design = theme?.design else { return MessageFoldPendingCopy.text(key, locale: "en") }
         // PENDING-COPY: src.matrix.mobile-copy.mobileChatCopy.showMore / showLess
         if design.copy.contains(key.exportKey) { return design.text(key.exportKey) }
