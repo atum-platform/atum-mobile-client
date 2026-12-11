@@ -279,6 +279,96 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         XCTAssertFalse(model.lastActionFailed)
     }
 
+    /// A `roomChanged` row (owner's 1.0.17 screenshot) shows its destination
+    /// before anything is sent, follows the fresh check on confirm, and never
+    /// confirms a proposal it isn't showing.
+    func testHeldRecoveryShowsDestinationBeforeSendingAndFollowsFreshChecks() async {
+        let id = UUID()
+        let raymond = CaptureDestination(assistantUserID: "@raymond:test", roomID: "!raymond:test",
+                                         name: "Raymond", isPrimary: false)
+        let moved = CaptureDestination(assistantUserID: "@raymond:test", roomID: "!raymond-new:test",
+                                       name: "Raymond", isPrimary: false)
+        let proposal = CaptureDelivery.HeldRecoveryProposal(id: id, destination: raymond,
+                                                            previousRoomID: "!raymond-old:test", attempts: 1)
+        let fresh = CaptureDelivery.HeldRecoveryProposal(id: id, destination: moved,
+                                                         previousRoomID: "!raymond-old:test", attempts: 1)
+        var current = VoiceCaptureSettingsState(held: [.init(id: id, reason: .roomChanged, file: nil)])
+        var confirmed: [CaptureDelivery.HeldRecoveryProposal] = []
+        var next = CaptureDelivery.HeldRecoveryResult.changed(.confirm(fresh))
+        let model = VoiceCaptureSettingsModel(state: current, operations: .init(
+            refresh: { current },
+            allowMicrophone: {},
+            allowRouting: {},
+            createRoom: {},
+            cancel: { _ in .cancelled },
+            decide: { _, _ in },
+            setAliases: { _, _ in },
+            retryNow: {},
+            checkHeldRecovery: { _ in .confirm(proposal) },
+            confirmHeldRecovery: { shown in
+                confirmed.append(shown)
+                if next == .queued { current.held = [] }
+                return next
+            },
+            deleteHeld: { _ in },
+            openChat: {},
+            openSystemSettings: {}
+        ))
+
+        await model.confirmHeldRecovery(proposal)
+        XCTAssertTrue(confirmed.isEmpty, "nothing is sent without a shown destination")
+        await model.checkHeldRecovery(id)
+        XCTAssertEqual(model.heldRecovery[id], .confirm(proposal))
+        XCTAssertTrue(confirmed.isEmpty, "checking never sends")
+
+        await model.confirmHeldRecovery(proposal)
+        XCTAssertEqual(confirmed, [proposal])
+        XCTAssertEqual(model.heldRecovery[id], .confirm(fresh), "a changed room asks again")
+        await model.confirmHeldRecovery(proposal)
+        XCTAssertEqual(confirmed.count, 1, "a stale proposal can't be confirmed")
+
+        next = .queued
+        await model.confirmHeldRecovery(fresh)
+        XCTAssertEqual(confirmed, [proposal, fresh])
+        XCTAssertNil(model.heldRecovery[id], "a released row drops its prompt")
+        XCTAssertTrue(model.state.held.isEmpty)
+        XCTAssertFalse(model.lastActionFailed)
+    }
+
+    func testBlockedHeldRecoveryKeepsShareAndDeleteAndDeleteClearsThePrompt() async {
+        let id = UUID()
+        var current = VoiceCaptureSettingsState(held: [.init(id: id, reason: .roomChanged, file: nil)])
+        var deleted: [UUID] = []
+        let model = VoiceCaptureSettingsModel(state: current, operations: .init(
+            refresh: { current },
+            allowMicrophone: {},
+            allowRouting: {},
+            createRoom: {},
+            cancel: { _ in .cancelled },
+            decide: { _, _ in },
+            setAliases: { _, _ in },
+            retryNow: {},
+            checkHeldRecovery: { _ in .blocked(.assistantUnavailable) },
+            confirmHeldRecovery: { _ in
+                XCTFail("a blocked row never confirms")
+                return .queued
+            },
+            deleteHeld: { id in
+                deleted.append(id)
+                current.held.removeAll { $0.id == id }
+            },
+            openChat: {},
+            openSystemSettings: {}
+        ))
+
+        await model.checkHeldRecovery(id)
+        XCTAssertEqual(model.heldRecovery[id], .blocked(.assistantUnavailable))
+        XCTAssertEqual(model.state.held.map(\.id), [id], "a blocked recording stays held")
+        await model.deleteHeld(id)
+        XCTAssertEqual(deleted, [id])
+        XCTAssertNil(model.heldRecovery[id])
+    }
+
     func testTranscriptionConsentCacheIsScopedPerUserAndAssistant() throws {
         let suite = "VoiceCaptureSettingsStateTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

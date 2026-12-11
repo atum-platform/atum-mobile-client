@@ -370,6 +370,25 @@ final class CaptureQueue {
         }
     }
 
+    /// Owner-confirmed recovery of a `roomChanged` hold: pins the confirmed
+    /// assistant and room and returns the recording to delivery. Refuses
+    /// anything but the exact hold that was checked, with its audio intact.
+    func releaseRoomChangedHold(id: UUID, owner: Owner, expectedAttempts: Int,
+                                assistantUserID: String, roomID: String) throws {
+        guard !assistantUserID.isEmpty, !roomID.isEmpty else { throw Failure.invalidState }
+        var item = try ownedItem(id, owner: owner)
+        let audio = try? files(id).ogg.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard [.queued, .uploading, .sent].contains(item.state), item.lastError == "roomChanged",
+              item.attempts == expectedAttempts, item.voiceMetadata != nil,
+              audio?.isRegularFile == true, (audio?.fileSize ?? 0) > 0 else {
+            throw Failure.invalidState
+        }
+        item.lastError = nil
+        item.targetAssistantUserID = assistantUserID
+        item.targetRoomID = roomID
+        try write(item)
+    }
+
     func deleteUnrecoverable(id: UUID, owner: Owner) throws {
         guard try ownedItem(id, owner: owner).state == .unrecoverable else { throw Failure.invalidState }
         try fm.removeItem(at: files(id).directory)

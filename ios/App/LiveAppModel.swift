@@ -11206,10 +11206,42 @@ final class LiveAppModel {
                 guard let target else { throw CaptureDelivery.Failure.roomChanged }
                 try await self.grantCaptureTranscriptionConsent(for: target, owner: owner)
             },
+            checkHeldRecovery: { [weak self] id in
+                guard let self, self.currentCaptureOwner == owner, let session = self.captureSession,
+                      session.owner == owner, session.isCurrent() else {
+                    throw CaptureQueue.Failure.accountChanged
+                }
+                self.syncPrimaryCaptureDestinationCache()
+                return try await session.delivery.checkHeldRecovery(
+                    id: id,
+                    roster: { [weak self] in self?.captureRecoveryRoster() ?? .init(destinations: [], settled: false) },
+                    syncObservedAt: session.syncObservedAt
+                )
+            },
+            confirmHeldRecovery: { [weak self] proposal in
+                guard let self, self.currentCaptureOwner == owner, let session = self.captureSession,
+                      session.owner == owner, session.isCurrent() else {
+                    throw CaptureQueue.Failure.accountChanged
+                }
+                self.syncPrimaryCaptureDestinationCache()
+                let result = try await session.delivery.confirmHeldRecovery(
+                    proposal,
+                    roster: { [weak self] in self?.captureRecoveryRoster() ?? .init(destinations: [], settled: false) },
+                    syncObservedAt: session.syncObservedAt
+                )
+                if result == .queued, self.captureSession === session, session.isCurrent() {
+                    _ = await self.wakeCaptureWork()?.value
+                }
+                return result
+            },
             deleteHeld: { [weak self] id in
                 guard let self, self.currentCaptureOwner == owner, let queue = self.captureQueue,
                       let item = try queue.items(accountUserID: userID).first(where: { $0.id == id }) else {
                     throw CaptureQueue.Failure.accountChanged
+                }
+                // A recovery check or release for this recording finishes first.
+                if self.captureSession?.delivery.isRecoveringHeld(id) == true {
+                    throw CaptureQueue.Failure.invalidState
                 }
                 try queue.deleteHeld(id: id, owner: item.owner)
             },
@@ -11223,6 +11255,13 @@ final class LiveAppModel {
                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
             }
         ))
+    }
+
+    /// Held-recording recovery checks today's joined cloud assistant rooms
+    /// only, never the cold-launch primary cache.
+    private func captureRecoveryRoster() -> CaptureDelivery.HeldRecoveryRoster {
+        .init(destinations: liveCaptureDestinations(),
+              settled: agentsRead.condition == .fresh && liveMatrix?.roomRosterProvenance == .synced)
     }
 
     private func captureSettingsState(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsState {

@@ -210,6 +210,21 @@ struct CaptureCopy {
         CaptureOverlayExtraCopy.text("settings.hermes.allowTranscription", locale: design.locale)
     }
 
+    // MARK: Held recording recovery (5 locales, pending Neon copy lock)
+
+    var recoveryCheck: String { extra("settings.hermes.recovery.check") }
+    func recoveryDestination(_ agent: String) -> String {
+        extra("settings.hermes.recovery.destination", ["agent": agent])
+    }
+    func recoveryRoomChanged(_ agent: String) -> String {
+        extra("settings.hermes.recovery.roomChanged", ["agent": agent])
+    }
+    var recoveryNotNow: String { extra("settings.hermes.recovery.notNow") }
+    var recoveryChecking: String { extra("settings.hermes.recovery.checking") }
+    var recoveryAssistantUnavailable: String { extra("settings.hermes.recovery.assistantUnavailable") }
+    var recoveryAmbiguous: String { extra("settings.hermes.recovery.ambiguous") }
+    var recoveryAIConsent: String { extra("settings.hermes.recovery.aiConsent") }
+
     // MARK: Per-recording delivery status (5 locales, pending copy lock)
 
     var overlaySending: String { extra("la.sending") }
@@ -1261,6 +1276,63 @@ enum CaptureOverlayExtraCopy {
             "ja": "確認待ち",
             "zh": "待你确认",
             "zh-Hant": "待你確認",
+        ],
+        // PENDING-COPY: held-recording recovery, for Neon to lock.
+        "settings.hermes.recovery.check": [
+            "en": "Check and send",
+            "vi": "Kiểm tra và gửi",
+            "ja": "確認して送信",
+            "zh": "检查并发送",
+            "zh-Hant": "檢查並傳送",
+        ],
+        "settings.hermes.recovery.destination": [
+            "en": "Send this recording to {agent}?",
+            "vi": "Gửi bản ghi này cho {agent}?",
+            "ja": "この録音を{agent}に送信しますか？",
+            "zh": "将这条录音发送给 {agent}？",
+            "zh-Hant": "將這則錄音傳送給 {agent}？",
+        ],
+        "settings.hermes.recovery.roomChanged": [
+            "en": "Your chat with {agent} changed after you recorded this. It will go to your current chat with {agent}.",
+            "vi": "Cuộc trò chuyện với {agent} đã thay đổi sau khi bạn ghi âm. Bản ghi sẽ được gửi vào cuộc trò chuyện hiện tại với {agent}.",
+            "ja": "録音後に{agent}とのチャットが変わりました。現在の{agent}とのチャットに送信されます。",
+            "zh": "录音后，你与 {agent} 的聊天已更换。录音将发送到你与 {agent} 的当前聊天。",
+            "zh-Hant": "錄音後，你與 {agent} 的聊天已更換。錄音將傳送到你與 {agent} 的目前聊天。",
+        ],
+        "settings.hermes.recovery.notNow": [
+            "en": "Not now",
+            "vi": "Để sau",
+            "ja": "今はしない",
+            "zh": "暂不",
+            "zh-Hant": "暫不",
+        ],
+        "settings.hermes.recovery.checking": [
+            "en": "Couldn’t check right now. Try again in a moment.",
+            "vi": "Chưa kiểm tra được lúc này. Hãy thử lại sau giây lát.",
+            "ja": "今は確認できませんでした。しばらくしてからもう一度お試しください。",
+            "zh": "暂时无法检查，请稍后再试。",
+            "zh-Hant": "暫時無法檢查，請稍後再試。",
+        ],
+        "settings.hermes.recovery.assistantUnavailable": [
+            "en": "The assistant this was recorded for isn’t available. You can share or delete it.",
+            "vi": "Trợ lý nhận bản ghi này hiện không khả dụng. Bạn có thể chia sẻ hoặc xóa bản ghi.",
+            "ja": "この録音の送信先のアシスタントは利用できません。共有または削除できます。",
+            "zh": "这条录音对应的助手目前不可用。你可以分享或删除它。",
+            "zh-Hant": "這則錄音對應的助理目前無法使用。你可以分享或刪除它。",
+        ],
+        "settings.hermes.recovery.ambiguous": [
+            "en": "Atum can’t confirm where this should go, so it won’t send it. You can share or delete it.",
+            "vi": "Atum không xác nhận được nơi cần gửi nên sẽ không gửi bản ghi này. Bạn có thể chia sẻ hoặc xóa bản ghi.",
+            "ja": "送信先を確認できないため、Atumはこの録音を送信しません。共有または削除できます。",
+            "zh": "Atum 无法确认这条录音应发送到哪里，因此不会发送。你可以分享或删除它。",
+            "zh-Hant": "Atum 無法確認這則錄音應傳送到哪裡，因此不會傳送。你可以分享或刪除它。",
+        ],
+        "settings.hermes.recovery.aiConsent": [
+            "en": "Turn on AI features to send this recording.",
+            "vi": "Bật tính năng AI để gửi bản ghi này.",
+            "ja": "この録音を送信するには、AI機能をオンにしてください。",
+            "zh": "开启 AI 功能以发送这条录音。",
+            "zh-Hant": "開啟 AI 功能以傳送這則錄音。",
         ],
     ]
 }

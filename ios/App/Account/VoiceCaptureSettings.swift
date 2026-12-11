@@ -388,6 +388,13 @@ final class VoiceCaptureSettingsModel {
         var setAliases: @MainActor (String, [String]) async throws -> Void
         var retryNow: @MainActor () async -> Void
         var allowHeldTranscription: @MainActor (UUID) async throws -> Void = { _ in }
+        /// Checks a `roomChanged` hold against today's roster without sending.
+        var checkHeldRecovery: @MainActor (UUID) async throws -> CaptureDelivery.HeldRecoveryCheck = { _ in
+            .blocked(.notHeld)
+        }
+        /// Sends a `roomChanged` hold only to the destination the owner confirmed.
+        var confirmHeldRecovery: @MainActor (CaptureDelivery.HeldRecoveryProposal) async throws
+            -> CaptureDelivery.HeldRecoveryResult = { _ in .blocked(.notHeld) }
         var deleteHeld: @MainActor (UUID) async throws -> Void
         var openChat: @MainActor () -> Void
         var openSystemSettings: @MainActor () -> Void
@@ -395,7 +402,14 @@ final class VoiceCaptureSettingsModel {
 
     enum Busy: Hashable {
         case microphone, consent, room, retry
-        case command(UUID), decision(UUID), aliases(String), held(UUID), heldConsent(UUID)
+        case command(UUID), decision(UUID), aliases(String), held(UUID), heldConsent(UUID), heldRecovery(UUID)
+    }
+
+    /// What a `roomChanged` row shows after the owner checked it.
+    enum HeldRecoveryPrompt: Equatable {
+        /// The destination to confirm, visible before anything is sent.
+        case confirm(CaptureDelivery.HeldRecoveryProposal)
+        case blocked(CaptureDelivery.HeldRecoveryBlock)
     }
 
     enum AliasResult: Equatable { case saved, conflict, failed }
@@ -413,6 +427,8 @@ final class VoiceCaptureSettingsModel {
     private(set) var outcomeToken = 0
     /// Whether the page action behind the latest `outcomeToken` failed.
     private(set) var lastActionFailed = false
+    /// Recovery prompts on `roomChanged` rows, until sent, dismissed, or no longer held.
+    private(set) var heldRecovery: [UUID: HeldRecoveryPrompt] = [:]
 
     /// Captures whose Stop was pressed here: their outcome stays on the page.
     @ObservationIgnored private var stoppedHere: Set<UUID> = []
@@ -457,6 +473,9 @@ final class VoiceCaptureSettingsModel {
         stopping = stopping.filter { id in next.commands.contains { $0.captureID == id && $0.phase.isActive } }
         cancelled = cancelled.filter { id in next.commands.contains { $0.captureID == id && $0.phase.isActive } }
         decided = decided.filter { id in next.confirmations.contains { $0.captureID == id } }
+        heldRecovery = heldRecovery.filter { id, _ in
+            next.held.contains { $0.id == id && $0.reason == .roomChanged }
+        }
     }
 
     func allowMicrophone() async {
@@ -480,7 +499,48 @@ final class VoiceCaptureSettingsModel {
     }
 
     func deleteHeld(_ id: UUID) async {
-        await run(.held(id)) { try await self.operations.deleteHeld(id) }
+        // A running recovery check or send finishes before the recording can go.
+        guard !busy.contains(.heldRecovery(id)) else { return }
+        await run(.held(id)) {
+            self.heldRecovery[id] = nil
+            try await self.operations.deleteHeld(id)
+        }
+    }
+
+    /// Checks a `roomChanged` hold. Nothing is sent: a destination comes
+    /// back only for the owner to confirm.
+    func checkHeldRecovery(_ id: UUID) async {
+        guard !busy.contains(.held(id)) else { return }
+        await run(.heldRecovery(id)) {
+            self.heldRecovery[id] = nil
+            switch try await self.operations.checkHeldRecovery(id) {
+            case let .confirm(proposal): self.heldRecovery[id] = .confirm(proposal)
+            case let .blocked(block): self.heldRecovery[id] = .blocked(block)
+            case .delivered: break
+            }
+        }
+    }
+
+    /// Sends only the destination this row is showing; a fresh check that
+    /// disagrees shows the new result for another confirmation.
+    func confirmHeldRecovery(_ proposal: CaptureDelivery.HeldRecoveryProposal) async {
+        let id = proposal.id
+        guard !busy.contains(.held(id)), heldRecovery[id] == .confirm(proposal) else { return }
+        await run(.heldRecovery(id)) {
+            self.heldRecovery[id] = nil
+            switch try await self.operations.confirmHeldRecovery(proposal) {
+            case .queued, .delivered: break
+            case let .blocked(block): self.heldRecovery[id] = .blocked(block)
+            case let .changed(.confirm(fresh)): self.heldRecovery[id] = .confirm(fresh)
+            case let .changed(.blocked(block)): self.heldRecovery[id] = .blocked(block)
+            case .changed(.delivered): break
+            }
+        }
+    }
+
+    func dismissHeldRecovery(_ id: UUID) {
+        guard !busy.contains(.heldRecovery(id)) else { return }
+        heldRecovery[id] = nil
     }
 
     /// Stop on a queued command cancels it (`200 cancelled`); after dispatch
@@ -1071,6 +1131,7 @@ struct VoiceCaptureSettingsPage: View {
                     .accessibilityIdentifier("capture.recording.processing")
             }
             if case .held = recording.delivery, let held = state.held.first(where: { $0.id == recording.id }) {
+                heldRecoveryNote(held)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: kit.space(.s2)) { heldActions(held) }
                     VStack(alignment: .leading, spacing: kit.space(.s2)) { heldActions(held) }
@@ -1121,6 +1182,7 @@ struct VoiceCaptureSettingsPage: View {
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("capture.held.reason")
+            heldRecoveryNote(recording)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: kit.space(.s2)) { heldActions(recording) }
                 VStack(alignment: .leading, spacing: kit.space(.s2)) { heldActions(recording) }
@@ -1140,11 +1202,78 @@ struct VoiceCaptureSettingsPage: View {
         }
     }
 
+    /// The destination a `roomChanged` row asks the owner to confirm, or why it can't be sent.
+    @ViewBuilder private func heldRecoveryNote(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
+        if recording.reason == .roomChanged, let prompt = model.heldRecovery[recording.id] {
+            VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                switch prompt {
+                case let .confirm(proposal):
+                    let agent = recoveryAgentName(proposal)
+                    Text(copy.recoveryDestination(agent))
+                        .font(kit.font(.bodyStrong))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("capture.held.recovery.destination")
+                    if proposal.roomChanged {
+                        Text(copy.recoveryRoomChanged(agent))
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("capture.held.recovery.roomChanged")
+                    }
+                case let .blocked(block):
+                    Text(recoveryBlockedText(block))
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("capture.held.recovery.blocked")
+                }
+            }
+            .padding(.top, kit.space(.s1))
+        }
+    }
+
+    private func recoveryAgentName(_ proposal: CaptureDelivery.HeldRecoveryProposal) -> String {
+        proposal.destination.name.isEmpty
+            ? state.agentName(proposal.destination.assistantUserID)
+            : proposal.destination.name
+    }
+
+    private func recoveryBlockedText(_ block: CaptureDelivery.HeldRecoveryBlock) -> String {
+        switch block {
+        case .checking, .notHeld: copy.recoveryChecking
+        case .assistantUnavailable: copy.recoveryAssistantUnavailable
+        case .ambiguous: copy.recoveryAmbiguous
+        case .aiConsentRequired: copy.recoveryAIConsent
+        case .transcriptionConsentRequired: copy.hermesHeldConsent
+        }
+    }
+
     @ViewBuilder private func heldActions(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
-        if recording.reason == .transcriptionConsentRequired {
+        let recovering = model.busy.contains(.heldRecovery(recording.id))
+        let prompt = model.heldRecovery[recording.id]
+        if recording.reason == .transcriptionConsentRequired
+            || (recording.reason == .roomChanged && prompt == .blocked(.transcriptionConsentRequired)) {
             actionButton(copy.hermesAllowTranscription, kind: .primary,
                          busy: .heldConsent(recording.id), id: "capture.held.allowTranscription") {
                 await model.allowHeldTranscription(recording.id)
+            }
+        }
+        if recording.reason == .roomChanged {
+            if case let .confirm(proposal) = prompt {
+                actionButton(copy.confirmSend(recoveryAgentName(proposal)), kind: .primary,
+                             busy: .heldRecovery(recording.id), id: "capture.held.recovery.confirm") {
+                    await model.confirmHeldRecovery(proposal)
+                }
+                actionButton(copy.recoveryNotNow, kind: .secondary, busy: nil,
+                             id: "capture.held.recovery.cancel", disabled: recovering) {
+                    model.dismissHeldRecovery(recording.id)
+                }
+            } else {
+                actionButton(copy.recoveryCheck, kind: prompt == nil ? .primary : .secondary,
+                             busy: .heldRecovery(recording.id), id: "capture.held.recovery.check") {
+                    await model.checkHeldRecovery(recording.id)
+                }
             }
         }
         if let file = recording.file {
@@ -1156,7 +1285,8 @@ struct VoiceCaptureSettingsPage: View {
             .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .regular))
             .accessibilityIdentifier("capture.held.share")
         }
-        actionButton(copy.delete, kind: .danger, busy: .held(recording.id), id: "capture.held.delete") {
+        actionButton(copy.delete, kind: .danger, busy: .held(recording.id), id: "capture.held.delete",
+                     disabled: recovering) {
             await model.deleteHeld(recording.id)
         }
     }
@@ -1207,6 +1337,7 @@ struct VoiceCaptureSettingsPage: View {
 
     @ViewBuilder private func actionButton(_ title: String, kind: AtumKitButtonStyle.Kind,
                                            busy key: VoiceCaptureSettingsModel.Busy?, id: String,
+                                           disabled: Bool = false,
                                            action: @escaping @MainActor () async -> Void) -> some View {
         let isBusy = key.map { model.busy.contains($0) } ?? false
         VStack(alignment: .leading, spacing: kit.space(.s1)) {
@@ -1219,7 +1350,7 @@ struct VoiceCaptureSettingsPage: View {
                 }
             }
             .buttonStyle(AtumKitButtonStyle(kind: kind, height: .regular))
-            .disabled(isBusy)
+            .disabled(isBusy || disabled)
             .accessibilityIdentifier(id)
             if let key, model.failed == key, !Self.inlineErrors(key) { errorLine }
         }
