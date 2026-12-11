@@ -804,7 +804,8 @@ struct VoiceCaptureSettingsPage: View {
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
     private var copy: CaptureCopy { CaptureCopy(design: design) }
-    private var state: VoiceCaptureSettingsState { model.state }
+    @State private var historyUnlocked = UIApplication.shared.isProtectedDataAvailable
+    private var state: VoiceCaptureSettingsState { historyUnlocked ? model.state : .locked }
 
     var body: some View {
         List {
@@ -835,6 +836,16 @@ struct VoiceCaptureSettingsPage: View {
         .phoneScreenName(copy.title)
         .accessibilityIdentifier("capture.settings")
         .task { await model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+            historyUnlocked = false
+            editingAgent = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            Task {
+                await model.refresh()
+                historyUnlocked = UIApplication.shared.isProtectedDataAvailable
+            }
+        }
         .onChange(of: model.outcomeToken) { _, _ in
             // The spoken-names sheet shows its own result in place.
             if editingAgent == nil { announceOutcome() }
@@ -1825,6 +1836,26 @@ struct VoiceCaptureAliasesSheet: View {
             if added { draft = "" }
         case .conflict, .failed:
             problem = result
+        }
+    }
+}
+
+extension View {
+    /// Mounted outside the stage switch, so Action Button completion has a
+    /// presenter even while only the boot screen exists.
+    func coldCaptureHistory(isPresented: Binding<Bool>, design: LiveDesign,
+                            model: VoiceCaptureSettingsModel) -> some View {
+        atumSheet(isPresented: isPresented) {
+            NavigationStack {
+                VoiceCaptureSettingsPage(design: design, model: model)
+                    .id(ObjectIdentifier(model))
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(CaptureCopy(design: design).dismiss) { isPresented.wrappedValue = false }
+                        }
+                    }
+            }
+            .atumDesign(design)
         }
     }
 }

@@ -11319,7 +11319,8 @@ final class LiveAppModel {
 
     private func captureSettingsState(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsState {
         // Another account (or none) is current: this page shows nothing of `owner`'s.
-        guard currentCaptureOwner == owner, let queue = captureQueue else { return .locked }
+        guard UIApplication.shared.isProtectedDataAvailable, currentCaptureOwner == owner,
+              let queue = captureQueue else { return .locked }
         // Delivery detached (relaunch, reconnect): keep listing the recordings, read-only.
         guard captureSession != nil else { return captureHistoryState(owner: owner) }
         syncPrimaryCaptureDestinationCache()

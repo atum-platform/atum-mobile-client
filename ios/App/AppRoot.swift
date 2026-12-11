@@ -788,6 +788,7 @@ struct AppRoot: View {
     @State private var signInEntry: SignInEntry?
     @State private var confirmsStatusSignOut = false
     @State private var statusRecoverySheet = false
+    @State private var showsColdCaptureHistory = false
     @State private var statusPendingRecoverySave: PendingRecoverySave?
     @State private var statusSavedPendingKey = false
     @State private var statusRecoverySignOutTimedOut = false
@@ -1014,7 +1015,12 @@ struct AppRoot: View {
                 shell.validatePendingPush()
             }
             .onChange(of: model.captureSetupRequest, initial: true) { _, request in
-                router.presentCaptureSetup(request: request)
+                guard request > 0 else { return }
+                if case .booting = model.stage {
+                    showsColdCaptureHistory = true
+                } else {
+                    router.presentCaptureSetup(request: request)
+                }
             }
             .onChange(of: model.captureChatRequest) { _, request in
                 guard let request else { return }
@@ -1033,6 +1039,7 @@ struct AppRoot: View {
 
     private func withRootSheetPresentations<Content: View>(_ content: Content) -> some View {
         content
+            .coldCaptureHistory(isPresented: $showsColdCaptureHistory, design: design, model: model.voiceCaptureHistory)
             .atumFullScreenCover(item: Bindable(shell.legalLinks).presented) { page in
                 SafariView(url: page.url).ignoresSafeArea()
             }

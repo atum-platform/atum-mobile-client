@@ -1382,6 +1382,30 @@ final class CaptureHeldRecoveryTests: XCTestCase {
         XCTAssertTrue(h.sends.isEmpty)
     }
 
+    func testInterruptedRoomRebindRetainsOriginalAttemptForReconciliation() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        let queue = CaptureQueue(root: root)
+        let files = try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, oldRaymondRoom),
+                                       journal: Journal(roomID: oldRaymondRoom, state: "pending", attempts: 1,
+                                                        attemptAt: start))
+        let item = try XCTUnwrap(queue.items(owner: owner).first)
+        // Simulate process death after the manifest commit but before the journal write.
+        try queue.releaseRoomChangedHold(id: id, owner: owner, expectedAttempts: item.attempts,
+                                         assistantUserID: secondary.assistantUserID, roomID: secondary.roomID)
+        let h = Harness(destinations: [primary, secondary])
+        let delivery = makeDelivery(CaptureQueue(root: root), root: root, h)
+        try await delivery.deliverToAssistant(syncObservedAt: start + 600)
+        XCTAssertEqual(try journalRoom(files), oldRaymondRoom)
+        h.reconcile[oldRaymondRoom] = .found("$lateOriginal")
+        let result = try await check(delivery, id, h)
+        XCTAssertEqual(result, .blocked(.ambiguous))
+        XCTAssertEqual(h.reconciledRooms, [oldRaymondRoom])
+        XCTAssertTrue(h.sends.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path))
+    }
+
     func testPostedJournalFinishesAsDeliveredWithoutSending() async throws {
         let root = makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

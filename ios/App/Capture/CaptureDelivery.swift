@@ -763,10 +763,12 @@ final class CaptureDelivery {
             progress.roomID = fresh.destination.roomID
             progress.nextAttemptAt = nil
             if fresh.roomChanged { progress.boundary = nil }
-            try CaptureProtectedFiles.write(progress, at: file)
+            // Commit the manifest first. On interruption the original journal
+            // still fences delivery to its old room and retains its scan boundary.
             try queue.releaseRoomChangedHold(id: item.id, owner: item.owner, expectedAttempts: proposal.attempts,
                                              assistantUserID: fresh.destination.assistantUserID,
                                              roomID: fresh.destination.roomID)
+            try CaptureProtectedFiles.write(progress, at: file)
             return .queued
         }
     }

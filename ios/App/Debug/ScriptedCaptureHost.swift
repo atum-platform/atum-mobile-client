@@ -483,6 +483,8 @@ private struct ScriptedCaptureHistoryShell: View {
     private let locked: Bool
     @State private var router = Router()
     @State private var attention: CaptureController.Attention?
+    private let bootWithoutTabs = ProcessInfo.processInfo.arguments.contains("-AtumScriptedCaptureBootWithoutTabs")
+    @State private var showsColdHistory = false
     @State private var setupRequests: UInt64 = 0
     @Environment(\.colorScheme) private var scheme
 
@@ -523,23 +525,27 @@ private struct ScriptedCaptureHistoryShell: View {
 
     var body: some View {
         ZStack {
-            RootTabs(router: router, design: design, availability: PhoneTabAvailability(),
-                     teamSpaceGate: .hidden,
-                     onVoiceCapture: {
-                         // Before delivery attaches the recorder cannot start:
-                         // setup is unknown with an owner, signed out without one.
-                         attention = CaptureController.Attention(reason: locked ? .signedOut : .needsSetup,
-                                                                 source: .inApp)
-                     }) {
-                home
-            } drive: {
-                PhoneComingSoonView(design: design, tab: .drive)
-            } store: {
-                Color.clear
-            } teamSpace: {
-                EmptyView()
-            } account: {
-                settings
+            if bootWithoutTabs {
+                S6BootWait(design: design)
+            } else {
+                RootTabs(router: router, design: design, availability: PhoneTabAvailability(),
+                         teamSpaceGate: .hidden,
+                         onVoiceCapture: {
+                             // Before delivery attaches the recorder cannot start:
+                             // setup is unknown with an owner, signed out without one.
+                             attention = CaptureController.Attention(reason: locked ? .signedOut : .needsSetup,
+                                                                     source: .inApp)
+                         }) {
+                    home
+                } drive: {
+                    PhoneComingSoonView(design: design, tab: .drive)
+                } store: {
+                    Color.clear
+                } teamSpace: {
+                    EmptyView()
+                } account: {
+                    settings
+                }
             }
             if let attention {
                 VoiceCaptureAttentionOverlay(
@@ -556,7 +562,8 @@ private struct ScriptedCaptureHistoryShell: View {
                             // The live path: `LiveAppModel.openVoiceCaptureSettings`
                             // bumps a request the root hands to the router.
                             setupRequests &+= 1
-                            router.presentCaptureSetup(request: setupRequests)
+                            if bootWithoutTabs { showsColdHistory = true }
+                            else { router.presentCaptureSetup(request: setupRequests) }
                         }
                     )
                 )
@@ -565,7 +572,13 @@ private struct ScriptedCaptureHistoryShell: View {
         .environment(\.voiceCaptureSettings, model)
         .foregroundStyle(design.color("ink", scheme: scheme))
         .tint(design.color("ink", scheme: scheme))
-        .onAppear { router.setTeamSpaceHidden(true) }
+        .coldCaptureHistory(isPresented: $showsColdHistory, design: design, model: model)
+        .onAppear {
+            router.setTeamSpaceHidden(true)
+            if bootWithoutTabs {
+                attention = CaptureController.Attention(reason: .needsSetup, source: .control)
+            }
+        }
     }
 
     /// Home's account face stands in as the way into the Settings index.

@@ -462,6 +462,17 @@ final class VoiceCaptureHistoryColdStartUITests: VoiceCaptureUITestCase {
     }
 
     @MainActor
+    func testActionButtonHistoryCanOpenBeforeTabsMount() {
+        let app = launchCapture("history-legacy", extra: ["-AtumScriptedCaptureBootWithoutTabs"])
+        let seeRecordings = element(app, "capture.attention.openRecordings")
+        XCTAssertTrue(seeRecordings.waitForExistence(timeout: 15))
+        XCTAssertFalse(hero(app).exists)
+        seeRecordings.tap()
+        XCTAssertTrue(element(app, "capture.settings").waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "capture.recording.delivery").exists)
+    }
+
+    @MainActor
     func testColdStartRecorderEntryListsTheLegacyRecordingWithoutWriting() {
         let app = launchShell("history-legacy")
         openRecordingsFromRecorder(app)
