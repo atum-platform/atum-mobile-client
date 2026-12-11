@@ -23,3 +23,4 @@
 - Moved waitForAbsence to the common VoiceCaptureUITestCase so the settings and cold-start suites can both compile.
 - Hosted UI shard 0 confirmed a single stop and the sent status, then failed waiting for the obsolete automatic dismissal. The regression now activates Open Voice capture, verifies Settings is visible, and confirms the stop count remains one.
 - Shard 3 reached the recovery screen, then swiped the Notifications list during the second navigation. The UI test now waits for the Voice capture list and scopes the Delete action to that destination.
+- Hosted shard 1 reached the last Voice capture settings test at the 120-minute job cutoff. No test assertion failed before cancellation and the interrupted result bundle could not supply counts. Allow 135 minutes per UI job for the complete suite and result finalization.

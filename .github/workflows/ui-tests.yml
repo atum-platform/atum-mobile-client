@@ -123,8 +123,8 @@ jobs:
     if: needs.plan.outputs.shards != '[]'
     name: UI shard ${{ matrix.shard.index }}
     runs-on: macos-26
-    # A loaded shard reached its last suite at the 90-minute cutoff.
-    timeout-minutes: 120
+    # The longest shard reached its final test at the previous 120-minute limit.
+    timeout-minutes: 135
     strategy:
       fail-fast: false
       matrix:
