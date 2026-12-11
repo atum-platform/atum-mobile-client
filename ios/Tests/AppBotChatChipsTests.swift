@@ -55,7 +55,7 @@ final class AppBotChatChipsTests: XCTestCase {
         XCTAssertFalse(String(describing: response).contains("app.example"))
     }
 
-    func testUnknownKindOrUnknownChipFieldDropsOnlyThatChip() throws {
+    func testUnknownKindDropsOnlyThatChipAndUnknownFieldsAreIgnored() throws {
         let response = try Self.decode("""
         {"profile":"atum.chat-chips/1","revision":1,"cleared":false,"chips":[
          {"instance_id":"chip_aaaaaaaaaaaaaaaa","id":"a","kind":"poll","label":"Poll","tone":"neutral",
@@ -65,11 +65,31 @@ final class AppBotChatChipsTests: XCTestCase {
          {"instance_id":"chip_cccccccccccccccc","id":"c","kind":"reply","label":"C","text":"c",
           "tone":"neutral","expires_at":1765300000000,"dismissible":true}]}
         """)
-        XCTAssertEqual(response.chips.map(\.chipID), ["c"])
+        // An additive key no longer drops a chip; an unknown kind still does.
+        XCTAssertEqual(response.chips.map(\.chipID), ["b", "c"])
+        XCTAssertEqual(response.chips[0].kind, .reply(text: "b"))
     }
 
-    func testResponseEnvelopeIsClosedAndBounded() {
-        XCTAssertThrowsError(try Self.decode(#"{"profile":"atum.chat-chips/1","revision":0,"cleared":false,"chips":[],"x":1}"#))
+    func testAdditiveKeysNeverWeakenTheKnownFieldChecks() throws {
+        let response = try Self.decode("""
+        {"profile":"atum.chat-chips/1","revision":1,"cleared":false,"future":{"a":1},"chips":[
+         {"instance_id":"chip_aaaaaaaaaaaaaaaa","id":"a","kind":"route","label":"A","route_id":"Bad Route",
+          "tone":"neutral","expires_at":1765300000000,"dismissible":true,"badge":3},
+         {"instance_id":"bad","id":"b","kind":"reply","label":"B","text":"b",
+          "tone":"neutral","expires_at":1765300000000,"dismissible":true,"badge":3},
+         {"instance_id":"chip_cccccccccccccccc","id":"c","kind":"reply","label":"C","text":"c",
+          "tone":"loud","expires_at":1765300000000,"dismissible":true,"badge":3},
+         {"instance_id":"chip_eeeeeeeeeeeeeeee","id":"e","kind":"route","label":"E","route_id":"inbox",
+          "start_param":"ok","tone":"neutral","expires_at":1765300000000,"dismissible":false,"badge":3}]}
+        """)
+        XCTAssertEqual(response.chips.map(\.chipID), ["e"])
+        XCTAssertEqual(response.chips[0].kind, .route(routeID: "inbox", startParam: "ok"))
+    }
+
+    func testResponseEnvelopeIsOpenToAdditiveKeysAndStillBounded() throws {
+        XCTAssertEqual(try Self.decode(#"{"profile":"atum.chat-chips/1","revision":0,"cleared":false,"chips":[],"x":1}"#).revision, 0)
+        XCTAssertThrowsError(try Self.decode(#"{"revision":0,"cleared":false,"chips":[]}"#))
+        XCTAssertThrowsError(try Self.decode(#"{"profile":"atum.chat-chips/1","cleared":false,"chips":[]}"#))
         XCTAssertThrowsError(try Self.decode(#"{"profile":"atum.chat-chips/2","revision":0,"cleared":false,"chips":[]}"#))
         XCTAssertThrowsError(try Self.decode(#"{"profile":"atum.chat-chips/1","revision":-1,"cleared":false,"chips":[]}"#))
         XCTAssertThrowsError(try Self.decode(#"{"profile":"atum.chat-chips/1","revision":1.5,"cleared":false,"chips":[]}"#))
@@ -284,7 +304,8 @@ final class AppBotChatChipsTests: XCTestCase {
 
     func testChipsSourcesNameNoApp() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let files = ["Sources/AtumNativeAPI/AppBotChatChips.swift", "App/Chat/Views/AppBotChatChipsStrip.swift"]
+        let files = ["Sources/AtumNativeAPI/AppBotChatChips.swift", "Sources/AtumNativeAPI/AppBotChatChipsCache.swift",
+                     "Sources/AtumNativeAPI/AppBotChatChipsPushRule.swift", "App/Chat/Views/AppBotChatChipsStrip.swift"]
         let names = ["moon", "andy", "skinexa", "atum-moon", "hermes"]
         for file in files {
             let text = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8).lowercased()
@@ -401,8 +422,12 @@ final class AppBotChatChipsControllerTests: XCTestCase {
         XCTAssertEqual(request.roomID, AppBotChatChipsTests.room)
         XCTAssertEqual(request.instanceID, a.instanceID)
         XCTAssertEqual(request.expectedRevision, 1)
-        XCTAssertEqual(chips.state(for: scope)?.response.chips.map(\.instanceID), [b.instanceID])
-        XCTAssertEqual(chips.state(for: scope)?.response.revision, 2)
+        // The served set and its revision stay the GET's; the answer's
+        // revision is kept apart and the chip stays hidden.
+        XCTAssertEqual(chips.state(for: scope)?.visibleChips.map(\.instanceID), [b.instanceID])
+        XCTAssertEqual(chips.state(for: scope)?.response.revision, 1)
+        XCTAssertEqual(chips.state(for: scope)?.dismissalRevision, 2)
+        XCTAssertEqual(chips.state(for: scope)?.knownRevision, 2)
         XCTAssertTrue(chips.pendingDismissals.isEmpty)
     }
 
@@ -420,7 +445,7 @@ final class AppBotChatChipsControllerTests: XCTestCase {
         await chips.refresh(scope)
         await chips.dismiss(scope, instanceID: a.instanceID)
         XCTAssertEqual(probe.hidden, [a.instanceID])
-        XCTAssertEqual(chips.state(for: scope)?.response.chips, [])
+        XCTAssertEqual(chips.state(for: scope)?.visibleChips, [])
     }
 
     func testUndismissibleOrUnknownChipsAreNotSent() async {
@@ -444,8 +469,9 @@ final class AppBotChatChipsControllerTests: XCTestCase {
         await chips.dismiss(scope, instanceID: a.instanceID)
         XCTAssertEqual(shell.dismissRequests.map(\.expectedRevision), [1, 4])
         XCTAssertEqual(shell.readScopes.count, 2)
-        XCTAssertEqual(chips.state(for: scope)?.response.chips.map(\.instanceID), [b.instanceID])
-        XCTAssertEqual(chips.state(for: scope)?.response.revision, 5)
+        XCTAssertEqual(chips.state(for: scope)?.visibleChips.map(\.instanceID), [b.instanceID])
+        XCTAssertEqual(chips.state(for: scope)?.response.revision, 4)
+        XCTAssertEqual(chips.state(for: scope)?.dismissalRevision, 5)
     }
 
     func testConflictWhoseChipIsGoneSettlesWithoutRetry() async {
@@ -478,7 +504,7 @@ final class AppBotChatChipsControllerTests: XCTestCase {
         await chips.reconcilePendingDismissals()
         XCTAssertEqual(shell.dismissRequests.map(\.expectedRevision), [1, 3])
         XCTAssertTrue(chips.pendingDismissals.isEmpty)
-        XCTAssertEqual(chips.state(for: scope)?.response.chips.map(\.instanceID), [b.instanceID])
+        XCTAssertEqual(chips.state(for: scope)?.visibleChips.map(\.instanceID), [b.instanceID])
     }
 
     func testPendingDismissWhoseChipIsGoneIsDropped() async {
@@ -561,14 +587,16 @@ final class AppBotChatChipsControllerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         await controller.dismiss(scope, instanceID: chip.instanceID)
-        XCTAssertEqual(controller.state(for: scope)?.response.revision, 8)
-        XCTAssertEqual(controller.state(for: scope)?.response.chips.count, 0)
+        XCTAssertEqual(controller.state(for: scope)?.dismissalRevision, 8)
+        XCTAssertEqual(controller.state(for: scope)?.visibleChips.count, 0)
 
-        // Complete the delayed GET returning stale rev 7; it MUST be fenced and ignored.
+        // The delayed GET lands (no ack fences a GET) but predates the
+        // answer at 8, so the dismissed chip stays hidden.
         resumeDelayedGet?.resume(returning: rev7)
         await delayedGetTask.value
-        XCTAssertEqual(controller.state(for: scope)?.response.revision, 8)
-        XCTAssertEqual(controller.state(for: scope)?.response.chips.count, 0)
+        XCTAssertEqual(controller.state(for: scope)?.response.revision, 7)
+        XCTAssertEqual(controller.state(for: scope)?.visibleChips.count, 0)
+        XCTAssertEqual(controller.state(for: scope)?.dismissalRevision, 8)
     }
 
     @MainActor

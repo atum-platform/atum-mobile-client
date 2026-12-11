@@ -228,8 +228,12 @@ struct ChatComposer: View {
     }
 
     /// What can hide the Bot API 1.3 chips strip (`AppBotChatChipsPolicy.stripVisible`).
+    /// Before the live checks answer, this account's cached chips may show
+    /// in a room the cache verified with the same bot, unless the store has
+    /// disproven it (`AppBotChatChipsPolicy.rendersCached`).
     private func chatChipFacts(_ chips: AppBotChatChipsContext) -> AppBotChatChipsPolicy.StripFacts {
-        AppBotChatChipsPolicy.StripFacts(
+        let evidence = store.chatChipsRoomEvidence(expectedBotUserID: chips.botUserID)
+        return AppBotChatChipsPolicy.StripFacts(
             verifiedOneToOneAppBot: store.chatChipsBotUserID == chips.botUserID,
             roomIsEncrypted: store.roomIsEncrypted,
             composerReady: store.mediaComposer.refusal == nil && dictationRefusalLine == nil
@@ -237,7 +241,10 @@ struct ChatComposer: View {
             replyOrEditActive: store.replyTarget != nil || store.editTarget != nil,
             voiceActive: dictation.isActive || voiceNoteLedgeShown,
             draftIsEmpty: store.draftIsEmpty,
-            hasAttachments: !store.mediaComposer.items.isEmpty)
+            hasAttachments: !store.mediaComposer.items.isEmpty,
+            cachedRoomEligible: AppBotChatChipsPolicy.rendersCached(
+                evidence, cachedBotUserID: chips.controller.verifiedBots[chips.scope],
+                expectedBotUserID: chips.botUserID))
     }
 
     /// The voice-note ledge replaces the pill (recording, review or send).

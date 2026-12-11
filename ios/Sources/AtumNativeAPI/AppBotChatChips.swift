@@ -69,7 +69,7 @@ public enum AppBotChatChipsCopy {
     }
 }
 
-public enum AppBotChatChipTone: String, Decodable, Equatable, Sendable {
+public enum AppBotChatChipTone: String, Codable, Equatable, Sendable {
     case neutral, accent, subtle
 }
 
@@ -79,7 +79,11 @@ public enum AppBotChatChipTone: String, Decodable, Equatable, Sendable {
 /// (`BotApiNativeChatChipSchema`). A `url` chip keeps no URL and a `route`
 /// chip drops its fallback `url` at decode time: the phone has no way to open
 /// either.
-public struct AppBotChatChip: Decodable, Equatable, Sendable, Identifiable {
+///
+/// Decoding is open to additive keys (a newer platform may add fields) but
+/// keeps every check on the known ones: patterns, lengths and the kind
+/// rules. An unknown `kind` still drops the chip.
+public struct AppBotChatChip: Codable, Equatable, Sendable, Identifiable {
     public enum Kind: Equatable, Sendable {
         case reply(text: String)
         case route(routeID: String, startParam: String?)
@@ -111,20 +115,14 @@ public struct AppBotChatChip: Decodable, Equatable, Sendable, Identifiable {
         self.kind = kind
     }
 
-    private static let baseFields: Set<String> = [
-        "instance_id", "id", "kind", "label", "tone", "icon", "expires_at", "dismissible",
-    ]
-
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
+        let c = try decoder.openFields()
         let rawKind = try c.value("kind", as: String.self)
         switch rawKind {
         case "reply":
-            try c.closed(Self.baseFields.union(["text"]))
             kind = .reply(text: try AppBotChatChipsContract.singleLine(
                 c.value("text"), maximumUTF16: AppBotChatChipsContract.maximumReplyUTF16))
         case "route":
-            try c.closed(Self.baseFields.union(["route_id", "start_param", "url"]))
             let routeID = try c.string("route_id", minimum: 1, maximum: 64,
                                        pattern: AppBotChatChipsContract.routeIDPattern)
             let startParam: String? = try c.optional("start_param")
@@ -136,7 +134,6 @@ public struct AppBotChatChip: Decodable, Equatable, Sendable, Identifiable {
             _ = try c.optional("url", as: String.self)
             kind = .route(routeID: routeID, startParam: startParam)
         case "url":
-            try c.closed(Self.baseFields.union(["url"]))
             _ = try c.value("url", as: String.self)
             kind = .url
         default:
@@ -156,10 +153,38 @@ public struct AppBotChatChip: Decodable, Equatable, Sendable, Identifiable {
         expiresAt = try c.integer("expires_at", minimum: 1)
         dismissible = try c.value("dismissible")
     }
+
+    /// The wire shape again, for the on-device chips cache only
+    /// (`AppBotChatChipsDiskCache`), which reads it back through the same
+    /// checks. A `url` chip has no URL left to write, so it is never
+    /// written (it never renders on iOS either).
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        switch kind {
+        case let .reply(text):
+            try c.encode("reply", forKey: Field("kind"))
+            try c.encode(text, forKey: Field("text"))
+        case let .route(routeID, startParam):
+            try c.encode("route", forKey: Field("kind"))
+            try c.encode(routeID, forKey: Field("route_id"))
+            try c.encodeIfPresent(startParam, forKey: Field("start_param"))
+        case .url:
+            throw ContractViolation.invalidValue
+        }
+        try c.encode(instanceID, forKey: Field("instance_id"))
+        try c.encode(chipID, forKey: Field("id"))
+        try c.encode(label, forKey: Field("label"))
+        try c.encode(tone.rawValue, forKey: Field("tone"))
+        try c.encodeIfPresent(icon, forKey: Field("icon"))
+        try c.encode(expiresAt, forKey: Field("expires_at"))
+        try c.encode(dismissible, forKey: Field("dismissible"))
+    }
 }
 
 /// `GET /apps/{slug}/bot/chips?room_id=` (`AppBotChatChipsResponseSchema`).
-public struct AppBotChatChipsResponse: Decodable, Equatable, Sendable {
+/// Open to additive envelope keys; `profile`, `revision`, `cleared` and the
+/// 0…4 chip bound are still checked.
+public struct AppBotChatChipsResponse: Codable, Equatable, Sendable {
     public let revision: Int64
     public let cleared: Bool
     public let chips: [AppBotChatChip]
@@ -171,8 +196,7 @@ public struct AppBotChatChipsResponse: Decodable, Equatable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
-        try c.closed(["profile", "revision", "cleared", "chips"])
+        let c = try decoder.openFields()
         guard try c.value("profile", as: String.self) == AppBotChatChipsContract.profile else {
             throw ContractViolation.invalidValue
         }
@@ -184,10 +208,14 @@ public struct AppBotChatChipsResponse: Decodable, Equatable, Sendable {
         chips = list.elements.filter { ids.insert($0.chipID).inserted && instances.insert($0.instanceID).inserted }
     }
 
-    /// This response after the Shell accepted one dismissal.
-    func removing(_ instanceID: String, revision newRevision: Int64) -> AppBotChatChipsResponse {
-        AppBotChatChipsResponse(revision: max(revision, newRevision), cleared: cleared,
-                                chips: chips.filter { $0.instanceID != instanceID })
+    /// The wire shape, for the on-device chips cache only. `url` chips are
+    /// left out (see `AppBotChatChip.encode(to:)`).
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.encode(AppBotChatChipsContract.profile, forKey: Field("profile"))
+        try c.encode(revision, forKey: Field("revision"))
+        try c.encode(cleared, forKey: Field("cleared"))
+        try c.encode(chips.filter { $0.kind != .url }, forKey: Field("chips"))
     }
 }
 
@@ -231,8 +259,7 @@ struct AppBotChatChipsDismissResponse: Decodable {
     let revision: Int64
     let dismissed: Bool
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
-        try c.closed(["profile", "revision", "dismissed", "duplicate"])
+        let c = try decoder.openFields()
         guard try c.value("profile", as: String.self) == AppBotChatChipsContract.profile else {
             throw ContractViolation.invalidValue
         }
@@ -245,8 +272,7 @@ struct AppBotChatChipsDismissResponse: Decodable {
 struct AppBotChatChipsRevisionMismatch: Decodable {
     let revision: Int64
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
-        try c.closed(["error", "revision"])
+        let c = try decoder.openFields()
         guard try c.value("error", as: String.self) == "revision_mismatch" else {
             throw ContractViolation.invalidValue
         }
@@ -397,9 +423,15 @@ public enum AppBotChatChipsPolicy {
         /// The draft is empty, not even a space (the store's `draftIsEmpty`).
         public var draftIsEmpty: Bool
         public var hasAttachments: Bool
+        /// The live checks have not answered yet, nothing disproves the room,
+        /// and this account's cache verified it with the same bot before
+        /// (`rendersCached`). Cached chips may show meanwhile; an encrypted
+        /// room still never shows them.
+        public var cachedRoomEligible: Bool
 
         public init(verifiedOneToOneAppBot: Bool, roomIsEncrypted: Bool?, composerReady: Bool,
-                    replyOrEditActive: Bool, voiceActive: Bool, draftIsEmpty: Bool, hasAttachments: Bool) {
+                    replyOrEditActive: Bool, voiceActive: Bool, draftIsEmpty: Bool, hasAttachments: Bool,
+                    cachedRoomEligible: Bool = false) {
             self.verifiedOneToOneAppBot = verifiedOneToOneAppBot
             self.roomIsEncrypted = roomIsEncrypted
             self.composerReady = composerReady
@@ -407,7 +439,42 @@ public enum AppBotChatChipsPolicy {
             self.voiceActive = voiceActive
             self.draftIsEmpty = draftIsEmpty
             self.hasAttachments = hasAttachments
+            self.cachedRoomEligible = cachedRoomEligible
         }
+    }
+
+    /// What the open chat's live facts say about the room right now.
+    public enum RoomEvidence: Equatable, Sendable {
+        /// A confirmed one-to-one chat with the expected bot, not encrypted.
+        case verified
+        /// Members or encryption are not known yet, and nothing disproves it.
+        case unknown
+        /// Encrypted, or confirmed members other than me and the expected bot.
+        case disproven
+        /// No open, non-thread chat to judge.
+        case unavailable
+    }
+
+    /// Positive proof only: `verified` needs the store's confirmed one-to-one
+    /// bot and a known plain room; `disproven` needs a known encrypted room
+    /// or a confirmed member list that is not exactly me and the bot.
+    public static func roomEvidence(isOpen: Bool, ownUserID: String, expectedBotUserID: String,
+                                    confirmedMemberUserIDs: Set<String>?, liveBotUserID: String?,
+                                    roomIsEncrypted: Bool?) -> RoomEvidence {
+        guard isOpen, !expectedBotUserID.isEmpty else { return .unavailable }
+        if roomIsEncrypted == true { return .disproven }
+        if let members = confirmedMemberUserIDs, members.subtracting([ownUserID]) != [expectedBotUserID] {
+            return .disproven
+        }
+        if liveBotUserID == expectedBotUserID, roomIsEncrypted == false { return .verified }
+        return .unknown
+    }
+
+    /// Cached chips render before the live checks finish only while nothing
+    /// disproves the room and the cache verified the same bot here before.
+    public static func rendersCached(_ evidence: RoomEvidence, cachedBotUserID: String?,
+                                     expectedBotUserID: String) -> Bool {
+        evidence == .unknown && cachedBotUserID != nil && cachedBotUserID == expectedBotUserID
     }
 
     /// Chips are read only for a plain, verified one-to-one app bot chat.
@@ -416,8 +483,10 @@ public enum AppBotChatChipsPolicy {
     }
 
     public static func stripVisible(_ facts: StripFacts) -> Bool {
-        fetchEligible(verifiedOneToOneAppBot: facts.verifiedOneToOneAppBot, roomIsEncrypted: facts.roomIsEncrypted)
-            && facts.composerReady && !facts.replyOrEditActive && !facts.voiceActive
+        let room = fetchEligible(verifiedOneToOneAppBot: facts.verifiedOneToOneAppBot,
+                                 roomIsEncrypted: facts.roomIsEncrypted)
+            || (facts.cachedRoomEligible && facts.roomIsEncrypted != true)
+        return room && facts.composerReady && !facts.replyOrEditActive && !facts.voiceActive
             && facts.draftIsEmpty && !facts.hasAttachments
     }
 
@@ -489,6 +558,19 @@ public enum AppBotChatChipsPolicy {
 /// result is checked against the account generation, the scope (slug and
 /// room) and the latest request token before it lands; an account change
 /// purges everything, pending dismissals included.
+///
+/// With a disk cache, the last read of each verified room is kept per
+/// account (`AppBotChatChipsDiskCache`) and seeded at `beginAccount`, so a
+/// chat shows its last chips at once and the next read refreshes them
+/// quietly: nothing is blanked while a read is in flight, and a read that
+/// serves a different chip set replaces it (at any revision). A room the
+/// live checks disprove is dropped (`forgetRoom`, `reconcileRoomFacts`).
+///
+/// Revisions: `response` is always the last chip set a GET served, with
+/// that GET's revision. A dismissal the Shell accepted never rewrites it;
+/// its acknowledged revision is kept apart (`RoomState.dismissedAt`), the
+/// chip stays hidden until a GET at or after that revision decides, and an
+/// ack never cancels or overrides a GET in flight.
 @available(macOS 14.0, *)
 @MainActor
 @Observable
@@ -505,9 +587,24 @@ public final class AppBotChatChipsController {
     }
 
     public struct RoomState: Equatable, Sendable {
+        /// The last chip set a GET served, with that GET's revision.
         public var response: AppBotChatChipsResponse
-        /// Instance IDs dismissed on this phone, hidden at once.
+        /// Instance IDs dismissed on this phone, hidden at once (optimistic,
+        /// pending, or accepted by the Shell).
         public var hidden: Set<String>
+        /// Dismissals the Shell accepted: instance → the revision its answer
+        /// carried. Hidden until a GET at or after that revision decides.
+        public var dismissedAt: [String: Int64] = [:]
+
+        /// The newest revision a dismissal answer reported (0 when none);
+        /// never the chip set's own revision.
+        public var dismissalRevision: Int64 { dismissedAt.values.max() ?? 0 }
+
+        /// The newest revision this phone knows the Shell reached.
+        public var knownRevision: Int64 { max(response.revision, dismissalRevision) }
+
+        /// The served chips minus every chip hidden here.
+        public var visibleChips: [AppBotChatChip] { response.chips.filter { !hidden.contains($0.instanceID) } }
     }
 
     public struct PendingDismiss: Hashable, Sendable {
@@ -530,21 +627,37 @@ public final class AppBotChatChipsController {
     public private(set) var states = [Scope: RoomState]()
     public private(set) var pendingDismissals = Set<PendingDismiss>()
     public private(set) var accountGeneration: UInt64
+    /// The app bot each room was last verified with (a plain one-to-one
+    /// chat), from this run or from the cache. Lets cached chips render
+    /// before the live checks answer (`AppBotChatChipsPolicy.rendersCached`).
+    public private(set) var verifiedBots = [Scope: String]()
 
     @ObservationIgnored private let transport: Transport
     @ObservationIgnored private let coalesceDelay: Duration
     @ObservationIgnored private let isOffline: @Sendable (any Error) -> Bool
+    @ObservationIgnored private let cache: AppBotChatChipsDiskCache?
+    @ObservationIgnored private let nowMs: @Sendable () -> Int64
+    @ObservationIgnored private var accountKey: String?
+    @ObservationIgnored private var savedAt = [Scope: Int64]()
     @ObservationIgnored private var requestTokens = [Scope: UInt64]()
     @ObservationIgnored private var nextToken: UInt64 = 0
     @ObservationIgnored private var coalesced = [Scope: Task<Void, Never>]()
+    /// The highest signal revision whose read is scheduled or in flight, so a
+    /// replay of the same signal (the lifecycle's after-first-read replay, or
+    /// a second `onChange`) does not start a read that supersedes it.
+    @ObservationIgnored private var signalInFlight = [Scope: Int64]()
 
     public init(accountGeneration: UInt64 = 0, transport: Transport,
                 coalesceDelay: Duration = .milliseconds(750),
-                isOffline: @escaping @Sendable (any Error) -> Bool = AppBotChatChipsController.defaultIsOffline) {
+                isOffline: @escaping @Sendable (any Error) -> Bool = AppBotChatChipsController.defaultIsOffline,
+                cache: AppBotChatChipsDiskCache? = nil,
+                nowMs: @escaping @Sendable () -> Int64 = { Int64((Date().timeIntervalSince1970 * 1_000).rounded(.down)) }) {
         self.accountGeneration = accountGeneration
         self.transport = transport
         self.coalesceDelay = coalesceDelay
         self.isOffline = isOffline
+        self.cache = cache
+        self.nowMs = nowMs
     }
 
     /// A transport outage or a Shell 5xx: the dismissal waits for the next
@@ -560,14 +673,81 @@ public final class AppBotChatChipsController {
     }
 
     /// A new account (or sign-out): drop every chip, token, coalesced read
-    /// and pending dismissal that belonged to the previous one.
-    public func beginAccount(_ generation: UInt64) {
+    /// and pending dismissal that belonged to the previous one. The disk
+    /// cache keeps only `accountKey`'s file (none when nil, signed out) and
+    /// that account's cached rooms are seeded under the new generation.
+    public func beginAccount(_ generation: UInt64, accountKey: String? = nil) {
         for task in coalesced.values { task.cancel() }
         coalesced.removeAll()
         requestTokens.removeAll()
         states.removeAll()
         pendingDismissals.removeAll()
+        verifiedBots.removeAll()
+        savedAt.removeAll()
         accountGeneration = generation
+        self.accountKey = accountKey.flatMap { AppBotChatChipsDiskCache.isAccountKey($0) ? $0 : nil }
+        guard let cache else { return }
+        cache.retainOnly(accountKey: self.accountKey)
+        guard let key = self.accountKey else { return }
+        for entry in cache.load(accountKey: key, nowMs: nowMs()) {
+            let scope = Scope(accountGeneration: generation, slug: entry.slug, roomID: entry.roomID)
+            states[scope] = RoomState(response: entry.response, hidden: [])
+            verifiedBots[scope] = entry.botUserID
+            savedAt[scope] = entry.savedAtMs
+        }
+    }
+
+    /// The live checks verified this room as a plain one-to-one chat with
+    /// `botUserID`. Remembered (and cached with the room's chips) so the
+    /// next open can render at once.
+    public func confirmRoom(_ scope: Scope, botUserID: String) {
+        guard scope.accountGeneration == accountGeneration, !botUserID.isEmpty else { return }
+        if verifiedBots[scope] != botUserID {
+            if verifiedBots[scope] != nil { dropState(scope) }
+            verifiedBots[scope] = botUserID
+        }
+        persist(scope)
+    }
+
+    /// The live checks disproved the room (encrypted, or not a one-to-one
+    /// chat with its app bot): drop its chips, here and on disk, at once.
+    public func forgetRoom(_ scope: Scope) {
+        invalidate(scope)
+    }
+
+    /// The room's latest facts from the room list, whatever app chat (if
+    /// any) is still bound to it: a known encrypted room, or confirmed
+    /// members other than me plus exactly the bot it was verified with,
+    /// drops the room's chips under every scope of this account, here and
+    /// on disk. Unknown facts change nothing.
+    public func reconcileRoomFacts(roomID: String, ownUserID: String, confirmedMemberUserIDs: Set<String>?,
+                                   roomIsEncrypted: Bool?) {
+        let scopes = Set(states.keys).union(verifiedBots.keys)
+            .filter { $0.roomID == roomID && $0.accountGeneration == accountGeneration }
+        let others = confirmedMemberUserIDs?.subtracting([ownUserID])
+        for scope in scopes {
+            let membersDisprove = others.map { others in
+                others.count != 1 || verifiedBots[scope].map { others != [$0] } == true
+            } ?? false
+            if roomIsEncrypted == true || membersDisprove { invalidate(scope) }
+        }
+    }
+
+    /// A chips signal (`io.atum.chat_chips`) from the room's app bot: one
+    /// coalesced read when it announces a newer revision than the last chip
+    /// set read (a GET's revision, never a dismissal answer's); anything
+    /// older or equal is ignored.
+    @discardableResult
+    public func noteSignal(_ scope: Scope, revision: Int64) -> Bool {
+        guard scope.accountGeneration == accountGeneration, revision > 0,
+              revision > (states[scope]?.response.revision ?? 0),
+              revision > (signalInFlight[scope] ?? 0) else { return false }
+        signalInFlight[scope] = revision
+        scheduleRefresh(scope) { [weak self] in
+            // Done, read or failed: a later replay may ask again.
+            if self?.signalInFlight[scope] == revision { self?.signalInFlight[scope] = nil }
+        }
+        return true
     }
 
     public func state(for scope: Scope) -> RoomState? {
@@ -581,7 +761,15 @@ public final class AppBotChatChipsController {
         coalesced[scope] = nil
         nextToken &+= 1
         requestTokens[scope] = nextToken
+        dropState(scope)
+        verifiedBots.removeValue(forKey: scope)
+        savePersisted()
+    }
+
+    private func dropState(_ scope: Scope) {
+        signalInFlight.removeValue(forKey: scope)
         states.removeValue(forKey: scope)
+        savedAt.removeValue(forKey: scope)
         pendingDismissals = pendingDismissals.filter { $0.scope != scope }
     }
 
@@ -600,11 +788,12 @@ public final class AppBotChatChipsController {
     }
 
     /// Several bot messages in a row make one read.
-    public func scheduleRefresh(_ scope: Scope) {
+    public func scheduleRefresh(_ scope: Scope, completion: (@MainActor () -> Void)? = nil) {
         guard scope.accountGeneration == accountGeneration else { return }
         coalesced[scope]?.cancel()
         let delay = coalesceDelay
         coalesced[scope] = Task { @MainActor [weak self] in
+            defer { completion?() }
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             self.coalesced[scope] = nil
@@ -627,7 +816,7 @@ public final class AppBotChatChipsController {
               state.response.chips.contains(where: { $0.instanceID == instanceID && $0.dismissible }) else { return }
         state.hidden.insert(instanceID)
         states[scope] = state
-        await send(scope, instanceID: instanceID, revision: state.response.revision, retriesConflict: true)
+        await send(scope, instanceID: instanceID, revision: state.knownRevision, retriesConflict: true)
     }
 
     private func isCurrent(_ scope: Scope, token: UInt64) -> Bool {
@@ -641,8 +830,47 @@ public final class AppBotChatChipsController {
         for instance in pending where !present.contains(instance) {
             pendingDismissals.remove(PendingDismiss(scope: scope, instanceID: instance))
         }
-        let hidden = (states[scope]?.hidden ?? []).union(pending).intersection(present)
-        states[scope] = RoomState(response: response, hidden: hidden)
+        let previous = states[scope]
+        var hidden = (previous?.hidden ?? []).union(pending).intersection(present)
+        // An accepted dismissal stays hidden while this GET predates its
+        // answer; a GET at or after that revision is the Shell's word.
+        var dismissedAt = [String: Int64]()
+        for (instance, revision) in previous?.dismissedAt ?? [:] where present.contains(instance) {
+            if response.revision < revision {
+                dismissedAt[instance] = revision
+            } else {
+                hidden.remove(instance)
+            }
+        }
+        // Any served chip set that differs replaces the one on screen, at
+        // any revision; an identical one changes nothing.
+        let next = RoomState(response: response, hidden: hidden, dismissedAt: dismissedAt)
+        if previous != next { states[scope] = next }
+        persist(scope)
+    }
+
+    /// Write this room's last read to the account's cache, when the room
+    /// was verified and the cache is on. Chips whose dismissal the Shell
+    /// accepted are left out; one still pending stays in memory only (as
+    /// before), so the cache never shows what the Shell already removed.
+    private func persist(_ scope: Scope) {
+        guard cache != nil, accountKey != nil, verifiedBots[scope] != nil, states[scope] != nil else { return }
+        savedAt[scope] = nowMs()
+        savePersisted()
+    }
+
+    private func savePersisted() {
+        guard let cache, let key = accountKey else { return }
+        let entries: [AppBotChatChipsCacheEntry] = states.compactMap { scope, state in
+            guard scope.accountGeneration == accountGeneration, let bot = verifiedBots[scope],
+                  let saved = savedAt[scope] else { return nil }
+            let kept = state.response.chips.filter { state.dismissedAt[$0.instanceID] == nil }
+            return AppBotChatChipsCacheEntry(
+                slug: scope.slug, roomID: scope.roomID, botUserID: bot, savedAtMs: saved,
+                response: AppBotChatChipsResponse(revision: state.response.revision,
+                                                  cleared: state.response.cleared, chips: kept))
+        }
+        cache.save(accountKey: key, entries: entries, nowMs: nowMs())
     }
 
     private func reconcilePending(in scope: Scope) async {
@@ -652,7 +880,7 @@ public final class AppBotChatChipsController {
             guard state.response.chips.contains(where: { $0.instanceID == intent.instanceID }) else { continue }
             pendingDismissals.remove(intent)
             await send(scope, instanceID: intent.instanceID,
-                       revision: states[scope]?.response.revision ?? state.response.revision,
+                       revision: states[scope]?.knownRevision ?? state.knownRevision,
                        retriesConflict: true)
         }
     }
@@ -670,14 +898,14 @@ public final class AppBotChatChipsController {
             pendingDismissals.remove(intent)
             switch outcome {
             case let .dismissed(newRevision):
-                // Fence any in-flight GET that started before this accepted dismissal
-                // so a delayed stale read can never restore the dismissed chip.
-                nextToken &+= 1
-                requestTokens[scope] = nextToken
-                if var state = states[scope] {
-                    state.response = state.response.removing(instanceID, revision: newRevision)
-                    state.hidden.remove(instanceID)
+                // Kept apart from the chip set's revision, and no GET is
+                // fenced: a stale GET (older than this answer) keeps the
+                // chip hidden in `apply`, and a newer publish still lands.
+                if var state = states[scope], state.response.chips.contains(where: { $0.instanceID == instanceID }) {
+                    state.hidden.insert(instanceID)
+                    state.dismissedAt[instanceID] = max(state.dismissedAt[instanceID] ?? 0, newRevision)
                     states[scope] = state
+                    persist(scope)
                 }
             case .notDismissed:
                 unhide(instanceID, in: scope)
@@ -688,7 +916,7 @@ public final class AppBotChatChipsController {
                       let state = states[scope], state.hidden.contains(instanceID),
                       state.response.chips.contains(where: { $0.instanceID == instanceID }) else { return }
                 if retriesConflict {
-                    await send(scope, instanceID: instanceID, revision: state.response.revision,
+                    await send(scope, instanceID: instanceID, revision: state.knownRevision,
                                retriesConflict: false)
                 } else {
                     unhide(instanceID, in: scope)
@@ -708,6 +936,7 @@ public final class AppBotChatChipsController {
     private func unhide(_ instanceID: String, in scope: Scope) {
         guard var state = states[scope] else { return }
         state.hidden.remove(instanceID)
+        state.dismissedAt.removeValue(forKey: instanceID)
         states[scope] = state
     }
 }

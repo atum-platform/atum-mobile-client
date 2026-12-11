@@ -310,6 +310,8 @@ enum LiveFlowLog {
         case permission
         case apnsRegister = "apns_register"
         case pusher
+        /// The account's `atum.chat_chips` override rule (`ChatChipsPushRuleSetup`).
+        case chipsRule = "chips_rule"
     }
 
     enum RecoveryStage: String {
