@@ -621,6 +621,8 @@ final class LiveConversationStore: ConversationStore {
     @ObservationIgnored private var room: Room?
     @ObservationIgnored private var roomIsCurrent: (@MainActor () -> Bool)?
     @ObservationIgnored private var roomMembershipHandle: TaskHandle?
+    @ObservationIgnored private var chatChipsSignalHandle: TaskHandle?
+    @ObservationIgnored private var chatChipsSignalTask: Task<Void, Never>?
     @ObservationIgnored private var encryptionRefresh: Task<Void, Never>?
     @ObservationIgnored var openTrace: ChatOpenTrace?
     private(set) var initialTimelineState = InitialChatTimelineState.waiting
@@ -710,6 +712,12 @@ final class LiveConversationStore: ConversationStore {
             || (mapperInfo.languageCode != updated.languageCode
                 && updated.context.kind == .appBot)
             || (relevantSenders.map { !$0.isDisjoint(with: changedSenders) } ?? !changedSenders.isEmpty)
+        if info.confirmedMemberUserIDs != updated.confirmedMemberUserIDs
+            || info.context.agentUserIDs != updated.context.agentUserIDs
+            || info.catalogBotUserIDs != updated.catalogBotUserIDs
+            || info.context.kind != updated.context.kind {
+            chatChipsFactsRevision &+= 1
+        }
         info = updated
         if scopeChanged || mappingChanged { contextRevision &+= 1 }
         if let makeTyping { self.makeTyping = makeTyping }
@@ -880,7 +888,70 @@ final class LiveConversationStore: ConversationStore {
     /// room is a confirmed one-to-one chat with (nil otherwise, and once the
     /// store is closed). Encryption is judged separately (`roomIsEncrypted`).
     var chatChipsBotUserID: String? {
-        isClosed ? nil : confirmedOneToOneBotUserID
+        _ = chatChipsFactsRevision
+        return isClosed ? nil : confirmedOneToOneBotUserID
+    }
+
+    /// Bumped when the room facts behind `chatChipsBotUserID` change (its
+    /// confirmed members, bot or kind live in the unobserved `info`).
+    private var chatChipsFactsRevision: UInt64 = 0
+
+    /// Bot API 1.3 chips: what the live facts say about this room for the
+    /// app's expected bot (`AppBotChatChipsPolicy.roomEvidence`). Cached
+    /// chips render only while it is `.unknown`; `.disproven` drops them.
+    func chatChipsRoomEvidence(expectedBotUserID: String) -> AppBotChatChipsPolicy.RoomEvidence {
+        _ = chatChipsFactsRevision
+        return AppBotChatChipsPolicy.roomEvidence(
+            isOpen: !isClosed && info.threadRootID == nil, ownUserID: ownUserID,
+            expectedBotUserID: expectedBotUserID, confirmedMemberUserIDs: info.confirmedMemberUserIDs,
+            liveBotUserID: chatChipsBotUserID, roomIsEncrypted: roomIsEncrypted)
+    }
+
+    /// Bot API 1.3 chips signal: the highest `io.atum.chat_chips` revision
+    /// this room's confirmed app bot announced while the chat is open.
+    /// The chips lifecycle turns a newer one into one coalesced read.
+    private(set) var chatChipsSignalRevision: Int64?
+
+    /// One `io.atum.chat_chips` event from the SDK's sync handler. Only the
+    /// room's confirmed app bot counts (matched by user ID), only plain
+    /// events in a room not known to be encrypted, and only a higher
+    /// revision than the one already seen.
+    func receiveChatChipsSignal(sender: String, eventIsEncrypted: Bool, contentJSON: String) {
+        guard !isClosed,
+              let revision = AppBotChatChipsSignal.revision(
+                  sender: sender, botUserID: chatChipsBotUserID, eventIsEncrypted: eventIsEncrypted,
+                  roomIsEncrypted: roomIsEncrypted, contentJSON: contentJSON),
+              revision > (chatChipsSignalRevision ?? 0) else { return }
+        chatChipsSignalRevision = revision
+    }
+
+    /// The SDK drops custom message-like events from every timeline
+    /// (`default_event_filter`), so the signal is heard through the room's
+    /// sync event handler (`Room.subscribeToMessageLikeEvents`), like the
+    /// typing controller's `m.room.message` watch. Never a row, preview or
+    /// unread count. Plain, non-thread app bot chats only.
+    private func observeChatChipsSignals(in room: Room, generation: UInt64) {
+        stopChatChipsSignals()
+        guard kind == .appBot, info.threadRootID == nil else { return }
+        let (signals, continuation) = AsyncStream.makeStream(of: ChatChipsSignalListener.Signal.self,
+                                                             bufferingPolicy: .bufferingNewest(16))
+        chatChipsSignalHandle = room.subscribeToMessageLikeEvents(
+            eventType: messageLikeEventTypeFromString(s: AppBotChatChipsSignal.eventType),
+            listener: ChatChipsSignalListener(continuation: continuation))
+        chatChipsSignalTask = Task { [weak self] in
+            for await signal in signals {
+                guard !Task.isCancelled, let self, self.generation == generation, !self.isClosed else { return }
+                self.receiveChatChipsSignal(sender: signal.sender, eventIsEncrypted: signal.encrypted,
+                                            contentJSON: signal.contentJSON)
+            }
+        }
+    }
+
+    private func stopChatChipsSignals() {
+        chatChipsSignalHandle?.cancel()
+        chatChipsSignalHandle = nil
+        chatChipsSignalTask?.cancel()
+        chatChipsSignalTask = nil
     }
 
     /// Bot API 1.3 starter chips: positive evidence that the timeline is
@@ -1189,6 +1260,7 @@ final class LiveConversationStore: ConversationStore {
                 return
             }
             startTyping(on: room)
+            observeChatChipsSignals(in: room, generation: generation)
             await install(controller, generation: generation, awaitingInitialBatch: true)
             guard generation == self.generation, !isClosed, !Task.isCancelled, isCurrent() else { return }
             if let timeline = controller.rosterTimeline { onRosterTimeline?(timeline) }
@@ -1840,6 +1912,7 @@ final class LiveConversationStore: ConversationStore {
     private func closeTimeline() {
         roomMembershipHandle?.cancel()
         roomMembershipHandle = nil
+        stopChatChipsSignals()
         searchPage?.cancel()
         searchPage = nil
         controller?.close()
@@ -1919,5 +1992,26 @@ final class LiveConversationStore: ConversationStore {
             tapSeenShown = true
             ProbeLog.mark(.seenShown, id: tapID)
         }
+    }
+}
+
+/// Bridges the SDK's `io.atum.chat_chips` sync callbacks to the store's
+/// main-actor stream. Carries only what the signal rule needs.
+private final class ChatChipsSignalListener: RoomMessageLikeEventsListener {
+    struct Signal: Sendable {
+        let sender: String
+        let encrypted: Bool
+        let contentJSON: String
+    }
+
+    let continuation: AsyncStream<Signal>.Continuation
+
+    init(continuation: AsyncStream<Signal>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func onEvent(event: RoomMessageLikeEvent) {
+        continuation.yield(Signal(sender: event.sender, encrypted: event.encryptionInfo != nil,
+                                  contentJSON: event.contentJson))
     }
 }

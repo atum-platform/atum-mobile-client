@@ -5001,7 +5001,11 @@ final class LiveAppModel {
     // MARK: Bot API 1.3 composer chips (`atum.chat-chips/1`)
 
     /// One chips state for the app run, purged with every account change
-    /// (`beginAccount` beside `appAccountGeneration &+= 1`). Reads and
+    /// (`beginAccount` beside `appAccountGeneration &+= 1`). The last read
+    /// of each verified room is cached on disk per account installation
+    /// (`AppBotChatChipsDiskCache`, Caches, no secrets) so a chat shows its
+    /// chips the moment it opens; switching account or signing out deletes
+    /// every other account's file. Reads and
     /// dismissals verify the current canonical room via Shell's `appBotStatus`
     /// on every request (never caching a stale room or `nil` across room
     /// replacement or initial binding) and invalidate noncanonical scopes.
@@ -5041,7 +5045,8 @@ final class LiveAppModel {
                 }
                 return try await client.dismissAppBotChatChip(slug: scope.slug, value: request)
             }
-        )
+        ),
+        cache: AppBotChatChipsDiskCache()
     )
 
     /// The open app chat's chips context: its scope, its catalog bot, its
@@ -8822,7 +8827,7 @@ final class LiveAppModel {
         appContentPage = nil
         appOnboardingReadyRoomID = nil
         appAccountGeneration &+= 1
-        appBotChatChips.beginAccount(appAccountGeneration)
+        appBotChatChips.beginAccount(appAccountGeneration, accountKey: nextInstallationID?.uuidString)
         appAccountInstallationID = nextInstallationID
         lookGalleryTask?.cancel()
         lookGalleryTask = nil

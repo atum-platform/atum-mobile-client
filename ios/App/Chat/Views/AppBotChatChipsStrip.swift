@@ -34,30 +34,63 @@ extension EnvironmentValues {
 }
 
 /// When the chips are read: when an eligible chat opens, when the app comes
-/// back to the foreground (pending dismissals reconcile then too), and once
-/// after a run of new bot messages. A failed read (offline, 503) leaves the
-/// chat exactly as it was.
+/// back to the foreground (pending dismissals reconcile then too), once
+/// after a run of new bot messages, and once when the room's app bot sends
+/// a chips signal (`io.atum.chat_chips`) with a newer revision. A failed
+/// read (offline, 503) leaves the chat exactly as it was; the cached chips
+/// stay on screen while a read is in flight.
 struct AppBotChatChipsLifecycle: ViewModifier {
     let context: AppBotChatChipsContext?
     let store: LiveConversationStore
 
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Whether the open chat's cached chips must go: the store disproved
+    /// the room, or the cache verified it with another bot.
+    private struct DropCheck: Equatable {
+        let scope: AppBotChatChipsController.Scope
+        let drop: Bool
+    }
+
+    private var evidence: AppBotChatChipsPolicy.RoomEvidence {
+        guard let context else { return .unavailable }
+        return store.chatChipsRoomEvidence(expectedBotUserID: context.botUserID)
+    }
+
     private var eligibleScope: AppBotChatChipsController.Scope? {
-        guard let context,
+        guard let context, evidence == .verified,
               AppBotChatChipsPolicy.fetchEligible(
                   verifiedOneToOneAppBot: store.chatChipsBotUserID == context.botUserID,
                   roomIsEncrypted: store.roomIsEncrypted) else { return nil }
         return context.scope
     }
 
+    private var dropCheck: DropCheck? {
+        guard let context else { return nil }
+        let cachedBot = context.controller.verifiedBots[context.scope]
+        return DropCheck(scope: context.scope,
+                         drop: evidence == .disproven || (cachedBot != nil && cachedBot != context.botUserID))
+    }
+
     func body(content: Content) -> some View {
         let scope = eligibleScope
         let controller = context?.controller
+        let botUserID = context?.botUserID
         content
             .task(id: scope) {
-                guard let scope, let controller else { return }
+                guard let scope, let controller, let botUserID else { return }
+                // Verified live: remember it (with the chips, on disk) so the
+                // next open renders at once, then read quietly.
+                controller.confirmRoom(scope, botUserID: botUserID)
                 await controller.refresh(scope)
+            }
+            .onChange(of: dropCheck, initial: true) { _, check in
+                guard let check, check.drop, let controller else { return }
+                controller.forgetRoom(check.scope)
+            }
+            .onChange(of: store.chatChipsSignalRevision) { _, revision in
+                guard let revision, let scope, let controller else { return }
+                controller.noteSignal(scope, revision: revision)
             }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active, let scope, let controller else { return }
