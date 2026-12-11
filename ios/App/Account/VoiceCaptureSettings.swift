@@ -93,6 +93,7 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
         /// Nil until the homeserver acknowledged the event.
         let processing: Processing?
         let recovered: Bool
+        var acknowledgedBeforeHold: Date? = nil
     }
 
     var signedIn = true
@@ -255,7 +256,8 @@ extension VoiceCaptureSettingsState {
                 assistantUserID: record.map { $0.assistantUserID } ?? (item.targetAssistantUserID ?? primaryAssistantUserID),
                 delivery: delivery,
                 processing: delivery.isDelivered ? processing(latestJob[item.id]) : nil,
-                recovered: item.recoveredAt != nil
+                recovered: item.recoveredAt != nil,
+                acknowledgedBeforeHold: item.isHeld ? record?.acknowledgedAt : nil
             )
         }
         // The queue drops a delivered recording after its retention; its evidence still tells.
@@ -1056,6 +1058,11 @@ struct VoiceCaptureSettingsPage: View {
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("capture.recording.delivery")
+            if let acknowledged = recording.acknowledgedBeforeHold {
+                Text(deliveryText(.delivered(at: acknowledged), agent: agent))
+                    .font(.footnote)
+                    .accessibilityIdentifier("capture.recording.ack")
+            }
             if let processing = recording.processing {
                 Text(processingText(processing, agent: agent))
                     .font(.footnote)

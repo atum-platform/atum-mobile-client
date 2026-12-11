@@ -426,15 +426,15 @@ final class CaptureController: VoiceCaptureControlling {
         }
 
         intakeDeadline = deadline
-        let deliveryStarted = access() == .ready(current.owner)
+        let canSchedule = access() == .ready(current.owner)
         feedback = Task { [weak self, sleep] in
             do { try await sleep(max(.zero, ContinuousClock.now.duration(to: deadline))) }
             catch { return }
             guard !Task.isCancelled, let self, self.intakeDeadline == deadline else { return }
             self.feedback = nil
-            await self.closeFeedbackWindow(current, deliveryStarted: deliveryStarted)
+            await self.closeFeedbackWindow(current)
         }
-        if deliveryStarted {
+        if canSchedule {
             onQueued(current.id, current.owner)
         }
     }
@@ -442,7 +442,7 @@ final class CaptureController: VoiceCaptureControlling {
     /// The 8 s window only bounds the overlay and background time. It reports
     /// what the queue knows, never that the phone is offline: a running
     /// delivery stays `.sending` and keeps its Live Activity for a late ACK.
-    private func closeFeedbackWindow(_ capture: Capture, deliveryStarted: Bool) async {
+    private func closeFeedbackWindow(_ capture: Capture) async {
         guard let item = queue.item(id: capture.id, owner: capture.owner), item.state.isDeliveryState else {
             await complete(capture, phase: .failed)
             return
@@ -451,11 +451,28 @@ final class CaptureController: VoiceCaptureControlling {
             await complete(capture, phase: .sent)
         } else if item.isHeld {
             await complete(capture, phase: .needsAction)
-        } else if deliveryStarted {
+        } else if access() == .ready(capture.owner) {
             await complete(capture, phase: .sending, keepsActivity: true)
         } else {
             // Another account owns delivery now; nothing is sending it yet.
             await complete(capture, phase: .savedOnPhone)
+        }
+    }
+
+    /// The controller outlives a cold-launch delivery session. Re-read the
+    /// retained manifest after each pass, including the first pass after attach.
+    func refreshDeliveryFeedback(owner: CaptureQueue.Owner) async {
+        let capture: Capture?
+        switch state {
+        case let .saving(current), let .completed(current, _): capture = current
+        default: capture = unsettledActivity
+        }
+        guard let capture, capture.owner == owner,
+              let item = queue.item(id: capture.id, owner: owner) else { return }
+        if item.state == .intakeAccepted {
+            await intakeAccepted(captureID: item.id)
+        } else if item.isHeld {
+            await deliveryHeld(captureID: item.id)
         }
     }
 
@@ -558,13 +575,18 @@ final class CaptureController: VoiceCaptureControlling {
         attention = nil
         completedHasLocalCopy = false
         lastCaptureSource = source
-        if let unsettled = unsettledActivity {
-            unsettledActivity = nil
-            await activity.end(unsettled.activity(.sending))
-        }
         let target = initialTarget()
         let capture = Capture(id: UUID(), owner: owner, startedAt: .now, destination: target)
         state = .starting(capture)
+        if let unsettled = unsettledActivity {
+            unsettledActivity = nil
+            await activity.end(unsettled.activity(.sending))
+            guard case let .starting(reserved) = state, reserved.id == capture.id else { return .ignored }
+            guard access() == .ready(owner) else {
+                state = .idle
+                return .needsAttention
+            }
+        }
         recordingStartedMonotonic = nil
         audioLevel = 0
         liveActivityID = nil

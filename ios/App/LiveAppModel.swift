@@ -11021,7 +11021,6 @@ final class LiveAppModel {
         scheduleDelivery: @MainActor (Date?) -> Void = LiveCaptureRuntime.scheduleDelivery
     ) {
         if let session = captureSession, session.owner == owner {
-            session.capturesAwaitingAcknowledgement.insert(id)
             scheduleDelivery(.now)
             wakeCaptureWork()
         } else if currentCaptureOwner == owner {
@@ -11523,28 +11522,9 @@ final class LiveAppModel {
             try await session.delivery.deliverToAssistant(syncObservedAt: observedAt)
         } catch { success = false }
         // Settle completion UI even when another capture in the pass failed.
-        await settleAwaitingCaptures(session)
+        if session.isCurrent() { await captureController?.refreshDeliveryFeedback(owner: session.owner) }
         if session.isCurrent() { await voiceCaptureSettings?.refresh() }
         return success
-    }
-
-    private func settleAwaitingCaptures(_ session: LiveCaptureSession) async {
-        guard session.isCurrent(), let queue = captureQueue, !session.capturesAwaitingAcknowledgement.isEmpty,
-              let items = try? queue.items(accountUserID: session.owner.account.userID) else { return }
-        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for id in session.capturesAwaitingAcknowledgement.sorted(by: { $0.uuidString < $1.uuidString }) {
-            guard let item = byID[id] else {
-                session.capturesAwaitingAcknowledgement.remove(id)
-                continue
-            }
-            if item.state == .intakeAccepted {
-                session.capturesAwaitingAcknowledgement.remove(id)
-                await captureController?.intakeAccepted(captureID: id)
-            } else if item.isHeld {
-                // Stays awaited: granting consent and retrying can still deliver it.
-                await captureController?.deliveryHeld(captureID: id)
-            }
-        }
     }
 
     private func scheduleCaptureWake(_ session: LiveCaptureSession) {
@@ -12991,8 +12971,6 @@ private final class LiveCaptureSession {
     var checkedTranscriptionConsent = false
     var checkedAssistantUserID: String?
     var syncObservedAt: Date?
-    /// Captures whose completion UI waits for a network ACK or hold, however late.
-    var capturesAwaitingAcknowledgement: Set<UUID> = []
 
     init(owner: CaptureQueue.Owner, matrix: LiveMatrixSession, intake: CaptureIntakeClient,
          room: CaptureRoom, delivery: CaptureDelivery, isCurrent: @escaping NativeDispatchGate) {

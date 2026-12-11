@@ -370,6 +370,7 @@ final class CaptureDelivery {
     /// Network acknowledgements recorded for this account, newest first.
     func deliveryEvidence() throws -> [CaptureDeliveryEvidence] {
         try requireCurrent()
+        try evidenceStore.pruneExpired(now: now())
         return try evidenceStore.records().sorted { $0.acknowledgedAt > $1.acknowledgedAt }
     }
 
@@ -409,6 +410,7 @@ final class CaptureDelivery {
     /// instance coalesces overlapping entry points and fences account changes.
     func deliver(consentVersion: Int, locale: String, syncObservedAt: Date?) async throws {
         guard !delivering, consentVersion == 1, let operations else { return }
+        try evidenceStore.pruneExpired(now: now())
         delivering = true
         defer { delivering = false }
         for item in try ownedItems() where Self.isRetryable(item) {

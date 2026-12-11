@@ -512,7 +512,9 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertTrue(fixture.activity.ended.isEmpty, "the activity stays open for a late acknowledgement")
         XCTAssertFalse(fixture.activity.phases.contains(.savedOnPhone))
 
-        await controller.intakeAccepted(captureID: id)
+        // A new session learns this cold-launch recording's outcome from its manifest.
+        try fixture.queue.updateDelivery(id: id, owner: fixture.owner) { $0.state = .intakeAccepted }
+        await controller.refreshDeliveryFeedback(owner: fixture.owner)
         guard case .completed(_, .sent) = controller.state else { return XCTFail("\(controller.state)") }
         XCTAssertEqual(fixture.activity.ended, [.sent])
 
@@ -588,6 +590,32 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertEqual(fixture.activity.ended, [.sending])
     }
 
+    func testSecondStartReservesBeforeEndingPreviousActivityAndFencesOwnerChange() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let queued = expectation(description: "First capture queued")
+        fixture.activity.didUpdate = { if $0 == .sending { queued.fulfill() } }
+        let controller = fixture.controller(sleep: Self.immediateFeedbackWindow)
+        await controller.toggle(source: .control)
+        let first = try XCTUnwrap(controller.recordingID)
+        await controller.stopAndSend(captureID: first, trigger: .actionButton)
+        await fulfillment(of: [queued], timeout: 5)
+        let gate = StartGate()
+        fixture.activity.endGate = gate
+        let next = Task { await controller.toggle(source: .control) }
+        await gate.waitUntilEntered()
+        let overlapping = await controller.toggle(source: .control)
+        XCTAssertEqual(overlapping, .ignored)
+        fixture.access = .signedOut
+        controller.clearForAccountChange()
+        await gate.release()
+        let result = await next.value
+        XCTAssertEqual(result, .ignored)
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(try fixture.queue.items(owner: fixture.owner).map(\.id), [first])
+        XCTAssertEqual(fixture.activity.phases.filter { $0 == .recording }.count, 1)
+    }
+
     private static let immediateFeedbackWindow: @Sendable (Duration) async throws -> Void = { duration in
         if duration > .seconds(8) { try await Task.sleep(for: duration) }
     }
@@ -645,6 +673,7 @@ private final class FakeActivity: CaptureActivityDriving {
     var failStart = false
     var phases: [CaptureActivityState.Phase] = []
     var cancelled: [UUID] = []
+    var endGate: StartGate?
     var didEnd: (() -> Void)?
     var didUpdate: ((CaptureActivityState.Phase) -> Void)?
     var ended: [CaptureActivityState.Phase] = []
@@ -661,6 +690,7 @@ private final class FakeActivity: CaptureActivityDriving {
     func end(_ state: CaptureActivityState) async {
         phases.append(state.phase)
         ended.append(state.phase)
+        await endGate?.enterAndWait()
         didEnd?()
     }
     func cancel(_ captureID: UUID) async {

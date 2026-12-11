@@ -1144,11 +1144,11 @@ enum CaptureOverlayExtraCopy {
         ],
         // PENDING-COPY (Neon lock): per-recording delivery status, 2026-12-11.
         "la.sending": [
-            "en": "Saved · still sending",
-            "vi": "Đã lưu · vẫn đang gửi",
-            "ja": "保存済み · 送信中",
-            "zh": "已保存 · 仍在发送",
-            "zh-Hant": "已儲存 · 仍在傳送",
+            "en": "Saved · awaiting delivery confirmation",
+            "vi": "Đã lưu · đang chờ xác nhận giao",
+            "ja": "保存済み · 配信確認待ち",
+            "zh": "已保存 · 等待送达确认",
+            "zh-Hant": "已儲存 · 等待送達確認",
         ],
         "la.needsAction": [
             "en": "Saved · not sent",

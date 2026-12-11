@@ -188,13 +188,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Saved · still sending"
+            "value": "Saved · awaiting delivery confirmation"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Đã lưu · vẫn đang gửi"
+            "value": "Đã lưu · đang chờ xác nhận giao"
           }
         }
       }
