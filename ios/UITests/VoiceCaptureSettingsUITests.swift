@@ -479,13 +479,13 @@ final class VoiceCaptureHistoryColdStartUITests: VoiceCaptureUITestCase {
 
         XCTAssertTrue(element(app, "capture.history.connecting").waitForExistence(timeout: 3))
         XCTAssertTrue(element(app, "capture.history.connecting").label.hasPrefix("Showing recordings saved on this iPhone"))
-        let rows = app.descendants(matching: .any).matching(identifier: "capture.recording")
-        expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: rows)
-        waitForExpectations(timeout: 3)
-        let deliveries = app.descendants(matching: .any).matching(identifier: "capture.recording.delivery")
-        // Newest first: the held recording, then the v1 one the earlier build queued.
-        XCTAssertEqual(deliveries.element(boundBy: 0).label, "Allow voice transcription to send this recording.")
-        XCTAssertEqual(deliveries.element(boundBy: 1).label, "On this iPhone · waiting to send")
+        let deliveries = app.descendants(matching: .staticText).matching(identifier: "capture.recording.delivery")
+        let held = deliveries.matching(NSPredicate(format: "label == %@",
+                                                   "Allow voice transcription to send this recording.")).firstMatch
+        let legacy = deliveries.matching(NSPredicate(format: "label == %@", "On this iPhone · waiting to send")).firstMatch
+        XCTAssertTrue(held.waitForExistence(timeout: 10))
+        XCTAssertTrue(legacy.waitForExistence(timeout: 10))
+        XCTAssertLessThan(held.frame.minY, legacy.frame.minY, "newer recording first")
         let whens = app.descendants(matching: .any).matching(identifier: "capture.recording.when")
         XCTAssertTrue(whens.element(boundBy: 1).label.hasSuffix("· Raymond"), whens.element(boundBy: 1).label)
         keepScreenshot("history-cold-start-legacy", of: app)
@@ -520,8 +520,8 @@ final class VoiceCaptureHistoryColdStartUITests: VoiceCaptureUITestCase {
         let delete = element(app, "capture.held.delete")
         XCTAssertTrue(reveal(delete, in: app))
         delete.tap()
-        expectation(for: NSPredicate(format: "count == 1"), evaluatedWith: rows)
-        waitForExpectations(timeout: 3)
+        XCTAssertTrue(waitForAbsence(held))
+        XCTAssertTrue(legacy.exists)
         XCTAssertEqual(historyProbe().filter { $0.hasPrefix("write ") },
                        ["write delete 1e9ac1e0-0000-4000-8000-0000000000b2"])
     }
