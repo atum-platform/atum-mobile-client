@@ -247,6 +247,15 @@ struct CaptureCopy {
     var recordingProcessingFailed: String { extra("recordings.processingFailed") }
     var recordingNeedsConfirmation: String { extra("recordings.needsConfirmation") }
 
+    // MARK: Recording history before delivery attaches (5 locales, pending copy lock)
+
+    var recordingsOpen: String { extra("recordings.open") }
+    var recordingsLocked: String { extra("recordings.locked") }
+    var recordingsConnecting: String { extra("recordings.connecting") }
+    var recordingsEmpty: String { extra("recordings.empty") }
+    var statusConnecting: String { extra("settings.statusConnecting") }
+    var statusUnavailable: String { extra("settings.statusUnavailable") }
+
     private func extra(_ suffix: String, _ arguments: KeyValuePairs<String, String> = [:]) -> String {
         CaptureOverlayExtraCopy.text(suffix, locale: design.locale, arguments: arguments)
     }
@@ -1333,6 +1342,48 @@ enum CaptureOverlayExtraCopy {
             "ja": "この録音を送信するには、AI機能をオンにしてください。",
             "zh": "开启 AI 功能以发送这条录音。",
             "zh-Hant": "開啟 AI 功能以傳送這則錄音。",
+        ],
+        "recordings.open": [
+            "en": "See recordings",
+            "vi": "Xem bản ghi",
+            "ja": "録音を見る",
+            "zh": "查看录音",
+            "zh-Hant": "查看錄音",
+        ],
+        "recordings.locked": [
+            "en": "Recordings can’t be shown right now. Unlock your iPhone and make sure you’re signed in to Atum, then try again.",
+            "vi": "Hiện chưa thể hiển thị bản ghi. Hãy mở khóa iPhone và đảm bảo bạn đã đăng nhập Atum, rồi thử lại.",
+            "ja": "現在、録音を表示できません。iPhoneのロックを解除し、Atumにログインしていることを確認してから、もう一度お試しください。",
+            "zh": "暂时无法显示录音。请解锁 iPhone 并确认已登录 Atum，然后重试。",
+            "zh-Hant": "暫時無法顯示錄音。請解鎖 iPhone 並確認已登入 Atum，然後再試一次。",
+        ],
+        "recordings.connecting": [
+            "en": "Showing recordings saved on this iPhone. Sending and setup continue once Atum finishes connecting.",
+            "vi": "Đang hiển thị các bản ghi lưu trên iPhone này. Việc gửi và thiết lập sẽ tiếp tục khi Atum kết nối xong.",
+            "ja": "このiPhoneに保存された録音を表示しています。Atumの接続が完了すると、送信と設定が再開されます。",
+            "zh": "正在显示保存在这台 iPhone 上的录音。Atum 连接完成后将继续发送和设置。",
+            "zh-Hant": "正在顯示儲存在這台 iPhone 上的錄音。Atum 連線完成後將繼續傳送和設定。",
+        ],
+        "recordings.empty": [
+            "en": "No recordings on this iPhone.",
+            "vi": "Không có bản ghi nào trên iPhone này.",
+            "ja": "このiPhoneに録音はありません。",
+            "zh": "这台 iPhone 上没有录音。",
+            "zh-Hant": "這台 iPhone 上沒有錄音。",
+        ],
+        "settings.statusConnecting": [
+            "en": "Connecting…",
+            "vi": "Đang kết nối…",
+            "ja": "接続中…",
+            "zh": "正在连接…",
+            "zh-Hant": "正在連線…",
+        ],
+        "settings.statusUnavailable": [
+            "en": "Unavailable",
+            "vi": "Không khả dụng",
+            "ja": "利用できません",
+            "zh": "不可用",
+            "zh-Hant": "無法使用",
         ],
     ]
 }

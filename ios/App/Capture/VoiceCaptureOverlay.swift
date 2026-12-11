@@ -457,6 +457,17 @@ struct VoiceCaptureOverlay: View {
                         }
                         .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
                         .accessibilityIdentifier("capture.overlay.retry")
+                        // Earlier recordings stay one tap away when this one never started.
+                        if let onOpenVoiceCaptureSettings {
+                            Button {
+                                onOpenVoiceCaptureSettings()
+                            } label: {
+                                Text(copy.recordingsOpen)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            }
+                            .buttonStyle(AtumKitButtonStyle(kind: .plain, height: .regular))
+                            .accessibilityIdentifier("capture.overlay.openRecordings")
+                        }
                     }
 
                     Button {
@@ -651,6 +662,10 @@ struct VoiceCaptureAttentionOverlay: View {
         var recordNow: (@MainActor () async -> Void)?
         var openSystemSettings: (@MainActor () -> Void)?
         var dismiss: @MainActor () -> Void
+        /// Settings › Voice capture, without recording, sending or granting
+        /// anything: the recordings stay reachable from every blocked state,
+        /// including a cold start before delivery attaches.
+        var openRecordings: (@MainActor () -> Void)? = nil
     }
 
     let design: LiveDesign
@@ -774,6 +789,16 @@ struct VoiceCaptureAttentionOverlay: View {
 
             case .signedOut, .roomUnavailable:
                 dismissButton(kind: .primary)
+            }
+            if let openRecordings = actions.openRecordings {
+                Button {
+                    openRecordings()
+                } label: {
+                    Text(copy.recordingsOpen)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                }
+                .buttonStyle(AtumKitButtonStyle(kind: .plain, height: .regular))
+                .accessibilityIdentifier("capture.attention.openRecordings")
             }
         }
     }

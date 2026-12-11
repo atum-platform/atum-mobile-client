@@ -397,6 +397,7 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         assertFullyInside(row, app.collectionViews.firstMatch)
     }
 
+
     // MARK: Helpers
 
     @MainActor
@@ -404,5 +405,162 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         let gone = NSPredicate(format: "exists == false")
         return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: element)],
                                 timeout: timeout) == .completed
+    }
+}
+
+/// Owner report on 1.0.17: "I can't find my recordings". The Voice capture
+/// row lived only inside Settings › Notifications and vanished whenever the
+/// owner-bound page did not exist yet, which is every cold start until the
+/// delivery session attaches. These walk that cold start on the scripted
+/// shell (`ScriptedCaptureHistoryShell`: the real tab bar hero, the
+/// recorder's blocked-state screen, the Settings sheet and the Voice capture
+/// page over a real `CaptureQueue` an earlier build left behind):
+/// - the recorder's own entry reaches the recordings without recording,
+///   sending or granting anything, and the read writes nothing to the store;
+/// - a v1 recording queued by the earlier build (older account generation,
+///   no target) is listed, another account's recording is not;
+/// - the Settings index carries Voice capture at the top level;
+/// - with no identifiable account the page says the recordings are
+///   unavailable and lists nothing.
+final class VoiceCaptureHistoryColdStartUITests: VoiceCaptureUITestCase {
+    private let probeFolder = TranscriptUITestCase.liveEvidence
+        .appendingPathComponent("probe/\(UUID().uuidString)", isDirectory: true)
+
+    @MainActor
+    private func launchShell(_ state: String) -> XCUIApplication {
+        launchCapture(state, extra: ["-AtumUITestProbeDir", probeFolder.path])
+    }
+
+    /// `capture-history.txt` without its timestamps.
+    private func historyProbe() -> [String] {
+        let url = probeFolder.appendingPathComponent("capture-history.txt")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n").compactMap { line in
+            line.split(separator: " ", maxSplits: 1).last.map(String.init)
+        }
+    }
+
+    @MainActor
+    private func hero(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(identifier: "phone.tab.voiceCapture").firstMatch
+    }
+
+    @MainActor
+    private func openRecordingsFromRecorder(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let hero = hero(app)
+        XCTAssertTrue(hero.waitForExistence(timeout: 15), "no voice hero", file: file, line: line)
+        hero.tap()
+        XCTAssertTrue(element(app, "capture.attention").waitForExistence(timeout: 3),
+                      "the recorder did not show its blocked state", file: file, line: line)
+        let open = element(app, "capture.attention.openRecordings")
+        XCTAssertTrue(open.waitForExistence(timeout: 2), "the recorder offers no way to the recordings",
+                      file: file, line: line)
+        XCTAssertEqual(open.label, "See recordings", file: file, line: line)
+        open.tap()
+        XCTAssertTrue(element(app, "capture.settings").waitForExistence(timeout: 5),
+                      "See recordings did not open Voice capture", file: file, line: line)
+    }
+
+    @MainActor
+    func testColdStartRecorderEntryListsTheLegacyRecordingWithoutWriting() {
+        let app = launchShell("history-legacy")
+        openRecordingsFromRecorder(app)
+
+        XCTAssertTrue(element(app, "capture.history.connecting").waitForExistence(timeout: 3))
+        XCTAssertTrue(element(app, "capture.history.connecting").label.hasPrefix("Showing recordings saved on this iPhone"))
+        let rows = app.descendants(matching: .any).matching(identifier: "capture.recording")
+        expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: rows)
+        waitForExpectations(timeout: 3)
+        let deliveries = app.descendants(matching: .any).matching(identifier: "capture.recording.delivery")
+        // Newest first: the held recording, then the v1 one the earlier build queued.
+        XCTAssertEqual(deliveries.element(boundBy: 0).label, "Allow voice transcription to send this recording.")
+        XCTAssertEqual(deliveries.element(boundBy: 1).label, "On this iPhone · waiting to send")
+        let whens = app.descendants(matching: .any).matching(identifier: "capture.recording.when")
+        XCTAssertTrue(whens.element(boundBy: 1).label.hasSuffix("· Raymond"), whens.element(boundBy: 1).label)
+        keepScreenshot("history-cold-start-legacy", of: app)
+
+        // Recovery stays (Share, Delete); nothing that records, sends or consents.
+        XCTAssertTrue(element(app, "capture.held.share").exists)
+        XCTAssertTrue(element(app, "capture.held.delete").exists)
+        for absent in ["capture.held.allowTranscription", "capture.setup.microphone", "capture.setup.consent.allow",
+                       "capture.status.tryNow", "capture.status.openChat", "capture.liveActivities.off"] {
+            XCTAssertFalse(element(app, absent).exists, "\(absent) is offered before delivery attaches")
+        }
+        let waiting = element(app, "capture.status.waiting")
+        XCTAssertTrue(reveal(waiting, in: app))
+        XCTAssertEqual(waiting.label, "1 waiting to send")
+
+        // Opening and reading wrote nothing: every read saw the store as seeded.
+        let reads = historyProbe().filter { $0.hasPrefix("read ") }
+        XCTAssertGreaterThanOrEqual(reads.count, 2, "\(historyProbe())")
+        XCTAssertTrue(reads.allSatisfy { $0.hasPrefix("read access=historyOnly rows=2 held=1 ") }, "\(reads)")
+        let stores = Set(reads.compactMap { $0.components(separatedBy: "store=").last })
+        XCTAssertEqual(stores.count, 1, "the store changed while the history was read: \(reads)")
+        XCTAssertFalse(historyProbe().contains { $0.hasPrefix("write ") }, "\(historyProbe())")
+
+        // Back on Notifications the row is there, and says what waits on the owner.
+        app.navigationBars.buttons.firstMatch.tap()
+        let row = element(app, "account.settings.voiceCapture")
+        XCTAssertTrue(row.waitForExistence(timeout: 3), "the Notifications row disappeared")
+        XCTAssertEqual(row.label, "Voice capture, Action needed · 1")
+
+        // The existing recovery control still works when the owner asks for it.
+        row.tap()
+        let delete = element(app, "capture.held.delete")
+        XCTAssertTrue(reveal(delete, in: app))
+        delete.tap()
+        expectation(for: NSPredicate(format: "count == 1"), evaluatedWith: rows)
+        waitForExpectations(timeout: 3)
+        XCTAssertEqual(historyProbe().filter { $0.hasPrefix("write ") },
+                       ["write delete 1e9ac1e0-0000-4000-8000-0000000000b2"])
+    }
+
+    @MainActor
+    func testSettingsIndexOpensVoiceCaptureAtTopLevel() {
+        let app = launchShell("history-legacy")
+        let settings = element(app, "capture.history.home.settings")
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        let row = element(app, "account.settings.index.voiceCapture")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the Settings index has no Voice capture row")
+        XCTAssertEqual(row.label, "Voice capture, Action needed · 1")
+        XCTAssertTrue(element(app, "account.settings.index.notifications").exists)
+        XCTAssertLessThan(element(app, "account.settings.index.notifications").frame.minY, row.frame.minY,
+                          "Voice capture sits right after Notifications")
+        row.tap()
+        XCTAssertTrue(element(app, "capture.settings").waitForExistence(timeout: 3))
+        let rows = app.descendants(matching: .any).matching(identifier: "capture.recording")
+        expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: rows)
+        waitForExpectations(timeout: 3)
+        XCTAssertFalse(historyProbe().contains { $0.hasPrefix("write ") }, "\(historyProbe())")
+    }
+
+    @MainActor
+    func testUnidentifiedAccountShowsUnavailableAndListsNothing() {
+        let app = launchShell("history-locked")
+        openRecordingsFromRecorder(app)
+        let locked = element(app, "capture.history.locked")
+        XCTAssertTrue(locked.waitForExistence(timeout: 3), "no locked explanation")
+        XCTAssertEqual(locked.label, "Recordings can’t be shown right now. Unlock your iPhone and make sure"
+                       + " you’re signed in to Atum, then try again.")
+        XCTAssertFalse(element(app, "capture.recording").exists, "a locked page listed a recording")
+        XCTAssertFalse(element(app, "capture.history.connecting").exists)
+        XCTAssertFalse(element(app, "capture.held").exists)
+        XCTAssertFalse(element(app, "capture.setup.microphone").exists)
+        keepScreenshot("history-cold-start-locked", of: app)
+
+        app.navigationBars.buttons.firstMatch.tap()
+        let row = element(app, "account.settings.voiceCapture")
+        XCTAssertTrue(row.waitForExistence(timeout: 3), "the Notifications row disappeared while locked")
+        XCTAssertEqual(row.label, "Voice capture, Unavailable")
+        app.navigationBars.buttons.firstMatch.tap()
+        let index = element(app, "account.settings.index.voiceCapture")
+        XCTAssertTrue(index.waitForExistence(timeout: 3), "the Settings index lost Voice capture while locked")
+        XCTAssertEqual(index.label, "Voice capture, Unavailable")
+
+        let reads = historyProbe().filter { $0.hasPrefix("read ") }
+        XCTAssertFalse(reads.isEmpty)
+        XCTAssertTrue(reads.allSatisfy { $0.hasPrefix("read access=locked rows=0 held=0 ") }, "\(reads)")
+        XCTAssertFalse(historyProbe().contains { $0.hasPrefix("write ") }, "\(historyProbe())")
     }
 }

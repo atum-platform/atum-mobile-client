@@ -384,6 +384,93 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@a:test", assistantUserID: "@atum:test", defaults: defaults))
     }
 
+    // MARK: History before delivery attaches (1.0.17 "can't find recordings")
+
+    func testHistoryListsAPreUpdateV1RecordingWithoutWritingAnything() throws {
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        // A v1 manifest, as an earlier build wrote it: `deviceID`, no target,
+        // and an older generation of the same account.
+        let legacy = try enqueue(UUID(), in: queue)
+        let meta = try queue.files(id: legacy, owner: owner).directory.appendingPathComponent("meta.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: meta)) as? [String: Any])
+        json["v"] = 1
+        json["deviceID"] = json.removeValue(forKey: "startDeviceId")
+        json["generation"] = UUID().uuidString
+        json.removeValue(forKey: "targetAssistantUserID")
+        json.removeValue(forKey: "targetRoomID")
+        try JSONSerialization.data(withJSONObject: json).write(to: meta)
+        let held = try enqueue(UUID(), in: queue)
+        try queue.updateDelivery(id: held, owner: owner) {
+            $0.state = .uploading
+            $0.lastError = "transcriptionConsentRequired"
+        }
+        let interrupted = try enqueue(UUID(), in: queue)
+        try queue.updateDelivery(id: interrupted, owner: owner) { $0.state = .uploading }
+        let stranger = CaptureQueue.Owner(account: ShareAccount(userID: "@stranger:test", generation: UUID()),
+                                          deviceID: "TEST-DEVICE")
+        _ = try queue.begin(id: UUID(), owner: stranger, recordedAt: start, timeZone: .gmt, source: .control)
+        let before = try snapshot(root)
+
+        let state = VoiceCaptureSettingsState.history(owner: owner, queue: queue, protectedDataAvailable: true,
+                                                      primaryAssistantUserID: "@raymond:test")
+        XCTAssertEqual(state.access, .historyOnly)
+        let rows = Dictionary(uniqueKeysWithValues: state.recordings.map { ($0.id, $0) })
+        XCTAssertEqual(Set(rows.keys), [legacy, held, interrupted], "another account's recording was listed")
+        XCTAssertEqual(rows[legacy]?.delivery, .onPhone)
+        XCTAssertEqual(rows[legacy]?.assistantUserID, "@raymond:test")
+        XCTAssertEqual(rows[held]?.delivery, .held(.transcriptionConsentRequired))
+        XCTAssertEqual(rows[interrupted]?.delivery, .onPhone, "nothing is sending while delivery is detached")
+        XCTAssertEqual(state.held.map(\.id), [held])
+        XCTAssertNotNil(state.held.first?.file, "a held recording stays shareable")
+        XCTAssertEqual(state.waiting, 2)
+        XCTAssertEqual(state.summary, .needsAction(1))
+        XCTAssertEqual(try snapshot(root), before, "reading the history wrote to the store")
+    }
+
+    func testHistoryIsLockedWithoutAnOwnerOrReadableProtectedData() throws {
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        _ = try enqueue(UUID(), in: queue)
+        for state in [
+            VoiceCaptureSettingsState.history(owner: nil, queue: queue, protectedDataAvailable: true),
+            VoiceCaptureSettingsState.history(owner: owner, queue: queue, protectedDataAvailable: false),
+            VoiceCaptureSettingsState.history(owner: owner, queue: nil, protectedDataAvailable: true),
+        ] {
+            XCTAssertEqual(state, .locked)
+            XCTAssertTrue(state.recordings.isEmpty)
+            XCTAssertEqual(state.summary, .unavailable)
+        }
+        let empty = VoiceCaptureSettingsState.history(owner: owner, queue: CaptureQueue(root: captureTestDirectory()),
+                                                      protectedDataAvailable: true)
+        XCTAssertEqual(empty.access, .historyOnly)
+        XCTAssertEqual(empty.summary, .connecting)
+    }
+
+    func testReadOnlyOperationsRefuseEverySetupAndSendRoute() async {
+        let model = VoiceCaptureSettingsModel(state: .locked, operations: .readOnly(refresh: { .locked }))
+        await model.allowRouting()
+        XCTAssertTrue(model.lastActionFailed)
+        await model.createRoom()
+        XCTAssertTrue(model.lastActionFailed)
+        await model.allowHeldTranscription(UUID())
+        XCTAssertTrue(model.lastActionFailed)
+        XCTAssertEqual(model.summary, .unavailable)
+    }
+
+    /// Every file under `root`, path and bytes.
+    private func snapshot(_ root: URL) throws -> [String: Data] {
+        var files: [String: Data] = [:]
+        let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey])
+        while let url = enumerator?.nextObject() as? URL {
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+            files[url.path] = try Data(contentsOf: url)
+        }
+        return files
+    }
+
     private func enqueue(_ id: UUID, in queue: CaptureQueue) throws -> UUID {
         let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control)
         try Data([1]).write(to: caf)

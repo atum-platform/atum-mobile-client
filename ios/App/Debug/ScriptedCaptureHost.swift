@@ -1,5 +1,7 @@
 #if DEBUG
 import AtumChat
+import AtumNativeAPI
+import CryptoKit
 import Foundation
 import Observation
 import SwiftUI
@@ -44,6 +46,14 @@ enum ScriptedCaptureState: String, CaseIterable, Sendable {
     case attentionNeedsSetup = "attention-needs-setup"
     case attentionLiveActivitiesOff = "attention-la-off"
     case attentionRoomUnavailable = "attention-room-unavailable"
+    /// Cold start after an update, before delivery attaches
+    /// (`ScriptedCaptureHistoryShell`): the owner is known and the store holds
+    /// a recording an earlier build queued.
+    case historyLegacy = "history-legacy"
+    /// The same cold start when Atum can't tell which account is current.
+    case historyLocked = "history-locked"
+
+    var isHistoryShell: Bool { self == .historyLegacy || self == .historyLocked }
 }
 
 @MainActor
@@ -161,7 +171,8 @@ final class ScriptedCaptureWorld {
         case .liveActivitiesOff:
             state.liveActivitiesEnabled = false
         case .ready, .recording, .overlayStarting, .overlaySaving,
-             .overlayFailedKept, .overlayFailedStart, .overlayMicBusy:
+             .overlayFailedKept, .overlayFailedStart, .overlayMicBusy,
+             .historyLegacy, .historyLocked:
             break
         case .attentionMicPrompt:
             state.microphone = .undetermined
@@ -319,6 +330,14 @@ struct ScriptedCaptureHost: View {
     }
 
     var body: some View {
+        if ScriptedCaptureLaunch.state.isHistoryShell {
+            ScriptedCaptureHistoryShell(design: design, locked: ScriptedCaptureLaunch.state == .historyLocked)
+        } else {
+            settingsHost
+        }
+    }
+
+    private var settingsHost: some View {
         NavigationStack(path: $path) {
             ScriptedCaptureIndex(design: design, summary: model.summary) { path.append("voiceCapture") }
                 .navigationDestination(for: String.self) { _ in
@@ -367,6 +386,10 @@ struct ScriptedCaptureHost: View {
                             },
                             dismiss: {
                                 world.attention = nil
+                            },
+                            openRecordings: {
+                                world.attention = nil
+                                path = ["voiceCapture"]
                             }
                         )
                     )
@@ -427,6 +450,215 @@ private struct ScriptedCaptureIndex: View {
         .background(AtumVisualSystem(design: design).color(.ground, scheme: scheme).ignoresSafeArea())
         .phoneScreenName(design.text("desktop.atum.settings.notifications"))
         .accessibilityIdentifier("capture.scripted.index")
+    }
+}
+
+/// `-AtumScriptedCaptureState history-legacy | history-locked`: the first
+/// launch after an update, before the delivery session attaches. The live
+/// shell's own pieces (the tab bar's voice hero, the recorder's blocked-state
+/// screen, the Settings sheet's index and Notifications page, and the Voice
+/// capture page) over a real `CaptureQueue` in a scratch folder. The folder
+/// holds what an earlier build left behind: a v1 manifest queued under an
+/// older account generation and device, a recording held for transcription
+/// consent, and another account's recording that must never be listed. The
+/// page reads it through `VoiceCaptureSettingsState.history`, the function
+/// the live app uses before delivery attaches.
+///
+/// `capture-history.txt` (with `-AtumUITestProbeDir`) gets a line per read
+/// with a digest of every file in the store, so a test proves that opening
+/// and reading the history wrote nothing, and a line for anything that would
+/// write (a setup tap, a Delete). Nothing here signs in, records or sends.
+@MainActor
+private struct ScriptedCaptureHistoryShell: View {
+    static let ownerID = "@scripted:atum.test"
+    static let otherAccountID = "@someone-else:atum.test"
+    static let generation = UUID(uuidString: "5c0ffee0-1d2e-4f3a-8b4c-5d6e7f8091a2")!
+    static let earlierGeneration = UUID(uuidString: "0e1de000-0000-4000-8000-000000000001")!
+    static let legacyID = UUID(uuidString: "1e9ac1e0-0000-4000-8000-0000000000a1")!
+    static let heldID = UUID(uuidString: "1e9ac1e0-0000-4000-8000-0000000000b2")!
+    static let otherAccountRecordingID = UUID(uuidString: "1e9ac1e0-0000-4000-8000-0000000000c3")!
+    static let probe = "capture-history.txt"
+
+    let design: LiveDesign
+    private let locked: Bool
+    @State private var router = Router()
+    @State private var attention: CaptureController.Attention?
+    @State private var setupRequests: UInt64 = 0
+    @Environment(\.colorScheme) private var scheme
+
+    init(design: LiveDesign, locked: Bool) {
+        self.design = design
+        self.locked = locked
+    }
+
+    private var model: VoiceCaptureSettingsModel { Self.model }
+
+    /// Seeded and built once per launch, so a re-created shell never seeds
+    /// the store again (or undoes a Delete).
+    private static let model: VoiceCaptureSettingsModel = {
+        let root = ScriptedCaptureHistoryShell.seed()
+        let queue = CaptureQueue(root: root)
+        let account = ShareAccount(userID: ScriptedCaptureHistoryShell.ownerID,
+                                   generation: ScriptedCaptureHistoryShell.generation)
+        let owner = ScriptedCaptureLaunch.state == .historyLocked
+            ? nil : CaptureQueue.Owner(account: account, deviceID: "SCRIPTEDPHONE")
+        let raymond = VoiceCaptureSettingsState.Agent(userID: ScriptedCaptureWorld.raymond, name: "Raymond", aliases: [])
+        let read: @MainActor () -> VoiceCaptureSettingsState = {
+            let state = VoiceCaptureSettingsState.history(owner: owner, queue: queue, protectedDataAvailable: true,
+                                                          agents: [raymond],
+                                                          primaryAssistantUserID: ScriptedCaptureWorld.raymond)
+            UITestProbe.append("read access=\(state.access) rows=\(state.recordings.count) held=\(state.held.count)"
+                               + " store=\(ScriptedCaptureHistoryShell.digest(root))", to: ScriptedCaptureHistoryShell.probe)
+            return state
+        }
+        return VoiceCaptureSettingsModel(state: read(), operations: .readOnly(
+            refresh: read,
+            deleteHeld: { id in
+                UITestProbe.append("write delete \(id.uuidString.lowercased())", to: ScriptedCaptureHistoryShell.probe)
+                guard let owner, let item = try queue.items(accountUserID: owner.account.userID)
+                    .first(where: { $0.id == id }) else { throw CaptureQueue.Failure.accountChanged }
+                try queue.deleteHeld(id: id, owner: item.owner)
+            }))
+    }()
+
+    var body: some View {
+        ZStack {
+            RootTabs(router: router, design: design, availability: PhoneTabAvailability(),
+                     teamSpaceGate: .hidden,
+                     onVoiceCapture: {
+                         // Before delivery attaches the recorder cannot start:
+                         // setup is unknown with an owner, signed out without one.
+                         attention = CaptureController.Attention(reason: locked ? .signedOut : .needsSetup,
+                                                                 source: .inApp)
+                     }) {
+                home
+            } drive: {
+                PhoneComingSoonView(design: design, tab: .drive)
+            } store: {
+                Color.clear
+            } teamSpace: {
+                EmptyView()
+            } account: {
+                settings
+            }
+            if let attention {
+                VoiceCaptureAttentionOverlay(
+                    design: design,
+                    attention: attention,
+                    actions: .init(
+                        completeSetup: {
+                            UITestProbe.append("write setup", to: Self.probe)
+                            return false
+                        },
+                        dismiss: { self.attention = nil },
+                        openRecordings: {
+                            self.attention = nil
+                            // The live path: `LiveAppModel.openVoiceCaptureSettings`
+                            // bumps a request the root hands to the router.
+                            setupRequests &+= 1
+                            router.presentCaptureSetup(request: setupRequests)
+                        }
+                    )
+                )
+            }
+        }
+        .environment(\.voiceCaptureSettings, model)
+        .foregroundStyle(design.color("ink", scheme: scheme))
+        .tint(design.color("ink", scheme: scheme))
+        .onAppear { router.setTeamSpaceHidden(true) }
+    }
+
+    /// Home's account face stands in as the way into the Settings index.
+    private var home: some View {
+        VStack {
+            Button(design.text("desktop.atum.settings.title")) { router.presentAccount() }
+                .accessibilityIdentifier("capture.history.home.settings")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(design.color("ground", scheme: scheme).ignoresSafeArea())
+        .accessibilityIdentifier("capture.history.home")
+    }
+
+    private var settings: some View {
+        AccountScreen(
+            design: design,
+            presentation: AccountPresentation(
+                matrixUserID: Self.ownerID, displayName: nil, offersHistoryRecovery: false,
+                holdsRecoveryKey: false, recoveryKeySavedOnThisPhone: false, signOutInProgress: false,
+                signOutFailureToken: 0, version: ""),
+            actions: AccountActions(
+                readNotificationState: { .off },
+                requestNotifications: { .off },
+                openNotificationSettings: {},
+                openAppSettings: {},
+                loadRecoveryKey: { .unavailable },
+                markRecoveryKeySaved: {},
+                restoreMessages: { _ in .failed },
+                signOut: { _, _ in .failed },
+                openWebPage: { _ in }),
+            route: router.settingsRoute,
+            routeGeneration: router.settingsRouteGeneration,
+            teamSpace: .hidden)
+    }
+
+    // MARK: The store an earlier build left
+
+    private static func seed() -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("scripted-capture-history", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        let root = folder.appendingPathComponent("CaptureQueue", isDirectory: true)
+        let recordedAt = Date(timeIntervalSince1970: 1_796_000_000)
+        // v1, as builds before per-recording status wrote it: `deviceID`, no
+        // target, an older generation of the same account.
+        write(id: legacyID, root: root, manifest: [
+            "v": 1, "id": legacyID.uuidString, "userID": ownerID,
+            "generation": earlierGeneration.uuidString, "deviceID": "OLDPHONE",
+            "recordedAt": recordedAt.timeIntervalSinceReferenceDate, "tz": "Asia/Ho_Chi_Minh",
+            "source": "action_button", "state": "queued", "attempts": 0,
+            "receiptPosted": false, "recovered": false,
+        ])
+        write(id: heldID, root: root, manifest: [
+            "v": 2, "id": heldID.uuidString, "userID": ownerID,
+            "generation": generation.uuidString, "startDeviceId": "SCRIPTEDPHONE",
+            "recordedAt": recordedAt.addingTimeInterval(3_600).timeIntervalSinceReferenceDate,
+            "tz": "Asia/Ho_Chi_Minh", "source": "in_app", "state": "queued", "attempts": 1,
+            "lastError": "transcriptionConsentRequired", "receiptPosted": false, "recovered": false,
+            "targetAssistantUserID": ScriptedCaptureWorld.raymond, "targetRoomID": "!raymond:atum.test",
+        ])
+        write(id: otherAccountRecordingID, root: root, manifest: [
+            "v": 2, "id": otherAccountRecordingID.uuidString, "userID": otherAccountID,
+            "generation": generation.uuidString, "startDeviceId": "SCRIPTEDPHONE",
+            "recordedAt": recordedAt.addingTimeInterval(7_200).timeIntervalSinceReferenceDate,
+            "tz": "Asia/Ho_Chi_Minh", "source": "in_app", "state": "queued", "attempts": 0,
+            "receiptPosted": false, "recovered": false,
+        ])
+        return root
+    }
+
+    private static func write(id: UUID, root: URL, manifest: [String: Any]) {
+        let directory = root.appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if let data = try? JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys]) {
+            try? data.write(to: directory.appendingPathComponent("meta.json"))
+        }
+        try? Data("OggS scripted".utf8).write(to: directory.appendingPathComponent("capture.ogg"))
+    }
+
+    /// Every file in the store, path and bytes, as one short digest.
+    private static func digest(_ root: URL) -> String {
+        let base = root.deletingLastPathComponent().path
+        var hasher = SHA256()
+        let files = (FileManager.default.enumerator(at: root.deletingLastPathComponent(),
+                                                    includingPropertiesForKeys: [.isRegularFileKey])?
+            .compactMap { $0 as? URL } ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+            .sorted { $0.path < $1.path }
+        for file in files {
+            hasher.update(data: Data(file.path.replacingOccurrences(of: base, with: "").utf8))
+            hasher.update(data: (try? Data(contentsOf: file)) ?? Data())
+        }
+        return hasher.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 }
 #endif

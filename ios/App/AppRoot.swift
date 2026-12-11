@@ -940,7 +940,9 @@ struct AppRoot: View {
             .environment(\.atumAIProviderConsentAllowed,
                          AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent))
             .environment(\.atumAllowAIProviderConsent, { model.setAIProviderConsent(.allowed) })
-            .environment(\.voiceCaptureSettings, model.voiceCaptureSettings)
+            // Never nil while signed in: before delivery attaches it reads the
+            // owner's recordings from this iPhone, or says they are locked.
+            .environment(\.voiceCaptureSettings, model.voiceCaptureHistory)
             .focusEffectDisabled()
     }
 
@@ -2600,6 +2602,11 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                             dismiss: {
                                 request.controller.dismissAttention()
                                 onDismissAttention()
+                            },
+                            openRecordings: {
+                                request.controller.dismissAttention()
+                                onDismissAttention()
+                                request.onOpenVoiceCaptureSettings()
                             }
                         )
                     )

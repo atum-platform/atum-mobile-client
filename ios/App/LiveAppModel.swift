@@ -10871,7 +10871,60 @@ final class LiveAppModel {
 
     func openVoiceCaptureSettings() {
         captureSetupRequest &+= 1
-        Task { await voiceCaptureSettings?.refresh() }
+        Task { await voiceCaptureHistory.refresh() }
+    }
+
+    /// Settings › Voice capture as every entry opens it: the owner-bound page
+    /// once delivery has attached, and before that a read-only page that lists
+    /// the current owner's recordings from this iPhone (or says they are
+    /// locked). It is never nil, so the Settings rows never disappear.
+    var voiceCaptureHistory: VoiceCaptureSettingsModel {
+        voiceCaptureSettings ?? captureHistoryFallback
+    }
+
+    @ObservationIgnored private lazy var captureHistoryFallback: VoiceCaptureSettingsModel = VoiceCaptureSettingsModel(
+        state: captureHistoryState(),
+        operations: .readOnly(
+            refresh: { [weak self] in self?.captureHistoryState() ?? .locked },
+            deleteHeld: { [weak self] id in
+                // The owner as of this tap: a recording of any other account
+                // is never found, so never deleted.
+                guard let self, let owner = self.currentCaptureOwner, let queue = self.captureQueue,
+                      let item = try queue.items(accountUserID: owner.account.userID).first(where: { $0.id == id }) else {
+                    throw CaptureQueue.Failure.accountChanged
+                }
+                try queue.deleteHeld(id: id, owner: item.owner)
+            },
+            openSystemSettings: {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+        )
+    )
+
+    /// The current owner's recordings, read-only, whether or not delivery
+    /// has attached; `.locked` without an owner or readable protected data.
+    private func captureHistoryState() -> VoiceCaptureSettingsState {
+        guard let owner = currentCaptureOwner else { return .locked }
+        return captureHistoryState(owner: owner)
+    }
+
+    private func captureHistoryState(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsState {
+        // Names only: the live roster, else the cached primary assistant. Nothing is written back.
+        var destinations = captureDestinations
+        if destinations.isEmpty,
+           let cached = CapturePrimaryAssistantCache.load(generation: owner.account.generation,
+                                                          defaults: captureDefaults) {
+            destinations = [cached]
+        }
+        return VoiceCaptureSettingsState.history(
+            owner: owner,
+            queue: captureQueue,
+            protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable,
+            agents: destinations.map {
+                VoiceCaptureSettingsState.Agent(userID: $0.assistantUserID, name: $0.name, aliases: [])
+            },
+            primaryAssistantUserID: destinations.first?.assistantUserID
+        )
     }
 
     func startVoiceCaptureFromHero() async {
@@ -11265,9 +11318,10 @@ final class LiveAppModel {
     }
 
     private func captureSettingsState(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsState {
-        guard currentCaptureOwner == owner, let queue = captureQueue, captureSession != nil else {
-            return .init(signedIn: false)
-        }
+        // Another account (or none) is current: this page shows nothing of `owner`'s.
+        guard currentCaptureOwner == owner, let queue = captureQueue else { return .locked }
+        // Delivery detached (relaunch, reconnect): keep listing the recordings, read-only.
+        guard captureSession != nil else { return captureHistoryState(owner: owner) }
         syncPrimaryCaptureDestinationCache()
         let userID = owner.account.userID
         let items = (try? queue.items(accountUserID: userID)) ?? []

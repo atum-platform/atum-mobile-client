@@ -80,6 +80,10 @@ struct AccountSettingsDetail: View {
     @State private var showsPhoneApprovals = false
     @Environment(\.voiceCaptureSettings) private var voiceCapture
     @State private var showsVoiceCapture = false
+    /// A host with no capture store still draws the row; its page says the
+    /// recordings are unavailable rather than disappearing.
+    @State private var unavailableVoiceCapture = VoiceCaptureSettingsModel.unavailable()
+    private var voiceCaptureModel: VoiceCaptureSettingsModel { voiceCapture ?? unavailableVoiceCapture }
     @State private var connectionsModel = AccountConnectionsModel()
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -98,13 +102,13 @@ struct AccountSettingsDetail: View {
         ScrollViewReader { proxy in
             page.task(id: callbacks.focusRow) { await scrollToFocusRow(proxy) }
                 .onChange(of: callbacks.focusRow, initial: true) { _, row in
-                    if row == .voiceCapture, voiceCapture != nil { showsVoiceCapture = true }
+                    if row == .voiceCapture { showsVoiceCapture = true }
                 }
                 .navigationDestination(isPresented: $showsVoiceCapture) {
-                    if let voiceCapture { VoiceCaptureSettingsPage(design: design, model: voiceCapture) }
+                    VoiceCaptureSettingsPage(design: design, model: voiceCaptureModel)
                 }
                 .task {
-                    if section == .notifications { await voiceCapture?.refresh() }
+                    if section == .notifications { await voiceCaptureModel.refresh() }
                 }
         }
     }
@@ -953,12 +957,10 @@ struct AccountSettingsDetail: View {
                         indicator: .external,
                         identifier: "account.settings.notifications.permission",
                         action: callbacks.notificationTapped)
-            if let voiceCapture {
-                VoiceCaptureSettingsRow(design: design, summary: voiceCapture.summary) {
-                    showsVoiceCapture = true
-                }
-                .id(AccountSettingsRow.voiceCapture)
+            VoiceCaptureSettingsRow(design: design, summary: voiceCaptureModel.summary) {
+                showsVoiceCapture = true
             }
+            .id(AccountSettingsRow.voiceCapture)
         } header: {
             Text(copy("src.matrix.settings-copy.copy.notifications"))
         } footer: {
