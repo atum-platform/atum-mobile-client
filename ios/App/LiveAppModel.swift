@@ -7573,6 +7573,14 @@ final class LiveAppModel {
         matrix.onInitialSyncCompleted = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
             self.captureSyncObserved(matrix)
+            // Once per Matrix session (sign-in or launch), after the first
+            // sync: the account's silent rule for the chips signal. Off the
+            // main actor and best effort; a failure retries next session.
+            let client = matrix.runtime.client
+            Task.detached(priority: .utility) {
+                let outcome = await ChatChipsPushRuleSetup.ensure(client: client)
+                await MainActor.run { LiveFlowLog.push(.chipsRule, outcome: outcome.rawValue) }
+            }
             Task { @MainActor [weak self, weak matrix] in
                 await self?.refreshAppShortcuts()
                 await self?.refreshFirstRunMarker()

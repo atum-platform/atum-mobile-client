@@ -305,7 +305,7 @@ final class AppBotChatChipsTests: XCTestCase {
     func testChipsSourcesNameNoApp() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let files = ["Sources/AtumNativeAPI/AppBotChatChips.swift", "Sources/AtumNativeAPI/AppBotChatChipsCache.swift",
-                     "App/Chat/Views/AppBotChatChipsStrip.swift"]
+                     "Sources/AtumNativeAPI/AppBotChatChipsPushRule.swift", "App/Chat/Views/AppBotChatChipsStrip.swift"]
         let names = ["moon", "andy", "skinexa", "atum-moon", "hermes"]
         for file in files {
             let text = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8).lowercased()

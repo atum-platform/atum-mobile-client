@@ -395,3 +395,60 @@ Sol R2 on `e0b878a6`: one P1. A signal heard during a slow opening GET started a
 Fix (`AppBotChatChips.swift`): the controller keeps `signalInFlight[scope]`, the highest signal revision whose read is scheduled or in flight. `noteSignal` ignores a revision at or below it. The entry clears when that read finishes or fails (a `scheduleRefresh` completion), so a later replay can retry after a failure. It is also dropped with the room's state.
 
 Test: `testReplayingAnInFlightSignalDoesNotStartASecondRead`. `swift test --filter AppBotChatChips` passes 55 tests with 0 failures.
+
+## Silent push rule for the chips signal (Platform request, 2026-12-11)
+
+**Why.** A room set to "All messages" has a per-room rule that notifies on
+every event type, so `io.atum.chat_chips` would notify there. The fix is one
+account-wide `override` rule, which outranks room rules. Desktop installs the
+same rule, and whichever client is first wins.
+
+- **Rule.** Kind `override`, rule_id `atum.chat_chips` (no leading dot:
+  `.`-prefixed IDs are server defaults), conditions
+  `[{"kind":"event_match","key":"type","pattern":"io.atum.chat_chips"}]`,
+  actions `[]`.
+- **Adopted, not built.** The pinned FFI
+  (`atum-matrix-rust-components-swift@b76612d8`, `matrix_sdk_ffi.swift`)
+  exposes `NotificationSettings.getRawPushRules()` and
+  `setCustomPushRule(ruleId:ruleKind:actions:conditions:)`.
+  - Upstream (`97a1589b`), `bindings/matrix-sdk-ffi/src/notification_settings.rs:754`
+    calls `create_custom_conditional_push_rule`
+    (`crates/matrix-sdk/src/notification_settings/mod.rs:279`).
+  - That calls `RuleCommands.insert_custom_rule`, which issues
+    `Command::SetCustomPushRule`, a server `PUT
+    /pushrules/global/override/atum.chat_chips`, and then updates the SDK's
+    local rule set.
+  - `getRawPushRules` returns the `m.push_rules` account data (line 801).
+  - No raw HTTP path was needed.
+- **Package** (`ios/Sources/AtumNativeAPI/AppBotChatChipsPushRule.swift`):
+  `AppBotChatChipsPushRule` holds the shape and `requestBody()`, plus the
+  read-first decision `decision(rawPushRules:)`:
+  - `install` when the rule is missing, unreadable, or has other content
+    (the PUT replaces it);
+  - `upToDate` when the content matches, accepting `["dont_notify"]` as the
+    older spelling of `[]`;
+  - `disabled` when the content matches but someone disabled it. It is left
+    as is: a PUT cannot re-enable it, and the person may have chosen it.
+- **App.** `ChatChipsPushRuleSetup.ensure(client:)` is in
+  `ios/App/Push/RoomNotificationController.swift`, next to the app's other
+  `getNotificationSettings()` use.
+  - It reads, decides, and writes only on `install`, then returns an outcome:
+    `installed`, `up_to_date`, `disabled`, `read_failed` or `write_failed`.
+  - It is hooked in `LiveAppModel`'s `matrix.onInitialSyncCompleted`, which
+    fires once per Matrix session (sign-in or launch) after the first sync.
+  - It runs in `Task.detached(priority: .utility)` and logs through
+    `LiveFlowLog.push(.chipsRule, …)` on the main actor. The new `PushStage`
+    case is `chips_rule`.
+  - It never throws to the caller and never blocks sign-in. A failure is
+    logged and retried at the next session.
+- **Tests.** `AppBotChatChipsPushRuleTests` (4 tests) cover the rule shape and
+  exact body, missing or unreadable rules, a matching rule (also
+  `dont_notify`, a bare rule set, disabled), and different content under the
+  same ID. `testChipsSourcesNameNoApp` also scans the new file.
+
+| Check | Result |
+| --- | --- |
+| `swift build --build-tests` | pass |
+| `swift test --filter AppBotChatChips` | 59 tests, 0 failures |
+| `swift test` (all six package suites) | all passed |
+| App target (`RoomNotificationController.swift`, `LiveAppModel.swift`, `LiveAuthDiagnostics.swift`) | **not compiled here**; Mac mini build required |

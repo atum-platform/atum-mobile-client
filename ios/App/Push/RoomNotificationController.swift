@@ -214,3 +214,39 @@ private extension ChatNotificationMode {
         }
     }
 }
+
+/// Bot API 1.3 chips signal: the account-wide `override` rule that keeps
+/// `io.atum.chat_chips` silent even in a room set to "All messages"
+/// (`AppBotChatChipsPushRule`). Adopts the SDK's own push-rule API
+/// (`NotificationSettings.getRawPushRules` / `setCustomPushRule`, which PUTs
+/// `/pushrules/global/override/atum.chat_chips`); no raw HTTP. Read first,
+/// write only when missing or different. Best effort, off the main actor:
+/// a failure is logged and tried again at the next session (sign-in or
+/// launch); it never blocks sign-in.
+enum ChatChipsPushRuleSetup {
+    enum Outcome: String, Sendable {
+        case installed, upToDate = "up_to_date", disabled, readFailed = "read_failed", writeFailed = "write_failed"
+    }
+
+    static func ensure(client: Client) async -> Outcome {
+        let settings = await client.getNotificationSettings()
+        let raw: String?
+        do { raw = try await settings.getRawPushRules() } catch { return .readFailed }
+        switch AppBotChatChipsPushRule.decision(rawPushRules: raw) {
+        case .upToDate:
+            return .upToDate
+        case .disabled:
+            return .disabled
+        case .install:
+            do {
+                try await settings.setCustomPushRule(
+                    ruleId: AppBotChatChipsPushRule.ruleID, ruleKind: .override, actions: [],
+                    conditions: [.eventMatch(key: AppBotChatChipsPushRule.conditionKey,
+                                             pattern: AppBotChatChipsPushRule.pattern)])
+                return .installed
+            } catch {
+                return .writeFailed
+            }
+        }
+    }
+}
