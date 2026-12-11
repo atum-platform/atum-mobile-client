@@ -165,15 +165,24 @@ principle is reused, and it is credited in comments.
 
 ## Verification
 
-See the table in the commit's hand-off report. Summary:
+| Check | Result |
+| --- | --- |
+| `swift build --package-path ios --target AtumChatTests` (scratch build path) | Passed |
+| `xctest AtumChatTests.MessageFoldTests` | 16 tests, 0 failures |
+| `xctest AtumChatTests` (whole bundle, incl. `ScriptedTests`) | 1430 tests, 0 failures |
+| `swiftc -typecheck -swift-version 6`, iOS 26 Simulator SDK: new `BubbleCornerLayout` accessory row, `MessageFoldToggle` and `messageFold` (app types stubbed) | Clean (a deliberate bad file errors, so the check is live) |
+| macOS `ImageRenderer` harness: the real `BubbleCornerLayout` + `BubbleStack` + `messageFold` + toggle, folded vs open | New: **0 bytes** differ by more than 2/255 above the fold (only ±1 mask-compositing noise). Old trimmed layout: **304,323** bytes differ (the reflow reproduced). The footer renders as one row: Show more leading, time trailing. |
+| `xcodebuild build` (iOS Simulator, arm64, scratch DerivedData) | **Not completed.** Stopped by a disk guard at 1 GiB free: the MacBook Air had about 4 GiB, and DerivedData reached 5.1 GiB while it was still compiling the MatrixRustSDK module, before the app target. DerivedData deleted afterwards. |
+| AppTests / UI tests | Not run (they need the app build) |
 
-- `swift build --target AtumChatTests` passed, then
-  `xctest AtumChatTests.MessageFoldTests` ran 16 tests with 0 failures and the
-  full `AtumChatTests` bundle ran 1430 tests with 0 failures.
-- `xcodebuild build` (iOS Simulator, arm64, scratch DerivedData): see the
-  report. The AppTests and UI tests were not run here.
+The harness lives in the session scratchpad only, not in the repo. The renders
+are attached to the hand-off report.
 
 ## Follow-ups
+
+- **Run `xcodebuild build` and the AppTests on the Mac mini build host.** This
+  is the first full compile of the app-target edits: `MessageBubbleRow`,
+  `TranscriptView` and `ChatViewsOptimizationTests`.
 
 - Run on device or simulator to confirm by eye that the toggle's baseline sits
   level with the time at the largest Dynamic Type sizes.

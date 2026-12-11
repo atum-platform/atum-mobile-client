@@ -91,7 +91,7 @@ enum MessageFoldMeasure {
     static func isLong(id: String, body: String, blocks: @autoclosure () -> [MarkdownBlocks.Block], isOwn: Bool,
                        gutter: CGFloat, flat: Bool, size: DynamicTypeSize, cacheable: Bool = true,
                        key sourceKey: Int? = nil, allowsTextShortcut: Bool = true) -> Bool {
-        let rule = rule(size)
+        let rule = Self.rule(size)
         // Cheap first: under 200 characters wrap to well under half the
         // threshold even in a narrow bubble with CJK text, so with fewer
         // than half its lines in breaks such a body never reaches it. Not

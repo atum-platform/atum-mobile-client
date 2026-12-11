@@ -316,7 +316,7 @@ struct BubbleCornerLayout: Layout {
         let whole = content.sizeThatFits(proposal)
         let parts = subviews.dropFirst()
         if let accessory = parts.first(where: { $0[BubbleCornerAccessory.self] }) {
-            let meta = placement == .hidden ? nil : parts.first { !$0[BubbleCornerAccessory.self] }
+            let meta: LayoutSubview? = placement == .hidden ? nil : parts.first(where: { !$0[BubbleCornerAccessory.self] })
             return accessoryRow(limit, whole: whole, accessory: accessory, meta: meta)
         }
         guard placement != .hidden, let meta = parts.first else {
