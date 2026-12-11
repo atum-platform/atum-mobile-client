@@ -1153,6 +1153,7 @@ struct AppRoot: View {
                 // routes. The first account after none keeps a notification
                 // tapped while booting; each scope then reopens its last chat.
                 let replacesAccount = appliedAccountScopeID != nil
+                if replacesAccount { showsColdCaptureHistory = false }
                 appliedAccountScopeID = model.accountScopeID
                 router.applyAccountScope(replacesAccount: replacesAccount)
             }

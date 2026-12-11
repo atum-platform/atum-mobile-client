@@ -10879,17 +10879,18 @@ final class LiveAppModel {
     /// the current owner's recordings from this iPhone (or says they are
     /// locked). It is never nil, so the Settings rows never disappear.
     var voiceCaptureHistory: VoiceCaptureSettingsModel {
-        voiceCaptureSettings ?? captureHistoryFallback
-    }
-
-    @ObservationIgnored private lazy var captureHistoryFallback: VoiceCaptureSettingsModel = VoiceCaptureSettingsModel(
-        state: captureHistoryState(),
-        operations: .readOnly(
-            refresh: { [weak self] in self?.captureHistoryState() ?? .locked },
+        let owner = currentCaptureOwner
+        if let owner, captureSession?.owner == owner, let voiceCaptureSettings { return voiceCaptureSettings }
+        if let cached = captureHistoryFallback, cached.owner == owner { return cached.model }
+        let read: @MainActor () -> VoiceCaptureSettingsState = { [weak self] in
+            guard let self, let owner, self.currentCaptureOwner == owner else { return .locked }
+            return self.captureHistoryState(owner: owner)
+        }
+        let fallback = VoiceCaptureSettingsModel(state: read(), operations: .readOnly(
+            refresh: read,
             deleteHeld: { [weak self] id in
-                // The owner as of this tap: a recording of any other account
-                // is never found, so never deleted.
-                guard let self, let owner = self.currentCaptureOwner, let queue = self.captureQueue,
+                guard let self, let owner, UIApplication.shared.isProtectedDataAvailable,
+                      self.currentCaptureOwner == owner, let queue = self.captureQueue,
                       let item = try queue.items(accountUserID: owner.account.userID).first(where: { $0.id == id }) else {
                     throw CaptureQueue.Failure.accountChanged
                 }
@@ -10898,15 +10899,12 @@ final class LiveAppModel {
             openSystemSettings: {
                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
             }
-        )
-    )
-
-    /// The current owner's recordings, read-only, whether or not delivery
-    /// has attached; `.locked` without an owner or readable protected data.
-    private func captureHistoryState() -> VoiceCaptureSettingsState {
-        guard let owner = currentCaptureOwner else { return .locked }
-        return captureHistoryState(owner: owner)
+        ))
+        captureHistoryFallback = (owner, fallback)
+        return fallback
     }
+
+    @ObservationIgnored private var captureHistoryFallback: (owner: CaptureQueue.Owner?, model: VoiceCaptureSettingsModel)?
 
     private func captureHistoryState(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsState {
         // Names only: the live roster, else the cached primary assistant. Nothing is written back.
