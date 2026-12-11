@@ -147,6 +147,16 @@ final class CaptureDelivery {
         var send = CaptureEventSend()
         var locale: String?
         var nextAttemptAt: Date?
+        /// When and how this phone learned the event ID; kept across relaunch
+        /// so a replayed pass records the original acknowledgement.
+        var acknowledgedAt: Date?
+        var acknowledgedVia: CaptureDeliveryEvidence.Acknowledgement?
+
+        mutating func acknowledge(_ via: CaptureDeliveryEvidence.Acknowledgement, at date: Date) {
+            guard send.state == .posted, acknowledgedAt == nil else { return }
+            acknowledgedAt = date
+            acknowledgedVia = via
+        }
     }
 
     private struct ManifestOwner: Decodable {
@@ -164,6 +174,7 @@ final class CaptureDelivery {
     private let isCurrent: NativeDispatchGate
     private let now: @MainActor () -> Date
     private let statusStore: CaptureStatusStore
+    private let evidenceStore: CaptureDeliveryEvidenceStore
     private var delivering = false
     private var polling = false
     private var postingReceipts = false
@@ -183,6 +194,7 @@ final class CaptureDelivery {
         self.isCurrent = isCurrent
         self.now = now
         statusStore = CaptureStatusStore(root: root, owner: owner, now: now)
+        evidenceStore = CaptureDeliveryEvidenceStore(root: root, userID: owner.account.userID)
     }
 
     init(queue: CaptureQueue, root: URL, owner: CaptureQueue.Owner, assistantOperations: AssistantDeliveryOperations,
@@ -195,6 +207,7 @@ final class CaptureDelivery {
         self.isCurrent = isCurrent
         self.now = now
         statusStore = CaptureStatusStore(root: root, owner: owner, now: now)
+        evidenceStore = CaptureDeliveryEvidenceStore(root: root, userID: owner.account.userID)
     }
 
     convenience init(
@@ -354,6 +367,23 @@ final class CaptureDelivery {
         try statusStore.delete()
     }
 
+    /// Network acknowledgements recorded for this account, newest first.
+    func deliveryEvidence() throws -> [CaptureDeliveryEvidence] {
+        try requireCurrent()
+        return try evidenceStore.records().sorted { $0.acknowledgedAt > $1.acknowledgedAt }
+    }
+
+    /// Captures whose last send left no confirmed event yet: the request
+    /// may or may not have reached the homeserver, so status says "checking".
+    func unconfirmedSends() throws -> Set<UUID> {
+        try requireCurrent()
+        var result = Set<UUID>()
+        for item in try ownedItems() where [.queued, .uploading, .sent].contains(item.state) {
+            if (try? readProgress(progressURL(item)))?.send.state == .unconfirmed { result.insert(item.id) }
+        }
+        return result
+    }
+
     /// Hermes-native direct delivery: sends queued recordings as `m.audio` +
     /// MSC4133 transcription voice notes straight into the chosen cloud
     /// assistant's verified Matrix room.
@@ -361,6 +391,7 @@ final class CaptureDelivery {
         guard !delivering, let assistantOperations else { return }
         delivering = true
         defer { delivering = false }
+        try? evidenceStore.pruneExpired(now: now())
         for item in try ownedItems() where Self.isRetryable(item) {
             try requireCurrent()
             do {
@@ -546,6 +577,7 @@ final class CaptureDelivery {
             let result = try await assistantOps.reconcile(target.roomID, .capture(item.id), progress.boundary)
             try requireCurrent()
             try progress.send.reconcile(result)
+            progress.acknowledge(.historyCheck, at: now())
             try CaptureProtectedFiles.write(progress, at: file)
         }
         if progress.send.state == .pending {
@@ -580,9 +612,13 @@ final class CaptureDelivery {
             }
             try requireCurrent()
             try progress.send.posted(eventID)
+            progress.acknowledge(.sendResponse, at: now())
             try CaptureProtectedFiles.write(progress, at: file)
         }
         guard let eventID = progress.send.eventID else { return }
+        // Direct delivery has no capture job: persist the ACK before the queue drops the media.
+        try recordEvidence(item, route: .assistant, assistantUserID: target.assistantUserID,
+                           roomID: target.roomID, eventID: eventID, progress: progress)
         try queue.updateDelivery(id: item.id, owner: item.owner) {
             $0.state = .intakeAccepted
             $0.eventID = eventID
@@ -629,6 +665,7 @@ final class CaptureDelivery {
             let result = try await operations.reconcile(roomID, .capture(item.id), progress.boundary)
             try requireCurrent()
             try progress.send.reconcile(result)
+            progress.acknowledge(.historyCheck, at: now())
             try CaptureProtectedFiles.write(progress, at: file)
         }
         if progress.send.state == .pending {
@@ -642,9 +679,12 @@ final class CaptureDelivery {
             }
             try requireCurrent()
             try progress.send.posted(eventID)
+            progress.acknowledge(.sendResponse, at: now())
             try CaptureProtectedFiles.write(progress, at: file)
         }
         guard let eventID = progress.send.eventID else { return }
+        try recordEvidence(item, route: .intake, assistantUserID: nil, roomID: roomID, eventID: eventID,
+                           progress: progress)
         try queue.updateDelivery(id: item.id, owner: item.owner) {
             $0.state = .sent
             $0.eventID = eventID
@@ -701,6 +741,20 @@ final class CaptureDelivery {
         else { return }
         try queue.updateDelivery(id: item.id, owner: item.owner) { $0.receiptPosted = true }
         try queue.removeAfterReceipt(id: item.id, owner: item.owner)
+    }
+
+    private func recordEvidence(_ item: CaptureQueue.Item, route: CaptureDeliveryEvidence.Route,
+                                assistantUserID: String?, roomID: String, eventID: String,
+                                progress: Progress) throws {
+        try requireCurrent()
+        try evidenceStore.persist(CaptureDeliveryEvidence(
+            captureID: item.id, recordedAt: item.recordedAt, tz: item.tz, source: item.source, route: route,
+            assistantUserID: assistantUserID, roomID: roomID, eventID: eventID,
+            submittedAt: progress.send.attemptAt,
+            acknowledgedAt: progress.acknowledgedAt ?? now(),
+            acknowledgement: progress.acknowledgedVia ?? .sendResponse,
+            recovered: item.recoveredAt != nil
+        ))
     }
 
     private func saveReceipt(send: inout CaptureEventSend, result: CaptureReconcile.Result,

@@ -952,6 +952,8 @@ struct AppRoot: View {
                     routePendingWidget()
                 } else if let id = CaptureStopURL.captureID(from: url), let controller = model.captureController {
                     Task { await controller.stopAndSend(captureID: id, trigger: .islandCompactTap) }
+                } else if CaptureStopURL.statusCaptureID(from: url) != nil {
+                    model.openVoiceCaptureSettings()
                 }
             }
             .onChange(of: router.widgetArrival) { _, _ in routePendingWidget() }
@@ -2346,9 +2348,9 @@ struct CaptureOverlayPresentation {
 
     private static func requiresForegroundAttention(_ phase: CaptureActivityState.Phase) -> Bool {
         switch phase {
-        case .failed, .micBusy:
+        case .failed, .micBusy, .needsAction:
             true
-        case .recording, .saving, .sent, .savedOnPhone, .tooShort:
+        case .recording, .saving, .sent, .savedOnPhone, .sending, .tooShort:
             false
         }
     }

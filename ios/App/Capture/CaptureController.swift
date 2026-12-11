@@ -148,6 +148,9 @@ final class CaptureController: VoiceCaptureControlling {
     private var feedback: Task<Void, Never>?
     private var intakeDeadline: ContinuousClock.Instant?
     private var backgroundWork: CaptureBackgroundWork?
+    /// A capture whose Live Activity stays open as `.sending` past the 8 s
+    /// window so a late acknowledgement or hold can still settle it.
+    private var unsettledActivity: Capture?
 
     init(queue: CaptureQueue, activity: any CaptureActivityDriving,
          access: @escaping @MainActor () -> Access,
@@ -281,6 +284,10 @@ final class CaptureController: VoiceCaptureControlling {
         let work = backgroundWork
         backgroundWork = nil
         state = .idle
+        if let unsettled = unsettledActivity {
+            unsettledActivity = nil
+            Task { [activity] in await activity.cancel(unsettled.id) }
+        }
 
         switch priorState {
         case let .recording(capture):
@@ -419,26 +426,65 @@ final class CaptureController: VoiceCaptureControlling {
         }
 
         intakeDeadline = deadline
+        let deliveryStarted = access() == .ready(current.owner)
         feedback = Task { [weak self, sleep] in
             do { try await sleep(max(.zero, ContinuousClock.now.duration(to: deadline))) }
             catch { return }
             guard !Task.isCancelled, let self, self.intakeDeadline == deadline else { return }
             self.feedback = nil
-            let phase: CaptureActivityState.Phase = self.queue.hasDeliveryItem(id: current.id, owner: current.owner)
-                ? .savedOnPhone
-                : .failed
-            await self.complete(current, phase: phase)
+            await self.closeFeedbackWindow(current, deliveryStarted: deliveryStarted)
         }
-        if access() == .ready(current.owner) {
+        if deliveryStarted {
             onQueued(current.id, current.owner)
         }
     }
 
-    /// The delivery lane calls this only after the server acknowledges intake.
+    /// The 8 s window only bounds the overlay and background time. It reports
+    /// what the queue knows, never that the phone is offline: a running
+    /// delivery stays `.sending` and keeps its Live Activity for a late ACK.
+    private func closeFeedbackWindow(_ capture: Capture, deliveryStarted: Bool) async {
+        guard let item = queue.item(id: capture.id, owner: capture.owner), item.state.isDeliveryState else {
+            await complete(capture, phase: .failed)
+            return
+        }
+        if item.state == .intakeAccepted {
+            await complete(capture, phase: .sent)
+        } else if item.isHeld {
+            await complete(capture, phase: .needsAction)
+        } else if deliveryStarted {
+            await complete(capture, phase: .sending, keepsActivity: true)
+        } else {
+            // Another account owns delivery now; nothing is sending it yet.
+            await complete(capture, phase: .savedOnPhone)
+        }
+    }
+
+    /// The delivery lane calls this once the homeserver acknowledged the
+    /// capture's event, however late. Idempotent per capture.
     func intakeAccepted(captureID: UUID) async {
-        guard let intakeDeadline, ContinuousClock.now <= intakeDeadline, case let .saving(capture) = state,
-              capture.id == captureID else { return }
-        await complete(capture, phase: .sent)
+        await settle(captureID, phase: .sent)
+    }
+
+    /// The delivery lane calls this when it holds the capture for the owner.
+    func deliveryHeld(captureID: UUID) async {
+        await settle(captureID, phase: .needsAction)
+    }
+
+    private func settle(_ captureID: UUID, phase: CaptureActivityState.Phase) async {
+        if case let .saving(capture) = state, capture.id == captureID, intakeDeadline != nil {
+            await complete(capture, phase: phase)
+            return
+        }
+        // Late: upgrade the visible completion and the still-open activity in place.
+        if case let .completed(capture, shown) = state, capture.id == captureID,
+           shown == .sending || shown == .savedOnPhone || (shown == .needsAction && phase == .sent) {
+            completedHasLocalCopy = phase == .needsAction && queue.hasStoredItem(id: capture.id, owner: capture.owner)
+            state = .completed(capture, phase)
+        }
+        if let unsettled = unsettledActivity, unsettled.id == captureID {
+            unsettledActivity = nil
+            await activity.end(unsettled.activity(phase))
+        }
     }
 
     func cancel(captureID: UUID) async {
@@ -512,6 +558,10 @@ final class CaptureController: VoiceCaptureControlling {
         attention = nil
         completedHasLocalCopy = false
         lastCaptureSource = source
+        if let unsettled = unsettledActivity {
+            unsettledActivity = nil
+            await activity.end(unsettled.activity(.sending))
+        }
         let target = initialTarget()
         let capture = Capture(id: UUID(), owner: owner, startedAt: .now, destination: target)
         state = .starting(capture)
@@ -648,7 +698,8 @@ final class CaptureController: VoiceCaptureControlling {
         Task { await stopAndSend(captureID: id, trigger: trigger) }
     }
 
-    private func complete(_ capture: Capture, phase: CaptureActivityState.Phase) async {
+    private func complete(_ capture: Capture, phase: CaptureActivityState.Phase,
+                          keepsActivity: Bool = false) async {
         pendingSystemStop = nil
         recordingStartedMonotonic = nil
         intakeDeadline = nil
@@ -658,12 +709,21 @@ final class CaptureController: VoiceCaptureControlling {
         let work = backgroundWork
         backgroundWork = nil
         completedHasLocalCopy = (phase == .failed && queue.hasRetainedItem(id: capture.id, owner: capture.owner))
-            || (phase == .savedOnPhone && queue.hasStoredItem(id: capture.id, owner: capture.owner))
+            || ([.savedOnPhone, .sending, .needsAction].contains(phase)
+                && queue.hasStoredItem(id: capture.id, owner: capture.owner))
         state = .completed(capture, phase)
         haptic(.completed(phase))
         if liveActivityID == capture.id {
             liveActivityID = nil
-            await activity.end(capture.activity(phase))
+            if keepsActivity {
+                if let previous = unsettledActivity, previous.id != capture.id {
+                    await activity.end(previous.activity(.sending))
+                }
+                unsettledActivity = capture
+                await activity.update(capture.activity(phase))
+            } else {
+                await activity.end(capture.activity(phase))
+            }
         }
         work?.end()
     }
@@ -683,8 +743,8 @@ private enum CaptureHaptics {
         case let .completed(phase):
             let generator = UINotificationFeedbackGenerator()
             switch phase {
-            case .sent, .savedOnPhone: generator.notificationOccurred(.success)
-            case .tooShort: generator.notificationOccurred(.warning)
+            case .sent, .savedOnPhone, .sending: generator.notificationOccurred(.success)
+            case .tooShort, .needsAction: generator.notificationOccurred(.warning)
             case .micBusy, .failed: generator.notificationOccurred(.error)
             case .recording, .saving: break
             }

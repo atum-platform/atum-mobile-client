@@ -10,7 +10,8 @@ import XCTest
 @MainActor
 final class VoiceCaptureLiveActivityTests: XCTestCase {
     private typealias Phase = VoiceCaptureAttributes.ContentState.Phase
-    private let allPhases: [Phase] = [.recording, .saving, .savedOnPhone, .sent, .tooShort, .micBusy, .failed]
+    private let allPhases: [Phase] = [.recording, .saving, .savedOnPhone, .sending, .needsAction,
+                                    .sent, .tooShort, .micBusy, .failed]
 
     func testPhaseTableMatchesThePlan() {
         let expected: [Phase: (title: String, detail: String?)] = [
@@ -18,6 +19,8 @@ final class VoiceCaptureLiveActivityTests: XCTestCase {
             .saving: ("capture.la.saving", nil),
             .sent: ("capture.la.sent", "capture.la.sentDetail"),
             .savedOnPhone: ("capture.la.savedOnPhone", "capture.la.savedOnPhoneDetail"),
+            .sending: ("capture.la.sending", "capture.la.sendingDetail"),
+            .needsAction: ("capture.la.needsAction", "capture.la.needsActionDetail"),
             .tooShort: ("capture.la.tooShort", nil),
             .micBusy: ("capture.la.micBusy", nil),
             .failed: ("capture.la.failed", nil),
@@ -58,6 +61,17 @@ final class VoiceCaptureLiveActivityTests: XCTestCase {
         let url = try XCTUnwrap(VoiceCaptureTiming.stopURL(captureID: WidgetFixtures.captureID.uppercased()))
         XCTAssertEqual(url.absoluteString, "atum-capture://stop?id=\(WidgetFixtures.captureID)")
         XCTAssertNil(VoiceCaptureTiming.stopURL(captureID: "not-a-uuid"))
+    }
+
+    func testFinishedPhasesOpenTheRecordingStatusInsteadOfStopping() throws {
+        let status = try XCTUnwrap(VoiceCaptureTiming.statusURL(captureID: WidgetFixtures.captureID.uppercased()))
+        XCTAssertEqual(status.absoluteString, "atum-capture://status?id=\(WidgetFixtures.captureID)")
+        XCTAssertNil(VoiceCaptureTiming.statusURL(captureID: "not-a-uuid"))
+        for phase in allPhases {
+            let stops = VoiceCapturePresentation.phase(phase).stops
+            let url = VoiceCaptureTiming.url(captureID: WidgetFixtures.captureID, stops: stops)
+            XCTAssertEqual(url?.host(), stops ? "stop" : "status", "\(phase)")
+        }
     }
 
     func testStopIntentTargetsTheCurrentCapture() {

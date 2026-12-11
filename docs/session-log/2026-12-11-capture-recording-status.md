@@ -1,0 +1,13 @@
+# 2026-12-11 · Voice capture per-recording status
+
+- What: truthful per-recording status for Action Button captures. The 8 s window no longer
+  claims "sends when you're online"; late ACKs and holds settle the overlay and Live Activity;
+  direct Hermes delivery persists account-scoped ACK evidence before the queue drops media;
+  Settings › Voice capture lists every recording with time, destination, local/queued state,
+  the actual ACK, and processing only when reported; holds are one tap away from the Live
+  Activity, the overlay and the Settings row.
+- Why: Action Button recording status incident (offline inferred from an 8 s timeout, late
+  ACK invisible, no evidence after media removal).
+- Details and verification: `docs/implementation/2026-12-11-capture-recording-status.md`.
+- Open: new copy pending Neon lock; full app build and AppTests/WidgetsTests run by the
+  coordinator.

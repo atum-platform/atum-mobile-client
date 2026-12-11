@@ -305,14 +305,20 @@ final class CaptureStatusStore {
     private let now: @MainActor () -> Date
 
     init(root: URL, owner: CaptureQueue.Owner, now: @escaping @MainActor () -> Date = Date.init) {
-        accountDirectory = root.appendingPathComponent("Status", isDirectory: true)
-            .appendingPathComponent(Self.scope(owner.account.userID), isDirectory: true)
+        accountDirectory = Self.accountDirectory(root: root, userID: owner.account.userID)
         self.root = accountDirectory.appendingPathComponent(Self.scope(owner.deviceID), isDirectory: true)
         self.owner = owner
         self.now = now
     }
 
-    private static func scope(_ value: String) -> String {
+    /// Everything kept for one account, across its devices and generations.
+    /// `CaptureQueue.deleteAccount` removes it with the account.
+    nonisolated static func accountDirectory(root: URL, userID: String) -> URL {
+        root.appendingPathComponent("Status", isDirectory: true)
+            .appendingPathComponent(scope(userID), isDirectory: true)
+    }
+
+    private nonisolated static func scope(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -437,5 +443,75 @@ extension CaptureStatusStore.Receipt {
             .replacingOccurrences(of: "{title}", with: title ?? "")
             .replacingOccurrences(of: "{path}", with: content.path ?? "")
             .replacingOccurrences(of: "{agent}", with: agentName ?? mentionedAgent ?? "")
+    }
+}
+
+/// Account-scoped proof that the homeserver acknowledged a capture's Matrix
+/// event. Direct Hermes delivery has no `capture_jobs` row, so once the queue
+/// drops the media this is the phone's only record of the network ACK. It
+/// records delivery only and never claims the recording was processed.
+struct CaptureDeliveryEvidence: Codable, Equatable, Sendable {
+    enum Route: String, Codable, Sendable { case assistant, intake }
+    /// How the event ID was learned: the send's own response, or a history
+    /// check after an interrupted send.
+    enum Acknowledgement: String, Codable, Sendable { case sendResponse, historyCheck }
+
+    var v = 1
+    let captureID: UUID
+    let recordedAt: Date
+    let tz: String
+    let source: CaptureSource
+    let route: Route
+    let assistantUserID: String?
+    let roomID: String
+    let eventID: String
+    let submittedAt: Date?
+    let acknowledgedAt: Date
+    let acknowledgement: Acknowledgement
+    let recovered: Bool
+}
+
+@MainActor
+final class CaptureDeliveryEvidenceStore {
+    static let retention: TimeInterval = 7 * 24 * 60 * 60
+    private let directory: URL
+
+    init(root: URL, userID: String) {
+        directory = CaptureStatusStore.accountDirectory(root: root, userID: userID)
+            .appendingPathComponent("Evidence", isDirectory: true)
+    }
+
+    private func url(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString.lowercased() + ".json") }
+
+    func record(_ id: UUID) throws -> CaptureDeliveryEvidence? {
+        do { return try JSONDecoder().decode(CaptureDeliveryEvidence.self, from: Data(contentsOf: url(id))) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+
+    func records() throws -> [CaptureDeliveryEvidence] {
+        let files: [URL]
+        do { files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
+        return files.compactMap { file in
+            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { return nil }
+            return try? record(id)
+        }
+    }
+
+    /// First write wins, so a replay after a crash or retry keeps the
+    /// original acknowledgement time and event.
+    @discardableResult
+    func persist(_ evidence: CaptureDeliveryEvidence) throws -> CaptureDeliveryEvidence {
+        if let existing = try record(evidence.captureID) { return existing }
+        try CaptureProtectedFiles.prepare(directory)
+        try CaptureProtectedFiles.write(evidence, at: url(evidence.captureID))
+        return evidence
+    }
+
+    func pruneExpired(now: Date) throws {
+        for evidence in try records() where now.timeIntervalSince(evidence.acknowledgedAt) >= Self.retention {
+            do { try FileManager.default.removeItem(at: url(evidence.captureID)) }
+            catch CocoaError.fileNoSuchFile {}
+        }
     }
 }

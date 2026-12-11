@@ -507,7 +507,15 @@ final class LiveCaptureRuntime: VoiceCaptureControlling {
 
 enum CaptureStopURL {
     static func captureID(from url: URL) -> UUID? {
-        let prefix = "atum-capture://stop?id="
+        id(from: url, prefix: "atum-capture://stop?id=")
+    }
+
+    /// A finished Live Activity's tap: open that recording's status.
+    static func statusCaptureID(from url: URL) -> UUID? {
+        id(from: url, prefix: "atum-capture://status?id=")
+    }
+
+    private static func id(from url: URL, prefix: String) -> UUID? {
         let raw = url.absoluteString
         guard raw.hasPrefix(prefix) else { return nil }
         return UUID(uuidString: String(raw.dropFirst(prefix.count)))

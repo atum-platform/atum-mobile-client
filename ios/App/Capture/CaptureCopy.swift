@@ -210,6 +210,32 @@ struct CaptureCopy {
         CaptureOverlayExtraCopy.text("settings.hermes.allowTranscription", locale: design.locale)
     }
 
+    // MARK: Per-recording delivery status (5 locales, pending copy lock)
+
+    var overlaySending: String { extra("la.sending") }
+    var overlayNeedsAction: String { extra("la.needsAction") }
+    func statusNeedsAction(_ count: Int) -> String { extra("settings.statusNeedsAction", ["count": String(count)]) }
+    var recordingsTitle: String { extra("recordings.title") }
+    var recordingSaving: String { extra("recordings.saving") }
+    var recordingOnPhone: String { extra("recordings.onPhone") }
+    var recordingSending: String { extra("recordings.sending") }
+    var recordingRetrying: String { extra("recordings.retrying") }
+    var recordingChecking: String { extra("recordings.checking") }
+    func recordingDelivered(_ agent: String?) -> String {
+        agent.map { extra("recordings.delivered", ["agent": $0]) } ?? extra("recordings.delivered.none")
+    }
+    func recordingProcessingUnknown(_ agent: String?) -> String {
+        agent.map { extra("recordings.processingUnknown", ["agent": $0]) } ?? extra("recordings.processingUnknown.none")
+    }
+    var recordingProcessing: String { extra("recordings.processing") }
+    var recordingProcessed: String { extra("recordings.processed") }
+    var recordingProcessingFailed: String { extra("recordings.processingFailed") }
+    var recordingNeedsConfirmation: String { extra("recordings.needsConfirmation") }
+
+    private func extra(_ suffix: String, _ arguments: KeyValuePairs<String, String> = [:]) -> String {
+        CaptureOverlayExtraCopy.text(suffix, locale: design.locale, arguments: arguments)
+    }
+
     func overlayGuideAgentPhrase(_ agent: String) -> String {
         CaptureOverlayExtraCopy.text("overlay.guide.agent.phrase", locale: design.locale, arguments: ["agent": agent])
     }
@@ -1115,6 +1141,126 @@ enum CaptureOverlayExtraCopy {
             "ja": "文字起こしを許可",
             "zh": "允许转写",
             "zh-Hant": "允許轉寫",
+        ],
+        // PENDING-COPY (Neon lock): per-recording delivery status, 2026-12-11.
+        "la.sending": [
+            "en": "Saved · still sending",
+            "vi": "Đã lưu · vẫn đang gửi",
+            "ja": "保存済み · 送信中",
+            "zh": "已保存 · 仍在发送",
+            "zh-Hant": "已儲存 · 仍在傳送",
+        ],
+        "la.needsAction": [
+            "en": "Saved · not sent",
+            "vi": "Đã lưu · chưa gửi",
+            "ja": "保存済み · 未送信",
+            "zh": "已保存 · 未发送",
+            "zh-Hant": "已儲存 · 未傳送",
+        ],
+        "settings.statusNeedsAction": [
+            "en": "Action needed · {count}",
+            "vi": "Cần xử lý · {count}",
+            "ja": "対応が必要 · {count}",
+            "zh": "需要处理 · {count}",
+            "zh-Hant": "需要處理 · {count}",
+        ],
+        "recordings.title": [
+            "en": "Recordings",
+            "vi": "Bản ghi",
+            "ja": "録音",
+            "zh": "录音",
+            "zh-Hant": "錄音",
+        ],
+        "recordings.saving": [
+            "en": "Saving on this iPhone",
+            "vi": "Đang lưu trên iPhone này",
+            "ja": "このiPhoneに保存中",
+            "zh": "正在保存到这台 iPhone",
+            "zh-Hant": "正在儲存到這台 iPhone",
+        ],
+        "recordings.onPhone": [
+            "en": "On this iPhone · waiting to send",
+            "vi": "Trên iPhone này · đang chờ gửi",
+            "ja": "このiPhone内 · 送信待ち",
+            "zh": "在这台 iPhone 上 · 等待发送",
+            "zh-Hant": "在這台 iPhone 上 · 等待傳送",
+        ],
+        "recordings.sending": [
+            "en": "Sending…",
+            "vi": "Đang gửi…",
+            "ja": "送信中…",
+            "zh": "正在发送…",
+            "zh-Hant": "正在傳送…",
+        ],
+        "recordings.retrying": [
+            "en": "Not sent yet · will try again",
+            "vi": "Chưa gửi được · sẽ thử lại",
+            "ja": "未送信 · 再試行します",
+            "zh": "尚未发送 · 将再次尝试",
+            "zh-Hant": "尚未傳送 · 將再次嘗試",
+        ],
+        "recordings.checking": [
+            "en": "Sent · checking it arrived",
+            "vi": "Đã gửi · đang kiểm tra đã đến chưa",
+            "ja": "送信済み · 到着を確認中",
+            "zh": "已发送 · 正在确认是否送达",
+            "zh-Hant": "已傳送 · 正在確認是否送達",
+        ],
+        "recordings.delivered": [
+            "en": "Delivered to {agent}",
+            "vi": "Đã gửi đến {agent}",
+            "ja": "{agent}に届きました",
+            "zh": "已送达 {agent}",
+            "zh-Hant": "已送達 {agent}",
+        ],
+        "recordings.delivered.none": [
+            "en": "Delivered",
+            "vi": "Đã gửi thành công",
+            "ja": "届きました",
+            "zh": "已送达",
+            "zh-Hant": "已送達",
+        ],
+        "recordings.processingUnknown": [
+            "en": "Its result isn’t reported here. Check {agent}’s chat.",
+            "vi": "Kết quả không hiển thị ở đây. Hãy xem cuộc trò chuyện với {agent}.",
+            "ja": "結果はここには表示されません。{agent}のチャットを確認してください。",
+            "zh": "结果不会显示在这里。请查看 {agent} 的聊天。",
+            "zh-Hant": "結果不會顯示在這裡。請查看 {agent} 的聊天。",
+        ],
+        "recordings.processingUnknown.none": [
+            "en": "Its result isn’t reported here.",
+            "vi": "Kết quả không hiển thị ở đây.",
+            "ja": "結果はここには表示されません。",
+            "zh": "结果不会显示在这里。",
+            "zh-Hant": "結果不會顯示在這裡。",
+        ],
+        "recordings.processing": [
+            "en": "Processing…",
+            "vi": "Đang xử lý…",
+            "ja": "処理中…",
+            "zh": "正在处理…",
+            "zh-Hant": "正在處理…",
+        ],
+        "recordings.processed": [
+            "en": "Processed",
+            "vi": "Đã xử lý",
+            "ja": "処理済み",
+            "zh": "已处理",
+            "zh-Hant": "已處理",
+        ],
+        "recordings.processingFailed": [
+            "en": "Processing failed",
+            "vi": "Xử lý không thành công",
+            "ja": "処理できませんでした",
+            "zh": "处理失败",
+            "zh-Hant": "處理失敗",
+        ],
+        "recordings.needsConfirmation": [
+            "en": "Needs your OK",
+            "vi": "Cần bạn xác nhận",
+            "ja": "確認待ち",
+            "zh": "待你确认",
+            "zh-Hant": "待你確認",
         ],
     ]
 }

@@ -490,6 +490,108 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertNil(controller.inFlightCaptureOwner)
     }
 
+    // MARK: Delivery status after stop (Action Button incident)
+
+    /// The 8 s window closes as "still sending" (never "offline"), keeps the
+    /// Live Activity open, and a late network ACK settles both exactly once.
+    func testEightSecondWindowNeverInfersOfflineAndShowsLateAcknowledgement() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let sending = expectation(description: "Window closes while delivery is still running")
+        fixture.activity.didUpdate = { if $0 == .sending { sending.fulfill() } }
+        let controller = fixture.controller(sleep: Self.immediateFeedbackWindow)
+        await controller.toggle(source: .control)
+        let id = try XCTUnwrap(controller.recordingID)
+        await controller.stopAndSend(captureID: id, trigger: .actionButton)
+        await fulfillment(of: [sending], timeout: 5)
+
+        guard case .completed(_, .sending) = controller.state else { return XCTFail("\(controller.state)") }
+        XCTAssertTrue(controller.completedHasLocalCopy)
+        XCTAssertEqual(fixture.queued, [id])
+        XCTAssertEqual(fixture.activity.phases, [.recording, .saving, .sending])
+        XCTAssertTrue(fixture.activity.ended.isEmpty, "the activity stays open for a late acknowledgement")
+        XCTAssertFalse(fixture.activity.phases.contains(.savedOnPhone))
+
+        await controller.intakeAccepted(captureID: id)
+        guard case .completed(_, .sent) = controller.state else { return XCTFail("\(controller.state)") }
+        XCTAssertEqual(fixture.activity.ended, [.sent])
+
+        // A duplicate acknowledgement (relaunched work, second pass) changes nothing.
+        await controller.intakeAccepted(captureID: id)
+        XCTAssertEqual(fixture.activity.phases, [.recording, .saving, .sending, .sent])
+    }
+
+    func testHoldFoundAtTheEightSecondWindowNeedsActionAndKeepsTheRecording() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let ended = expectation(description: "Held capture ends its activity as needing action")
+        fixture.activity.didEnd = { ended.fulfill() }
+        // Delivery's first pass holds the capture before the window closes.
+        let controller = fixture.controller(sleep: Self.immediateFeedbackWindow, didQueue: { [unowned fixture] in
+            guard let id = fixture.queued.last else { return }
+            _ = try? fixture.queue.updateDelivery(id: id, owner: fixture.owner) {
+                $0.lastError = "transcriptionConsentRequired"
+            }
+        })
+        await controller.toggle(source: .control)
+        let id = try XCTUnwrap(controller.recordingID)
+        await controller.stopAndSend(captureID: id, trigger: .actionButton)
+        await fulfillment(of: [ended], timeout: 5)
+
+        guard case .completed(_, .needsAction) = controller.state else { return XCTFail("\(controller.state)") }
+        XCTAssertTrue(controller.completedHasLocalCopy)
+        XCTAssertEqual(fixture.activity.ended, [.needsAction])
+        let held = try XCTUnwrap(fixture.queue.items(owner: fixture.owner).first)
+        XCTAssertTrue(held.isHeld)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try fixture.queue.files(id: id, owner: fixture.owner).ogg.path))
+
+        // Granting consent elsewhere and retrying later upgrades the completion in place.
+        await controller.intakeAccepted(captureID: id)
+        guard case .completed(_, .sent) = controller.state else { return XCTFail("\(controller.state)") }
+        XCTAssertEqual(fixture.activity.ended, [.needsAction], "an ended activity is never updated again")
+    }
+
+    func testDeliveryHoldBeforeTheWindowCompletesAtOnceAsNeedsAction() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let controller = fixture.controller()
+        await controller.toggle(source: .control)
+        let id = try XCTUnwrap(controller.recordingID)
+        await controller.stopAndSend(captureID: id, trigger: .actionButton)
+        guard case .saving = controller.state else { return XCTFail("\(controller.state)") }
+        try fixture.queue.updateDelivery(id: id, owner: fixture.owner) { $0.lastError = "roomChanged" }
+
+        await controller.deliveryHeld(captureID: id)
+        await controller.deliveryHeld(captureID: id)
+        guard case .completed(_, .needsAction) = controller.state else { return XCTFail("\(controller.state)") }
+        XCTAssertEqual(fixture.activity.phases, [.recording, .saving, .needsAction])
+    }
+
+    func testLateAcknowledgementAfterANewCaptureOnlySettlesItsOwnActivity() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        let sending = expectation(description: "First capture is still sending")
+        fixture.activity.didUpdate = { if $0 == .sending { sending.fulfill() } }
+        let controller = fixture.controller(sleep: Self.immediateFeedbackWindow)
+        await controller.toggle(source: .control)
+        let first = try XCTUnwrap(controller.recordingID)
+        await controller.stopAndSend(captureID: first, trigger: .actionButton)
+        await fulfillment(of: [sending], timeout: 5)
+
+        await controller.toggle(source: .control)
+        let second = try XCTUnwrap(controller.recordingID)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(fixture.activity.ended, [.sending], "the older activity closes when a new capture starts")
+
+        await controller.intakeAccepted(captureID: first)
+        XCTAssertEqual(controller.recordingID, second, "a late ACK never touches the active capture")
+        XCTAssertEqual(fixture.activity.ended, [.sending])
+    }
+
+    private static let immediateFeedbackWindow: @Sendable (Duration) async throws -> Void = { duration in
+        if duration > .seconds(8) { try await Task.sleep(for: duration) }
+    }
+
     @MainActor
     private final class Fixture {
         let root = captureTestDirectory()
@@ -544,15 +646,21 @@ private final class FakeActivity: CaptureActivityDriving {
     var phases: [CaptureActivityState.Phase] = []
     var cancelled: [UUID] = []
     var didEnd: (() -> Void)?
+    var didUpdate: ((CaptureActivityState.Phase) -> Void)?
+    var ended: [CaptureActivityState.Phase] = []
     var onDismissed: (@MainActor () -> Void)?
     func start(_ state: CaptureActivityState, onDismissed: @escaping @MainActor () -> Void) throws {
         if failStart { throw StartFailure() }
         self.onDismissed = onDismissed
         phases.append(state.phase)
     }
-    func update(_ state: CaptureActivityState) async { phases.append(state.phase) }
+    func update(_ state: CaptureActivityState) async {
+        phases.append(state.phase)
+        didUpdate?(state.phase)
+    }
     func end(_ state: CaptureActivityState) async {
         phases.append(state.phase)
+        ended.append(state.phase)
         didEnd?()
     }
     func cancel(_ captureID: UUID) async {

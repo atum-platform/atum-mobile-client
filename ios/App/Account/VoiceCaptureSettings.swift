@@ -58,6 +58,43 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
         var targetAssistantUserID: String? = nil
     }
 
+    /// One recording's truthful status: where it went and when, whether it is
+    /// still only on this iPhone, the homeserver's actual acknowledgement, and
+    /// a processing result only when one was reported (never inferred from
+    /// the event or upload).
+    struct Recording: Identifiable, Equatable, Sendable {
+        enum Delivery: Equatable, Sendable {
+            /// Still being written or encoded on this iPhone.
+            case saving
+            /// Saved on this iPhone; no send attempted yet.
+            case onPhone
+            case sending
+            /// A send failed and delivery will retry.
+            case retrying
+            /// A send went out but its acknowledgement was lost; delivery
+            /// checks the room history before ever sending again.
+            case checking
+            /// The homeserver acknowledged the event at this time (nil for a
+            /// recording delivered before acknowledgements were recorded).
+            case delivered(at: Date?)
+            case held(HeldRecording.Reason)
+        }
+
+        enum Processing: Equatable, Sendable {
+            /// Direct assistant delivery reports no result to the phone.
+            case notReported
+            case inProgress, needsConfirmation, done, failed
+        }
+
+        let id: UUID
+        let recordedAt: Date
+        let assistantUserID: String?
+        let delivery: Delivery
+        /// Nil until the homeserver acknowledged the event.
+        let processing: Processing?
+        let recovered: Bool
+    }
+
     var signedIn = true
     var microphone = Microphone.undetermined
     var routingConsent = false
@@ -71,6 +108,8 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
     /// Captures recovered after Atum closed mid-recording.
     var recovered = 0
     var held: [HeldRecording] = []
+    /// Every recording this account still has on record, newest first.
+    var recordings: [Recording] = []
 
     /// Every step that gates intake is done.
     var isSetUp: Bool { signedIn && microphone == .allowed && routingConsent && room == .ready }
@@ -86,10 +125,13 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
     }
 
     /// The Settings row's subtitle (§3.5): Set up / {n} need your OK /
-    /// {n} waiting to send / On.
-    enum Summary: Equatable, Sendable { case setUp, confirm(Int), waiting(Int), on }
+    /// action needed on held recordings / {n} waiting to send / On.
+    enum Summary: Equatable, Sendable { case setUp, confirm(Int), needsAction(Int), waiting(Int), on }
 
     var summary: Summary {
+        // A held recording waits on the owner even when setup has lapsed
+        // (a transcription-consent hold is exactly that case).
+        if signedIn, !held.isEmpty { return .needsAction(held.count) }
         guard isSetUp else { return .setUp }
         if !confirmations.isEmpty { return .confirm(confirmations.count) }
         if waiting > 0 { return .waiting(waiting) }
@@ -170,6 +212,86 @@ extension VoiceCaptureSettingsState {
             }
         }
         return (waiting, items.filter { $0.recoveredAt != nil && $0.state != .intakeAccepted }.count, held)
+    }
+
+    /// Per-recording status from the App Group queue (including recordings
+    /// queued before this build or on another generation of the account),
+    /// the account's acknowledgement evidence (which outlives the queue's
+    /// media), the delivery journal's unconfirmed sends, and capture jobs
+    /// where a route reports them. Newest first, one row per capture.
+    static func projectRecordings(queue items: [CaptureQueue.Item],
+                                  evidence: [CaptureDeliveryEvidence],
+                                  unconfirmed: Set<UUID> = [],
+                                  jobs: [CaptureJob] = [],
+                                  primaryAssistantUserID: String? = nil) -> [Recording] {
+        var acknowledged: [UUID: CaptureDeliveryEvidence] = [:]
+        for record in evidence where acknowledged[record.captureID] == nil { acknowledged[record.captureID] = record }
+        var latestJob: [UUID: CaptureJob] = [:]
+        for job in jobs {
+            guard let id = job.captureID else { continue }
+            if (latestJob[id]?.statusRevision ?? 0) < job.statusRevision { latestJob[id] = job }
+        }
+        var rows: [UUID: Recording] = [:]
+        for item in items where rows[item.id] == nil {
+            let record = acknowledged[item.id]
+            let delivery: Recording.Delivery
+            if let reason = heldReason(item) {
+                delivery = .held(reason)
+            } else {
+                switch item.state {
+                case .recording, .encoding: delivery = .saving
+                case .discarded, .unrecoverable: continue
+                case .intakeAccepted: delivery = .delivered(at: record?.acknowledgedAt)
+                case .queued, .uploading, .sent:
+                    if let record { delivery = .delivered(at: record.acknowledgedAt) }
+                    else if unconfirmed.contains(item.id) { delivery = .checking }
+                    else if item.attempts > 0 { delivery = .retrying }
+                    else if item.state == .uploading { delivery = .sending }
+                    else { delivery = .onPhone }
+                }
+            }
+            rows[item.id] = Recording(
+                id: item.id, recordedAt: item.recordedAt,
+                assistantUserID: record?.assistantUserID ?? item.targetAssistantUserID ?? primaryAssistantUserID,
+                delivery: delivery,
+                processing: delivery.isDelivered ? processing(latestJob[item.id]) : nil,
+                recovered: item.recoveredAt != nil
+            )
+        }
+        // The queue drops a delivered recording after its retention; its evidence still tells.
+        for record in acknowledged.values where rows[record.captureID] == nil {
+            rows[record.captureID] = Recording(
+                id: record.captureID, recordedAt: record.recordedAt, assistantUserID: record.assistantUserID,
+                delivery: .delivered(at: record.acknowledgedAt), processing: processing(latestJob[record.captureID]),
+                recovered: record.recovered
+            )
+        }
+        return rows.values.sorted { ($0.recordedAt, $0.id.uuidString) > ($1.recordedAt, $1.id.uuidString) }
+    }
+
+    /// Only a reported job is a result; an event or upload never is.
+    private static func processing(_ job: CaptureJob?) -> Recording.Processing {
+        guard let job else { return .notReported }
+        switch job.state {
+        case .received, .transcribing, .routing, .delivering: return .inProgress
+        case .needsConfirmation: return .needsConfirmation
+        case .done: return .done
+        case .failed: return .failed
+        case .command:
+            switch job.command?.state {
+            case .queued?, .dispatched?: return .inProgress
+            case .completed?, .replyPublished?, .stopped?, .cancelled?: return .done
+            case .failed?: return .failed
+            case .uncertain?, nil: return .notReported
+            }
+        }
+    }
+}
+
+extension VoiceCaptureSettingsState.Recording.Delivery {
+    var isDelivered: Bool {
+        if case .delivered = self { return true }
+        return false
     }
 }
 
@@ -450,6 +572,7 @@ struct VoiceCaptureSettingsRow: View {
         switch summary {
         case .setUp: copy.statusSetup
         case let .confirm(count): copy.statusConfirm(count)
+        case let .needsAction(count): copy.statusNeedsAction(count)
         case let .waiting(count): copy.statusWaiting(count)
         case .on: copy.statusOn
         }
@@ -525,6 +648,7 @@ struct VoiceCaptureSettingsPage: View {
                 if !state.liveActivitiesEnabled { liveActivities }
                 if !model.commands.isEmpty { inProgress }
                 if !model.confirmations.isEmpty { confirmations }
+                if !state.recordings.isEmpty { recordings }
                 status
             }
         }
@@ -889,7 +1013,8 @@ struct VoiceCaptureSettingsPage: View {
                     .frame(minHeight: 44, alignment: .leading)
                     .accessibilityIdentifier("capture.status.recovered")
             }
-            ForEach(state.held) { recording in
+            // Held recordings not listed under Recordings keep their own row.
+            ForEach(state.held.filter { held in !state.recordings.contains { $0.id == held.id } }) { recording in
                 heldRow(recording)
             }
             if state.room == .ready {
@@ -900,6 +1025,81 @@ struct VoiceCaptureSettingsPage: View {
             }
         } footer: {
             privacyFooter
+        }
+    }
+
+    // MARK: Recordings (per-recording delivery status)
+
+    private var recordings: some View {
+        Section {
+            ForEach(state.recordings) { recording in
+                recordingRow(recording)
+            }
+        } header: {
+            Text(copy.recordingsTitle)
+                .accessibilityIdentifier("capture.recordings.header")
+        }
+    }
+
+    @ViewBuilder private func recordingRow(_ recording: VoiceCaptureSettingsState.Recording) -> some View {
+        let agent = recording.assistantUserID.map { state.agentName($0) }
+        VStack(alignment: .leading, spacing: kit.space(.s1)) {
+            Text([Self.timestamp(recording.recordedAt, locale: design.locale), agent].compactMap { $0 }
+                .joined(separator: " · "))
+                .font(.footnote)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .accessibilityIdentifier("capture.recording.when")
+            Text(deliveryText(recording.delivery, agent: agent))
+                .font(.body)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("capture.recording.delivery")
+            if let processing = recording.processing {
+                Text(processingText(processing, agent: agent))
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("capture.recording.processing")
+            }
+            if case .held = recording.delivery, let held = state.held.first(where: { $0.id == recording.id }) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: kit.space(.s2)) { heldActions(held) }
+                    VStack(alignment: .leading, spacing: kit.space(.s2)) { heldActions(held) }
+                }
+                .padding(.top, kit.space(.s1))
+            }
+        }
+        .padding(.vertical, kit.space(.s2))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.recording")
+    }
+
+    static func timestamp(_ date: Date, locale: String) -> String {
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(Locale(identifier: locale)))
+    }
+
+    private func deliveryText(_ delivery: VoiceCaptureSettingsState.Recording.Delivery, agent: String?) -> String {
+        switch delivery {
+        case .saving: copy.recordingSaving
+        case .onPhone: copy.recordingOnPhone
+        case .sending: copy.recordingSending
+        case .retrying: copy.recordingRetrying
+        case .checking: copy.recordingChecking
+        case let .delivered(at):
+            [copy.recordingDelivered(agent), at.map { Self.timestamp($0, locale: design.locale) }]
+                .compactMap { $0 }.joined(separator: " · ")
+        case let .held(reason): heldText(reason)
+        }
+    }
+
+    private func processingText(_ processing: VoiceCaptureSettingsState.Recording.Processing,
+                                agent: String?) -> String {
+        switch processing {
+        case .notReported: copy.recordingProcessingUnknown(agent)
+        case .inProgress: copy.recordingProcessing
+        case .needsConfirmation: copy.recordingNeedsConfirmation
+        case .done: copy.recordingProcessed
+        case .failed: copy.recordingProcessingFailed
         }
     }
 

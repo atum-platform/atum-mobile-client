@@ -83,6 +83,20 @@ final class CaptureDeliveryTests: XCTestCase {
         for url in [files.caf, files.ogg, files.encrypted, files.descriptor] {
             XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         }
+        // The intake route records the same late network ACK, and only its job reports processing.
+        let evidence = try XCTUnwrap(resumed.deliveryEvidence().first)
+        XCTAssertEqual(evidence.route, .intake)
+        XCTAssertEqual(evidence.eventID, "$recordedEvent")
+        XCTAssertEqual(evidence.acknowledgement, .historyCheck)
+        XCTAssertEqual(evidence.acknowledgedAt, date)
+        XCTAssertEqual(evidence.submittedAt, start + 6)
+        let recordings = VoiceCaptureSettingsState.projectRecordings(
+            queue: try relaunched.items(owner: owner), evidence: [evidence], jobs: try resumed.jobs())
+        XCTAssertEqual(recordings.map(\.delivery), [.delivered(at: date)])
+        XCTAssertEqual(recordings.map(\.processing), [.done])
+        XCTAssertEqual(VoiceCaptureSettingsState.projectRecordings(
+            queue: try relaunched.items(owner: owner), evidence: [evidence]).map(\.processing), [.notReported],
+                       "an acknowledged event without a reported job is never shown as processed")
 
         try await resumed.postReceipts(syncObservedAt: date, body: { _ in "Saved to Inbox" })
         XCTAssertEqual(try relaunched.items(owner: owner).first?.receiptPosted, true)
@@ -850,6 +864,200 @@ final class CaptureHermesDeliveryTests: XCTestCase {
         let item = try XCTUnwrap(queue.items(owner: owner).first)
         XCTAssertNotEqual(item.state, .intakeAccepted)
         XCTAssertNil(item.eventID)
+    }
+
+    // MARK: Per-recording status evidence (Action Button incident)
+
+    private func operations(send: @escaping @MainActor (@MainActor () throws -> Void) async throws -> String,
+                            reconcile: @escaping @MainActor () async throws -> CaptureReconcile.Result = { .absent },
+                            uploads: @escaping @MainActor () -> Void = {})
+        -> CaptureDelivery.AssistantDeliveryOperations {
+        .init(
+            resolveTarget: { _ in .resolved(self.primary) },
+            admitsAIConsent: { _ in true },
+            checkTranscriptionConsent: { _ in .allowed(.openai) },
+            verifyAssistantRoom: { _ in true },
+            upload: { _, _ in
+                uploads()
+                return "mxc://test/statusMedia"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, _, _, _, willSubmit in try await send(willSubmit) },
+            reconcile: { _, _, _ in try await reconcile() }
+        )
+    }
+
+    func testDirectDeliveryPersistsAccountEvidenceBeforeDroppingMediaAndNeverClaimsProcessing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        let files = try enqueue(id, in: queue, target: primary)
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(send: {
+            try $0()
+            return "$delivered"
+        }), isCurrent: { true }, now: { self.start })
+
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files.ogg.path))
+        let evidence = try XCTUnwrap(delivery.deliveryEvidence().first)
+        XCTAssertEqual(evidence.captureID, id)
+        XCTAssertEqual(evidence.eventID, "$delivered")
+        XCTAssertEqual(evidence.route, .assistant)
+        XCTAssertEqual(evidence.assistantUserID, primary.assistantUserID)
+        XCTAssertEqual(evidence.roomID, primary.roomID)
+        XCTAssertEqual(evidence.acknowledgement, .sendResponse)
+        XCTAssertEqual(evidence.acknowledgedAt, start)
+        XCTAssertEqual(evidence.submittedAt, start)
+
+        // The evidence is account-scoped: a rebound generation on another device still reads it,
+        // even after the queue has dropped the recording entirely.
+        let rebound = CaptureQueue.Owner(account: ShareAccount(userID: owner.account.userID, generation: UUID()),
+                                         deviceID: "OTHER-DEVICE")
+        try FileManager.default.removeItem(at: files.directory)
+        let other = CaptureDelivery(queue: CaptureQueue(root: root), root: root, owner: rebound,
+                                    assistantOperations: operations(send: { _ in "$never" }),
+                                    isCurrent: { true }, now: { self.start })
+        let recordings = VoiceCaptureSettingsState.projectRecordings(
+            queue: try queue.items(accountUserID: owner.account.userID), evidence: try other.deliveryEvidence())
+        XCTAssertEqual(recordings, [.init(id: id, recordedAt: start, assistantUserID: primary.assistantUserID,
+                                          delivery: .delivered(at: start), processing: .notReported,
+                                          recovered: false)])
+    }
+
+    func testLateAcknowledgementAfterInterruptedSendIsCheckedNotResentAndRecordedOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        _ = try enqueue(id, in: queue, target: primary)
+        var date = start
+        var sends = 0
+        var reconciles = 0
+        let ops = operations(send: { willSubmit in
+            try willSubmit()
+            sends += 1
+            throw URLError(.timedOut)
+        }, reconcile: {
+            reconciles += 1
+            return .found("$arrivedLate")
+        })
+        let first = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                    isCurrent: { true }, now: { date })
+        try await first.deliverToAssistant(syncObservedAt: date)
+        XCTAssertEqual(try first.unconfirmedSends(), [id])
+        XCTAssertEqual(VoiceCaptureSettingsState.projectRecordings(
+            queue: try queue.items(owner: owner), evidence: try first.deliveryEvidence(),
+            unconfirmed: try first.unconfirmedSends()).map(\.delivery), [.checking])
+
+        // Relaunch: the history check finds the event; nothing is sent twice.
+        date += 130
+        let relaunched = CaptureQueue(root: root, now: { date })
+        let resumed = CaptureDelivery(queue: relaunched, root: root, owner: owner, assistantOperations: ops,
+                                      isCurrent: { true }, now: { date })
+        try await resumed.deliverToAssistant(syncObservedAt: date)
+        try await resumed.deliverToAssistant(syncObservedAt: date + 200)
+        XCTAssertEqual(sends, 1)
+        XCTAssertEqual(reconciles, 1)
+        let evidence = try resumed.deliveryEvidence()
+        XCTAssertEqual(evidence.count, 1)
+        XCTAssertEqual(evidence.first?.eventID, "$arrivedLate")
+        XCTAssertEqual(evidence.first?.acknowledgement, .historyCheck)
+        XCTAssertEqual(evidence.first?.acknowledgedAt, start + 130)
+        XCTAssertEqual(evidence.first?.submittedAt, start)
+        XCTAssertTrue(try resumed.unconfirmedSends().isEmpty)
+        XCTAssertEqual(VoiceCaptureSettingsState.projectRecordings(
+            queue: try relaunched.items(owner: owner), evidence: evidence).map(\.delivery),
+                       [.delivered(at: start + 130)])
+    }
+
+    func testRetryAfterFailedSendShowsRetryingThenOneAcknowledgementAcrossRestart() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        _ = try enqueue(id, in: queue, target: nil)
+        var date = start
+        var online = false
+        var uploads = 0
+        let ops = operations(send: { willSubmit in
+            guard online else { throw URLError(.notConnectedToInternet) }
+            try willSubmit()
+            return "$afterRetry"
+        }, uploads: { uploads += 1 })
+        let first = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                    isCurrent: { true }, now: { date })
+        try await first.deliverToAssistant(syncObservedAt: date)
+        let failed = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(failed.attempts, 1)
+        XCTAssertFalse(failed.isHeld)
+        XCTAssertEqual(VoiceCaptureSettingsState.projectRecordings(
+            queue: [failed], evidence: [], primaryAssistantUserID: primary.assistantUserID),
+                       [.init(id: id, recordedAt: start, assistantUserID: primary.assistantUserID,
+                              delivery: .retrying, processing: nil, recovered: false)])
+
+        online = true
+        date += 5
+        let relaunched = CaptureQueue(root: root, now: { date })
+        let resumed = CaptureDelivery(queue: relaunched, root: root, owner: owner, assistantOperations: ops,
+                                      isCurrent: { true }, now: { date })
+        try await resumed.deliverToAssistant(syncObservedAt: date)
+        try await resumed.deliverToAssistant(syncObservedAt: date)
+        XCTAssertEqual(uploads, 1, "the ciphertext upload is reused across the retry")
+        let evidence = try resumed.deliveryEvidence()
+        XCTAssertEqual(evidence.map(\.eventID), ["$afterRetry"])
+        XCTAssertEqual(evidence.first?.acknowledgedAt, start + 5)
+
+        // First write wins: a replayed record cannot move the acknowledgement.
+        let store = CaptureDeliveryEvidenceStore(root: root, userID: owner.account.userID)
+        let original = try XCTUnwrap(evidence.first)
+        let replay = CaptureDeliveryEvidence(captureID: id, recordedAt: start, tz: "GMT", source: .control,
+                                             route: .assistant, assistantUserID: nil, roomID: primary.roomID,
+                                             eventID: "$duplicate", submittedAt: nil, acknowledgedAt: start + 999,
+                                             acknowledgement: .historyCheck, recovered: false)
+        XCTAssertEqual(try store.persist(replay), original)
+        XCTAssertEqual(try store.records(), [original])
+
+        // Retention follows the queue's seven days.
+        try store.pruneExpired(now: start + 5 + CaptureDeliveryEvidenceStore.retention)
+        XCTAssertTrue(try store.records().isEmpty)
+    }
+
+    func testPreexistingPendingAndLegacyDeliveredRecordingsAreListed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let pending = UUID()
+        let legacy = UUID()
+        let held = UUID()
+        _ = try enqueue(pending, in: queue, target: nil)
+        _ = try enqueue(legacy, in: queue, target: secondary)
+        _ = try enqueue(held, in: queue, target: secondary)
+        // Delivered before evidence existed: the queue keeps its event, with no ACK time on record.
+        try queue.updateDelivery(id: legacy, owner: owner) {
+            $0.state = .intakeAccepted
+            $0.eventID = "$legacy"
+            $0.receiptPosted = true
+        }
+        try queue.updateDelivery(id: held, owner: owner) { $0.lastError = "transcriptionConsentRequired" }
+
+        let rows = VoiceCaptureSettingsState.projectRecordings(
+            queue: try queue.items(accountUserID: owner.account.userID), evidence: [],
+            primaryAssistantUserID: primary.assistantUserID)
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(byID[pending]?.delivery, .onPhone)
+        XCTAssertEqual(byID[pending]?.assistantUserID, primary.assistantUserID)
+        XCTAssertNil(byID[pending]?.processing)
+        XCTAssertEqual(byID[legacy]?.delivery, .delivered(at: nil))
+        XCTAssertEqual(byID[legacy]?.processing, .notReported)
+        XCTAssertEqual(byID[held]?.delivery, .held(.transcriptionConsentRequired))
+        XCTAssertEqual(byID[held]?.assistantUserID, secondary.assistantUserID)
+
+        var state = VoiceCaptureSettingsState(signedIn: true)
+        state.held = VoiceCaptureSettingsState.project(queue: try queue.items(owner: owner)).held
+        XCTAssertEqual(state.summary, .needsAction(1), "a hold is reachable from the Settings row")
     }
 
     private func enqueue(_ id: UUID, in queue: CaptureQueue, target: CaptureDestination?) throws -> CaptureQueue.Files {
