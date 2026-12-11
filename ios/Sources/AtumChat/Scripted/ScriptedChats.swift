@@ -38,7 +38,7 @@ enum ScriptedChats {
     ///   a working line at 40 s edited in place at 43 s, and the answer at
     ///   46 s, which hides the working line (check 7);
     /// - my message from another device at 58 s, dots at 60 s, and an answer
-    ///   about two screens tall at 62 s that stays pinned to its end (check 8).
+    ///   several screens tall at 62 s that stays pinned to its end (check 8).
     static func chatLong(_ env: ScriptedEnvironment) -> ScriptedScript {
         let name = ScriptedScenario.chatLong.rawValue
         let all = longTranscript(name: name, context: assistant, messages: 500, env: env, seed: 1)
@@ -62,7 +62,7 @@ enum ScriptedChats {
                                                replyTo: "$" + step(5)))),
             ScriptedStep(at: 58, .arrive(mine(step(8), "Viết chi tiết kế hoạch tuần tới giúp mình."))),
             ScriptedStep(at: 60, .typing([Cast.atum])),
-            ScriptedStep(at: 62, .arrive(answer(step(9), twoScreenAnswer(seed: 62), replyTo: "$" + step(8)))),
+            ScriptedStep(at: 62, .arrive(answer(step(9), longAnswer(seed: 62), replyTo: "$" + step(8)))),
             ScriptedStep(at: 62, .typing([]))
         ]
         return ScriptedScript(name: name, title: "Atum", context: assistant, initial: initial, olderPages: pages,
@@ -121,14 +121,16 @@ enum ScriptedChats {
                  eventOrTransactionId: .event("$" + id), body: body, replyTo: replyTo, progress: progress)
     }
 
-    /// About two screens of text at the default Dynamic Type size.
-    static func twoScreenAnswer(seed: UInt64) -> String {
+    /// A two-week plan: about four screens of text at the default Dynamic
+    /// Type size, comfortably past the fold's threshold (`MessageFold`,
+    /// about 2.25 screens since 2026-12-11), so it always folds.
+    static func longAnswer(seed: UInt64) -> String {
         var random = ScriptedRandom(seed: seed)
         let days = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
-        let parts = days.map { day in
+        let parts = (days + days.map { $0 + " tuần sau" }).map { day in
             "**\(day)**\n\n" + ScriptedText.list(&random, items: 6)
         }
-        return "Đây là kế hoạch tuần tới của bạn.\n\n" + parts.joined(separator: "\n\n")
+        return "Đây là kế hoạch hai tuần tới của bạn.\n\n" + parts.joined(separator: "\n\n")
     }
 
     /// One unit per event: the event with the virtual items just before it.

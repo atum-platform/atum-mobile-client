@@ -10,7 +10,7 @@ import XCTest
 /// dots at 4 s and an answer at 6 s; three messages at 20–22 s and dots at
 /// 23–30 s; my message from the Mac at 38 s, a working line at 40 s edited at
 /// 43 s, the answer at 46 s; my message at 58 s, dots at 60 s and an answer
-/// two screens tall at 62 s.
+/// several screens tall at 62 s.
 final class GScrollUITests: TranscriptUITestCase {
     @MainActor func testChatLongMechanismA() { runChatLong(mechanism: "a") }
     @MainActor func testChatLongMechanismB() { runChatLong(mechanism: "b") }
@@ -131,7 +131,7 @@ final class GScrollUITests: TranscriptUITestCase {
         XCTAssertEqual(followValue(app), "following")
         keepScreenshot("g7-answer-\(tag)", of: app)
 
-        // Check 8: an answer two screens tall arrives at the bottom; the view
+        // Check 8: an answer several screens tall arrives at the bottom; the view
         // stays pinned to its end; no pill. Final once Atum stops typing, it
         // folds (owner, 2026-11-12), so its end is the folded bubble's
         // "Show more" (a folded row's frame spans its unclipped text).

@@ -1,13 +1,21 @@
 import Foundation
 
-/// Long messages fold (owner, 2026-11-11): a text bubble longer than
-/// `foldsAfterLines` rendered lines shows its first `foldedLines` lines,
-/// the last of them fading, and a full-width "Show more" at the bottom of
-/// the bubble; open, it shows "Show less". Desktop has no such control; this
-/// is a phone addition.
+/// Long messages fold (owner, 2026-11-11; by height since 2026-12-11): a
+/// text bubble taller than about two and a quarter screens shows its first
+/// screen and three quarters, the last line fading, with "Show more" on the
+/// bubble's time row (leading; the time trails), WhatsApp's "Read more"
+/// (owner, 2026-12-11). Open, the same row says "Show less". Desktop has no
+/// such control; this is a phone addition.
 ///
-/// - The threshold has slack (20 lines fold to 12), so a fold always hides
-///   at least eight lines: a message is never folded to save one line.
+/// - The rule is in screen heights, worked out in body lines for the window
+///   and text size (`rule`): the window, not the transcript's visible
+///   height, so the keyboard coming up never refolds anything.
+/// - The threshold has slack (`foldsAfterScreens` over `foldedScreens`, and
+///   never fewer than `minimumHiddenLines`), so a fold always hides a
+///   meaningful amount: a message is never folded to save a few lines.
+/// - Folded is the open layout clipped: the full text is laid out once at
+///   the bubble's one width and the fold only shortens its frame, so Show
+///   more leaves every line already read where it was (owner, 2026-12-11).
 /// - A message still growing (the agent is still working after it) never
 ///   folds and shows no toggle. Once final it folds like any other long
 ///   message (owner, 2026-11-12), unless the reader opened it, or was
@@ -20,14 +28,49 @@ import Foundation
 ///   do not undo it.
 /// - VoiceOver reads the whole text either way; the toggle is its own button.
 public enum MessageFold {
-    /// A text body longer than this many rendered lines folds.
-    public static let foldsAfterLines = 20
-    /// A folded body shows this many lines.
-    public static let foldedLines = 12
+    /// A folded body shows this many screen heights of text (WhatsApp runs
+    /// almost two before its Read more).
+    public static let foldedScreens = 1.75
+    /// A body taller than this many screen heights folds.
+    public static let foldsAfterScreens = 2.25
+    /// A fold always hides at least this many lines.
+    public static let minimumHiddenLines = 8
+    /// A folded body never shows fewer lines than this, however short the
+    /// window or large the text.
+    public static let minimumFoldedLines = 12
 
-    /// Whether a body `lines` rendered lines long is long enough to fold.
-    public static func isLong(lines: Int) -> Bool {
-        lines > foldsAfterLines
+    /// The fold for one window height and body line height, in body lines.
+    public struct Rule: Equatable, Sendable {
+        /// A folded body shows this many lines.
+        public let foldedLines: Int
+        /// A body longer than this many lines folds.
+        public let foldsAfterLines: Int
+
+        /// Whether a body `lines` rendered lines long is long enough to fold.
+        public func isLong(lines: Int) -> Bool {
+            lines > foldsAfterLines
+        }
+    }
+
+    /// The fold for a window `screenHeight` points tall whose body text is
+    /// `lineHeight` points a line. Whole lines, rounded down, so the clip
+    /// lands on a line's edge for plain body text.
+    public static func rule(screenHeight: Double, lineHeight: Double) -> Rule {
+        guard lineHeight > 0, screenHeight > 0 else {
+            return Rule(foldedLines: minimumFoldedLines, foldsAfterLines: minimumFoldedLines + minimumHiddenLines)
+        }
+        let folded = max(minimumFoldedLines, Int((foldedScreens * screenHeight / lineHeight).rounded(.down)))
+        let after = max(folded + minimumHiddenLines, Int((foldsAfterScreens * screenHeight / lineHeight).rounded(.down)))
+        return Rule(foldedLines: folded, foldsAfterLines: after)
+    }
+
+    /// A bubble that may fold keeps the width its text sets, never trimmed
+    /// to its words (`BubbleStack`'s `tightens`): trimming probes the body's
+    /// height at narrower widths, which a folded body's fixed clip always
+    /// passes, so the folded text wrapped up to a space narrower than the
+    /// open text and Show more reflowed the lines already read.
+    public static func tightensBubble(showsToggle: Bool) -> Bool {
+        !showsToggle
     }
 
     /// `height` points of text in lines of `lineHeight` points, rounded to

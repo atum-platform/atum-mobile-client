@@ -239,7 +239,10 @@ struct MessageBubbleRow: View {
                     .accessibilityIdentifier("message.body.\(row.id)")
                     .accessibilitySortPriority(1)
                 if fold.showsToggle {
+                    // A flat run has no time row to share: the toggle keeps
+                    // a full-height row of its own.
                     foldToggle(theme, folded: fold.folded)
+                        .padding(.vertical, MessageFoldToggle.reach)
                 }
                 botAPIKeyboard(theme)
             }
@@ -363,8 +366,9 @@ struct MessageBubbleRow: View {
                 // The quote and the message are two elements in one bubble;
                 // the message is read first (B16), then the quote (B21).
                 withMeta(theme, placement: corner, bottomPad: textBottom(fold),
-                         onOwnFill: style.onOwnFill, ink: style.metaInk) {
-                    BubbleStack(tightens: true) {
+                         onOwnFill: style.onOwnFill, ink: style.metaInk,
+                         accessory: rowToggle(theme, fold, ink: style.text)) {
+                    BubbleStack(tightens: MessageFold.tightensBubble(showsToggle: fold.showsToggle)) {
                         VStack(alignment: .leading, spacing: 6) {
                             QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: style.onOwnFill,
                                       ink: style.quoteInk)
@@ -376,11 +380,8 @@ struct MessageBubbleRow: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.top, 9)
-                        .padding(.bottom, fold.showsToggle ? 0 : 9)
-                        if fold.showsToggle {
-                            foldToggle(theme, folded: fold.folded, ink: style.text)
-                                .padding(.horizontal, 14)
-                        }
+                        .padding(.bottom, textPad(fold))
+                        stackToggle(theme, fold, ink: style.text)
                         botAPIKeyboard(theme)
                     }
                 }
@@ -388,19 +389,17 @@ struct MessageBubbleRow: View {
                 .accessibilityElement(children: .contain)
             } else {
                 withMeta(theme, placement: corner, bottomPad: textBottom(fold),
-                         onOwnFill: style.onOwnFill, ink: style.metaInk) {
-                    BubbleStack(tightens: true) {
+                         onOwnFill: style.onOwnFill, ink: style.metaInk,
+                         accessory: rowToggle(theme, fold, ink: style.text)) {
+                    BubbleStack(tightens: MessageFold.tightensBubble(showsToggle: fold.showsToggle)) {
                         messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text, surface: fill)
                             .messageFold(fold.folded, size: dynamicTypeSize)
                             .padding(.horizontal, 14)
                             .padding(.top, 9)
-                            .padding(.bottom, fold.showsToggle ? 0 : 9)
+                            .padding(.bottom, textPad(fold))
                             .spokenMessage(speech, links: links(blocks), actions: actions)
                             .accessibilityIdentifier("message.body.\(row.id)")
-                        if fold.showsToggle {
-                            foldToggle(theme, folded: fold.folded, ink: style.text)
-                                .padding(.horizontal, 14)
-                        }
+                        stackToggle(theme, fold, ink: style.text)
                         botAPIKeyboard(theme)
                     }
                 }
@@ -502,6 +501,12 @@ struct MessageBubbleRow: View {
         hasKeyboard ? 8 : fold.showsToggle ? 0 : 9
     }
 
+    /// The text's own bottom padding: 9 pt, or 4 pt above the fold's
+    /// toggle row (on the time row, or stacked above Bot API buttons).
+    private func textPad(_ fold: FoldState) -> CGFloat {
+        fold.showsToggle ? 4 : 9
+    }
+
     private var hasKeyboard: Bool {
         guard let botAPI = row.item.botAPI else { return false }
         if botAPI.rich != nil { return !richKeyboardRows.isEmpty }
@@ -522,8 +527,11 @@ struct MessageBubbleRow: View {
     /// `bubble-own`: a placeholder (a stroke over `ground`) and a file card
     /// (`surface`) are not, even when mine, so their corner takes the
     /// people's ink. `on-bubble-own` there measured about 1.05:1 in light.
+    /// `accessory` shares the meta's row at its leading edge (the fold's
+    /// Show more, `BubbleCornerAccessory`).
     private func withMeta<Content: View>(_ theme: ChatTheme, placement: BubbleCornerPlacement,
                                          bottomPad: CGFloat, onOwnFill: Bool? = nil, ink: Color? = nil,
+                                         accessory: AnyView? = nil,
                                          @ViewBuilder content: () -> Content) -> some View {
         let kit = theme.design.kit
         return BubbleCornerLayout(placement: placement, contentBottom: bottomPad,
@@ -531,6 +539,9 @@ struct MessageBubbleRow: View {
             content()
             if placement != .hidden {
                 BubbleMeta(row: row, onOwnBubble: onOwnFill ?? trailing, ink: ink)
+            }
+            if let accessory {
+                accessory.layoutValue(key: BubbleCornerAccessory.self, value: true)
             }
         }
     }
@@ -559,6 +570,26 @@ struct MessageBubbleRow: View {
         )
         return FoldState(folded: MessageFoldStore.session.isFolded(row.id, isLong: long, isGrowing: isGrowing),
                          showsToggle: MessageFoldBook.showsToggle(isLong: long, isGrowing: isGrowing))
+    }
+
+    /// The toggle on the bubble's time row (owner, 2026-12-11: WhatsApp's
+    /// Read more beside the time, no row of its own). With Bot API buttons
+    /// under the text it stays above them instead (`stackToggle`), next to
+    /// the text it opens.
+    private func rowToggle(_ theme: ChatTheme, _ fold: FoldState, ink: Color?) -> AnyView? {
+        guard fold.showsToggle, !hasKeyboard else { return nil }
+        return AnyView(foldToggle(theme, folded: fold.folded, ink: ink))
+    }
+
+    /// The toggle on a row of its own above Bot API buttons: its full 44 pt,
+    /// which would otherwise overhang the buttons' own targets.
+    @ViewBuilder private func stackToggle(_ theme: ChatTheme, _ fold: FoldState, ink: Color?) -> some View {
+        if fold.showsToggle, hasKeyboard {
+            foldToggle(theme, folded: fold.folded, ink: ink)
+                .padding(.vertical, MessageFoldToggle.reach)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func foldToggle(_ theme: ChatTheme, folded: Bool, ink: Color? = nil) -> some View {
