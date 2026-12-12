@@ -162,11 +162,6 @@ final class ComposerRulesTests: XCTestCase {
         XCTAssertFalse(accepts(nil))
     }
 
-    func testTheMicIsInEveryRowUnlessEditing() {
-        XCTAssertTrue(ComposerRules.showsMicButton(isEditing: false))
-        XCTAssertFalse(ComposerRules.showsMicButton(isEditing: true))
-    }
-
     // MARK: B21 reply chip
 
     func testTheReplyChipNamesTheSenderAndQuotesTheFirstLine() {

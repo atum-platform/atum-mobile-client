@@ -36,6 +36,9 @@ struct PhoneModelPickerList: View {
         let answering: WorkModelSelection?
         /// The pick in flight.
         let saving: WorkModelSelection?
+        /// Saves a staged Work model: the existing assistant-level
+        /// `work_selection_set`, with the level staged for it when its
+        /// Options listed one.
         let select: (WorkModelSelection) -> Void
         /// Desktop `planReadReason` for the plans Work reports while this
         /// read has not settled; nil once it has (`workPlanReadReason`).
@@ -43,6 +46,9 @@ struct PhoneModelPickerList: View {
         /// Once it has settled, why each plan that cannot be picked is greyed
         /// (desktop `workRelayPickerView`, `workRelayGreyed`).
         var relayGreyed: [AccountPlan: PhoneModelPickerProjection.WorkRelayGreyed] = [:]
+        /// The levels a staged Work model offers (`stagedWorkThinking`), so
+        /// the Options follow the model in focus across providers (T3 nitro).
+        var stagedThinking: (WorkModelSelection) -> PhoneModelPickerProjection.Thinking? = { _ in nil }
     }
 
     let design: LiveDesign
@@ -98,6 +104,9 @@ struct PhoneModelPickerList: View {
     @State private var filter = PhoneModelPickerCatalog.Filter.none
     /// T3 `providerExpansionOverrides`: providers a person opened or closed.
     @State private var expansionOverrides: Set<String> = []
+    /// T3 nitro `expandedLegacyAtom`: providers whose older models a person
+    /// opened with "Show more", until the sheet opens again.
+    @State private var legacyExpanded: Set<String> = []
     /// T3 `pendingModel`: the staged model's key, saved by the bar's check.
     @State private var pending: String?
     @State private var stagedEffort: ManagedModelEffort?
@@ -194,6 +203,7 @@ struct PhoneModelPickerList: View {
             ForEach(sections) { section in
                 Section {
                     ForEach(section.entries) { modelRow($0) }
+                    if let toggle = section.legacyToggle { legacyToggleRow(section.key, toggle) }
                 } header: {
                     providerHeader(section)
                 }
@@ -245,6 +255,7 @@ struct PhoneModelPickerList: View {
         // T3 moves rows with a 180 ms layout transition on every catalog change.
         .motion(.quick, value: preferences)
         .motion(.quick, value: expansionOverrides)
+        .motion(.quick, value: legacyExpanded)
         .motion(.quick, value: pending)
         .sensoryFeedback(.selection, trigger: pressCount)
         .task(id: scope) {
@@ -307,6 +318,7 @@ struct PhoneModelPickerList: View {
     private var sections: [PhoneModelPickerCatalog.Section] {
         PhoneModelPickerCatalog.sections(groups, filter: filter, query: query, favorites: favorites,
                                          expansionOverrides: expansionOverrides,
+                                         legacyExpanded: legacyExpanded, displayed: pending,
                                          locale: Locale(identifier: design.locale))
     }
 
@@ -378,6 +390,33 @@ struct PhoneModelPickerList: View {
     /// T3 `onToggleProvider`: fold or open one provider.
     private func toggleSection(_ key: String) {
         expansionOverrides = PhoneModelPickerCatalog.toggling(key, in: expansionOverrides)
+    }
+
+    /// T3 nitro's `LegacyToggleView` (`ModelPicker.tsx:401-420`): plain
+    /// muted words in line with the model names, opening or closing a
+    /// provider's older models. Drawn only when a contract marks a model
+    /// legacy, which none does yet (`Entry.isLegacy`). The words are the
+    /// fold's "Show more" / "Show less" (`MessageFoldPendingCopy`, the same
+    /// words in all five locales); a picker-owned key is owed to the export.
+    private func legacyToggleRow(_ provider: String, _ toggle: PhoneModelPickerCatalog.LegacyToggle) -> some View {
+        Button {
+            legacyExpanded = PhoneModelPickerCatalog.toggling(provider, in: legacyExpanded)
+        } label: {
+            Text(verbatim: foldWord(toggle == .showMore ? .showMore : .showLess))
+                .font(.subheadline)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .frame(maxWidth: .infinity, minHeight: design.kit.phoneControlHeight(.regular), alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(atum.color(.cell, scheme: scheme))
+        .accessibilityIdentifier("phone.model.legacy.\(provider)")
+    }
+
+    private func foldWord(_ key: MessageFoldPendingCopy.Key) -> String {
+        // PENDING-COPY: src.matrix.mobile-copy.mobileChatCopy.showMore / showLess
+        if design.copy.contains(key.exportKey) { return design.text(key.exportKey) }
+        return MessageFoldPendingCopy.text(key, locale: design.locale)
     }
 
     /// The empty catalog's words (`ThreadSettingsSheet.tsx:1156-1169`).
@@ -564,14 +603,17 @@ struct PhoneModelPickerList: View {
     }
 
     private func confirm() {
-        guard let pending, let entry = pendingEntry else { return dismiss() }
-        guard PhoneModelPickerCatalog.canCommit(pending, in: entries), !busy else { return }
+        guard pending != nil, pendingEntry != nil else { return dismiss() }
+        // Staging wrote nothing; this is the one write (T3 nitro `confirm`).
+        guard !busy, let commit = PhoneModelPickerCatalog.commit(pending, stagedEffort: stagedEffort,
+                                                                 stagedLevels: displayedThinking?.levels,
+                                                                 in: entries) else { return }
         pressCount += 1
         committing = true
         commitStarted = false
-        switch entry.payload {
-        case let .cloud(row): select(row, stagedEffort)
-        case let .work(row): work?.select(row.id)
+        switch commit {
+        case let .cloud(row, effort): select(row, effort)
+        case let .work(choice): work?.select(choice)
         }
         // A pick the container refused starts no save, so nothing will land:
         // the staged model stays and the check comes back.
@@ -597,10 +639,16 @@ struct PhoneModelPickerList: View {
     // MARK: Options (T3 `ThreadSettingsOptionsItem`)
 
     /// The Reasoning levels for the model shown as chosen: the staged one's
-    /// when a model is staged (T3 `displayedDescriptors`), else the saved one's.
+    /// when a model is staged (T3 `displayedDescriptors`; nitro
+    /// `ModelPicker.tsx:669-677, 727`), whichever provider it belongs to,
+    /// else the saved one's.
     private var displayedThinking: PhoneModelPickerProjection.Thinking? {
         guard let entry = pendingEntry else { return thinking }
-        guard case let .cloud(row) = entry.payload, let staged = stagedThinking(row) else { return nil }
+        let staged: PhoneModelPickerProjection.Thinking? = switch entry.payload {
+        case let .cloud(row): stagedThinking(row)
+        case let .work(row): work?.stagedThinking(row.id)
+        }
+        guard let staged else { return nil }
         return .init(model: staged.model, levels: staged.levels, current: stagedEffort ?? staged.current)
     }
 
@@ -654,10 +702,11 @@ struct PhoneModelPickerList: View {
                                            ? copy.text(.effortProtons) : nil
                                    },
                                    choose: { level in
-                                       if pending == nil {
-                                           if thinking?.canChange(to: level) == true, !busy { selectEffort(level) }
-                                       } else {
-                                           stagedEffort = level
+                                       switch PhoneModelPickerCatalog.levelChoice(level, pending: pending,
+                                                                                  applied: thinking, busy: busy) {
+                                       case let .stage(staged): stagedEffort = staged
+                                       case let .writeApplied(applied): selectEffort(applied)
+                                       case .ignore: break
                                        }
                                    })
     }

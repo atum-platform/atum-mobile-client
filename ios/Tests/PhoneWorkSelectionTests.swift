@@ -538,6 +538,45 @@ import XCTest
         XCTAssertEqual(state.value?.readySnapshot?.selection, pick)
     }
 
+    /// Picker parity (T3 nitro `ModelPicker.tsx:669-677, 727`): the Options
+    /// follow the staged model even when another provider answers. A staged
+    /// Work model offers the read's advertised levels, writes nothing while
+    /// staged, and Save is the existing assistant-level write with the level.
+    func testAStagedWorkModelOffersTheReadsLevelsWhileAnotherProviderAnswers() async throws {
+        let sonnet = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-sonnet-5-5"))
+        let gemini = try XCTUnwrap(WorkModelSelection(plan: .antigravity, model: "gemini-3.1-pro"))
+        let unlisted = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-haiku-5-5"))
+        let state = picker([
+            .init(200, #"{"revision":2,"selection":null,"efforts":["low","medium","high"]}"#),
+            .init(200, #"{"revision":3,"provider":"atum-work","plan":"claude","model":"claude-sonnet-5-5","effort":"high"}"#)
+        ], plans: [sonnet, gemini])
+        await state.reload()
+        XCTAssertNil(PhoneModelPickerProjection.workThinking(state.value), "Atum's model answers, not Work")
+        XCTAssertEqual(PhoneModelPickerProjection.stagedWorkThinking(state.value, choice: sonnet),
+                       .init(model: sonnet.model, levels: [.low, .medium, .high], current: nil))
+        XCTAssertNil(PhoneModelPickerProjection.stagedWorkThinking(state.value, choice: gemini),
+                     "the Work adapter applies Antigravity's model only")
+        XCTAssertNil(PhoneModelPickerProjection.stagedWorkThinking(state.value, choice: unlisted),
+                     "only a model this account may pick")
+        XCTAssertEqual(operations, ["work_selection_read"], "staging and its levels write nothing")
+
+        let staged = try XCTUnwrap(WorkModelSelection(plan: .claude, model: sonnet.model, effort: .high))
+        await state.save(staged)
+        XCTAssertEqual(try XCTUnwrap(WorkSelectionFixture.requests.last?.body) as NSDictionary, [
+            "operation": "work_selection_set", "agentPrincipal": agent.rawValue, "expectedRevision": 2,
+            "selection": ["provider": "atum-work", "plan": "claude", "model": "claude-sonnet-5-5", "effort": "high"]
+        ] as NSDictionary)
+        XCTAssertEqual(state.value?.readySnapshot?.selection, staged)
+    }
+
+    func testWithoutAdvertisedLevelsAStagedWorkModelOffersNone() async throws {
+        let sonnet = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-sonnet-5-5"))
+        let state = picker([.init(200, #"{"revision":2,"selection":null}"#)], plans: [sonnet])
+        await state.reload()
+        XCTAssertNil(PhoneModelPickerProjection.stagedWorkThinking(state.value, choice: sonnet))
+        XCTAssertNil(PhoneModelPickerProjection.stagedWorkThinking(nil, choice: sonnet))
+    }
+
     private func decode(_ body: String) throws -> WorkModelSelectionSnapshot {
         try NativeAPI.decode(WorkModelSelectionSnapshot.self, from: Data(body.utf8))
     }

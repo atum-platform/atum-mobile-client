@@ -136,14 +136,15 @@ public enum VoiceNotePresentation {
     /// Desktop `MatrixVoiceStart` beside Send: only in an admitted room, with
     /// nothing typed or attached, outside edit and reply, not while a message
     /// is sending (desktop `!sending`), and never in place of Send or Stop
-    /// (owner 2026-11-29). The phone also keeps it away while dictation holds
-    /// the microphone. `draftHasText` is `ComposerRules.canSend` of the draft
-    /// (the store's mirror), so the composer never reads the draft for it.
+    /// (owner 2026-11-29). It is the composer's one microphone (owner,
+    /// 2026-12-12): the in-app dictation control is retired, and a room
+    /// without a voice-note transport (`available` false) draws no mic.
+    /// `draftHasText` is `ComposerRules.canSend` of the draft (the store's
+    /// mirror), so the composer never reads the draft for it.
     public static func showsStart(available: Bool, draftHasText: Bool, hasAttachments: Bool, isEditing: Bool,
-                                  isReplying: Bool, showsTurnStop: Bool, dictationActive: Bool,
-                                  sending: Bool) -> Bool {
+                                  isReplying: Bool, showsTurnStop: Bool, sending: Bool) -> Bool {
         available && !draftHasText && !hasAttachments && !isEditing && !isReplying
-            && !showsTurnStop && !dictationActive && !sending
+            && !showsTurnStop && !sending
     }
 
     /// Desktop's `sending` lasts from the tap until the server accepts the

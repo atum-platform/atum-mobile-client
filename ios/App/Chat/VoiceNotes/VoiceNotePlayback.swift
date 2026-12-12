@@ -15,7 +15,7 @@ struct ChatVoiceNotes {
 
 extension VoiceNotePlaybackCoordinator {
     /// The app's one coordinator: `AVAudioPlayer` on the shared session, and
-    /// the shared `MicrophoneLease` (voice notes and dictation both take it).
+    /// the shared `MicrophoneLease` (voice notes take it; Action Button capture checks it).
     static let shared = VoiceNotePlaybackCoordinator(output: AVVoiceNoteAudioOutput(),
                                                      microphoneBusy: { MicrophoneLease.shared.isHeld })
 }

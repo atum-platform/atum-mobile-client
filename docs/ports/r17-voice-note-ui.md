@@ -139,3 +139,13 @@ Run 2026-11-30 on `fix/r17-voice-note-ui-r2`, one heavy build at a time, output 
 
 - The `chat.voice-notes` scenario uses the synthetic cast member Minh Anh: the public
   guard reads that other cast member's constant as a LAN host name.
+
+## One microphone (2026-12-12)
+
+The owner asked for one microphone on 2026-12-12: a single composer mic for voice notes, with the separate dictation control retired.
+
+- **What's gone.** The in-app dictation mic, `ComposerDictation` and `SpeechDictationEngine` are deleted. `VoiceNotePresentation.showsStart` no longer takes `dictationActive`.
+- **The one mic.** `VoiceNoteStartButton` is the composer's only mic. It shows only where voice-note admission finds a transport. A Work (Mac) answered assistant, an app bot, a company room and a thread draw no mic.
+- **What stays.** OS keyboard dictation and Action Button capture are unchanged.
+- **Superseded.** The rows above that mention dictation describe the composer before this change.
+- **Details.** `docs/session-log/2026-12-12-picker-parity-mic.md`.

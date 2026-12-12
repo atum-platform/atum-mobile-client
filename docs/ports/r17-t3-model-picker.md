@@ -150,3 +150,12 @@ Verification for this round: `python3 scripts/design_lint.py` and `python3 scrip
 - Export the new chrome keys from the desktop (`export:mobile`), then drop them from `PENDING`.
 - If the owner wants T3's native iOS search toolbar, replace the glass bar with `.searchable` and a bottom-bar placement.
 - If a contract later carries a speed tier, legacy flag or hidden models, add T3's matching row, badge or toggle.
+
+## Picker parity pass (2026-12-12)
+
+The owner asked for T3 picker parity in Chats and Work on 2026-12-12. This pass ports four behaviours from T3 Code's nitro picker at `ed478ae0`. The full audit is `docs/session-log/2026-12-12-picker-parity-audit.md`.
+
+- **The chip's short name.** `PhoneModelPickerCatalog.chipName` and `ModelShortName` port `resolveModelShortName` and `modelShortName`. The full name stays the accessibility label.
+- **Deviation 7 narrowed.** A staged Work model now shows the Work read's levels (`stagedWorkThinking`), and Save writes the staged level through `work_selection_set`. Staged ChatGPT plan, OpenCode Go and own-key models still show no Options until a contract carries their levels.
+- **Deviation 4 replaced.** Nitro's "Show more" fold for older models is in `sections`. It is gated: no contract carries `isLegacy`, so nothing folds yet, and the "Legacy" badge waits for a copy key.
+- **Favourites on open.** A provider that holds a favourite opens on open, so starred models are on screen.

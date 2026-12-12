@@ -273,18 +273,20 @@ final class ComposerUITests: WS3UITestCase {
         keepEvidence("subscriptions-\(demo)-picked-\(tag)", of: app)
     }
 
-    /// The owner's ChatGPT-style row: + leading, model chip, mic, then the
-    /// send circle, always drawn and disabled until there is a draft (desktop
-    /// #190); one row for every chat kind.
+    /// The owner's ChatGPT-style row: + leading, model chip, the one mic (a
+    /// voice note, owner 2026-12-12), then the send circle, always drawn and
+    /// disabled until there is a draft (desktop #190); one row for every
+    /// chat kind. The retired dictation mic is never drawn.
     @MainActor
     func testControlsRowOrderIsPlusModelMicSendInAnAgentChat() {
-        let app = launchChat(.chatEmpty)
+        let app = launchChat(.chatEmpty, extra: [AtumLaunchArguments.scriptedVoiceNoteFlag])
         let add = element(app, AccessibilityID.mediaAdd)
         let model = element(app, AccessibilityID.composerModel)
-        let mic = element(app, AccessibilityID.composerMic)
+        let mic = element(app, AccessibilityID.voiceNoteStart)
         XCTAssertTrue(add.waitForExistence(timeout: Self.waitSeconds))
         XCTAssertTrue(model.waitForExistence(timeout: Self.waitSeconds))
         XCTAssertTrue(mic.waitForExistence(timeout: Self.waitSeconds))
+        XCTAssertFalse(element(app, AccessibilityID.composerMic).exists, "the dictation mic is retired")
         XCTAssertLessThan(add.frame.maxX, model.frame.minX, "+ is left of the model chip")
         XCTAssertLessThan(model.frame.maxX, mic.frame.minX, "model chip is left of the mic")
         let send = element(app, AccessibilityID.composerSend)
@@ -292,30 +294,29 @@ final class ComposerUITests: WS3UITestCase {
         XCTAssertFalse(send.isEnabled, "Send is disabled for an empty draft")
         XCTAssertEqual(send.label, "Gửi")
         XCTAssertLessThan(mic.frame.maxX, send.frame.minX, "the mic is left of the send circle")
-        let rowHeight = mic.frame.height
-        // Not listening: no value is spoken and the selected trait is off. The
-        // recording state (ink fill, "stop" label, value) needs the microphone
-        // permission prompt, which a scripted run cannot answer.
-        XCTAssertFalse(mic.isSelected)
-        XCTAssertTrue((mic.value as? String ?? "").isEmpty, "idle mic has no accessibility value")
+        let rowHeight = send.frame.height
 
         field(app).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: Self.waitSeconds))
         field(app).typeText("xin chào")
         XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: Self.waitSeconds), "Send enables with a draft")
-        XCTAssertLessThan(mic.frame.maxX, send.frame.minX, "the mic is left of the send circle")
-        XCTAssertEqual(mic.frame.height, rowHeight, accuracy: 0.5, "the row does not jump when send enables")
+        // Desktop `MatrixVoiceStart`: a draft hides the voice-note mic; the
+        // keyboard keeps the system's own dictation.
+        XCTAssertTrue(mic.waitForNonExistence(timeout: Self.waitSeconds), "a draft hides the mic")
+        XCTAssertFalse(element(app, AccessibilityID.composerMic).exists, "no dictation mic appears with a draft")
+        XCTAssertEqual(send.frame.height, rowHeight, accuracy: 0.5, "the row does not jump when send enables")
     }
 
     @MainActor
-    func testPeopleAndGroupRowsHaveAPlusAndAMicWithoutAModelChip() {
+    func testPeopleAndGroupRowsHaveAPlusAndOneMicWithoutAModelChip() {
         for scenario in [ScriptedScenario.chatPeople, .chatKinds] {
-            let app = launchChat(scenario)
+            let app = launchChat(scenario, extra: [AtumLaunchArguments.scriptedVoiceNoteFlag])
             let add = element(app, AccessibilityID.mediaAdd)
-            let mic = element(app, AccessibilityID.composerMic)
+            let mic = element(app, AccessibilityID.voiceNoteStart)
             XCTAssertTrue(add.waitForExistence(timeout: Self.waitSeconds))
             XCTAssertTrue(mic.waitForExistence(timeout: Self.waitSeconds))
             XCTAssertLessThan(add.frame.maxX, mic.frame.minX)
+            XCTAssertFalse(element(app, AccessibilityID.composerMic).exists, "the dictation mic is retired")
             XCTAssertFalse(element(app, AccessibilityID.composerModel).exists)
             app.terminate()
         }

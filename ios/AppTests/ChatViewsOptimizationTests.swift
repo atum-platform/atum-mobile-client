@@ -514,7 +514,7 @@ final class ComposerDraftMirrorTests: XCTestCase {
         XCTAssertNil(store.mentionQuery, "the pick ends the @word")
         XCTAssertEqual(store.mentionSuggestions, [])
 
-        // Dictation writes through the same setter (`setDraft`).
+        // Clearing the draft through the same setter empties the mirrors.
         store.draft = ""
         XCTAssertFalse(store.draftHasText)
         XCTAssertTrue(store.draftIsEmpty)

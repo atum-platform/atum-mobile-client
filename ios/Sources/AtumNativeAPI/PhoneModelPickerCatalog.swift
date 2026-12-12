@@ -65,6 +65,12 @@ public enum PhoneModelPickerCatalog {
         public let isDisabled: Bool
         /// The account's own saved choice, even while its plan cannot run it.
         public let isSavedChoice: Bool
+        /// T3 `ModelOption.isLegacy` (`mobile-nitro/.../modelOptions.ts:24`,
+        /// from the provider's `model.isLegacy`). No Atum contract carries a
+        /// legacy flag yet (Platform metadata request, 2026-12-12), so every
+        /// row is current today and nothing folds behind "Show more". The fold
+        /// rule in `sections` is live and switches on when a contract sets it.
+        public var isLegacy: Bool = false
 
         public var id: String { key }
 
@@ -198,8 +204,15 @@ public enum PhoneModelPickerCatalog {
         public let modelCount: Int
         /// Empty while collapsed.
         public let entries: [Entry]
+        /// T3 nitro's "Show more" / "Show less" row under a provider's models
+        /// (`ModelPicker.tsx:401-420`): nil when nothing is folded.
+        public var legacyToggle: LegacyToggle? = nil
         public var id: String { key }
     }
+
+    /// The legacy fold's row: "Show more" while older models are folded,
+    /// "Show less" once a person opened them.
+    public enum LegacyToggle: Equatable, Sendable { case showMore, showLess }
 
     /// The filter menu's choices (`ThreadSettingsSheet.tsx:1374-1396`).
     public struct Filter: Equatable, Sendable {
@@ -222,21 +235,42 @@ public enum PhoneModelPickerCatalog {
     /// provider filter flattens every group open and not collapsible.
     /// `isDisplayed` is the staged model when there is one, else the saved one
     /// (`ThreadSettingsSheet.tsx:523-524`).
+    ///
+    /// The legacy fold is T3 nitro's (`mobile-nitro/.../ModelPicker.tsx:705-716`):
+    /// a provider lists its older models last, behind "Show more"; a favorite
+    /// is never older; the model shown as chosen (`displayed`, else the
+    /// applied one) always shows; a search and Favorites only stay flat. The
+    /// fold hides nothing else: there is no top-N cut.
     public static func sections(_ groups: [ProviderGroup], filter: Filter, query: String,
                                 favorites: Set<String>, expansionOverrides: Set<String>,
+                                legacyExpanded: Set<String> = [], displayed: String? = nil,
                                 locale: Locale = .current) -> [Section] {
-        let isNarrowed = filter.isActive || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isNarrowed = filter.isActive || searching
+        let foldsLegacy = !searching && !filter.favoritesOnly
         return groups.compactMap { group in
             if let provider = filter.provider, group.key != provider { return nil }
-            let shown = visible(group.entries, providerLabel: group.label, query: query, favorites: favorites,
-                                favoritesOnly: filter.favoritesOnly, locale: locale)
-            guard !shown.isEmpty else { return nil }
+            let listed = visible(group.entries, providerLabel: group.label, query: query, favorites: favorites,
+                                 favoritesOnly: filter.favoritesOnly, locale: locale)
+            guard !listed.isEmpty else { return nil }
+            let isOlder: (Entry) -> Bool = { foldsLegacy && $0.isLegacy && !favorites.contains($0.favoriteKey) }
+            let isChosen: (Entry) -> Bool = { entry in displayed.map { entry.key == $0 } ?? entry.isApplied }
+            let older = listed.filter(isOlder)
+            let expanded = legacyExpanded.contains(group.key)
+            let shown = listed.filter { !isOlder($0) } + older.filter { expanded || isChosen($0) }
+            let folds = older.contains { !isChosen($0) }
+            // A provider holding the applied model or a favorite opens, so the
+            // current and starred models are on screen when the sheet opens (T3
+            // nitro opens on its Favorites rail, else the current provider's,
+            // `ModelPicker.tsx:689-698`).
             let defaultExpanded = isPrimary(providerKey: group.key) || group.entries.contains(where: \.isApplied)
+                || group.entries.contains { favorites.contains($0.favoriteKey) }
             let collapsed = isCollapsed(defaultExpanded: defaultExpanded,
                                         hasExpansionOverride: expansionOverrides.contains(group.key),
                                         isNarrowed: isNarrowed)
             return Section(key: group.key, label: group.label, collapsible: !isNarrowed, collapsed: collapsed,
-                           modelCount: shown.count, entries: collapsed ? [] : shown)
+                           modelCount: listed.count, entries: collapsed ? [] : shown,
+                           legacyToggle: collapsed || !folds ? nil : (expanded ? .showLess : .showMore))
         }
     }
 
@@ -270,6 +304,51 @@ public enum PhoneModelPickerCatalog {
         entries.contains { $0.key == pending && !$0.isUnavailable && !$0.isDisabled }
     }
 
+    /// What a reasoning tap does (T3 nitro `setOption`, `ModelPicker.tsx:796-808`).
+    /// While a model is staged the level stays with it and nothing is written,
+    /// whichever provider it belongs to; on the applied model it is the
+    /// existing assistant-level write, at once.
+    public enum LevelChoice: Equatable, Sendable {
+        /// Kept with the staged model until Save. Writes nothing.
+        case stage(ManagedModelEffort)
+        /// The applied model's own level: the existing write, now.
+        case writeApplied(ManagedModelEffort)
+        /// Not a change the applied model accepts, or a save is running.
+        case ignore
+    }
+
+    public static func levelChoice(_ level: ManagedModelEffort, pending: String?,
+                                   applied: PhoneModelPickerProjection.Thinking?, busy: Bool) -> LevelChoice {
+        if pending != nil { return .stage(level) }
+        guard !busy, applied?.canChange(to: level) == true else { return .ignore }
+        return .writeApplied(level)
+    }
+
+    /// The one write Save makes for the staged model (T3 nitro `confirm`,
+    /// `ModelPicker.tsx:763-771`). Nil when nothing is staged or it can no
+    /// longer be chosen: Done then only closes. An Atum row carries its
+    /// staged level for the container to check against the offer; a Work row
+    /// carries it only when the staged Options listed it, so the Work write
+    /// never names a level the picker did not show.
+    public enum Commit: Equatable, Sendable {
+        case cloud(PhoneModelPickerProjection.Row, effort: ManagedModelEffort?)
+        case work(WorkModelSelection)
+    }
+
+    public static func commit(_ pending: String?, stagedEffort: ManagedModelEffort?,
+                              stagedLevels: [ManagedModelEffort]?, in entries: [Entry]) -> Commit? {
+        guard let pending, canCommit(pending, in: entries),
+              let entry = entries.first(where: { $0.key == pending }) else { return nil }
+        switch entry.payload {
+        case let .cloud(row):
+            return .cloud(row, effort: stagedEffort)
+        case let .work(row):
+            let level = stagedEffort.flatMap { stagedLevels?.contains($0) == true ? $0 : nil }
+            return .work(level.flatMap { WorkModelSelection(plan: row.id.plan, model: row.id.model, effort: $0) }
+                ?? row.id)
+        }
+    }
+
     // MARK: The closed chip
 
     /// The chip's muted summary (`modelTraits.ts:110-196`
@@ -278,5 +357,85 @@ public enum PhoneModelPickerCatalog {
     /// reasoning label is the whole summary.
     public static func chipSummary(_ level: ManagedModelEffort?) -> String? {
         level.map(effortLabel)
+    }
+
+    // MARK: Short names (T3 `resolveModelShortName`)
+
+    /// The families a provider's own mark already names
+    /// (`packages/client-runtime/src/providerClients.ts:50-74` `modelFamilies`
+    /// at ed478ae0): Codex is GPT, Claude is Claude, Antigravity is Gemini.
+    /// Atum's line-up, OpenCode Go and an own key name no family of their own.
+    public static func nativeFamilies(plan: AccountPlan) -> [String] {
+        switch plan {
+        case .codex: ["GPT-", "GPT "]
+        case .claude: ["Claude "]
+        case .antigravity: ["Gemini "]
+        }
+    }
+
+    public static func nativeFamilies(source: ManagedModelDestinationSource) -> [String] {
+        source == .chatGPTPlan ? nativeFamilies(plan: .codex) : []
+    }
+
+    /// T3 `resolveModelShortName` (`providerClients.ts:85-92`) without the
+    /// provider's own `shortName`, which no Atum contract carries yet: the
+    /// name beside the provider mark, "Sonnet 5.5" for "Claude Sonnet 5.5".
+    /// The full name stays the chip's accessibility label and the row's name.
+    public static func shortName(_ name: String, nativeFamilies: [String]) -> String {
+        ModelShortName.short(name, nativeFamilies: nativeFamilies) ?? name
+    }
+
+    /// The closed chip's visible name (T3 `ComposerModelControl.tsx:54, 87`:
+    /// `modelOption.shortName ?? label` beside the provider icon). The short
+    /// form leans on the mark beside it, so a face drawn without its mark (a
+    /// name remembered from an earlier launch, or a warning in the mark's
+    /// place) keeps its full name.
+    public static func chipName(_ shown: PhoneModelPickerProjection.ChipShown, marked: Bool) -> String {
+        guard marked else { return shown.name }
+        switch shown {
+        case let .work(face): return shortName(face.name, nativeFamilies: nativeFamilies(plan: face.plan))
+        case let .cloud(face): return shortName(face.name, nativeFamilies: nativeFamilies(source: face.source))
+        case let .remembered(name): return name
+        }
+    }
+}
+
+/// T3's `modelShortName` (`packages/provider-core/src/modelShortName.ts` at
+/// ed478ae0, MIT, Copyright (c) 2026 T3 Tools Inc.), re-expressed in Swift.
+/// Nil when the name is already as short as it gets.
+enum ModelShortName {
+    static let familyPrefixes = ["Claude ", "GPT-", "GPT ", "Gemini ", "Muse ", "Grok "]
+
+    /// Words that describe a variant within a family rather than name a model.
+    static let variantWords: Set<String> = [
+        "pro", "flash", "mini", "max", "lite", "nano", "ultra", "plus", "fast", "turbo", "preview",
+        "latest", "thinking", "reasoning", "build", "code", "image", "vision", "audio", "live",
+        "custom", "tools", "exp", "experimental", "chat", "tts", "stt", "non", "transcribe",
+    ]
+
+    static func short(_ name: String, nativeFamilies: [String]) -> String? {
+        let unprefixed = name.replacing(#/^[A-Z][\w.&\- ]{0,24}: (?=\S)/#, with: "", maxReplacements: 1)
+        let short = withoutFamily(unprefixed, nativeFamilies: nativeFamilies)
+            ?? (namesModel(unprefixed) ? unprefixed : name)
+        return short == name ? nil : short
+    }
+
+    private static func withoutFamily(_ name: String, nativeFamilies: [String]) -> String? {
+        guard let prefix = familyPrefixes.first(where: { name.hasPrefix($0) }) else { return nil }
+        let rest = name.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+        let keep = nativeFamilies.contains(prefix) ? !nonVersionWords(rest).isEmpty : namesModel(rest)
+        guard keep else { return nil }
+        return rest.contains(where: \.isWhitespace) ? rest : rest.replacingOccurrences(of: "-", with: " ")
+    }
+
+    private static func nonVersionWords(_ text: String) -> [String] {
+        text.replacing(#/\(.*?\)/#, with: " ")
+            .split(whereSeparator: { $0.isWhitespace || $0 == "-" })
+            .map(String.init)
+            .filter { $0.wholeMatch(of: #/(?i)v?\d+(?:\.\d+)*[a-z]?/#) == nil }
+    }
+
+    private static func namesModel(_ text: String) -> Bool {
+        nonVersionWords(text).contains { !variantWords.contains($0.lowercased()) }
     }
 }

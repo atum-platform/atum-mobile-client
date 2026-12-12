@@ -16,12 +16,12 @@ public enum AccessibilityID {
     public static let rowWorking = "row.working"
     public static let composerField = "composer.field"
     public static let composerSend = "composer.send"
-    /// The dictation mic in the controls row (value `recording` while live).
+    /// The retired in-app dictation mic (owner, 2026-12-12: one microphone).
+    /// No view carries it; UI tests assert it stays gone. The one mic is
+    /// `voiceNoteStart`.
     public static let composerMic = "composer.mic"
     /// The model chip in an assistant chat's controls row.
     public static let composerModel = "composer.model"
-    /// The inline line shown when dictation cannot start.
-    public static let composerDictationRefusal = "composer.dictation.refusal"
     public static let pillLatest = "pill.latest"
     /// The actionable failed-delivery mark. Frozen for S1 U5 and S4 upload
     /// failures; views must not own a second literal.

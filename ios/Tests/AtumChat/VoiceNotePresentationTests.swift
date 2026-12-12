@@ -77,12 +77,10 @@ final class VoiceNotePresentationTests: XCTestCase {
 
     func testStartSitsBesideSendOnlyWithNothingToSend() {
         func shows(available: Bool = true, draft: String = "", attachments: Bool = false, editing: Bool = false,
-                   replying: Bool = false, stop: Bool = false, dictation: Bool = false,
-                   sending: Bool = false) -> Bool {
+                   replying: Bool = false, stop: Bool = false, sending: Bool = false) -> Bool {
             P.showsStart(available: available, draftHasText: ComposerRules.canSend(draft),
                          hasAttachments: attachments, isEditing: editing,
-                         isReplying: replying, showsTurnStop: stop, dictationActive: dictation,
-                         sending: sending)
+                         isReplying: replying, showsTurnStop: stop, sending: sending)
         }
         XCTAssertTrue(shows())
         XCTAssertTrue(shows(draft: "  \n"))
@@ -92,7 +90,6 @@ final class VoiceNotePresentationTests: XCTestCase {
         XCTAssertFalse(shows(editing: true))
         XCTAssertFalse(shows(replying: true))
         XCTAssertFalse(shows(stop: true))
-        XCTAssertFalse(shows(dictation: true))
         // Desktop `!sending`: Record hides while a message is on its way.
         XCTAssertFalse(shows(sending: true))
     }

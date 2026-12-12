@@ -39,7 +39,6 @@ RETIRED_REFERENCE = re.compile(
 # says it is there, with a fallback or nothing shown. Remove an entry once the key
 # lands in the pin; add one only if its reader already guards it or gains a guard.
 PENDING = {
-    "src.matrix.mobile-device-copy.mobileDeviceCopy.dictationListening",
     "src.matrix.model-picker-copy.COPY.taglineEveryday",
     "src.matrix.model-picker-copy.COPY.taglineHard",
     "src.matrix.model-picker-copy.COPY.options",
