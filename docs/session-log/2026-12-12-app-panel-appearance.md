@@ -166,3 +166,21 @@ before acting, and includes the hierarchy if the transition fails. It still
 requires a single tap and all original checkout and hiring assertions.
 No runtime change. Swift parse, design lint, six scroll-edge tests and
 fixture hashes passed. Hosted verification on the revised head is pending.
+
+## Route-level Back
+
+The earlier v1.3 test supplied the destination ID directly on Back, while the
+browser could only traverse WebKit history above its current floor. The native
+Back button now uses safe within-page WebKit history first, then requests a
+fresh signed launch of the previous committed route. The stack holds route IDs
+only for this presentation and authority. It never stores signed URLs or
+launch parameters. Reload and repeated document commits do not add entries.
+The WebKit history floor and the existing account and mint checks stay in force.
+
+The pinned navigation test now derives the Back destination from the same
+history model and verifies the return from chat to reports-reader in dark Atum.
+The new history test covers WebKit precedence, repeated commits, uncommitted
+routes and a changed account generation. The filtered Swift package run passed
+19 appearance and 65 browser tests. Swift parse, design lint, diff checks and
+six scroll-edge tests passed. Full native build and device navigation remain
+unverified on this revision.

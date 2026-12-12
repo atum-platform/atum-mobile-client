@@ -1,3 +1,4 @@
+import AtumChat
 import Foundation
 import XCTest
 @testable import AtumNativeAPI
@@ -75,11 +76,28 @@ final class LookPanelAppearanceTests: XCTestCase {
     /// switches, an outer change, Back, replacement, removal and an account
     /// change each resolve synchronously from the pack in hand.
     func testNavigationSequence() throws {
+        var history = AppContentRouteHistory()
+        let authority = AppContentContainerAuthority(accountKey: "a", accountGeneration: 1,
+                                                     appID: "test", bindingKey: "binding")
+        var route: String?
         for (index, step) in try LookAppearanceFixtures.cases("navigation").enumerated() {
             let label = "#\(index) \(step["event"] ?? "")"
             let pack = try (step["pack"] as? String).map(LookAppearanceFixtures.pack)
             let outer = try XCTUnwrap(LookAppearanceFixtures.appearance(step["outer"]), label)
-            let route = step["route"] as? String
+            switch step["event"] as? String {
+            case "switch":
+                route = try XCTUnwrap(step["route"] as? String)
+                history.committed(try XCTUnwrap(route), authority: authority)
+            case "back":
+                let action = history.back(webCanGoBack: false, current: route, authority: authority)
+                guard case let .relaunch(previous) = action else { return XCTFail(label) }
+                history.leaveCurrentRoute()
+                route = previous
+                history.committed(previous, authority: authority)
+            default:
+                break
+            }
+            XCTAssertEqual(route, step["route"] as? String, label)
             let expected = try LookAppearanceFixtures.appearance(step["expected"])
             let look = LookResolver.appPanel(pack: pack, appearance: outer)
             let pages = look.pages

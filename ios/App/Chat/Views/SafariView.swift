@@ -185,6 +185,7 @@ private final class AppContentBrowserSession {
     var container = AppContentContainerState()
     var routeID: String? = nil
     var title: String = ""
+    private var routeHistory = AppContentRouteHistory()
     var canGoBack = false
     var canGoForward = false
     var currentURL: URL? = nil
@@ -514,10 +515,27 @@ private final class AppContentBrowserSession {
         }
     }
 
+    var backAction: AppContentRouteHistory.Back? {
+        guard !isClosed, !isDismissing, !isHeld, webViewKey != nil,
+              load.revealed, !load.hasProvisionalNavigation else { return nil }
+        let authority = launch?.authority()
+        if launch != nil {
+            guard let authority, authority == container.identity?.authority else { return nil }
+        }
+        return routeHistory.back(webCanGoBack: canGoBack, current: routeID, authority: authority)
+    }
+
     func goBack() {
-        guard !isClosed, !isHeld, webViewKey != nil, canGoBack else { return }
-        telemetry.noteInteraction(nowMs: telemetrySink.now())
-        webView?.goBack()
+        switch backAction {
+        case .web:
+            telemetry.noteInteraction(nowMs: telemetrySink.now())
+            webView?.goBack()
+        case let .relaunch(previous):
+            routeHistory.leaveCurrentRoute()
+            relaunch(routeID: previous)
+        case nil:
+            break
+        }
     }
 
     func goForward() {
@@ -536,6 +554,7 @@ private final class AppContentBrowserSession {
         pendingMintAuthority = nil
         teardownContainer(.closed)
         load.close()
+        routeHistory = AppContentRouteHistory()
         policy = nil
         launchURL = nil
         resetChrome()
@@ -549,6 +568,7 @@ private final class AppContentBrowserSession {
     func authorityChanged(_ authority: AppContentContainerAuthority?) {
         guard !isClosed, launch != nil else { return }
         let expected = container.identity?.authority ?? pendingMintAuthority
+        if expected != authority { routeHistory = AppContentRouteHistory() }
         guard let expected, expected != authority else { return }
         mintTask?.cancel()
         mintTask = nil
@@ -619,6 +639,9 @@ private final class AppContentBrowserSession {
 
     /// The current intent's first main-frame commit. Returns the documentID.
     func noteCommitted() -> Int {
+        if let routeID, let authority = container.identity?.authority {
+            routeHistory.committed(routeID, authority: authority)
+        }
         telemetry.committed(nowMs: telemetrySink.now())
         return container.noteCommit()
     }
@@ -787,7 +810,7 @@ private final class AppContentBrowserSession {
 /// brand-new non-persistent `WKWebView` (no blind `goBack()`, no reload of
 /// offending URLs, no timeout auto-reveal).
 ///
-/// Stage A4-S1I chrome: Close and a conditional Back (live `canGoBack`), the
+/// Stage A4-S1I chrome: Close and a conditional Back (WebKit first, then a signed page), the
 /// live KVO title, and a `⋯` menu (declared pages through fresh signed
 /// launches, a replay-safe Reload, Forward); native swipe back/forward; the
 /// ground colour (the look's page base, else Atum's ground) with a 2 pt
@@ -799,7 +822,7 @@ private final class AppContentBrowserSession {
 /// Stage A4-S2I (T1, T10): exactly one visible `WKWebView`, never a parked
 /// pool. A `⋯` route switch inside a healthy container mints a fresh signed
 /// launch and loads it into the live container (`reuseNavigate`, new
-/// `intentID`, history floor raised so Back never crosses into the previous
+/// `intentID`, history floor raised so WebKit never crosses into the previous
 /// route or a launch-code URL). Close, swipe dismissal with a pending launch,
 /// account/generation/app/origin/binding change, policy hold, content-process
 /// termination and terminal failures destroy the container; the next open is
@@ -1004,7 +1027,7 @@ struct AppContentBrowser: View {
             .keyboardShortcut(.cancelAction)
             .accessibilityLabel(design.text(AppContentBrowserCopy.close))
             .accessibilityIdentifier("app-content.close")
-            if session.canGoBack, session.webViewKey != nil, !session.isHeld {
+            if session.backAction != nil {
                 Button { session.goBack() } label: {
                     atum.barIcon(.chevronLeft)
                 }
