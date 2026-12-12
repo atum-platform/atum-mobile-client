@@ -239,6 +239,9 @@ final class LiveAppModel {
     @ObservationIgnored private let privateCosTurnLease = CompanyTurnProofLease()
     private var conversationOpenedRoom: LiveProductRoom?
     @ObservationIgnored private var isRefreshingDomainOnForeground = false
+    /// One coalesced rerun of the domain reads: after a transient auth
+    /// failure (once auth recovers) or a response a runtime swap discarded.
+    @ObservationIgnored private var domainReread = MobileDomainRereadGate()
     /// The app's copy language (`LiveDesign.locale`), set by the root view:
     /// a catalog bot's two-language notice shows the line in it.
     @ObservationIgnored var appLanguage = "vi"
@@ -7068,6 +7071,7 @@ final class LiveAppModel {
                                     code: attempt.code ?? "none")
             }
             self.lastRenewalResult = attempt.result
+            if attempt.result == .renewed { self.retryDomainReadsAfterAuthRecovery(reason: "matrix_renewed") }
         }
         return lastRenewalResult
     }
@@ -8943,8 +8947,28 @@ final class LiveAppModel {
                 guard isCurrent() else { throw CancellationError() }
             }
         }
+        // An expired bearer (the phone slept past its 300 s lifetime) waits
+        // for a keep-alive renewal already in progress, bounded so a renewal
+        // can never hold domain reads hostage, then takes the same journaled
+        // rejected-bearer path as a 401 (a stored successor is reused, never
+        // spent twice). The client coalesces the herd onto one call of this.
+        let renewExpired: @MainActor @Sendable (MatrixBearerRejection) async throws -> String = { [weak self] expired in
+            guard let self, isCurrent() else { throw CancellationError() }
+            if matrixRenewal.isRunning {
+                let joined = await MobileBoundedWait.run(atMost: .seconds(8)) { [weak self] in
+                    _ = await self?.matrixRenewal.joinIfRunning()
+                }
+                LiveFlowLog.authHerd(outcome: joined ? "joined_keep_alive" : "keep_alive_wait_timeout", callers: 1)
+            }
+            return try await refresh(expired)
+        }
         return NativeDomainClient(combinedStore: sessionStore, marker: marker, isCurrent: isCurrent,
                                   refreshRejectedBearer: forCleanup ? nil : refresh,
+                                  renewExpiredBearer: forCleanup ? nil : renewExpired,
+                                  onExpiredBearerRenewal: { [weak self] callers, failure in
+            guard !forCleanup, isCurrent() else { return }
+            self?.expiredBearerRenewalSettled(callers: callers, failure: failure)
+        },
                                   onBearerRejection: { [weak self] recovery, error in
             guard let self, !forCleanup, isCurrent(), !(error is CancellationError) else { return }
             rejectedCombinedBearer = (installation, recovery)
@@ -8975,9 +8999,86 @@ final class LiveAppModel {
         }
     }
 
+    /// One line per shared renewal: how many domain requests met the expired
+    /// bearer together. A success re-reads whatever failed before it.
+    private func expiredBearerRenewalSettled(callers: Int, failure: (any Error)?) {
+        if let failure {
+            LiveFlowLog.authHerd(outcome: "renewal_failed", callers: callers,
+                                 code: LiveAuthDiagnostics.code(failure))
+        } else {
+            LiveFlowLog.authHerd(outcome: "renewal_shared", callers: callers)
+            retryDomainReadsAfterAuthRecovery(reason: "bearer_renewed")
+        }
+    }
+
+    /// Reads that failed while the grant was being renewed (or unavailable)
+    /// run again once it recovers, so a transient failure never leaves the
+    /// roster stale (and voice-capture recovery stuck on "checking") until
+    /// the next launch.
+    private func retryDomainReadsAfterAuthRecovery(reason: String) {
+        guard case .signedIn = stage, !signOutInProgress, domainReread.trigger() else { return }
+        scheduleDomainReread(reason: reason)
+    }
+
+    /// A read succeeded (or failed) for a runtime a renewal has since
+    /// replaced: its response is not published to the new runtime (guards
+    /// kept) and the reads run once more instead (Sol R1 P1, 1.0.19).
+    private func domainReadSuperseded(_ current: Context, client: NativeDomainClient, stage readStage: String) {
+        let decision = MobileDomainReadPublication.decide(
+            sameInstallation: context?.installation == current.installation,
+            sameRuntime: context?.runtime === current.runtime,
+            sameClient: domainClient === client,
+            signingOut: signOutInProgress
+        )
+        guard decision == .rereadAfterRuntimeSwap, case .signedIn = stage else { return }
+        LiveFlowLog.authHerd(outcome: "read_superseded_by_runtime_swap", callers: 0, code: readStage)
+        if domainReread.request() { scheduleDomainReread(reason: "runtime_swap") }
+    }
+
+    /// Waits for a refresh already in progress, then runs the foreground read
+    /// set once. A request stays pending until a reread actually starts.
+    private func scheduleDomainReread(reason: String) {
+        LiveFlowLog.authHerd(outcome: "reread_scheduled", callers: 0, code: reason)
+        let installation = context?.installation
+        Task { @MainActor [weak self] in
+            var waits = 0
+            while let self, self.isRefreshingProduct || self.isRefreshingDomainOnForeground, waits < 60 {
+                try? await Task.sleep(for: .milliseconds(500))
+                waits += 1
+            }
+            guard let self else { return }
+            guard case .signedIn = self.stage, !self.signOutInProgress,
+                  self.context?.installation == installation else {
+                if self.context?.installation != installation { self.domainReread.reset() }
+                else { _ = self.domainReread.start(busy: true) }
+                return
+            }
+            guard self.domainReread.start(busy: self.isRefreshingProduct || self.isRefreshingDomainOnForeground) else {
+                LiveFlowLog.authHerd(outcome: "reread_left_pending", callers: 0, code: reason)
+                return
+            }
+            await self.refreshDomainOnForeground()
+            LiveFlowLog.authHerd(outcome: "reread_finished", callers: 0,
+                                 code: "agents_" + Self.readConditionCode(self.agentsRead.condition))
+        }
+    }
+
+    nonisolated static func readConditionCode(_ condition: NativeRead<AgentsResponse>.Condition) -> String {
+        switch condition {
+        case .loading: "loading"
+        case .fresh: "fresh"
+        case .offline: "offline"
+        case .failed: "failed"
+        case .unavailable: "unavailable"
+        }
+    }
+
     private func domainAuthenticationFailed(_ error: any Error) {
         guard case .signedIn = stage else { return }
         let state = MobileDomainRecoveryPolicy.state(for: error)
+        if state != .reauthenticationRequired, !(error is CancellationError) {
+            domainReread.markFailed()
+        }
         let combined = context?.runtime.ticket.usesCombinedGrant == true
         if state == .reauthenticationRequired || (combined && rejectedCombinedBearer != nil) {
             if state == .reauthenticationRequired { withdrawRosterDisplay() }
@@ -9161,6 +9262,7 @@ final class LiveAppModel {
                 phase: metadata == nil ? "domain_metadata_unavailable" : "domain_resume",
                 error: error
             )
+            if domainRecoveryState != .reauthenticationRequired { domainReread.markFailed() }
             agentsRead.fail(domainCondition(for: error, value: AgentsResponse.self))
             appsRead.fail(domainCondition(for: error, value: AppCatalogResponse.self))
             officialAccountsRead.fail(domainCondition(for: error,
@@ -10297,6 +10399,7 @@ final class LiveAppModel {
         guard self.domainClient === domainClient, context?.runtime === current.runtime,
               nativeDisplay.generation == displayGeneration, !Task.isCancelled, !signOutInProgress else {
             if let officialScope { officialAccountsCadence.abandon(scope: officialScope) }
+            domainReadSuperseded(current, client: domainClient, stage: "domain_reads")
             return
         }
         let canPublishCatalog = !Task.isCancelled && self.domainClient === domainClient
@@ -10410,7 +10513,10 @@ final class LiveAppModel {
         do {
             let read = try await client.agents(timeZone: report?.zone)
             guard context?.runtime === current.runtime, domainClient === client,
-                  !signOutInProgress, !Task.isCancelled else { return nil }
+                  !signOutInProgress, !Task.isCancelled else {
+                domainReadSuperseded(current, client: client, stage: "agents")
+                return nil
+            }
             ownerTimeZone.record(report, acknowledgement: read.timeZoneAck)
             let retired = assistantRoster.retiredIDs.union(read.response.agents.flatMap { agent in
                 (agent.retiredAgents ?? []).map(\.id)
@@ -10427,7 +10533,10 @@ final class LiveAppModel {
         }
         guard context?.runtime === current.runtime, context?.installation == current.installation,
               domainClient === client, !signOutInProgress, liveMatrix?.rosterAuthorizationWithdrawn != true,
-              nativeDisplay.finishRoster(result, request: request) else { return nil }
+              nativeDisplay.finishRoster(result, request: request) else {
+            domainReadSuperseded(current, client: client, stage: "agents")
+            return nil
+        }
         switch result {
         case .success(let response):
             let resumingWithdrawnRoster = rosterAccessWithdrawn
@@ -11258,29 +11367,40 @@ final class LiveAppModel {
                 try await self.grantCaptureTranscriptionConsent(for: target, owner: owner)
             },
             checkHeldRecovery: { [weak self] id in
-                guard let self, self.currentCaptureOwner == owner, let session = self.captureSession,
-                      session.owner == owner, session.isCurrent() else {
-                    throw CaptureQueue.Failure.accountChanged
-                }
+                guard let self, self.currentCaptureOwner == owner else { throw CaptureQueue.Failure.accountChanged }
                 self.syncPrimaryCaptureDestinationCache()
-                return try await session.delivery.checkHeldRecovery(
-                    id: id,
-                    roster: { [weak self] in self?.captureRecoveryRoster() ?? .init(destinations: [], settled: false) },
-                    syncObservedAt: session.syncObservedAt
-                )
+                // A runtime renewal mid-check retires the session; the check
+                // runs again, from the start, on its replacement.
+                return try await MobileSessionSwapRetry.run(
+                    current: { [weak self] in self?.currentCaptureSession(owner) },
+                    onRetry: { LiveFlowLog.capture(.heldCheck, outcome: "session_swapped") }
+                ) { session in
+                    try await session.delivery.checkHeldRecovery(
+                        id: id,
+                        roster: { [weak self] in self?.captureRecoveryRoster() ?? .init(destinations: [], settled: false) },
+                        syncObservedAt: { session.syncObservedAt },
+                        refresh: { [weak self] wait in await self?.refreshForHeldRecovery(session, wait: wait) }
+                    )
+                }
             },
             confirmHeldRecovery: { [weak self] proposal in
-                guard let self, self.currentCaptureOwner == owner, let session = self.captureSession,
-                      session.owner == owner, session.isCurrent() else {
-                    throw CaptureQueue.Failure.accountChanged
-                }
+                guard let self, self.currentCaptureOwner == owner else { throw CaptureQueue.Failure.accountChanged }
                 self.syncPrimaryCaptureDestinationCache()
-                let result = try await session.delivery.confirmHeldRecovery(
-                    proposal,
-                    roster: { [weak self] in self?.captureRecoveryRoster() ?? .init(destinations: [], settled: false) },
-                    syncObservedAt: session.syncObservedAt
-                )
-                if result == .queued, self.captureSession === session, session.isCurrent() {
+                // On a session swap the confirmation runs again on the
+                // replacement with every gate: the fresh check must still
+                // confirm exactly this proposal, or it comes back `.changed`.
+                let result = try await MobileSessionSwapRetry.run(
+                    current: { [weak self] in self?.currentCaptureSession(owner) },
+                    onRetry: { LiveFlowLog.capture(.heldConfirm, outcome: "session_swapped") }
+                ) { session in
+                    try await session.delivery.confirmHeldRecovery(
+                        proposal,
+                        roster: { [weak self] in self?.captureRecoveryRoster() ?? .init(destinations: [], settled: false) },
+                        syncObservedAt: { session.syncObservedAt },
+                        refresh: { [weak self] wait in await self?.refreshForHeldRecovery(session, wait: wait) }
+                    )
+                }
+                if result == .queued, self.currentCaptureSession(owner) != nil {
                     _ = await self.wakeCaptureWork()?.value
                 }
                 return result
@@ -11308,11 +11428,84 @@ final class LiveAppModel {
         ))
     }
 
+    /// The live capture session for `owner`, or nil when another account (or
+    /// none) is current or the session's runtime has been retired.
+    private func currentCaptureSession(_ owner: CaptureQueue.Owner) -> LiveCaptureSession? {
+        guard currentCaptureOwner == owner, let session = captureSession, session.owner == owner,
+              session.isCurrent() else { return nil }
+        return session
+    }
+
     /// Held-recording recovery checks today's joined cloud assistant rooms
     /// only, never the cold-launch primary cache.
     private func captureRecoveryRoster() -> CaptureDelivery.HeldRecoveryRoster {
-        .init(destinations: liveCaptureDestinations(),
-              settled: agentsRead.condition == .fresh && liveMatrix?.roomRosterProvenance == .synced)
+        let rooms = liveMatrix?.roomRosterProvenance
+        return .init(destinations: liveCaptureDestinations(),
+                     settled: agentsRead.condition == .fresh && rooms == .synced,
+                     why: "agents=" + Self.readConditionCode(agentsRead.condition)
+                        + " rooms=" + Self.provenanceCode(rooms))
+    }
+
+    nonisolated private static func provenanceCode(_ provenance: LiveMatrixRosterProvenance?) -> String {
+        switch provenance {
+        case .synced: "synced"
+        case .sdkCache: "sdk_cache"
+        case .awaitingCache: "awaiting_cache"
+        case nil: "no_session"
+        }
+    }
+
+    /// Held-recording recovery found its inputs stale. Bring them up to date
+    /// through the normal paths, within 12 s in total: read agents again if
+    /// the last read is not fresh (`refreshAgentRoster`), wait for the room
+    /// list to report a sync, and take the same catch-up checkpoint as
+    /// `runCaptureWork`. The check then looks once more and shows a definite
+    /// result; nothing here sends.
+    private func refreshForHeldRecovery(_ session: LiveCaptureSession,
+                                        wait: CaptureDelivery.HeldRecoveryWait) async {
+        guard currentCaptureOwner == session.owner else { return }
+        let started = ContinuousClock.now
+        LiveFlowLog.capture(.heldRefresh, outcome: "started", code: wait.rawValue,
+                            detail: captureRecoveryRoster().why)
+        let finished = await MobileBoundedWait.run(atMost: .seconds(12)) { [weak self] in
+            guard let self else { return }
+            if self.agentsRead.condition != .fresh, let client = self.domainClient {
+                _ = await self.refreshAgentRoster(using: client)
+                LiveFlowLog.capture(.heldRefresh, outcome: "agents_read",
+                                    code: Self.readConditionCode(self.agentsRead.condition))
+            }
+            // The room list reports its own sync; wait for it, bounded above.
+            var polls = 0
+            while self.liveMatrix?.roomRosterProvenance != .synced, polls < 40, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                polls += 1
+            }
+            // The checkpoint belongs to whichever session is live now: a
+            // renewal during the refresh replaced the one the check began on.
+            if let live = self.currentCaptureSession(session.owner) {
+                self.syncPrimaryCaptureDestinationCache()
+                let checkpoint = await self.captureCatchUpCheckpoint(live, force: true)
+                LiveFlowLog.capture(.heldRefresh, outcome: "checkpoint",
+                                    code: checkpoint ? (live === session ? "observed" : "observed_new_session") : "unavailable")
+            }
+        }
+        let elapsed = ContinuousClock.now - started
+        LiveFlowLog.capture(.heldRefresh, outcome: finished ? "finished" : "timed_out",
+                            code: elapsed < .seconds(2) ? "lt2s" : elapsed < .seconds(6) ? "lt6s" : "lt12s",
+                            detail: captureRecoveryRoster().why)
+    }
+
+    /// An authenticated catch-up read of the primary assistant room (or any
+    /// live assistant room) supplies a fresh sync checkpoint when the room
+    /// list had no new publication. `force` takes one regardless of age.
+    @discardableResult
+    private func captureCatchUpCheckpoint(_ session: LiveCaptureSession, force: Bool) async -> Bool {
+        guard force || Date().timeIntervalSince(session.syncObservedAt ?? .distantPast) >= 120,
+              let roomID = primaryCaptureDestination?.roomID ?? liveCaptureDestinations().first?.roomID,
+              (try? await session.matrix.captureHistory(roomID: roomID, from: nil, limit: 1)) != nil,
+              session.isCurrent() else { return false }
+        session.syncObservedAt = .now
+        return true
     }
 
     private func captureSettingsState(owner: CaptureQueue.Owner) -> VoiceCaptureSettingsState {
@@ -11603,11 +11796,7 @@ final class LiveAppModel {
 
         // An authenticated catch-up read of the primary assistant room supplies
         // a fresh checkpoint when the room list had no new publication.
-        if let primary = primaryCaptureDestination,
-           Date().timeIntervalSince(session.syncObservedAt ?? .distantPast) >= 120,
-           (try? await session.matrix.captureHistory(roomID: primary.roomID, from: nil, limit: 1)) != nil {
-            session.syncObservedAt = .now
-        }
+        if primaryCaptureDestination != nil { await captureCatchUpCheckpoint(session, force: false) }
         let observedAt = session.syncObservedAt
         var success = true
         do {

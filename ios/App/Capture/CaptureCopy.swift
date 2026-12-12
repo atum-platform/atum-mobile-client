@@ -224,6 +224,9 @@ struct CaptureCopy {
     var recoveryAssistantUnavailable: String { extra("settings.hermes.recovery.assistantUnavailable") }
     var recoveryAmbiguous: String { extra("settings.hermes.recovery.ambiguous") }
     var recoveryAIConsent: String { extra("settings.hermes.recovery.aiConsent") }
+    func recoveryLastChecked(_ time: String) -> String {
+        extra("settings.hermes.recovery.lastChecked", ["time": time])
+    }
 
     // MARK: Per-recording delivery status (5 locales, pending copy lock)
 
@@ -1342,6 +1345,14 @@ enum CaptureOverlayExtraCopy {
             "ja": "この録音を送信するには、AI機能をオンにしてください。",
             "zh": "开启 AI 功能以发送这条录音。",
             "zh-Hant": "開啟 AI 功能以傳送這則錄音。",
+        ],
+        // PENDING-COPY (1.0.19): a held check that still can't resolve says when it last tried.
+        "settings.hermes.recovery.lastChecked": [
+            "en": "Last checked at {time}.",
+            "vi": "Kiểm tra lần cuối lúc {time}.",
+            "ja": "最終確認：{time}",
+            "zh": "上次检查时间：{time}",
+            "zh-Hant": "上次檢查時間：{time}",
         ],
         "recordings.open": [
             "en": "See recordings",

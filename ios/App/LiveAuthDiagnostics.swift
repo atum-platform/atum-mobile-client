@@ -262,6 +262,7 @@ enum LiveFlowLog {
     private static let pushLog = Logger(subsystem: "com.atum.mobile", category: "push")
     private static let timelineLog = Logger(subsystem: "com.atum.mobile", category: "timeline")
     private static let creationLog = Logger(subsystem: "com.atum.mobile", category: "creation")
+    private static let captureLog = Logger(subsystem: "com.atum.mobile", category: "capture")
 
     enum PrivateCosReadOutcome: String { case bound, unbound, unclassified }
     static func privateCosRead(_ outcome: PrivateCosReadOutcome) {
@@ -337,6 +338,41 @@ enum LiveFlowLog {
     }
 
     enum CreationStage: String { case assistant, founder }
+
+    /// Voice-capture delivery and held-recording recovery (1.0.19). One line
+    /// per stage so a device round shows where a recording is stuck.
+    enum CaptureStage: String {
+        /// Settings › Check and send, and the refresh it runs when data is stale.
+        case heldCheck = "held_check"
+        /// Send to {agent} after the owner confirmed the destination.
+        case heldConfirm = "held_confirm"
+        /// The data refresh a held check runs before checking again.
+        case heldRefresh = "held_refresh"
+        /// The automatic delivery pass (`deliverToAssistant`).
+        case delivery
+    }
+
+    /// `outcome` and `code` are closed tokens; `detail` is a space-separated
+    /// list of closed `key=value` tokens (flags, conditions, age buckets).
+    /// Never a room, user or event ID, a name, or message text.
+    static func capture(_ stage: CaptureStage, outcome: String, code: String? = nil, detail: String? = nil) {
+        AtumDiagnostics.sessionFlow(stage: "capture." + stage.rawValue, outcome: outcome, code: code)
+        let codeText = code ?? "none"
+        let detailText = detail ?? ""
+        captureLog.notice(
+            "atum.capture stage=\(stage.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) code=\(codeText, privacy: .public) \(detailText, privacy: .public)"
+        )
+    }
+
+    /// The domain-request herd on an expired bearer: how many requests shared
+    /// one renewal, and the re-reads that follow a recovery.
+    static func authHerd(outcome: String, callers: Int, code: String? = nil) {
+        AtumDiagnostics.sessionFlow(stage: "auth_herd", outcome: outcome, code: code)
+        let codeText = code ?? "none"
+        sessionLog.notice(
+            "atum.auth_herd outcome=\(outcome, privacy: .public) callers=\(callers, privacy: .public) code=\(codeText, privacy: .public)"
+        )
+    }
 
     static func creation(_ stage: CreationStage, outcome: String, code: String? = nil) {
         AtumDiagnostics.sessionFlow(stage: "creation." + stage.rawValue, outcome: outcome, code: code)
