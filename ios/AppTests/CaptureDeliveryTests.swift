@@ -492,12 +492,16 @@ final class CaptureHermesDeliveryTests: XCTestCase {
             admitsAIConsent: { _ in true },
             checkTranscriptionConsent: { _ in .allowed(.openai) },
             verifyAssistantRoom: { $0.roomID == self.primary.roomID ? false : true },
-            upload: { _, target in "mxc://test/\(target.name.lowercased())Media" },
+            upload: { _, target in
+                let token = target.name.lowercased().replacingOccurrences(of: " ", with: "_")
+                return "mxc://test/\(token)Media"
+            },
             latestEvent: { _ in "$anchor" },
             sendVoiceNote: { _, _, provider, _, target, verifiedEncrypted, marker, willSubmit in
                 try willSubmit()
                 sentTargets.append((UUID(uuidString: marker.id)!, target, provider, verifiedEncrypted))
-                return "$event-\(target.name.lowercased())"
+                let token = target.name.lowercased().replacingOccurrences(of: " ", with: "_")
+                return "$event-\(token)"
             },
             reconcile: { _, _, _ in .absent }
         )
@@ -523,7 +527,7 @@ final class CaptureHermesDeliveryTests: XCTestCase {
         XCTAssertEqual(storedByID[primaryID]?.eventID, "$event-atum")
         XCTAssertEqual(storedByID[secondaryID]?.state, .intakeAccepted)
         XCTAssertEqual(storedByID[secondaryID]?.receiptPosted, true)
-        XCTAssertEqual(storedByID[secondaryID]?.eventID, "$event-test assistant")
+        XCTAssertEqual(storedByID[secondaryID]?.eventID, "$event-test_assistant")
         for files in [primaryFiles, secondaryFiles] {
             for url in [files.caf, files.ogg, files.encrypted, files.descriptor,
                         files.directory.appendingPathComponent("delivery.json")] {
