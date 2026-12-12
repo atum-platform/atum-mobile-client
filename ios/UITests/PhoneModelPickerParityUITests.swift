@@ -38,8 +38,7 @@ final class PhoneModelPickerParityUITests: TranscriptUITestCase {
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         XCTAssertTrue(waitFor(10) { chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
         chip.tap()
-        reveal(app, sonnet).tap()
-        XCTAssertTrue(waitFor(3) { self.element(app, self.sonnet).isSelected }, "the tap stages Sonnet")
+        guard stageSonnet(app) else { return }
         XCTAssertFalse(element(app, "phone.model.reasoning").exists)
         XCTAssertTrue(writes().isEmpty, "previewing a model and its level wrote: \(writes())")
 
@@ -66,8 +65,7 @@ final class PhoneModelPickerParityUITests: TranscriptUITestCase {
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         chip.tap()
-        reveal(app, sonnet).tap()
-        XCTAssertTrue(waitFor(3) { self.element(app, self.sonnet).isSelected }, "the tap stages Sonnet")
+        guard stageSonnet(app) else { return }
         XCTAssertFalse(element(app, "phone.model.reasoning").exists)
         XCTAssertTrue(writes().isEmpty, "staging wrote: \(writes())")
         keepScreenshot("parity-staged-work-reasoning", of: app)
@@ -96,6 +94,25 @@ final class PhoneModelPickerParityUITests: TranscriptUITestCase {
             + probeArguments
         app.launch()
         return app
+    }
+
+    /// A cached model can be visible before eligibility is ready. Never
+    /// tap through a disabled row or continue to Save after a failed stage.
+    @MainActor
+    private func stageSonnet(_ app: XCUIApplication) -> Bool {
+        let row = reveal(app, sonnet)
+        guard waitFor(12, { row.exists && row.isEnabled && row.isHittable }) else {
+            keepScreenshot("parity-sonnet-unavailable", of: app)
+            XCTFail("Sonnet never became selectable. Writes: \(writes()). \(boundedHierarchy(app))")
+            return false
+        }
+        row.tap()
+        guard waitFor(10, { row.isSelected }) else {
+            keepScreenshot("parity-sonnet-not-staged", of: app)
+            XCTFail("Sonnet was enabled but did not stage. \(boundedHierarchy(app))")
+            return false
+        }
+        return true
     }
 
     /// Every write the scripted host saw, cloud ("saved …", "destination …")

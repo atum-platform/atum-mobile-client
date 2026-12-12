@@ -106,3 +106,9 @@
 - **Search ranking.** Nitro ranks results (`rankModelPickerSearch`, short-name and favourite weighting); iOS keeps T3 mobile's substring match. Not requested; tracked here.
 - **Build and run.** An `xcodebuild build-for-testing` plus the four UI test classes above on the Mac mini or hosted CI before merge.
 - Review correction: the assistant-level list cannot prove effort support on a pinned Mac. Staged Work selections omit effort and carry their exact plan/model. The Proton note follows the staged Atum row and a first favourite keeps an expanded provider visible. All 138 focused package tests passed. Native recheck required for this revision.
+
+## Native eligibility evidence
+
+The clean simulator build at cf78d49f compiled. Eight of nine tests passed including all three single microphone and three R16L7 tests. The failed Work save case recorded Sonnet and Opus marked Unavailable after loading, despite a successful element lookup and a tap at (175, 585). No Save was reached. The run also logged an event loop idle timeout. The reason eligibility degraded remains unconfirmed.
+
+Both Sonnet tests now require an enabled, hittable row before the single tap and stop before Save unless the selection is confirmed. A failure records a screenshot and bounded hierarchy for the specific stage. No changes to product eligibility, timeout budgets or fixture grants. Swift parse and diff checks passed. Rerun the two staging tests on the simulator.
