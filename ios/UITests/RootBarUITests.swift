@@ -17,6 +17,7 @@ final class RootBarUITests: TranscriptUITestCase {
     func testLabelledBarKeepsSpokenNamesOrderTargetsAndBadge() {
         let today = spokenNames(launchBar(labelled: false))
         let app = launchBar(labelled: true)
+        keepScreenshot("root-bar-labelled", of: app)
         XCTAssertEqual(spokenNames(app), today, "the labelled bar changed a spoken name")
         assertBarShape(app, slots: Self.slots)
         XCTAssertTrue((phoneTab(app, "team_space").value as? String ?? "").contains("7"),
@@ -29,6 +30,7 @@ final class RootBarUITests: TranscriptUITestCase {
     func testCompactWidthKeepsTargetsAndNames() {
         let today = spokenNames(launchBar(labelled: false, extra: ["-AtumScriptedBarWidth", "320"]))
         let app = launchBar(labelled: true, extra: ["-AtumScriptedBarWidth", "320"])
+        keepScreenshot("root-bar-compact", of: app)
         XCTAssertEqual(spokenNames(app), today)
         assertBarShape(app, slots: Self.slots)
         let window = app.windows.firstMatch.frame
@@ -47,6 +49,7 @@ final class RootBarUITests: TranscriptUITestCase {
         let noBeta = ["-AtumScriptedBetaFeatures", "NO"]
         let today = spokenNames(launchBar(labelled: false, extra: noBeta), slots: ["chats", "drive", "store", "voiceCapture"])
         let app = launchBar(labelled: true, extra: noBeta)
+        keepScreenshot("root-bar-standard", of: app)
         XCTAssertFalse(phoneTab(app, "team_space").exists)
         XCTAssertEqual(spokenNames(app, slots: ["chats", "drive", "store", "voiceCapture"]), today)
         assertBarShape(app, slots: ["chats", "drive", "store", "voiceCapture"], heroCentred: false)
@@ -130,8 +133,10 @@ final class RootBarUITests: TranscriptUITestCase {
         let chats = phoneTab(app, "chats")
         let hero = phoneTab(app, "voiceCapture")
         hero.tap()
-        XCTAssertTrue(waitFor(3) { self.voiceCaptures().count == 1 }, "\(voiceCaptures())")
-        XCTAssertTrue(voiceCaptures()[0].hasPrefix("voiceCapture tab=home home=0 "), voiceCaptures()[0])
+        guard waitFor(3, { self.voiceCaptures().count == 1 }), let capture = voiceCaptures().first else {
+            return XCTFail("Expected one capture, got \(voiceCaptures())")
+        }
+        XCTAssertTrue(capture.hasPrefix("voiceCapture tab=home home=0 "), capture)
         XCTAssertTrue(chats.isSelected)
         XCTAssertFalse(hero.isSelected, "the hero was selected")
     }
@@ -143,11 +148,13 @@ final class RootBarUITests: TranscriptUITestCase {
         let large = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         let today = spokenNames(launchBar(labelled: false, extra: large))
         let app = launchBar(labelled: true, extra: large)
+        keepScreenshot("root-bar-accessibility", of: app)
         XCTAssertEqual(spokenNames(app), today)
         assertBarShape(app, slots: Self.slots)
 
         let rtl = ["-AppleTextDirection", "YES", "-NSForceRightToLeftWritingDirection", "YES"]
         let mirrored = launchBar(labelled: true, extra: rtl)
+        keepScreenshot("root-bar-rtl", of: mirrored)
         assertBarShape(mirrored, slots: Self.slots, mirroredAllowed: true)
     }
 

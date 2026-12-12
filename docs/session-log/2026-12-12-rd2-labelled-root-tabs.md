@@ -71,3 +71,15 @@
   coordinator-only). No new `ios/App` files.
 - UI selectors: `AtumMobileUITests/RootBarUITests`; unit:
   `AtumChatTests.RedesignGateTests`.
+
+## T1 assembly
+
+Combined the labelled tabs with the reviewed header Preferences and Moon
+delete/reopen test from 22259dd9 on the post-1.0.19 main line. Registered
+RootBarUITests in the generated project, preserving the repository's existing
+license references. The suite saves five screenshots for label, compact,
+non-beta, large-type and RTL inspection. Missing voice events fail the test
+without indexing an empty array. No Work screen or S1 prototype is included.
+
+Project plist lint, Swift parse, design lint, eight project-source tests and
+diff checks passed. Native execution and visual inspection remain pending.

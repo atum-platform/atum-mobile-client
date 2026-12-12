@@ -98,10 +98,13 @@ final class HomeShellUITests: TranscriptUITestCase {
         // SRCH1: the capsule opens the full-screen search; no Filter button.
         let search = app.buttons.matching(identifier: "home.search.open").firstMatch
         let plus = app.buttons.matching(identifier: "home.create").firstMatch
-        XCTAssertTrue(account.exists && search.exists && plus.exists, boundedHierarchy(app))
+        // RD-1: Preferences sits where the filter was, beside the plus.
+        let preferences = app.buttons.matching(identifier: "home.preferences").firstMatch
+        XCTAssertTrue(account.exists && search.exists && plus.exists && preferences.exists, boundedHierarchy(app))
         XCTAssertFalse(element(app, "home.filter").exists, "Chats keeps no Filter button")
         XCTAssertLessThan(account.frame.midX, search.frame.midX)
-        XCTAssertLessThan(search.frame.midX, plus.frame.midX)
+        XCTAssertLessThan(search.frame.midX, preferences.frame.midX)
+        XCTAssertLessThan(preferences.frame.midX, plus.frame.midX)
         XCTAssertEqual(search.frame.midY, account.frame.midY, accuracy: 4, "one top row")
         XCTAssertFalse(element(app, "home.title").exists, "Chats has no title")
         XCTAssertFalse(app.buttons.matching(identifier: "phone.tab.search").firstMatch.exists)
@@ -492,6 +495,106 @@ final class HomeShellUITests: TranscriptUITestCase {
                 XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
             }
         }
+    }
+
+    /// RD-1 (owner, 12 Dec 2026): Preferences, on the sliders glyph beside
+    /// the plus, opens Chats' own settings (Settings › Chat, Back to the
+    /// index); the account face still opens the whole index; Unread and
+    /// Favourites stay in Search. vi at L, light.
+    @MainActor
+    func testHeaderPreferencesOpenChatSettingsAndTheFaceStillOpensSettings() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+
+        let search = app.buttons.matching(identifier: "home.search.open").firstMatch
+        let preferences = app.buttons.matching(identifier: "home.preferences").firstMatch
+        let plus = app.buttons.matching(identifier: "home.create").firstMatch
+        XCTAssertTrue(preferences.waitForExistence(timeout: 15), boundedHierarchy(app))
+        let avatar = app.buttons.matching(identifier: "home.account").firstMatch
+        XCTAssertTrue(search.exists && plus.exists && avatar.exists, boundedHierarchy(app))
+        // Owner placement (12 Dec 2026): avatar → Search → sliders → +, the
+        // plus rightmost and the sliders immediately left of it.
+        XCTAssertLessThan(avatar.frame.minX, search.frame.minX, "avatar leads")
+        XCTAssertLessThan(search.frame.minX, preferences.frame.minX, "sliders after Search")
+        XCTAssertLessThan(preferences.frame.minX, plus.frame.minX, "plus rightmost, after the sliders")
+        XCTAssertEqual(preferences.label, "Cài đặt", "the entrance's exported Settings words")
+        XCTAssertEqual(preferences.value as? String, "Trò chuyện", "spoken with the section it opens")
+        XCTAssertGreaterThanOrEqual(preferences.frame.width, 44, "a 44 pt target")
+        XCTAssertGreaterThanOrEqual(preferences.frame.height, 44, "a 44 pt target")
+        XCTAssertLessThan(search.frame.maxX, preferences.frame.minX + Self.framePoints, "right of search")
+        XCTAssertLessThan(preferences.frame.maxX, plus.frame.minX + Self.framePoints, "left of the plus")
+        XCTAssertEqual(preferences.frame.midY, plus.frame.midY, accuracy: Self.framePoints, "one row")
+
+        // Preferences opens Settings › Chat directly, its existing rows.
+        preferences.tap()
+        XCTAssertTrue(element(app, "account.settings.chat").waitForExistence(timeout: 5),
+                      "Preferences did not open Settings › Chat: \(boundedHierarchy(app))")
+        XCTAssertTrue(element(app, "account.settings.chat.muted.empty").exists
+                          || app.descendants(matching: .any)
+                              .matching(NSPredicate(format: "identifier BEGINSWITH 'account.settings.chat.muted.'"))
+                              .firstMatch.exists,
+                      "Settings › Chat lost its muted chats")
+        XCTAssertTrue(element(app, "account.settings.chat.notifications").exists,
+                      "Settings › Chat lost its notification preferences link")
+        closeSettingsPage(in: app)
+        XCTAssertTrue(element(app, "account.settings.index.general").exists, "Back did not land on the index")
+        let done = app.buttons.matching(identifier: "account.close").firstMatch
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5), "no Done on the Settings index")
+        done.tap()
+        XCTAssertTrue(waitFor(3) { !element(app, "account.screen").exists }, "Settings stayed open")
+
+        // The account face is unchanged: global Settings, the index.
+        let account = app.buttons.matching(identifier: "home.account").firstMatch
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        account.tap()
+        let settingsRow = element(app, "home.account.settings")
+        if settingsRow.waitForExistence(timeout: 2) { settingsRow.tap() }
+        XCTAssertTrue(element(app, "account.settings.index.general").waitForExistence(timeout: 5),
+                      "the account face no longer opens the Settings index")
+        XCTAssertFalse(element(app, "account.settings.chat").exists, "the face opened a screen's section")
+        done.tap()
+        XCTAssertTrue(waitFor(3) { !element(app, "account.screen").exists }, "Settings stayed open")
+
+        // Unread and Favourites are still reachable from Search.
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        XCTAssertTrue(element(app, "home.search.filter.unread").waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(element(app, "home.search.filter.favourites").exists, boundedHierarchy(app))
+        XCTAssertFalse(app.buttons.matching(identifier: "home.preferences").firstMatch.isHittable,
+                       "the search layer covers the header")
+    }
+
+    /// RD-1 at AX5 and in dark: Preferences and the plus share the row above
+    /// the search, both 44 pt and reachable, en.
+    @MainActor
+    func testHeaderPreferencesAtAccessibilitySizeInDark() {
+        addTeardownBlock { XCUIDevice.shared.appearance = .light }
+        XCUIDevice.shared.appearance = .dark
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+
+        let search = app.buttons.matching(identifier: "home.search.open").firstMatch
+        let preferences = app.buttons.matching(identifier: "home.preferences").firstMatch
+        let plus = app.buttons.matching(identifier: "home.create").firstMatch
+        XCTAssertTrue(preferences.waitForExistence(timeout: 15), boundedHierarchy(app))
+        XCTAssertTrue(preferences.isHittable, "Preferences is not reachable at AX5")
+        XCTAssertEqual(preferences.label, "Settings")
+        XCTAssertEqual(preferences.value as? String, "Chat")
+        XCTAssertGreaterThanOrEqual(preferences.frame.width, 44, "a 44 pt target")
+        XCTAssertEqual(preferences.frame.midY, plus.frame.midY, accuracy: Self.framePoints,
+                       "Preferences and plus share a row")
+        XCTAssertLessThan(preferences.frame.maxY, search.frame.minY + Self.framePoints,
+                          "the controls sit above the search at AX sizes")
+        keepScreenshot("roster-preferences-en-dark-ax5", of: app)
+        preferences.tap()
+        XCTAssertTrue(element(app, "account.settings.chat").waitForExistence(timeout: 5),
+                      "Preferences did not open Settings › Chat at AX5")
     }
 
     @MainActor
@@ -1084,28 +1187,32 @@ final class HomeShellUITests: TranscriptUITestCase {
 
         let list = app.descendants(matching: .any).matching(identifier: "home.list").firstMatch
         XCTAssertTrue(list.waitForExistence(timeout: 15))
-        let moonQuery = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Moon'"))
-        var attempts = 0
-        while !moonQuery.firstMatch.exists, attempts < 5 {
+        let moon = app.buttons["home.roster.row.!moon-plain:atum.test"]
+        for _ in 0..<5 where !(moon.exists && moon.isHittable) {
             list.swipeUp()
-            attempts += 1
         }
-        var moon = moonQuery.firstMatch
-        XCTAssertTrue(moon.exists)
+        guard moon.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+            return XCTFail("Moon room never became hittable")
+        }
         moon.press(forDuration: 1)
-        let delete = app.buttons.matching(NSPredicate(format: "label == 'Xóa cuộc trò chuyện'"))
-            .firstMatch
-        XCTAssertTrue(delete.waitForExistence(timeout: 2))
+        let delete = app.buttons["Xóa cuộc trò chuyện"]
+        if !delete.waitForExistence(timeout: 5), moon.isHittable {
+            moon.press(forDuration: 1)
+        }
+        guard delete.waitForExistence(timeout: 5) else { return XCTFail("Missing room delete action") }
         delete.tap()
         let confirm = app.sheets.buttons["Xóa cuộc trò chuyện"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 2))
         confirm.tap()
 
-        moon = app.buttons.matching(NSPredicate(
-            format: "label BEGINSWITH 'Moon' AND NOT label CONTAINS 'Hôm nay bạn sẽ có một ngày thuận lợi'"
-        )).firstMatch
-        XCTAssertTrue(moon.waitForExistence(timeout: 2), "Synthetic app row did not replace the hidden room")
-        moon.tap()
+        let replacement = app.buttons["home.roster.row.app:00000000-0000-4000-8000-00000000a001"]
+        for _ in 0..<5 where !(replacement.exists && replacement.isHittable) {
+            list.swipeUp()
+        }
+        guard replacement.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+            return XCTFail("Synthetic app row did not replace the hidden room")
+        }
+        replacement.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "home.scripted.destination")
             .firstMatch.waitForExistence(timeout: 2))
         XCTAssertEqual(probeLines("home-actions.txt").map(\.text), [

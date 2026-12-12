@@ -396,7 +396,7 @@ private struct DriveDirectoryView: View {
     }
 
     /// The header's "…" holds only what is secondary: Refresh (while the
-    /// Drive is connected) and the Drive gear (desktop's
+    /// Drive is connected) and Drive's own settings (desktop's
     /// `SETTINGS_ENTRANCES.driveGear`, Settings › Drive). The view, sort and
     /// Group By live in the sort bar over the files, as in Google Drive.
     private func headerMenu(inBar: Bool) -> some View {
@@ -418,7 +418,9 @@ private struct DriveDirectoryView: View {
                     Label {
                         Text(design.text("desktop.atum.settings.title"))
                     } icon: {
-                        design.barIcon(AtumGlyph.settings.rawValue)
+                        // RD-1 (owner, 12 Dec 2026): a screen's own settings
+                        // wear the sliders; the gear is global Settings only.
+                        design.barIcon(AtumGlyph.slidersHorizontal.rawValue)
                     }
                 }
                 .accessibilityIdentifier("drive.settings")
