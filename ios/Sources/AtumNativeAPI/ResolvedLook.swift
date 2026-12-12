@@ -128,6 +128,24 @@ public struct ResolvedAppPanelLook: Equatable, Sendable {
     public let pageTone: LookAppearance?
     /// spec/look-pack/v1.3: Atum's controls on each open page, per route.
     public var pages = ResolvedAppPageSurfaces(outer: .light, legacy: nil, appearance: nil)
+
+    /// spec/look-pack/v1.3 Rendering 1: before a page is selected, the panel
+    /// home (its bar, the app's name, the page capsules, the pushed native
+    /// pages) goes straight to the app default. Nil keeps the legacy panel.
+    public var home: ResolvedAppPanelHome? {
+        pages.declaredTone(route: nil).map { ResolvedAppPanelHome(tone: $0, keepsArt: ground?.tone == $0) }
+    }
+}
+
+/// The app panel's home under a declared default: Atum's controls in `tone`.
+public struct ResolvedAppPanelHome: Equatable, Sendable {
+    /// Light is dark Atum ink, dark is light ink.
+    public let tone: LookAppearance
+    /// The panel's art reads in `tone` and stays behind the home. Otherwise
+    /// (no art, or art in the other tone) the panel stands on an opaque Atum
+    /// ground in `tone`: its clear rows (the name, the capsules, the tiles)
+    /// sit directly on the ground, so conflicting art would break contrast.
+    public let keepsArt: Bool
 }
 
 /// An open app page under Atum's bar: the host behind the web content and
@@ -151,6 +169,12 @@ public struct ResolvedAppPageSurfaces: Equatable, Sendable {
     /// The undeclared page base and its own tone (legacy handling).
     public let legacy: ResolvedAppPageSurface?
     public let appearance: LookPanelAppearance?
+    /// The panel ground's tone under the legacy rules (nil: no art).
+    public var groundTone: LookAppearance? = nil
+
+    /// The tone the web content keeps under the legacy rules: a v1.3
+    /// preference never reaches it, nor the panel home's declared tone.
+    public var contentTone: LookAppearance { legacy?.tone ?? groundTone ?? outer }
 
     /// The declared controls tone for the effective route (nil: legacy).
     public func declaredTone(route routeID: String?) -> LookAppearance? {
@@ -267,7 +291,8 @@ public enum LookResolver {
         return ResolvedAppPanelLook(ground: ground, accent: pack?.accent?.value(for: appearance),
                                     pageBase: pageBase, pageTone: legacy?.tone,
                                     pages: ResolvedAppPageSurfaces(outer: appearance, legacy: legacy,
-                                                                   appearance: pack?.panelAppearance))
+                                                                   appearance: pack?.panelAppearance,
+                                                                   groundTone: ground?.tone))
     }
 
     private static func resolve(_ ground: LookGround, ink: LookInkRamp?,

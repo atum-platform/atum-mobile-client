@@ -874,19 +874,23 @@ struct AppContentBrowser: View {
     /// never the panel ground's inherited from the presenter.
     private var pageScheme: ColorScheme { page?.tone.colorScheme ?? scheme }
 
-    /// The web content keeps the legacy page tone: a v1.3 preference never
-    /// reaches it.
-    private var contentScheme: ColorScheme { pageSurfaces?.legacy?.tone.colorScheme ?? scheme }
+    /// The web content keeps the legacy page tone: neither a route's v1.3
+    /// preference nor the panel home's declared default (inherited as
+    /// `scheme` from the panel) reaches it.
+    private var contentScheme: ColorScheme { pageSurfaces?.contentTone.colorScheme ?? scheme }
 
     private var ground: Color {
         page?.base.map { Color(lookHex: $0) } ?? atum.color(.ground, scheme: pageScheme)
     }
 
+    /// v1.3: the page base reads in the other tone than Atum's controls.
+    private var backsControls: Bool { page?.backsControls == true }
+
     /// v1.3: an opaque Atum surface behind the controls when the page base
     /// reads in the other tone. Clear otherwise, so no branch ever swaps the
     /// web view's identity on a route switch.
     private var controlBacking: Color {
-        page?.backsControls == true ? atum.color(.ground, scheme: pageScheme) : .clear
+        backsControls ? atum.color(.ground, scheme: pageScheme) : .clear
     }
 
     private var accessibilityPrefix: String {
@@ -913,11 +917,6 @@ struct AppContentBrowser: View {
                     .ignoresSafeArea(edges: .bottom)
                     .environment(\.colorScheme, contentScheme)
                 }
-                // Behind the bar: fills the top safe area only.
-                Color.clear.frame(height: 0)
-                    .background(controlBacking.ignoresSafeArea(edges: .top))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 if let failure = session.load.failure, !session.isHeld {
                     failureView(failure)
                 }
@@ -932,6 +931,20 @@ struct AppContentBrowser: View {
                     .background(controlBacking)
                     .accessibilityLabel(design.text(AppContentBrowserCopy.loading))
                     .accessibilityIdentifier(accessibilityPrefix + ".opening")
+                }
+            }
+            // v1.3: in a tone conflict the bar itself stands on an opaque
+            // Atum ground (the native toolbar background, always visible).
+            // It lives in a background so adding or removing it never
+            // changes the web view's identity; otherwise the bar keeps the
+            // system's own background (legacy).
+            .background {
+                if backsControls {
+                    Color.clear
+                        .toolbarBackground(controlBacking, for: .navigationBar)
+                        .toolbarBackground(.visible, for: .navigationBar)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
             .navigationTitle(session.displayTitle)
