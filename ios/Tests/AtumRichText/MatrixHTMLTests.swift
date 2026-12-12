@@ -56,10 +56,9 @@ final class MatrixHTMLTests: XCTestCase {
     func testLineBreaksAndWhitespace() {
         XCTAssertEqual(plain(value("a<br>b<br />\nc")), "a\nb\nc")
         XCTAssertEqual(plain(value("  many   spaces\there  ")), "many spaces here")
-        // People keep a newline in text (the phone's mention HTML is the
-        // escaped typed text); the Bot API collapses it as HTML does.
+        // Both mention HTML and formatted app messages carry literal line breaks.
         XCTAssertEqual(plain(value("one\ntwo <a href=\"https://matrix.to/#/@a:b.c\">A</a>")), "one\ntwo A")
-        XCTAssertEqual(plain(value("one\ntwo", limits: .botAPI)), "one two")
+        XCTAssertEqual(plain(value("one\ntwo", limits: .botAPI)), "one\ntwo")
         XCTAssertEqual(plain(value("non&nbsp;&nbsp;breaking")), "non\u{00A0}\u{00A0}breaking")
     }
 
@@ -289,6 +288,21 @@ final class MatrixHTMLTests: XCTestCase {
     }
 
     // MARK: Bot API
+
+    func testBotAPIBulletsAndParagraphsKeepLineBreaksThroughBubbleProjection() {
+        let html = "Daily update.\n\n• <b>Plans:</b> One.\n• <b>Energy:</b> Two.\n\nSummary."
+        let text = MatrixHTML.parseBotAPI(html, fallback: "fallback")
+        let blocks = MarkdownBlocks.blocks(text)
+        XCTAssertEqual(blocks.map { plain($0.text) }, ["Daily update.\n\n• Plans: One.\n• Energy: Two.\n\nSummary."])
+        XCTAssertEqual(intents(text, .stronglyEmphasized), ["Plans:", "Energy:"])
+    }
+
+    func testBotAPILineEndingsAcrossTagsAndExplicitBreaks() {
+        let html = "<b>Heading</b>\r\n  First   line\rSecond<br>\nThird\n<i>Last</i>"
+        let text = MatrixHTML.parseBotAPI(html, fallback: "fallback")
+        XCTAssertEqual(plain(text), "Heading\nFirst line\nSecond\nThird\nLast")
+        XCTAssertEqual(intents(text, .emphasized), ["Last"])
+    }
 
     func testBotAPIHTMLRendersThroughTheConverter() {
         let value = MatrixHTML.parseBotAPI(
