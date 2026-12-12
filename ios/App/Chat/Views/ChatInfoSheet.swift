@@ -420,6 +420,7 @@ struct ChatInfoHome: View {
     /// The panel's Shared scope owner (`ChatPanelHost`); nil hides the section.
     var sharedCollections: SharedCollectionsController? = nil
 
+    @Environment(\.lookPanelBase) private var panelBase
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var confirmation: SheetConfirmation?
@@ -604,6 +605,13 @@ struct ChatInfoHome: View {
         Section {
             header
                 .frame(maxWidth: .infinity)
+                .background {
+                    if isAppInfo, let panelBase {
+                        EllipticalGradient(colors: [panelBase, panelBase.opacity(0)],
+                                           center: UnitPoint(x: 0.5, y: 0.75),
+                                           startRadiusFraction: 0.12, endRadiusFraction: 0.5)
+                    }
+                }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: kit.space(.s6), bottom: 0, trailing: kit.space(.s6)))
         }
@@ -805,7 +813,7 @@ struct ChatInfoHome: View {
 
     private var header: some View {
         VStack(spacing: kit.space(.s2)) {
-            ChatInfoAvatar(info: info, size: 72, loadMatrixThumbnail: loadMatrixThumbnail)
+            headerAvatar
             HStack(spacing: kit.space(.s2)) {
                 Text(verbatim: info.title)
                     .font(.title2.weight(.semibold))
@@ -819,9 +827,10 @@ struct ChatInfoHome: View {
                 }
             }
             if let subtitle = info.subtitle {
+                // Over app artwork, use the same high-contrast ink as the title.
                 Text(verbatim: subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .font(isAppInfo ? Font.subheadline.weight(.medium) : Font.subheadline)
+                    .foregroundStyle(atum.color(isAppInfo ? .ink : .soft, scheme: scheme))
                     .multilineTextAlignment(.center)
             }
             if info.isFounder, let handle = info.founderHandle {
@@ -841,10 +850,25 @@ struct ChatInfoHome: View {
             if let kindLine {
                 Text(kindLine)
                     .font(.subheadline)
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .foregroundStyle(atum.color(isAppInfo ? .ink : .soft, scheme: scheme))
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// A concentric rim separates an app icon from its declared artwork.
+    @ViewBuilder private var headerAvatar: some View {
+        let side: CGFloat = 72
+        if isAppInfo {
+            let rim = kit.space(.s1)
+            let plate = RoundedRectangle(cornerRadius: side * AtumAppIconShape.cornerRatio + rim, style: .continuous)
+            ChatInfoAvatar(info: info, size: side, loadMatrixThumbnail: loadMatrixThumbnail)
+                .padding(rim)
+                .background(rowBackground, in: plate)
+                .atumKitElevation(.one, in: plate)
+        } else {
+            ChatInfoAvatar(info: info, size: side, loadMatrixThumbnail: loadMatrixThumbnail)
+        }
     }
 
     /// Pin and Mute for app and Team Space chats: two tiles under the header
@@ -1107,6 +1131,11 @@ struct ChatInfoHome: View {
         return false
     }
 
+    private var isAppInfo: Bool {
+        if case .app = info.kind { return true }
+        return false
+    }
+
     private var assistantSection: some View {
         AssistantCard(
             design: design,
@@ -1258,16 +1287,37 @@ enum AssistantAvatarPhoto {
     /// metadata. The provider's hard boundary is 2 MiB; progressively smaller
     /// renders avoid uploading an image it will necessarily reject.
     @MainActor static func prepare(_ data: Data) throws -> AgentAvatarImage {
-        guard !data.isEmpty, let source = UIImage(data: data),
-              source.size.width > 0, source.size.height > 0 else { throw Failure.unreadable }
-        let maximum = max(source.size.width, source.size.height)
-        let first = max(64, min(1_024, Int(maximum.rounded(.up))))
+        guard !data.isEmpty, let source = UIImage(data: data) else { throw Failure.unreadable }
+        return try prepare(source)
+    }
+
+    /// `crop` is the square someone framed (the account photo's crop screen),
+    /// in the source's points; nil takes the centred square, as before.
+    @MainActor static func prepare(_ source: UIImage, crop: CGRect? = nil) throws -> AgentAvatarImage {
+        let width = source.size.width
+        let height = source.size.height
+        guard width > 0, height > 0 else { throw Failure.unreadable }
+        let square: CGRect
+        let wanted: CGFloat
+        if let crop {
+            let side = min(crop.width, crop.height)
+            guard side.isFinite, side > 0, crop.minX.isFinite, crop.minY.isFinite else {
+                throw Failure.unreadable
+            }
+            square = CGRect(x: crop.minX, y: crop.minY, width: side, height: side)
+            wanted = side
+        } else {
+            let side = min(width, height)
+            square = CGRect(x: (width - side) / 2, y: (height - side) / 2, width: side, height: side)
+            wanted = max(width, height)
+        }
+        let first = max(64, min(1_024, Int(wanted.rounded(.up))))
         let sides = Array(Set([first, min(first, 768), min(first, 512)])).sorted(by: >)
         for side in sides {
             let size = CGFloat(side)
-            let scale = max(size / source.size.width, size / source.size.height)
-            let draw = CGSize(width: source.size.width * scale, height: source.size.height * scale)
-            let origin = CGPoint(x: (size - draw.width) / 2, y: (size - draw.height) / 2)
+            let scale = size / square.width
+            let draw = CGSize(width: width * scale, height: height * scale)
+            let origin = CGPoint(x: -square.minX * scale, y: -square.minY * scale)
             let format = UIGraphicsImageRendererFormat()
             format.opaque = true
             format.scale = 1
