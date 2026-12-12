@@ -31,6 +31,7 @@ import Foundation
     /// background read could land on either side of it, so none publishes.
     private var ownWrites = 0
     private var ownTask: Task<Void, Never>?
+    private var ownTaskID: UInt64 = 0
     private var contactsTask: Task<Void, Never>?
     private var queued: [String] = []
     private var inFlight: Set<String> = []
@@ -81,6 +82,7 @@ import Foundation
 
     private func stopRequests() {
         generation &+= 1
+        ownTaskID &+= 1
         ownTask?.cancel(); ownTask = nil
         contactsTask?.cancel(); contactsTask = nil
         queued = []; inFlight = []; invalidatedInFlight = []; misses = [:]; revision = nil
@@ -94,9 +96,11 @@ import Foundation
         if let ownTask { await ownTask.value; return }
         let epoch = generation
         let revision = ownRevision
+        ownTaskID &+= 1
+        let taskID = ownTaskID
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { if self.generation == epoch, self.ownRevision == revision { self.ownTask = nil } }
+            defer { if self.ownTaskID == taskID { self.ownTask = nil } }
             do {
                 let result = try await current()
                 guard self.generation == epoch, self.ownRevision == revision, self.ownWrites == 0,
@@ -173,6 +177,7 @@ import Foundation
             if let owner, userID == owner {
                 ownAnswered.remove(owner)
                 ownRevision &+= 1
+                ownTaskID &+= 1
                 ownTask?.cancel(); ownTask = nil
             }
         }

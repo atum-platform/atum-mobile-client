@@ -550,6 +550,7 @@ final class CompanyWorkspacePolicyTests: XCTestCase {
     func testPersonalGroupCandidatesExcludeAssistantTypedAndCaptureRoomsEvenWithoutPrivateCosBindings() {
         let own = "@owner:atum.example"
         let cosAgent = "@company-cos:atum.example"
+        let missingCreateAgent = "@untyped-cos:atum.example"
         let captureBot = "@capture-peer:atum.example"
         let friend = "@linh:atum.example"
 
@@ -560,14 +561,20 @@ final class CompanyWorkspacePolicyTests: XCTestCase {
                   memberCount: 2, roomType: MobileRoomTypePolicy.assistant, latestTimestamp: 300,
                   memberUserIDs: [own, cosAgent],
                   memberProfiles: [.init(userID: cosAgent, displayName: "Chief of Staff")]),
+            // Cold-launch room whose cached m.room.create is unavailable yet (hasCreateState == false,
+            // so roomType is nil even if it is an assistant or claimed Team Space room) must be withheld.
+            .init(roomID: "!cos-unloaded:atum.example", displayName: "Chief of Staff", isDirect: true,
+                  memberCount: 2, roomType: nil, hasCreateState: false, latestTimestamp: 280,
+                  memberUserIDs: [own, missingCreateAgent],
+                  memberProfiles: [.init(userID: missingCreateAgent, displayName: "Chief of Staff")]),
             // Retired capture room flagged via isCaptureRoom must also stay excluded.
             .init(roomID: "!cap:atum.example", displayName: "Voice Capture", isDirect: true,
                   memberCount: 2, roomType: nil, isCaptureRoom: true, latestTimestamp: 250,
                   memberUserIDs: [own, captureBot],
                   memberProfiles: [.init(userID: captureBot, displayName: "Capture")]),
-            // Genuine personal human DM still passes.
+            // Genuine personal human DM with confirmed m.room.create still passes.
             .init(roomID: "!dm:atum.example", displayName: "Linh", isDirect: true,
-                  memberCount: 2, roomType: nil, latestTimestamp: 100,
+                  memberCount: 2, roomType: nil, hasCreateState: true, latestTimestamp: 100,
                   memberUserIDs: [own, friend],
                   memberProfiles: [.init(userID: friend, displayName: "Linh")]),
         ]

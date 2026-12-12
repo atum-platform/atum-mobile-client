@@ -109,14 +109,20 @@ import XCTest
     }
 
     /// A read that started before a change and answers after it ended (with
-    /// no adopted answer, as after a lost reply) is still retired.
+    /// no adopted answer, as after a lost reply) is still retired, and a
+    /// subsequent refresh still reaches the directory cleanly.
     func testOwnReadStartedBeforeAnUnansweredChangeIsRetired() async throws {
         let store = VerifiedHandleStore(defaults: nil)
         store.bind(owner: owner)
         store.remember(userID: owner, handle: "before")
+        var calls = 0
         var resume: CheckedContinuation<AliasCurrentResponse, Never>?
         store.setDirectory(current: {
-            await withCheckedContinuation { resume = $0 }
+            calls += 1
+            if calls == 1 {
+                return await withCheckedContinuation { resume = $0 }
+            }
+            return .assigned(handle: try NativeHandle("after_change"), generation: 2)
         }, contacts: nil)
         let read = Task { await store.loadOwnHandle() }
         for _ in 0..<20 where resume == nil { await Task.yield() }
@@ -125,6 +131,12 @@ import XCTest
         try XCTUnwrap(resume).resume(returning: .assigned(handle: NativeHandle("stale"), generation: 1))
         await read.value
         XCTAssertEqual(store.ownHandle, "before")
+        XCTAssertEqual(calls, 1)
+
+        // The retired task cleared ownTask cleanly, so a subsequent refresh queries the directory.
+        await store.loadOwnHandle()
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(store.ownHandle, "after_change")
     }
 
     /// Binding another account drops the old account's open change, so the
