@@ -731,16 +731,21 @@ public struct AppContentContainerState: Equatable, Sendable {
     /// Whether a route switch may reuse the live container. Requires a mounted
     /// signed container whose authority still matches, a live view, no hold,
     /// no dismissal in progress, and a healthy phase (loading/ready, or a
-    /// previous reuse switch still minting).
+    /// previous reuse switch still minting). A signed route-level Back
+    /// (`isRouteReturn`) never reuses the container so returning to a
+    /// previously visited route starts a clean WebKit history stack with no
+    /// stale duplicate URL below the history floor.
     public static func canReuse(
         identity: AppContentContainerIdentity?,
         authority: AppContentContainerAuthority?,
         phase: AppContentLoadState.Phase,
         isHeld: Bool,
         isDismissing: Bool,
-        hasLiveView: Bool
+        hasLiveView: Bool,
+        isRouteReturn: Bool = false
     ) -> Bool {
-        guard let identity,
+        guard !isRouteReturn,
+              let identity,
               let mountedAuthority = identity.authority,
               let authority,
               mountedAuthority == authority,

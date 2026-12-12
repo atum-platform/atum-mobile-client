@@ -356,20 +356,22 @@ private final class AppContentBrowserSession {
 
     /// A route switch (`⋯` declared page), Retry, or hold return: always a
     /// fresh signed launch (T1). The live container serves it when continuity
-    /// holds (`reuseNavigate`); otherwise it is destroyed and a brand-new one
-    /// is created (`coldCreate`).
-    func relaunch(routeID newRouteID: String? = nil) {
+    /// holds (`reuseNavigate`); otherwise (and on signed route-level Back, so
+    /// returning to a previously visited route starts a clean WebKit history
+    /// stack with no stale duplicate URL below the history floor) it is
+    /// destroyed and a brand-new one is created (`coldCreate`).
+    func relaunch(routeID newRouteID: String? = nil, isRouteReturn: Bool = false) {
         guard !isClosed, !isDismissing, launch != nil else { return }
         if let newRouteID {
             startParamScope.noteRouteSwitch(from: routeID, to: newRouteID)
             routeID = newRouteID
         }
         telemetry.noteInteraction(nowMs: telemetrySink.now())
-        beginLaunchIntent()
+        beginLaunchIntent(isRouteReturn: isRouteReturn)
     }
 
     /// Starts a navigation intent for the current route.
-    private func beginLaunchIntent() {
+    private func beginLaunchIntent(isRouteReturn: Bool = false) {
         guard !isClosed, !isDismissing, let launch else { return }
         guard let authority = launch.authority() else {
             mintTask?.cancel()
@@ -392,7 +394,8 @@ private final class AppContentBrowserSession {
             phase: load.phase,
             isHeld: isHeld,
             isDismissing: isDismissing,
-            hasLiveView: webView != nil
+            hasLiveView: webView != nil,
+            isRouteReturn: isRouteReturn
         )
         if reuse {
             // Supersede everything the previous route had in flight; its
@@ -532,7 +535,7 @@ private final class AppContentBrowserSession {
             webView?.goBack()
         case let .relaunch(previous):
             routeHistory.leaveCurrentRoute()
-            relaunch(routeID: previous)
+            relaunch(routeID: previous, isRouteReturn: true)
         case nil:
             break
         }
