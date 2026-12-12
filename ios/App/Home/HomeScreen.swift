@@ -967,10 +967,14 @@ struct HomeScreen: View {
     /// Home's one header row, in place of a navigation bar and its title (no
     /// screen titles on the phone, owner 29 Nov 2026; no bell, desktop
     /// 783600a7: the account face carries what waits). Left to right: the
-    /// account face (44 circle), the Kit search capsule, the glass plus (44).
+    /// account face (44 circle), the Kit search capsule, the glass
+    /// Preferences (44) and the glass plus (44).
     /// SRCH1 (owner, 1 Dec 2026): the roster filter funnel is gone, and the
-    /// capsule opens the full-screen search instead of searching in place.
-    /// At accessibility sizes the face and plus sit on their own row above it.
+    /// capsule opens the full-screen search instead of searching in place;
+    /// Unread and Favourites stay there. RD-1 (owner, 12 Dec 2026): where the
+    /// filter sat, Preferences opens this screen's own settings.
+    /// At accessibility sizes the face, Preferences and plus sit on their own
+    /// row above it.
     private var header: some View {
         let accessible = dynamicTypeSize.isAccessibilitySize
         return VStack(spacing: 8) {
@@ -978,13 +982,17 @@ struct HomeScreen: View {
                 HStack(spacing: 10) {
                     accountButton
                     Spacer(minLength: 0)
+                    preferencesButton
                     createButton
                 }
             }
             HStack(spacing: 10) {
                 if !accessible { accountButton }
                 searchTrigger
-                if !accessible { createButton }
+                if !accessible {
+                    preferencesButton
+                    createButton
+                }
             }
         }
         .phoneRootHeaderInsets(atum.kit)
@@ -1099,6 +1107,28 @@ struct HomeScreen: View {
     private var attentionItems: [AttentionBellPolicy.Kind] {
         AttentionBellPolicy.items(.init(signInRequired: presentation.showsDomainReauthentication,
                                         freshSpendable: protonTopUp?.balance()))
+    }
+
+    /// RD-1 (owner, 12 Dec 2026): the screen's Preferences beside the plus,
+    /// on the sliders glyph; the gear stays with the account face and its
+    /// global Settings. It opens the Chat entrance, Settings › Chat
+    /// (`AccountSettingsRoute.Entrance.chat`, `AccountSettingsDetail.chatContent`),
+    /// with Back to the index, as Drive's "…" opens Settings › Drive.
+    /// Spoken "Settings, Chat": no exported "Preferences" words exist in all
+    /// five locales yet (a needed copy key, see
+    /// docs/session-log/2026-12-12-header-preferences.md), so the label is the
+    /// exported Settings title Drive's entrance already speaks, and the value
+    /// is the title of the section it opens.
+    private var preferencesButton: some View {
+        Button { router.presentSettings(entrance: .chat) } label: {
+            PhoneRootHeaderGlyph(design: design, glyph: .slidersHorizontal)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(atum.color(.ink, scheme: scheme))
+        .modifier(LiveGlass(design: design, radius: 22))
+        .accessibilityLabel(design.text("desktop.atum.settings.title"))
+        .accessibilityValue(AccountSettingsCopy.sectionTitle(.chat, design: design))
+        .accessibilityIdentifier("home.preferences")
     }
 
     /// Desktop #48: New chat is the Kit's plus icon button to the right of
