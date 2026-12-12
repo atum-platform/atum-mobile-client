@@ -201,7 +201,7 @@ Acceptance against real bytes comes later.
 | Project file | `plutil -lint`; `tests/test_ios_project_sources.py` | pass (8) |
 | Copy keys | `tests/test_copy_keys_in_pin.py` | pass (9) |
 | Design lint | `scripts/design_lint.py`; `tests/test_design_lint.py` | OK (baseline note about two unrelated files) |
-| Public guard | `scripts/pre-push-public origin/main HEAD` | see the session log |
+| Public guard | `bash scripts/pre-push-public origin/main HEAD` (gitleaks 8.x) | PASS on 107e30f2: paths/modes, ancestry, identifiers, secrets, metadata |
 
 Not run here: the app target build, `AtumMobileTests`, and `AppSidePanelUITests` (five new cases).
 This Mac has no simulator runtime and about 4 GiB free, and the app needs the MatrixRustSDK package.

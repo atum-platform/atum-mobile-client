@@ -22,7 +22,7 @@
 - **Verified:** package build; 26 new Swift tests and 212 neighbouring tests pass;
   two mutation checks are caught; Swift parse on every changed app and UI-test
   file; project-source, copy-key and design-lint checks pass; and the public
-  guard (result below). Not run: the app target build, AppTests and the new
+  guard (`scripts/pre-push-public origin/main HEAD`: PASS on 107e30f2). Not run: the app target build, AppTests and the new
   `AppSidePanelUITests` cases. This Mac has no simulator runtime and is short on
   disk, so hosted lane-check and the UI shard are the verdict.
 - **Next:** real-bytes fixtures from platform lane L1, the copy lock, the 0630
