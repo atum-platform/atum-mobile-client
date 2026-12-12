@@ -365,6 +365,7 @@
 		A3DF398F7FFDBDF7FD846FAC /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = FE09EC837F5D02840D34BB11 /* Localizable.xcstrings */; };
 		A4D363820259C15FD5D9D830 /* ChatFaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75D6ED1A84266C6C7E977FF1 /* ChatFaces.swift */; };
 		A547B8B15406A1AB6CCFF69B /* TeamSpaceThreadsPendingCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AB8F1B9D3B46026D160C26 /* TeamSpaceThreadsPendingCopy.swift */; };
+		A5F07BEF70980E77EC60BCF8 /* VoiceMarkUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CF89F1CA292A16BFA8DE8FC /* VoiceMarkUITests.swift */; };
 		A638930BC643F0108D11234D /* SharePickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CC2A08F838014C4E0E84F20 /* SharePickerTests.swift */; };
 		A68E46DA94BF1D1A6084E556 /* KitBoardCaptureUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDC4718E463BCD1234DA42AD /* KitBoardCaptureUITests.swift */; };
 		A6D822BAAB4A9636C7B763E5 /* SessionLifecycle.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFAAC357B5A8394814F318E4 /* SessionLifecycle.swift */; };
@@ -657,6 +658,7 @@
 		0C034EDD2676BEFD95E007DA /* ChatGPTTrainingUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatGPTTrainingUITests.swift; sourceTree = "<group>"; };
 		0CC2A08F838014C4E0E84F20 /* SharePickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePickerTests.swift; sourceTree = "<group>"; };
 		0CEDFF380E705A45A33EF920 /* AtumMobile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AtumMobile.entitlements; sourceTree = "<group>"; };
+		0CF89F1CA292A16BFA8DE8FC /* VoiceMarkUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceMarkUITests.swift; sourceTree = "<group>"; };
 		0D9BC21FA4C8364438B6966D /* CaptureReceipts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureReceipts.swift; sourceTree = "<group>"; };
 		106B6E3CC54C811A3974E783 /* AppleSourcesService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSourcesService.swift; sourceTree = "<group>"; };
 		108E857B109FEA6E85A65B41 /* ShareLocalizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = ShareLocalizable.xcstrings; sourceTree = "<group>"; };
@@ -1831,6 +1833,7 @@
 				1D9CF44135356E3483D961CF /* TranscriptUITestSupport.swift */,
 				4784B14337A2A043C9C530A6 /* VoiceCaptureOverlayUITests.swift */,
 				4EF9FD409A6F0D864DF57E8E /* VoiceCaptureSettingsUITests.swift */,
+				0CF89F1CA292A16BFA8DE8FC /* VoiceMarkUITests.swift */,
 				32CD6CB969893D038EC87A64 /* VoiceNoteUITests.swift */,
 				6CD3B5C0364CFA8466F00FDC /* Wave2MediaBotUITests.swift */,
 				9889A5CB8AFDF0BF9A8D600B /* WidgetRoutingUITests.swift */,
@@ -2816,6 +2819,7 @@
 				93E1B89C89129390C23F9A63 /* TranscriptUITests.swift in Sources */,
 				1EFB19FBADF595AF9E56073E /* VoiceCaptureOverlayUITests.swift in Sources */,
 				82DD402A440F69B1B30C2384 /* VoiceCaptureSettingsUITests.swift in Sources */,
+				A5F07BEF70980E77EC60BCF8 /* VoiceMarkUITests.swift in Sources */,
 				306AB6D0500FB723E3DCFE66 /* VoiceNoteUITests.swift in Sources */,
 				810F0213D5F12B36A40C9DF4 /* Wave2MediaBotUITests.swift in Sources */,
 				19FE82364689403C854D9211 /* WidgetRoutingUITests.swift in Sources */,

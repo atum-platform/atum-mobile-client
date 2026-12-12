@@ -83,3 +83,12 @@ menu, VoiceOver custom action or waiting count: those are separate slices
   today's on every OS.
 - **Next:** the hold flow (destination chooser, VoiceOver action, Neon copy),
   then a device sign-off, then add `.floatingMark` to `releaseFeatures`.
+
+## T1 integration
+
+Fast-forwarded the assembled shell branch from 149764f1 to 6de66448 and
+registered VoiceMarkUITests with the four generated Xcode project entries.
+The isolated Swift package containing RedesignGate and both test files passed
+all 13 tests. Project source and lint tests passed (18). The mini has Swift
+6.4 and the iOS 27 simulator. The planned native run includes the seven voice
+mark tests and eight root bar regressions. The release gate remains off.
