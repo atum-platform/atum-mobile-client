@@ -287,4 +287,263 @@ final class CompanyWorkspacePolicyTests: XCTestCase {
         XCTAssertEqual(CompanySwitcherFooter.resolve(canCreate: true, companyCount: 0), .create)
         XCTAssertEqual(CompanySwitcherFooter.resolve(canCreate: true, companyCount: 2), .create)
     }
+
+    // MARK: Personal group candidates isolation
+
+    func testGroupCandidatesExcludesClaimedTeamSpaceRoomsAndNonPersonalRooms() {
+        let own = "@owner:example.test"
+        let companyDM = PersonalGroupCandidatesPolicy.DirectRoom(
+            roomID: "!team-dm:example.test", displayName: "Colleague DM", isDirect: true, memberCount: 2,
+            roomType: ConversationRoomType.value, latestTimestamp: 200,
+            memberUserIDs: ["@colleague:example.test"]
+        )
+        let companyChannel = PersonalGroupCandidatesPolicy.DirectRoom(
+            roomID: "!team-ch:example.test", displayName: "Small Channel", isDirect: true, memberCount: 2,
+            roomType: TeamSpaceRoomType.channel, latestTimestamp: 201,
+            memberUserIDs: ["@channelpeer:example.test"]
+        )
+        let workspaceClassified = PersonalGroupCandidatesPolicy.DirectRoom(
+            roomID: "!classified-company:example.test", displayName: "Workspace Room", isDirect: true, memberCount: 2,
+            roomType: nil, latestTimestamp: 202,
+            memberUserIDs: ["@workspacepeer:example.test"]
+        )
+        let hiddenNotes = PersonalGroupCandidatesPolicy.DirectRoom(
+            roomID: "!notes:example.test", displayName: "Notes", isDirect: true, memberCount: 2,
+            roomType: MobileRoomTypePolicy.notesSelf, latestTimestamp: 203,
+            memberUserIDs: ["@notespeer:example.test"]
+        )
+        let personalDM = PersonalGroupCandidatesPolicy.DirectRoom(
+            roomID: "!personal:example.test", displayName: "Lan", isDirect: true, memberCount: 2,
+            roomType: nil, latestTimestamp: 100,
+            memberUserIDs: ["@lan:example.test"]
+        )
+
+        let result = PersonalGroupCandidatesPolicy.candidates(
+            rooms: [companyDM, companyChannel, workspaceClassified, hiddenNotes, personalDM],
+            ownUserID: own,
+            isPersonalRoom: { $0 != workspaceClassified.roomID },
+            handle: { $0 == "@lan:example.test" ? "lan" : nil }
+        )
+
+        XCTAssertEqual(result, [
+            PersonalGroupCandidatesPolicy.Candidate(id: "@lan:example.test", name: "Lan", avatarURL: nil, handle: "lan")
+        ])
+    }
+
+    func testGroupCandidatesExcludesPrivateCosAgentsOwnAgentsAndBots() {
+        let own = "@owner:example.test"
+        let cosAgent = "@cos-agent:example.test"
+        let ownAgent = "@my-assistant:example.test"
+        let appBot = "@app-bot:example.test"
+        let friend = "@friend:example.test"
+
+        let rooms = [
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: "!cos:example.test", displayName: "Chief of Staff", isDirect: true, memberCount: 2,
+                latestTimestamp: 300, memberUserIDs: [cosAgent]
+            ),
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: "!agent:example.test", displayName: "Atlas", isDirect: true, memberCount: 2,
+                latestTimestamp: 290, memberUserIDs: [ownAgent]
+            ),
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: "!bot:example.test", displayName: "Moon", isDirect: true, memberCount: 2,
+                latestTimestamp: 280, memberUserIDs: [appBot]
+            ),
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: "!self:example.test", displayName: "Me", isDirect: true, memberCount: 2,
+                latestTimestamp: 270, memberUserIDs: [own]
+            ),
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: "!friend:example.test", displayName: "Friend", isDirect: true, memberCount: 2,
+                latestTimestamp: 260, memberUserIDs: [friend]
+            ),
+        ]
+
+        let result = PersonalGroupCandidatesPolicy.candidates(
+            rooms: rooms,
+            ownUserID: own,
+            agentUserIDs: [ownAgent],
+            appBotUserIDs: [appBot],
+            privateCosAgentUserIDs: [cosAgent],
+            isPersonalRoom: { _ in true }
+        )
+
+        XCTAssertEqual(result.map(\.id), [friend])
+    }
+
+    func testGroupCandidatesReturnsPersonalDirectRoomsSortedWithNewestProfileAndHandles() {
+        let rooms = [
+            // Older room for the same peer should lose to the newer room's profile/avatar.
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: "!old-zoe:example.test", displayName: "Zoe Old", isDirect: true, memberCount: 2,
+                latestTimestamp: 100, memberUserIDs: ["@zoe:example.test"],
+                memberProfiles: [PersonalGroupCandidatesPolicy.MemberProfile(
+                    userID: "@zoe:example.test", displayName: "Zoe Old", avatarURL: "mxc://example.test/old"
+                )]
+            ),
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: "!new-zoe:example.test", displayName: "Room Fallback", isDirect: true, memberCount: 2,
+                latestTimestamp: 500, memberUserIDs: ["@zoe:example.test"],
+                memberProfiles: [PersonalGroupCandidatesPolicy.MemberProfile(
+                    userID: "@zoe:example.test", displayName: "Zoe", avatarURL: "mxc://example.test/new"
+                )]
+            ),
+            // No member profile: falls back to room displayName.
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: "!an:example.test", displayName: "Ánh", isDirect: true, memberCount: 2,
+                latestTimestamp: 200, memberUserIDs: ["@anh:example.test"]
+            ),
+            // Group room (>2 members) and non-direct room must not contribute candidates.
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: "!group:example.test", displayName: "Group", isDirect: true, memberCount: 3,
+                latestTimestamp: 900, memberUserIDs: ["@groupmember:example.test"]
+            ),
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: "!nondirect:example.test", displayName: "NonDirect", isDirect: false, memberCount: 2,
+                latestTimestamp: 950, memberUserIDs: ["@nondirect:example.test"]
+            ),
+        ]
+
+        let handles = ["@anh:example.test": "anh_handle", "@zoe:example.test": "zoe_handle"]
+        let result = PersonalGroupCandidatesPolicy.candidates(
+            rooms: rooms,
+            ownUserID: "@owner:example.test",
+            isPersonalRoom: { _ in true },
+            handle: { handles[$0] },
+            locale: Locale(identifier: "en")
+        )
+
+        XCTAssertEqual(result, [
+            PersonalGroupCandidatesPolicy.Candidate(
+                id: "@anh:example.test", name: "Ánh", avatarURL: nil, handle: "anh_handle"
+            ),
+            PersonalGroupCandidatesPolicy.Candidate(
+                id: "@zoe:example.test", name: "Zoe", avatarURL: "mxc://example.test/new", handle: "zoe_handle"
+            ),
+        ])
+    }
+
+    // MARK: Typed member state & snapshot staleness
+
+    func testCompanyMemberRosterPolicyFiltersByTypedMemberState() {
+        XCTAssertTrue(CompanyMemberRosterPolicy.isActive(.active))
+        XCTAssertFalse(CompanyMemberRosterPolicy.isActive(.invited))
+        XCTAssertFalse(CompanyMemberRosterPolicy.isActive(.revoking))
+        XCTAssertFalse(CompanyMemberRosterPolicy.isActive(.removed))
+
+        // Channel-add filtering admits only non-self, non-admitted `.active` members.
+        XCTAssertTrue(CompanyMemberRosterPolicy.canAddToChannel(
+            memberID: "member-active", memberState: .active, isSelf: false, admitted: ["member-in-channel"]
+        ))
+        XCTAssertFalse(CompanyMemberRosterPolicy.canAddToChannel(
+            memberID: "member-self", memberState: .active, isSelf: true, admitted: []
+        ))
+        XCTAssertFalse(CompanyMemberRosterPolicy.canAddToChannel(
+            memberID: "member-in-channel", memberState: .active, isSelf: false, admitted: ["member-in-channel"]
+        ))
+        for nonActive in [CompanyMemberState.invited, .revoking, .removed] {
+            XCTAssertFalse(CompanyMemberRosterPolicy.canAddToChannel(
+                memberID: "member-\(nonActive.rawValue)", memberState: nonActive, isSelf: false, admitted: []
+            ))
+        }
+    }
+
+    private func makeSnapshot(companyID: String, generation: Int = 1) throws -> CompanySnapshot {
+        let body = Data("""
+        {
+            "schemaVersion": 2,
+            "company": {
+                "id": "\(companyID)",
+                "displayName": "Studio",
+                "role": "admin",
+                "authorityGeneration": \(generation)
+            },
+            "members": [
+                {
+                    "memberRef": "\(String(repeating: "a", count: 43))",
+                    "role": "admin",
+                    "state": "active",
+                    "self": true,
+                    "handle": "owner",
+                    "displayName": "Owner"
+                },
+                {
+                    "memberRef": "\(String(repeating: "b", count: 43))",
+                    "role": "member",
+                    "state": "invited",
+                    "self": false,
+                    "handle": "pending",
+                    "displayName": "Pending"
+                },
+                {
+                    "memberRef": "\(String(repeating: "c", count: 43))",
+                    "role": "member",
+                    "state": "revoking",
+                    "self": false,
+                    "handle": "leaving",
+                    "displayName": "Leaving"
+                },
+                {
+                    "memberRef": "\(String(repeating: "d", count: 43))",
+                    "role": "member",
+                    "state": "removed",
+                    "self": false,
+                    "handle": null,
+                    "displayName": null
+                }
+            ],
+            "projects": [],
+            "defaultChannelId": null
+        }
+        """.utf8)
+        return try XCTUnwrap(CompanyWorkspaceWire.decodeSnapshot(body).value)
+    }
+
+    func testCompanySnapshotCacheTracksStalenessAcrossFailureRefreshRetainAndClear() throws {
+        let companyB = "00000000-0000-4000-8000-48f58564068b"
+        let snapA1 = try makeSnapshot(companyID: company, generation: 1)
+        let snapA2 = try makeSnapshot(companyID: company, generation: 2)
+        let snapB1 = try makeSnapshot(companyID: companyB, generation: 1)
+
+        var cache = CompanySnapshotCache()
+
+        // Failure with no prior cached snapshot does not mark the company stale.
+        cache.markRefreshFailed(companyID: company)
+        XCTAssertFalse(cache.isStale(companyID: company))
+        XCTAssertTrue(cache.staleCompanyIDs.isEmpty)
+
+        // Applying a fresh snapshot stores it cleanly (not stale).
+        cache.apply(snapA1, companyID: company)
+        XCTAssertEqual(cache[company], snapA1)
+        XCTAssertFalse(cache.isStale(companyID: company))
+
+        // Refresh failure retains the cached snapshot and marks it stale.
+        cache.markRefreshFailed(companyID: company)
+        XCTAssertEqual(cache[company], snapA1)
+        XCTAssertTrue(cache.isStale(companyID: company))
+        XCTAssertEqual(cache.staleCompanyIDs, [company])
+
+        // A subsequent fresh snapshot replaces the cached copy and clears staleness.
+        cache.apply(snapA2, companyID: company)
+        XCTAssertEqual(cache[company], snapA2)
+        XCTAssertFalse(cache.isStale(companyID: company))
+        XCTAssertTrue(cache.staleCompanyIDs.isEmpty)
+
+        // List-level failure marks all retained snapshots stale; retain prunes removed companies.
+        cache.apply(snapB1, companyID: companyB)
+        cache.markAllRefreshFailed()
+        XCTAssertEqual(cache.staleCompanyIDs, [company, companyB])
+
+        cache.retain(companies: [company])
+        XCTAssertNil(cache[companyB])
+        XCTAssertFalse(cache.isStale(companyID: companyB))
+        XCTAssertEqual(cache.staleCompanyIDs, [company])
+
+        // Explicit clear wipes both cached snapshots and staleness flags.
+        cache.clear()
+        XCTAssertTrue(cache.snapshots.isEmpty)
+        XCTAssertTrue(cache.staleCompanyIDs.isEmpty)
+        XCTAssertFalse(cache.isStale(companyID: company))
+    }
 }

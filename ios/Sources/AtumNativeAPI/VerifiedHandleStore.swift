@@ -151,6 +151,31 @@ import Foundation
         remember(userID: userID, handle: handle, exact: true)
     }
 
+    /// Explicitly evicts cached directory evidence (including `exact` entries)
+    /// and any cached miss for `userID`, so a confirmed rename, revocation or
+    /// manual refresh can drop stale state and re-query immediately.
+    public func invalidate(userID: String) {
+        invalidate(userIDs: CollectionOfOne(userID))
+    }
+
+    /// Explicitly evicts cached directory evidence and misses for every user in `userIDs`.
+    public func invalidate(userIDs: some Sequence<String>) {
+        var removedEntry = false
+        for userID in userIDs {
+            if entries.removeValue(forKey: userID) != nil {
+                removedEntry = true
+            }
+            misses.removeValue(forKey: userID)
+            if let owner, userID == owner {
+                ownAnswered.remove(owner)
+                ownRevision &+= 1
+            }
+        }
+        if removedEntry {
+            publish()
+        }
+    }
+
     private func remember(userID: String, handle: String, exact: Bool) {
         guard owner != nil, (try? NativeMatrixUser(userID)) != nil,
               (try? NativeHandle(handle)) != nil else { return }

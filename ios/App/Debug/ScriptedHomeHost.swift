@@ -517,7 +517,8 @@ struct ScriptedHomeHost: View {
                 channels: channels,
                 // The viewer's own member, so the Board page offers Mine (W4-E7).
                 members: [CompanyMemberRow(id: "member-me", name: Self.accountName, handle: "ban",
-                                           role: "owner", state: nil, isSelf: true, isAdmin: true)],
+                                           role: "owner", state: nil, memberState: .active,
+                                           isSelf: true, isAdmin: true)],
                 channelsLoading: false, membersLoading: false,
                 leavePending: false, notice: nil, error: nil),
             switcher: entries,
@@ -1275,11 +1276,11 @@ extension ScriptedHomeHost {
     /// The scripted company roster the create and add-people screens pick from.
     static let scriptedChannelRoster: [CompanyMemberRow] = [
         CompanyMemberRow(id: ScriptedChannelAdmissionClient.meRef, name: "Bạn", handle: "ban", role: "owner",
-                         state: nil, isSelf: true, isAdmin: true),
+                         state: nil, memberState: .active, isSelf: true, isAdmin: true),
         CompanyMemberRow(id: ScriptedChannelAdmissionClient.lanRef, name: "Lan", handle: "lan", role: "member",
-                         state: nil, isSelf: false),
+                         state: nil, memberState: .active, isSelf: false),
         CompanyMemberRow(id: ScriptedChannelAdmissionClient.baoRef, name: "Bao", handle: "bao", role: "member",
-                         state: nil, isSelf: false),
+                         state: nil, memberState: .active, isSelf: false),
     ]
 
     @MainActor

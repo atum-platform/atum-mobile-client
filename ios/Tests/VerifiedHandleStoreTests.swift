@@ -461,4 +461,99 @@ import XCTest
         store.remember(userID: other, handle: "@invalid")
         XCTAssertEqual(store.handle(for: other), "shared")
     }
+
+    func testInvalidateEvictsExactEntryFromMemoryCallbacksAndPersistence() throws {
+        let suite = "VerifiedHandleStoreTests.invalidate." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = VerifiedHandleStore(defaults: defaults)
+        store.bind(owner: owner)
+        store.remember(userID: person, handle: "exact_person")
+        store.remember(userID: other, handle: "exact_other")
+
+        var changes: [[String: String]] = []
+        store.onChange = { changes.append($0) }
+
+        store.invalidate(userID: person)
+        XCTAssertNil(store.handle(for: person))
+        XCTAssertNil(store.knownHandles[person])
+        XCTAssertEqual(store.handle(for: other), "exact_other")
+        XCTAssertEqual(changes, [[other: "exact_other"]])
+
+        // Re-binding a fresh store against the same UserDefaults must not resurrect the evicted exact entry.
+        let restored = VerifiedHandleStore(defaults: defaults)
+        restored.bind(owner: owner)
+        XCTAssertNil(restored.handle(for: person))
+        XCTAssertEqual(restored.handle(for: other), "exact_other")
+
+        // Evicting an already-absent user is a no-op and does not fire a spurious change notification.
+        store.invalidate(userID: person)
+        XCTAssertEqual(changes.count, 1)
+    }
+
+    func testInvalidateClearsMissCacheForImmediateRequery() async throws {
+        var date = Date()
+        let store = VerifiedHandleStore(defaults: nil, now: { date })
+        store.bind(owner: owner)
+        var found = false
+        var batches: [[String]] = []
+        store.setDirectory(current: nil, contacts: { input in
+            batches.append(input.matrixUsers)
+            return try self.response(input.matrixUsers, handles: found ? [self.person: "recovered"] : [:])
+        })
+        defer { store.setDirectory(current: nil, contacts: nil) }
+
+        store.requestHandles(for: [person]); await store.flush()
+        XCTAssertEqual(batches, [[person]])
+        XCTAssertNil(store.handle(for: person))
+
+        // Within the 2-hour miss cache window, a repeat request is skipped.
+        date += 60 * 60
+        store.requestHandles(for: [person]); await store.flush()
+        XCTAssertEqual(batches.count, 1)
+
+        // Explicit invalidation clears the miss cache so the next request queries immediately.
+        found = true
+        store.invalidate(userID: person)
+        store.requestHandles(for: [person]); await store.flush()
+        XCTAssertEqual(batches, [[person], [person]])
+        XCTAssertEqual(store.handle(for: person), "recovered")
+    }
+
+    func testInvalidateOwnerClearsOwnAnsweredAndAllowsReload() async throws {
+        let store = VerifiedHandleStore(defaults: nil)
+        store.bind(owner: owner)
+        var calls = 0
+        store.setDirectory(current: {
+            calls += 1
+            let name = calls == 1 ? "owner_before" : "owner_after"
+            return .assigned(handle: try NativeHandle(name), generation: Int64(calls))
+        }, contacts: nil)
+
+        await store.loadOwnHandle()
+        XCTAssertEqual(store.ownHandle, "owner_before")
+        XCTAssertEqual(calls, 1)
+
+        store.invalidate(userID: owner)
+        XCTAssertNil(store.ownHandle)
+
+        await store.loadOwnHandle()
+        XCTAssertEqual(store.ownHandle, "owner_after")
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testInvalidateUserIDsEvictsMultipleInOnePublish() {
+        let store = VerifiedHandleStore(defaults: nil)
+        store.bind(owner: owner)
+        store.remember(userID: person, handle: "alpha")
+        store.remember(userID: other, handle: "beta")
+
+        var changes: [[String: String]] = []
+        store.onChange = { changes.append($0) }
+
+        store.invalidate(userIDs: [person, other])
+        XCTAssertTrue(store.knownHandles.isEmpty)
+        XCTAssertEqual(changes, [[:]])
+    }
 }
