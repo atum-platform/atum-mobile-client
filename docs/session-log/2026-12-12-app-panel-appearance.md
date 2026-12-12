@@ -154,3 +154,15 @@ OK (24 tests). Not run: the package tests. Exact selectors:
 - No producer is activated. Platform publication stays off until the platform lane
   ships it.
 - Review fixes: retained a single content identity across look replacement/removal. The inline title explicitly uses the resolved Atum ink even with a transparent navigation bar. Web view and scroll view fills follow the legacy content surface and update in place. Six scroll-edge tests pass.
+
+## Hosted Home relaunch failure
+
+The only failed UI case on f3bda51c (run 48958230160, shard 3) stopped
+before opening New Assistant after the paid fixture relaunch. The xcresult
+shows a tap at (352,71), centered on the 44 pt Create control, followed by
+15 seconds on Home. It does not identify why presentation failed. The test
+now waits for termination between fixtures, checks foreground and hittability
+before acting, and includes the hierarchy if the transition fails. It still
+requires a single tap and all original checkout and hiring assertions.
+No runtime change. Swift parse, design lint, six scroll-edge tests and
+fixture hashes passed. Hosted verification on the revised head is pending.
