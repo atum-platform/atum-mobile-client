@@ -883,6 +883,10 @@ struct AppContentBrowser: View {
         page?.base.map { Color(lookHex: $0) } ?? atum.color(.ground, scheme: pageScheme)
     }
 
+    private var webGround: Color {
+        pageSurfaces?.legacy?.base.map { Color(lookHex: $0) } ?? atum.color(.ground, scheme: contentScheme)
+    }
+
     /// v1.3: the page base reads in the other tone than Atum's controls.
     private var backsControls: Bool { page?.backsControls == true }
 
@@ -906,7 +910,7 @@ struct AppContentBrowser: View {
                         intent: session.webViewIntent,
                         key: key,
                         session: session,
-                        ground: UIColor(ground)
+                        ground: UIColor(webGround)
                     )
                     .id(key)
                     // A4-S2I: a reuse switch keeps the previous document's
@@ -984,6 +988,15 @@ struct AppContentBrowser: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if page != nil {
+            ToolbarItem(placement: .principal) {
+                Text(verbatim: session.displayTitle)
+                    .font(.headline)
+                    .foregroundStyle(atum.kitColor(.ink, scheme: pageScheme))
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
         ToolbarItemGroup(placement: .topBarLeading) {
             Button(action: dismissSheet) {
                 atum.barIcon(.close)
@@ -1220,6 +1233,8 @@ private struct AppContentWebView: UIViewRepresentable {
     /// a new intent; its fresh signed launch loads into the existing
     /// `WKWebView` (no teardown, no recreate, no white flash).
     func updateUIView(_ view: WKWebView, context: Context) {
+        if view.backgroundColor != ground { view.backgroundColor = ground }
+        if view.scrollView.backgroundColor != ground { view.scrollView.backgroundColor = ground }
         context.coordinator.syncIntent(view, intent: intent)
     }
 

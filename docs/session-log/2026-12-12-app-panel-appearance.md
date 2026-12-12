@@ -153,3 +153,4 @@ OK (24 tests). Not run: the package tests. Exact selectors:
   which is the legacy path. Confirm on device.
 - No producer is activated. Platform publication stays off until the platform lane
   ships it.
+- Review fixes: retained a single content identity across look replacement/removal. The inline title explicitly uses the resolved Atum ink even with a transparent navigation bar. Web view and scroll view fills follow the legacy content surface and update in place. Six scroll-edge tests pass.

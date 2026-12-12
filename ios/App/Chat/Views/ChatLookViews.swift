@@ -461,32 +461,30 @@ struct AppPanelLookScope: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        if let look, let tone {
-            let scheme = tone.colorScheme
-            content
-                // The bar's glass, its × and its Back chevrons take the
-                // controls' tone and ink (REQ-2026-12-06-03); each page also
-                // sets the bar's scheme itself (`AppPanelBarScope`).
-                .toolbarColorScheme(scheme, for: .navigationBar)
-                .tint(atum.kitColor(.ink, scheme: scheme))
-                .environment(\.colorScheme, scheme)
-                .environment(\.lookPanelControlsTone, tone)
-                // Capsules take the material of what they stand on: the art,
-                // or the Atum ground in the same tone. No art: the Kit's.
-                .environment(\.lookPanelTone, look.ground == nil ? nil : tone)
-                .environment(\.lookPanelAccent, look.ground == nil ? nil : LookAccentFill(accentHex: look.accent))
-                .environment(\.lookPanelPage, look.pageBase.flatMap { base in
-                    look.pageTone.map { LookPanelPage(base: base, tone: $0) }
-                })
-                .presentationBackground { ground(look, tone: tone) }
-                .environment(\.appPageSurfaces, look.pages)
-        } else if let look {
-            // No panel art and no declared default: the pages still take the
-            // pack's page base and route appearance; the panel keeps Atum's window.
-            content.environment(\.appPageSurfaces, look.pages)
-        } else {
-            content
+        // The navigation stack and presented browser must retain their identity
+        // when a cached look is replaced or removed. Only the backing varies.
+        let controlsTone = tone
+        let page = look?.pageBase.flatMap { base in
+            look?.pageTone.map { LookPanelPage(base: base, tone: $0) }
         }
+        content
+            .toolbarColorScheme(controlsTone?.colorScheme, for: .navigationBar)
+            .tint(controlsTone.map { atum.kitColor(.ink, scheme: $0.colorScheme) })
+            .transformEnvironment(\.colorScheme) { value in
+                if let controlsTone { value = controlsTone.colorScheme }
+            }
+            .environment(\.lookPanelControlsTone, controlsTone)
+            .environment(\.lookPanelTone, look?.ground == nil ? nil : controlsTone)
+            .environment(\.lookPanelAccent, look?.ground == nil ? nil : LookAccentFill(accentHex: look?.accent))
+            .environment(\.lookPanelPage, page)
+            .environment(\.appPageSurfaces, look?.pages)
+            .presentationBackground {
+                if let look, let controlsTone {
+                    ground(look, tone: controlsTone)
+                } else {
+                    Rectangle().fill(.background)
+                }
+            }
     }
 
     /// The art when it reads in the controls' tone (always so under the
