@@ -30,3 +30,17 @@ The combined reader and contrast branch passed 3,228 Swift package tests
 before integration with ecd8dee1. Release requires current consent checks
 on the server at launch issuance, redemption and activation. A cached
 catalog entry alone cannot establish current consent.
+
+## Hosted UI follow-up
+
+UI shard 2 on c59f6bcd failed while locating the name field in New Assistant at
+the largest accessibility text size. The test had tapped the navigation
+link and allowed three seconds for the field to exist. It never reached
+the Create-button reachability assertion. The log did not establish
+whether the transition was still in progress or the field was offscreen.
+
+The test now waits for the form's pinned Create button, uses the existing
+scroll helper above that button to reveal the text field, and returns the
+same hittable field for typing. The largest-size reachability check and
+the other form assertions still run. Swift parsing and whitespace checks
+passed. Simulator verification runs in hosted CI.
