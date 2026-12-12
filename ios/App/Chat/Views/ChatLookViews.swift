@@ -299,6 +299,9 @@ extension EnvironmentValues {
     @Entry var lookPanelAccent: LookAccentFill? = nil
     /// An open app page's host: the declared page base and its own tone.
     @Entry var lookPanelPage: LookPanelPage? = nil
+    /// spec/look-pack/v1.3: each app route's page base and controls tone,
+    /// from the cached pack and Atum's outer appearance (`AppContentBrowser`).
+    @Entry var appPageSurfaces: ResolvedAppPageSurfaces? = nil
 }
 
 struct LookPanelPage: Equatable {
@@ -459,6 +462,11 @@ struct AppPanelLookScope: ViewModifier {
                 .presentationBackground {
                     LookGroundView(ground: ground, materialize: materialize, probe: "panel")
                 }
+                .environment(\.appPageSurfaces, look.pages)
+        } else if let look {
+            // No panel art: the pages still take the pack's page base and
+            // declared appearance; the panel keeps Atum's window.
+            content.environment(\.appPageSurfaces, look.pages)
         } else {
             content
         }
@@ -474,8 +482,8 @@ struct AppPanelBarScope: ViewModifier {
     enum Surface {
         /// The panel's ground (the home and its pushed native pages).
         case ground
-        /// An open app page, whose host is the declared page base
-        /// (`AppPanelPageHost`) when the look has one.
+        /// An open app page, whose host is the declared page base when the
+        /// look has one (`AppContentBrowser` resolves it per route).
         case appPage
         /// Atum's own sheet (the look picker): leaves the bar alone.
         case window
@@ -500,22 +508,6 @@ struct AppPanelBarScope: ViewModifier {
             content
                 .toolbarColorScheme(tone.colorScheme, for: .navigationBar)
                 .tint(AtumVisualSystem(design: design).kitColor(.ink, scheme: tone.colorScheme))
-        } else {
-            content
-        }
-    }
-}
-
-/// Under Atum's bar an open app page's host is the declared page base,
-/// opaque, in its own tone (desktop `[data-app-panel-view]`).
-struct AppPanelPageHost: ViewModifier {
-    @Environment(\.lookPanelPage) private var page
-
-    func body(content: Content) -> some View {
-        if let page {
-            content
-                .environment(\.colorScheme, page.tone.colorScheme)
-                .background(Color(lookHex: page.base).ignoresSafeArea())
         } else {
             content
         }

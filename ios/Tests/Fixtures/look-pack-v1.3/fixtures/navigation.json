@@ -1,0 +1,14 @@
+[
+  {"event":"open","pack":"no-art","outer":"light","route":null,"expected":"dark"},
+  {"event":"switch","pack":"no-art","outer":"dark","route":"home","expected":"light"},
+  {"event":"switch","pack":"no-art","outer":"light","route":"reports","expected":"dark"},
+  {"event":"switch","pack":"no-art","outer":"dark","route":"reports-reader","expected":"light"},
+  {"event":"switch","pack":"no-art","outer":"light","route":"chat","expected":"light"},
+  {"event":"outer-change","pack":"no-art","outer":"dark","route":"chat","expected":"dark"},
+  {"event":"back","pack":"no-art","outer":"dark","route":"reports-reader","expected":"light"},
+  {"event":"replace","pack":"page-base","outer":"dark","route":"reports-reader","expected":null},
+  {"event":"switch","pack":"page-base","outer":"light","route":"home","expected":"dark"},
+  {"event":"replace","pack":"legacy","outer":"light","route":"home","expected":null},
+  {"event":"remove","pack":null,"outer":"dark","route":"home","expected":null},
+  {"event":"account-change","pack":null,"outer":"light","route":"home","expected":null}
+]

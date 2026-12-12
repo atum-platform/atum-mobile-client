@@ -1,0 +1,13 @@
+[
+  {"preference":{"default":"automatic"},"route":"home","outer":"dark","expected":"dark"},
+  {"preference":{"default":"automatic","routes":{"home":"light"}},"route":"home","outer":"dark","expected":"light"},
+  {"preference":{"default":"dark","routes":{"home":"unknown","chat":"light"}},"route":"home","outer":"light","expected":"dark"},
+  {"preference":{"default":"dark","routes":{"home":"unknown","chat":"light"}},"route":"chat","outer":"dark","expected":"light"},
+  {"preference":{"default":"LIGHT","routes":{"home":"dark"}},"route":"home","outer":"light","expected":"dark"},
+  {"preference":{"default":"dark","routes":[]},"route":"home","outer":"light","expected":"dark"},
+  {"preference":{"default":"dark","routes":{"reports":"light"}},"route":"reports-reader","outer":"light","expected":"dark"},
+  {"preference":{"routes":{"home":"light"}},"route":"constructor","outer":"dark","expected":null},
+  {"preference":{"routes":{"/home":"light"}},"route":"home","outer":"dark","expected":null},
+  {"preference":{"default":"system"},"route":"home","outer":"dark","expected":null},
+  {"preference":null,"route":"home","outer":"dark","expected":null}
+]

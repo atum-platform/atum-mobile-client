@@ -1,4 +1,5 @@
 import AtumChat
+import AtumNativeAPI
 import Observation
 import SafariServices
 import SwiftUI
@@ -815,8 +816,9 @@ struct AppContentBrowser: View {
     let close: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    /// W4-AH2: on an app's look the page's host is its declared page base.
-    @Environment(\.lookPanelPage) private var lookPage
+    /// W4-AH2, spec/look-pack/v1.3: on an app's look, the page base and the
+    /// tone of Atum's controls for each route.
+    @Environment(\.appPageSurfaces) private var pageSurfaces
     @State private var session: AppContentBrowserSession
 
     init(
@@ -861,8 +863,30 @@ struct AppContentBrowser: View {
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
+    /// The open route's page, resolved from the cached pack on every frame
+    /// (first paint, a `⋯` switch, Back, an outer appearance change). A
+    /// plain link keeps the legacy page base.
+    private var page: ResolvedAppPageSurface? {
+        session.launch == nil ? pageSurfaces?.legacy : pageSurfaces?.surface(route: session.routeID)
+    }
+
+    /// Atum's controls (bar, progress, notices, hold) take the page's tone,
+    /// never the panel ground's inherited from the presenter.
+    private var pageScheme: ColorScheme { page?.tone.colorScheme ?? scheme }
+
+    /// The web content keeps the legacy page tone: a v1.3 preference never
+    /// reaches it.
+    private var contentScheme: ColorScheme { pageSurfaces?.legacy?.tone.colorScheme ?? scheme }
+
     private var ground: Color {
-        lookPage.map { Color(lookHex: $0.base) } ?? atum.color(.ground, scheme: scheme)
+        page?.base.map { Color(lookHex: $0) } ?? atum.color(.ground, scheme: pageScheme)
+    }
+
+    /// v1.3: an opaque Atum surface behind the controls when the page base
+    /// reads in the other tone. Clear otherwise, so no branch ever swaps the
+    /// web view's identity on a route switch.
+    private var controlBacking: Color {
+        page?.backsControls == true ? atum.color(.ground, scheme: pageScheme) : .clear
     }
 
     private var accessibilityPrefix: String {
@@ -887,7 +911,13 @@ struct AppContentBrowser: View {
                     .allowsHitTesting(session.load.revealed)
                     .accessibilityHidden(!session.load.revealed)
                     .ignoresSafeArea(edges: .bottom)
+                    .environment(\.colorScheme, contentScheme)
                 }
+                // Behind the bar: fills the top safe area only.
+                Color.clear.frame(height: 0)
+                    .background(controlBacking.ignoresSafeArea(edges: .top))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 if let failure = session.load.failure, !session.isHeld {
                     failureView(failure)
                 }
@@ -897,17 +927,22 @@ struct AppContentBrowser: View {
                 if session.load.showsProgress, !session.isHeld {
                     AppContentProgressHairline(
                         progress: session.load.isIndeterminate ? nil : session.load.progress,
-                        tint: atum.kitColor(.ink2, scheme: scheme)
+                        tint: atum.kitColor(.ink2, scheme: pageScheme)
                     )
+                    .background(controlBacking)
                     .accessibilityLabel(design.text(AppContentBrowserCopy.loading))
                     .accessibilityIdentifier(accessibilityPrefix + ".opening")
                 }
             }
-            .modifier(AppPanelPageHost())
             .navigationTitle(session.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
+            .toolbarColorScheme(page?.tone.colorScheme, for: .navigationBar)
         }
+        // Atum owns the bar, menus, progress and notices in the page's tone;
+        // nil keeps the presenter's tint.
+        .tint(page.map { _ in atum.kitColor(.ink, scheme: pageScheme) })
+        .environment(\.colorScheme, pageScheme)
         .atumDesign(design)
         .background {
             AppContentSheetDismissalObserver(
@@ -1020,6 +1055,7 @@ struct AppContentBrowser: View {
         }
         .padding(.horizontal, kit.space(.s4))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(controlBacking.ignoresSafeArea())
         .accessibilityIdentifier(accessibilityPrefix + ".failed")
     }
 
@@ -1043,6 +1079,7 @@ struct AppContentBrowser: View {
         }
         .padding(.horizontal, kit.space(.s5))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(controlBacking.ignoresSafeArea())
         .background(ground.ignoresSafeArea())
         .accessibilityIdentifier("app-content.hold")
     }
