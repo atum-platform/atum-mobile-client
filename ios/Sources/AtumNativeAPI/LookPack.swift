@@ -255,6 +255,46 @@ public struct LookInkRamp: Decodable, Equatable, Sendable {
     }
 }
 
+/// spec/look-pack/v1.3 `panel_appearance` values for Atum's controls on an
+/// app page: `light` is dark Atum ink, `dark` light ink, `automatic` follows
+/// Atum's own (outer) appearance.
+public enum LookPanelAppearanceMode: String, CaseIterable, Decodable, Sendable { case light, dark, automatic }
+
+/// spec/look-pack/v1.3 `panel_appearance`, a top-level sibling of `panel`
+/// (so a pack without artwork can carry it): the tone of Atum's controls on
+/// an integrated app's pages. A valid exact route value wins over a valid
+/// `default`; neither leaves the legacy rules. Unknown fields, an invalid
+/// entry and a malformed or oversized (over 128) route map are each
+/// ignored on their own. Keys are exact route IDs (`AppRouteIdSchema`),
+/// never a path, URL, slug, parent or prefix.
+public struct LookPanelAppearance: Decodable, Equatable, Sendable {
+    public let defaultMode: LookPanelAppearanceMode?
+    public let routes: [String: LookPanelAppearanceMode]
+
+    public init(defaultMode: LookPanelAppearanceMode?, routes: [String: LookPanelAppearanceMode] = [:]) {
+        self.defaultMode = defaultMode
+        self.routes = routes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self)
+        defaultMode = c.lossyNullable("default")
+        let raw = try? c.nestedContainer(keyedBy: Field.self, forKey: Field("routes"))
+        var routes: [String: LookPanelAppearanceMode] = [:]
+        let keys = raw.map(\.allKeys).flatMap { $0.count <= 128 ? $0 : nil } ?? []
+        for key in keys where (try? checkedString(key.stringValue, minimum: 1, maximum: 64,
+                                                  pattern: "[a-z][a-z0-9_-]{0,63}")) != nil {
+            routes[key.stringValue] = raw?.lossyNullable(key.stringValue)
+        }
+        self.routes = routes
+    }
+
+    /// The effective route's exact value, else the default; nil keeps legacy.
+    public func mode(route routeID: String?) -> LookPanelAppearanceMode? {
+        routeID.flatMap { routes[$0] } ?? defaultMode
+    }
+}
+
 public struct LookPack: Decodable, Equatable, Identifiable, Sendable {
     public enum Publisher: Decodable, Equatable, Sendable {
         case atum
@@ -321,6 +361,8 @@ public struct LookPack: Decodable, Equatable, Identifiable, Sendable {
     public let accent: LookAppearances<String>?
     public let chat: Chat?
     public let panel: Panel?
+    /// spec/look-pack/v1.3; nil keeps the legacy page tone.
+    public let panelAppearance: LookPanelAppearance?
     public let startCardBand: LookGround?
     public let derived: [LookAppearance: LookInkRamp]
 
@@ -356,6 +398,8 @@ public struct LookPack: Decodable, Equatable, Identifiable, Sendable {
         }
         chat = c.lossyNullable("chat")
         panel = c.lossyNullable("panel")
+        // Gallery packs ignore the extension (v1.3 Rendering 2).
+        panelAppearance = publisher == .atum ? nil : c.lossyNullable("panel_appearance")
         startCardBand = c.lossyNullable("start_card", as: StartCard.self)?.band
         derived = try c.nestedContainer(keyedBy: Field.self, forKey: Field("derived")).lookRamps()
     }

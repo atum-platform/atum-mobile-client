@@ -1,4 +1,5 @@
 import AtumChat
+import AtumNativeAPI
 import Observation
 import SafariServices
 import SwiftUI
@@ -184,6 +185,7 @@ private final class AppContentBrowserSession {
     var container = AppContentContainerState()
     var routeID: String? = nil
     var title: String = ""
+    private var routeHistory = AppContentRouteHistory()
     var canGoBack = false
     var canGoForward = false
     var currentURL: URL? = nil
@@ -513,10 +515,27 @@ private final class AppContentBrowserSession {
         }
     }
 
+    var backAction: AppContentRouteHistory.Back? {
+        guard !isClosed, !isDismissing, !isHeld, webViewKey != nil,
+              load.revealed, !load.hasProvisionalNavigation else { return nil }
+        let authority = launch?.authority()
+        if launch != nil {
+            guard let authority, authority == container.identity?.authority else { return nil }
+        }
+        return routeHistory.back(webCanGoBack: canGoBack, current: routeID, authority: authority)
+    }
+
     func goBack() {
-        guard !isClosed, !isHeld, webViewKey != nil, canGoBack else { return }
-        telemetry.noteInteraction(nowMs: telemetrySink.now())
-        webView?.goBack()
+        switch backAction {
+        case .web:
+            telemetry.noteInteraction(nowMs: telemetrySink.now())
+            webView?.goBack()
+        case let .relaunch(previous):
+            routeHistory.leaveCurrentRoute()
+            relaunch(routeID: previous)
+        case nil:
+            break
+        }
     }
 
     func goForward() {
@@ -535,6 +554,7 @@ private final class AppContentBrowserSession {
         pendingMintAuthority = nil
         teardownContainer(.closed)
         load.close()
+        routeHistory = AppContentRouteHistory()
         policy = nil
         launchURL = nil
         resetChrome()
@@ -548,6 +568,7 @@ private final class AppContentBrowserSession {
     func authorityChanged(_ authority: AppContentContainerAuthority?) {
         guard !isClosed, launch != nil else { return }
         let expected = container.identity?.authority ?? pendingMintAuthority
+        if expected != authority { routeHistory = AppContentRouteHistory() }
         guard let expected, expected != authority else { return }
         mintTask?.cancel()
         mintTask = nil
@@ -618,6 +639,9 @@ private final class AppContentBrowserSession {
 
     /// The current intent's first main-frame commit. Returns the documentID.
     func noteCommitted() -> Int {
+        if let routeID, let authority = container.identity?.authority {
+            routeHistory.committed(routeID, authority: authority)
+        }
         telemetry.committed(nowMs: telemetrySink.now())
         return container.noteCommit()
     }
@@ -786,7 +810,7 @@ private final class AppContentBrowserSession {
 /// brand-new non-persistent `WKWebView` (no blind `goBack()`, no reload of
 /// offending URLs, no timeout auto-reveal).
 ///
-/// Stage A4-S1I chrome: Close and a conditional Back (live `canGoBack`), the
+/// Stage A4-S1I chrome: Close and a conditional Back (WebKit first, then a signed page), the
 /// live KVO title, and a `⋯` menu (declared pages through fresh signed
 /// launches, a replay-safe Reload, Forward); native swipe back/forward; the
 /// ground colour (the look's page base, else Atum's ground) with a 2 pt
@@ -798,7 +822,7 @@ private final class AppContentBrowserSession {
 /// Stage A4-S2I (T1, T10): exactly one visible `WKWebView`, never a parked
 /// pool. A `⋯` route switch inside a healthy container mints a fresh signed
 /// launch and loads it into the live container (`reuseNavigate`, new
-/// `intentID`, history floor raised so Back never crosses into the previous
+/// `intentID`, history floor raised so WebKit never crosses into the previous
 /// route or a launch-code URL). Close, swipe dismissal with a pending launch,
 /// account/generation/app/origin/binding change, policy hold, content-process
 /// termination and terminal failures destroy the container; the next open is
@@ -815,8 +839,9 @@ struct AppContentBrowser: View {
     let close: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    /// W4-AH2: on an app's look the page's host is its declared page base.
-    @Environment(\.lookPanelPage) private var lookPage
+    /// W4-AH2, spec/look-pack/v1.3: on an app's look, the page base and the
+    /// tone of Atum's controls for each route.
+    @Environment(\.appPageSurfaces) private var pageSurfaces
     @State private var session: AppContentBrowserSession
 
     init(
@@ -861,8 +886,38 @@ struct AppContentBrowser: View {
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
+    /// The open route's page, resolved from the cached pack on every frame
+    /// (first paint, a `⋯` switch, Back, an outer appearance change). A
+    /// plain link keeps the legacy page base.
+    private var page: ResolvedAppPageSurface? {
+        session.launch == nil ? pageSurfaces?.legacy : pageSurfaces?.surface(route: session.routeID)
+    }
+
+    /// Atum's controls (bar, progress, notices, hold) take the page's tone,
+    /// never the panel ground's inherited from the presenter.
+    private var pageScheme: ColorScheme { page?.tone.colorScheme ?? scheme }
+
+    /// The web content keeps the legacy page tone: neither a route's v1.3
+    /// preference nor the panel home's declared default (inherited as
+    /// `scheme` from the panel) reaches it.
+    private var contentScheme: ColorScheme { pageSurfaces?.contentTone.colorScheme ?? scheme }
+
     private var ground: Color {
-        lookPage.map { Color(lookHex: $0.base) } ?? atum.color(.ground, scheme: scheme)
+        page?.base.map { Color(lookHex: $0) } ?? atum.color(.ground, scheme: pageScheme)
+    }
+
+    private var webGround: Color {
+        pageSurfaces?.legacy?.base.map { Color(lookHex: $0) } ?? atum.color(.ground, scheme: contentScheme)
+    }
+
+    /// v1.3: the page base reads in the other tone than Atum's controls.
+    private var backsControls: Bool { page?.backsControls == true }
+
+    /// v1.3: an opaque Atum surface behind the controls when the page base
+    /// reads in the other tone. Clear otherwise, so no branch ever swaps the
+    /// web view's identity on a route switch.
+    private var controlBacking: Color {
+        backsControls ? atum.color(.ground, scheme: pageScheme) : .clear
     }
 
     private var accessibilityPrefix: String {
@@ -878,7 +933,7 @@ struct AppContentBrowser: View {
                         intent: session.webViewIntent,
                         key: key,
                         session: session,
-                        ground: UIColor(ground)
+                        ground: UIColor(webGround)
                     )
                     .id(key)
                     // A4-S2I: a reuse switch keeps the previous document's
@@ -887,6 +942,7 @@ struct AppContentBrowser: View {
                     .allowsHitTesting(session.load.revealed)
                     .accessibilityHidden(!session.load.revealed)
                     .ignoresSafeArea(edges: .bottom)
+                    .environment(\.colorScheme, contentScheme)
                 }
                 if let failure = session.load.failure, !session.isHeld {
                     failureView(failure)
@@ -897,17 +953,36 @@ struct AppContentBrowser: View {
                 if session.load.showsProgress, !session.isHeld {
                     AppContentProgressHairline(
                         progress: session.load.isIndeterminate ? nil : session.load.progress,
-                        tint: atum.kitColor(.ink2, scheme: scheme)
+                        tint: atum.kitColor(.ink2, scheme: pageScheme)
                     )
+                    .background(controlBacking)
                     .accessibilityLabel(design.text(AppContentBrowserCopy.loading))
                     .accessibilityIdentifier(accessibilityPrefix + ".opening")
                 }
             }
-            .modifier(AppPanelPageHost())
+            // v1.3: in a tone conflict the bar itself stands on an opaque
+            // Atum ground (the native toolbar background, always visible).
+            // It lives in a background so adding or removing it never
+            // changes the web view's identity; otherwise the bar keeps the
+            // system's own background (legacy).
+            .background {
+                if backsControls {
+                    Color.clear
+                        .toolbarBackground(controlBacking, for: .navigationBar)
+                        .toolbarBackground(.visible, for: .navigationBar)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .navigationTitle(session.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
+            .toolbarColorScheme(page?.tone.colorScheme, for: .navigationBar)
         }
+        // Atum owns the bar, menus, progress and notices in the page's tone;
+        // nil keeps the presenter's tint.
+        .tint(page.map { _ in atum.kitColor(.ink, scheme: pageScheme) })
+        .environment(\.colorScheme, pageScheme)
         .atumDesign(design)
         .background {
             AppContentSheetDismissalObserver(
@@ -936,6 +1011,15 @@ struct AppContentBrowser: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if page != nil {
+            ToolbarItem(placement: .principal) {
+                Text(verbatim: session.displayTitle)
+                    .font(.headline)
+                    .foregroundStyle(atum.kitColor(.ink, scheme: pageScheme))
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
         ToolbarItemGroup(placement: .topBarLeading) {
             Button(action: dismissSheet) {
                 atum.barIcon(.close)
@@ -943,7 +1027,7 @@ struct AppContentBrowser: View {
             .keyboardShortcut(.cancelAction)
             .accessibilityLabel(design.text(AppContentBrowserCopy.close))
             .accessibilityIdentifier("app-content.close")
-            if session.canGoBack, session.webViewKey != nil, !session.isHeld {
+            if session.backAction != nil {
                 Button { session.goBack() } label: {
                     atum.barIcon(.chevronLeft)
                 }
@@ -1020,6 +1104,7 @@ struct AppContentBrowser: View {
         }
         .padding(.horizontal, kit.space(.s4))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(controlBacking.ignoresSafeArea())
         .accessibilityIdentifier(accessibilityPrefix + ".failed")
     }
 
@@ -1043,6 +1128,7 @@ struct AppContentBrowser: View {
         }
         .padding(.horizontal, kit.space(.s5))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(controlBacking.ignoresSafeArea())
         .background(ground.ignoresSafeArea())
         .accessibilityIdentifier("app-content.hold")
     }
@@ -1170,6 +1256,8 @@ private struct AppContentWebView: UIViewRepresentable {
     /// a new intent; its fresh signed launch loads into the existing
     /// `WKWebView` (no teardown, no recreate, no white flash).
     func updateUIView(_ view: WKWebView, context: Context) {
+        if view.backgroundColor != ground { view.backgroundColor = ground }
+        if view.scrollView.backgroundColor != ground { view.scrollView.backgroundColor = ground }
         context.coordinator.syncIntent(view, intent: intent)
     }
 

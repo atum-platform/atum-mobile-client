@@ -295,10 +295,16 @@ extension EnvironmentValues {
     @Entry var chatLook: ResolvedConversationLook? = nil
     /// An app panel's ground tone: its page capsules take the ground's material.
     @Entry var lookPanelTone: LookAppearance? = nil
+    /// The tone of Atum's controls on the app panel (its bar, ×, Back): the
+    /// declared default (v1.3), else the ground's tone; nil keeps the window.
+    @Entry var lookPanelControlsTone: LookAppearance? = nil
     /// An app panel's accent for its one primary action, with its ink.
     @Entry var lookPanelAccent: LookAccentFill? = nil
     /// An open app page's host: the declared page base and its own tone.
     @Entry var lookPanelPage: LookPanelPage? = nil
+    /// spec/look-pack/v1.3: each app route's page base and controls tone,
+    /// from the cached pack and Atum's outer appearance (`AppContentBrowser`).
+    @Entry var appPageSurfaces: ResolvedAppPageSurfaces? = nil
 }
 
 struct LookPanelPage: Equatable {
@@ -435,32 +441,59 @@ extension View {
 
 /// The app panel on its ground: the panel takes the ground's Kit theme and
 /// the art fills it behind every page (desktop `.app-panel[data-atum-look]`).
+/// spec/look-pack/v1.3 Rendering 1: a declared default sets the home's tone
+/// before any page is selected (`ResolvedAppPanelHome`), with or without
+/// art; the art stays when it reads in that tone, else the panel stands on
+/// an opaque Atum ground in it. With no default the legacy rules hold.
 struct AppPanelLookScope: ViewModifier {
     let design: LiveDesign
     let look: ResolvedAppPanelLook?
     let materialize: (@MainActor (ResolvedLookGround, CGSize) async -> MaterializedLookGround?)?
+    /// An app page opened straight from the chat (no panel home): the
+    /// browser resolves its route itself, so the home's default is not applied.
+    var appliesHome = true
 
-    @Environment(\.colorScheme) private var scheme
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+
+    /// The panel's controls tone: the declared default, else the ground's.
+    private var tone: LookAppearance? {
+        (appliesHome ? look?.home?.tone : nil) ?? look?.ground?.tone
+    }
 
     func body(content: Content) -> some View {
-        if let look, let ground = look.ground {
-            content
-                // The bar's glass, its × and its Back chevrons take the
-                // ground's tone and ink (REQ-2026-12-06-03); each page also
-                // sets the bar's scheme itself (`AppPanelBarScope`).
-                .toolbarColorScheme(ground.tone.colorScheme, for: .navigationBar)
-                .tint(AtumVisualSystem(design: design).kitColor(.ink, scheme: ground.tone.colorScheme))
-                .environment(\.colorScheme, ground.tone.colorScheme)
-                .environment(\.lookPanelTone, ground.tone)
-                .environment(\.lookPanelAccent, LookAccentFill(accentHex: look.accent))
-                .environment(\.lookPanelPage, look.pageBase.flatMap { base in
-                    look.pageTone.map { LookPanelPage(base: base, tone: $0) }
-                })
-                .presentationBackground {
-                    LookGroundView(ground: ground, materialize: materialize, probe: "panel")
+        // The navigation stack and presented browser must retain their identity
+        // when a cached look is replaced or removed. Only the backing varies.
+        let controlsTone = tone
+        let page = look?.pageBase.flatMap { base in
+            look?.pageTone.map { LookPanelPage(base: base, tone: $0) }
+        }
+        content
+            .toolbarColorScheme(controlsTone?.colorScheme, for: .navigationBar)
+            .tint(controlsTone.map { atum.kitColor(.ink, scheme: $0.colorScheme) })
+            .transformEnvironment(\.colorScheme) { value in
+                if let controlsTone { value = controlsTone.colorScheme }
+            }
+            .environment(\.lookPanelControlsTone, controlsTone)
+            .environment(\.lookPanelTone, look?.ground == nil ? nil : controlsTone)
+            .environment(\.lookPanelAccent, look?.ground == nil ? nil : LookAccentFill(accentHex: look?.accent))
+            .environment(\.lookPanelPage, page)
+            .environment(\.appPageSurfaces, look?.pages)
+            .presentationBackground {
+                if let look, let controlsTone {
+                    ground(look, tone: controlsTone)
+                } else {
+                    Rectangle().fill(.background)
                 }
+            }
+    }
+
+    /// The art when it reads in the controls' tone (always so under the
+    /// legacy rules), else an opaque Atum ground in that tone.
+    @ViewBuilder private func ground(_ look: ResolvedAppPanelLook, tone: LookAppearance) -> some View {
+        if let ground = look.ground, ground.tone == tone {
+            LookGroundView(ground: ground, materialize: materialize, probe: "panel")
         } else {
-            content
+            atum.color(.ground, scheme: tone.colorScheme)
         }
     }
 }
@@ -474,8 +507,8 @@ struct AppPanelBarScope: ViewModifier {
     enum Surface {
         /// The panel's ground (the home and its pushed native pages).
         case ground
-        /// An open app page, whose host is the declared page base
-        /// (`AppPanelPageHost`) when the look has one.
+        /// An open app page, whose host is the declared page base when the
+        /// look has one (`AppContentBrowser` resolves it per route).
         case appPage
         /// Atum's own sheet (the look picker): leaves the bar alone.
         case window
@@ -484,13 +517,13 @@ struct AppPanelBarScope: ViewModifier {
     let design: LiveDesign
     var surface: Surface = .ground
 
-    @Environment(\.lookPanelTone) private var groundTone
+    @Environment(\.lookPanelControlsTone) private var controlsTone
     @Environment(\.lookPanelPage) private var page
 
     private var tone: LookAppearance? {
         switch surface {
-        case .ground: groundTone
-        case .appPage: groundTone == nil ? nil : (page?.tone ?? groundTone)
+        case .ground: controlsTone
+        case .appPage: controlsTone == nil ? nil : (page?.tone ?? controlsTone)
         case .window: nil
         }
     }
@@ -500,22 +533,6 @@ struct AppPanelBarScope: ViewModifier {
             content
                 .toolbarColorScheme(tone.colorScheme, for: .navigationBar)
                 .tint(AtumVisualSystem(design: design).kitColor(.ink, scheme: tone.colorScheme))
-        } else {
-            content
-        }
-    }
-}
-
-/// Under Atum's bar an open app page's host is the declared page base,
-/// opaque, in its own tone (desktop `[data-app-panel-view]`).
-struct AppPanelPageHost: ViewModifier {
-    @Environment(\.lookPanelPage) private var page
-
-    func body(content: Content) -> some View {
-        if let page {
-            content
-                .environment(\.colorScheme, page.tone.colorScheme)
-                .background(Color(lookHex: page.base).ignoresSafeArea())
         } else {
             content
         }

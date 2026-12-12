@@ -909,3 +909,28 @@ final class AppContentStartParamScopeTests: XCTestCase {
         XCTAssertNil(scope.target(for: URL(string: "http://app.example.test/launch")!))
     }
 }
+
+final class AppContentRouteHistoryTests: XCTestCase {
+    func testBackPrefersWebThenRelaunchesOnlyCommittedRoutesInTheSameBinding() {
+        let a = AppContentContainerAuthority(accountKey: "a", accountGeneration: 1,
+                                             appID: "app", bindingKey: "one")
+        let b = AppContentContainerAuthority(accountKey: "a", accountGeneration: 2,
+                                             appID: "app", bindingKey: "one")
+        var history = AppContentRouteHistory()
+        history.committed("reports-reader", authority: a)
+        history.committed("chat", authority: a)
+        history.committed("chat", authority: a)
+        XCTAssertEqual(history.back(webCanGoBack: true, current: "chat", authority: a), .web)
+        XCTAssertNil(history.back(webCanGoBack: false, current: "uncommitted", authority: a))
+        XCTAssertNil(history.back(webCanGoBack: false, current: "chat", authority: nil))
+        XCTAssertNil(history.back(webCanGoBack: false, current: "chat", authority: b))
+        XCTAssertEqual(history.back(webCanGoBack: false, current: "chat", authority: a),
+                       .relaunch("reports-reader"))
+        history.leaveCurrentRoute()
+        history.committed("reports-reader", authority: a)
+        XCTAssertNil(history.back(webCanGoBack: false, current: "reports-reader", authority: a))
+        history.committed("chat", authority: b)
+        XCTAssertNil(history.back(webCanGoBack: false, current: "chat", authority: b))
+        XCTAssertEqual(history.back(webCanGoBack: true, current: nil, authority: nil), .web)
+    }
+}
