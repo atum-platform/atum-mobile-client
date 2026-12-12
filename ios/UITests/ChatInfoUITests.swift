@@ -319,10 +319,11 @@ final class ChatInfoUITests: TranscriptUITestCase {
         XCTAssertTrue(app.staticTexts["Lên kế hoạch ngày"].waitForExistence(timeout: 3))
 
         app.staticTexts["Morning brief"].tap()
-        for _ in 0..<3 where !app.buttons.matching(identifier: "assistant.routine.run").firstMatch.exists {
+        let run = app.buttons.matching(identifier: "assistant.routine.run").firstMatch
+        // The routine page pushes in; let it settle before scrolling for Run.
+        for _ in 0..<5 where !run.waitForExistence(timeout: 1.5) {
             app.swipeUp()
         }
-        let run = app.buttons.matching(identifier: "assistant.routine.run").firstMatch
         XCTAssertTrue(run.waitForExistence(timeout: 3)); run.tap()
         let history = app.buttons.matching(identifier: "assistant.routine.history").firstMatch
         XCTAssertTrue(history.waitForExistence(timeout: 3)); history.tap()

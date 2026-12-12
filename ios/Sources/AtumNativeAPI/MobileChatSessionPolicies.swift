@@ -163,3 +163,165 @@ public final class MobileSingleFlight {
         return true
     }
 }
+
+/// `MobileSingleFlight` for an operation that returns a value or throws:
+/// callers that arrive while a run is in progress share its result instead
+/// of starting their own. `onSettled` fires once per run with how many
+/// callers shared it and whether it failed, so a herd shows as one log line.
+@MainActor
+public final class MobileSharedFlight<Value: Sendable> {
+    private var current: (id: UInt64, task: Task<Value, any Error>, callers: Int)?
+    private var nextID: UInt64 = 0
+    private let onSettled: @MainActor (_ callers: Int, _ failure: (any Error)?) -> Void
+
+    public init(onSettled: @escaping @MainActor (_ callers: Int, _ failure: (any Error)?) -> Void = { _, _ in }) {
+        self.onSettled = onSettled
+    }
+
+    public var isRunning: Bool { current != nil }
+
+    /// Shares the run in progress, if any (nil when none is). A caller that
+    /// arrives mid-run joins it before touching state the run is changing.
+    public func joinIfRunning() async throws -> Value? {
+        guard let running = current else { return nil }
+        current?.callers += 1
+        return try await running.task.value
+    }
+
+    public func run(_ operation: @escaping @MainActor () async throws -> Value) async throws -> Value {
+        if let running = current {
+            current?.callers += 1
+            return try await running.task.value
+        }
+        nextID &+= 1
+        let id = nextID
+        let task = Task { @MainActor [weak self] () async throws -> Value in
+            let result: Result<Value, any Error>
+            do { result = .success(try await operation()) }
+            catch { result = .failure(error) }
+            // Cleared inside the run, so no caller can join a finished run.
+            if let self, let settled = self.current, settled.id == id {
+                self.current = nil
+                if case let .failure(error) = result { self.onSettled(settled.callers, error) }
+                else { self.onSettled(settled.callers, nil) }
+            }
+            return try result.get()
+        }
+        current = (id, task, 1)
+        return try await task.value
+    }
+}
+
+/// Waits for `operation` at most `limit`. Returns true when it finished in
+/// time. A late operation is not cancelled (a renewal or read in progress
+/// must be allowed to finish); the caller just stops waiting for it.
+public enum MobileBoundedWait {
+    @MainActor
+    public static func run(atMost limit: Duration,
+                           _ operation: @escaping @MainActor () async -> Void) async -> Bool {
+        let once = Once()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let timer = Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                once.finish(false, continuation)
+            }
+            Task { @MainActor in
+                await operation()
+                timer.cancel()
+                once.finish(true, continuation)
+            }
+        }
+    }
+
+    @MainActor private final class Once {
+        private var done = false
+        func finish(_ value: Bool, _ continuation: CheckedContinuation<Bool, Never>) {
+            guard !done else { return }
+            done = true
+            continuation.resume(returning: value)
+        }
+    }
+}
+
+/// One coalesced re-run of the domain reads. A read that failed on a
+/// transient auth error marks it pending until auth recovers (`markFailed`
+/// then `trigger`); a read whose successful response was discarded because a
+/// runtime renewal replaced the session asks for it at once (`request`).
+/// Any number of requests while one is pending or scheduled run as one, and
+/// a request stays pending until a reread actually starts.
+public struct MobileDomainRereadGate: Sendable {
+    public private(set) var pending = false
+    public private(set) var scheduled = false
+
+    public init() {}
+
+    /// A read failed; reread once auth recovers.
+    public mutating func markFailed() { pending = true }
+
+    /// Auth recovered (or a superseded read asked). True when the caller
+    /// should schedule the reread task now.
+    public mutating func trigger() -> Bool {
+        guard pending, !scheduled else { return false }
+        scheduled = true
+        return true
+    }
+
+    /// `markFailed` and `trigger` together: for a response discarded by a swap.
+    public mutating func request() -> Bool {
+        markFailed()
+        return trigger()
+    }
+
+    /// The scheduled task is ready. True when it should read now. While
+    /// another refresh is still running the request stays pending, so the
+    /// next trigger (or that refresh's own swap request) runs it.
+    public mutating func start(busy: Bool) -> Bool {
+        scheduled = false
+        guard pending, !busy else { return false }
+        pending = false
+        return true
+    }
+
+    public mutating func reset() {
+        pending = false
+        scheduled = false
+    }
+}
+
+/// What to do with a domain read's response once it arrives. The runtime
+/// guards stay: a response is published only to the runtime that asked.
+/// When a renewal swapped the runtime (same installation, same client,
+/// not signing out) the response is discarded and the read runs again on
+/// the new runtime instead of leaving the projection stale.
+public enum MobileDomainReadPublication: Equatable, Sendable {
+    case publish, rereadAfterRuntimeSwap, drop
+
+    public static func decide(sameInstallation: Bool, sameRuntime: Bool, sameClient: Bool,
+                              signingOut: Bool, cancelled: Bool = false) -> Self {
+        guard sameInstallation, sameClient, !signingOut else { return .drop }
+        if !sameRuntime { return .rereadAfterRuntimeSwap }
+        return cancelled ? .drop : .publish
+    }
+}
+
+/// Runs a step on the current session. When the session was replaced
+/// while the step ran (a runtime renewal) and the step failed, runs it
+/// once more on the replacement. Every gate of the step runs again there;
+/// nothing from the first run carries over.
+public enum MobileSessionSwapRetry {
+    @MainActor
+    public static func run<Session: AnyObject, Value>(
+        current: @MainActor () -> Session?,
+        onRetry: @MainActor () -> Void = {},
+        _ step: @MainActor (Session) async throws -> Value
+    ) async throws -> Value {
+        guard let first = current() else { throw CancellationError() }
+        do {
+            return try await step(first)
+        } catch {
+            guard let next = current(), next !== first else { throw error }
+            onRetry()
+            return try await step(next)
+        }
+    }
+}

@@ -211,6 +211,190 @@ final class ChatSessionPolicyTests: XCTestCase {
         XCTAssertTrue(secondRan)
         XCTAssertEqual(runs, 2)
     }
+
+    // MARK: Shared (value-returning) flight: the auth herd coalescer
+
+    @MainActor
+    func testSharedFlightGivesNConcurrentCallersOneRunAndOneSettledReport() async throws {
+        var settled: [(Int, Bool)] = []
+        let flight = MobileSharedFlight<String> { callers, failure in settled.append((callers, failure != nil)) }
+        var runs = 0
+        let gate = AsyncGate()
+        let callers = (0..<8).map { _ in
+            Task { @MainActor in
+                try await flight.run {
+                    runs += 1
+                    await gate.wait()
+                    return "successor"
+                }
+            }
+        }
+        while runs == 0 { await Task.yield() }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertTrue(flight.isRunning)
+        await gate.open()
+        var values: [String] = []
+        for caller in callers { values.append(try await caller.value) }
+        XCTAssertEqual(runs, 1, "eight concurrent callers share one renewal")
+        XCTAssertEqual(values, Array(repeating: "successor", count: 8))
+        XCTAssertEqual(settled.count, 1)
+        XCTAssertEqual(settled.first?.0, 8)
+        XCTAssertEqual(settled.first?.1, false)
+        XCTAssertFalse(flight.isRunning)
+    }
+
+    @MainActor
+    func testSharedFlightFailureReachesEveryJoinedCallerAndTheNextCallRunsAgain() async throws {
+        struct Offline: Error {}
+        var settled: [(Int, Bool)] = []
+        let flight = MobileSharedFlight<Int> { callers, failure in settled.append((callers, failure != nil)) }
+        var runs = 0
+        let gate = AsyncGate()
+        let first = Task { @MainActor in
+            try await flight.run { runs += 1; await gate.wait(); throw Offline() }
+        }
+        while runs == 0 { await Task.yield() }
+        let second = Task { @MainActor in try await flight.run { runs += 1; return 2 } }
+        for _ in 0..<20 { await Task.yield() }
+        await gate.open()
+        do { _ = try await first.value; XCTFail("the failure reaches the first caller") } catch is Offline {}
+        do { _ = try await second.value; XCTFail("the failure reaches the joined caller") } catch is Offline {}
+        XCTAssertEqual(runs, 1)
+        XCTAssertEqual(settled.count, 1)
+        XCTAssertEqual(settled.first?.0, 2)
+        XCTAssertEqual(settled.first?.1, true)
+        let next = try await flight.run { runs += 1; return 3 }
+        XCTAssertEqual(next, 3)
+        XCTAssertEqual(runs, 2, "a settled failure never blocks the next renewal")
+    }
+
+    @MainActor
+    func testSharedFlightLateCallerJoinsTheRunInsteadOfStartingOne() async throws {
+        let flight = MobileSharedFlight<String>()
+        let none = try await flight.joinIfRunning()
+        XCTAssertNil(none, "nothing to join")
+        let gate = AsyncGate()
+        var runs = 0
+        let first = Task { @MainActor in try await flight.run { runs += 1; await gate.wait(); return "successor" } }
+        while runs == 0 { await Task.yield() }
+        let late = Task { @MainActor in try await flight.joinIfRunning() }
+        for _ in 0..<20 { await Task.yield() }
+        await gate.open()
+        let joined = try await late.value
+        let value = try await first.value
+        XCTAssertEqual(joined, "successor")
+        XCTAssertEqual(value, "successor")
+        XCTAssertEqual(runs, 1)
+    }
+
+    // MARK: Domain reread after a runtime swap (Sol R1 P1)
+
+    /// The 1.0.19 R1 ordering: the agents read starts on runtime A, its
+    /// authorization waits for keep-alive, keep-alive installs runtime B, and
+    /// the read then succeeds. The response is not published to B (guards
+    /// kept) but asks for one reread instead of leaving the roster stale.
+    func testSuccessfulResponseAfterARuntimeSwapAsksForARereadNotAPublish() {
+        typealias Publication = MobileDomainReadPublication
+        XCTAssertEqual(Publication.decide(sameInstallation: true, sameRuntime: false, sameClient: true,
+                                          signingOut: false), .rereadAfterRuntimeSwap)
+        XCTAssertEqual(Publication.decide(sameInstallation: true, sameRuntime: true, sameClient: true,
+                                          signingOut: false), .publish)
+        XCTAssertEqual(Publication.decide(sameInstallation: false, sameRuntime: false, sameClient: true,
+                                          signingOut: false), .drop, "another account never rereads")
+        XCTAssertEqual(Publication.decide(sameInstallation: true, sameRuntime: false, sameClient: false,
+                                          signingOut: false), .drop, "a replaced client owns its own reads")
+        XCTAssertEqual(Publication.decide(sameInstallation: true, sameRuntime: false, sameClient: true,
+                                          signingOut: true), .drop)
+        XCTAssertEqual(Publication.decide(sameInstallation: true, sameRuntime: true, sameClient: true,
+                                          signingOut: false, cancelled: true), .drop)
+    }
+
+    func testRereadGateCoalescesRequestsAndStaysPendingUntilAReadStarts() {
+        var gate = MobileDomainRereadGate()
+        XCTAssertFalse(gate.trigger(), "nothing failed, nothing to reread")
+        // A herd of discarded responses schedules one reread.
+        XCTAssertTrue(gate.request())
+        XCTAssertFalse(gate.request())
+        XCTAssertFalse(gate.request())
+        // The task found a refresh still running: the request stays pending.
+        XCTAssertFalse(gate.start(busy: true))
+        XCTAssertTrue(gate.pending)
+        XCTAssertFalse(gate.scheduled)
+        // The next trigger schedules it again, and it starts once.
+        XCTAssertTrue(gate.trigger())
+        XCTAssertTrue(gate.start(busy: false))
+        XCTAssertFalse(gate.pending)
+        XCTAssertFalse(gate.start(busy: false), "one start per pending request")
+        // An auth failure waits for recovery: it never schedules by itself.
+        gate.markFailed()
+        XCTAssertTrue(gate.pending)
+        XCTAssertFalse(gate.scheduled)
+        XCTAssertTrue(gate.trigger())
+        gate.reset()
+        XCTAssertFalse(gate.pending)
+        XCTAssertFalse(gate.trigger())
+    }
+
+    @MainActor
+    func testSessionSwapRetryRunsOnceMoreOnTheReplacementOnly() async throws {
+        final class Session { let name: String; init(_ name: String) { self.name = name } }
+        struct Retired: Error {}
+        let old = Session("old"), replacement = Session("new")
+        var current: Session? = old
+        var ran: [String] = []
+        var retries = 0
+        let value = try await MobileSessionSwapRetry.run(current: { current }, onRetry: { retries += 1 }) { session in
+            ran.append(session.name)
+            if session === old {
+                current = replacement // renewal installs the replacement mid-step
+                throw Retired()
+            }
+            return "confirmed-on-" + session.name
+        }
+        XCTAssertEqual(value, "confirmed-on-new")
+        XCTAssertEqual(ran, ["old", "new"])
+        XCTAssertEqual(retries, 1)
+
+        // No swap: the failure is the answer, nothing runs twice.
+        current = old
+        ran = []
+        do {
+            _ = try await MobileSessionSwapRetry.run(current: { current }) { session -> String in
+                ran.append(session.name)
+                throw Retired()
+            }
+            XCTFail("expected the failure")
+        } catch is Retired {}
+        XCTAssertEqual(ran, ["old"])
+
+        // A replacement that also fails is not retried a third time.
+        var sessions = [Session("a"), Session("b"), Session("c")]
+        current = sessions.removeFirst()
+        ran = []
+        do {
+            _ = try await MobileSessionSwapRetry.run(current: { current }) { session -> String in
+                ran.append(session.name)
+                if !sessions.isEmpty { current = sessions.removeFirst() }
+                throw Retired()
+            }
+            XCTFail("expected the failure")
+        } catch is Retired {}
+        XCTAssertEqual(ran, ["a", "b"])
+    }
+
+    @MainActor
+    func testBoundedWaitReportsAFastOperationAndStopsWaitingForASlowOne() async {
+        var finished = false
+        let fast = await MobileBoundedWait.run(atMost: .seconds(2)) { finished = true }
+        XCTAssertTrue(fast)
+        XCTAssertTrue(finished)
+        let gate = AsyncGate()
+        let started = ContinuousClock.now
+        let slow = await MobileBoundedWait.run(atMost: .milliseconds(50)) { await gate.wait() }
+        XCTAssertFalse(slow, "a stalled operation never holds the caller past the limit")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(2))
+        await gate.open()
+    }
 }
 
 /// Opens once; every waiter before and after the opening proceeds.

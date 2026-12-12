@@ -63,7 +63,8 @@ final class TranscriptKeyboardAndFoldUITests: WS3UITestCase {
         if !toggle.isHittable { app.swipeUp() }
         toggle.tap()
         XCTAssertTrue(eventually { toggle.label == "Xem thêm" }, "Show less did not fold it")
-        XCTAssertTrue(toggle.isHittable, "the folded answer is out of view")
+        // The collapse scrolls the folded footer back into view; wait for it to settle.
+        XCTAssertTrue(eventually(3) { toggle.isHittable }, "the folded answer is out of view")
         keepScreenshot("fold-refolded", of: app)
     }
 
