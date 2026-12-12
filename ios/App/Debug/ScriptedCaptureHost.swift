@@ -216,7 +216,8 @@ final class ScriptedCaptureWorld {
             // Two steps, as live: the check names the provider, the
             // confirmation of that provider grants (REQ-CAPTURE-DELIVERY-01).
             allowRouting: { [unowned self] confirming in
-                guard confirming == .openrouter else { return .openrouter }
+                let shown = CaptureTranscriptionConsentRequest(assistantUserID: Self.raymond, provider: .openrouter)
+                guard confirming == shown else { return shown }
                 self.state.routingConsent = true
                 return nil
             },
@@ -229,7 +230,8 @@ final class ScriptedCaptureWorld {
             setAliases: { [unowned self] userID, aliases in try self.setAliases(userID, aliases) },
             retryNow: { [unowned self] in self.state.waiting = 0 },
             allowHeldTranscription: { [unowned self] id, confirming in
-                guard confirming == .openrouter else { return .openrouter }
+                let shown = CaptureTranscriptionConsentRequest(assistantUserID: Self.raymond, provider: .openrouter)
+                guard confirming == shown else { return shown }
                 self.state.held.removeAll { $0.id == id }
                 return nil
             },

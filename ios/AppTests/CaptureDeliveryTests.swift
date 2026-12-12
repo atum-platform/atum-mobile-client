@@ -1749,10 +1749,10 @@ final class CaptureHeldRecoveryTests: XCTestCase {
     }
 }
 
-/// REQ-CAPTURE-DELIVERY-01 (December 12 incident): Raymond's profile
-/// advertised `openrouter`, which 1.0.19 decoded to nil, so a 22:07
-/// recording sat in automatic retry ("Not sent yet · will try again") with
-/// no upload, and "Try now" silently waited out the 600 s backoff. Items are
+/// REQ-CAPTURE-DELIVERY-01: an assistant's profile advertised `openrouter`,
+/// which 1.0.19 decoded to nil, so an existing recording sat in automatic
+/// retry ("Not sent yet · will try again") with no upload, and "Try now"
+/// silently waited out the 600 s backoff. Items are
 /// seeded on disk exactly as that build left them (attempts 4,
 /// `transcriptionUnavailable`, a journal deadline 600 s ahead), next to an
 /// unrelated `roomChanged` hold. All values are synthetic; the consent check
@@ -1770,6 +1770,7 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
     @MainActor private final class Server {
         var date: Date
         var providerRaw: String?
+        var current = true
         var grants: [String: String] = [:]
         var reads: [String] = []
         var writes: [String] = []
@@ -1824,9 +1825,10 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
     /// One recording as the pre-fix build persisted it.
     @discardableResult
     private func seed(_ id: UUID, in queue: CaptureQueue, attempts: Int, lastError: String,
-                      journal: [String: Any]) throws -> CaptureQueue.Files {
+                      journal: [String: Any], target: CaptureDestination? = nil) throws -> CaptureQueue.Files {
+        let target = target ?? raymond
         let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control,
-                                  targetAssistantUserID: raymond.assistantUserID, targetRoomID: raymond.roomID)
+                                  targetAssistantUserID: target.assistantUserID, targetRoomID: target.roomID)
         try Data([1]).write(to: caf)
         let files = try queue.files(id: id, owner: owner)
         try CaptureContractFixture.oggHeader.write(to: files.ogg)
@@ -1855,8 +1857,22 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
         try XCTUnwrap(queue.items(owner: owner).first { $0.id == id })
     }
 
-    private func grantKey(_ provider: VoiceNoteProvider) throws -> String {
-        try VoiceNoteTranscription.accountDataType(assistantID: raymond.assistantUserID, provider: provider)
+    private func grantKey(_ provider: VoiceNoteProvider, for assistant: CaptureDestination? = nil) throws -> String {
+        try VoiceNoteTranscription.accountDataType(assistantID: (assistant ?? raymond).assistantUserID,
+                                                   provider: provider)
+    }
+
+    /// One manual or automatic pass as capture work runs it.
+    private func pass(_ delivery: CaptureDelivery,
+                      at date: Date) -> @MainActor (Bool) async -> CaptureManualPasses.Outcome {
+        { ignoreBackoff in
+            do {
+                let failures = try await delivery.deliverToAssistant(syncObservedAt: date, ignoreBackoff: ignoreBackoff)
+                return CaptureManualPasses.Outcome(passSucceeded: true, failures: failures)
+            } catch {
+                return CaptureManualPasses.Outcome(passSucceeded: false, failures: nil)
+            }
+        }
     }
 
     func testExistingRetryingCaptureCrossesTheUpgradeAndDeliversOnceAfterDeliberateOpenRouterConsent() async throws {
@@ -1993,5 +2009,178 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
         XCTAssertEqual(s.uploads, 0)
         XCTAssertEqual(s.sends.count, 0)
         XCTAssertEqual(try delivery.unconfirmedSends(), [itemID])
+    }
+
+    // MARK: Sol R1 regressions
+
+    /// P1: the confirmation is bound to the assistant whose profile was
+    /// checked. Assistant A is checked (`openrouter`); the primary switches
+    /// to assistant B, which also advertises `openrouter`, before the owner
+    /// taps OK: no grant is written for B, B's held recording stays held,
+    /// and the page asks again about B. (Synthetic fixture assistants.)
+    func testConfirmationShownForOneAssistantNeverGrantsOrReleasesForASwitchedPrimary() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "CaptureOpenRouterUpgradeTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let queue = CaptureQueue(root: root)
+        let nova = CaptureDestination(assistantUserID: "@nova:test", roomID: "!nova:test", name: "Nova", isPrimary: true)
+        let novaHeld = UUID()
+        _ = try seed(novaHeld, in: queue, attempts: 1, lastError: "transcriptionConsentRequired",
+                 journal: ["send": ["state": "pending", "attempts": 0]], target: nova)
+        let s = Server(date: start, providerRaw: "openrouter")
+        let userID = owner.account.userID
+        // B's readiness mark from before the switch to OpenRouter.
+        VoiceCaptureTranscriptionConsentCache.grant(userID: userID, assistantUserID: nova.assistantUserID,
+                                                    provider: .local, defaults: defaults)
+        func step(_ destination: CaptureDestination,
+                  confirming: CaptureTranscriptionConsentRequest?) async throws -> CaptureTranscriptionConsentStep {
+            try await LiveAppModel.captureTranscriptionConsentStep(
+                for: destination, confirming: confirming, userID: userID, queue: queue,
+                primaryAssistantUserID: destination.assistantUserID, defaults: defaults,
+                isCurrent: { true },
+                decide: { try await s.consent(destination.assistantUserID, confirmed: $0) }
+            )
+        }
+        let raymondRequest = CaptureTranscriptionConsentRequest(assistantUserID: raymond.assistantUserID,
+                                                                provider: .openrouter)
+        let novaRequest = CaptureTranscriptionConsentRequest(assistantUserID: nova.assistantUserID, provider: .openrouter)
+
+        // Step 1 while A is primary: the page shows A's question.
+        let shown = try await step(raymond, confirming: nil)
+        XCTAssertEqual(shown, .confirm(raymondRequest))
+        XCTAssertEqual(s.writes, [])
+
+        // The primary is now B; the owner confirms A's question.
+        let switched = try await step(nova, confirming: raymondRequest)
+        XCTAssertEqual(switched, .confirm(novaRequest), "the page asks again, about B")
+        XCTAssertEqual(s.writes, [], "zero grants: none for B, none for A")
+        let stillHeld = try item(novaHeld, queue)
+        XCTAssertEqual(stillHeld.lastError, "transcriptionConsentRequired", "B's recording is not released")
+        XCTAssertTrue(stillHeld.isHeld)
+        XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                                       assistantUserID: nova.assistantUserID,
+                                                                       defaults: defaults),
+                       "the stale readiness mark is dropped")
+
+        // A provider switch on the same assistant between the taps: the same.
+        let wrongProvider = CaptureTranscriptionConsentRequest(assistantUserID: nova.assistantUserID, provider: .openai)
+        let reasked = try await step(nova, confirming: wrongProvider)
+        XCTAssertEqual(reasked, .confirm(novaRequest))
+        XCTAssertEqual(s.writes, [])
+        XCTAssertTrue(try item(novaHeld, queue).isHeld)
+
+        // B already allowed elsewhere: a tap shown for A still releases
+        // nothing; B's own check does.
+        s.grants[try grantKey(.openrouter, for: nova)] = VoiceNoteTranscription.grantJSON
+        let allowedElsewhere = try await step(nova, confirming: raymondRequest)
+        XCTAssertEqual(allowedElsewhere, .allowed(releasedHolds: false))
+        XCTAssertEqual(s.writes, [])
+        XCTAssertTrue(try item(novaHeld, queue).isHeld)
+        s.grants = [:]
+
+        // A fresh deliberate tap on B's own question grants B only.
+        let granted = try await step(nova, confirming: novaRequest)
+        XCTAssertEqual(granted, .allowed(releasedHolds: true))
+        XCTAssertEqual(s.writes, [try grantKey(.openrouter, for: nova)])
+        XCTAssertNil(try item(novaHeld, queue).lastError)
+        XCTAssertEqual(VoiceCaptureTranscriptionConsentCache.grantedProvider(userID: userID,
+                                                                             assistantUserID: nova.assistantUserID,
+                                                                             defaults: defaults), .openrouter)
+    }
+
+    /// P1: an automatic pass queued behind a failing "Try now" pass skips
+    /// the item (now backed off) and clears `lastPassFailures`; "Try now"
+    /// still reports its own pass's failure. A "Try now" that arrives while
+    /// an automatic pass is running is answered by the manual pass after it.
+    func testTryNowReportsItsOwnFailedPassEvenWhenAnAutomaticPassFollows() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let itemID = UUID()
+        _ = try seedRetrying(itemID, in: queue)
+        let s = Server(date: start, providerRaw: "future-asr")
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(s),
+                                       isCurrent: { true }, now: { s.date })
+        let passes = CaptureManualPasses()
+        let run = pass(delivery, at: start)
+
+        let ticket = passes.request()
+        XCTAssertTrue(passes.isPending)
+        let manual = await passes.run(run)
+        XCTAssertEqual(manual, .itemsFailed([itemID: "transcriptionUnavailable"]))
+        XCTAssertEqual(s.consentChecks, 1, "the manual pass ran past the deadline")
+        XCTAssertNotNil(try delivery.nextDeliveryRetry(), "the failure scheduled a new backoff")
+
+        // The coalesced automatic wake right after: it keeps the new backoff,
+        // skips the item, and clears lastPassFailures.
+        let automatic = await passes.run(run)
+        XCTAssertEqual(automatic, .completed)
+        XCTAssertEqual(s.consentChecks, 1, "the automatic pass skipped the backed-off item")
+        XCTAssertTrue(delivery.lastPassFailures.isEmpty)
+        XCTAssertEqual(passes.outcome(for: ticket), .itemsFailed([itemID: "transcriptionUnavailable"]),
+                       "Try now still reports its own failed attempt")
+        XCTAssertThrowsError(try passes.outcome(for: ticket)?.check())
+
+        // A "Try now" during a running automatic pass is not answered by it.
+        var late: UInt64 = 0
+        await passes.run { ignoreBackoff in
+            XCTAssertFalse(ignoreBackoff, "an automatic pass keeps the retry deadline")
+            late = passes.request()
+            return await run(ignoreBackoff)
+        }
+        XCTAssertNil(passes.outcome(for: late))
+        XCTAssertTrue(passes.isPending)
+        await passes.run { ignoreBackoff in
+            XCTAssertTrue(ignoreBackoff, "the next pass is the manual one")
+            return await run(ignoreBackoff)
+        }
+        XCTAssertEqual(s.consentChecks, 2)
+        XCTAssertEqual(passes.outcome(for: late), .itemsFailed([itemID: "transcriptionUnavailable"]))
+        XCTAssertEqual(try item(itemID, queue).attempts, 6)
+        XCTAssertEqual(s.sends.count, 0)
+
+        // A session that ends abandons a pending tap: no later pass answers
+        // it or skips the deadline for it.
+        let abandoned = passes.request()
+        passes.abandon()
+        XCTAssertFalse(passes.isPending)
+        await passes.run { ignoreBackoff in
+            XCTAssertFalse(ignoreBackoff)
+            return await run(ignoreBackoff)
+        }
+        XCTAssertNil(passes.outcome(for: abandoned))
+    }
+
+    /// P1: a pass-level failure during "Try now" (no item-level failures
+    /// recorded) is reported as a failure, never as success.
+    func testTryNowReportsAPassLevelFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let itemID = UUID()
+        _ = try seedRetrying(itemID, in: queue)
+        let s = Server(date: start, providerRaw: "openrouter")
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(s),
+                                       isCurrent: { s.current }, now: { s.date })
+        let passes = CaptureManualPasses()
+
+        let ticket = passes.request()
+        s.current = false
+        let outcome = await passes.run(pass(delivery, at: start))
+        XCTAssertEqual(outcome, .passFailed)
+        XCTAssertTrue(delivery.lastPassFailures.isEmpty, "no item-level failure was recorded")
+        XCTAssertEqual(passes.outcome(for: ticket), .passFailed)
+        XCTAssertThrowsError(try passes.outcome(for: ticket)?.check()) { error in
+            XCTAssertEqual(error as? CaptureManualPasses.Failure, .passFailed)
+        }
+        XCTAssertEqual(s.sends.count, 0)
+
+        // A pass that did not run at all is also a failure for "Try now".
+        XCTAssertEqual(CaptureManualPasses.Outcome(passSucceeded: true, failures: nil), .passFailed)
+        XCTAssertEqual(CaptureManualPasses.Outcome(passSucceeded: false, failures: [:]), .passFailed)
+        XCTAssertEqual(CaptureManualPasses.Outcome(passSucceeded: true, failures: [:]), .completed)
+        XCTAssertNoThrow(try CaptureManualPasses.Outcome.completed.check())
     }
 }

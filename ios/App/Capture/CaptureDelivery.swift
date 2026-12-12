@@ -496,14 +496,20 @@ final class CaptureDelivery {
     /// the journal's retry deadline and nothing else. The unconfirmed-send
     /// reconcile gate, account, room, encryption, AI consent, transcription
     /// consent and hold checks all still apply, so it can never send twice.
-    func deliverToAssistant(syncObservedAt: Date?, ignoreBackoff: Bool = false) async throws {
-        guard !delivering, let assistantOperations else { return }
+    ///
+    /// Returns this pass's own retryable item failures (see
+    /// `lastPassFailures`), or nil when no pass ran (one already running, or
+    /// no assistant delivery). Throws on a pass-level failure.
+    @discardableResult
+    func deliverToAssistant(syncObservedAt: Date?, ignoreBackoff: Bool = false) async throws -> [UUID: String]? {
+        guard !delivering, let assistantOperations else { return nil }
         delivering = true
         defer { delivering = false }
         try? evidenceStore.pruneExpired(now: now())
         let items = try ownedItems()
         deliveredInPass = []
         lastPassFailures = [:]
+        var failures: [UUID: String] = [:]
         logDeliveryPass(items, syncObservedAt: syncObservedAt)
         for item in items where Self.isRetryable(item) {
             try requireCurrent()
@@ -524,16 +530,21 @@ final class CaptureDelivery {
             } catch {
                 try requireCurrent()
                 let token = try recordFailure(item, error: error)
-                if Hold(rawValue: token) == nil { lastPassFailures[item.id] = token }
+                if Hold(rawValue: token) == nil {
+                    failures[item.id] = token
+                    lastPassFailures[item.id] = token
+                }
                 logDeliveryItem("item_failed", code: Self.snakeCase(token))
             }
         }
+        return failures
     }
 
     /// Recordings the last assistant pass tried and failed with a retryable
     /// error (manifest token, e.g. `transcriptionUnavailable`). Holds are not
     /// failures here: the page shows them as held rows with their own action.
-    /// "Try now" reads it to say honestly that the attempt ran and failed.
+    /// The next pass clears it, so "Try now" never reads it: it takes its own
+    /// pass's result from `deliverToAssistant` via `CaptureManualPasses`.
     private(set) var lastPassFailures: [UUID: String] = [:]
 
     /// Why `deliver` would return early without sending, for the log only.
@@ -1409,5 +1420,93 @@ final class CaptureDelivery {
         let parts = value.dropFirst("mxc://".count).split(separator: "/", omittingEmptySubsequences: false)
         return parts.count == 2 && parts[0] == userID[userID.index(after: separator)...]
             && parts[1].wholeMatch(of: #/[a-zA-Z0-9_-]+/#) != nil
+    }
+}
+
+/// REQ-CAPTURE-DELIVERY-01: pairs each owner "Try now" with the one delivery
+/// pass that served it, so the page reports that pass's own result. Capture
+/// work runs passes one at a time and coalesces wakes; a later automatic pass
+/// (which keeps the retry deadline and clears `lastPassFailures`) can never
+/// overwrite or hide a failed manual pass, and a "Try now" that arrives while
+/// an automatic pass is running is answered by the manual pass that follows.
+///
+/// Only the retry deadline is skipped for a manual pass (`ignoreBackoff`);
+/// every other delivery gate is `CaptureDelivery`'s and still applies.
+@MainActor
+final class CaptureManualPasses {
+    enum Outcome: Equatable, Sendable {
+        /// The pass ran and no item failed (holds are shown on their own rows).
+        case completed
+        /// The pass ran and these items failed again (manifest tokens).
+        case itemsFailed([UUID: String])
+        /// The pass itself failed or did not run (session, transport, account).
+        case passFailed
+
+        /// `failures` nil means no pass ran.
+        init(passSucceeded: Bool, failures: [UUID: String]?) {
+            guard passSucceeded, let failures else {
+                self = .passFailed
+                return
+            }
+            self = failures.isEmpty ? .completed : .itemsFailed(failures)
+        }
+
+        /// Throws unless the pass ran and nothing failed.
+        func check() throws {
+            switch self {
+            case .completed: return
+            case .itemsFailed: throw Failure.itemsFailed
+            case .passFailed: throw Failure.passFailed
+            }
+        }
+    }
+
+    enum Failure: Error, Equatable {
+        case itemsFailed
+        case passFailed
+    }
+
+    /// The last ticket handed out, and the last one a started pass covers.
+    private var requested: UInt64 = 0
+    private var served: UInt64 = 0
+    /// Finished manual passes by the highest ticket each covered.
+    private var outcomes: [(ticket: UInt64, outcome: Outcome)] = []
+
+    /// A "Try now" is waiting for a pass that has not started yet.
+    var isPending: Bool { requested > served }
+
+    /// Registers one "Try now"; the next pass to start serves it.
+    func request() -> UInt64 {
+        requested += 1
+        return requested
+    }
+
+    /// Runs one pass. It is a manual pass (`ignoreBackoff == true`) only when
+    /// a "Try now" registered before it started; its outcome is kept for
+    /// every ticket it covers.
+    @discardableResult
+    func run(_ pass: @MainActor (_ ignoreBackoff: Bool) async -> Outcome) async -> Outcome {
+        let covers = requested
+        let manual = covers > served
+        served = covers
+        let outcome = await pass(manual)
+        if manual {
+            outcomes.append((covers, outcome))
+            if outcomes.count > 8 { outcomes.removeFirst(outcomes.count - 8) }
+        }
+        return outcome
+    }
+
+    /// The outcome of the manual pass that served `ticket`; nil while it has
+    /// not finished, or when it never ran (work stopped or was abandoned).
+    func outcome(for ticket: UInt64) -> Outcome? {
+        outcomes.first { $0.ticket >= ticket }?.outcome
+    }
+
+    /// The session ended: pending tickets are never served by a later
+    /// session's pass, and their callers see no outcome.
+    func abandon() {
+        served = requested
+        outcomes = []
     }
 }

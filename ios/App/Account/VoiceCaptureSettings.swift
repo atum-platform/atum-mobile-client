@@ -491,6 +491,25 @@ enum VoiceCaptureTranscriptionConsentCache {
 
 // MARK: - Model
 
+/// REQ-CAPTURE-DELIVERY-01: the transcription consent the owner is asked to
+/// confirm ("Transcribe with OpenRouter?"), bound to the exact assistant whose
+/// profile was checked and the provider it advertised then. A confirmation
+/// grants only when both still match at that moment; a primary-assistant or
+/// provider switch in between writes nothing and asks again.
+struct CaptureTranscriptionConsentRequest: Hashable, Sendable {
+    let assistantUserID: String
+    let provider: VoiceNoteProvider
+}
+
+/// Where one consent step left things (`LiveAppModel.captureTranscriptionConsentStep`).
+enum CaptureTranscriptionConsentStep: Equatable, Sendable {
+    /// The account allows the assistant's current provider. `releasedHolds`
+    /// is false when the tap had been shown for a different assistant.
+    case allowed(releasedHolds: Bool)
+    /// The owner must be asked (again) about exactly this request.
+    case confirm(CaptureTranscriptionConsentRequest)
+}
+
 @MainActor @Observable
 final class VoiceCaptureSettingsModel {
     /// What the page can do. The live app binds each to the capture lanes'
@@ -502,22 +521,26 @@ final class VoiceCaptureSettingsModel {
         /// Transcription consent for the primary assistant, in two steps
         /// (REQ-CAPTURE-DELIVERY-01). Called with nil it only checks: it
         /// returns nil when the account already allows the assistant's
-        /// current provider, or the provider the owner must be shown
-        /// ("Transcribe with OpenRouter?"), and writes nothing. Called with
-        /// the provider the owner confirmed, it grants exactly that provider;
-        /// when the server has switched since, nothing is written and the new
-        /// provider comes back for another confirmation. Throws when no
-        /// provider is available.
-        var allowRouting: @MainActor (VoiceNoteProvider?) async throws -> VoiceNoteProvider?
+        /// current provider, or the (assistant, provider) the owner must be
+        /// shown ("Transcribe with OpenRouter?"), and writes nothing. Called
+        /// with the request the owner confirmed, it grants exactly that
+        /// provider for exactly that assistant; when the primary assistant or
+        /// its provider has switched since, nothing is written or released and
+        /// the new request comes back for another confirmation. Throws when
+        /// no provider is available.
+        var allowRouting: @MainActor (CaptureTranscriptionConsentRequest?) async throws
+            -> CaptureTranscriptionConsentRequest?
         var createRoom: @MainActor () async throws -> Void
         var cancel: @MainActor (UUID) async throws -> CaptureIntakeClient.Cancellation
         var decide: @MainActor (UUID, CaptureIntakeClient.Decision) async throws -> Void
         var setAliases: @MainActor (String, [String]) async throws -> Void
-        /// The owner's "Try now": runs delivery past its retry deadline and
-        /// throws when the attempt ran and failed again, so the page says so.
+        /// The owner's "Try now": awaits the one delivery pass that ran past
+        /// its retry deadline for this tap and throws when that pass failed
+        /// (an item or the pass itself), so the page says so.
         var retryNow: @MainActor () async throws -> Void
         /// As `allowRouting`, for the assistant a held recording was made for.
-        var allowHeldTranscription: @MainActor (UUID, VoiceNoteProvider?) async throws -> VoiceNoteProvider? = { _, _ in nil }
+        var allowHeldTranscription: @MainActor (UUID, CaptureTranscriptionConsentRequest?) async throws
+            -> CaptureTranscriptionConsentRequest? = { _, _ in nil }
         /// Checks a `roomChanged` hold against today's roster without sending.
         var checkHeldRecovery: @MainActor (UUID) async throws -> CaptureDelivery.HeldRecoveryCheck = { _ in
             .blocked(.notHeld)
@@ -592,11 +615,11 @@ final class VoiceCaptureSettingsModel {
     /// When a check or confirmation of a row last ended without sending: the
     /// row shows it, so every tap visibly lands even when the answer repeats.
     private(set) var heldRecoveryCheckedAt: [UUID: Date] = [:]
-    /// The transcription provider setup asks the owner to confirm
-    /// ("Transcribe with OpenRouter?"), until confirmed or dismissed.
-    private(set) var routingDisclosure: VoiceNoteProvider?
+    /// The assistant and transcription provider setup asks the owner to
+    /// confirm ("Transcribe with OpenRouter?"), until confirmed or dismissed.
+    private(set) var routingDisclosure: CaptureTranscriptionConsentRequest?
     /// The same question on a held recording's row, by recording.
-    private(set) var heldTranscription: [UUID: VoiceNoteProvider] = [:]
+    private(set) var heldTranscription: [UUID: CaptureTranscriptionConsentRequest] = [:]
     @ObservationIgnored var now: @MainActor () -> Date = Date.init
 
     /// Captures whose Stop was pressed here: their outcome stays on the page.
@@ -665,13 +688,14 @@ final class VoiceCaptureSettingsModel {
         }
     }
 
-    /// Step 2: grants only the provider the page is showing. A server switch
-    /// since step 1 shows the new provider for another confirmation.
-    func confirmRouting(_ provider: VoiceNoteProvider) async {
-        guard routingDisclosure == provider else { return }
+    /// Step 2: grants only the assistant and provider the page is showing.
+    /// A primary-assistant or provider switch since step 1 grants nothing and
+    /// shows the new question for another confirmation.
+    func confirmRouting(_ request: CaptureTranscriptionConsentRequest) async {
+        guard routingDisclosure == request else { return }
         await run(.consent) {
             self.routingDisclosure = nil
-            self.routingDisclosure = try await self.operations.allowRouting(provider)
+            self.routingDisclosure = try await self.operations.allowRouting(request)
         }
     }
 
@@ -697,12 +721,13 @@ final class VoiceCaptureSettingsModel {
         }
     }
 
-    /// Step 2 for a held recording: grants only the provider this row shows.
-    func confirmHeldTranscription(_ id: UUID, provider: VoiceNoteProvider) async {
-        guard heldTranscription[id] == provider else { return }
+    /// Step 2 for a held recording: grants only the assistant and provider
+    /// this row shows.
+    func confirmHeldTranscription(_ id: UUID, request: CaptureTranscriptionConsentRequest) async {
+        guard heldTranscription[id] == request else { return }
         await run(.heldConsent(id)) {
             self.heldTranscription[id] = nil
-            self.heldTranscription[id] = try await self.operations.allowHeldTranscription(id, provider)
+            self.heldTranscription[id] = try await self.operations.allowHeldTranscription(id, request)
         }
     }
 
@@ -1194,9 +1219,9 @@ struct VoiceCaptureSettingsPage: View {
                 model.openSystemSettings()
             }
         case .consent where !state.routingConsent && state.room != .unavailable:
-            if let provider = model.routingDisclosure {
-                transcriptionDisclosure(provider, busy: .consent, id: "capture.setup.consent.disclosure",
-                                        confirm: { await model.confirmRouting(provider) },
+            if let request = model.routingDisclosure {
+                transcriptionDisclosure(request.provider, busy: .consent, id: "capture.setup.consent.disclosure",
+                                        confirm: { await model.confirmRouting(request) },
                                         cancel: { model.dismissRoutingDisclosure() })
             } else {
                 actionButton(copy.consentAllow, kind: kind, busy: .consent, id: "capture.setup.consent.allow") {
@@ -1605,8 +1630,8 @@ struct VoiceCaptureSettingsPage: View {
     /// The provider a held recording's transcription would use, named before
     /// anything is granted (REQ-CAPTURE-DELIVERY-01): "Transcribe with OpenRouter?".
     @ViewBuilder private func heldTranscriptionNote(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
-        if state.access == .live, let provider = model.heldTranscription[recording.id] {
-            Text(design.transcribeWith(provider))
+        if state.access == .live, let request = model.heldTranscription[recording.id] {
+            Text(design.transcribeWith(request.provider))
                 .font(kit.font(.bodyStrong))
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
@@ -1620,10 +1645,10 @@ struct VoiceCaptureSettingsPage: View {
         let prompt = model.heldRecovery[recording.id]
         if state.access == .live, recording.reason == .transcriptionConsentRequired
             || (recording.reason == .roomChanged && prompt == .blocked(.transcriptionConsentRequired)) {
-            if let provider = model.heldTranscription[recording.id] {
+            if let request = model.heldTranscription[recording.id] {
                 actionButton(design.text(.ok), kind: .primary, busy: .heldConsent(recording.id),
                              id: "capture.held.transcription.confirm") {
-                    await model.confirmHeldTranscription(recording.id, provider: provider)
+                    await model.confirmHeldTranscription(recording.id, request: request)
                 }
                 actionButton(design.text(.notNow), kind: .secondary, busy: nil,
                              id: "capture.held.transcription.cancel",

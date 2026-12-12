@@ -265,7 +265,8 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
             setAliases: { _, _ in },
             retryNow: {},
             allowHeldTranscription: { id, confirming in
-                guard confirming == .groq else { return .groq }
+                let shown = CaptureTranscriptionConsentRequest(assistantUserID: "@nova:test", provider: .groq)
+                guard confirming == shown else { return shown }
                 allowedHeld.append(id)
                 current.held.removeAll { $0.id == id }
                 return nil
@@ -278,8 +279,9 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         XCTAssertEqual(opened, 1)
         await model.allowHeldTranscription(heldID)
         XCTAssertEqual(allowedHeld, [], "the first tap only names the provider")
-        XCTAssertEqual(model.heldTranscription[heldID], .groq)
-        await model.confirmHeldTranscription(heldID, provider: .groq)
+        let shown = CaptureTranscriptionConsentRequest(assistantUserID: "@nova:test", provider: .groq)
+        XCTAssertEqual(model.heldTranscription[heldID], shown)
+        await model.confirmHeldTranscription(heldID, request: shown)
         XCTAssertEqual(allowedHeld, [heldID])
         XCTAssertTrue(model.state.held.isEmpty)
         XCTAssertNil(model.heldTranscription[heldID])
@@ -288,27 +290,32 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
 
     // MARK: REQ-CAPTURE-DELIVERY-01: deliberate provider consent, honest Try now
 
-    /// Setup and held rows name the exact provider before anything is
-    /// granted; a confirmation for a provider the page is not showing does
-    /// nothing; a server switch between the steps shows the new provider;
-    /// Not now and `.unavailable` grant nothing and keep the recording.
+    /// Setup and held rows name the exact assistant and provider before
+    /// anything is granted; a confirmation the page is not showing does
+    /// nothing; a provider or primary-assistant switch between the steps
+    /// grants nothing and asks again; Not now and `.unavailable` grant
+    /// nothing and keep the recording.
     func testTranscriptionConsentIsDisclosedThenConfirmedForThatExactProvider() async {
+        typealias Request = CaptureTranscriptionConsentRequest
         let held = UUID()
         let other = UUID()
         var server: VoiceNoteProvider? = .openrouter
-        var granted: [VoiceNoteProvider] = []
-        var heldGranted: [(UUID, VoiceNoteProvider)] = []
+        var primary = "@raymond:test"
+        var granted: [Request] = []
+        var heldGranted: [(UUID, Request)] = []
         var current = VoiceCaptureSettingsState(
             microphone: .allowed, routingConsent: false, room: .ready,
             agents: [.init(userID: "@raymond:test", name: "Raymond", aliases: [])],
             held: [.init(id: held, reason: .transcriptionConsentRequired, file: nil, targetAssistantUserID: "@raymond:test"),
                    .init(id: other, reason: .roomChanged, file: nil, targetAssistantUserID: "@raymond:test")]
         )
-        // The live contract: nil checks only; a confirmation grants only the
-        // provider the server still advertises, else returns the new one.
-        func consent(_ confirming: VoiceNoteProvider?) throws -> VoiceNoteProvider? {
+        // The live contract: nil checks only; a confirmation grants only when
+        // it names this assistant and the provider it still advertises, else
+        // the current question comes back.
+        func consent(_ confirming: Request?, for assistant: String) throws -> Request? {
             guard let server else { throw VoiceNoteMatrixError.unavailable }
-            guard let confirming, confirming == server else { return server }
+            let live = Request(assistantUserID: assistant, provider: server)
+            guard let confirming, confirming == live else { return live }
             granted.append(confirming)
             return nil
         }
@@ -316,7 +323,7 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
             refresh: { current },
             allowMicrophone: {},
             allowRouting: { confirming in
-                let next = try consent(confirming)
+                let next = try consent(confirming, for: primary)
                 if next == nil { current.routingConsent = true }
                 return next
             },
@@ -326,7 +333,7 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
             setAliases: { _, _ in },
             retryNow: {},
             allowHeldTranscription: { id, confirming in
-                let next = try consent(confirming)
+                let next = try consent(confirming, for: "@raymond:test")
                 if next == nil, let confirming {
                     heldGranted.append((id, confirming))
                     current.held.removeAll { $0.id == id && $0.reason == .transcriptionConsentRequired }
@@ -338,13 +345,15 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
             openSystemSettings: {}
         ))
 
+        let raymondOpenRouter = Request(assistantUserID: "@raymond:test", provider: .openrouter)
         // Step 1 names OpenRouter and grants nothing.
         await model.allowRouting()
-        XCTAssertEqual(model.routingDisclosure, .openrouter)
+        XCTAssertEqual(model.routingDisclosure, raymondOpenRouter)
         XCTAssertEqual(granted, [])
         XCTAssertFalse(model.state.routingConsent)
-        // A confirmation of a provider the page is not showing is ignored.
-        await model.confirmRouting(.local)
+        // A confirmation the page is not showing is ignored.
+        await model.confirmRouting(Request(assistantUserID: "@raymond:test", provider: .local))
+        await model.confirmRouting(Request(assistantUserID: "@nova:test", provider: .openrouter))
         XCTAssertEqual(granted, [])
         // Not now grants nothing.
         model.dismissRoutingDisclosure()
@@ -355,23 +364,35 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         // page asks about the new provider instead.
         await model.allowRouting()
         server = .openai
-        await model.confirmRouting(.openrouter)
+        await model.confirmRouting(raymondOpenRouter)
         XCTAssertEqual(granted, [])
-        XCTAssertEqual(model.routingDisclosure, .openai)
+        XCTAssertEqual(model.routingDisclosure, Request(assistantUserID: "@raymond:test", provider: .openai))
         server = .openrouter
+
+        // The primary assistant switches between the steps to one that also
+        // advertises OpenRouter: nothing is granted, the page asks about it.
         await model.allowRouting()
-        await model.confirmRouting(.openrouter)
-        XCTAssertEqual(granted, [.openrouter])
+        XCTAssertEqual(model.routingDisclosure, raymondOpenRouter)
+        primary = "@nova:test"
+        await model.confirmRouting(raymondOpenRouter)
+        XCTAssertEqual(granted, [])
+        XCTAssertFalse(model.state.routingConsent)
+        XCTAssertEqual(model.routingDisclosure, Request(assistantUserID: "@nova:test", provider: .openrouter))
+        primary = "@raymond:test"
+
+        await model.allowRouting()
+        await model.confirmRouting(raymondOpenRouter)
+        XCTAssertEqual(granted, [raymondOpenRouter])
         XCTAssertNil(model.routingDisclosure)
         XCTAssertTrue(model.state.routingConsent)
 
         // Held row: the same two steps; only this recording is released.
         await model.allowHeldTranscription(held)
-        XCTAssertEqual(model.heldTranscription[held], .openrouter)
+        XCTAssertEqual(model.heldTranscription[held], raymondOpenRouter)
         XCTAssertEqual(model.state.held.map(\.id), [held, other], "checking keeps the recording held")
-        await model.confirmHeldTranscription(held, provider: .openrouter)
+        await model.confirmHeldTranscription(held, request: raymondOpenRouter)
         XCTAssertEqual(heldGranted.map { $0.0 }, [held])
-        XCTAssertEqual(heldGranted.map { $0.1 }, [.openrouter])
+        XCTAssertEqual(heldGranted.map { $0.1 }, [raymondOpenRouter])
         XCTAssertEqual(model.state.held.map(\.id), [other], "the unrelated roomChanged hold is untouched")
         XCTAssertNil(model.heldTranscription[held])
 

@@ -24,10 +24,8 @@ push, PR, CI or release. The design and behavior are in
 
 - In-place overlay setup does not grant. When a provider needs confirming, it opens Voice
   capture settings, where the provider is named.
-- `retryNow` throws when the last pass recorded a retryable failure. A hold reached by Try now
-  is not counted, because it shows on its own row. If another automatic wake coalesces after
-  the Try now pass, the last-pass failures can reflect that later pass. This is accepted as an
-  edge case.
+- `retryNow` reports the outcome of the exact pass that served it (`CaptureManualPasses`), not
+  `lastPassFailures`. A hold reached by Try now is not counted, because it shows on its own row.
 - Cache marks written before this change (no provider) still count as set up offline, so
   locked cold-launch capture keeps working. They are re-checked online once, read only.
 - The new delivery regression tests are in the existing `ios/AppTests/CaptureDeliveryTests.swift`
@@ -46,9 +44,30 @@ push, PR, CI or release. The design and behavior are in
   `VoiceNoteEngineTests.testComposerVoiceNoteAsksForOpenRouterAndNeverReusesAnotherProvidersGrant`.
   `ios/.build` was removed afterwards.
 - `python3 scripts/design_lint.py`: OK. `python3 -m unittest tests.test_app_review_hygiene`: OK.
-- `xcodebuild` was not run on the MacBook Air (two-Mac policy). App-target tests
-  (`CaptureOpenRouterUpgradeTests`, `VoiceCaptureSettingsStateTests`, the updated
-  `VoiceCaptureSettingsUITests`) are parse-checked only. Run them on the Mac mini or CI next.
+- `xcodebuild` was not run on the MacBook Air (two-Mac policy). The SPM unit tests
+  (`AtumChat`, `AtumVoiceNote`) ran and passed. The App target and the AppTests/UITests
+  synthetic regression tests (`CaptureOpenRouterUpgradeTests`,
+  `VoiceCaptureSettingsStateTests`, the updated `VoiceCaptureSettingsUITests`) are Swift 6
+  parse-checked only and await `xcodebuild` execution on the Mac mini or CI.
+
+## R2: Sol R1 review fixes
+
+Branch `fix/ios-capture-openrouter-provider-r2`, one commit on top of `d1e4a9e1`.
+
+- P1, consent bound to the checked assistant: the pending disclosure is a
+  `CaptureTranscriptionConsentRequest` (assistant + provider). Confirmation grants only when
+  the current target is still that assistant and it still advertises that provider. A primary
+  switch between the taps writes zero grants, releases nothing, drops the stale readiness
+  mark and asks again about the new assistant. Logic is in the static
+  `LiveAppModel.captureTranscriptionConsentStep` so it is tested over a real `CaptureQueue`.
+- P1, honest Try now: `CaptureManualPasses` binds each tap to the manual pass that served it
+  and keeps that pass's outcome (item failures or a pass-level failure), so a coalesced
+  automatic pass cannot hide it. `wakeCaptureWork(ignoreBackoff:)` and the
+  `captureWorkIgnoresBackoff` flag are gone.
+- P2: the regression-test comment no longer names the incident's assistant or recording time.
+- P2: both docs now state verification accurately (above).
+- Verification: SPM `AtumChat` and `AtumVoiceNote` tests passed; every modified Swift file is
+  Swift 6 parse-clean; App-target tests still await `xcodebuild`.
 
 ## Next
 
