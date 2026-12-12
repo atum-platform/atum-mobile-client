@@ -263,8 +263,7 @@ public enum PhoneModelPickerCatalog {
             // current and starred models are on screen when the sheet opens (T3
             // nitro opens on its Favorites rail, else the current provider's,
             // `ModelPicker.tsx:689-698`).
-            let defaultExpanded = isPrimary(providerKey: group.key) || group.entries.contains(where: \.isApplied)
-                || group.entries.contains { favorites.contains($0.favoriteKey) }
+            let defaultExpanded = opensByDefault(group, favorites: favorites)
             let collapsed = isCollapsed(defaultExpanded: defaultExpanded,
                                         hasExpansionOverride: expansionOverrides.contains(group.key),
                                         isNarrowed: isNarrowed)
@@ -272,6 +271,10 @@ public enum PhoneModelPickerCatalog {
                            modelCount: listed.count, entries: collapsed ? [] : shown,
                            legacyToggle: collapsed || !folds ? nil : (expanded ? .showLess : .showMore))
         }
+    }
+
+    public static func opensByDefault(_ group: ProviderGroup, favorites: Set<String>) -> Bool {
+        isPrimary(providerKey: group.key) || group.entries.contains { $0.isApplied || favorites.contains($0.favoriteKey) }
     }
 
     /// `toggleProvider` (`ThreadSettingsSheet.tsx:619-627`).
@@ -327,25 +330,23 @@ public enum PhoneModelPickerCatalog {
     /// The one write Save makes for the staged model (T3 nitro `confirm`,
     /// `ModelPicker.tsx:763-771`). Nil when nothing is staged or it can no
     /// longer be chosen: Done then only closes. An Atum row carries its
-    /// staged level for the container to check against the offer; a Work row
-    /// carries it only when the staged Options listed it, so the Work write
-    /// never names a level the picker did not show.
+    /// staged level for the container to check against the offer. Work
+    /// picks use provider defaults until the resolved Mac advertises levels.
     public enum Commit: Equatable, Sendable {
         case cloud(PhoneModelPickerProjection.Row, effort: ManagedModelEffort?)
         case work(WorkModelSelection)
     }
 
     public static func commit(_ pending: String?, stagedEffort: ManagedModelEffort?,
-                              stagedLevels: [ManagedModelEffort]?, in entries: [Entry]) -> Commit? {
+                              in entries: [Entry]) -> Commit? {
         guard let pending, canCommit(pending, in: entries),
               let entry = entries.first(where: { $0.key == pending }) else { return nil }
         switch entry.payload {
         case let .cloud(row):
             return .cloud(row, effort: stagedEffort)
         case let .work(row):
-            let level = stagedEffort.flatMap { stagedLevels?.contains($0) == true ? $0 : nil }
-            return .work(level.flatMap { WorkModelSelection(plan: row.id.plan, model: row.id.model, effort: $0) }
-                ?? row.id)
+            // The assistant-wide effort list does not establish support on the selected Mac.
+            return WorkModelSelection(plan: row.id.plan, model: row.id.model).map(Commit.work)
         }
     }
 

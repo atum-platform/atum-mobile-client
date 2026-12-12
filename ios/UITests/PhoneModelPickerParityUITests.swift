@@ -11,11 +11,8 @@ import XCTest
 ///
 /// - The chip shows the short name beside the mark ("Opus 5.5"); its label
 ///   keeps the full name ("Claude Opus 5.5").
-/// - Previewing writes nothing: staging a model, and choosing a level for
-///   it, change no route until Save; closing discards both.
-/// - The Options follow the staged model across providers: a staged Work
-///   model shows the Work read's levels while the applied model is Atum's,
-///   and Save writes that model with the level chosen for it.
+/// - Staging a Work model hides unsupported levels. Closing writes nothing.
+/// - Save uses the provider default without an explicit effort.
 ///
 /// The legacy fold ("Show more") has no UI test: no contract marks a model
 /// legacy yet, so nothing folds (`PhoneModelPickerCatalogTests` pins the rule).
@@ -35,7 +32,7 @@ final class PhoneModelPickerParityUITests: TranscriptUITestCase {
     }
 
     @MainActor
-    func testPreviewingAModelAndItsLevelWritesNothingUntilSave() {
+    func testPreviewingAWorkModelWritesNothingUntilSave() {
         let app = launchPicker(saved: "claude:claude-opus-5-5", reads: "work-efforts")
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
@@ -43,7 +40,7 @@ final class PhoneModelPickerParityUITests: TranscriptUITestCase {
         chip.tap()
         reveal(app, sonnet).tap()
         XCTAssertTrue(waitFor(3) { self.element(app, self.sonnet).isSelected }, "the tap stages Sonnet")
-        chooseLevel(app, "high")
+        XCTAssertFalse(element(app, "phone.model.reasoning").exists)
         XCTAssertTrue(writes().isEmpty, "previewing a model and its level wrote: \(writes())")
 
         // ✕ discards the preview: no route changed, the chip still names Opus.
@@ -62,7 +59,7 @@ final class PhoneModelPickerParityUITests: TranscriptUITestCase {
     }
 
     @MainActor
-    func testAStagedWorkModelShowsItsOwnLevelsAndSaveWritesTheChosenOne() {
+    func testStagedWorkModelSavesWithoutUnverifiedEffort() {
         // The applied model is Atum's (no Work choice); the staged one is a
         // Claude plan model, another provider.
         let app = launchPicker(saved: "none", reads: "work-efforts")
@@ -71,33 +68,21 @@ final class PhoneModelPickerParityUITests: TranscriptUITestCase {
         chip.tap()
         reveal(app, sonnet).tap()
         XCTAssertTrue(waitFor(3) { self.element(app, self.sonnet).isSelected }, "the tap stages Sonnet")
-        chooseLevel(app, "high")
+        XCTAssertFalse(element(app, "phone.model.reasoning").exists)
         XCTAssertTrue(writes().isEmpty, "staging wrote: \(writes())")
         keepScreenshot("parity-staged-work-reasoning", of: app)
 
         element(app, "phone.model.confirm").tap()
         XCTAssertTrue(waitFor(10) {
             guard let last = self.writes().last else { return false }
-            return last.hasPrefix("work claude claude-sonnet-5-5 ") && last.hasSuffix(" effort high")
-        }, "Save did not write the staged Work model at its staged level: \(writes())")
+            return last.hasPrefix("work claude claude-sonnet-5-5 ") && !last.contains(" effort ")
+        }, "Save did not write the staged Work model with provider defaults: \(writes())")
         XCTAssertFalse(writes().contains { $0.hasPrefix("saved ") || $0.hasPrefix("destination ") },
                        "a Work pick wrote a cloud choice: \(writes())")
         XCTAssertTrue(waitFor(10) { chip.label.hasPrefix("Claude Sonnet 5.5") }, "chip: \(chip.label)")
     }
 
     // MARK: Helpers
-
-    /// Opens the Reasoning page under Options and picks `level`; the page
-    /// goes back by itself (T3's choice page).
-    @MainActor
-    private func chooseLevel(_ app: XCUIApplication, _ level: String) {
-        let reasoning = reveal(app, "phone.model.reasoning")
-        reasoning.tap()
-        let choice = app.buttons.matching(identifier: "phone.model.reasoning." + level).firstMatch
-        XCTAssertTrue(choice.waitForExistence(timeout: 5), "no \(level) level for the staged model")
-        choice.tap()
-        XCTAssertTrue(reasoning.waitForExistence(timeout: 5), "the choice page did not go back")
-    }
 
     @MainActor
     private func launchPicker(saved: String, reads: String? = nil) -> XCUIApplication {

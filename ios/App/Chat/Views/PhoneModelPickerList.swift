@@ -37,8 +37,7 @@ struct PhoneModelPickerList: View {
         /// The pick in flight.
         let saving: WorkModelSelection?
         /// Saves a staged Work model: the existing assistant-level
-        /// `work_selection_set`, with the level staged for it when its
-        /// Options listed one.
+        /// `work_selection_set` using the provider default.
         let select: (WorkModelSelection) -> Void
         /// Desktop `planReadReason` for the plans Work reports while this
         /// read has not settled; nil once it has (`workPlanReadReason`).
@@ -46,9 +45,6 @@ struct PhoneModelPickerList: View {
         /// Once it has settled, why each plan that cannot be picked is greyed
         /// (desktop `workRelayPickerView`, `workRelayGreyed`).
         var relayGreyed: [AccountPlan: PhoneModelPickerProjection.WorkRelayGreyed] = [:]
-        /// The levels a staged Work model offers (`stagedWorkThinking`), so
-        /// the Options follow the model in focus across providers (T3 nitro).
-        var stagedThinking: (WorkModelSelection) -> PhoneModelPickerProjection.Thinking? = { _ in nil }
     }
 
     let design: LiveDesign
@@ -606,7 +602,6 @@ struct PhoneModelPickerList: View {
         guard pending != nil, pendingEntry != nil else { return dismiss() }
         // Staging wrote nothing; this is the one write (T3 nitro `confirm`).
         guard !busy, let commit = PhoneModelPickerCatalog.commit(pending, stagedEffort: stagedEffort,
-                                                                 stagedLevels: displayedThinking?.levels,
                                                                  in: entries) else { return }
         pressCount += 1
         committing = true
@@ -646,10 +641,16 @@ struct PhoneModelPickerList: View {
         guard let entry = pendingEntry else { return thinking }
         let staged: PhoneModelPickerProjection.Thinking? = switch entry.payload {
         case let .cloud(row): stagedThinking(row)
-        case let .work(row): work?.stagedThinking(row.id)
+        case .work: nil // The current read cannot prove per-model support on the pinned Mac.
         }
         guard let staged else { return nil }
         return .init(model: staged.model, levels: staged.levels, current: stagedEffort ?? staged.current)
+    }
+
+    private var displayedEffortCostsProtons: Bool {
+        guard let pendingEntry else { return showsEffortCost }
+        if case let .cloud(row) = pendingEntry.payload { return row.source == .atum && !row.isSubscription }
+        return false
     }
 
     private var shownLevel: ManagedModelEffort? {
@@ -698,7 +699,7 @@ struct PhoneModelPickerList: View {
     private func reasoningChoices(_ options: PhoneModelPickerProjection.Thinking) -> some View {
         PhoneModelReasoningChoices(design: design, levels: options.levels, current: shownLevel,
                                    description: { level in
-                                       showsEffortCost && [.high, .xhigh, .max].contains(level)
+                                       displayedEffortCostsProtons && [.high, .xhigh, .max].contains(level)
                                            ? copy.text(.effortProtons) : nil
                                    },
                                    choose: { level in
@@ -1227,7 +1228,17 @@ struct PhoneModelPickerList: View {
 
     private func toggleFavorite(_ favoriteID: String) {
         pressCount += 1
-        preferences = preferences.toggling(favoriteID)
+        let next = preferences.toggling(favoriteID)
+        // A manual expansion is relative to the default. Preserve its visible
+        // state when the first or last favorite changes that default.
+        let nextFavorites = Set(next.favorites)
+        for group in groups where expansionOverrides.contains(group.key) {
+            if PhoneModelPickerCatalog.opensByDefault(group, favorites: favorites)
+                != PhoneModelPickerCatalog.opensByDefault(group, favorites: nextFavorites) {
+                expansionOverrides.remove(group.key)
+            }
+        }
+        preferences = next
         preferenceStore.write(preferences, matrixAccountID: matrixAccountID, destinationID: destinationID)
     }
 }

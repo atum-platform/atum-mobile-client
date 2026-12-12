@@ -16,11 +16,7 @@
   - The code: `PhoneModelPickerCatalog.chipName`, `shortName`, `nativeFamilies`, and `ModelShortName`, a Swift port of T3's `modelShortName`.
   - The chip's accessibility label, the UI-test label and the row names keep the full name.
   - A face drawn without its mark (a remembered name, or a warning glyph in the mark's place) keeps the full name.
-- **Options follow the staged model across providers.** A staged Work model now shows the levels the Work selection read advertises (`PhoneModelPickerProjection.stagedWorkThinking`).
-  - A level chosen on it is only staged (`PhoneModelPickerCatalog.levelChoice`).
-  - Save is the one write (`PhoneModelPickerCatalog.commit`): the existing assistant-level `work_selection_set`, now with the staged `effort`.
-  - `chooseWork` matches the row by model, so a level-bearing choice finds its row.
-  - Staged ChatGPT plan, OpenCode Go and own-key models still show no Options. No contract carries their levels (gated).
+- **Staged reasoning.** Atum options use the focused offer, including its Proton note. The current Work read only lists the assistant-wide effort vocabulary. A staged Work pick omits effort until the model and the resolved Mac can prove support. Starring the first favourite in a manually expanded provider keeps the section visible.
 - **Legacy fold, gated.** `PhoneModelPickerCatalog.sections` implements nitro's "Show more" fold:
   - Older models go last.
   - The chosen model and starred models always show.
@@ -67,9 +63,9 @@
 
 - **New unit tests:**
   - `ios/Tests/PhoneModelPickerParityTests.swift` (11 tests): short names (upstream's own table plus Atum cases), the chip name, legacy grouping (fold, chosen and starred always shown, search and Favorites flat, no top-N cut), a provider opening for a favourite, preview-without-write (`levelChoice`) and the single Save write (`commit`).
-  - Two added to `ios/Tests/PhoneWorkSelectionTests.swift`: staged Work reasoning across providers, with the write body checked, and no levels without advertised efforts.
+  - The Work selection regression verifies the exact model-only request despite advertised global efforts.
 - **New UI tests** (compiled by syntax only; see below):
-  - `ios/UITests/PhoneModelPickerParityUITests.swift`: the chip's short name, previewing writing nothing and ✕ discarding, and Save writing a staged Work model at its staged level.
+  - `ios/UITests/PhoneModelPickerParityUITests.swift`: the chip's short name, previewing writing nothing and ✕ discarding, and Save omitting unverified Work effort.
   - `ios/UITests/SingleMicrophoneUITests.swift`: exactly one mic, which records a voice note; no mic without a transport; no dictation mic with a draft.
 - **Updated:**
   - `ComposerAndMenuUITests`: the controls-row order uses the one mic, and the retired mic is asserted gone.
@@ -109,3 +105,4 @@
 - **Neon copy** (list in the audit): a "Legacy" badge key, optional picker-owned "Show more" / "Show less" keys, and the microphone purpose string reworded for voice notes only. After that, remove `NSSpeechRecognitionUsageDescription` and update `tests/test_info_plist_localization.py`.
 - **Search ranking.** Nitro ranks results (`rankModelPickerSearch`, short-name and favourite weighting); iOS keeps T3 mobile's substring match. Not requested; tracked here.
 - **Build and run.** An `xcodebuild build-for-testing` plus the four UI test classes above on the Mac mini or hosted CI before merge.
+- Review correction: the assistant-level list cannot prove effort support on a pinned Mac. Staged Work selections omit effort and carry their exact plan/model. The Proton note follows the staged Atum row and a first favourite keeps an expanded provider visible. All 138 focused package tests passed. Native recheck required for this revision.

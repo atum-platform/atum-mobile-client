@@ -359,8 +359,7 @@ struct PhoneConversationModelPicker: View {
         return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork,
                      planReadReason: PhoneModelPickerProjection.workPlanReadReason(
                          readsWork: true, eligibility: work.value?.eligibilityState),
-                     relayGreyed: PhoneModelPickerProjection.workRelayGreyed(state: work.value),
-                     stagedThinking: { PhoneModelPickerProjection.stagedWorkThinking(work.value, choice: $0) })
+                     relayGreyed: PhoneModelPickerProjection.workRelayGreyed(state: work.value))
     }
 
     private var workForThinking: WorkModelSelectionSnapshot? {
@@ -646,7 +645,6 @@ struct PhoneConversationModelPicker: View {
     /// nothing else. The cloud choice is left as it is.
     private func chooseWork(_ choice: WorkModelSelection) {
         guard let work, savingRowID == nil, savingEffort == nil, workSaving == nil,
-              // A staged Save can carry the level chosen for it; the row is the model.
               let row = work.rows.first(where: { $0.id.matchesModel(choice) }), row.selectable,
               !row.selected else { return }
         let selection = lifetime.beginSelection()

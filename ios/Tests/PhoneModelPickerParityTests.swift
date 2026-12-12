@@ -157,18 +157,15 @@ final class PhoneModelPickerParityTests: XCTestCase {
         let cloud = atum("nhat-thuc")
         let entries = [saved, other, cloud]
         XCTAssertNil(Catalog.pendingAfterPress(saved), "a tap on the saved model stages nothing")
-        XCTAssertNil(Catalog.commit(nil, stagedEffort: .high, stagedLevels: [.low, .high], in: entries),
+        XCTAssertNil(Catalog.commit(nil, stagedEffort: .high, in: entries),
                      "with nothing staged Done only closes")
-        XCTAssertNil(Catalog.commit("gone", stagedEffort: nil, stagedLevels: nil, in: entries))
+        XCTAssertNil(Catalog.commit("gone", stagedEffort: nil, in: entries))
 
         let pending = Catalog.pendingAfterPress(other)
-        let sonnetHigh = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-sonnet-5-5", effort: .high))
-        XCTAssertEqual(Catalog.commit(pending, stagedEffort: .high, stagedLevels: [.low, .medium, .high], in: entries),
-                       .work(sonnetHigh))
-        XCTAssertEqual(Catalog.commit(pending, stagedEffort: .high, stagedLevels: nil, in: entries),
+        XCTAssertEqual(Catalog.commit(pending, stagedEffort: .high, in: entries),
                        .work(try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-sonnet-5-5"))),
                        "a level the staged Options did not list is never written")
-        guard case let .cloud(row, effort)? = Catalog.commit(cloud.key, stagedEffort: .low, stagedLevels: nil,
+        guard case let .cloud(row, effort)? = Catalog.commit(cloud.key, stagedEffort: .low,
                                                              in: entries) else {
             return XCTFail("an Atum row commits through the cloud write")
         }

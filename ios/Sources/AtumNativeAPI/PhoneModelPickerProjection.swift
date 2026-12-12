@@ -785,25 +785,6 @@ public enum PhoneModelPickerProjection {
         return Thinking(model: selection.model, levels: snapshot.efforts, current: selection.effort)
     }
 
-    /// The levels a staged (not yet saved) Work model offers, so the Options
-    /// follow the model in focus across providers, as T3 nitro's do
-    /// (`ModelPicker.tsx:669-677, 727`: the picked model's descriptors, even
-    /// when the applied model is another provider's). Same rules and data as
-    /// `workThinking`: the levels the Work selection read advertises, never
-    /// Antigravity (the pinned Work ACP adapter applies its model only), and
-    /// only a model this account may pick. Starts with no level checked: the
-    /// read carries no per-model default, so Save writes no level unless one
-    /// is chosen. The write stays the existing assistant-level
-    /// `work_selection_set`.
-    public static func stagedWorkThinking(_ state: PhoneModelPickerWorkSelectionState?,
-                                          choice: WorkModelSelection) -> Thinking? {
-        guard let state, let snapshot = state.readySnapshot,
-              choice.plan != .antigravity,
-              snapshot.efforts.count > 1,
-              state.eligibility.allows(choice) else { return nil }
-        return Thinking(model: choice.model, levels: snapshot.efforts, current: nil)
-    }
-
     /// Show recognized levels the model can accept. A single option remains
     /// actionable when a future effort is currently selected.
     public static func thinking(_ snapshot: ManagedModelSnapshot) -> Thinking? {
