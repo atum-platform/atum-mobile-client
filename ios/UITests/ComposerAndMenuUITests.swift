@@ -293,7 +293,10 @@ final class ComposerUITests: WS3UITestCase {
         XCTAssertTrue(send.waitForExistence(timeout: Self.waitSeconds), "Send is drawn for an empty draft")
         XCTAssertFalse(send.isEnabled, "Send is disabled for an empty draft")
         XCTAssertEqual(send.label, "Gửi")
-        XCTAssertLessThan(mic.frame.maxX, send.frame.minX, "the mic is left of the send circle")
+        // Two 36 pt circles with 8 pt spacing expand to adjacent 44 pt hit targets.
+        XCTAssertGreaterThanOrEqual(mic.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(send.frame.width, 44)
+        XCTAssertLessThanOrEqual(mic.frame.maxX, send.frame.minX, "the mic and send targets must not overlap")
         let rowHeight = send.frame.height
 
         field(app).tap()

@@ -112,3 +112,5 @@
 The clean simulator build at cf78d49f compiled. Eight of nine tests passed including all three single microphone and three R16L7 tests. The failed Work save case recorded Sonnet and Opus marked Unavailable after loading, despite a successful element lookup and a tap at (175, 585). No Save was reached. The run also logged an event loop idle timeout. The reason eligibility degraded remains unconfirmed.
 
 Both Sonnet tests now require an enabled, hittable row before the single tap and stop before Save unless the selection is confirmed. A failure records a screenshot and bounded hierarchy for the specific stage. No changes to product eligibility, timeout budgets or fixture grants. Swift parse and diff checks passed. Rerun the two staging tests on the simulator.
+
+The native composer check reported both target edges at x=346. The 36 pt circles have an 8 pt visual gap, with both hit regions extending 4 pt into that gap. Assert at least 44 pt width and no overlap, allowing the shared boundary. The people/group case passed. Parse checked, agent case needs native rerun.
