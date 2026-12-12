@@ -189,3 +189,19 @@ The focused Swift package run passed 19 tests with
 `swift test --package-path ios -j 2 --filter 'AppPanelPagesTests|LookPackTests|SidePanelCopyTests'`.
 That run covers policy, decoding and copy. The app target and the updated
 `AppSidePanelUITests` geometry checks require Xcode with an iPhone destination.
+
+UI fix (13 Dec, runs 49004956609 and 48958981906): `testAppPanelReadFailureOffersRetry`
+failed at "Retry did not read the pages again" on this branch only. The grouped-pages
+restructure had moved `.task(id: attempt)` from the old `VStack` onto the `@ViewBuilder`
+switch itself. The section is a row of the info sheet's `List`, and a List turns each
+branch of that switch into its own row, so every loading↔unavailable↔pages flip inserted
+a new row whose `.task` started again. After Retry the panel read twice (Retry, then the
+failed state's new row), so the probe never settled on exactly two reads. A successful
+read also read the manifest twice and offered the default page twice. Fix: the switch is
+wrapped in one `VStack(spacing: 0)` again and the task hangs off that stable container,
+so it re-runs only when `attempt` changes. The layout is unchanged because each branch is
+the stack's only child. The test is unchanged. Verified with a macOS SwiftUI probe built
+with `swiftc` that holds both shapes in a `List`. The switch-anchored task read 2 times
+before Retry and 4 by the end. The stack-anchored task read 1, then 2. The plain-stack
+controls read 1, then 2. The iPhone UI test could not run on this Mac (no simulator
+runtime, about 4 GiB free disk), so hosted UI CI is the verdict.

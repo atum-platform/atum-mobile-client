@@ -131,7 +131,11 @@ struct AppPanelPagesSection: View {
     var body: some View {
         let _ = revision
         let state = actions.current(readFailed)
-        content(state)
+        // One stable container: inside the panel's List each branch of
+        // `content` is its own row, so `.task` on the switch itself would
+        // restart on every state change (a read per loading/failed flip, so
+        // Retry read twice). Anchored here it re-runs only when `attempt` does.
+        VStack(spacing: 0) { content(state) }
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(design.text(AppPanelCopy.openIn, arguments: [.text(appName)]))
