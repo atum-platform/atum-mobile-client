@@ -1558,25 +1558,15 @@ struct AccountHandleEditor: View {
     @State private var busy = false
     @State private var saved = false
     @State private var notice: AccountHandleNotice?
-    @State private var confirming: Change?
-    /// A change whose answer was lost: resent exactly as it was (same
-    /// request ID and body) so the platform replays it, never changes twice.
-    @State private var unanswered: Change?
+    @State private var confirming: AccountHandleChange?
     @Environment(\.colorScheme) private var scheme
 
-    private enum Change: Equatable {
-        case claim(PersonAliasClaimRequest)
-        case rename(PersonAliasRenameRequest)
-
-        var handle: NativeHandle {
-            switch self {
-            case let .claim(request): request.handle
-            case let .rename(request): request.handle
-            }
-        }
-
-        var isRename: Bool { if case .rename = self { true } else { false } }
-    }
+    /// A confirmed change whose answer was lost, kept by the model (on disk,
+    /// per account) so it survives this editor, the sheet and a relaunch. It
+    /// is resent exactly as it was (same request ID and body) only by Retry.
+    private var unanswered: AccountHandleChange? { actions.pending }
+    /// This editor or another one (a reopened sheet) is waiting on a change.
+    private var working: Bool { busy || actions.sending }
 
     private var kit: AtumKit { design.kit }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -1595,7 +1585,8 @@ struct AccountHandleEditor: View {
         return renameAvailableAt > Date()
     }
     private var canSave: Bool {
-        loaded && !busy && !offline && editing && available && !unchanged && unanswered == nil && !renameWaiting
+        loaded && !working && !offline && editing && available && !unchanged && unanswered == nil
+            && !renameWaiting && !actions.ledgerUnavailable
     }
     private var shownValue: String? {
         if loaded { return current.map { "@" + $0.rawValue } }
@@ -1684,7 +1675,7 @@ struct AccountHandleEditor: View {
         Button(loaded && current == nil ? copy.text("choose") : copy.text("change")) { startEditing() }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(!loaded || readFailed || offline || busy || unanswered != nil)
+            .disabled(!loaded || readFailed || offline || working || unanswered != nil)
             .accessibilityIdentifier("account.settings.account.handle.edit")
     }
 
@@ -1703,7 +1694,7 @@ struct AccountHandleEditor: View {
                     .keyboardType(.asciiCapable)
                     .submitLabel(.done)
                     .onSubmit(ask)
-                    .disabled(busy)
+                    .disabled(working)
                     .accessibilityLabel(copy.text("title"))
                     .accessibilityIdentifier("account.settings.account.handle.field")
             }
@@ -1715,7 +1706,7 @@ struct AccountHandleEditor: View {
             HStack(spacing: kit.space(.s3)) {
                 Spacer(minLength: 0)
                 Button(copy.text("cancel")) { stopEditing() }
-                    .disabled(busy)
+                    .disabled(working)
                     .accessibilityIdentifier("account.settings.account.handle.cancel")
                 Button(copy.text("save")) { ask() }
                     .buttonStyle(.borderedProminent)
@@ -1773,9 +1764,9 @@ struct AccountHandleEditor: View {
                 .foregroundStyle(atum.color(.danger, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: kit.space(.s2))
-            Button(copy.text("refresh")) { Task { await load(force: true) } }
+            Button(copy.text("refresh")) { Task { await refresh() } }
                 .font(.footnote.weight(.semibold))
-                .disabled(busy)
+                .disabled(working)
                 .accessibilityIdentifier("account.settings.account.handle.refresh")
         }
         .padding(.horizontal, kit.space(.s4))
@@ -1809,9 +1800,9 @@ struct AccountHandleEditor: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: kit.space(.s2))
-            Button(copy.text("retry")) { if let unanswered { send(unanswered) } }
+            Button(copy.text("retry")) { if let unanswered { send(unanswered, resending: true) } }
                 .font(.footnote.weight(.semibold))
-                .disabled(offline || busy)
+                .disabled(offline || working)
                 .accessibilityIdentifier("account.settings.account.handle.retry")
         }
         .padding(.horizontal, kit.space(.s4))
@@ -1831,7 +1822,7 @@ struct AccountHandleEditor: View {
 
     /// Before a rename: the old handle is kept for the person for 30 days and
     /// the next change is possible after 30 days (consumer rules).
-    private func confirmText(_ change: Change) -> String {
+    private func confirmText(_ change: AccountHandleChange) -> String {
         switch change {
         case let .claim(request):
             return copy.text("claimTextSelf", [.text(request.handle.rawValue)])
@@ -1858,22 +1849,35 @@ struct AccountHandleEditor: View {
 
     /// The strict `current` read: a handle or none. A failed read is never
     /// "no handle"; it leaves Change off and offers Refresh.
+    /// Reads run on the model's lane after any change still out (from this
+    /// editor or one closed since), so they never show the handle from before
+    /// it. A kept change the directory already shows is cleared there.
     @MainActor private func load(force: Bool = false) async {
         guard !loaded || force else { return }
+        // The kept change from an earlier editor or launch: shown with Retry,
+        // never sent by itself.
+        actions.restore()
         do {
-            switch try await actions.current() {
-            case .none: current = nil
-            case let .assigned(handle, _): current = handle
-            }
+            current = try await actions.current()
             readFailed = false
             if force { notice = nil }
-            // The directory already shows the change a lost answer was for.
-            if let unanswered, unanswered.handle == current { self.unanswered = nil }
         } catch {
             readFailed = true
             notice = AccountHandleNotice.after(error, renaming: false, now: Date())
         }
         loaded = true
+    }
+
+    /// Refresh: read `current` again and, when the advisory check for what
+    /// is typed failed, ask about that same handle again (the check task's
+    /// identity would not change by itself). A spent budget still waits.
+    @MainActor private func refresh() async {
+        await load(force: true)
+        if AccountHandleRefresh.rechecks(editing: editing, typed: full, checkedHandle: checked?.handle,
+                                         checkFailed: checked?.failed == true) {
+            checked = nil
+            checkRound += 1
+        }
     }
 
     /// One advisory check once typing pauses, only for a well-formed handle
@@ -1913,30 +1917,36 @@ struct AccountHandleEditor: View {
         }
     }
 
-    private func send(_ change: Change) {
+    /// Sends a confirmed change through the model, which keeps it on disk
+    /// first and clears it once its answer is known. The editor may close
+    /// meanwhile; the change still finishes, in order.
+    private func send(_ change: AccountHandleChange, resending: Bool = false) {
         confirming = nil
-        guard !busy else { return }
+        guard !working else { return }
         busy = true
         notice = nil
         Task { @MainActor in
             defer { busy = false }
             do {
-                let assignment: AgentAliasAssignment
-                switch change {
-                case let .claim(request): assignment = try await actions.claim(request)
-                case let .rename(request): assignment = try await actions.rename(request)
+                if resending {
+                    current = try await actions.retry()
+                } else {
+                    current = try await actions.change(change)
                 }
-                unanswered = nil
-                current = assignment.handle
+                loaded = true
+                readFailed = false
                 saved = true
                 stopEditing()
             } catch {
-                // A lost answer keeps the change to resend as it was; a
-                // refusal is the platform's answer and clears it.
-                unanswered = AccountHandleNotice.leavesChangeUnanswered(error) ? change : nil
                 let shown = AccountHandleNotice.after(error, renaming: change.isRename, now: Date())
                 notice = shown
                 if case let .tooSoon(date) = shown { renameAvailableAt = date }
+                // Answered, but the handle it left could not be read (a
+                // replay's follow-up `current` failed): Change waits for Refresh.
+                if actions.pending == nil, !(error is AccountHandleChangeFailure),
+                   AccountHandleNotice.leavesChangeUnanswered(error) {
+                    readFailed = true
+                }
                 // Taken since the check, or the handle changed elsewhere:
                 // read `current` again so the next change starts from it.
                 if AgentAliasRefusal.from(error) == .conflict {

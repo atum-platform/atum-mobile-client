@@ -66,7 +66,61 @@ request ID (a lowercase UUID) and the same body, so the platform replays it.
 While it is pending, no other change can start. A later `current` read that
 already shows the target handle clears it. A failed `current` read is never
 treated as "no handle". Change stays off and Refresh is offered. Mapping:
-`AccountHandleNotice` in `ios/App/Account/AccountModels.swift`.
+`AccountHandleNotice` in `ios/App/Account/AccountHandleChanges.swift`.
+
+Refresh after a failed availability check also asks `check` again for the same
+typed handle (`AccountHandleRefresh.rechecks`). Without it the check task,
+keyed by the typed text, would not run again, and Save would stay off. A spent
+check budget still waits for its `Retry-After`.
+
+## Kept change, order and replay (`AccountHandleChanges`)
+
+The editor holds no change state of its own. `LiveAppModel.handleChanges`
+(`ios/App/Account/AccountHandleChanges.swift`) outlives every editor, sheet and
+navigation, and does the following per account:
+
+- **Kept before dispatch.** On confirm, the change is written to
+  `Application Support/HandleChanges/<sha256(Matrix ID)>.json`
+  (`AccountHandleChangeStore`, modelled on `LiveListingHireStore`). The write
+  is atomic and file-protected and holds only the kind, the handle(s) and the
+  request UUID. Only then is the change queued. If the file cannot be written
+  or read, the change is refused (`storageUnavailable`) and nothing is sent.
+  Reading never creates a file.
+- **Resent only by Retry.** After a relaunch or a reopened sheet, the editor
+  restores the kept change and shows "Check earlier change" with **Retry**.
+  Nothing resends by itself. Retry sends the stored UUID and body unchanged.
+- **Cleared on a definitive outcome.** A success, any refusal, or a `current`
+  that already shows the target clears the file. This clears only the request
+  it observed. A lost answer or a dispatch fence keeps it. Sign-out keeps it,
+  because the answer is still owed to that account. Account deletion removes
+  it (`LiveAppModel.signOut(deletingAccount:)` → `forgetAccount`).
+- **One lane.** Every `current` read, claim and rename for the account runs on
+  one serial lane (`AccountWriteLane`), whichever editor asked. A read from a
+  reopened editor waits for a rename still on the wire, so its answer is
+  published after the rename's, and an older answer never lands over a newer
+  one.
+- **Replay reads fresh.** When the answer carries `replayed: true`, the lane
+  reads `current` again and publishes that instead of the historical answer.
+  If that read fails, the change still counts as answered and is cleared.
+  Change then waits for Refresh.
+- **Account fence.** `isCurrent` is checked when the change is kept, at
+  dispatch, after the answer and after the follow-up read. A change that
+  reaches dispatch after an account switch is not sent and stays kept for its
+  own account.
+
+`VerifiedHandleStore` adds `ownChangeStarted(for:)` and `ownChangeEnded(for:)`.
+While a claim or rename is out, no background own read starts or publishes.
+A read in flight when the change began is retired, even if the change ends
+without an adopted answer. `bind(owner:)` drops an open change, so it never
+holds back another account.
+
+## Profile photo order
+
+`LiveAppModel.saveProfilePhoto` now runs each account's photo writes one after
+another on `profilePhotoLane`, across editors and reopened sheets. A slow
+upload finishes before a later removal or upload starts, so it can never land
+after the later write and undo it. A write still queued when the account
+changes is dropped before it reaches the SDK.
 
 ## Account scoping
 
@@ -87,8 +141,11 @@ The lane changed these files: `AccountSettingsDetail.swift` (handle row and
 `AccountHandleNotice`), the wiring in `LiveAppModel.swift` and `AppRoot.swift`,
 the person request types and overloads in `AtumNativeAPI`, `PersonHandleRules`
 in `AtumChat`, and tests. Left alone on purpose: `AccountProfileHeader.swift`
-(avatar lane), `project.pbxproj` and `project.yml` (no new App or AppTests
-files, so no project change is needed), and #185's capture and auth changes.
+(avatar lane), `project.yml`, and #185's capture and auth changes. The
+review-fix pass adds `App/Account/AccountHandleChanges.swift` and
+`AppTests/AccountHandleChangesTests.swift` to `project.pbxproj` by hand (four
+lines each, next to `AccountModels.swift` and `AccountProfileEditorTests.swift`).
+It does not regenerate the project with XcodeGen.
 
 **Integration with #185** (`fix/ios-held-recovery-check`). #185 edits
 `LiveAppModel.swift` (around lines 239, 7068, 8943–9161, 10297–11603) and the
@@ -121,7 +178,19 @@ swift test --package-path ios --filter \
 -only-testing:AtumMobileTests/S6PresentationTests/testHandleNoticeSeparatesTheRenameCooldownFromRateAndClosed
 -only-testing:AtumMobileTests/S6PresentationTests/testHandleChangeIsKeptOnlyWhenItsAnswerIsUnknown
 -only-testing:AtumMobileTests/S6PresentationTests/testASpentCheckBudgetPausesChecksForItsWait
+-only-testing:AtumMobileTests/AccountHandleChangesTests
 ```
+
+Review-fix pass (same day): the package's `VerifiedHandleStoreTests` (23,
+including `testOwnReadOverlappingAChangeNeverPublishes`,
+`testOwnReadStartedBeforeAnUnansweredChangeIsRetired` and
+`testAnOpenChangeDoesNotCrossAccounts`) all passed. So did
+`AccountHandleChangesTests` (11), three runs in a row. Both ran as `xctest`
+bundles built with `swiftc` against standalone `AtumChat` and `AtumNativeAPI`
+static libraries in a scratch directory, not through SwiftPM or Xcode. The app
+file `AccountHandleChanges.swift` compiled in Swift 6 language mode. The
+editor, `AccountModels.swift` and the `LiveAppModel` wiring were only
+parse-checked, so the coordinator's app build is the first full typecheck.
 
 The app build must also compile `AccountHandleEditor`. It and the
 `LiveAppModel` wiring have only been parse-checked here. Possible follow-up:
