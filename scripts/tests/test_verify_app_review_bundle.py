@@ -44,7 +44,9 @@ def build_fixture(root):
     app = bundle / APP
     write(app / "Info.plist", plistlib.dumps({"CFBundleExecutable": "AtumMobile",
                                               "CFBundleShortVersionString": "1.0.12",
-                                              "CFBundleVersion": "1"}))
+                                              "CFBundleVersion": "1",
+                                              **{key: "Atum asks only when you ask."
+                                                 for key in VERIFIER["APPLE_PURPOSE_KEYS"]}}))
     for bundle_rel, name in VERIFIER["OUR_EXECUTABLE_BUNDLES"]:
         if bundle_rel != APP:
             write(bundle / bundle_rel / "Info.plist", plistlib.dumps({"CFBundleExecutable": name}))
@@ -203,6 +205,20 @@ class VerifyAppReviewBundleTests(unittest.TestCase):
         reviewed = [(FRAMEWORK_BINARY, "payout"), (FRAMEWORK_BINARY, "seller_payout")]
         report = self.verify(root, app, repo, baseline_for(app, framework_hard=reviewed))
         self.assertTrue(report["pass"], report["failures"])
+
+    def test_missing_apple_purpose_string_fails(self):
+        root, _, app, repo = self.fixture()
+        plist = plistlib.loads((app / "Info.plist").read_bytes())
+        plist["NSContactsUsageDescription"] = " "
+        del plist["NSRemindersFullAccessUsageDescription"]
+        write(app / "Info.plist", plistlib.dumps(plist))
+        report = self.verify(root, app, repo, baseline_for(app))
+        self.assertFalse(report["pass"])
+        self.assertIn("Info.plist purpose string missing or empty: NSContactsUsageDescription", report["failures"])
+        self.assertIn("Info.plist purpose string missing or empty: NSRemindersFullAccessUsageDescription",
+                      report["failures"])
+        self.assertNotIn("Info.plist purpose string missing or empty: NSCalendarsFullAccessUsageDescription",
+                         report["failures"])
 
     def test_unestablished_baseline_fails(self):
         root, _, app, repo = self.fixture()

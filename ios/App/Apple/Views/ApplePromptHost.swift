@@ -1,0 +1,106 @@
+import AtumChat
+import SwiftUI
+
+// REQ-APPLE-INTEGRATIONS-01 Wave 3 (S4u): where an assistant chat shows the
+// engine's prompts (`ApplePromptQueue.active`, one at a time). The consent
+// card takes a place in the composer's stack, next to the other cards; the
+// disclosure, the exact-preview confirm and the contact picker are sheets.
+// Every answer goes through `ApplePromptPresenter.answer`, so the screen
+// knows which prompts the person answered and which ran out.
+//
+// Nothing here exists unless `\.atumAppleSources` is set, which `AppRoot`
+// does only while `AppleSourcesFeatureFlag` is on.
+
+/// The in-chat slot: the calm notice line, then the consent card while a
+/// consent prompt is active.
+struct ApplePromptCardSlot: View {
+    let design: LiveDesign
+    let engine: AppleSourcesEngine
+    let presenter: ApplePromptPresenter
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let notice = presenter.notice {
+                AppleAddedBanner(design: design, notice: notice)
+                    .task(id: notice) {
+                        do { try await Task.sleep(for: AppleAddedBanner.visibleFor) } catch { return }
+                        if presenter.notice == notice { presenter.clearNotice() }
+                    }
+            }
+            if case let .consent(id, _, source, _)? = engine.prompts.active {
+                AppleContextCard(design: design, source: source,
+                                 allow: { presenter.disclosurePromptID = id },
+                                 notNow: { presenter.answer(engine.prompts, id: id, .notNow) })
+                    .id(id)
+            }
+        }
+    }
+}
+
+/// The sheets for the active prompt and the presenter's bookkeeping.
+struct ApplePromptSheets: ViewModifier {
+    let design: LiveDesign
+    let engine: AppleSourcesEngine?
+    let presenter: ApplePromptPresenter
+
+    func body(content: Content) -> some View {
+        if let engine {
+            content
+                .atumSheet(item: Binding(
+                    get: { ApplePromptSheetPolicy.sheet(for: engine.prompts.active,
+                                                        disclosurePromptID: presenter.disclosurePromptID) },
+                    set: { if $0 == nil { presenter.sheetDismissed(engine.prompts) } }
+                )) { prompt in
+                    sheet(prompt, engine: engine)
+                        .onAppear { presenter.sheetPromptID = prompt.id }
+                }
+                .onChange(of: engine.prompts.active?.id, initial: true) { _, _ in
+                    presenter.observe(active: engine.prompts.active)
+                }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private func sheet(_ prompt: ApplePrompt, engine: AppleSourcesEngine) -> some View {
+        let queue = engine.prompts
+        switch prompt {
+        case let .consent(id, _, source, _):
+            AppleConsentSheet(design: design, source: source,
+                              allow: { presenter.answer(queue, id: id, .allowed) },
+                              notNow: { declinedAIConsent in
+                                  // Declining the AI prerequisite is not a "Not
+                                  // now" for this source: no 30-day quiet period.
+                                  presenter.answer(queue, id: id, declinedAIConsent ? .dismissed : .notNow)
+                              })
+        case let .confirm(id, _, preview):
+            AppleConfirmSheet(design: design, preview: preview,
+                              save: { presenter.answer(queue, id: id, .confirmed) },
+                              cancel: { presenter.answer(queue, id: id, .dismissed) })
+        case let .pickContact(id, _, query, candidates):
+            AppleContactPickSheet(design: design, query: query, candidates: candidates,
+                                  isLimited: engine.state.authorizations[.contacts] == .limited,
+                                  pick: { contactID, valueID in
+                                      presenter.answer(queue, id: id, .picked(contactID: contactID, valueID: valueID))
+                                  },
+                                  noneOfThese: { presenter.answer(queue, id: id, .dismissed) })
+        }
+    }
+}
+
+/// Which active prompt is a sheet right now.
+enum ApplePromptSheetPolicy {
+    static func sheet(for active: ApplePrompt?, disclosurePromptID: UUID?) -> ApplePrompt? {
+        switch active {
+        case .confirm?, .pickContact?: active
+        case let .consent(id, _, _, _)?: id == disclosurePromptID ? active : nil
+        case nil: nil
+        }
+    }
+
+    /// Whether the chat is covered (B13: nothing is marked read meanwhile).
+    static func covers(_ active: ApplePrompt?, disclosurePromptID: UUID?) -> Bool {
+        sheet(for: active, disclosurePromptID: disclosurePromptID) != nil
+    }
+}

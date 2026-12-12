@@ -81,6 +81,11 @@ WATCH = ["recipient", "wallet", "checkout", "reward", "withdraw", "seller", "coi
          "payos.vn", "vietqr.io", "vietqr.net", "stripe.com", "stripe.network", "paypal.com", "paypal.me",
          "paddle.com", "lemonsqueezy.com", "momo.vn", "zalopay.vn", "vnpay.vn", "vnpayment.vn"]
 PAYMENT_HOSTS = WATCH[7:]
+# REQ-APPLE-INTEGRATIONS-01 Wave 3 (audit F4 §3.3, plan §7.2 P1-5): the app
+# links EventKit and Contacts, so App Review needs these purpose strings in
+# the shipped Info.plist even while the feature is off.
+APPLE_PURPOSE_KEYS = ("NSCalendarsFullAccessUsageDescription", "NSRemindersFullAccessUsageDescription",
+                      "NSContactsUsageDescription")
 PLIST_SUFFIXES = {".plist", ".strings", ".stringsdict", ".loctable"}
 MACHO_MAGIC = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
                b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
@@ -270,6 +275,14 @@ def catalog_proof(app, repo):
     return failures
 
 
+def purpose_strings(app):
+    """Failures for an Apple purpose string missing or empty in the app's Info.plist."""
+    with (app / "Info.plist").open("rb") as handle:
+        plist = plistlib.load(handle)
+    return [f"Info.plist purpose string missing or empty: {key}" for key in APPLE_PURPOSE_KEYS
+            if not isinstance(plist.get(key), str) or not plist[key].strip()]
+
+
 def info(app):
     with (app / "Info.plist").open("rb") as handle:
         plist = plistlib.load(handle)
@@ -310,6 +323,8 @@ def main():
         failures += [f"third-party hard-banned '{h['term']}' in {h['file']} (not in the reviewed baseline)"
                      for h in framework_hard if (h["file"], h["term"]) not in allowed_framework]
         failures += catalog_proof(app, args.repo.resolve())
+        purpose = purpose_strings(app)
+        failures += purpose
         version, build = info(app)
     digest = hashlib.sha256(args.bundle.read_bytes()).hexdigest() if args.bundle.is_file() else None
     report = {"bundle": args.bundle.name, "sha256": digest, "version": version, "build": build,
@@ -320,6 +335,7 @@ def main():
     print(f"{args.bundle.name}  version {version} ({build})  sha256 {digest or '-'}")
     print(f"{'check':<44} result")
     print(f"{'expected bundles (6)':<44} {'PASS' if not missing else 'FAIL ' + ', '.join(missing)}")
+    print(f"{'Apple purpose strings (3)':<44} {'PASS' if not purpose else 'FAIL'}")
     ours = [h for h in hard if h["area"] == "ours"]
     print(f"{'hard-banned terms, our code and resources':<44} {len(ours)}")
     print(f"{'hard-banned terms, third-party frameworks':<44} {len(framework_hard)}")

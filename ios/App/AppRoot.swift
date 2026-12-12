@@ -941,6 +941,9 @@ struct AppRoot: View {
             .environment(\.atumAIProviderConsentAllowed,
                          AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent))
             .environment(\.atumAllowAIProviderConsent, { model.setAIProviderConsent(.allowed) })
+            // REQ-APPLE-INTEGRATIONS-01 Wave 3: the Apple rows, card and sheets
+            // exist only while `AppleSourcesFeatureFlag` is on (never in Release).
+            .environment(\.atumAppleSources, model.appleSources.isFeatureEnabled ? model.appleSources : nil)
             // Never nil while signed in: before delivery attaches it reads the
             // owner's recordings from this iPhone, or says they are locked.
             .environment(\.voiceCaptureSettings, model.voiceCaptureHistory)
