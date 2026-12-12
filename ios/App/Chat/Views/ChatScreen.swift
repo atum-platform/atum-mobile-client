@@ -187,9 +187,12 @@ struct ChatScreen: View {
         // W4-AH2: on a ground the chat column (not the bar) takes its tone.
         let look = lookContext?.shown(LookAppearance(scheme))
         let columnScheme = look?.ground.map { $0.tone.colorScheme } ?? scheme
+        // The root's ink (`withRootEnvironment`): what the column and the bar
+        // keep without a ground; on one they take its ink (`LookGroundInk`).
+        let rootInk = design.color("ink", scheme: scheme)
         TranscriptView(store: store, chrome: chrome, covered: covered, search: search,
                        availability: transcriptAvailability)
-            .modifier(ChatLookScope(look: look))
+            .modifier(ChatLookScope(look: look, ink: rootInk))
             .overlay {
                 Group {
                 if store.isEmptyChat {
@@ -215,7 +218,7 @@ struct ChatScreen: View {
                     }
                 }
                 }
-                .modifier(ChatLookScope(look: look))
+                .modifier(ChatLookScope(look: look, ink: rootInk))
             }
             .safeAreaBar(edge: .bottom) {
                 GlassEffectContainer(spacing: 12) {
@@ -251,7 +254,7 @@ struct ChatScreen: View {
                         }
                     }
                 }
-                .modifier(ChatLookScope(look: look))
+                .modifier(ChatLookScope(look: look, ink: rootInk))
             }
             .background {
                 ChatLookBackdrop(design: design, look: look, materialize: lookActions?.materialize,
@@ -349,6 +352,9 @@ struct ChatScreen: View {
                     }
                 }
             }
+            // On a look's ground the bar's glass, title and controls take the
+            // ground's tone and ink, in either appearance (`ChatLookBar`).
+            .modifier(ChatLookBar(look: look, ink: rootInk))
             .toolbarVisibility(.hidden, for: .tabBar)
             // A company channel or conversation is Team Space: its faces are squircles (owner, 2026-12-01).
             .environment(\.atumAvatarSurface,

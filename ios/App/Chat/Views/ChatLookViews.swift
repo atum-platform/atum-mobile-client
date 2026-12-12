@@ -327,17 +327,53 @@ struct ChatLookSync: ViewModifier {
 /// The chat column on a ground takes the Kit theme of the ground's tone
 /// (desktop `app.tsx`: `ak-dark`/`ak-light` on `[data-atum-chat]`), so dates,
 /// names, notices and the composer's glass read on it. The bar is not inside.
+///
+/// The root's foreground and tint are concrete colours of the window's
+/// appearance (near white in Dark Mode), so on a ground they are replaced by
+/// the ground's ink (`LookGroundInk`): text and links that inherit them read
+/// on the ground in either appearance. `ink` is what the chat uses without
+/// a ground (the root's own); passing it keeps the modifier unbranched, so
+/// choosing or clearing a background never rebuilds the transcript.
 struct ChatLookScope: ViewModifier {
     let look: ResolvedConversationLook?
+    let ink: Color
 
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
+        let shown = look.flatMap(LookGroundInk.resolve).map { Color(lookHex: $0) } ?? ink
         content
             .environment(\.colorScheme, look?.ground.map { $0.tone.colorScheme } ?? scheme)
+            .foregroundStyle(shown)
+            .tint(shown)
             .environment(\.chatBubbleLook, ChatBubbleLook(look?.bubbles))
             .environment(\.chatSendAccent, LookAccentFill(accentHex: look?.accent))
             .environment(\.chatLook, look)
+    }
+}
+
+/// The chat's navigation bar on a look's ground. The ground runs under the
+/// Liquid Glass bar (`ChatLookBackdrop`), so the bar's glass takes the
+/// ground's tone, and the title, its subtitle and the bar's controls take
+/// the ground's ink (`LookGroundInk`) instead of the window's. Applied
+/// outside `.toolbar` so the bar's items inherit it, and before the chat's
+/// panel and sheets are attached, so those keep the window's appearance.
+/// Off a look it re-applies the root's values, unbranched (see
+/// `ChatLookScope`).
+struct ChatLookBar: ViewModifier {
+    let look: ResolvedConversationLook?
+    let ink: Color
+
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let tone = look?.ground?.tone.colorScheme
+        let shown = look.flatMap(LookGroundInk.resolve).map { Color(lookHex: $0) } ?? ink
+        content
+            .toolbarColorScheme(tone, for: .navigationBar)
+            .environment(\.colorScheme, tone ?? scheme)
+            .foregroundStyle(shown)
+            .tint(shown)
     }
 }
 
