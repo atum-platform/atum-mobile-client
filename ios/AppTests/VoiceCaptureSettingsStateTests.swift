@@ -1,6 +1,7 @@
 import AtumChat
 import AtumNativeAPI
 import AtumVoiceNote
+import CryptoKit
 @testable import AtumMobile
 import XCTest
 
@@ -94,7 +95,7 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
                 return next
             },
             allowMicrophone: {},
-            allowRouting: {},
+            allowRouting: { _ in nil },
             createRoom: {
                 roomState = .unavailable
                 throw CaptureIntakeClient.Failure(status: 404, code: "capture_unavailable")
@@ -120,7 +121,7 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         let model = VoiceCaptureSettingsModel(state: initial, operations: .init(
             refresh: { initial },
             allowMicrophone: {},
-            allowRouting: {},
+            allowRouting: { _ in nil },
             createRoom: {
                 throw CaptureIntakeClient.Failure(status: 500, code: "server_error")
             },
@@ -145,7 +146,7 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         let model = VoiceCaptureSettingsModel(state: initial, operations: .init(
             refresh: { initial },
             allowMicrophone: {},
-            allowRouting: {},
+            allowRouting: { _ in nil },
             createRoom: {
                 throw CaptureIntakeClient.Failure(status: 404, code: "not_found")
             },
@@ -257,15 +258,17 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         let model = VoiceCaptureSettingsModel(state: current, operations: .init(
             refresh: { current },
             allowMicrophone: {},
-            allowRouting: {},
+            allowRouting: { _ in nil },
             createRoom: {},
             cancel: { _ in .cancelled },
             decide: { _, _ in },
             setAliases: { _, _ in },
             retryNow: {},
-            allowHeldTranscription: { id in
+            allowHeldTranscription: { id, confirming in
+                guard confirming == .groq else { return .groq }
                 allowedHeld.append(id)
                 current.held.removeAll { $0.id == id }
+                return nil
             },
             deleteHeld: { _ in },
             openChat: { opened += 1 },
@@ -274,9 +277,147 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         model.openChat()
         XCTAssertEqual(opened, 1)
         await model.allowHeldTranscription(heldID)
+        XCTAssertEqual(allowedHeld, [], "the first tap only names the provider")
+        XCTAssertEqual(model.heldTranscription[heldID], .groq)
+        await model.confirmHeldTranscription(heldID, provider: .groq)
         XCTAssertEqual(allowedHeld, [heldID])
         XCTAssertTrue(model.state.held.isEmpty)
+        XCTAssertNil(model.heldTranscription[heldID])
         XCTAssertFalse(model.lastActionFailed)
+    }
+
+    // MARK: REQ-CAPTURE-DELIVERY-01: deliberate provider consent, honest Try now
+
+    /// Setup and held rows name the exact provider before anything is
+    /// granted; a confirmation for a provider the page is not showing does
+    /// nothing; a server switch between the steps shows the new provider;
+    /// Not now and `.unavailable` grant nothing and keep the recording.
+    func testTranscriptionConsentIsDisclosedThenConfirmedForThatExactProvider() async {
+        let held = UUID()
+        let other = UUID()
+        var server: VoiceNoteProvider? = .openrouter
+        var granted: [VoiceNoteProvider] = []
+        var heldGranted: [(UUID, VoiceNoteProvider)] = []
+        var current = VoiceCaptureSettingsState(
+            microphone: .allowed, routingConsent: false, room: .ready,
+            agents: [.init(userID: "@raymond:test", name: "Raymond", aliases: [])],
+            held: [.init(id: held, reason: .transcriptionConsentRequired, file: nil, targetAssistantUserID: "@raymond:test"),
+                   .init(id: other, reason: .roomChanged, file: nil, targetAssistantUserID: "@raymond:test")]
+        )
+        // The live contract: nil checks only; a confirmation grants only the
+        // provider the server still advertises, else returns the new one.
+        func consent(_ confirming: VoiceNoteProvider?) throws -> VoiceNoteProvider? {
+            guard let server else { throw VoiceNoteMatrixError.unavailable }
+            guard let confirming, confirming == server else { return server }
+            granted.append(confirming)
+            return nil
+        }
+        let model = VoiceCaptureSettingsModel(state: current, operations: .init(
+            refresh: { current },
+            allowMicrophone: {},
+            allowRouting: { confirming in
+                let next = try consent(confirming)
+                if next == nil { current.routingConsent = true }
+                return next
+            },
+            createRoom: {},
+            cancel: { _ in .cancelled },
+            decide: { _, _ in },
+            setAliases: { _, _ in },
+            retryNow: {},
+            allowHeldTranscription: { id, confirming in
+                let next = try consent(confirming)
+                if next == nil, let confirming {
+                    heldGranted.append((id, confirming))
+                    current.held.removeAll { $0.id == id && $0.reason == .transcriptionConsentRequired }
+                }
+                return next
+            },
+            deleteHeld: { _ in },
+            openChat: {},
+            openSystemSettings: {}
+        ))
+
+        // Step 1 names OpenRouter and grants nothing.
+        await model.allowRouting()
+        XCTAssertEqual(model.routingDisclosure, .openrouter)
+        XCTAssertEqual(granted, [])
+        XCTAssertFalse(model.state.routingConsent)
+        // A confirmation of a provider the page is not showing is ignored.
+        await model.confirmRouting(.local)
+        XCTAssertEqual(granted, [])
+        // Not now grants nothing.
+        model.dismissRoutingDisclosure()
+        XCTAssertNil(model.routingDisclosure)
+        XCTAssertEqual(granted, [])
+
+        // The server switches between the steps: nothing is granted and the
+        // page asks about the new provider instead.
+        await model.allowRouting()
+        server = .openai
+        await model.confirmRouting(.openrouter)
+        XCTAssertEqual(granted, [])
+        XCTAssertEqual(model.routingDisclosure, .openai)
+        server = .openrouter
+        await model.allowRouting()
+        await model.confirmRouting(.openrouter)
+        XCTAssertEqual(granted, [.openrouter])
+        XCTAssertNil(model.routingDisclosure)
+        XCTAssertTrue(model.state.routingConsent)
+
+        // Held row: the same two steps; only this recording is released.
+        await model.allowHeldTranscription(held)
+        XCTAssertEqual(model.heldTranscription[held], .openrouter)
+        XCTAssertEqual(model.state.held.map(\.id), [held, other], "checking keeps the recording held")
+        await model.confirmHeldTranscription(held, provider: .openrouter)
+        XCTAssertEqual(heldGranted.map { $0.0 }, [held])
+        XCTAssertEqual(heldGranted.map { $0.1 }, [.openrouter])
+        XCTAssertEqual(model.state.held.map(\.id), [other], "the unrelated roomChanged hold is untouched")
+        XCTAssertNil(model.heldTranscription[held])
+
+        // An unfamiliar provider: honest failure, nothing granted or released.
+        server = nil
+        current.held.append(.init(id: held, reason: .transcriptionConsentRequired, file: nil,
+                                  targetAssistantUserID: "@raymond:test"))
+        await model.refresh()
+        await model.allowHeldTranscription(held)
+        XCTAssertTrue(model.lastActionFailed)
+        XCTAssertEqual(model.failed, .heldConsent(held))
+        XCTAssertNil(model.heldTranscription[held])
+        XCTAssertEqual(heldGranted.count, 1)
+        XCTAssertEqual(model.state.held.map(\.id), [other, held])
+    }
+
+    /// "Try now" that ran and failed again says so instead of looking done.
+    func testTryNowThatRunsAndFailsShowsItsError() async {
+        var tries = 0
+        var fails = true
+        let state = VoiceCaptureSettingsState(microphone: .allowed, routingConsent: true, room: .ready, waiting: 1)
+        let model = VoiceCaptureSettingsModel(state: state, operations: .init(
+            refresh: { state },
+            allowMicrophone: {},
+            allowRouting: { _ in nil },
+            createRoom: {},
+            cancel: { _ in .cancelled },
+            decide: { _, _ in },
+            setAliases: { _, _ in },
+            retryNow: {
+                tries += 1
+                if fails { throw CaptureDelivery.Failure.transcriptionUnavailable }
+            },
+            deleteHeld: { _ in },
+            openChat: {},
+            openSystemSettings: {}
+        ))
+        await model.retryNow()
+        XCTAssertEqual(tries, 1)
+        XCTAssertTrue(model.lastActionFailed)
+        XCTAssertEqual(model.failed, .retry)
+        fails = false
+        await model.retryNow()
+        XCTAssertEqual(tries, 2)
+        XCTAssertFalse(model.lastActionFailed)
+        XCTAssertNil(model.failed)
     }
 
     /// A `roomChanged` row (owner's 1.0.17 screenshot) shows its destination
@@ -298,7 +439,7 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         let model = VoiceCaptureSettingsModel(state: current, operations: .init(
             refresh: { current },
             allowMicrophone: {},
-            allowRouting: {},
+            allowRouting: { _ in nil },
             createRoom: {},
             cancel: { _ in .cancelled },
             decide: { _, _ in },
@@ -342,7 +483,7 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         let model = VoiceCaptureSettingsModel(state: current, operations: .init(
             refresh: { current },
             allowMicrophone: {},
-            allowRouting: {},
+            allowRouting: { _ in nil },
             createRoom: {},
             cancel: { _ in .cancelled },
             decide: { _, _ in },
@@ -384,7 +525,7 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         let model = VoiceCaptureSettingsModel(state: current, operations: .init(
             refresh: { current },
             allowMicrophone: {},
-            allowRouting: {},
+            allowRouting: { _ in nil },
             createRoom: {},
             cancel: { _ in .cancelled },
             decide: { _, _ in },
@@ -428,13 +569,53 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@a:test", assistantUserID: "@atum:test", defaults: defaults))
-        VoiceCaptureTranscriptionConsentCache.grant(userID: "@a:test", assistantUserID: "@atum:test", defaults: defaults)
+        VoiceCaptureTranscriptionConsentCache.grant(userID: "@a:test", assistantUserID: "@atum:test", provider: .groq,
+                                                    defaults: defaults)
         XCTAssertTrue(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@a:test", assistantUserID: "@atum:test", defaults: defaults))
+        XCTAssertEqual(VoiceCaptureTranscriptionConsentCache.grantedProvider(userID: "@a:test", assistantUserID: "@atum:test",
+                                                                             defaults: defaults), .groq)
         XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@a:test", assistantUserID: "@nova:test", defaults: defaults))
         XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@b:test", assistantUserID: "@atum:test", defaults: defaults))
 
         VoiceCaptureTranscriptionConsentCache.clear(for: "@a:test", defaults: defaults)
         XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(userID: "@a:test", assistantUserID: "@atum:test", defaults: defaults))
+        XCTAssertNil(VoiceCaptureTranscriptionConsentCache.grantedProvider(userID: "@a:test", assistantUserID: "@atum:test",
+                                                                           defaults: defaults))
+    }
+
+    /// REQ-CAPTURE-DELIVERY-01: the readiness mark follows the server. A
+    /// `.required` (e.g. the assistant switched to OpenRouter) or
+    /// `.unavailable` answer drops it; a pre-provider mark is not trusted as
+    /// provider-checked; other assistants' marks are untouched.
+    func testTranscriptionConsentCacheFollowsServerAnswersPerProvider() throws {
+        let suite = "VoiceCaptureSettingsStateTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        typealias Cache = VoiceCaptureTranscriptionConsentCache
+        let user = "@a:test"
+
+        // A mark the previous build wrote (assistant only, no provider).
+        let legacyKey = "capture.transcriptionConsent."
+            + SHA256.hash(data: Data(user.utf8)).map { String(format: "%02x", $0) }.joined()
+        defaults.set(["@raymond:test"], forKey: legacyKey)
+        XCTAssertTrue(Cache.isGranted(userID: user, assistantUserID: "@raymond:test", defaults: defaults))
+        XCTAssertNil(Cache.grantedProvider(userID: user, assistantUserID: "@raymond:test", defaults: defaults),
+                     "a legacy mark is re-checked online, never taken as provider-checked")
+
+        Cache.record(.allowed(.local), userID: user, assistantUserID: "@raymond:test", defaults: defaults)
+        Cache.record(.allowed(.openai), userID: user, assistantUserID: "@atum:test", defaults: defaults)
+        XCTAssertEqual(Cache.grantedProvider(userID: user, assistantUserID: "@raymond:test", defaults: defaults), .local)
+
+        Cache.record(.required(.openrouter), userID: user, assistantUserID: "@raymond:test", defaults: defaults)
+        XCTAssertFalse(Cache.isGranted(userID: user, assistantUserID: "@raymond:test", defaults: defaults))
+        XCTAssertNil(Cache.grantedProvider(userID: user, assistantUserID: "@raymond:test", defaults: defaults))
+        XCTAssertEqual(Cache.grantedProvider(userID: user, assistantUserID: "@atum:test", defaults: defaults), .openai)
+
+        Cache.record(.allowed(.openrouter), userID: user, assistantUserID: "@raymond:test", defaults: defaults)
+        XCTAssertEqual(Cache.grantedProvider(userID: user, assistantUserID: "@raymond:test", defaults: defaults), .openrouter)
+        Cache.record(.unavailable, userID: user, assistantUserID: "@raymond:test", defaults: defaults)
+        XCTAssertFalse(Cache.isGranted(userID: user, assistantUserID: "@raymond:test", defaults: defaults))
+        XCTAssertTrue(Cache.isGranted(userID: user, assistantUserID: "@atum:test", defaults: defaults))
     }
 
     // MARK: History before delivery attaches (1.0.17 "can't find recordings")

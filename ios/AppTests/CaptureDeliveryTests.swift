@@ -1748,3 +1748,250 @@ final class CaptureHeldRecoveryTests: XCTestCase {
         XCTAssertTrue(h.sends.isEmpty, "release only; delivery sends on its own pass")
     }
 }
+
+/// REQ-CAPTURE-DELIVERY-01 (December 12 incident): Raymond's profile
+/// advertised `openrouter`, which 1.0.19 decoded to nil, so a 22:07
+/// recording sat in automatic retry ("Not sent yet · will try again") with
+/// no upload, and "Try now" silently waited out the 600 s backoff. Items are
+/// seeded on disk exactly as that build left them (attempts 4,
+/// `transcriptionUnavailable`, a journal deadline 600 s ahead), next to an
+/// unrelated `roomChanged` hold. All values are synthetic; the consent check
+/// runs the real `VoiceNoteTranscription.decide` over a fake account store.
+@MainActor
+final class CaptureOpenRouterUpgradeTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let owner = CaptureQueue.Owner(account: ShareAccount(userID: "@owner:test", generation: UUID()),
+                                           deviceID: "HERMES-DEVICE")
+    private let raymond = CaptureDestination(assistantUserID: "@raymond:test", roomID: "!raymond:test",
+                                             name: "Raymond", isPrimary: true)
+
+    /// The homeserver as delivery sees it: the profile's raw provider and
+    /// the account's global account data.
+    @MainActor private final class Server {
+        var date: Date
+        var providerRaw: String?
+        var grants: [String: String] = [:]
+        var reads: [String] = []
+        var writes: [String] = []
+        var consentChecks = 0
+        var uploads = 0
+        var reconciles = 0
+        var sends: [(id: UUID, provider: VoiceNoteProvider)] = []
+
+        init(date: Date, providerRaw: String?) {
+            self.date = date
+            self.providerRaw = providerRaw
+        }
+
+        /// What `LiveMatrixSession.voiceNoteConsent` decodes and decides.
+        func consent(_ assistantID: String, confirmed: VoiceNoteProvider?) async throws -> VoiceNoteTranscription.Decision {
+            try await VoiceNoteTranscription.decide(
+                assistantID: assistantID,
+                currentProvider: providerRaw.flatMap(VoiceNoteProvider.init(rawValue:)),
+                confirmed: confirmed,
+                read: { self.reads.append($0); return self.grants[$0] },
+                writeGrant: { self.writes.append($0); self.grants[$0] = VoiceNoteTranscription.grantJSON }
+            )
+        }
+    }
+
+    private func operations(_ s: Server) -> CaptureDelivery.AssistantDeliveryOperations {
+        .init(
+            resolveTarget: { _ in .resolved(self.raymond) },
+            admitsAIConsent: { _ in true },
+            checkTranscriptionConsent: { target in
+                s.consentChecks += 1
+                return try await s.consent(target.assistantUserID, confirmed: nil)
+            },
+            verifyAssistantRoom: { _ in true },
+            upload: { _, _ in
+                s.uploads += 1
+                return "mxc://test/openrouter"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, provider, _, _, _, marker, willSubmit in
+                try willSubmit()
+                s.sends.append((UUID(uuidString: marker.id)!, provider))
+                return "$delivered-\(s.sends.count)"
+            },
+            reconcile: { _, _, _ in
+                s.reconciles += 1
+                return .absent
+            }
+        )
+    }
+
+    /// One recording as the pre-fix build persisted it.
+    @discardableResult
+    private func seed(_ id: UUID, in queue: CaptureQueue, attempts: Int, lastError: String,
+                      journal: [String: Any]) throws -> CaptureQueue.Files {
+        let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control,
+                                  targetAssistantUserID: raymond.assistantUserID, targetRoomID: raymond.roomID)
+        try Data([1]).write(to: caf)
+        let files = try queue.files(id: id, owner: owner)
+        try CaptureContractFixture.oggHeader.write(to: files.ogg)
+        try queue.markEncoding(id)
+        try queue.enqueue(id, metadata: XCTUnwrap(VoiceNoteMetadata(duration: 1_500, waveform: [12, 24])))
+        let meta = files.directory.appendingPathComponent("meta.json")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: meta)) as? [String: Any])
+        object["state"] = "queued"
+        object["attempts"] = attempts
+        object["lastError"] = lastError
+        try JSONSerialization.data(withJSONObject: object).write(to: meta)
+        try JSONSerialization.data(withJSONObject: journal)
+            .write(to: files.directory.appendingPathComponent("delivery.json"))
+        return files
+    }
+
+    /// The stuck item: four failed lookups, next attempt 600 s from now.
+    private func seedRetrying(_ id: UUID, in queue: CaptureQueue, send: [String: Any] = ["state": "pending", "attempts": 0],
+                              extra: [String: Any] = [:]) throws -> CaptureQueue.Files {
+        var journal: [String: Any] = ["send": send, "nextAttemptAt": (start + 600).timeIntervalSinceReferenceDate]
+        journal.merge(extra) { _, new in new }
+        return try seed(id, in: queue, attempts: 4, lastError: "transcriptionUnavailable", journal: journal)
+    }
+
+    private func item(_ id: UUID, _ queue: CaptureQueue) throws -> CaptureQueue.Item {
+        try XCTUnwrap(queue.items(owner: owner).first { $0.id == id })
+    }
+
+    private func grantKey(_ provider: VoiceNoteProvider) throws -> String {
+        try VoiceNoteTranscription.accountDataType(assistantID: raymond.assistantUserID, provider: provider)
+    }
+
+    func testExistingRetryingCaptureCrossesTheUpgradeAndDeliversOnceAfterDeliberateOpenRouterConsent() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let itemID = UUID()
+        let otherID = UUID()
+        let files = try seedRetrying(itemID, in: queue)
+        let otherFiles = try seed(otherID, in: queue, attempts: 1, lastError: "roomChanged",
+                                  journal: ["send": ["state": "pending", "attempts": 0]])
+        let s = Server(date: start, providerRaw: "openrouter")
+        // The account already allowed Raymond's previous local provider.
+        s.grants[try grantKey(.local)] = VoiceNoteTranscription.grantJSON
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(s),
+                                       isCurrent: { true }, now: { s.date })
+
+        // 1. An automatic wake respects the journal's deadline: nothing runs.
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        XCTAssertEqual(s.consentChecks, 0)
+        XCTAssertEqual(try item(itemID, queue).attempts, 4)
+        XCTAssertEqual(try item(itemID, queue).lastError, "transcriptionUnavailable")
+
+        // 2. The owner's "Try now" runs past the deadline. OpenRouter now
+        //    decodes; the local grant does not cover it, so the recording is
+        //    held for consent (never roomChanged), intact, with nothing sent.
+        try await delivery.deliverToAssistant(syncObservedAt: start, ignoreBackoff: true)
+        XCTAssertEqual(s.consentChecks, 1)
+        let held = try item(itemID, queue)
+        XCTAssertEqual(held.id, itemID)
+        XCTAssertEqual(held.lastError, "transcriptionConsentRequired")
+        XCTAssertTrue(held.isHeld)
+        XCTAssertEqual(VoiceCaptureSettingsState.heldReason(held), .transcriptionConsentRequired)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path), "the original audio is kept")
+        XCTAssertEqual(s.uploads, 0)
+        XCTAssertEqual(s.sends.count, 0)
+        XCTAssertEqual(s.writes, [], "no grant is written by delivery")
+        XCTAssertEqual(s.reads, [try grantKey(.openrouter)], "only the openrouter grant is consulted")
+        XCTAssertTrue(delivery.lastPassFailures.isEmpty, "a consent hold is shown as its own row, not a failure")
+        XCTAssertEqual(try item(otherID, queue).lastError, "roomChanged")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherFiles.ogg.path))
+        XCTAssertNil(try delivery.nextDeliveryRetry(), "a held item does not spin retries")
+
+        // 3. Two-step consent. The check discloses OpenRouter and writes nothing;
+        //    a confirmation for another provider fails closed.
+        let check = try await s.consent(raymond.assistantUserID, confirmed: nil)
+        XCTAssertEqual(check, .required(.openrouter))
+        let mismatched = try await s.consent(raymond.assistantUserID, confirmed: .openai)
+        XCTAssertEqual(mismatched, .required(.openrouter))
+        XCTAssertEqual(s.writes, [])
+        let confirmed = try await s.consent(raymond.assistantUserID, confirmed: .openrouter)
+        XCTAssertEqual(confirmed, .allowed(.openrouter))
+        XCTAssertEqual(s.writes, [try grantKey(.openrouter)], "only the openrouter grant is written")
+        LiveAppModel.releaseTranscriptionConsentHolds(in: queue, userID: owner.account.userID, for: raymond,
+                                                      primaryAssistantUserID: raymond.assistantUserID)
+        XCTAssertNil(try item(itemID, queue).lastError)
+        XCTAssertEqual(try item(otherID, queue).lastError, "roomChanged", "the unrelated hold stays held")
+
+        // The release's automatic wake delivers the same recording, once.
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        XCTAssertEqual(s.uploads, 1)
+        XCTAssertEqual(s.sends.count, 1)
+        XCTAssertEqual(s.sends.first?.id, itemID, "the exact same capture UUID is delivered")
+        XCTAssertEqual(s.sends.first?.provider, .openrouter)
+        let delivered = try item(itemID, queue)
+        XCTAssertEqual(delivered.state, .intakeAccepted)
+        XCTAssertEqual(delivered.eventID, "$delivered-1")
+        XCTAssertEqual(try delivery.deliveryEvidence().map(\.captureID), [itemID])
+
+        // Further passes and Try now never send it again; the other stays held.
+        try await delivery.deliverToAssistant(syncObservedAt: start, ignoreBackoff: true)
+        s.date += 3_600
+        try await delivery.deliverToAssistant(syncObservedAt: s.date)
+        XCTAssertEqual(s.uploads, 1)
+        XCTAssertEqual(s.sends.count, 1)
+        XCTAssertEqual(s.writes, [try grantKey(.openrouter)])
+        XCTAssertEqual(try item(otherID, queue).lastError, "roomChanged")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherFiles.ogg.path))
+    }
+
+    func testUnfamiliarProviderStaysUnavailableAndTryNowRunsHonestly() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let itemID = UUID()
+        let files = try seedRetrying(itemID, in: queue)
+        let s = Server(date: start, providerRaw: "future-asr")
+        for provider in VoiceNoteProvider.allCases { s.grants[try grantKey(provider)] = VoiceNoteTranscription.grantJSON }
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(s),
+                                       isCurrent: { true }, now: { s.date })
+
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        XCTAssertEqual(s.consentChecks, 0, "an automatic wake keeps the backoff")
+        XCTAssertTrue(delivery.lastPassFailures.isEmpty)
+
+        try await delivery.deliverToAssistant(syncObservedAt: start, ignoreBackoff: true)
+        XCTAssertEqual(s.consentChecks, 1, "Try now actually ran")
+        XCTAssertEqual(s.reads, [], "an unfamiliar provider is never matched to any grant")
+        XCTAssertEqual(s.writes, [])
+        XCTAssertEqual(s.uploads, 0)
+        XCTAssertEqual(s.sends.count, 0)
+        let kept = try item(itemID, queue)
+        XCTAssertEqual(kept.id, itemID)
+        XCTAssertEqual(kept.attempts, 5)
+        XCTAssertEqual(kept.lastError, "transcriptionUnavailable")
+        XCTAssertFalse(kept.isHeld)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path))
+        XCTAssertEqual(delivery.lastPassFailures, [itemID: "transcriptionUnavailable"],
+                       "Try now reports the failed attempt instead of claiming success")
+        let rows = VoiceCaptureSettingsState.projectRecordings(queue: try queue.items(owner: owner), evidence: [])
+        XCTAssertEqual(rows.first { $0.id == itemID }?.delivery, .retrying)
+        XCTAssertEqual(VoiceCaptureSettingsState.project(queue: try queue.items(owner: owner)).waiting, 1)
+    }
+
+    /// "Try now" skips only the deadline: an unconfirmed earlier send still
+    /// waits for its sync checkpoint and reconcile, so it can never send twice.
+    func testTryNowNeverBypassesTheUnconfirmedSendReconcileGate() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let itemID = UUID()
+        try seedRetrying(itemID, in: queue,
+                         send: ["state": "unconfirmed", "attempts": 1,
+                                "attemptAt": start.timeIntervalSinceReferenceDate],
+                         extra: ["roomID": raymond.roomID, "mxc": "mxc://test/before", "boundary": "$anchor"])
+        let s = Server(date: start + 30, providerRaw: "openrouter")
+        s.grants[try grantKey(.openrouter)] = VoiceNoteTranscription.grantJSON
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(s),
+                                       isCurrent: { true }, now: { s.date })
+
+        try await delivery.deliverToAssistant(syncObservedAt: start + 30, ignoreBackoff: true)
+        XCTAssertEqual(s.consentChecks, 0)
+        XCTAssertEqual(s.reconciles, 0)
+        XCTAssertEqual(s.uploads, 0)
+        XCTAssertEqual(s.sends.count, 0)
+        XCTAssertEqual(try delivery.unconfirmedSends(), [itemID])
+    }
+}

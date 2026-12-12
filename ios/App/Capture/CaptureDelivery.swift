@@ -318,7 +318,12 @@ final class CaptureDelivery {
         resolveTarget: @escaping @MainActor (CaptureQueue.Item) async throws -> TargetResolution,
         admitsAIConsent: @escaping @MainActor (String) async -> Bool,
         consentRevision: @escaping @MainActor () -> UInt64 = { 0 },
-        onTranscriptionConsentAllowed: @escaping @MainActor (CaptureDestination) -> Void = { _ in },
+        /// Every transcription consent answer delivery observes, so the
+        /// app's local readiness cache follows the server: `.allowed` marks
+        /// the assistant ready for that provider, `.required`/`.unavailable`
+        /// drop a stale mark (REQ-CAPTURE-DELIVERY-01).
+        onTranscriptionConsentDecision: @escaping @MainActor (CaptureDestination,
+                                                              VoiceNoteTranscription.Decision) -> Void = { _, _ in },
         isCurrent: @escaping NativeDispatchGate
     ) {
         self.init(
@@ -337,9 +342,7 @@ final class CaptureDelivery {
                         confirmed: nil,
                         isCurrent: isCurrent
                     )
-                    if case .allowed = decision, isCurrent() {
-                        onTranscriptionConsentAllowed(target)
-                    }
+                    if isCurrent() { onTranscriptionConsentDecision(target, decision) }
                     return decision
                 },
                 verifyAssistantRoom: { target in
@@ -488,19 +491,26 @@ final class CaptureDelivery {
     /// Hermes-native direct delivery: sends queued recordings as `m.audio` +
     /// MSC4133 transcription voice notes straight into the chosen cloud
     /// assistant's verified Matrix room.
-    func deliverToAssistant(syncObservedAt: Date?) async throws {
+    ///
+    /// `ignoreBackoff` is only for the owner's explicit "Try now": it skips
+    /// the journal's retry deadline and nothing else. The unconfirmed-send
+    /// reconcile gate, account, room, encryption, AI consent, transcription
+    /// consent and hold checks all still apply, so it can never send twice.
+    func deliverToAssistant(syncObservedAt: Date?, ignoreBackoff: Bool = false) async throws {
         guard !delivering, let assistantOperations else { return }
         delivering = true
         defer { delivering = false }
         try? evidenceStore.pruneExpired(now: now())
         let items = try ownedItems()
         deliveredInPass = []
+        lastPassFailures = [:]
         logDeliveryPass(items, syncObservedAt: syncObservedAt)
         for item in items where Self.isRetryable(item) {
             try requireCurrent()
-            let deferral = deliveryDeferral(item, syncObservedAt: syncObservedAt)
+            let deferral = deliveryDeferral(item, syncObservedAt: syncObservedAt, ignoreBackoff: ignoreBackoff)
             do {
-                try await deliver(item, using: assistantOperations, syncObservedAt: syncObservedAt)
+                try await deliver(item, using: assistantOperations, syncObservedAt: syncObservedAt,
+                                  ignoreBackoff: ignoreBackoff)
                 // Logged from what this pass did: no queue re-scan that could
                 // throw after the item was removed and abort the pass.
                 if deliveredInPass.contains(item.id) {
@@ -514,15 +524,23 @@ final class CaptureDelivery {
             } catch {
                 try requireCurrent()
                 let token = try recordFailure(item, error: error)
+                if Hold(rawValue: token) == nil { lastPassFailures[item.id] = token }
                 logDeliveryItem("item_failed", code: Self.snakeCase(token))
             }
         }
     }
 
+    /// Recordings the last assistant pass tried and failed with a retryable
+    /// error (manifest token, e.g. `transcriptionUnavailable`). Holds are not
+    /// failures here: the page shows them as held rows with their own action.
+    /// "Try now" reads it to say honestly that the attempt ran and failed.
+    private(set) var lastPassFailures: [UUID: String] = [:]
+
     /// Why `deliver` would return early without sending, for the log only.
-    private func deliveryDeferral(_ item: CaptureQueue.Item, syncObservedAt: Date?) -> String? {
+    private func deliveryDeferral(_ item: CaptureQueue.Item, syncObservedAt: Date?,
+                                  ignoreBackoff: Bool) -> String? {
         guard let progress = try? readProgress(progressURL(item)) else { return nil }
-        if let retry = progress.nextAttemptAt, retry > now() { return "backoff" }
+        if !ignoreBackoff, let retry = progress.nextAttemptAt, retry > now() { return "backoff" }
         if progress.send.state == .unconfirmed, !progress.send.canReconcile(syncObservedAt: syncObservedAt) {
             return "sync_checkpoint"
         }
@@ -668,11 +686,11 @@ final class CaptureDelivery {
     }
 
     private func deliver(_ item: CaptureQueue.Item, using assistantOps: AssistantDeliveryOperations,
-                         syncObservedAt: Date?) async throws {
+                         syncObservedAt: Date?, ignoreBackoff: Bool = false) async throws {
         let files = try queue.files(id: item.id, owner: item.owner)
         let file = files.directory.appendingPathComponent("delivery.json")
         var progress = try readProgress(file)
-        if let retry = progress.nextAttemptAt, retry > now() { return }
+        if !ignoreBackoff, let retry = progress.nextAttemptAt, retry > now() { return }
         if progress.send.state == .unconfirmed, !progress.send.canReconcile(syncObservedAt: syncObservedAt) { return }
         guard let metadata = item.voiceMetadata else { throw CaptureQueue.Failure.invalidState }
 
@@ -1307,8 +1325,21 @@ final class CaptureDelivery {
             $0.attempts += 1
             $0.lastError = token
         }
-        // The manifest is the durable hold. A stale journal date cannot make it eligible.
-        if hold != nil || current.state == .intakeAccepted { return token }
+        // The manifest is the durable hold. A stale journal date cannot make it
+        // eligible, and it must not delay the send once the owner releases the
+        // hold (e.g. confirms transcription consent after "Try now" reached it).
+        if let hold {
+            let file = try progressURL(item)
+            if FileManager.default.fileExists(atPath: file.path) {
+                var progress = try readProgress(file)
+                if progress.nextAttemptAt != nil {
+                    progress.nextAttemptAt = nil
+                    try CaptureProtectedFiles.write(progress, at: file)
+                }
+            }
+            return hold.rawValue
+        }
+        if current.state == .intakeAccepted { return token }
         let delays: [TimeInterval] = [5, 30, 120, 600]
         let file = try progressURL(item)
         var progress = try readProgress(file)
