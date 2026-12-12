@@ -119,6 +119,10 @@ public struct ResolvedConversationLook: Equatable, Sendable {
     public var composer: LookChatTokens.Composer? = nil
     /// The identity's composer corner (`chat.tokens.radii.composer`).
     public var composerRadius: LookBubbleCorners.Radius? = nil
+    /// The identity's declared text colour for its own chat ground
+    /// (`chat.tokens.colors.foreground`), when declared. `LookGroundInk`
+    /// measures it against the ground actually shown before it is drawn.
+    public var foreground: String? = nil
 }
 
 public struct ResolvedAppPanelLook: Equatable, Sendable {
@@ -204,7 +208,8 @@ public enum LookResolver {
             interfaceFont: tokens.map { LookPhoneFont($0.fonts.ui) } ?? .sans,
             bodyFont: tokens.map { LookPhoneFont($0.fonts.body) } ?? .sans,
             composer: tokens?.composer,
-            composerRadius: tokens.map { LookBubbleCorners($0.radii.composer).top })
+            composerRadius: tokens.map { LookBubbleCorners($0.radii.composer).top },
+            foreground: tokens?.colors.foreground)
     }
 
     public static func preview(_ pack: LookPack, appearance: LookAppearance,

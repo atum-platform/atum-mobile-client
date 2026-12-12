@@ -19,14 +19,20 @@ final class AssistantsWave3UITests: TranscriptUITestCase {
     }
 
     @MainActor
-    private func openNewAssistant(_ app: XCUIApplication) {
+    private func openNewAssistant(_ app: XCUIApplication) -> XCUIElement {
         let create = app.buttons.matching(identifier: "home.create").firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 15))
         create.tap()
         let newAssistant = app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch
         XCTAssertTrue(newAssistant.waitForExistence(timeout: 3))
         newAssistant.tap()
-        XCTAssertTrue(element(app, "home.newAssistant.name").waitForExistence(timeout: 3))
+        // The pinned button identifies the sheet even when the introduction
+        // pushes the name field below the visible rows at accessibility sizes.
+        let submit = app.buttons.matching(identifier: "home.newAssistant.create").firstMatch
+        XCTAssertTrue(submit.waitForExistence(timeout: 20), "New assistant did not open")
+        let name = app.textFields.matching(identifier: "home.newAssistant.name").firstMatch
+        XCTAssertTrue(revealByScrolling(name, in: app, above: submit), boundedHierarchy(app))
+        return name
     }
 
     @MainActor
@@ -39,8 +45,7 @@ final class AssistantsWave3UITests: TranscriptUITestCase {
     @MainActor
     func testNewAssistantHasDesktopsFieldsAndTheHandleFollowsTheName() {
         let app = launchHome()
-        openNewAssistant(app)
-        let name = element(app, "home.newAssistant.name")
+        let name = openNewAssistant(app)
         name.tap()
         name.typeText("Tiếp thị")
         let handle = app.textFields.matching(identifier: "home.newAssistant.handle").firstMatch
@@ -89,8 +94,7 @@ final class AssistantsWave3UITests: TranscriptUITestCase {
         // so a dark simulator never leaks into the next one.
         addTeardownBlock { [self] in requestRunner("appearance light") }
         let app = launchHome()
-        openNewAssistant(app)
-        let name = element(app, "home.newAssistant.name")
+        let name = openNewAssistant(app)
         name.tap()
         name.typeText("Lan")
         keepScreenshot("as3-new-assistant-dark", of: app)
@@ -100,8 +104,7 @@ final class AssistantsWave3UITests: TranscriptUITestCase {
     @MainActor
     func testATakenHandleOffersTheSameWithANumber() {
         let app = launchHome()
-        openNewAssistant(app)
-        let name = element(app, "home.newAssistant.name")
+        let name = openNewAssistant(app)
         name.tap()
         name.typeText("Taken")
         let tryButton = app.buttons.matching(identifier: "home.newAssistant.handle.try").firstMatch
@@ -113,8 +116,7 @@ final class AssistantsWave3UITests: TranscriptUITestCase {
     @MainActor
     func testADuplicateNameIsRefusedBeforeAnythingIsCreated() {
         let app = launchHome()
-        openNewAssistant(app)
-        let name = element(app, "home.newAssistant.name")
+        let name = openNewAssistant(app)
         name.tap()
         name.typeText("alfred")
         let create = app.buttons.matching(identifier: "home.newAssistant.create").firstMatch
@@ -130,8 +132,7 @@ final class AssistantsWave3UITests: TranscriptUITestCase {
     @MainActor
     func testNewAssistantFitsAtTheLargestTextSize() {
         let app = launchHome(size: Self.ax5)
-        openNewAssistant(app)
-        let name = element(app, "home.newAssistant.name")
+        let name = openNewAssistant(app)
         name.tap()
         name.typeText("Lan")
         app.swipeUp()

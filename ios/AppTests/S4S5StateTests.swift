@@ -403,4 +403,44 @@ final class S4S5StateTests: XCTestCase {
         XCTAssertEqual(media.items.map(\.id), ["img-1"])
         XCTAssertEqual(media.refusal, .textOnly)
     }
+
+    /// A Bot API rich route button opens only through the signed launch of a
+    /// route the app's held manifest declares. A launch that does not start
+    /// opens nothing (never the bot's fallback page), and an undeclared
+    /// route never even asks for a launch.
+    @MainActor
+    func testRichRouteButtonNeverOpensItsFallbackPage() {
+        @MainActor final class Recorder {
+            var links = [String]()
+            var routes = [String]()
+        }
+        let sender = "@app-fixture:atum.test"
+        func app(_ routes: Set<String>) -> AppBotPresentation {
+            AppBotPresentation(appID: "00000000-0000-4000-8000-893af8437b12", slug: "fixture", botUserID: sender,
+                               name: "Fixture", subtitle: nil, avatarURL: URL(string: "https://example.test/f.png")!,
+                               avatarSHA256: String(repeating: "0", count: 64), accentHex: nil, verification: nil,
+                               purchaseRouteID: "purchase", setupComplete: true, launchableRouteIDs: routes)
+        }
+        let recorder = Recorder()
+        let presenter = AppBotPresenter()
+        presenter.routePage = { _, routeID, _ in
+            recorder.routes.append(routeID)
+            return nil
+        }
+        let actions = ChatActions(openLink: { recorder.links.append($0) })
+        let row = ChatRow(item: ChatItem(id: "rich", kind: .message, sender: sender, body: "x"))
+        let button = BotAPIRichMessage.Button.route(
+            label: "Items",
+            target: .init(routeID: "items", startParam: nil, fallbackURL: URL(string: "https://fixture.example/items")!))
+
+        BotAPIRichTaps(row: row, kind: .appBot, app: app(["readings"]), actions: actions, presenter: presenter)
+            .perform(button)
+        XCTAssertEqual(recorder.routes, [], "an undeclared route never launches")
+
+        BotAPIRichTaps(row: row, kind: .appBot, app: app(["items"]), actions: actions, presenter: presenter)
+            .perform(button)
+        XCTAssertEqual(recorder.routes, ["items"])
+        XCTAssertNil(presenter.pageRequest)
+        XCTAssertEqual(recorder.links, [], "a launch that does not start opens no fallback page")
+    }
 }

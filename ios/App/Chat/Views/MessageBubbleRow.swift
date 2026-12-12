@@ -382,7 +382,7 @@ struct MessageBubbleRow: View {
                         .padding(.top, 9)
                         .padding(.bottom, textPad(fold))
                         stackToggle(theme, fold, ink: style.text)
-                        botAPIKeyboard(theme)
+                        botAPIKeyboard(theme, scheme: style.innerScheme)
                     }
                 }
                 .background(fill, in: shape)
@@ -400,7 +400,7 @@ struct MessageBubbleRow: View {
                             .spokenMessage(speech, links: links(blocks), actions: actions)
                             .accessibilityIdentifier("message.body.\(row.id)")
                         stackToggle(theme, fold, ink: style.text)
-                        botAPIKeyboard(theme)
+                        botAPIKeyboard(theme, scheme: style.innerScheme)
                     }
                 }
                 .background(fill, in: shape)
@@ -607,7 +607,9 @@ struct MessageBubbleRow: View {
     /// Native URL-only buttons from authenticated per-message Bot API
     /// metadata. The contract's nested arrays are kept as rows; every tap
     /// goes through the same LinkPolicy/in-app Safari router as body links.
-    @ViewBuilder private func botAPIKeyboard(_ theme: ChatTheme) -> some View {
+    /// `scheme` is the bubble's own appearance when it differs from the
+    /// row's (a look pack's fill), so the buttons read on that fill.
+    @ViewBuilder private func botAPIKeyboard(_ theme: ChatTheme, scheme bubbleScheme: ColorScheme? = nil) -> some View {
         if row.item.botAPI?.rich != nil {
             // Bot API 1.2: the rich block's typed keyboard replaces the v1.1
             // one (which repeats it as URL buttons for older clients).
@@ -631,7 +633,7 @@ struct MessageBubbleRow: View {
                             }
                             .buttonStyle(.bordered)
                             .buttonBorderShape(.roundedRectangle(radius: 9))
-                            .tint(theme.color("actionStrong", scheme))
+                            .tint(theme.color("actionStrong", bubbleScheme ?? scheme))
                             .accessibilityIdentifier(
                                 "bot-api.button.\(row.id).\(rowIndex).\(buttonIndex)"
                             )
@@ -651,8 +653,13 @@ struct MessageBubbleRow: View {
                 .foregroundStyle(theme.design.kit.color(.onBubbleOwn, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
         } else {
+            // On the card's `surface` in the row's appearance: its text and
+            // links take that appearance's ink, not the window's or a ground's.
+            let ink = theme.color("ink", scheme)
             NativeRichText(blocks: parsed?.blocks ?? MarkdownBlocks.blocks(MessageMarkup.parse(row.item.markdownBody)),
                            metaRoom: room)
+                .foregroundStyle(ink)
+                .tint(ink)
         }
     }
 
@@ -694,6 +701,9 @@ struct MessageBubbleRow: View {
             }
         }
         .foregroundStyle(textInk)
+        // Links are drawn in the tint: they take the text's own ink (a look
+        // pack's declared bubble text, else the Kit's), never the window's.
+        .tint(textInk)
     }
 
     /// HC-6: desktop paints every match as a 16% ink wash and the current

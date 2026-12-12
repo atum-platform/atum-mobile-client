@@ -754,6 +754,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
     public let intakeProfile: String?
     public let routes: [Route]
     public let supportsLaunch: Bool
+    public let usesBotPanelLaunch: Bool
     /// The optional `atum.app-panel/1` sibling: the app's declared panel pages.
     /// Present only when the read negotiated it; an invalid declaration is
     /// dropped (nil) and never invalidates the manifest (desktop
@@ -790,6 +791,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         look = descriptor.look
         routes = manifest.routes
         supportsLaunch = manifest.supportsLaunch
+        usesBotPanelLaunch = manifest.usesBotPanelLaunch
         starterChips = manifest.starterChips
         guard routes.count <= 32, Set(routes.map(\.id)).count == routes.count,
               supportsLaunch || routes.allSatisfy({ $0.session == .none }) else {
@@ -811,6 +813,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         self.appVersionID = appVersionID
         self.routes = routes
         self.supportsLaunch = supportsLaunch
+        usesBotPanelLaunch = false
         self.panel = panel
         self.webOrigin = webOrigin
         intakeProfile = nil
@@ -862,6 +865,8 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         let appVersionID: AppCatalogID
         let routes: [Route]
         let supportsLaunch: Bool
+        let usesBotPanelLaunch: Bool
+        private struct Launch: Decodable { let profile: String }
         let intakeProfile: String?
         let starterChips: [AppStarterChip]
         init(from decoder: Decoder) throws {
@@ -874,6 +879,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
             appVersionID = app.appVersionID
             routes = try c.value("routes")
             supportsLaunch = !(try c.decodeNil(forKey: Field("launch")))
+            usesBotPanelLaunch = c.lossyNullable("launch", as: Launch.self)?.profile == AppRouteReviewContract.launchProfile
             intakeProfile = try c.optional("intake_profile")
             starterChips = c.lossyNullable("starter_chips", as: AppStarterChipList.self)?.chips ?? []
         }
@@ -933,6 +939,18 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
             LocalizedCopyResolver.resolve(values, locale: locale, fallback: fallback)
         }
     }
+}
+
+/// The iOS reviewed-route allow-list (App Store 3.1). Sent on every app
+/// manifest read and every signed route launch: with it the platform's
+/// manifest lists only the routes reviewed for iOS, and its launch endpoint
+/// refuses every other route id. Compiled in; never configurable, derived
+/// from server data or influenced by the user.
+public enum AppRouteReviewContract {
+    public static let launchHeader = "Atum-App-Launch-Profile"
+    public static let launchProfile = "atum.app-launch/2"
+    public static let header = "Atum-App-Route-Review"
+    public static let value = "ios-non-commerce/1"
 }
 
 public struct AppLaunchRequest: Encodable, Equatable, Sendable {

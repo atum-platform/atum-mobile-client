@@ -35,7 +35,8 @@ struct BotAPIRichTaps {
         let app = senderApp
         return .init(purchaseRouteID: app?.purchaseRouteID,
                      acceptsReplies: app != nil && replyRowID == row.id,
-                     knowsApp: app != nil)
+                     knowsApp: app != nil,
+                     launchableRouteIDs: app?.launchableRouteIDs ?? [])
     }
 
     func perform(_ button: BotAPIRichMessage.Button) {
@@ -58,15 +59,13 @@ struct BotAPIRichTaps {
     }
 
     /// The app's signed route launch, with `start_param` as the launch's
-    /// client-side fragment. When the route cannot launch here (the app is
-    /// not linked, the route is not declared, no session), the bot's declared
-    /// fallback page opens instead, through the chat's link router and
-    /// without the parameter.
+    /// client-side fragment, for a route the app's held manifest declares.
+    /// When the route cannot launch here (the app is not linked, no session,
+    /// the launch is refused) nothing opens: the bot's `url` fallback page is
+    /// never opened for a route, so an unreviewed page has no second door.
     private func open(_ target: BotAPIRichMessage.RouteTarget) {
-        guard let app = senderApp,
-              BotAPIRichMessage.opens(target, purchaseRouteID: app.purchaseRouteID) else { return }
-        if presenter?.openRouteWithStartParam(app, target.routeID, target.startParam) == true { return }
-        actions.openLink(target.fallbackURL.absoluteString)
+        guard let app = senderApp, BotAPIRichMessage.opens(target, in: context) else { return }
+        _ = presenter?.openRouteWithStartParam(app, target.routeID, target.startParam)
     }
 }
 

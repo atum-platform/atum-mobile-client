@@ -108,6 +108,8 @@ final class AppSidePanelStateTests: XCTestCase {
         XCTAssertEqual(ready.composerActions.map(\.routeID), ["readings", "about"])
         XCTAssertEqual(ready.composerActions.map(\.label), ["Luận Giải", "Giới thiệu"])
         XCTAssertEqual(ready.composerActions.map(\.icon), ["book-2", "info"])
+        // Bot API rich route buttons: the manifest's launchable session routes.
+        XCTAssertEqual(ready.launchableRouteIDs, ["chat", "readings", "library", "top-up"])
         XCTAssertEqual(AppBotPresentation(app: try moon(consent: "accepted"), locale: "en",
                                           workspace: workspace)?.composerActions.map(\.label),
                        ["Readings", "About"])
@@ -116,8 +118,11 @@ final class AppSidePanelStateTests: XCTestCase {
                                                        workspace: workspace))
         XCTAssertFalse(pending.setupComplete)
         XCTAssertEqual(pending.composerActions.map(\.routeID), ["readings", "about"])
+        // Consent not accepted: the signed launch cannot start, so no route button is drawn.
+        XCTAssertEqual(pending.launchableRouteIDs, [])
         // No manifest yet: no `+` until the read lands.
         XCTAssertEqual(AppBotPresentation(app: try moon(consent: "accepted"), locale: "vi")?.composerActions, [])
+        XCTAssertEqual(AppBotPresentation(app: try moon(consent: "accepted"), locale: "vi")?.launchableRouteIDs, [])
 
         let registered = try moon(consent: "accepted", direct: true)
         XCTAssertTrue(try XCTUnwrap(AppBotPresentation(app: registered, locale: "vi")).hasProviderDirectIntake)

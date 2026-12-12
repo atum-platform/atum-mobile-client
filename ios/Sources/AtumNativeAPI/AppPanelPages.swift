@@ -188,14 +188,20 @@ public enum AppPanelPagesPolicy {
         LinkPolicy.holdsAppRoute(routeID, purchaseRouteID: app.bot?.purchaseRouteID)
     }
 
-    /// The phone opens a page through the same signed launch the composer's
-    /// route uses (`LiveAppModel.appRoutePage`), so the same gate applies: a
-    /// launchable manifest, a session the account holds, and a route the phone
-    /// admits (`AppOnboardingPolicy.allowsLaunch`: any declared page but commerce).
+    /// Version 2 asks the app to resolve its own private bot binding at
+    /// redemption. The separate specialist link can still be never_linked.
+    public static func canRequestLaunch(app: AppDescriptor, workspace: AppWorkspaceSnapshot?) -> Bool {
+        guard let workspace, workspace.slug == app.app, workspace.appVersionID == app.appVersionID,
+              workspace.supportsLaunch, isReady(app), app.bot?.consent == .accepted else { return false }
+        if workspace.usesBotPanelLaunch {
+            return isBotAPI(app) && app.link.state != .unlinked
+        }
+        return app.link.state == .linked
+    }
+
     public static func opens(_ route: AppWorkspaceSnapshot.Route, workspace: AppWorkspaceSnapshot,
                              app: AppDescriptor) -> Bool {
-        guard workspace.supportsLaunch, route.session == .required,
-              app.bot?.consent == .accepted, app.link.state == .linked,
+        guard canRequestLaunch(app: app, workspace: workspace), route.session == .required,
               route.id != app.bot?.purchaseRouteID else { return false }
         return AppOnboardingPolicy.allowsLaunch(slug: app.app, routeID: route.id)
     }

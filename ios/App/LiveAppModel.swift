@@ -5071,7 +5071,7 @@ final class LiveAppModel {
         guard case .signedIn = stage, conversation?.roomID == roomID,
               let descriptor = appDescriptor(roomID: roomID), let bot = descriptor.bot else { return nil }
         let workspace = appWorkspaceReads.workspace(for: descriptor)
-        let launches = bot.consent == .accepted && descriptor.link.state == .linked
+        let launches = AppPanelPagesPolicy.canRequestLaunch(app: descriptor, workspace: workspace)
         let gate = launches
             ? AppBotChatChipsRouteGate(workspace: workspace, purchaseRouteID: bot.purchaseRouteID) : .closed
         return AppBotChatChipsContext(
@@ -5222,19 +5222,19 @@ final class LiveAppModel {
     /// generation, catalog app ID, version + link/availability/consent state);
     /// compared in memory, never logged. Nil whenever signed out, disconnected,
     /// withdrawn from the catalog, unavailable, unstartable, unlinked, or
-    /// missing accepted consent.
+    /// missing accepted consent. Bot panels resolve the binding at redemption.
     private func appContentAuthority(slug: String) -> AppContentContainerAuthority? {
         guard case .signedIn = stage, domainClient != nil,
               let accountKey = appAccountInstallationID?.uuidString,
               let app = appsRead.value?.apps.first(where: { $0.app == slug }),
-              AppPanelPagesPolicy.isReady(app),
-              app.bot?.consent == .accepted,
-              app.link.state == .linked else { return nil }
+              let workspace = appWorkspaceReads.workspace(for: app),
+              AppPanelPagesPolicy.canRequestLaunch(app: app, workspace: workspace) else { return nil }
         return AppContentContainerAuthority(
             accountKey: accountKey,
             accountGeneration: appAccountGeneration,
             appID: app.appID.rawValue,
-            bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue + "|" + app.availability.rawValue
+            bindingKey: [app.appVersionID.rawValue, app.link.state.rawValue, app.availability.rawValue,
+                         workspace.usesBotPanelLaunch ? "bot-panel" : "specialist"].joined(separator: "|")
         )
     }
 
@@ -5296,7 +5296,7 @@ final class LiveAppModel {
               let request = try? AppLaunchRequest(appVersionID: descriptor.appVersionID,
                                                   routeID: routeID) else { return nil }
         let generation = appAccountGeneration
-        let requestedAuthority = appContentAuthority(slug: slug)
+        guard let requestedAuthority = appContentAuthority(slug: slug) else { return nil }
         let requestedAppID = descriptor.appID
         let requestedVersionID = descriptor.appVersionID
         let requestedLinkState = descriptor.link.state

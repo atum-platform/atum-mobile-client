@@ -545,7 +545,8 @@ extension BotAPIRichMessage {
         case enabled
         /// Drawn, but a tap does nothing (an older message's reply button).
         case disabled
-        /// Never drawn: a held purchase page or route, or a refused link.
+        /// Never drawn: a held purchase page or route, a route the app's held
+        /// manifest does not declare launchable, or a refused link.
         case hidden
     }
 
@@ -560,11 +561,19 @@ extension BotAPIRichMessage {
         /// (and that app's purchase route) are known. Without it no route
         /// button or route action is drawn.
         public var knowsApp: Bool
+        /// The route ids the app's currently held manifest declares
+        /// launchable (`AppBotChatChipsRouteGate.launchableRouteIDs`: session
+        /// routes of a manifest that supports launch). With the platform's
+        /// iOS reviewed-route filter these are only reviewed routes. Empty
+        /// while no manifest is held, so no route is drawn (fail closed).
+        public var launchableRouteIDs: Set<String>
 
-        public init(purchaseRouteID: String?, acceptsReplies: Bool, knowsApp: Bool = true) {
+        public init(purchaseRouteID: String?, acceptsReplies: Bool, knowsApp: Bool = true,
+                    launchableRouteIDs: Set<String> = []) {
             self.purchaseRouteID = purchaseRouteID
             self.acceptsReplies = acceptsReplies
             self.knowsApp = knowsApp
+            self.launchableRouteIDs = launchableRouteIDs
         }
     }
 
@@ -588,10 +597,16 @@ extension BotAPIRichMessage {
         return LinkPolicy.appContentDecision(for: url) == .allow
     }
 
-    /// A route opens only when it is no commerce or purchase route, and its
-    /// fallback page could open too.
-    public static func opens(_ target: RouteTarget, purchaseRouteID: String?) -> Bool {
-        !LinkPolicy.holdsAppRoute(target.routeID, purchaseRouteID: purchaseRouteID) && opens(target.fallbackURL)
+    /// A route is drawn only for the chat's own app, when the app's held
+    /// manifest declares it launchable, it is no commerce or purchase route,
+    /// and its fallback page would pass the link gate too. The fallback page
+    /// is never opened (a route opens only through the signed launch); it
+    /// stays a visibility condition so a route pointing at a checkout page is
+    /// still held.
+    public static func opens(_ target: RouteTarget, in context: DisplayContext) -> Bool {
+        context.knowsApp && context.launchableRouteIDs.contains(target.routeID)
+            && !LinkPolicy.holdsAppRoute(target.routeID, purchaseRouteID: context.purchaseRouteID)
+            && opens(target.fallbackURL)
     }
 
     public static func availability(of button: Button, in context: DisplayContext) -> Availability {
@@ -599,7 +614,7 @@ extension BotAPIRichMessage {
         case let .url(_, url):
             opens(url) ? .enabled : .hidden
         case let .route(_, target):
-            context.knowsApp && opens(target, purchaseRouteID: context.purchaseRouteID) ? .enabled : .hidden
+            opens(target, in: context) ? .enabled : .hidden
         case .reply:
             context.acceptsReplies ? .enabled : .disabled
         }
@@ -626,7 +641,7 @@ extension BotAPIRichMessage {
         switch card.action {
         case let .url(url)?: opens(url) ? card.action : nil
         case let .route(target)?:
-            context.knowsApp && opens(target, purchaseRouteID: context.purchaseRouteID) ? card.action : nil
+            opens(target, in: context) ? card.action : nil
         case nil: nil
         }
     }

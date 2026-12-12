@@ -314,7 +314,11 @@ final class BotAPIRichMessageTests: XCTestCase {
 
     // MARK: R5 display policy (App Store 3.1.1 / 3.1.3(b))
 
-    private let replies = BotAPIRichMessage.DisplayContext(purchaseRouteID: "store", acceptsReplies: true)
+    /// Every route below is declared launchable, so only the commerce and
+    /// purchase holds can hide one here.
+    private let replies = BotAPIRichMessage.DisplayContext(
+        purchaseRouteID: "store", acceptsReplies: true,
+        launchableRouteIDs: ["items", "top_up", "plans", "store", "billing"])
 
     func testHeldPaymentPagesAndCommerceRoutesAreNeverDrawn() throws {
         let page = URL(string: "https://panel.zephyr.example/items")!
@@ -369,6 +373,47 @@ final class BotAPIRichMessageTests: XCTestCase {
         XCTAssertEqual(BotAPIRichMessage.availability(of: .route(label: "Items", target: route), in: unknown), .hidden)
         XCTAssertNil(BotAPIRichMessage.visibleAction(of: .init(title: "T", action: .route(route)), in: unknown))
         XCTAssertEqual(BotAPIRichMessage.availability(of: .url(label: "Items", url: page), in: unknown), .enabled)
+        let unknownDeclared = BotAPIRichMessage.DisplayContext(purchaseRouteID: nil, acceptsReplies: false,
+                                                               knowsApp: false, launchableRouteIDs: ["items"])
+        XCTAssertFalse(BotAPIRichMessage.opens(route, in: unknownDeclared), "another app's routes never draw")
+    }
+
+    /// The iOS reviewed-route allow-list: a route is drawn only when the
+    /// app's held manifest declares it launchable. No manifest held yet
+    /// draws nothing; the commerce hold still applies to declared routes.
+    func testRoutesNeedTheHeldManifestToDeclareThem() {
+        let page = URL(string: "https://panel.zephyr.example/items")!
+        let items = BotAPIRichMessage.RouteTarget(routeID: "items", startParam: "i1", fallbackURL: page)
+        let button = BotAPIRichMessage.Button.route(label: "Items", target: items)
+        let card = BotAPIRichMessage.Card(title: "T", action: .route(items))
+        func context(_ ids: Set<String>) -> BotAPIRichMessage.DisplayContext {
+            .init(purchaseRouteID: "store", acceptsReplies: true, launchableRouteIDs: ids)
+        }
+
+        let noManifest = BotAPIRichMessage.DisplayContext(purchaseRouteID: "store", acceptsReplies: true)
+        XCTAssertEqual(noManifest.launchableRouteIDs, [], "fail closed by default")
+        XCTAssertEqual(BotAPIRichMessage.availability(of: button, in: noManifest), .hidden)
+        XCTAssertNil(BotAPIRichMessage.visibleAction(of: card, in: noManifest))
+
+        let undeclared = context(["readings"])
+        XCTAssertEqual(BotAPIRichMessage.availability(of: button, in: undeclared), .hidden)
+        XCTAssertNil(BotAPIRichMessage.visibleAction(of: card, in: undeclared))
+        XCTAssertEqual(BotAPIRichMessage(text: .plain("x"), keyboard: [[button]]).visibleKeyboard(in: undeclared), [])
+
+        let declared = context(["items", "readings"])
+        XCTAssertEqual(BotAPIRichMessage.availability(of: button, in: declared), .enabled)
+        XCTAssertEqual(BotAPIRichMessage.visibleAction(of: card, in: declared), .route(items))
+
+        for held in ["store", "top_up", "billing"] {
+            let target = BotAPIRichMessage.RouteTarget(routeID: held, startParam: nil, fallbackURL: page)
+            XCTAssertEqual(BotAPIRichMessage.availability(of: .route(label: "H", target: target),
+                                                          in: context([held])), .hidden, held)
+        }
+        let checkout = BotAPIRichMessage.RouteTarget(routeID: "items", startParam: nil,
+                                                     fallbackURL: URL(string: "https://panel.zephyr.example/checkout")!)
+        XCTAssertFalse(BotAPIRichMessage.opens(checkout, in: declared), "a checkout fallback still holds the route")
+        XCTAssertEqual(BotAPIRichMessage.availability(of: .url(label: "Items", url: page), in: noManifest), .enabled,
+                       "url buttons are unchanged")
     }
 
     func testLinkPreviewURLIsOffByDefaultAndNeverAPaymentPage() {

@@ -154,6 +154,16 @@ final class ListingHireUITests: TranscriptUITestCase {
     }
 
     @MainActor
+    private func closeHireSheet(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let status = element(app, "home.newAssistant.hire.status")
+        let create = app.buttons.matching(identifier: "home.create").firstMatch
+        element(app, "home.newAssistant.hire.done").tap()
+        // Home can appear in the accessibility tree before the sheet finishes dismissing.
+        XCTAssertTrue(waitFor(20) { !status.exists && create.exists && create.isHittable },
+                      "Done did not return to Home\n\(boundedHierarchy(app))", file: file, line: line)
+    }
+
+    @MainActor
     private func walk(language: String, dark: Bool) {
         let words = Self.words[language]!
         let prefix = "hire-\(language)-\(dark ? "dark" : "light")"
@@ -182,10 +192,7 @@ final class ListingHireUITests: TranscriptUITestCase {
         waitFor(app, "home.newAssistant.hire.status", label: words.hired)
         XCTAssertEqual(element(app, "home.newAssistant.hire.name").label.contains(words.title), true)
         keepScreenshot(prefix + "-4-done", of: app)
-        element(app, "home.newAssistant.hire.done").tap()
-        XCTAssertTrue(app.buttons.matching(identifier: "home.create").firstMatch.waitForExistence(timeout: 20),
-                      "Done did not close the sheet")
-        XCTAssertFalse(element(app, "home.newAssistant.hire.status").exists)
+        closeHireSheet(app)
         app.terminate()
 
         // The third+ assistant: the price once, in Protons; no Hire while
@@ -210,9 +217,7 @@ final class ListingHireUITests: TranscriptUITestCase {
         waitFor(app, "home.newAssistant.hire.status", label: words.settingUp)
         XCTAssertFalse(app.staticTexts[words.hired].exists, "a hire still setting up says it is in the chats")
         keepScreenshot(prefix + "-6-setting-up", of: app)
-        element(app, "home.newAssistant.hire.done").tap()
-        XCTAssertTrue(app.buttons.matching(identifier: "home.create").firstMatch.waitForExistence(timeout: 20),
-                      "Done did not close the sheet")
+        closeHireSheet(app)
         app.terminate()
     }
 }
