@@ -123,9 +123,21 @@ public struct AgentsRead: Sendable {
 
     /// Read the current Matrix bearer for Shell and Drive. The existing
     /// Matrix renewal owner rotates it for both services, including the NSE.
+    ///
+    /// An expired stored bearer (the phone slept past its 300 s lifetime) is
+    /// renewed once through `renewExpiredBearer` (default: the same journaled
+    /// `refreshRejectedBearer` a 401 uses, rejecting the expired token so a
+    /// successor another caller already stored is reused, never spent again).
+    /// Every request that meets the same expired bearer joins that one
+    /// renewal (`MobileSharedFlight`); `onExpiredBearerRenewal` reports how
+    /// many shared it. Before 1.0.19 each request failed at once with
+    /// `OIDCGrantFailure.storageUnavailable`, which on a foreground return
+    /// failed the whole domain read herd (agents, apps, Store, wallet).
     public init(combinedStore: MatrixSessionKeychain, marker: OIDCInstallationMarker,
                 isCurrent: @escaping @MainActor @Sendable () -> Bool,
                 refreshRejectedBearer: (@MainActor @Sendable (MatrixBearerRejection) async throws -> String)? = nil,
+                renewExpiredBearer: (@MainActor @Sendable (MatrixBearerRejection) async throws -> String)? = nil,
+                onExpiredBearerRenewal: (@MainActor @Sendable (_ callers: Int, _ failure: (any Error)?) -> Void)? = nil,
                 onBearerRejection: (@MainActor @Sendable (MatrixBearerRecovery, any Error) -> Void)? = nil,
                 onAuthenticationFailure: @escaping AuthenticationFailureObserver = { _ in }) {
         storedAuthorization = {
@@ -134,6 +146,10 @@ public struct AgentsRead: Sendable {
                   ticket.session.expiresAt > Date().addingTimeInterval(Self.pollBearerMargin) else { return nil }
             return ticket.session.accessToken
         }
+        let renew = renewExpiredBearer ?? refreshRejectedBearer
+        let expiredRenewal = MobileSharedFlight<String>(onSettled: { callers, failure in
+            onExpiredBearerRenewal?(callers, failure)
+        })
         authorization = { rejected in
             guard isCurrent() else { throw CancellationError() }
             if let rejected {
@@ -142,11 +158,20 @@ public struct AgentsRead: Sendable {
                 guard isCurrent() else { throw CancellationError() }
                 return token
             }
-            let ticket = try combinedStore.resume(marker: marker)
-            guard ticket.usesCombinedGrant, ticket.session.expiresAt > Date() else {
-                throw OIDCGrantFailure.storageUnavailable
+            // A renewal in progress is journaling a spend: join it rather
+            // than reopening custody mid-write (`refreshRequired`).
+            if renew != nil, let shared = try await expiredRenewal.joinIfRunning() {
+                guard isCurrent() else { throw CancellationError() }
+                return shared
             }
-            return ticket.session.accessToken
+            let ticket = try combinedStore.resume(marker: marker)
+            guard ticket.usesCombinedGrant else { throw OIDCGrantFailure.storageUnavailable }
+            if ticket.session.expiresAt > Date() { return ticket.session.accessToken }
+            guard let renew else { throw OIDCGrantFailure.storageUnavailable }
+            let expired = MatrixBearerRejection(accessToken: ticket.session.accessToken)
+            let token = try await expiredRenewal.run { try await renew(expired) }
+            guard isCurrent() else { throw CancellationError() }
+            return token
         }
         authenticationFailureObserver = onAuthenticationFailure
         combinedRejectionObserver = onBearerRejection

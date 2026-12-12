@@ -25,3 +25,8 @@ header scope, empty route sets and rich button refusal.
 Local verification passed 197 focused Swift tests, 26 review and copy
 checks, design lint, Swift parsing and project file lint. Hosted CI owns
 app-target compilation. Device acceptance follows the installed build.
+
+The combined reader and contrast branch passed 3,228 Swift package tests
+before integration with ecd8dee1. Release requires current consent checks
+on the server at launch issuance, redemption and activation. A cached
+catalog entry alone cannot establish current consent.

@@ -638,7 +638,7 @@ final class OIDCSignInTests: XCTestCase {
             authorizationCode: code, accessToken: "other-access", metadata: metadata, now: now))
     }
 
-    @MainActor private func readyCombinedFixture() throws -> (
+    @MainActor private func readyCombinedFixture(expiresIn: TimeInterval = 300) throws -> (
         fixture: Fixture, keychain: FixtureSignOutKeychain, lock: URL, store: MatrixSessionKeychain, ticket: MatrixCustodyTicket
     ) {
         let root = try directory()
@@ -654,7 +654,7 @@ final class OIDCSignInTests: XCTestCase {
             generation: fixture.installation.generation, issuer: fixture.metadata.issuer, subject: fixture.matrixSubject,
             session: MatrixStoredSession(userID: fixture.matrixUser, deviceID: "PHONE", homeserver: MatrixAuthenticatedDevice.homeserver,
                 clientID: clients.matrix, accessToken: "fixture-access-a", refreshToken: "fixture-refresh-a",
-                expiresAt: Date().addingTimeInterval(300)),
+                expiresAt: Date().addingTimeInterval(expiresIn)),
             passphrase: key, phase: .ready, deviceKeys: .init(curve: publicKey, ed: publicKey),
             sdkOAuth: true, sdkRevocationEndpoint: fixture.metadata.revocationEndpoint)
         var item = MatrixCustodyRecord.match
@@ -669,6 +669,54 @@ final class OIDCSignInTests: XCTestCase {
             "token_type": "Bearer", "access_token": "fixture-access-" + suffix,
             "refresh_token": "fixture-refresh-" + suffix, "expires_in": expiresIn
         ]))
+    }
+
+    /// 1.0.18 foreground return: the phone slept past the 300 s bearer, and
+    /// 88 domain reads failed at once with `grant_storage_unavailable`. They
+    /// now share one renewal and all get the successor.
+    @MainActor func testExpiredCombinedBearerIsRenewedOnceForAConcurrentHerd() async throws {
+        let (fixture, _, _, store, _) = try readyCombinedFixture(expiresIn: -60)
+        var renewals = 0
+        var settled: [(callers: Int, failed: Bool)] = []
+        let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
+            refreshRejectedBearer: { rejected in
+                renewals += 1
+                return try await store.refreshAccessToken(marker: fixture.marker, rejecting: rejected,
+                                                          using: fixture.transport)
+            }, onExpiredBearerRenewal: { callers, failure in settled.append((callers, failure != nil)) })
+        let tokenEndpoint = fixture.metadata.tokenEndpoint
+        let refreshReply = try combinedRefreshReply("b")
+        MASProtocol.state.handler = { request in
+            XCTAssertEqual(request.url, tokenEndpoint)
+            return refreshReply
+        }
+        let herd = (0..<12).map { _ in Task { @MainActor in try await domain.authorize() } }
+        var tokens: [String] = []
+        for request in herd { tokens.append(try await request.value) }
+        XCTAssertEqual(tokens, Array(repeating: "fixture-access-b", count: 12))
+        XCTAssertEqual(renewals, 1, "one renewal for the whole herd")
+        XCTAssertEqual(MASProtocol.state.requests.filter { $0.url == tokenEndpoint }.count, 1)
+        XCTAssertEqual(settled.count, 1)
+        XCTAssertEqual(settled.first?.callers, 12)
+        XCTAssertEqual(settled.first?.failed, false)
+
+        // The successor is now stored: later reads use it with no renewal.
+        let later = try await domain.authorize()
+        XCTAssertEqual(later, "fixture-access-b")
+        XCTAssertEqual(renewals, 1)
+    }
+
+    /// A client without a renewal path (cleanup) keeps failing closed.
+    @MainActor func testExpiredCombinedBearerWithoutRenewalStillFailsClosed() async throws {
+        let (fixture, _, _, store, _) = try readyCombinedFixture(expiresIn: -60)
+        let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true })
+        do {
+            _ = try await domain.authorize()
+            XCTFail("An expired bearer was used")
+        } catch {
+            XCTAssertEqual(error as? OIDCGrantFailure, .storageUnavailable)
+        }
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
     }
 
     @MainActor func testRepeatedDriveRefusalRequiresFreshSignInOrAnAlreadyStoredSuccessor() async throws {
