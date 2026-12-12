@@ -1872,6 +1872,7 @@ struct AccountHandleEditor: View {
     /// is typed failed, ask about that same handle again (the check task's
     /// identity would not change by itself). A spent budget still waits.
     @MainActor private func refresh() async {
+        guard !checksPaused else { return }
         await load(force: true)
         if AccountHandleRefresh.rechecks(editing: editing, typed: full, checkedHandle: checked?.handle,
                                          checkFailed: checked?.failed == true) {

@@ -136,6 +136,28 @@ import XCTest
         XCTAssertNil(try AccountHandleChangeStore(accountID: account, directory: directoryURL).load())
     }
 
+    func testUnauthenticatedRetryKeepsOriginalRenameAcrossSignIn() async throws {
+        let fake = Fake()
+        let change = try rename("lan", "lan_new")
+        let changes = AccountHandleChanges(directory: directoryURL)
+        fake.renameResult = .failure(lost)
+        _ = try? await changes.send(change, account: account, directory(fake))
+        fake.renameResult = .failure(NativeDomainClientFailure.http(try NativeHTTPFailure(
+            status: 401, headers: [:], body: Data(#"{"error":"matrix_401"}"#.utf8))))
+        _ = try? await changes.resend(account, directory(fake))
+        XCTAssertEqual(changes.pending[account], change)
+
+        let restored = AccountHandleChanges(directory: directoryURL)
+        XCTAssertTrue(restored.restore(account))
+        XCTAssertEqual(restored.pending[account], change)
+        fake.renameResult = .success(try assignment("lan_new"))
+        _ = try await restored.resend(account, directory(fake))
+        let sends = fake.log.filter { $0.hasPrefix("rename lan->") }
+        XCTAssertEqual(sends.count, 3)
+        XCTAssertEqual(Set(sends).count, 1)
+        XCTAssertNil(restored.pending[account])
+    }
+
     func testARefusalIsAnAnswerAndClearsTheKeptChange() async throws {
         let fake = Fake()
         fake.claimResult = .failure(try conflict())

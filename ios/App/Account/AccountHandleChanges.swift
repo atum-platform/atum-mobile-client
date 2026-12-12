@@ -261,7 +261,7 @@ struct AccountHandleDirectory {
                 case let .rename(request): assignment = try await directory.rename(request)
                 }
             } catch {
-                // A refusal is the platform's answer; only a lost answer keeps it.
+                // Authentication can fail before the directory checks the original request.
                 if !AccountHandleNotice.leavesChangeUnanswered(error) {
                     self.forgetAnswered(change, account: account)
                 }
@@ -337,10 +337,13 @@ enum AccountHandleNotice: Equatable {
 
     /// Whether a sent claim or rename has no known answer, so it must be
     /// kept and resent exactly as it was (same request ID and body) for the
-    /// platform to replay rather than change twice. A refusal is an answer.
+    /// platform to replay. Authentication failures leave prior attempts unresolved.
     static func leavesChangeUnanswered(_ error: Error) -> Bool {
         if case .cancelled? = error as? NativeDomainClientFailure { return true }
-        return AgentAliasRefusal.from(error) == .unavailable
+        switch AgentAliasRefusal.from(error) {
+        case .authentication, .unavailable: return true
+        default: return false
+        }
     }
 
     /// How long a spent check budget pauses further checks: the platform's

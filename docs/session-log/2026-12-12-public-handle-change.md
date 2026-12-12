@@ -50,3 +50,4 @@
   build, simulator or production action was run.
 - **Next:** the coordinator's app build and test run with the selectors in the
   port note.
+- A 401 can precede directory replay. Keep the same confirmed request through authentication failure, and preserve failed availability checks when Refresh is tapped during a server pause. All 12 standalone account-ordering tests passed, including lost response → 401 → relaunch → same UUID/body.
