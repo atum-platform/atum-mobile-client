@@ -34,6 +34,7 @@ import Foundation
     private var contactsTask: Task<Void, Never>?
     private var queued: [String] = []
     private var inFlight: Set<String> = []
+    private var invalidatedInFlight: Set<String> = []
     private var misses: [String: Date] = [:]
     private var revision: Int64?
     private var legacy = false
@@ -82,7 +83,7 @@ import Foundation
         generation &+= 1
         ownTask?.cancel(); ownTask = nil
         contactsTask?.cancel(); contactsTask = nil
-        queued = []; inFlight = []; misses = [:]; revision = nil
+        queued = []; inFlight = []; invalidatedInFlight = []; misses = [:]; revision = nil
         legacy = false; sentAt = []; failures = 0; waitUntil = .distantPast
     }
 
@@ -95,7 +96,7 @@ import Foundation
         let revision = ownRevision
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { if self.generation == epoch { self.ownTask = nil } }
+            defer { if self.generation == epoch, self.ownRevision == revision { self.ownTask = nil } }
             do {
                 let result = try await current()
                 guard self.generation == epoch, self.ownRevision == revision, self.ownWrites == 0,
@@ -166,9 +167,13 @@ import Foundation
                 removedEntry = true
             }
             misses.removeValue(forKey: userID)
+            if inFlight.contains(userID) {
+                invalidatedInFlight.insert(userID)
+            }
             if let owner, userID == owner {
                 ownAnswered.remove(owner)
                 ownRevision &+= 1
+                ownTask?.cancel(); ownTask = nil
             }
         }
         if removedEntry {
@@ -205,7 +210,7 @@ import Foundation
         for user in userIDs {
             guard user != owner, AliasContactsRequest.accepts(user),
                   user.split(separator: ":", maxSplits: 1).last == server,
-                  !queued.contains(user), !inFlight.contains(user),
+                  !queued.contains(user), (!inFlight.contains(user) || invalidatedInFlight.contains(user)),
                   entries[user].map({ date.timeIntervalSince($0.at) >= Self.refreshInterval }) ?? true,
                   misses[user].map({ date.timeIntervalSince($0) >= Self.nullMemory }) ?? true else { continue }
             queued.append(user)
@@ -261,6 +266,7 @@ import Foundation
             if revision != (result.revision ?? 0) { revision = result.revision ?? 0; misses = [:] }
             for contact in result.contacts {
                 let user = contact.matrixUser.rawValue
+                guard !invalidatedInFlight.contains(user) else { continue }
                 if let handle = contact.handle {
                     remember(userID: user, handle: handle.rawValue, exact: false)
                 } else {
@@ -271,7 +277,8 @@ import Foundation
         } catch {
             guard generation == epoch, !Task.isCancelled else { return }
             // Errors are never negative evidence; preserve the cache and retry later.
-            queued = batch + queued
+            let retry = batch.filter { !queued.contains($0) }
+            queued = retry + queued
             failures += 1
             let wait: TimeInterval
             switch AgentAliasRefusal.from(error) {
@@ -283,6 +290,7 @@ import Foundation
         }
         guard generation == epoch else { return }
         inFlight = []
+        invalidatedInFlight = []
         schedule(after: 0.25)
     }
 }

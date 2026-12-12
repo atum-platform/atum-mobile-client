@@ -1641,6 +1641,7 @@ final class LiveAppModel {
                 isDirect: room.isDirect,
                 memberCount: room.memberCount,
                 roomType: room.roomType,
+                isCaptureRoom: room.isCaptureRoom,
                 latestTimestamp: room.latestTimestamp,
                 memberUserIDs: room.memberUserIDs,
                 memberProfiles: room.memberProfiles.map {

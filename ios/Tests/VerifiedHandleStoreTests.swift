@@ -556,4 +556,116 @@ import XCTest
         XCTAssertTrue(store.knownHandles.isEmpty)
         XCTAssertEqual(changes, [[:]])
     }
+
+    func testInvalidateFencesInFlightContactsBatchPerUserAndAllowsRequery() async throws {
+        var date = Date()
+        let store = VerifiedHandleStore(defaults: nil, now: { date })
+        store.bind(owner: owner)
+        store.remember(userID: person, handle: "stale_exact")
+        date += VerifiedHandleStore.refreshInterval
+
+        var call = 0
+        var resumeFirst: CheckedContinuation<AliasContactsResponse, Never>?
+        var batches: [[String]] = []
+        store.setDirectory(current: nil, contacts: { input in
+            call += 1
+            batches.append(input.matrixUsers)
+            if call == 1 {
+                return await withCheckedContinuation { resumeFirst = $0 }
+            }
+            return try self.response(input.matrixUsers, handles: [self.person: "fresh_handle"])
+        })
+        defer { store.setDirectory(current: nil, contacts: nil) }
+
+        store.requestHandles(for: [person, other])
+        let inFlightFlush = Task { await store.flush() }
+        for _ in 0..<20 where resumeFirst == nil { await Task.yield() }
+        XCTAssertEqual(batches, [[person, other]])
+
+        // Invalidate `person` while the batch is in flight and immediately requery `person`.
+        store.invalidate(userID: person)
+        XCTAssertNil(store.handle(for: person))
+        store.requestHandles(for: [person])
+
+        // Resume the pre-invalidation batch with an old handle for `person` and a valid handle for `other`.
+        try XCTUnwrap(resumeFirst).resume(
+            returning: response([person, other], handles: [person: "stale_from_batch", other: "other_live"])
+        )
+        await inFlightFlush.value
+
+        // Pre-invalidation response must NOT resurrect `person`, while unrelated `other` still applies.
+        XCTAssertNil(store.handle(for: person))
+        XCTAssertEqual(store.handle(for: other), "other_live")
+
+        // Flushing the queued post-invalidation requery fetches the fresh handle for `person`.
+        await store.flush()
+        XCTAssertEqual(batches, [[person, other], [person]])
+        XCTAssertEqual(store.handle(for: person), "fresh_handle")
+    }
+
+    func testInvalidateFencesInFlightContactsMissSoRequeryIsNotBlocked() async throws {
+        var date = Date()
+        let store = VerifiedHandleStore(defaults: nil, now: { date })
+        store.bind(owner: owner)
+
+        var call = 0
+        var resumeFirst: CheckedContinuation<AliasContactsResponse, Never>?
+        var batches: [[String]] = []
+        store.setDirectory(current: nil, contacts: { input in
+            call += 1
+            batches.append(input.matrixUsers)
+            if call == 1 {
+                return await withCheckedContinuation { resumeFirst = $0 }
+            }
+            return try self.response(input.matrixUsers, handles: [self.person: "now_present"])
+        })
+        defer { store.setDirectory(current: nil, contacts: nil) }
+
+        store.requestHandles(for: [person, other])
+        let inFlightFlush = Task { await store.flush() }
+        for _ in 0..<20 where resumeFirst == nil { await Task.yield() }
+
+        store.invalidate(userID: person)
+        // Old batch answers nil (miss) for both; `person` must NOT get a 2h miss entry, while `other` does.
+        try XCTUnwrap(resumeFirst).resume(returning: response([person, other], handles: [:]))
+        await inFlightFlush.value
+
+        // Immediate requery within the 2h miss window must query `person` and skip `other`.
+        date += 60
+        store.requestHandles(for: [person, other])
+        await store.flush()
+        XCTAssertEqual(batches, [[person, other], [person]])
+        XCTAssertEqual(store.handle(for: person), "now_present")
+    }
+
+    func testInvalidateOwnerDuringInFlightOwnReadDiscardsStaleResultAndAllowsImmediateReload() async throws {
+        let store = VerifiedHandleStore(defaults: nil)
+        store.bind(owner: owner)
+
+        var call = 0
+        var resumeFirst: CheckedContinuation<AliasCurrentResponse, Never>?
+        store.setDirectory(current: {
+            call += 1
+            if call == 1 {
+                return await withCheckedContinuation { resumeFirst = $0 }
+            }
+            return .assigned(handle: try NativeHandle("owner_fresh"), generation: 2)
+        }, contacts: nil)
+
+        let first = Task { await store.loadOwnHandle() }
+        for _ in 0..<20 where resumeFirst == nil { await Task.yield() }
+
+        store.invalidate(userID: owner)
+        // Fresh reload starts immediately without waiting on the invalidated read.
+        await store.loadOwnHandle()
+        XCTAssertEqual(store.ownHandle, "owner_fresh")
+        XCTAssertEqual(call, 2)
+
+        // When the old read eventually resumes, its stale answer is discarded.
+        try XCTUnwrap(resumeFirst).resume(
+            returning: .assigned(handle: try NativeHandle("owner_stale"), generation: 1)
+        )
+        await first.value
+        XCTAssertEqual(store.ownHandle, "owner_fresh")
+    }
 }

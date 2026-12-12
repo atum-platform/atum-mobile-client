@@ -546,4 +546,39 @@ final class CompanyWorkspacePolicyTests: XCTestCase {
         XCTAssertTrue(cache.staleCompanyIDs.isEmpty)
         XCTAssertFalse(cache.isStale(companyID: company))
     }
+
+    func testPersonalGroupCandidatesExcludeAssistantTypedAndCaptureRoomsEvenWithoutPrivateCosBindings() {
+        let own = "@owner:atum.example"
+        let cosAgent = "@company-cos:atum.example"
+        let captureBot = "@capture-peer:atum.example"
+        let friend = "@linh:atum.example"
+
+        let rooms: [PersonalGroupCandidatesPolicy.DirectRoom] = [
+            // Cold-launch private CoS room when privateCos read failed (privateCosAgentUserIDs empty,
+            // reconciliation fell through to personal): roomType == "io.atum.assistant" must still block it.
+            .init(roomID: "!cos:atum.example", displayName: "Chief of Staff", isDirect: true,
+                  memberCount: 2, roomType: MobileRoomTypePolicy.assistant, latestTimestamp: 300,
+                  memberUserIDs: [own, cosAgent],
+                  memberProfiles: [.init(userID: cosAgent, displayName: "Chief of Staff")]),
+            // Retired capture room flagged via isCaptureRoom must also stay excluded.
+            .init(roomID: "!cap:atum.example", displayName: "Voice Capture", isDirect: true,
+                  memberCount: 2, roomType: nil, isCaptureRoom: true, latestTimestamp: 250,
+                  memberUserIDs: [own, captureBot],
+                  memberProfiles: [.init(userID: captureBot, displayName: "Capture")]),
+            // Genuine personal human DM still passes.
+            .init(roomID: "!dm:atum.example", displayName: "Linh", isDirect: true,
+                  memberCount: 2, roomType: nil, latestTimestamp: 100,
+                  memberUserIDs: [own, friend],
+                  memberProfiles: [.init(userID: friend, displayName: "Linh")]),
+        ]
+
+        let result = PersonalGroupCandidatesPolicy.candidates(
+            rooms: rooms,
+            ownUserID: own,
+            privateCosAgentUserIDs: [],
+            isPersonalRoom: { _ in true }
+        )
+
+        XCTAssertEqual(result.map(\.id), [friend])
+    }
 }

@@ -502,18 +502,20 @@ public enum PersonalGroupCandidatesPolicy {
         public let isDirect: Bool
         public let memberCount: UInt64
         public let roomType: String?
+        public let isCaptureRoom: Bool
         public let latestTimestamp: UInt64?
         public let memberUserIDs: [String]
         public let memberProfiles: [MemberProfile]
 
         public init(roomID: String, displayName: String, isDirect: Bool, memberCount: UInt64,
-                    roomType: String? = nil, latestTimestamp: UInt64? = nil,
+                    roomType: String? = nil, isCaptureRoom: Bool = false, latestTimestamp: UInt64? = nil,
                     memberUserIDs: [String], memberProfiles: [MemberProfile] = []) {
             self.roomID = roomID
             self.displayName = displayName
             self.isDirect = isDirect
             self.memberCount = memberCount
             self.roomType = roomType
+            self.isCaptureRoom = isCaptureRoom
             self.latestTimestamp = latestTimestamp
             self.memberUserIDs = memberUserIDs
             self.memberProfiles = memberProfiles
@@ -551,8 +553,10 @@ public enum PersonalGroupCandidatesPolicy {
 
         var newest = [String: (name: String, avatarURL: String?, timestamp: UInt64)]()
         for room in rooms where room.isDirect && room.memberCount <= 2 {
-            guard !TeamSpaceRoomType.isClaimed(room.roomType),
+            guard !room.isCaptureRoom,
+                  !TeamSpaceRoomType.isClaimed(room.roomType),
                   !MobileRoomTypePolicy.isHiddenFromChats(room.roomType),
+                  !MobileRoomTypePolicy.isAssistant(room.roomType),
                   isPersonalRoom(room.roomID) else { continue }
             for userID in room.memberUserIDs where !excluded.contains(userID) {
                 let timestamp = room.latestTimestamp ?? 0
