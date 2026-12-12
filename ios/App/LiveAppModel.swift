@@ -3425,6 +3425,51 @@ final class LiveAppModel {
         return .retired
     }
 
+    /// Settings › Account › Public handle: the signed-in person's own
+    /// directory calls (no `assistantId`; the bearer names the person). Each
+    /// call is bound to this account and this domain client: after sign-out,
+    /// an account switch or a replaced session it refuses (`cancelled`)
+    /// before sending, and a claim or rename stops at dispatch. Fresh
+    /// answers update the verified-handle cache, so the header, the account
+    /// menu and Settings show the new handle at once.
+    func accountHandleActions() -> AccountHandleActions? {
+        guard let liveClient = domainClient, let owner = context?.runtime.ticket.session.userID else { return nil }
+        let bound: @MainActor () throws -> NativeDomainClient = { [weak self] in
+            guard let self, self.domainClient === liveClient,
+                  self.context?.runtime.ticket.session.userID == owner else {
+                throw NativeDomainClientFailure.cancelled
+            }
+            return liveClient
+        }
+        let isCurrent: NativeDispatchGate = { [weak self] in
+            guard let self else { return false }
+            return self.domainClient === liveClient && self.context?.runtime.ticket.session.userID == owner
+        }
+        return AccountHandleActions(
+            accountID: owner,
+            current: { [weak self] in
+                let answer = try await bound().aliasCurrent()
+                guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+                switch answer {
+                case .none: self?.handleStore.adoptOwnHandle(nil, for: owner)
+                case let .assigned(handle, _): self?.handleStore.adoptOwnHandle(handle, for: owner)
+                }
+                return answer
+            },
+            check: { try await bound().aliasCheck(handle: $0) },
+            claim: { [weak self] input in
+                let assignment = try await bound().aliasClaim(input, isCurrent: isCurrent)
+                if isCurrent() { self?.handleStore.adoptOwnHandle(assignment.handle, for: owner) }
+                return assignment
+            },
+            rename: { [weak self] input in
+                let assignment = try await bound().aliasRename(input, isCurrent: isCurrent)
+                if isCurrent() { self?.handleStore.adoptOwnHandle(assignment.handle, for: owner) }
+                return assignment
+            }
+        )
+    }
+
     /// The card's bot handle editor (AS-5): the directory calls for this
     /// assistant, by its directory ID. Every call goes through the current
     /// domain client; a replaced session refuses rather than writing as the

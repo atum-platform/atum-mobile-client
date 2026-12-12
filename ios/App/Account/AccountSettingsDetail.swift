@@ -216,9 +216,22 @@ struct AccountSettingsDetail: View {
                                  background: .cell, showsHandle: false)
         }
 
-        // Only the directory's @handle, never the Matrix ID's localpart: with
-        // no handle read yet (plan SV-4) the row is left out.
-        if let handle = presentation.publicHandle {
+        // Only the directory's @handle, never the Matrix ID's localpart. With
+        // the person's own directory calls the row reads, checks and changes
+        // it (spec/public-handles/v1); without them, and with no handle read
+        // yet (plan SV-4), the read-only row is left out.
+        if let handles = actions.publicHandle {
+            Section {
+                AccountHandleEditor(design: design, actions: handles,
+                                    shownHandle: presentation.directoryHandle,
+                                    offline: presentation.connection == .offline)
+                    .buttonStyle(.borderless)
+                    .listRowInsets(EdgeInsets())
+                    // A different account starts from nothing: no pending
+                    // change, check or notice crosses accounts.
+                    .id(handles.accountID)
+            }
+        } else if let handle = presentation.publicHandle {
             Section {
                 statusRow(glyph: .userCircle,
                           title: copy("shared.matrix-alias-copy.copy.title"),
@@ -1510,6 +1523,428 @@ enum AccountSettingsCopy {
         switch section.title(isPad: UIDevice.current.userInterfaceIdiom == .pad) {
         case let .exported(key): design.text(key)
         case let .owed(key): text(key, design: design)
+        }
+    }
+}
+
+/// Settings › Account › Public handle (`spec/public-handles/v1`), the
+/// person's counterpart of the assistant card's `AssistantHandleEditor`: the
+/// handle the directory holds with Change, or "No handle yet" with Choose; a
+/// field checked once typing pauses; Save asks to confirm, then claims a
+/// first handle or renames the one shown. The platform decides availability,
+/// reserved names, ownership and the rolling 30-day rule; this only shows
+/// what it answers. The handle is an alias over the permanent Matrix ID: it
+/// is not the sign-in name and not the display name.
+struct AccountHandleEditor: View {
+    let design: LiveDesign
+    let actions: AccountHandleActions
+    /// The handle the app already knows (the verified-handle cache), shown
+    /// until this editor's own `current` read answers. Change waits for it.
+    let shownHandle: String?
+    let offline: Bool
+
+    @State private var current: NativeHandle?
+    @State private var loaded = false
+    @State private var readFailed = false
+    @State private var editing = false
+    @State private var raw = ""
+    @State private var checked: AssistantHandleCheckState?
+    /// Moves to check the same typing again (after a conflict re-read).
+    @State private var checkRound = 0
+    /// A spent check budget (429): no check is sent before this.
+    @State private var checksPausedUntil: Date?
+    /// A rename refused as too soon: no rename is offered before this.
+    @State private var renameAvailableAt: Date?
+    @State private var busy = false
+    @State private var saved = false
+    @State private var notice: AccountHandleNotice?
+    @State private var confirming: Change?
+    /// A change whose answer was lost: resent exactly as it was (same
+    /// request ID and body) so the platform replays it, never changes twice.
+    @State private var unanswered: Change?
+    @Environment(\.colorScheme) private var scheme
+
+    private enum Change: Equatable {
+        case claim(PersonAliasClaimRequest)
+        case rename(PersonAliasRenameRequest)
+
+        var handle: NativeHandle {
+            switch self {
+            case let .claim(request): request.handle
+            case let .rename(request): request.handle
+            }
+        }
+
+        var isRename: Bool { if case .rename = self { true } else { false } }
+    }
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var copy: AssistantHandleCopy { AssistantHandleCopy(design: design) }
+
+    private var full: String { PersonHandleRules.typed(raw) }
+    private var localProblem: AgentHandleRules.Problem? {
+        full.isEmpty ? nil : PersonHandleRules.localProblem(full)
+    }
+    private var unchanged: Bool { current?.rawValue == full }
+    private var available: Bool {
+        localProblem == nil && checked?.handle == full && checked?.problem == nil && checked?.failed == false
+    }
+    private var renameWaiting: Bool {
+        guard current != nil, let renameAvailableAt else { return false }
+        return renameAvailableAt > Date()
+    }
+    private var canSave: Bool {
+        loaded && !busy && !offline && editing && available && !unchanged && unanswered == nil && !renameWaiting
+    }
+    private var shownValue: String? {
+        if loaded { return current.map { "@" + $0.rawValue } }
+        return MatrixPersonName.validHandle(shownHandle).map { "@" + $0 }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if editing {
+                editor
+            } else {
+                summary
+            }
+            if let notice {
+                noticeRow(notice)
+            }
+            if unanswered != nil {
+                pendingRow
+            }
+        }
+        .task { await load() }
+        .task(id: full + "#" + String(checkRound)) { await check() }
+        .alert(confirmTitle, isPresented: confirmBinding, presenting: confirming) { change in
+            Button(copy.text("cancel"), role: .cancel) { confirming = nil }
+            Button(change.isRename ? copy.text("renameConfirm") : copy.text("claimConfirm")) { send(change) }
+                .accessibilityIdentifier("account.settings.account.handle.confirm")
+        } message: { change in
+            Text(confirmText(change))
+        }
+    }
+
+    // MARK: Rows
+
+    private var summary: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(atum.symbol(.userCircle))
+                .font(.body)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .frame(width: 28, height: 24)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { summaryLabel; Spacer(minLength: 8); summaryControls }
+                    VStack(alignment: .leading, spacing: 8) { summaryLabel; summaryControls }
+                }
+                if saved {
+                    Label(copy.text("saved"), image: atum.symbol(.checkCircle))
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                        .accessibilityIdentifier("account.settings.account.handle.saved")
+                }
+                Text(copy.text("help"))
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var summaryLabel: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(copy.text("title"))
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+            if let shownValue {
+                Text(verbatim: shownValue)
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("account.settings.account.handle")
+            } else if loaded {
+                Text(copy.text("none"))
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .accessibilityIdentifier("account.settings.account.handle.none")
+            } else {
+                Text(copy.text("loading"))
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+            }
+        }
+    }
+
+    private var summaryControls: some View {
+        Button(loaded && current == nil ? copy.text("choose") : copy.text("change")) { startEditing() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!loaded || readFailed || offline || busy || unanswered != nil)
+            .accessibilityIdentifier("account.settings.account.handle.edit")
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(copy.text("title"))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(atum.color(.soft, scheme: scheme))
+            HStack(spacing: 0) {
+                Text(verbatim: "@")
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .accessibilityHidden(true)
+                TextField(copy.text("handle"), text: $raw)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.asciiCapable)
+                    .submitLabel(.done)
+                    .onSubmit(ask)
+                    .disabled(busy)
+                    .accessibilityLabel(copy.text("title"))
+                    .accessibilityIdentifier("account.settings.account.handle.field")
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(atum.color(.ground, scheme: scheme),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            statusLine
+            HStack(spacing: 12) {
+                Spacer(minLength: 0)
+                Button(copy.text("cancel")) { stopEditing() }
+                    .disabled(busy)
+                    .accessibilityIdentifier("account.settings.account.handle.cancel")
+                Button(copy.text("save")) { ask() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(atum.color(.ink, scheme: scheme))
+                    .foregroundStyle(atum.color(.onInk, scheme: scheme))
+                    .disabled(!canSave)
+                    .accessibilityIdentifier("account.settings.account.handle.save")
+            }
+        }
+        .padding(16)
+    }
+
+    @ViewBuilder private var statusLine: some View {
+        if let status {
+            Text(status)
+                .font(.footnote)
+                .foregroundStyle(statusIsProblem
+                    ? atum.color(.danger, scheme: scheme) : atum.color(.soft, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("account.settings.account.handle.status")
+        } else if current != nil {
+            Text(copy.text("rule"))
+                .font(.footnote)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var status: String? {
+        guard !full.isEmpty else { return nil }
+        if unchanged { return copy.text("current") }
+        if let localProblem { return copy.problem(localProblem) }
+        guard let checked, checked.handle == full else {
+            return checksPaused ? nil : copy.text("checking")
+        }
+        if checked.failed { return nil }
+        if let problem = checked.problem { return copy.problem(problem) }
+        return copy.text("available", [.text(full)])
+    }
+
+    private var statusIsProblem: Bool {
+        guard !unchanged else { return false }
+        return localProblem != nil || (checked?.handle == full && checked?.problem != nil)
+    }
+
+    private var checksPaused: Bool {
+        guard let checksPausedUntil else { return false }
+        return checksPausedUntil > Date()
+    }
+
+    private func noticeRow(_ notice: AccountHandleNotice) -> some View {
+        HStack(spacing: 8) {
+            Text(verbatim: noticeText(notice))
+                .font(.footnote)
+                .foregroundStyle(atum.color(.danger, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button(copy.text("refresh")) { Task { await load(force: true) } }
+                .font(.footnote.weight(.semibold))
+                .disabled(busy)
+                .accessibilityIdentifier("account.settings.account.handle.refresh")
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .accessibilityIdentifier("account.settings.account.handle.failure")
+    }
+
+    private func noticeText(_ notice: AccountHandleNotice) -> String {
+        switch notice {
+        case let .copy(key): return copy.text(key)
+        case let .tooSoon(date):
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: design.locale)
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .none
+            return copy.text("tooSoon", [.text(formatter.string(from: date))])
+        }
+    }
+
+    private var pendingRow: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(copy.text("pending"))
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                if let unanswered {
+                    Text(verbatim: copy.text("target") + ": " + copy.text("person") + " · @" + unanswered.handle.rawValue)
+                        .font(.caption)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button(copy.text("retry")) { if let unanswered { send(unanswered) } }
+                .font(.footnote.weight(.semibold))
+                .disabled(offline || busy)
+                .accessibilityIdentifier("account.settings.account.handle.retry")
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .accessibilityIdentifier("account.settings.account.handle.pending")
+    }
+
+    // MARK: Confirm
+
+    private var confirmBinding: Binding<Bool> {
+        Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })
+    }
+
+    private var confirmTitle: String {
+        confirming?.isRename == true ? copy.text("renameTitle") : copy.text("claimTitle")
+    }
+
+    /// Before a rename: the old handle is kept for the person for 30 days and
+    /// the next change is possible after 30 days (consumer rules).
+    private func confirmText(_ change: Change) -> String {
+        switch change {
+        case let .claim(request):
+            return copy.text("claimTextSelf", [.text(request.handle.rawValue)])
+        case let .rename(request):
+            return copy.text("renameTextSelf", [.text(request.from.rawValue), .text(request.handle.rawValue)])
+        }
+    }
+
+    // MARK: Work
+
+    private func startEditing() {
+        raw = current?.rawValue ?? ""
+        checked = nil
+        notice = nil
+        saved = false
+        editing = true
+    }
+
+    private func stopEditing() {
+        editing = false
+        raw = ""
+        checked = nil
+    }
+
+    /// The strict `current` read: a handle or none. A failed read is never
+    /// "no handle"; it leaves Change off and offers Refresh.
+    @MainActor private func load(force: Bool = false) async {
+        guard !loaded || force else { return }
+        do {
+            switch try await actions.current() {
+            case .none: current = nil
+            case let .assigned(handle, _): current = handle
+            }
+            readFailed = false
+            if force { notice = nil }
+            // The directory already shows the change a lost answer was for.
+            if let unanswered, unanswered.handle == current { self.unanswered = nil }
+        } catch {
+            readFailed = true
+            notice = AccountHandleNotice.after(error, renaming: false, now: Date())
+        }
+        loaded = true
+    }
+
+    /// One advisory check once typing pauses, only for a well-formed handle
+    /// that differs from the current one, and none while a check budget is
+    /// spent. The answer is kept with the handle it was for.
+    @MainActor private func check() async {
+        guard editing, !full.isEmpty, localProblem == nil, !unchanged, !checksPaused,
+              let handle = try? NativeHandle(full) else { return }
+        do { try await Task.sleep(for: AssistantHandleCheckState.pause) } catch { return }
+        do {
+            let answer = try await actions.check(handle)
+            guard !Task.isCancelled, full == handle.rawValue else { return }
+            checked = AssistantHandleCheckState(handle: handle.rawValue,
+                                                problem: AgentHandleRules.checkProblem(answer.code?.rawValue),
+                                                failed: false)
+        } catch {
+            guard !Task.isCancelled, full == handle.rawValue else { return }
+            if let pause = AccountHandleNotice.checkPause(after: error) {
+                checksPausedUntil = Date().addingTimeInterval(pause)
+            }
+            checked = AssistantHandleCheckState(handle: handle.rawValue, problem: nil, failed: true)
+            notice = AccountHandleNotice.after(error, renaming: false, now: Date())
+        }
+    }
+
+    /// Builds the change with a fresh request ID and asks to confirm. The
+    /// same change (ID and body) is what a lost answer later resends.
+    private func ask() {
+        guard canSave, let handle = try? NativeHandle(full),
+              let requestID = try? NativeID(UUID().uuidString.lowercased()) else { return }
+        if let current {
+            guard let request = try? PersonAliasRenameRequest(handle: handle, from: current,
+                                                              requestId: requestID) else { return }
+            confirming = .rename(request)
+        } else {
+            confirming = .claim(PersonAliasClaimRequest(handle: handle, requestId: requestID))
+        }
+    }
+
+    private func send(_ change: Change) {
+        confirming = nil
+        guard !busy else { return }
+        busy = true
+        notice = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let assignment: AgentAliasAssignment
+                switch change {
+                case let .claim(request): assignment = try await actions.claim(request)
+                case let .rename(request): assignment = try await actions.rename(request)
+                }
+                unanswered = nil
+                current = assignment.handle
+                saved = true
+                stopEditing()
+            } catch {
+                // A lost answer keeps the change to resend as it was; a
+                // refusal is the platform's answer and clears it.
+                unanswered = AccountHandleNotice.leavesChangeUnanswered(error) ? change : nil
+                let shown = AccountHandleNotice.after(error, renaming: change.isRename, now: Date())
+                notice = shown
+                if case let .tooSoon(date) = shown { renameAvailableAt = date }
+                // Taken since the check, or the handle changed elsewhere:
+                // read `current` again so the next change starts from it.
+                if AgentAliasRefusal.from(error) == .conflict {
+                    checked = nil
+                    await load(force: true)
+                    notice = shown
+                    checkRound += 1
+                }
+            }
         }
     }
 }

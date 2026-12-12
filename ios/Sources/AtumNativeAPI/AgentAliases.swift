@@ -108,6 +108,38 @@ public struct AgentAliasRenameRequest: Encodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey { case handle, from, requestId, assistantId }
 }
 
+/// The signed-in person's own handle (`spec/public-handles/v1`): the same
+/// `claim` route with no `assistantId`, so the platform names the bearer's
+/// person and nobody else. There is no owner or target field to set.
+public struct PersonAliasClaimRequest: Encodable, Equatable, Sendable {
+    public let handle: NativeHandle
+    public let requestId: NativeID
+
+    public init(handle: NativeHandle, requestId: NativeID) {
+        self.handle = handle
+        self.requestId = requestId
+    }
+
+    private enum CodingKeys: String, CodingKey { case handle, requestId }
+}
+
+/// The person's own rename: `from` is the handle they were shown (the
+/// platform refuses with 409 when it is no longer theirs). No `assistantId`.
+public struct PersonAliasRenameRequest: Encodable, Equatable, Sendable {
+    public let handle: NativeHandle
+    public let from: NativeHandle
+    public let requestId: NativeID
+
+    public init(handle: NativeHandle, from: NativeHandle, requestId: NativeID) throws {
+        guard handle != from else { throw ContractViolation.invariant }
+        self.handle = handle
+        self.from = from
+        self.requestId = requestId
+    }
+
+    private enum CodingKeys: String, CodingKey { case handle, from, requestId }
+}
+
 /// Why the directory refused, in desktop's terms (`MatrixAliasErrorCode`,
 /// `electron/matrix/aliases.ts`): 400 invalid, 401 authentication, 403
 /// denied (or `closed` when claims are not open yet), 404 missing, 409
@@ -139,6 +171,19 @@ public enum AgentAliasRefusal: Equatable, Sendable {
             }
         default: return .unavailable
         }
+    }
+}
+
+extension AgentAliasRefusal {
+    /// The wait a rename's 429 names (`details.reason: alias_rename_too_soon`,
+    /// `Retry-After` seconds until the next change). Nil for anything else,
+    /// including a check or lookup budget's 429, so the rename cooldown is
+    /// never confused with a spent request budget.
+    public static func renameWait(_ failure: Error) -> Int64? {
+        guard case let .http(http)? = failure as? NativeDomainClientFailure,
+              http.response.error == .rateLimited,
+              http.response.details?.reason == "alias_rename_too_soon" else { return nil }
+        return http.retryAfterSeconds
     }
 }
 

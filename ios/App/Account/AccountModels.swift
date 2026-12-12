@@ -1,4 +1,5 @@
 import AtumChat
+import AtumNativeAPI
 import Foundation
 import Synchronization
 
@@ -239,6 +240,74 @@ struct AccountActions {
     /// the email request (`DeleteAccountRequestSheet`), which the native
     /// sheet also falls back to while the server has deletion switched off.
     var accountDeletion: AccountDeletionActions? = nil
+    /// Settings › Account › Public handle: the person's own directory calls
+    /// (`spec/public-handles/v1`). Nil keeps the read-only handle row.
+    var publicHandle: AccountHandleActions? = nil
+}
+
+/// The signed-in person's own public handle (Settings › Account). Every call
+/// is bound to `accountID` and the domain client it was made with; a newer
+/// account or session refuses (`cancelled`) rather than acting as the old
+/// one. None of these name an assistant, owner or target: the platform
+/// takes the person from the bearer. The handle is an alias over the
+/// permanent Matrix ID, never the sign-in name or the display name.
+struct AccountHandleActions {
+    let accountID: String
+    /// `GET aliases/current`, strict: a handle, or `.none`. A failure is
+    /// never "no handle".
+    let current: @MainActor () async throws -> AliasCurrentResponse
+    /// `GET aliases/check?handle=`, advisory and budgeted (30 in ten
+    /// minutes, 200 a day): asked once typing pauses, never per keystroke.
+    let check: @MainActor (NativeHandle) async throws -> AgentAliasCheck
+    /// `POST aliases/claim {handle, requestId}`: a first handle. Starts no
+    /// 30-day wait.
+    let claim: @MainActor (PersonAliasClaimRequest) async throws -> AgentAliasAssignment
+    /// `POST aliases/rename {from, handle, requestId}`: once per rolling 30
+    /// days; the old handle stops resolving at once and is held for this
+    /// person for 30 days. No redirect and no undo.
+    let rename: @MainActor (PersonAliasRenameRequest) async throws -> AgentAliasAssignment
+}
+
+/// What the person's handle editor says after a directory call failed, as a
+/// `shared.matrix-alias-copy.copy.<key>`, or the day a rename cooldown ends.
+enum AccountHandleNotice: Equatable {
+    case copy(String)
+    case tooSoon(Date)
+
+    /// A rename's `alias_rename_too_soon` names the day (now plus
+    /// `Retry-After`); a spent check budget is "limit"; claims not open yet
+    /// is "closed", never a permission problem. A person has no assistant to
+    /// lose, so a 404 (a Shell without the route) reads as "failed".
+    static func after(_ error: Error, renaming: Bool, now: Date) -> AccountHandleNotice {
+        if case .cancelled? = error as? NativeDomainClientFailure { return .copy("cancelled") }
+        if renaming, let wait = AgentAliasRefusal.renameWait(error), wait > 0 {
+            return .tooSoon(now.addingTimeInterval(TimeInterval(wait)))
+        }
+        switch AgentAliasRefusal.from(error) {
+        case .limit: return .copy("limit")
+        case .invalid: return .copy("invalid")
+        case .authentication: return .copy("authentication")
+        case .denied: return .copy("denied")
+        case .closed: return .copy("closed")
+        case .conflict: return .copy("conflict")
+        case .missing, .unavailable: return .copy("failed")
+        }
+    }
+
+    /// Whether a sent claim or rename has no known answer, so it must be
+    /// kept and resent exactly as it was (same request ID and body) for the
+    /// platform to replay rather than change twice. A refusal is an answer.
+    static func leavesChangeUnanswered(_ error: Error) -> Bool {
+        if case .cancelled? = error as? NativeDomainClientFailure { return true }
+        return AgentAliasRefusal.from(error) == .unavailable
+    }
+
+    /// How long a spent check budget pauses further checks: the platform's
+    /// `Retry-After`, else a minute. Nil when the check was not rate limited.
+    static func checkPause(after error: Error) -> TimeInterval? {
+        guard case let .limit(seconds) = AgentAliasRefusal.from(error) else { return nil }
+        return TimeInterval(max(seconds ?? 60, 1))
+    }
 }
 
 /// REL-B2: the Settings switch's value and its write (local, cannot fail).

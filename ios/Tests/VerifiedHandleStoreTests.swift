@@ -57,6 +57,36 @@ import XCTest
         XCTAssertEqual(calls, 2)
     }
 
+    func testAdoptedOwnHandleReplacesTheOldOneAndBeatsAnOlderRead() async throws {
+        let store = VerifiedHandleStore(defaults: nil)
+        store.bind(owner: owner)
+        store.remember(userID: owner, handle: "before")
+        var resume: CheckedContinuation<AliasCurrentResponse, Never>?
+        store.setDirectory(current: {
+            await withCheckedContinuation { resume = $0 }
+        }, contacts: nil)
+        let read = Task { await store.loadOwnHandle() }
+        for _ in 0..<20 where resume == nil { await Task.yield() }
+        store.adoptOwnHandle(try NativeHandle("after"), for: owner)
+        XCTAssertEqual(store.ownHandle, "after")
+        // The read sent before the rename answers with the old handle late.
+        try XCTUnwrap(resume).resume(returning: .assigned(handle: NativeHandle("before"), generation: 1))
+        await read.value
+        XCTAssertEqual(store.ownHandle, "after")
+        XCTAssertFalse(store.knownHandles.values.contains("before"))
+    }
+
+    func testAdoptedOwnHandleIsScopedToTheBoundAccount() throws {
+        let store = VerifiedHandleStore(defaults: nil)
+        store.bind(owner: owner)
+        store.remember(userID: owner, handle: "mine")
+        store.adoptOwnHandle(try NativeHandle("theirs"), for: other)
+        XCTAssertEqual(store.ownHandle, "mine")
+        XCTAssertNil(store.handle(for: other))
+        store.adoptOwnHandle(nil, for: owner)
+        XCTAssertNil(store.ownHandle)
+    }
+
     func testOwnNullForgetsCachedValueAndIsCached() async {
         let store = VerifiedHandleStore(defaults: nil)
         store.bind(owner: owner)
