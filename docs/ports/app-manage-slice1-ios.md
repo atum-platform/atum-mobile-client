@@ -264,7 +264,7 @@ Round 1 verification (MacBook Air, Swift 6.4.2; build under the session scratchp
 | Project file | `plutil -lint`; `python3 -m unittest tests.test_ios_project_sources` | OK; 8 pass |
 | Copy keys | `python3 -m unittest tests.test_copy_keys_in_pin` | 9 pass |
 | Design lint | `scripts/design_lint.py`; `tests.test_design_lint` | OK (same baseline note); 10 pass |
-| Public guard | `bash scripts/pre-push-public origin/main HEAD` | see the session log |
+| Public guard | `bash scripts/pre-push-public origin/main HEAD` | PASS on 0adda005 (3 new commits): paths/modes, ancestry, identifiers, secrets, metadata |
 
 Not run here: the app target build, `AtumMobileTests` and `AppSidePanelUITests` (six cases now),
 for the same reasons as before (no simulator runtime, little disk).

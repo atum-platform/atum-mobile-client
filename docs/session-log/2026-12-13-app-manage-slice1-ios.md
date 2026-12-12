@@ -48,7 +48,7 @@
   32, of which 10 new). Seven mutation reverts each fail their tests and are
   restored. The locked copy matches by script (54 keys × 2, 0 mismatches).
   `swiftc -parse` passes on the changed app and UI-test files. Project sources
-  (8), copy keys (9) and design lint (10) pass. Public guard: below. Not run:
+  (8), copy keys (9) and design lint (10) pass. Public guard PASS on 0adda005. Not run:
   the app target build, AtumMobileTests and AppSidePanelUITests (the new
   `testAppManageWithdrawClosesAPageSheetOpenedBeforeItLeft` included). There is
   no simulator here; the coordinator runs these on the Mac mini.
