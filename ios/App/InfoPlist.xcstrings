@@ -102,40 +102,6 @@
           }
         }
       }
-    },
-    "NSSpeechRecognitionUsageDescription": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atum uses speech recognition to turn what you say into text in the message box."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atum は、話した内容をメッセージ欄のテキストに変換するために音声認識を使用します。"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atum dùng nhận dạng giọng nói để chuyển lời bạn nói thành chữ trong khung soạn tin."
-          }
-        },
-        "zh": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atum 会使用语音识别将你说的话转换为消息框中的文字。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atum 會使用語音辨識將你說的話轉換為訊息框中的文字。"
-          }
-        }
-      }
     }
   },
   "version": "1.0"

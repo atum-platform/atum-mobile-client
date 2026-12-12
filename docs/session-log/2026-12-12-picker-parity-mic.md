@@ -114,3 +114,18 @@ The clean simulator build at cf78d49f compiled. Eight of nine tests passed inclu
 Both Sonnet tests now require an enabled, hittable row before the single tap and stop before Save unless the selection is confirmed. A failure records a screenshot and bounded hierarchy for the specific stage. No changes to product eligibility, timeout budgets or fixture grants. Swift parse and diff checks passed. Rerun the two staging tests on the simulator.
 
 The native composer check reported both target edges at x=346. The 36 pt circles have an 8 pt visual gap, with both hit regions extending 4 pt into that gap. Assert at least 44 pt width and no overlap, allowing the shared boundary. The people/group case passed. Parse checked, agent case needs native rerun.
+
+## Recording permission cleanup
+
+No Speech framework use remains in App or Sources. Removed the unused speech
+recognition declaration from the app plist, XcodeGen and localized projection.
+The generator requires the existing microphone export and ignores the old
+speech key even if Desktop continues to supply it. The pinned export and
+current microphone wording remain unchanged. A memory-only dry run preserved
+all five approved replacement strings exactly. Import the reviewed export
+when available and align the base Vietnamese value before release.
+
+38 localization, project, copy and review hygiene tests passed. Plist lint
+and diff checks passed. The preceding 515e74ed native preview rerun passed
+without writing the staged choice. This permission-only change has not been
+built into an iOS app.

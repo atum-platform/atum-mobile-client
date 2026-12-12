@@ -40,12 +40,9 @@ targets:
         AtumPostHogHost: $(ATUM_POSTHOG_HOST)
         AtumReportingEnvironment: $(ATUM_REPORTING_ENVIRONMENT)
         NSPhotoLibraryAddUsageDescription: Atum lưu ảnh bạn chọn vào Thư viện ảnh.
-        # Composer dictation. Base-language (vi) text of the export's
-        # microphoneUsage / speechRecognitionUsage, like the photo-library
-        # string above; InfoPlist.xcstrings (generate-info-plist-localization.py)
-        # supplies every locale. The Info.plist key itself must exist.
+        # Voice recording. InfoPlist.xcstrings projects the five exported
+        # locales. Keep the base value in sync with the Vietnamese export.
         NSMicrophoneUsageDescription: Atum dùng micrô để chuyển giọng nói của bạn thành chữ và để ghi âm tin nhắn thoại.
-        NSSpeechRecognitionUsageDescription: Atum dùng nhận dạng giọng nói để chuyển lời bạn nói thành chữ trong khung soạn tin.
         # Phone approvals (slice 2b): Face ID confirms an enrolment and, later,
         # each approval. Base-language (vi) text; InfoPlist.xcstrings carries
         # every locale (PENDING-COPY until the export has it).

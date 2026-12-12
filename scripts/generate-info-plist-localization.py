@@ -10,12 +10,7 @@ SOURCE = ROOT / "ios/Vendor/AtumDesign/Localizable.xcstrings"
 OUTPUT = ROOT / "ios/App/InfoPlist.xcstrings"
 COPY_KEY = "src.matrix.mobile-copy.mobilePhoneCopy.photoLibraryAddUsage"
 PLIST_KEY = "NSPhotoLibraryAddUsageDescription"
-# Composer dictation (2026-10-24): exported with the phone copy; projected when
-# present in the export.
-PENDING_COPY_KEYS = {
-    "NSMicrophoneUsageDescription": "src.matrix.mobile-copy.mobilePhoneCopy.microphoneUsage",
-    "NSSpeechRecognitionUsageDescription": "src.matrix.mobile-copy.mobilePhoneCopy.speechRecognitionUsage",
-}
+MICROPHONE_COPY_KEY = "src.matrix.mobile-copy.mobilePhoneCopy.microphoneUsage"
 
 # Phone approvals slice 2b (docs/ports/phone-approvals-2b.md): PENDING-COPY.
 # The export key is proposed; until the export carries it, the phone's five
@@ -37,10 +32,10 @@ def pending_entry(values: dict) -> dict:
 
 
 def projected_catalog(source: dict) -> dict:
-    strings = {PLIST_KEY: source["strings"][COPY_KEY]}
-    for plist_key, copy_key in PENDING_COPY_KEYS.items():
-        if copy_key in source["strings"]:
-            strings[plist_key] = source["strings"][copy_key]
+    strings = {
+        PLIST_KEY: source["strings"][COPY_KEY],
+        "NSMicrophoneUsageDescription": source["strings"][MICROPHONE_COPY_KEY],
+    }
     strings["NSFaceIDUsageDescription"] = source["strings"].get(FACE_ID_COPY_KEY) or pending_entry(FACE_ID_PENDING)
     return {
         "sourceLanguage": source["sourceLanguage"],

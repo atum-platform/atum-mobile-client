@@ -22,12 +22,13 @@ class InfoPlistLocalizationTests(unittest.TestCase):
             {"en", "vi", "ja", "zh", "zh-Hant"},
         )
 
-    def test_dictation_permission_strings_are_projected_once_exported(self):
+    def test_retired_speech_permission_is_ignored_even_in_older_exports(self):
         source = {
             "sourceLanguage": "vi",
             "strings": {
                 MODULE.COPY_KEY: {"localizations": {}},
-                MODULE.PENDING_COPY_KEYS["NSMicrophoneUsageDescription"]: {"localizations": {"vi": {}}},
+                "src.matrix.mobile-copy.mobilePhoneCopy.speechRecognitionUsage": {"localizations": {}},
+                MODULE.MICROPHONE_COPY_KEY: {"localizations": {"vi": {}}},
             },
         }
         projected = MODULE.projected_catalog(source)
@@ -38,11 +39,9 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         )
 
     def test_microphone_prompt_covers_voice_notes_in_every_locale(self):
-        # Wave 4r (desktop c0db677f): the one mic prompt names dictation and
-        # voice notes; the plist's base (vi) text is the export's vi value.
         generated = json.loads(MODULE.OUTPUT.read_text())
         source = json.loads(MODULE.SOURCE.read_text())
-        key = MODULE.PENDING_COPY_KEYS["NSMicrophoneUsageDescription"]
+        key = MODULE.MICROPHONE_COPY_KEY
         self.assertEqual(generated["strings"]["NSMicrophoneUsageDescription"], source["strings"][key])
         values = {locale: unit["stringUnit"]["value"]
                   for locale, unit in generated["strings"]["NSMicrophoneUsageDescription"]["localizations"].items()}
@@ -52,10 +51,12 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         self.assertIn(f"<key>NSMicrophoneUsageDescription</key>\n\t<string>{values['vi']}</string>", plist)
         self.assertIn(f"NSMicrophoneUsageDescription: {values['vi']}", (ROOT / "ios/project.yml").read_text())
 
-    def test_info_plist_declares_dictation_permissions(self):
-        plist = (ROOT / "ios/App/Info.plist").read_text()
-        for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"):
-            self.assertIn(f"<key>{key}</key>", plist)
+    def test_recording_only_permissions(self):
+        for path in ("ios/App/Info.plist", "ios/project.yml"):
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                self.assertIn("NSMicrophoneUsageDescription", text)
+                self.assertNotIn("NSSpeechRecognitionUsageDescription", text)
 
 
 if __name__ == "__main__":
