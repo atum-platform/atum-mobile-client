@@ -4133,6 +4133,93 @@ extension NativeDomainClientTests {
     }
 }
 
+// MARK: The person's own public handle (spec/public-handles/v1)
+
+extension NativeDomainClientTests {
+    func testPersonHandleCallsNameNoAssistantOwnerOrTarget() async throws {
+        let value = client(TestAuthorization(first: "alias-token"))
+        let owner = try NativeID("00000000-0000-4000-8000-0000000000d1")
+        NativeDomainProtocol.state.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer alias-token")
+            switch request.url?.path {
+            case "/api/matrix/v1/aliases/check":
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.query, "handle=lan_nguyen")
+                XCTAssertNil(self.body(of: request))
+                return .json(Data(#"{"handle":"lan_nguyen","available":true,"code":null}"#.utf8))
+            case "/api/matrix/v1/aliases/claim":
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertNil(request.url?.query)
+                let sent = try! JSONSerialization.jsonObject(with: self.body(of: request)!) as! [String: String]
+                XCTAssertEqual(sent, ["handle": "lan_nguyen", "requestId": "00000000-0000-4000-8000-0000000000d2"])
+                return .json(Data(#"{"handle":"lan_nguyen","state":"assigned","principal":"\#(owner.rawValue)","generation":1}"#.utf8))
+            case "/api/matrix/v1/aliases/rename":
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertNil(request.url?.query)
+                let sent = try! JSONSerialization.jsonObject(with: self.body(of: request)!) as! [String: String]
+                XCTAssertEqual(sent, ["handle": "lan_ng", "from": "lan_nguyen",
+                                      "requestId": "00000000-0000-4000-8000-0000000000d3"])
+                return .json(Data(#"{"handle":"lan_ng","state":"assigned","principal":"\#(owner.rawValue)","generation":2,"previous":"lan_nguyen"}"#.utf8))
+            default:
+                XCTFail("Unexpected path \(request.url?.path ?? "")")
+                return .init(status: 404)
+            }
+        }
+        let check = try await value.aliasCheck(handle: try NativeHandle("lan_nguyen"))
+        XCTAssertTrue(check.available)
+        let claimed = try await value.aliasClaim(PersonAliasClaimRequest(
+            handle: try NativeHandle("lan_nguyen"), requestId: try NativeID("00000000-0000-4000-8000-0000000000d2")))
+        XCTAssertEqual(claimed.handle.rawValue, "lan_nguyen")
+        XCTAssertNil(claimed.previous)
+        let renamed = try await value.aliasRename(try PersonAliasRenameRequest(
+            handle: try NativeHandle("lan_ng"), from: try NativeHandle("lan_nguyen"),
+            requestId: try NativeID("00000000-0000-4000-8000-0000000000d3")))
+        XCTAssertEqual(renamed.previous?.rawValue, "lan_nguyen")
+        XCTAssertEqual(NativeDomainProtocol.state.requests.count, 3)
+    }
+
+    func testPersonRenameRejectsAnAnswerForAnotherChange() async throws {
+        let value = client(TestAuthorization(first: "alias-token"))
+        NativeDomainProtocol.state.handler = { _ in
+            .json(Data(#"{"handle":"lan_ng","state":"assigned","principal":"00000000-0000-4000-8000-0000000000d1","generation":2,"previous":"someone_else"}"#.utf8))
+        }
+        do {
+            _ = try await value.aliasRename(try PersonAliasRenameRequest(
+                handle: try NativeHandle("lan_ng"), from: try NativeHandle("lan_nguyen"),
+                requestId: try NativeID("00000000-0000-4000-8000-0000000000d4")))
+            XCTFail("expected a mismatch")
+        } catch { XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse) }
+    }
+
+    func testPersonRenameTooSoonCarriesItsWaitButACheckBudgetDoesNot() async throws {
+        let value = client(TestAuthorization(first: "alias-token"))
+        NativeDomainProtocol.state.handler = { _ in
+            .init(status: 429, headers: ["Content-Type": "application/json", "Retry-After": "86400"],
+                  chunks: [Data(#"{"error":"matrix_429","details":{"reason":"alias_rename_too_soon"}}"#.utf8)])
+        }
+        do {
+            _ = try await value.aliasRename(try PersonAliasRenameRequest(
+                handle: try NativeHandle("lan_ng"), from: try NativeHandle("lan_nguyen"),
+                requestId: try NativeID("00000000-0000-4000-8000-0000000000d5")))
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(AgentAliasRefusal.renameWait(error), 86_400)
+            XCTAssertEqual(AgentAliasRefusal.from(error), .limit(retryAfterSeconds: 86_400))
+        }
+        NativeDomainProtocol.state.handler = { _ in
+            .init(status: 429, headers: ["Content-Type": "application/json", "Retry-After": "120"],
+                  chunks: [Data(#"{"error":"matrix_429"}"#.utf8)])
+        }
+        do {
+            _ = try await value.aliasCheck(handle: try NativeHandle("lan_ng"))
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertNil(AgentAliasRefusal.renameWait(error))
+            XCTAssertEqual(AgentAliasRefusal.from(error), .limit(retryAfterSeconds: 120))
+        }
+    }
+}
+
 // MARK: Open listing hire (desktop PR #100, platform 0535)
 
 extension NativeDomainClientTests {

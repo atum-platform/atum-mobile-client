@@ -1011,6 +1011,18 @@ public struct AgentsRead: Sendable {
         return check
     }
 
+    /// Whether `handle` could be the signed-in person's own (Settings › Account
+    /// › Public handle). No assistant selector: the bearer names the person.
+    /// Advisory only; the claim or rename can still lose to someone else.
+    public func aliasCheck(handle: NativeHandle) async throws -> AgentAliasCheck {
+        var components = URLComponents(url: Self.aliasCheckURL, resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "handle", value: handle.rawValue)]
+        guard let url = components.url else { throw NativeDomainClientFailure.invalidRequest }
+        let check = try await read(AgentAliasCheck.self, url: url, maximumResponseBodyBytes: 4_096)
+        if let returned = check.handle, returned != handle { throw NativeDomainClientFailure.invalidResponse }
+        return check
+    }
+
     /// The signed-in human's handle. No assistant selector; the bearer names the owner.
     public func aliasCurrent() async throws -> AliasCurrentResponse {
         let result = try await response(url: Self.aliasCurrentURL, method: "GET", body: nil,
@@ -1056,6 +1068,28 @@ public struct AgentsRead: Sendable {
     /// Changes an assistant's handle (once every 30 days; the old one stays
     /// held for 30 days). A refusal inside the wait is `limit` with its wait.
     public func aliasRename(_ input: AgentAliasRenameRequest,
+                            isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
+        let assignment = try await aliasChange(input, url: Self.aliasRenameURL, isCurrent: isCurrent)
+        guard assignment.handle == input.handle, assignment.previous == input.from else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return assignment
+    }
+
+    /// Gives the signed-in person their first handle. Same idempotency as an
+    /// assistant's: a resend with the same request ID is a replay.
+    public func aliasClaim(_ input: PersonAliasClaimRequest,
+                           isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
+        let assignment = try await aliasChange(input, url: Self.aliasClaimURL, isCurrent: isCurrent)
+        guard assignment.handle == input.handle, assignment.previous == nil else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return assignment
+    }
+
+    /// Changes the signed-in person's handle (once per rolling 30 days; the
+    /// old one is held for them for 30 days and stops resolving at once).
+    public func aliasRename(_ input: PersonAliasRenameRequest,
                             isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
         let assignment = try await aliasChange(input, url: Self.aliasRenameURL, isCurrent: isCurrent)
         guard assignment.handle == input.handle, assignment.previous == input.from else {
@@ -2696,8 +2730,12 @@ public struct AgentsRead: Sendable {
             return true
         }
         if url.path == Self.aliasCheckURL.path {
-            guard query.count == 2, query[0].name == "handle", query[1].name == "assistantId",
-                  let handle = query[0].value, (try? NativeHandle(handle)) != nil,
+            // The person's own check names only the handle; an assistant's
+            // also names that assistant.
+            guard (1...2).contains(query.count), query[0].name == "handle",
+                  let handle = query[0].value, (try? NativeHandle(handle)) != nil else { return false }
+            if query.count == 1 { return true }
+            guard query[1].name == "assistantId",
                   let assistant = query[1].value, (try? NativeID(assistant)) != nil else { return false }
             return true
         }
