@@ -24,11 +24,11 @@ Desktop shows `AppBotPanel` in the side panel's launcher slot for an app chat
 | --- | --- | --- |
 | Data source | `bridge.menu(app_id)` (`src/matrix/app-bots/panel.tsx:172`) → main `menu()` (`electron/matrix/app-workspace.ts:990-1009`) → `GET /api/matrix/v1/apps/{slug}/manifest` with `Atum-App-Panel-Profile: atum.app-panel/1` (`electron/matrix/account.ts:2763-2796`); the `app_panel` sibling is decoded by `decodeAppPanel` (`shared/app-panel.ts:39-72`, `electron/matrix/app-workspace.ts:437`) | `NativeDomainClient.appWorkspace(slug:)` now reads the same route with the same header (`ios/Sources/AtumNativeAPI/NativeDomainClient.swift:243`). `AppWorkspaceSnapshot` keeps each route's `label` and `icon` and decodes `app_panel` into `AppPanelDeclaration` with desktop's rules (`ios/Sources/AtumNativeAPI/AppPanelPages.swift:35`); an invalid declaration is dropped, never the manifest. Read on panel open (`LiveAppModel.refreshAppPanel`, `ios/App/LiveAppModel.swift:2650`); a read within 60 s for the same version stands |
 | Identity | Tile avatar, name, verified mark, subtitle (`panel.tsx:379-390`) | The panel's existing header: avatar, name with `AppSeal`, subtitle, kind line (`ChatInfoSheet.swift` `header`) |
-| Pages | One centred column of Kit capsules, glyph at the start and name centred, `min(100%, 18rem)` (`panel.tsx:393-446`, `app-bots/panel.css:51-80`); declared pages in declared order with their glyphs, else the menu routes; never the chat's own `open_route_id` (`panel.tsx:216-226`) | `AppPanelPagesSection` (`ios/App/Chat/Views/AppPanelPages.swift:113`, capsule `:198`) after the header; order and filtering in `AppPanelPagesPolicy.pages` (`AppPanelPages.swift` package file `:148`) |
+| Pages | One grouped list with leading glyphs and labels, plus available keyboard shortcuts. | `AppPanelPagesSection` follows the identity header. Rows use the panel cell material, leading icons, wrapping labels, trailing chevrons and inset dividers. `AppPanelPagesPolicy` preserves route order and filters the current chat. |
 | Glyphs | `appSurfaceGlyph`: curated Phosphor name, else legacy alias, else `app-window` (`src/lib/atum-app-surface-icons.ts:6-37`) | `AppPanelGlyph` (`ios/App/Chat/Views/AppPanelPages.swift:84`): same alias table; drawn when the phone's Phosphor asset catalog has the symbol, else the globe |
 | Not linked | One primary "Connect", back to the chat's connect card (`panel.tsx:395-404`) | `.connect` → primary "Connect" closes the panel (`AppPanelPages.swift:151`) |
 | Unavailable / failed read | Notice "This app is unavailable." with Retry while the app is up (`panel.tsx:405-413`); a failed refresh keeps a menu already shown (`panel.tsx:158-162`); a menu for another app version is a failure (`panel.tsx:180-184`) | `.unavailable(retry:)` → `AtumNotice` + Retry (`AppPanelPages.swift:157`); same keep-on-failure and version rules in `AppPanelPagesPolicy.state` (package `:179`) |
-| Loading | Four skeleton capsules, screen-reader "Loading apps…" (`panel.tsx:414-422`) | Four quiet capsules with the same accessibility label (`AppPanelPages.swift:172`) |
+| Loading | Four placeholder rows. | Four grouped placeholders share one loading announcement. |
 | Empty | "This app has no screens yet." (`panel.tsx:423-424`) | Same words (PENDING-COPY) (`AppPanelPages.swift:183`) |
 | Page bar | Back, app tile, page name, Open in browser (`panel.tsx:330-355`) | Stage A4-S1I: the in-app browser sheet's own bar (`AppContentBrowser`, `ios/App/Chat/Views/SafariView.swift`): Close, a conditional Back (live `canGoBack`), the live KVO page title (the declared page name while loading, blank on failure or hold), and a `⋯` menu with the other declared pages (each a fresh signed launch), a replay-safe Reload and Forward. No "Open in browser" (deferred; safe route-root export is desktop-only for now) |
 | Page content | Embedded `AtumAppView` with failed/offline presentation (`panel.tsx:361-375`) | Stage A4-S1I: tapping a page (or a valid declared `default_page`, once per panel open, T11) presents a native `.sheet` (`.presentationDetents([.large])`, native dismissal + visible Close) at once over the panel, on the look's page base (else Atum's ground) with a 2 pt progress hairline while the sheet mints the page's signed launch (`LiveAppModel.launchAppPage`). The page loads in the A4-S0 policy-pinned non-persistent `WKWebView`, hidden until its first main-frame commit (no white flash). `atum-launch-error`, load failures, offline and WebKit content-process termination show "Couldn't open this page." with one Retry that is always a fresh signed launch, never a reload of the launch-code URL (`AppContentRecovery`, `ios/Sources/AtumChat/AppContentBrowserLoad.swift`). Closing the sheet returns to the pages. Stage A4-S2I: exactly one visible `WKWebView` (no parked pool, T10); a `⋯` page switch inside a healthy container always mints a fresh signed launch (T1) and loads it into the live container (`reuse_navigate`, new intent, history floor so Back never crosses into the previous page or a launch-code URL), while close, swipe dismissal with a pending launch, account/generation/app/origin/binding change, policy hold, renderer crash and terminal failures destroy the container (`AppContentContainerState`). Privacy-safe device telemetry (`AppContentBrowserTelemetry.swift`, desktop `app-view/telemetry.ts` parity) logs closed rung/event/outcome codes with bounded timings and memory only |
@@ -167,3 +167,41 @@ UI fix (11 Nov, run 43049204470, shard 0): `testAppPanelReadFailureOffersRetry` 
 changed nothing, because `AtumNotice` is already one, so that was reverted. The test now waits on
 the notice's text and Retry instead. Not compiled locally (build lock busy); hosted UI shard 0 is
 the verdict.
+
+## Grouped app pages · 2026-12-12
+
+The app sheet uses the declared panel artwork across its full background.
+A soft fade in that same base color separates the identity from detailed
+patterns. The avatar sits on a raised rim. The title, subtitle and affiliation
+use the panel’s foreground. Page buttons share one rounded group and the
+existing Pin, Mute, Background and Delete actions stay below. Other chat
+types keep their original headers.
+
+Each button retains its route ID and permission state. The view draws a
+group of four placeholders during a read. The policy still selects the
+connect, empty, unavailable, retry and retained-menu states. Page launch,
+reader selection and the embedded browser are unchanged.
+
+Local verification included `python3 scripts/design_lint.py`,
+`python3 scripts/import-design-exports --verify`, the design lint and
+scroll-edge Python suites, project-file validation and Swift syntax parsing.
+The focused Swift package run passed 19 tests with
+`swift test --package-path ios -j 2 --filter 'AppPanelPagesTests|LookPackTests|SidePanelCopyTests'`.
+That run covers policy, decoding and copy. The app target and the updated
+`AppSidePanelUITests` geometry checks require Xcode with an iPhone destination.
+
+UI fix (13 Dec, runs 49004956609 and 48958981906): `testAppPanelReadFailureOffersRetry`
+failed at "Retry did not read the pages again" on this branch only. The grouped-pages
+restructure had moved `.task(id: attempt)` from the old `VStack` onto the `@ViewBuilder`
+switch itself. The section is a row of the info sheet's `List`, and a List turns each
+branch of that switch into its own row, so every loading↔unavailable↔pages flip inserted
+a new row whose `.task` started again. After Retry the panel read twice (Retry, then the
+failed state's new row), so the probe never settled on exactly two reads. A successful
+read also read the manifest twice and offered the default page twice. Fix: the switch is
+wrapped in one `VStack(spacing: 0)` again and the task hangs off that stable container,
+so it re-runs only when `attempt` changes. The layout is unchanged because each branch is
+the stack's only child. The test is unchanged. Verified with a macOS SwiftUI probe built
+with `swiftc` that holds both shapes in a `List`. The switch-anchored task read 2 times
+before Retry and 4 by the end. The stack-anchored task read 1, then 2. The plain-stack
+controls read 1, then 2. The iPhone UI test could not run on this Mac (no simulator
+runtime, about 4 GiB free disk), so hosted UI CI is the verdict.

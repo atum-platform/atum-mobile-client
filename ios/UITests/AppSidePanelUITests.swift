@@ -44,8 +44,19 @@ final class AppSidePanelUITests: TranscriptUITestCase {
             XCTAssertTrue(element(app, "info.app.page." + id).isEnabled, "\(id) does not open on the phone")
         }
         XCTAssertFalse(element(app, "info.app.page.chat").exists, "the chat is offered as a page")
-        let order = ["readings", "library", "match", "tarot"].map { element(app, "info.app.page." + $0).frame.minY }
-        XCTAssertEqual(order, order.sorted(), "pages are not in the declared order")
+        // The declared order must form one full-width group with inset dividers.
+        let rows = ["readings", "library", "match", "tarot"].map { element(app, "info.app.page." + $0).frame }
+        let sheet = element(app, "info.sheet").frame
+        for row in rows {
+            XCTAssertEqual(row.minX, rows[0].minX, accuracy: 0.5)
+            XCTAssertEqual(row.width, rows[0].width, accuracy: 0.5)
+            XCTAssertGreaterThanOrEqual(row.height, 44)
+            XCTAssertGreaterThanOrEqual(row.width, sheet.width - 48)
+            XCTAssertEqual(row.midX, sheet.midX, accuracy: 1)
+        }
+        for (upper, lower) in zip(rows, rows.dropFirst()) {
+            XCTAssertEqual(lower.minY, upper.maxY, accuracy: 1, "rows must meet at a hairline")
+        }
         XCTAssertTrue(app.buttons["Luận Giải"].exists, boundedHierarchy(app))
         // The phone's chat controls stay below the pages. The panel is a list,
         // which builds the controls' row once it is on screen: raise the panel.
