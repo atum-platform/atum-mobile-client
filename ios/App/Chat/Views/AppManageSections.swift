@@ -37,16 +37,19 @@ enum AppManageCopy {
         case .hidden, .loading: nil
         case .cantCheck: text(.stateCantCheck, design: design)
         case .unknown: text(.unconfirmedValue, design: design)
-        case let .state(shown):
-            text(switch shown.state {
-            case .connected: .stateConnected
-            case .finishing: .stateFinishing
-            case .needsAttention: .stateNeedsAttention
-            case .notConnected: .stateNotConnected
-            case .notConnectedBotAPI: .stateNotConnectedBotApi
-            case .guest: .stateGuest
-            case .disconnected: .stateDisconnected
-            }, design: design)
+        case let .state(shown): text(accountKey(shown.state), design: design)
+        }
+    }
+
+    private static func accountKey(_ state: AppManageAccountState) -> AppManagePendingCopy.Key {
+        switch state {
+        case .connected: .stateConnected
+        case .finishing: .stateFinishing
+        case .needsAttention: .stateNeedsAttention
+        case .notConnected: .stateNotConnected
+        case .notConnectedBotAPI: .stateNotConnectedBotApi
+        case .guest: .stateGuest
+        case .disconnected: .stateDisconnected
         }
     }
 
@@ -57,11 +60,11 @@ enum AppManageCopy {
         case .cantCheck: text(.consentCantCheck, design: design)
         case .unknown: text(.unconfirmedValue, design: design)
         case let .state(shown):
-            text(switch shown.state {
-            case .allowed: .consentAllowed
-            case .notGiven: .consentNotGiven
-            case .withdrawn: .consentWithdrawn
-            }, design: design)
+            switch shown.state {
+            case .allowed: text(.consentAllowed, design: design)
+            case .notGiven: text(.consentNotGiven, design: design)
+            case .withdrawn: text(.consentWithdrawn, design: design)
+            }
         }
     }
 }

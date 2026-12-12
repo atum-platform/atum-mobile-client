@@ -54,3 +54,7 @@
   no simulator here; the coordinator runs these on the Mac mini.
 - **Next:** the coordinator's app-target and UI run. After #360 merges, refresh
   the pinned export. Backlog rows for P2-1 and P2-3.
+
+## Coordinator compile fix (December 13)
+
+The Mac mini build of `b28ad6c1` (Xcode 27, iOS 27 simulator) failed in `AppManageSections.swift:41` and `:60`: "'switch' may only be used as expression in return, throw, or as the source of an assignment". The state-to-key switch was passed as a function argument. The account value now uses a private `accountKey(_:)` helper, and the permission value switches with a `text(...)` call per case. No behaviour change. `swiftc -parse` passes; the coordinator re-runs build-for-testing, AtumMobileTests and AppSidePanelUITests on the Mac mini on the new head.
