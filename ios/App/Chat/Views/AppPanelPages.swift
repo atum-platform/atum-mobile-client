@@ -6,7 +6,7 @@ import UIKit
 
 /// An app chat's side panel pages (AS-11): desktop `matrix/app-bots/panel.tsx`
 /// `AppBotPanel`. Its home is the app's identity (the panel header) and then one
-/// column of page capsules centred on the panel. Where desktop shows the page
+/// grouped list of its pages. Where desktop shows the page
 /// in an embedded app view, the phone opens it in the in-app browser sheet
 /// (`AppContentBrowser`, Stage A4-S1I): the sheet appears at once and mints the
 /// page's signed launch itself, and closing it returns to the pages. A valid
@@ -104,8 +104,8 @@ enum AppPanelGlyph {
     }
 }
 
-/// The panel home's pages: one column of capsules, centred, at most 288 pt wide
-/// (desktop `.app-panel-page-list`, `min(100%, 18rem)`).
+/// A grouped list in declaration order. Single actions and notices keep
+/// their centered column, independent of the width of the list.
 struct AppPanelPagesSection: View {
     let design: LiveDesign
     let appName: String
@@ -115,12 +115,9 @@ struct AppPanelPagesSection: View {
     let backToChat: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    /// W4-AH2: on the app's panel ground the capsules take its material.
-    @Environment(\.lookPanelTone) private var groundTone
     @Environment(\.lookPanelAccent) private var accent
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.appPanelDefaultPage) private var defaultPageHost
-    /// The capsule's leading glyph, grown with the text (20 pt at the default
+    /// The row's leading glyph, grown with the text (20 pt at the default
     /// size) and capped so a long name keeps its room at the largest sizes.
     @ScaledMetric(relativeTo: .body) private var scaledGlyph: CGFloat = 20
     @State private var readFailed = false
@@ -129,108 +126,190 @@ struct AppPanelPagesSection: View {
     @State private var revision = 0
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var kit: AtumKit { design.kit }
 
     var body: some View {
         let _ = revision
         let state = actions.current(readFailed)
-        VStack(spacing: 8) {
-            content(state)
-        }
-        .frame(maxWidth: 288)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(design.text(AppPanelCopy.openIn, arguments: [.text(appName)]))
-        .accessibilityIdentifier("info.app.pages")
-        .task(id: attempt) {
-            let read = await actions.refresh()
-            guard !Task.isCancelled else { return }
-            readFailed = !read
-            revision &+= 1
-            // A4-S1I (T11): after the panel's fresh manifest read (never over
-            // the panel's own presentation), offer the declared default page;
-            // the host opens it at most once per panel open.
-            defaultPageHost?.offer(actions.defaultPage(!read))
-        }
+        content(state)
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(design.text(AppPanelCopy.openIn, arguments: [.text(appName)]))
+            .accessibilityIdentifier("info.app.pages")
+            .task(id: attempt) {
+                let read = await actions.refresh()
+                guard !Task.isCancelled else { return }
+                readFailed = !read
+                revision &+= 1
+                // A4-S1I (T11): after the panel's fresh manifest read (never over
+                // the panel's own presentation), offer the declared default page;
+                // the host opens it at most once per panel open.
+                defaultPageHost?.offer(actions.defaultPage(!read))
+            }
     }
 
     @ViewBuilder private func content(_ state: AppPanelPagesPolicy.State) -> some View {
         switch state {
         case .connect:
-            Button(action: backToChat) {
-                Text(design.text(AppPanelCopy.connect)).frame(maxWidth: .infinity)
-            }
-            .lookPanelPrimaryStyle(accent)
-            .accessibilityIdentifier("info.app.connect")
-        case let .unavailable(retry):
-            if retry {
-                AtumNotice(glyph: .info, title: design.text(AppPanelCopy.unavailable)) {
-                    Button(design.text(AppPanelCopy.retry)) {
-                        readFailed = false
-                        attempt &+= 1
-                    }
-                    .buttonStyle(.atumPlain)
-                    .accessibilityIdentifier("info.app.retry")
+            column {
+                Button(action: backToChat) {
+                    Text(design.text(AppPanelCopy.connect)).frame(maxWidth: .infinity)
                 }
-                .accessibilityIdentifier("info.app.unavailable")
-            } else {
-                AtumNotice(glyph: .info, title: design.text(AppPanelCopy.unavailable))
+                .lookPanelPrimaryStyle(accent)
+                .accessibilityIdentifier("info.app.connect")
+            }
+        case let .unavailable(retry):
+            column {
+                if retry {
+                    AtumNotice(glyph: .info, title: design.text(AppPanelCopy.unavailable)) {
+                        Button(design.text(AppPanelCopy.retry)) {
+                            readFailed = false
+                            attempt &+= 1
+                        }
+                        .buttonStyle(.atumPlain)
+                        .accessibilityIdentifier("info.app.retry")
+                    }
                     .accessibilityIdentifier("info.app.unavailable")
+                } else {
+                    AtumNotice(glyph: .info, title: design.text(AppPanelCopy.unavailable))
+                        .accessibilityIdentifier("info.app.unavailable")
+                }
             }
         case .loading:
-            VStack(spacing: 8) {
-                ForEach(0..<4, id: \.self) { _ in
-                    Capsule()
-                        .fill(atum.kitColor(.fillQuiet, scheme: scheme))
-                        .frame(height: 44)
+            group {
+                ForEach(0..<4, id: \.self) { index in
+                    if index > 0 { separator }
+                    placeholderRow
                 }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(design.text(AppPanelCopy.loading))
             .accessibilityIdentifier("info.app.loading")
         case .empty:
-            Text(design.text(AppPanelCopy.noScreens))
-                .font(.callout)
-                .foregroundStyle(atum.kitColor(.ink3, scheme: scheme))
-                .multilineTextAlignment(.center)
-                .accessibilityIdentifier("info.app.empty")
+            column {
+                Text(design.text(AppPanelCopy.noScreens))
+                    .font(.callout)
+                    .foregroundStyle(atum.kitColor(.ink3, scheme: scheme))
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("info.app.empty")
+            }
         case let .pages(pages):
-            ForEach(pages) { page in
-                pageButton(page)
+            group {
+                ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
+                    if index > 0 { separator }
+                    pageRow(page)
+                }
             }
         }
     }
 
     private var glyphSide: CGFloat { min(scaledGlyph, 32) }
 
-    /// A Kit capsule: the glyph at the start and the name centred, so names of
-    /// any length read as one centred stack (desktop `.app-panel-page`). At the
-    /// accessibility sizes the name leads beside the glyph instead, with no
-    /// balancing space, and wraps to a second line rather than truncating.
-    private func pageButton(_ page: AppPanelPagesPolicy.Page) -> some View {
-        let large = dynamicTypeSize.isAccessibilitySize
-        return Button {
+    /// A row's least height: a touch target, with the body line's breathing room.
+    private var rowHeight: CGFloat { kit.phoneControlHeight(.regular) + kit.space(.s1) }
+
+    /// The connect action and the notices: one centred column.
+    private func column<Items: View>(@ViewBuilder _ items: () -> Items) -> some View {
+        VStack(spacing: kit.space(.s2)) { items() }
+            .frame(maxWidth: 288)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, kit.space(.s5))
+    }
+
+    /// The pages' group: the panel's own row material (the list's other
+    /// groups take the same `cell`), clipped so a pressed row keeps the
+    /// corners, and inset by the list's side margin so the edges line up.
+    private func group<Rows: View>(@ViewBuilder _ rows: () -> Rows) -> some View {
+        let shape = RoundedRectangle(cornerRadius: kit.phoneRadius(.lg), style: .continuous)
+        return VStack(spacing: 0) { rows() }
+            .background(atum.color(.cell, scheme: scheme))
+            .clipShape(shape)
+            .padding(.horizontal, kit.space(.s4))
+    }
+
+    /// A hairline between rows, starting under the names (the system list's inset).
+    private var separator: some View {
+        Divider()
+            .padding(.leading, kit.space(.s4) + glyphSide + kit.space(.s3))
+            .accessibilityHidden(true)
+    }
+
+    /// One page: the glyph in ink-2, the name at the leading edge (wrapping to
+    /// a second line rather than truncating at the largest sizes) and a quiet
+    /// chevron. One button; the glyph and the chevron are decoration.
+    private func pageRow(_ page: AppPanelPagesPolicy.Page) -> some View {
+        Button {
             open(.appPage(routeID: page.id))
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: kit.space(.s3)) {
                 Image(AppPanelGlyph.asset(page.glyph, design: design))
-                    // A symbol: it follows the label's font, capped with its column.
+                    // A symbol: it follows the row's font, capped with its column.
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .foregroundStyle(atum.kitColor(.ink2, scheme: scheme))
                     .frame(width: glyphSide)
                     .accessibilityHidden(true)
                 Text(verbatim: page.label.localized(locale: design.locale))
-                    // Also under the Kit secondary (no look), whose label is one line.
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
                     .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: large ? .leading : .center)
-                    .multilineTextAlignment(large ? .leading : .center)
-                if !large {
-                    Color.clear.frame(width: glyphSide, height: 1)
-                }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(atum.symbol(.chevronRight))
+                    .font(.footnote)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .foregroundStyle(atum.kitColor(.ink4, scheme: scheme))
+                    .accessibilityHidden(true)
             }
+            .font(.body)
+            .padding(.horizontal, kit.space(.s4))
+            .padding(.vertical, kit.space(.s2))
+            .frame(minHeight: rowHeight)
+            .contentShape(Rectangle())
         }
-        .lookPanelPageStyle(groundTone)
+        .buttonStyle(AppPanelPageRowStyle())
         .disabled(!page.opens)
         .accessibilityIdentifier("info.app.page." + page.id)
+    }
+
+    /// A loading row: the glyph's and a name's place in the quiet fill.
+    private var placeholderRow: some View {
+        let quiet = atum.kitColor(.fillQuiet, scheme: scheme)
+        return HStack(spacing: kit.space(.s3)) {
+            RoundedRectangle(cornerRadius: kit.radius(.xs), style: .continuous)
+                .fill(quiet)
+                .frame(width: glyphSide, height: glyphSide)
+            Capsule()
+                .fill(quiet)
+                .frame(width: 120, height: 12)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, kit.space(.s4))
+        .frame(minHeight: rowHeight)
+    }
+}
+
+/// A page row's press: the Kit's pressed fill across the row, as the list's
+/// own rows highlight, and the Kit's disabled opacity for a page that does
+/// not open on the phone.
+private struct AppPanelPageRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        AppPanelPageRowBody(configuration: configuration)
+    }
+}
+
+private struct AppPanelPageRowBody: View {
+    let configuration: ButtonStyleConfiguration
+
+    @Environment(\.atumKit) private var kit
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        configuration.label
+            .background {
+                if configuration.isPressed, let kit {
+                    kit.color(.fillPress, scheme: scheme)
+                }
+            }
+            .opacity(isEnabled ? 1 : 0.38)
     }
 }
