@@ -57,8 +57,8 @@
     shows nothing, so the app never claims a timeout that did not happen.
   - A swipe down counts as an answer only for the prompt still active and
     unanswered. A sheet that closes because its prompt finished changes nothing.
-  - Prompts show only in assistant chats (`store.kind == .assistant`). The queue
-    carries no room ID, and an origin hint comes only from an assistant room.
+  - Prompts show only in assistant chats (`store.kind == .assistant`), and since
+    R2 only in the chat of the room whose request raised them.
   - "Needs permission" with iOS never asked (`notDetermined`) shows no Open
     Settings: iOS Settings has no row for the source yet, and turning the switch
     off and on asks again.
@@ -102,3 +102,59 @@
   on the mini, does a cross-family review, then the F4 live proof with
   `-AtumAppleSourcesBridge YES`. The flag stays off until that proof passes and
   the owner signs off App Privacy in App Store Connect.
+
+## R2: Sol R1 fixes (branch `feat/apple-integrations-s4u-ui-r2`, on `e5306627`)
+
+- **P1 #1, consent swipe:** swiping the disclosure sheet down now answers
+  `.dismissed`, the same as the confirm and the picker. The waiter returns at once
+  and the prompts behind it move up, instead of waiting out the 90 s deadline.
+  The existing test now asserts this (`testSwipingTheConsentDisclosureDownDismissesItAndUnblocksTheQueue`).
+- **P1 #2, Settings after AI consent is revoked:** the disclosure's Allow in
+  Settings calls `AppleSourcesEngine.turnOnFromSettings`. It re-reads AI consent
+  on the main actor and passes `AppleRequestFence.settingsPermissionAuthorizer(for:)`
+  into `setSwitch`. That closure is lock-backed: it checks the AI consent that
+  `LiveAppModel` syncs and the source's switch on the service executor, right
+  before the OS dialog, the same check the in-chat path makes. Settings no longer
+  uses `unfenced`. Covered by `testRevokingAIConsentAfterSettingsAllowBlocksTheOSDialog`.
+- **P1 #3, prompts in the wrong chat:** `ApplePromptQueue.enqueue(_:roomID:)` records
+  the room of the request, and `AppleDeviceBridge.ask` passes `request.roomID`.
+  This is the only S4m change, one line. `ApplePromptPresenter` takes the chat's
+  room on every call: `prompt(_:room:)` returns the active prompt only for that
+  room, and `answer` and `sheetDismissed` ignore any other room's prompt.
+  `ChatScreen` passes `store.roomID`. A prompt with no room shows in no chat.
+  Covered by `testAPromptForRoomAIsNeitherShownNorAnsweredInRoomB` and
+  `testAPromptWithoutARoomShowsInNoChat`.
+- **P1 #4, v1.0.12 metadata:** `verify-app-review-bundle.py` requires the three
+  purpose strings only when one of our executables links EventKit, Contacts or
+  ContactsUI (the `/System/Library/Frameworks/...` load-command paths are in the
+  Mach-O bytes), or when Info.plist declares any of the three. v1.0.12
+  (`d7ed43e5`) imports neither framework. Every S4m or later archive links
+  EventKit, so dropping the keys cannot skip the check. The `1.0.12` fixture is
+  back to having no keys and passes. New S4u fixtures check that all three keys
+  pass, each missing key fails, and no keys at all fails.
+- **P2, `card.denied`:** `AppleSourcesPendingCopy.denied(source:locale:exported:)`
+  looks up the export with the source title as its one argument
+  (`design.text(key, words:)`). The generic zero-argument reader skips
+  `card.denied`. Covered by an AtumChat unit test.
+- **P2, timeout line:** the queue keeps the last 16 outcomes
+  (`outcome(of:)`). The presenter shows `confirm.timedOut` or `card.expired` only
+  when the prompt that was on screen ended `.timedOut`. A late Stop or background
+  never reads as a timeout. The clock heuristic is gone.
+- **Verified (Air, no xcodebuild):**
+  - `swift test --filter AtumChatTests`: 1,437 tests, 0 failures.
+  - `swiftc -parse -swift-version 6` passed on every modified Swift file.
+  - An iOS simulator typecheck under `-swift-version 6` (SDK 27.2, target
+    `ios26.0-simulator`) passed. It used the real `ApplePromptQueue`,
+    `AppleSourcesState`, `AppleSourcesService`, `AppleWriteLedgerStore` and the
+    fence and engine slice of `AppleDeviceBridge.swift` (without MatrixRustSDK),
+    plus every Apple view, the Settings section code, a ChatScreen-shaped host
+    probe, `FakeAppleSourcesService` and `AppleSourcesViewsStateTests`.
+  - `AppleSourcesViewsStateTests` also ran for real as a macOS XCTest
+    executable: 14 of 14 passed. The picker-row test was left out because it
+    needs `ContactAccessButton`, which is iOS-only. Reverting each fix makes the
+    matching new test fail; the consent-swipe revert hangs on the deadline.
+  - `plutil -lint`, `design_lint`, the 5 named `tests.*` modules (49 tests),
+    `scripts/tests` (27 tests), `public_guard` and `git diff --check` all
+    passed. Nothing under `ios/Vendor/AtumDesign` or `ios/Notifications`
+    changed.
+  - Still mini-only: running the full AppTests target and an app build.

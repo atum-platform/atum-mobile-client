@@ -81,6 +81,26 @@ final class AppleSourcesPendingCopyTests: XCTestCase {
         XCTAssertEqual(AppleSourcesPendingCopy.repeatRule(.weekly), .repeatWeekly)
     }
 
+    func testCardDeniedLooksUpItsExportWithTheSourceTitleAsItsArgument() {
+        var lookups: [(String, [String])] = []
+        // Once the Desktop export pins `card.denied` with `{source}`, it is
+        // rendered with the title as its one argument, never without it.
+        let exported = AppleSourcesPendingCopy.denied(source: "Calendar", locale: "en") { key, words in
+            lookups.append((key, words))
+            return "Calendar is off for Atum in iOS Settings."
+        }
+        XCTAssertEqual(exported, "Calendar is off for Atum in iOS Settings.")
+        XCTAssertEqual(lookups.map(\.0), ["shared.matrix-phone-apple-sources-copy.copy.card.denied"])
+        XCTAssertEqual(lookups.map(\.1), [["Calendar"]])
+
+        // Not exported yet: the pending template's `%1$@` is filled.
+        let pending = AppleSourcesPendingCopy.denied(source: "Lịch", locale: "vi") { _, _ in nil }
+        XCTAssertEqual(pending, "Lịch đang tắt với Atum trong Cài đặt iOS.")
+        XCTAssertFalse(pending.contains(AppleSourcesPendingCopy.sourceToken))
+        let ja = AppleSourcesPendingCopy.denied(source: "カレンダー", locale: "ja") { _, _ in "" }
+        XCTAssertEqual(ja, "iOS の設定で Atum のカレンダーがオフになっています。")
+    }
+
     func testPurposeStringsCoverTheThreeKeysInEveryLocale() {
         XCTAssertEqual(Set(AppleSourcesPendingCopy.purposeStrings.keys),
                        ["NSCalendarsFullAccessUsageDescription", "NSRemindersFullAccessUsageDescription",

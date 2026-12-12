@@ -362,7 +362,7 @@ struct AccountConnectionsSections: View {
             Text(words(AccountConnectionsCopy.dataAndTools))
         }
         if let appleSources, appleSources.isFeatureEnabled {
-            appleSection(appleSources.state)
+            appleSection(appleSources)
         }
     }
 
@@ -371,10 +371,11 @@ struct AccountConnectionsSections: View {
     /// REQ-APPLE-INTEGRATIONS-01 Wave 3 (S4u): Calendar, Reminders and
     /// Contacts on this iPhone, each off until the person turns it on. Turning
     /// one on shows the disclosure first (and third-party AI consent before
-    /// it, when that is off); only its Allow may raise the iOS dialog. Reads
-    /// `AppleSourcesState` and calls `setSwitch` only.
-    private func appleSection(_ state: AppleSourcesState) -> some View {
-        Section {
+    /// it, when that is off); only its Allow may raise the iOS dialog, and
+    /// only while AI consent still holds (`turnOnFromSettings`).
+    private func appleSection(_ engine: AppleSourcesEngine) -> some View {
+        let state = engine.state
+        return Section {
             ForEach(AppleSource.allCases, id: \.self) { source in
                 appleRow(source, state: state)
             }
@@ -393,7 +394,8 @@ struct AccountConnectionsSections: View {
             AppleConsentSheet(design: design, source: request.source,
                               allow: {
                                   appleConsent = nil
-                                  Task { await state.setSwitch(request.source, on: true) }
+                                  // AI consent is re-read at the OS dialog (Sol R1 P1 #2).
+                                  Task { await engine.turnOnFromSettings(request.source) }
                               },
                               notNow: { _ in appleConsent = nil })
         }

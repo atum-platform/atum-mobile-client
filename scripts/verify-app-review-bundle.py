@@ -81,11 +81,17 @@ WATCH = ["recipient", "wallet", "checkout", "reward", "withdraw", "seller", "coi
          "payos.vn", "vietqr.io", "vietqr.net", "stripe.com", "stripe.network", "paypal.com", "paypal.me",
          "paddle.com", "lemonsqueezy.com", "momo.vn", "zalopay.vn", "vnpay.vn", "vnpayment.vn"]
 PAYMENT_HOSTS = WATCH[7:]
-# REQ-APPLE-INTEGRATIONS-01 Wave 3 (audit F4 §3.3, plan §7.2 P1-5): the app
-# links EventKit and Contacts, so App Review needs these purpose strings in
-# the shipped Info.plist even while the feature is off.
+# REQ-APPLE-INTEGRATIONS-01 Wave 3 (audit F4 §3.3, plan §7.2 P1-5): an app
+# that links EventKit or Contacts needs these purpose strings in the shipped
+# Info.plist even while the feature is off. Archives from before S4m (v1.0.12
+# and earlier) link neither and declare none, so the rule does not apply to
+# them. Linking is read from the executables' bytes (the dylib load-command
+# paths), so it cannot be skipped by dropping the keys from an S4u archive.
 APPLE_PURPOSE_KEYS = ("NSCalendarsFullAccessUsageDescription", "NSRemindersFullAccessUsageDescription",
                       "NSContactsUsageDescription")
+APPLE_SOURCE_FRAMEWORKS = (b"/System/Library/Frameworks/EventKit.framework/",
+                           b"/System/Library/Frameworks/Contacts.framework/",
+                           b"/System/Library/Frameworks/ContactsUI.framework/")
 PLIST_SUFFIXES = {".plist", ".strings", ".stringsdict", ".loctable"}
 MACHO_MAGIC = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
                b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
@@ -275,12 +281,27 @@ def catalog_proof(app, repo):
     return failures
 
 
+def links_apple_sources(app):
+    """Whether any of our executables links EventKit, Contacts or ContactsUI (S4m and later)."""
+    for relative in OUR_EXECUTABLES:
+        executable = app.parent / relative
+        if executable.is_file() and any(framework in executable.read_bytes()
+                                        for framework in APPLE_SOURCE_FRAMEWORKS):
+            return True
+    return False
+
+
 def purpose_strings(app):
-    """Failures for an Apple purpose string missing or empty in the app's Info.plist."""
+    """(required, failures): the three Apple purpose strings are required once the
+    app links EventKit or Contacts, or declares any one of them; then each must
+    be present and non-empty."""
     with (app / "Info.plist").open("rb") as handle:
         plist = plistlib.load(handle)
-    return [f"Info.plist purpose string missing or empty: {key}" for key in APPLE_PURPOSE_KEYS
-            if not isinstance(plist.get(key), str) or not plist[key].strip()]
+    required = links_apple_sources(app) or any(key in plist for key in APPLE_PURPOSE_KEYS)
+    if not required:
+        return False, []
+    return True, [f"Info.plist purpose string missing or empty: {key}" for key in APPLE_PURPOSE_KEYS
+                  if not isinstance(plist.get(key), str) or not plist[key].strip()]
 
 
 def info(app):
@@ -323,7 +344,7 @@ def main():
         failures += [f"third-party hard-banned '{h['term']}' in {h['file']} (not in the reviewed baseline)"
                      for h in framework_hard if (h["file"], h["term"]) not in allowed_framework]
         failures += catalog_proof(app, args.repo.resolve())
-        purpose = purpose_strings(app)
+        purpose_required, purpose = purpose_strings(app)
         failures += purpose
         version, build = info(app)
     digest = hashlib.sha256(args.bundle.read_bytes()).hexdigest() if args.bundle.is_file() else None
@@ -335,7 +356,8 @@ def main():
     print(f"{args.bundle.name}  version {version} ({build})  sha256 {digest or '-'}")
     print(f"{'check':<44} result")
     print(f"{'expected bundles (6)':<44} {'PASS' if not missing else 'FAIL ' + ', '.join(missing)}")
-    print(f"{'Apple purpose strings (3)':<44} {'PASS' if not purpose else 'FAIL'}")
+    purpose_result = ("FAIL" if purpose else "PASS") if purpose_required else "n/a (no EventKit or Contacts)"
+    print(f"{'Apple purpose strings (3)':<44} {purpose_result}")
     ours = [h for h in hard if h["area"] == "ours"]
     print(f"{'hard-banned terms, our code and resources':<44} {len(ours)}")
     print(f"{'hard-banned terms, third-party frameworks':<44} {len(framework_hard)}")

@@ -529,6 +529,16 @@ public enum AppleSourcesPendingCopy {
         return text(key, locale: locale)
     }
 
+    /// `cardDenied` with the localized source title. `exported` gets the
+    /// export key and the title as its one argument (the export's
+    /// `{source}`); its value wins when there is one, else the pending
+    /// template is filled.
+    public static func denied(source: String, locale: String,
+                              exported: (_ exportKey: String, _ words: [String]) -> String?) -> String {
+        if let value = exported(Key.cardDenied.exportKey, [source]), !value.isEmpty { return value }
+        return fill(text(.cardDenied, locale: locale), source: source)
+    }
+
     /// Fills `%1$@` with the localized source title; nothing else changes.
     public static func fill(_ template: String, source: String?) -> String {
         guard let source else { return template }

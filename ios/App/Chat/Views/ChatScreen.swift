@@ -532,7 +532,8 @@ struct ChatScreen: View {
                 set: { if $0 == nil { mediaPresenter.quickLookFile = nil } }
             ))
             // REQ-APPLE-INTEGRATIONS-01 Wave 3: the Apple disclosure, confirm and picker sheets.
-            .modifier(ApplePromptSheets(design: design, engine: appleEngine, presenter: applePresenter))
+            .modifier(ApplePromptSheets(design: design, engine: appleEngine, presenter: applePresenter,
+                                         roomID: store.roomID))
             .alert(theme.copy.text(.linkHeld), isPresented: $links.showsHeld) {
                 Button(theme.copy.text(.dismiss), role: .cancel) {}
             }
@@ -572,7 +573,9 @@ struct ChatScreen: View {
     }
 
     private var appleSheetCovers: Bool {
-        ApplePromptSheetPolicy.covers(appleEngine?.prompts.active, disclosurePromptID: applePresenter.disclosurePromptID)
+        // Only this room's prompt: another assistant's never shows here (Sol R1 P1 #3).
+        ApplePromptSheetPolicy.covers(appleEngine.flatMap { applePresenter.prompt($0.prompts, room: store.roomID) },
+                                      disclosurePromptID: applePresenter.disclosurePromptID)
     }
 
     private var workConsentOccupiesComposerSlot: Bool {
@@ -607,7 +610,8 @@ struct ChatScreen: View {
             }
             // REQ-APPLE-INTEGRATIONS-01 Wave 3: the Apple consent card and its calm lines.
             if let appleEngine {
-                ApplePromptCardSlot(design: design, engine: appleEngine, presenter: applePresenter)
+                ApplePromptCardSlot(design: design, engine: appleEngine, presenter: applePresenter,
+                                    roomID: store.roomID)
             }
             if let banner = conversationChat?.banner {
                 // Read-only is the platform's word: no composer, only the banner.

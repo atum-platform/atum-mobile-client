@@ -13,8 +13,8 @@ import SwiftUI
 //   `AppleSourcesFeatureFlag` is on. Nil hides every Apple surface.
 // - `AppleConsentFlow`: third-party AI consent always comes before the Apple
 //   disclosure's Allow, and so before any iOS permission dialog.
-// - `ApplePromptPresenter`: which prompt the person answered, and the calm
-//   "timed out" line when one ran out on screen.
+// - `ApplePromptPresenter`: the prompt of this chat's room, its answers, and
+//   the calm "timed out" line when one ran out on screen.
 
 /// The Apple words: the pinned export's value once it carries the key, else
 /// the locked pending table (`AppleSourcesPendingCopy`).
@@ -23,14 +23,18 @@ enum AppleSourcesText {
     // PENDING-COPY:shared.matrix-phone-apple-sources-copy.copy.* (C0 sections B–H)
     static func text(_ design: LiveDesign, _ key: AppleSourcesPendingCopy.Key) -> String {
         AppleSourcesPendingCopy.text(key, locale: design.locale) { exportKey in
-            design.copy.contains(exportKey) ? design.text(exportKey) : nil
+            // `card.denied` takes the source title: only `denied(_:_:)` reads its export.
+            key != .cardDenied && design.copy.contains(exportKey) ? design.text(exportKey) : nil
         }
     }
 
-    /// `card.denied` with the localized source title.
+    /// `card.denied` with the localized source title. The export renders it
+    /// with the title as its one argument (`{source}`), never without it.
     static func denied(_ design: LiveDesign, _ source: AppleSource) -> String {
-        AppleSourcesPendingCopy.fill(text(design, .cardDenied),
-                                     source: text(design, AppleSourcesPendingCopy.rowTitle(source)))
+        AppleSourcesPendingCopy.denied(source: text(design, AppleSourcesPendingCopy.rowTitle(source)),
+                                       locale: design.locale) { exportKey, words in
+            design.copy.contains(exportKey) ? design.text(exportKey, words: words) : nil
+        }
     }
 }
 
@@ -62,8 +66,10 @@ enum AppleConsentFlow {
     }
 }
 
-/// Which Apple prompt this screen shows, which ones the person answered, and
-/// the one calm line left after a prompt ran out on screen.
+/// Which Apple prompt this chat shows and the one calm line left after a
+/// prompt ran out on screen. Every call names the chat's room: a prompt
+/// belongs to the assistant room of the request that raised it, and no other
+/// chat shows or answers it (Sol R1 P1 #3).
 @MainActor
 @Observable
 final class ApplePromptPresenter {
@@ -78,61 +84,54 @@ final class ApplePromptPresenter {
     /// The consent prompt whose disclosure sheet is open (the card's Allow).
     var disclosurePromptID: UUID?
 
-    @ObservationIgnored private var shown: (id: UUID, confirm: Bool, since: Date)?
-    @ObservationIgnored private var answered: Set<UUID> = []
-    @ObservationIgnored private let deadline: TimeInterval
-    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private var shown: (id: UUID, confirm: Bool)?
 
-    init(deadline: Duration = ApplePromptQueue.deadline, now: @escaping @MainActor () -> Date = { Date() }) {
-        let parts = deadline.components
-        self.deadline = TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18
-        self.now = now
+    init() {}
+
+    /// The prompt this chat shows: the queue's active one, only when it
+    /// belongs to `roomID`.
+    func prompt(_ queue: ApplePromptQueue, room roomID: String) -> ApplePrompt? {
+        queue.active(inRoom: roomID)
     }
 
-    /// The person's answer: recorded, then handed to the queue.
-    func answer(_ queue: ApplePromptQueue, id: UUID, _ outcome: ApplePromptOutcome) {
-        answered.insert(id)
+    /// The person's answer, handed to the queue. Ignored unless the prompt
+    /// still waits and belongs to this chat's room.
+    func answer(_ queue: ApplePromptQueue, room roomID: String, id: UUID, _ outcome: ApplePromptOutcome) {
+        guard !roomID.isEmpty, queue.roomID(of: id) == roomID else { return }
         if disclosurePromptID == id { disclosurePromptID = nil }
         queue.resolve(id: id, outcome: outcome)
     }
 
-    /// Call whenever `ApplePromptQueue.active` changes. A prompt that leaves
-    /// unanswered after a full deadline on screen ran out: the calm line
-    /// shows. Anything earlier was Stop, a remote cancel or the background,
-    /// and leaves no line (a prompt that waited behind another may also time
-    /// out sooner; it leaves silently rather than risk a wrong line).
-    func observe(active: ApplePrompt?) {
+    /// Call whenever this room's active prompt changes. The calm line shows
+    /// only when the prompt that was on screen ended `.timedOut` in the
+    /// queue (Sol R1 P2): an answer, Stop, a remote cancel or the background
+    /// leaves no line, however late it came.
+    func observe(_ queue: ApplePromptQueue, room roomID: String) {
+        let active = queue.active(inRoom: roomID)
         if let shown, shown.id != active?.id {
-            if !answered.contains(shown.id), now().timeIntervalSince(shown.since) >= deadline - 1 {
+            if queue.outcome(of: shown.id) == .timedOut {
                 notice = .expired(confirm: shown.confirm)
             }
-            answered.remove(shown.id)
             if disclosurePromptID == shown.id { disclosurePromptID = nil }
             self.shown = nil
         }
         guard let active, shown?.id != active.id else { return }
         let confirm = if case .confirm = active { true } else { false }
-        shown = (active.id, confirm, now())
+        shown = (active.id, confirm)
     }
 
     /// The prompt whose sheet is on screen (set by the sheet's `onAppear`).
     @ObservationIgnored var sheetPromptID: UUID?
 
-    /// The sheet left. Only a swipe down on the prompt that is still active
-    /// and unanswered counts as an answer: a confirm or the picker answers
-    /// `.dismissed` (nothing is saved or sent); the disclosure just closes
-    /// and the card stays. A sheet closed because its prompt finished, or
+    /// The sheet left. A swipe down on this room's prompt that is still
+    /// active answers `.dismissed`, whichever sheet it was (Sol R1 P1 #1):
+    /// nothing is saved, sent or turned on, and the prompts queued behind it
+    /// move up at once. A sheet closed because its prompt finished, or
     /// replaced by the next one, changes nothing.
-    func sheetDismissed(_ queue: ApplePromptQueue) {
+    func sheetDismissed(_ queue: ApplePromptQueue, room roomID: String) {
         defer { sheetPromptID = nil }
-        guard let id = sheetPromptID, let active = queue.active, active.id == id, !answered.contains(id) else {
-            return
-        }
-        if case .consent = active {
-            if disclosurePromptID == id { disclosurePromptID = nil }
-        } else {
-            answer(queue, id: id, .dismissed)
-        }
+        guard let id = sheetPromptID, queue.active(inRoom: roomID)?.id == id else { return }
+        answer(queue, room: roomID, id: id, .dismissed)
     }
 
     /// The device echo of a committed save (`AppleAddedBanner`).
@@ -142,6 +141,19 @@ final class ApplePromptPresenter {
 
     func clearNotice() {
         notice = nil
+    }
+}
+
+extension AppleSourcesEngine {
+    /// Allow on a Settings row's disclosure. Third-party AI consent is read
+    /// live here and again by the service on its executor right before the
+    /// OS dialog, as the in-chat path does: consent withdrawn in between
+    /// never raises it (Sol R1 P1 #2). Nil when consent is already off.
+    @discardableResult
+    func turnOnFromSettings(_ source: AppleSource) async -> AppleSourceUIState? {
+        aiConsentDidChange()
+        guard aiConsentGranted() else { return nil }
+        return await state.setSwitch(source, on: true, authorize: fence.settingsPermissionAuthorizer(for: source))
     }
 }
 

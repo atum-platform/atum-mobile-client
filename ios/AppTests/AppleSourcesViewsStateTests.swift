@@ -6,12 +6,25 @@ import XCTest
 
 /// REQ-APPLE-INTEGRATIONS-01 Wave 3 (S4u): the view-side logic around the
 /// S4m seams. The feature gate stays off by default, third-party AI consent
-/// always comes before an Allow that may raise the iOS dialog, and every way
-/// a prompt ends (answer, swipe down, Stop, deadline) is handled once.
+/// always comes before an Allow that may raise the iOS dialog (in chat and in
+/// Settings), a prompt shows only in its own assistant chat, and every way a
+/// prompt ends (answer, swipe down, Stop, deadline) is handled once.
 @MainActor
 final class AppleSourcesViewsStateTests: XCTestCase {
-    private final class Clock {
-        var now = Date(timeIntervalSince1970: 1_000_000)
+    private static let roomA = "!assistantA:atum.example"
+    private static let roomB = "!assistantB:atum.example"
+
+    @MainActor
+    private final class ConsentBox {
+        var granted = true
+    }
+
+    private static func pick() -> ApplePrompt {
+        .pickContact(id: UUID(), ownerEventID: "$turn1", query: "Alex",
+                     candidates: [AppleContactCandidate(id: "c1", givenName: "Alex", familyName: "", organization: "",
+                                                        phones: [AppleContactValue(id: "v1", kind: .phone,
+                                                                                   label: "mobile", value: "+84 90")],
+                                                        emails: [])])
     }
 
     private func confirm(_ owner: String = "$turn1") -> ApplePrompt {
@@ -70,36 +83,73 @@ final class AppleSourcesViewsStateTests: XCTestCase {
         XCTAssertNil(AppleSourcesSettingsPolicy.followUp(.on, authorization: .fullAccess, source: .calendar))
     }
 
+    // MARK: Settings: AI consent at the OS dialog (Sol R1 P1 #2)
+
+    func testRevokingAIConsentAfterSettingsAllowBlocksTheOSDialog() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AppleSourcesViewsStateTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let service = FakeAppleSourcesService()
+        service.auth = [.calendar: .notDetermined, .reminders: .notDetermined, .contacts: .notDetermined]
+        service.grantOnRequest = [.calendar: .fullAccess, .reminders: .fullAccess]
+        let engine = AppleSourcesEngine(service: service, directory: directory, isFeatureEnabled: true,
+                                        defaults: UserDefaults(suiteName: "AppleSourcesViewsStateTests-\(UUID())")!)
+        let consent = ConsentBox()
+        engine.aiConsentGranted = { consent.granted }
+        XCTAssertTrue(engine.bind(accountID: "@owner:atum.example", deviceID: "PHONE", installGeneration: "gen-1"))
+
+        // Allow was tapped with consent on; it is withdrawn while the switch
+        // waits for the service actor (`LiveAppModel` syncs the fence).
+        service.onBeforeRequestAccess = {
+            consent.granted = false
+            engine.aiConsentDidChange()
+        }
+        _ = await engine.turnOnFromSettings(.calendar)
+        XCTAssertTrue(service.requestAccessCalls.isEmpty, "no OS dialog after AI consent was withdrawn")
+        XCTAssertEqual(service.auth[.calendar], .notDetermined)
+
+        // Consent already off when Allow lands: nothing turns on, nothing is asked.
+        service.onBeforeRequestAccess = nil
+        let refused = await engine.turnOnFromSettings(.reminders)
+        XCTAssertNil(refused)
+        XCTAssertEqual(engine.state.state(for: .reminders), .off)
+        XCTAssertTrue(service.requestAccessCalls.isEmpty)
+
+        // Consent on throughout: the dialog shows, as before.
+        consent.granted = true
+        engine.aiConsentDidChange()
+        let on = await engine.turnOnFromSettings(.reminders)
+        XCTAssertEqual(service.requestAccessCalls, [.reminders])
+        XCTAssertEqual(on, .on)
+    }
+
     // MARK: Presenter: answers, swipe down, Stop, deadline
 
     func testAnAnsweredPromptLeavesNoNotice() async {
-        let clock = Clock()
         let queue = ApplePromptQueue(deadline: .seconds(3_600))
-        let presenter = ApplePromptPresenter(now: { clock.now })
+        let presenter = ApplePromptPresenter()
         let prompt = confirm()
-        let task = Task { await queue.enqueue(prompt) }
+        let task = Task { await queue.enqueue(prompt, roomID: Self.roomA) }
         await settle()
-        presenter.observe(active: queue.active)
-        clock.now += 120
-        presenter.answer(queue, id: prompt.id, .confirmed)
+        presenter.observe(queue, room: Self.roomA)
+        presenter.answer(queue, room: Self.roomA, id: prompt.id, .confirmed)
         let outcome = await task.value
         XCTAssertEqual(outcome, .confirmed)
-        presenter.observe(active: queue.active)
+        presenter.observe(queue, room: Self.roomA)
         XCTAssertNil(presenter.notice)
     }
 
     func testAPromptThatRanOutOnScreenLeavesTheTimedOutLine() async {
-        let clock = Clock()
         let queue = ApplePromptQueue(deadline: .milliseconds(20))
-        let presenter = ApplePromptPresenter(now: { clock.now })
+        let presenter = ApplePromptPresenter()
         let prompt = confirm()
-        let task = Task { await queue.enqueue(prompt) }
+        let task = Task { await queue.enqueue(prompt, roomID: Self.roomA) }
         await settle()
-        presenter.observe(active: queue.active)
-        clock.now += 90
+        presenter.observe(queue, room: Self.roomA)
         let outcome = await task.value
         XCTAssertEqual(outcome, .timedOut)
-        presenter.observe(active: queue.active)
+        XCTAssertEqual(queue.outcome(of: prompt.id), .timedOut)
+        presenter.observe(queue, room: Self.roomA)
         XCTAssertEqual(presenter.notice, .expired(confirm: true))
         XCTAssertEqual(AppleAddedBanner.key(presenter.notice!), .confirmTimedOut)
         presenter.clearNotice()
@@ -113,32 +163,36 @@ final class AppleSourcesViewsStateTests: XCTestCase {
         XCTAssertEqual(AppleAddedBanner.key(.added(.init(.completeReminder))), .completedReminder)
     }
 
-    func testStopBeforeTheDeadlineCancelsQuietly() async {
-        let clock = Clock()
-        let queue = ApplePromptQueue(deadline: .seconds(3_600))
-        let presenter = ApplePromptPresenter(now: { clock.now })
-        let prompt = confirm("$stopped")
-        let task = Task { await queue.enqueue(prompt) }
-        await settle()
-        presenter.observe(active: queue.active)
-        clock.now += 5
-        queue.cancelForOwnerEvent("$stopped")
-        let outcome = await task.value
-        XCTAssertEqual(outcome, .cancelled)
-        presenter.observe(active: queue.active)
-        XCTAssertNil(presenter.notice)
+    func testStopCancelsQuietlyEvenAfterTheDeadlineWouldHavePassed() async {
+        // The line follows the queue's outcome, not the time on screen: a
+        // late Stop (or background) never reads as a timeout (Sol R1 P2).
+        for stop in [{ (queue: ApplePromptQueue) in queue.cancelForOwnerEvent("$stopped") },
+                     { (queue: ApplePromptQueue) in queue.cancelAllForBackground() }] {
+            let queue = ApplePromptQueue(deadline: .seconds(3_600))
+            let presenter = ApplePromptPresenter()
+            let prompt = confirm("$stopped")
+            let task = Task { await queue.enqueue(prompt, roomID: Self.roomA) }
+            await settle()
+            presenter.observe(queue, room: Self.roomA)
+            stop(queue)
+            let outcome = await task.value
+            XCTAssertEqual(outcome, .cancelled)
+            presenter.observe(queue, room: Self.roomA)
+            XCTAssertNil(presenter.notice)
+        }
     }
 
     func testSwipingAConfirmDownCancelsItAndNothingIsSaved() async {
         let queue = ApplePromptQueue(deadline: .seconds(3_600))
         let presenter = ApplePromptPresenter()
         let prompt = confirm()
-        let task = Task { await queue.enqueue(prompt) }
+        let task = Task { await queue.enqueue(prompt, roomID: Self.roomA) }
         await settle()
-        presenter.observe(active: queue.active)
-        XCTAssertEqual(ApplePromptSheetPolicy.sheet(for: queue.active, disclosurePromptID: nil)?.id, prompt.id)
+        presenter.observe(queue, room: Self.roomA)
+        XCTAssertEqual(ApplePromptSheetPolicy.sheet(for: presenter.prompt(queue, room: Self.roomA),
+                                                    disclosurePromptID: nil)?.id, prompt.id)
         presenter.sheetPromptID = prompt.id
-        presenter.sheetDismissed(queue)
+        presenter.sheetDismissed(queue, room: Self.roomA)
         let outcome = await task.value
         XCTAssertEqual(outcome, .dismissed)
         XCTAssertNil(presenter.sheetPromptID)
@@ -148,14 +202,15 @@ final class AppleSourcesViewsStateTests: XCTestCase {
         let queue = ApplePromptQueue(deadline: .seconds(3_600))
         let presenter = ApplePromptPresenter()
         let first = confirm(), second = confirm()
-        let firstTask = Task { await queue.enqueue(first) }
-        let secondTask = Task { await queue.enqueue(second) }
+        let firstTask = Task { await queue.enqueue(first, roomID: Self.roomA) }
         await settle()
-        presenter.observe(active: queue.active)
+        let secondTask = Task { await queue.enqueue(second, roomID: Self.roomA) }
+        await settle()
+        presenter.observe(queue, room: Self.roomA)
         presenter.sheetPromptID = first.id
-        presenter.answer(queue, id: first.id, .confirmed)
+        presenter.answer(queue, room: Self.roomA, id: first.id, .confirmed)
         // SwiftUI may write nil as the first sheet leaves: the next prompt stays.
-        presenter.sheetDismissed(queue)
+        presenter.sheetDismissed(queue, room: Self.roomA)
         let firstOutcome = await firstTask.value
         XCTAssertEqual(firstOutcome, .confirmed)
         XCTAssertEqual(queue.active?.id, second.id)
@@ -163,25 +218,76 @@ final class AppleSourcesViewsStateTests: XCTestCase {
         _ = await secondTask.value
     }
 
-    func testTheConsentCardOpensTheDisclosureAndASwipeOnlyClosesIt() async {
+    func testSwipingTheConsentDisclosureDownDismissesItAndUnblocksTheQueue() async {
         let queue = ApplePromptQueue(deadline: .seconds(3_600))
         let presenter = ApplePromptPresenter()
         let prompt = consent(aiFirst: true)
-        let task = Task { await queue.enqueue(prompt) }
+        let next = confirm("$turn2")
+        let task = Task { await queue.enqueue(prompt, roomID: Self.roomA) }
         await settle()
-        presenter.observe(active: queue.active)
+        let nextTask = Task { await queue.enqueue(next, roomID: Self.roomA) }
+        await settle()
+        presenter.observe(queue, room: Self.roomA)
         // The card shows in the composer stack; no sheet until its Allow.
-        XCTAssertNil(ApplePromptSheetPolicy.sheet(for: queue.active, disclosurePromptID: nil))
+        XCTAssertNil(ApplePromptSheetPolicy.sheet(for: presenter.prompt(queue, room: Self.roomA),
+                                                  disclosurePromptID: nil))
         XCTAssertFalse(ApplePromptSheetPolicy.covers(queue.active, disclosurePromptID: nil))
         presenter.disclosurePromptID = prompt.id
-        XCTAssertEqual(ApplePromptSheetPolicy.sheet(for: queue.active, disclosurePromptID: prompt.id)?.id, prompt.id)
+        XCTAssertEqual(ApplePromptSheetPolicy.sheet(for: presenter.prompt(queue, room: Self.roomA),
+                                                    disclosurePromptID: prompt.id)?.id, prompt.id)
         presenter.sheetPromptID = prompt.id
-        presenter.sheetDismissed(queue)
-        XCTAssertNil(presenter.disclosurePromptID)
-        XCTAssertEqual(queue.active?.id, prompt.id, "the card stays; nothing was answered")
-        presenter.answer(queue, id: prompt.id, .notNow)
+        presenter.sheetDismissed(queue, room: Self.roomA)
+        // Resolved at once, like the confirm and the picker (Sol R1 P1 #1):
+        // the waiter does not sit out the 90 s, and the next prompt moves up.
         let outcome = await task.value
-        XCTAssertEqual(outcome, .notNow)
+        XCTAssertEqual(outcome, .dismissed)
+        XCTAssertNil(presenter.disclosurePromptID)
+        XCTAssertEqual(queue.active?.id, next.id)
+        queue.resolve(id: next.id, outcome: .dismissed)
+        _ = await nextTask.value
+    }
+
+    // MARK: Prompts stay in their own assistant chat (Sol R1 P1 #3)
+
+    func testAPromptForRoomAIsNeitherShownNorAnsweredInRoomB() async {
+        let queue = ApplePromptQueue(deadline: .seconds(3_600))
+        let inA = ApplePromptPresenter(), inB = ApplePromptPresenter()
+        let prompt = AppleSourcesViewsStateTests.pick()
+        let task = Task { await queue.enqueue(prompt, roomID: Self.roomA) }
+        await settle()
+        inA.observe(queue, room: Self.roomA)
+        inB.observe(queue, room: Self.roomB)
+
+        // Room B: no card, no sheet, nothing covered, and no way to answer.
+        XCTAssertNil(inB.prompt(queue, room: Self.roomB))
+        XCTAssertNil(ApplePromptSheetPolicy.sheet(for: inB.prompt(queue, room: Self.roomB), disclosurePromptID: nil))
+        XCTAssertFalse(ApplePromptSheetPolicy.covers(inB.prompt(queue, room: Self.roomB), disclosurePromptID: nil))
+        inB.answer(queue, room: Self.roomB, id: prompt.id, .picked(contactID: "c1", valueID: "v1"))
+        inB.sheetPromptID = prompt.id
+        inB.sheetDismissed(queue, room: Self.roomB)
+        XCTAssertEqual(queue.active?.id, prompt.id, "room B's host cannot answer room A's prompt")
+        XCTAssertNil(queue.outcome(of: prompt.id))
+
+        // Room A: shown as a sheet and answered normally.
+        XCTAssertEqual(ApplePromptSheetPolicy.sheet(for: inA.prompt(queue, room: Self.roomA),
+                                                    disclosurePromptID: nil)?.id, prompt.id)
+        inA.answer(queue, room: Self.roomA, id: prompt.id, .picked(contactID: "c1", valueID: "v1"))
+        let outcome = await task.value
+        XCTAssertEqual(outcome, .picked(contactID: "c1", valueID: "v1"))
+        XCTAssertNil(queue.active)
+    }
+
+    func testAPromptWithoutARoomShowsInNoChat() async {
+        let queue = ApplePromptQueue(deadline: .seconds(3_600))
+        let presenter = ApplePromptPresenter()
+        let prompt = confirm()
+        let task = Task { await queue.enqueue(prompt) }
+        await settle()
+        XCTAssertNil(presenter.prompt(queue, room: Self.roomA))
+        presenter.answer(queue, room: Self.roomA, id: prompt.id, .confirmed)
+        XCTAssertEqual(queue.active?.id, prompt.id)
+        queue.cancel(id: prompt.id)
+        _ = await task.value
     }
 
     // MARK: Confirm preview and picker rows
