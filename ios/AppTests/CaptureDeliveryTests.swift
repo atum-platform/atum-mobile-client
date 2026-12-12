@@ -2110,7 +2110,12 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let queue = CaptureQueue(root: root)
         let itemID = UUID()
-        _ = try seedRetrying(itemID, in: queue)
+        // Seed within the [5, 30, 120, 600] backoff schedule (attempt 2, 30 s
+        // remaining) so the failing manual pass (attempt 3) schedules a fresh
+        // 120 s backoff that the coalesced automatic pass skips.
+        _ = try seed(itemID, in: queue, attempts: 2, lastError: "transcriptionUnavailable",
+                     journal: ["send": ["state": "pending", "attempts": 0],
+                               "nextAttemptAt": (start + 30).timeIntervalSinceReferenceDate])
         let s = Server(date: start, providerRaw: "future-asr")
         let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(s),
                                        isCurrent: { true }, now: { s.date })
@@ -2149,7 +2154,7 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
         }
         XCTAssertEqual(s.consentChecks, 2)
         XCTAssertEqual(passes.outcome(for: late), .itemsFailed([itemID: "transcriptionUnavailable"]))
-        XCTAssertEqual(try item(itemID, queue).attempts, 6)
+        XCTAssertEqual(try item(itemID, queue).attempts, 4)
         XCTAssertEqual(s.sends.count, 0)
 
         // A session that ends fails a pending tap: no later pass answers it
