@@ -44,3 +44,18 @@ scroll helper above that button to reveal the text field, and returns the
 same hittable field for typing. The largest-size reachability check and
 the other form assertions still run. Swift parsing and whitespace checks
 passed. Simulator verification runs in hosted CI.
+
+## Hire sheet dismissal in hosted UI tests
+
+On 80c3bee3 the assistant creation shard passed. Shard 3 passed the
+seven chat appearance cases, then failed the English light-appearance
+hire flow. After Done, Home's Create button existed while the sheet's
+status still appeared in the accessibility tree. The original test read
+that status once. The log cannot tell whether the sheet later closed.
+
+Both Done paths now use the existing bounded wait for the status to
+disappear and the Home button to become tappable. An undismissed sheet
+fails with a bounded hierarchy. The test still taps Done once and keeps
+the same twenty-second limit. Swift parsing and a focused typecheck of
+the helper with its inherited XCTest utilities passed against the iOS
+simulator SDK. Hosted UI execution remains the runtime check.
