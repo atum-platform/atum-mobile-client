@@ -22,3 +22,4 @@
   port note.
 - **Next:** the coordinator runs the selectors and an app build, then merges
   alongside #185 (no overlapping hunks).
+- Assembled with the photo editor. Forty targeted alias, directory and cache tests passed. Aligned spacing and field radius with the phone kit.

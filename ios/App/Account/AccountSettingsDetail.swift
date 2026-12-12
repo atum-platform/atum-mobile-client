@@ -1578,6 +1578,7 @@ struct AccountHandleEditor: View {
         var isRename: Bool { if case .rename = self { true } else { false } }
     }
 
+    private var kit: AtumKit { design.kit }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var copy: AssistantHandleCopy { AssistantHandleCopy(design: design) }
 
@@ -1629,16 +1630,16 @@ struct AccountHandleEditor: View {
     // MARK: Rows
 
     private var summary: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: kit.space(.s3)) {
             Image(atum.symbol(.userCircle))
                 .font(.body)
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                 .frame(width: 28, height: 24)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: kit.space(.s1)) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { summaryLabel; Spacer(minLength: 8); summaryControls }
-                    VStack(alignment: .leading, spacing: 8) { summaryLabel; summaryControls }
+                    HStack(spacing: kit.space(.s2)) { summaryLabel; Spacer(minLength: kit.space(.s2)); summaryControls }
+                    VStack(alignment: .leading, spacing: kit.space(.s2)) { summaryLabel; summaryControls }
                 }
                 if saved {
                     Label(copy.text("saved"), image: atum.symbol(.checkCircle))
@@ -1652,12 +1653,12 @@ struct AccountHandleEditor: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, kit.space(.s4))
+        .padding(.vertical, kit.space(.s3))
     }
 
     private var summaryLabel: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: kit.space(.s1)) {
             Text(copy.text("title"))
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
             if let shownValue {
@@ -1688,7 +1689,7 @@ struct AccountHandleEditor: View {
     }
 
     private var editor: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: kit.space(.s2)) {
             Text(copy.text("title"))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(atum.color(.soft, scheme: scheme))
@@ -1706,12 +1707,12 @@ struct AccountHandleEditor: View {
                     .accessibilityLabel(copy.text("title"))
                     .accessibilityIdentifier("account.settings.account.handle.field")
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, kit.space(.s3))
             .frame(minHeight: 44)
             .background(atum.color(.ground, scheme: scheme),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: kit.phoneRadius(.sm), style: .continuous))
             statusLine
-            HStack(spacing: 12) {
+            HStack(spacing: kit.space(.s3)) {
                 Spacer(minLength: 0)
                 Button(copy.text("cancel")) { stopEditing() }
                     .disabled(busy)
@@ -1724,7 +1725,7 @@ struct AccountHandleEditor: View {
                     .accessibilityIdentifier("account.settings.account.handle.save")
             }
         }
-        .padding(16)
+        .padding(kit.space(.s4))
     }
 
     @ViewBuilder private var statusLine: some View {
@@ -1766,19 +1767,19 @@ struct AccountHandleEditor: View {
     }
 
     private func noticeRow(_ notice: AccountHandleNotice) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: kit.space(.s2)) {
             Text(verbatim: noticeText(notice))
                 .font(.footnote)
                 .foregroundStyle(atum.color(.danger, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
+            Spacer(minLength: kit.space(.s2))
             Button(copy.text("refresh")) { Task { await load(force: true) } }
                 .font(.footnote.weight(.semibold))
                 .disabled(busy)
                 .accessibilityIdentifier("account.settings.account.handle.refresh")
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
+        .padding(.horizontal, kit.space(.s4))
+        .padding(.bottom, kit.space(.s3))
         .accessibilityIdentifier("account.settings.account.handle.failure")
     }
 
@@ -1795,8 +1796,8 @@ struct AccountHandleEditor: View {
     }
 
     private var pendingRow: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: kit.space(.s2)) {
+            VStack(alignment: .leading, spacing: kit.space(.s1)) {
                 Text(copy.text("pending"))
                     .font(.footnote)
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
@@ -1807,14 +1808,14 @@ struct AccountHandleEditor: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
+            Spacer(minLength: kit.space(.s2))
             Button(copy.text("retry")) { if let unanswered { send(unanswered) } }
                 .font(.footnote.weight(.semibold))
                 .disabled(offline || busy)
                 .accessibilityIdentifier("account.settings.account.handle.retry")
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
+        .padding(.horizontal, kit.space(.s4))
+        .padding(.bottom, kit.space(.s3))
         .accessibilityIdentifier("account.settings.account.handle.pending")
     }
 
