@@ -113,6 +113,27 @@ struct ScriptedHomeHost: View {
     /// keeps today's Team Space.
     private var teamSpaceGate: TeamSpaceBetaGate { TeamSpaceBetaGate(betaFeatures: betaFeatures) }
 
+    /// RD-2: `-AtumScriptedLabelledBar` hands the redesign gate this
+    /// account's beta features, as the live shell does (`RootShell.redesignGate`),
+    /// so the bar is labelled for a beta account and unchanged with
+    /// `-AtumScriptedBetaFeatures NO`. Without the flag the entitlement is
+    /// unknown and every other scripted walk keeps today's icon-only bar.
+    private var redesignGate: RedesignGate {
+        ProcessInfo.processInfo.arguments.contains("-AtumScriptedLabelledBar")
+            ? RedesignGate(signedIn: true, betaFeatures: betaFeatures)
+            : RedesignGate(entitlement: .unknown, account: .yes)
+    }
+
+    /// RD-2: `-AtumScriptedBarWidth <points>` lays the shell out at that width
+    /// (320: iPhone SE or Display Zoom), so a UI test reaches the compact bar
+    /// on any simulator.
+    private static let barWidth: CGFloat? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "-AtumScriptedBarWidth"), flag + 1 < arguments.count,
+              let points = Double(arguments[flag + 1]) else { return nil }
+        return CGFloat(points)
+    }()
+
     /// Slice C: the bar's voice hero, as the live shell draws it. A tap
     /// writes what the shell looked like at that moment to the probe
     /// (`home-actions.txt`), so a UI test proves the tap reached the action
@@ -135,7 +156,8 @@ struct ScriptedHomeHost: View {
                      availability: PhoneTabAvailability(drive: ScriptedDrive.enabled, teamSpace: true),
                      badges: PhoneTabBadges(teamSpace: scriptedTabBadge),
                      teamSpaceGate: teamSpaceGate,
-                     onVoiceCapture: scriptedVoiceCapture) {
+                     onVoiceCapture: scriptedVoiceCapture,
+                     labelledBar: redesignGate.isAvailable(.labelledBar, space: .personal)) {
                 HomeScreen(
                     design: design,
                     router: router,
@@ -366,6 +388,7 @@ struct ScriptedHomeHost: View {
                     openTeamSpace: { router.openTeamSpaceSettings($0, companyID: scriptedCompany) }
                 )
             }
+            .frame(maxWidth: Self.barWidth ?? .infinity)
         }
         .foregroundStyle(design.color("ink", scheme: scheme))
         .tint(design.color("ink", scheme: scheme))

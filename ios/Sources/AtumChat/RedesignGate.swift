@@ -1,0 +1,148 @@
+import Foundation
+
+/// The redesign's features (plan `docs/plans/2026-12-12-ios-redesign-plan.md`,
+/// A1). Each one is drawn, routed, badged or mutated only where
+/// `RedesignGate.availability` says it is available.
+public enum RedesignFeature: String, CaseIterable, Sendable {
+    /// RD-2: the root bar's destinations show their name under the icon,
+    /// icon-only below `RootBarLayout.compactWidth`.
+    case labelledBar
+    /// RD-7: the Work destination. Not implemented in this build, so never
+    /// available (A3: it is drawn only once Team space has left the bar).
+    case work
+
+    /// Which server contract the feature needs before it can turn on.
+    public var contract: RedesignContract {
+        switch self {
+        case .labelledBar: .clientOnly
+        // P-0/P-1: this client supports no Work contract version yet.
+        case .work: .server(supported: [])
+        }
+    }
+
+    /// The spaces in which the feature may appear. Company Work waits on
+    /// P-4 and RD-5.
+    public var spaces: Set<RedesignSpace> {
+        switch self {
+        case .labelledBar: [.personal, .company]
+        case .work: [.personal]
+        }
+    }
+}
+
+/// What the server must have negotiated for a feature.
+public enum RedesignContract: Equatable, Sendable {
+    /// Presentation only: nothing on the server is read or changed.
+    case clientOnly
+    /// The negotiated version must be one this client implements.
+    case server(supported: Set<Int>)
+}
+
+/// The space the shell is showing (A8). RD-5 introduces the switch; until
+/// then the root bar is the personal one.
+public enum RedesignSpace: Hashable, Sendable {
+    case personal
+    case company
+}
+
+/// One input as the shell knows it. Only `.yes` counts: a fact the shell
+/// does not know, or knew too long ago, is off.
+public enum RedesignFact: Equatable, Sendable {
+    case yes
+    case no
+    case unknown
+    case stale
+}
+
+/// Why a feature is off, in the order the conditions are checked.
+public enum RedesignOffReason: Equatable, Sendable {
+    /// (1) Not implemented and switched live in this release build.
+    case notInThisBuild
+    /// (2) The server negotiated no contract version this client implements.
+    case contract
+    /// (3) The current account is not (known to be) eligible.
+    case account
+    /// (3) The current space is unknown or not one the feature appears in.
+    case space
+    /// (4) The rollout entitlement does not (known to) allow it.
+    case entitlement
+}
+
+public enum RedesignAvailability: Equatable, Sendable {
+    case available
+    case off(RedesignOffReason)
+
+    public var isAvailable: Bool { self == .available }
+}
+
+/// A1: the one availability check for every redesign feature, modelled on
+/// `TeamSpaceBetaGate`. A feature is available only when all four hold:
+/// (1) it is in this build's compiled-in list, (2) the client supports the
+/// contract version the server negotiated, (3) the current account and space
+/// are eligible, (4) the rollout entitlement allows it. Anything unknown,
+/// missing, stale or undecodable is off. The gate is presentation only; the
+/// platform still authorizes every server action.
+public struct RedesignGate: Equatable, Sendable {
+    /// The features implemented and switched live in this release build (T1).
+    public static let releaseFeatures: Set<RedesignFeature> = [.labelledBar]
+
+    public var entitlement: RedesignFact
+    public var account: RedesignFact
+    /// The redesign contract version the server negotiated (P-0); nil when
+    /// none was negotiated or it could not be decoded.
+    public var negotiatedContract: Int?
+    public var compiledIn: Set<RedesignFeature>
+
+    public init(entitlement: RedesignFact, account: RedesignFact, negotiatedContract: Int? = nil,
+                compiledIn: Set<RedesignFeature> = RedesignGate.releaseFeatures) {
+        self.entitlement = entitlement
+        self.account = account
+        self.negotiatedContract = negotiatedContract
+        self.compiledIn = compiledIn
+    }
+
+    /// T1's inputs: a signed-in account whose rollout entitlement is its
+    /// native `/me` `betaFeatures` (false when unknown or signed out).
+    public init(signedIn: Bool, betaFeatures: Bool) {
+        self.init(entitlement: betaFeatures ? .yes : .no, account: signedIn ? .yes : .unknown)
+    }
+
+    /// Nothing is available: the gate for a shell that knows nothing yet.
+    public static let off = RedesignGate(entitlement: .unknown, account: .unknown)
+
+    public func availability(_ feature: RedesignFeature, space: RedesignSpace?) -> RedesignAvailability {
+        guard compiledIn.contains(feature) else { return .off(.notInThisBuild) }
+        if case let .server(supported) = feature.contract {
+            guard let negotiatedContract, supported.contains(negotiatedContract) else { return .off(.contract) }
+        }
+        guard account == .yes else { return .off(.account) }
+        guard let space, feature.spaces.contains(space) else { return .off(.space) }
+        guard entitlement == .yes else { return .off(.entitlement) }
+        return .available
+    }
+
+    public func isAvailable(_ feature: RedesignFeature, space: RedesignSpace?) -> Bool {
+        availability(feature, space: space).isAvailable
+    }
+
+    /// A3: five destinations are never drawn. Work is drawn only where the
+    /// Team space tab is gone (RD-5) or the account has none, and only when
+    /// Work itself is available.
+    public func drawsWorkTab(teamSpaceTabShown: Bool, space: RedesignSpace?) -> Bool {
+        !teamSpaceTabShown && isAvailable(.work, space: space)
+    }
+}
+
+/// RD-2: when the root bar shows its destinations' names.
+public enum RootBarLayout {
+    /// Below this width (points) the bar is icon-only, so its slots keep
+    /// their 44 pt targets at 320 pt (iPhone SE, Display Zoom).
+    public static let compactWidth: Double = 350
+
+    /// Names show only with the labelled bar available and a measured width
+    /// at or above `compactWidth`. An unmeasured bar is icon-only, as today.
+    public static func showsTitles(labelledBar: Bool, width: Double?) -> Bool {
+        guard labelledBar, let width else { return false }
+        return width >= compactWidth
+    }
+}

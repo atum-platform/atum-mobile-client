@@ -21,6 +21,11 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// draws no hero and leaves the bar exactly as before; a closure adds one
     /// action slot (`RootTabSlot.voiceCapture`) that is never selected.
     let onVoiceCapture: (() -> Void)?
+    /// RD-2 (`RedesignGate`, `.labelledBar`): each destination shows its
+    /// exported name under its icon, icon-only below
+    /// `RootBarLayout.compactWidth`, and the bar never minimises. False keeps
+    /// today's icon-only bar.
+    let labelledBar: Bool
     private let home: () -> HomeContent
     private let drive: () -> DriveContent
     private let store: () -> StoreContent
@@ -29,6 +34,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// One hero tap fires once even if both the UIKit refusal and the
     /// SwiftUI binding see it.
     @State private var voiceHeroTap = VoiceHeroTap()
+    /// The shell's measured width; nil until laid out (icon-only).
+    @State private var barWidth: Double?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -39,6 +46,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
          badges: PhoneTabBadges = .none,
          teamSpaceGate: TeamSpaceBetaGate = .open,
          onVoiceCapture: (() -> Void)? = nil,
+         labelledBar: Bool = false,
          @ViewBuilder home: @escaping () -> HomeContent,
          @ViewBuilder drive: @escaping () -> DriveContent,
          @ViewBuilder store: @escaping () -> StoreContent,
@@ -50,6 +58,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         self.badges = badges
         self.teamSpaceGate = teamSpaceGate
         self.onVoiceCapture = onVoiceCapture
+        self.labelledBar = labelledBar
         self.home = home
         self.drive = drive
         self.store = store
@@ -83,6 +92,10 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
                 voiceHeroTab()
             }
         }
+        // RD-2 (plan A5): the labelled bar never minimises, set explicitly
+        // rather than left to the system default. Today's bar is unchanged.
+        .tabBarMinimizeBehavior(labelledBar ? .never : .automatic)
+        .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { barWidth = $0 }
         .atumDesign(design)
         // Settings › Team Space hands the company sheet off only once this
         // sheet has finished dismissing (both present from this root).
@@ -198,8 +211,9 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         return tabIcon(design.symbol("Mic")).renderingMode(.template)
     }
 
-    /// One icon-only system tab. The Kit's Phosphor glyphs stay the images
-    /// (Light at rest, Fill when selected) and the exported title stays the
+    /// One system tab, icon-only unless the labelled bar shows its name
+    /// (RD-2). The Kit's Phosphor glyphs stay the images (Light at rest,
+    /// Fill when selected) and the exported title stays the
     /// accessibility label and the large-content-viewer title, as before.
     /// The system draws the selection (the tint is the app's ink) and the
     /// Liquid Glass. Only a mention earns a mark (gap spec §2), drawn by the
@@ -222,17 +236,30 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         return Tab(value: RootTabSlot.destination(kind)) {
             destination
         } label: {
-            // No title text in the bar: FlowPhone2's phone shell is four icon
-            // tabs. A `.fill` custom symbol must not be picked up by the bar's
-            // automatic fill variant, so variants are pinned off.
-            tabIcon(atum.symbol(glyph(for: kind, selected: selected)))
-                .environment(\.symbolVariants, .none)
+            // Today's bar has no title text: FlowPhone2's phone shell is
+            // icon tabs. RD-2's labelled bar (owner call D2) adds the same
+            // exported title under the icon at 350 pt and up. A `.fill`
+            // custom symbol must not be picked up by the bar's automatic fill
+            // variant, so variants are pinned off.
+            let icon = tabIcon(atum.symbol(glyph(for: kind, selected: selected)))
+            if showsTitles {
+                Label { Text(verbatim: title) } icon: { icon }
+                    .environment(\.symbolVariants, .none)
+            } else {
+                icon.environment(\.symbolVariants, .none)
+            }
         }
         .badge(badgeText(for: kind))
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityValue(Text(verbatim: isAvailable(kind) ? badgeDescription(for: kind)
             : design.text("desktop.atum.discover.comingSoon")))
         .accessibilityIdentifier("phone.tab." + kind.identifier)
+    }
+
+    /// RD-2: names under the icons only for the labelled bar at 350 pt and
+    /// up; the spoken name (`accessibilityLabel`) is the same title either way.
+    private var showsTitles: Bool {
+        RootBarLayout.showsTitles(labelledBar: labelledBar, width: barWidth)
     }
 
     /// The tab glyph at the Kit's `icon.xl` (24 pt), the size the pre-P1 bar
