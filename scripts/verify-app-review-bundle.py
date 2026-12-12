@@ -282,11 +282,17 @@ def catalog_proof(app, repo):
 
 
 def links_apple_sources(app):
-    """Whether any of our executables links EventKit, Contacts or ContactsUI (S4m and later)."""
-    for relative in OUR_EXECUTABLES:
-        executable = app.parent / relative
-        if executable.is_file() and any(framework in executable.read_bytes()
-                                        for framework in APPLE_SOURCE_FRAMEWORKS):
+    """Whether any Mach-O binary in the app bundle (app, extensions, or embedded
+    frameworks) links EventKit, Contacts, or ContactsUI (S4m and later)."""
+    for path in sorted(app.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as handle:
+            head = handle.read(4)
+        if head not in MACHO_MAGIC:
+            continue
+        raw = path.read_bytes()
+        if any(framework in raw for framework in APPLE_SOURCE_FRAMEWORKS):
             return True
     return False
 

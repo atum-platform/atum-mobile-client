@@ -245,6 +245,18 @@ class VerifyAppReviewBundleTests(unittest.TestCase):
         self.assertFalse(report["pass"])
         self.assertEqual(len([f for f in report["failures"] if "purpose string" in f]), 3)
 
+    def test_embedded_framework_linking_apple_sources_requires_purpose_strings(self):
+        # An embedded framework linking EventKit, Contacts, or ContactsUI also requires all three keys.
+        for framework in ("/System/Library/Frameworks/EventKit.framework/EventKit",
+                          "/System/Library/Frameworks/Contacts.framework/Contacts",
+                          "/System/Library/Frameworks/ContactsUI.framework/ContactsUI"):
+            with self.subTest(framework=framework):
+                root, _, app, repo = self.fixture()
+                write(app / "Frameworks/AppleBridge.framework/AppleBridge", macho(framework))
+                report = self.verify(root, app, repo, baseline_for(app))
+                self.assertFalse(report["pass"])
+                self.assertEqual(len([f for f in report["failures"] if "purpose string" in f]), 3)
+
     def test_missing_apple_purpose_string_fails(self):
         root, app, repo = self.s4u_fixture()
         plist = plistlib.loads((app / "Info.plist").read_bytes())
