@@ -2133,7 +2133,8 @@ private struct AccountSheetHost: View {
                 // key belongs to an account that is going away.
                 signOut: { await model.signOutAfterAccountDeletion() },
                 open: { UIApplication.shared.open($0) },
-                onAccepted: { model.fenceCaptureAccessForRevokedOrDeletedAccount() })
+                onAccepted: { model.fenceCaptureAccessForRevokedOrDeletedAccount() }),
+            publicHandle: model.accountHandleActions()
         )
     }
 

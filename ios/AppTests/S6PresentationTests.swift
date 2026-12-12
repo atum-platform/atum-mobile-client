@@ -148,6 +148,60 @@ final class S6PresentationTests: XCTestCase {
         XCTAssertFalse(hidden.contains("1"))
     }
 
+    // MARK: Public handle change (spec/public-handles/v1)
+
+    private func aliasFailure(_ status: Int, _ body: String, retryAfter: String = "60") throws -> Error {
+        NativeDomainClientFailure.http(try NativeHTTPFailure(
+            status: status, headers: ["Retry-After": retryAfter], body: Data(body.utf8)))
+    }
+
+    /// A rename's cooldown names the day (now + Retry-After); a spent check
+    /// budget is "limit"; claims not open yet is "closed", not a permission.
+    func testHandleNoticeSeparatesTheRenameCooldownFromRateAndClosed() throws {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let tooSoon = try aliasFailure(429, #"{"error":"matrix_429","details":{"reason":"alias_rename_too_soon"}}"#,
+                                       retryAfter: "86400")
+        XCTAssertEqual(AccountHandleNotice.after(tooSoon, renaming: true, now: now),
+                       .tooSoon(now.addingTimeInterval(86_400)))
+        XCTAssertEqual(AccountHandleNotice.after(try aliasFailure(429, #"{"error":"matrix_429"}"#),
+                                                 renaming: true, now: now), .copy("limit"))
+        XCTAssertEqual(AccountHandleNotice.after(try aliasFailure(429, #"{"error":"matrix_429"}"#),
+                                                 renaming: false, now: now), .copy("limit"))
+        XCTAssertEqual(AccountHandleNotice.after(
+            try aliasFailure(403, #"{"error":"matrix_403","details":{"reason":"alias_claims_closed"}}"#),
+            renaming: false, now: now), .copy("closed"))
+        XCTAssertEqual(AccountHandleNotice.after(try aliasFailure(403, #"{"error":"matrix_403"}"#),
+                                                 renaming: true, now: now), .copy("denied"))
+        XCTAssertEqual(AccountHandleNotice.after(try aliasFailure(409, #"{"error":"matrix_409"}"#),
+                                                 renaming: true, now: now), .copy("conflict"))
+        // A person has no assistant to lose: a Shell without the route reads as failed.
+        XCTAssertEqual(AccountHandleNotice.after(try aliasFailure(404, #"{"error":"matrix_404"}"#),
+                                                 renaming: true, now: now), .copy("failed"))
+        XCTAssertEqual(AccountHandleNotice.after(NativeDomainClientFailure.cancelled, renaming: true, now: now),
+                       .copy("cancelled"))
+    }
+
+    /// Only a lost answer keeps the change to resend with the same request ID
+    /// and body; every refusal is the platform's answer.
+    func testHandleChangeIsKeptOnlyWhenItsAnswerIsUnknown() throws {
+        XCTAssertTrue(AccountHandleNotice.leavesChangeUnanswered(NativeDomainClientFailure.transportUnavailable))
+        XCTAssertTrue(AccountHandleNotice.leavesChangeUnanswered(NativeDomainClientFailure.invalidResponse))
+        XCTAssertTrue(AccountHandleNotice.leavesChangeUnanswered(NativeDomainClientFailure.cancelled))
+        XCTAssertTrue(AccountHandleNotice.leavesChangeUnanswered(try aliasFailure(503, #"{"error":"matrix_503"}"#)))
+        for (status, body) in [(409, #"{"error":"matrix_409"}"#), (400, #"{"error":"matrix_400"}"#),
+                               (403, #"{"error":"matrix_403"}"#), (404, #"{"error":"matrix_404"}"#),
+                               (429, #"{"error":"matrix_429","details":{"reason":"alias_rename_too_soon"}}"#)] {
+            XCTAssertFalse(AccountHandleNotice.leavesChangeUnanswered(try aliasFailure(status, body)), String(status))
+        }
+    }
+
+    func testASpentCheckBudgetPausesChecksForItsWait() throws {
+        XCTAssertEqual(AccountHandleNotice.checkPause(after: try aliasFailure(429, #"{"error":"matrix_429"}"#,
+                                                                              retryAfter: "540")), 540)
+        XCTAssertNil(AccountHandleNotice.checkPause(after: try aliasFailure(409, #"{"error":"matrix_409"}"#)))
+        XCTAssertNil(AccountHandleNotice.checkPause(after: NativeDomainClientFailure.transportUnavailable))
+    }
+
     private func account(_ userID: String, name: String?, handle: String? = nil) -> AccountPresentation {
         AccountPresentation(
             matrixUserID: userID, displayName: name,

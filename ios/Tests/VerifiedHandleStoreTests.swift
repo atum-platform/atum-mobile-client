@@ -57,6 +57,103 @@ import XCTest
         XCTAssertEqual(calls, 2)
     }
 
+    func testAdoptedOwnHandleReplacesTheOldOneAndBeatsAnOlderRead() async throws {
+        let store = VerifiedHandleStore(defaults: nil)
+        store.bind(owner: owner)
+        store.remember(userID: owner, handle: "before")
+        var resume: CheckedContinuation<AliasCurrentResponse, Never>?
+        store.setDirectory(current: {
+            await withCheckedContinuation { resume = $0 }
+        }, contacts: nil)
+        let read = Task { await store.loadOwnHandle() }
+        for _ in 0..<20 where resume == nil { await Task.yield() }
+        store.adoptOwnHandle(try NativeHandle("after"), for: owner)
+        XCTAssertEqual(store.ownHandle, "after")
+        // The read sent before the rename answers with the old handle late.
+        try XCTUnwrap(resume).resume(returning: .assigned(handle: NativeHandle("before"), generation: 1))
+        await read.value
+        XCTAssertEqual(store.ownHandle, "after")
+        XCTAssertFalse(store.knownHandles.values.contains("before"))
+    }
+
+    /// A background read that overlaps a claim or rename publishes nothing,
+    /// whichever side of the change the platform answered it on; the change's
+    /// own answer is what the store shows.
+    func testOwnReadOverlappingAChangeNeverPublishes() async throws {
+        let store = VerifiedHandleStore(defaults: nil)
+        store.bind(owner: owner)
+        store.remember(userID: owner, handle: "before")
+        var resume: CheckedContinuation<AliasCurrentResponse, Never>?
+        var calls = 0
+        store.setDirectory(current: {
+            calls += 1
+            return await withCheckedContinuation { resume = $0 }
+        }, contacts: nil)
+        let read = Task { await store.loadOwnHandle() }
+        for _ in 0..<20 where resume == nil { await Task.yield() }
+        store.ownChangeStarted(for: owner)
+        // Answered before the rename lands, delivered while it is still out.
+        try XCTUnwrap(resume).resume(returning: .assigned(handle: NativeHandle("before"), generation: 1))
+        await read.value
+        resume = nil
+        // No new background read starts while the change is out.
+        await store.loadOwnHandle()
+        XCTAssertEqual(calls, 1)
+        store.adoptOwnHandle(try NativeHandle("after"), for: owner)
+        store.ownChangeEnded(for: owner)
+        XCTAssertEqual(store.ownHandle, "after")
+        // A change for another account neither blocks nor unblocks this one.
+        store.ownChangeStarted(for: other)
+        store.ownChangeEnded(for: other)
+        XCTAssertEqual(store.ownHandle, "after")
+    }
+
+    /// A read that started before a change and answers after it ended (with
+    /// no adopted answer, as after a lost reply) is still retired.
+    func testOwnReadStartedBeforeAnUnansweredChangeIsRetired() async throws {
+        let store = VerifiedHandleStore(defaults: nil)
+        store.bind(owner: owner)
+        store.remember(userID: owner, handle: "before")
+        var resume: CheckedContinuation<AliasCurrentResponse, Never>?
+        store.setDirectory(current: {
+            await withCheckedContinuation { resume = $0 }
+        }, contacts: nil)
+        let read = Task { await store.loadOwnHandle() }
+        for _ in 0..<20 where resume == nil { await Task.yield() }
+        store.ownChangeStarted(for: owner)
+        store.ownChangeEnded(for: owner)
+        try XCTUnwrap(resume).resume(returning: .assigned(handle: NativeHandle("stale"), generation: 1))
+        await read.value
+        XCTAssertEqual(store.ownHandle, "before")
+    }
+
+    /// Binding another account drops the old account's open change, so the
+    /// new account's own reads are not held back by it.
+    func testAnOpenChangeDoesNotCrossAccounts() async throws {
+        let store = VerifiedHandleStore(defaults: nil)
+        store.bind(owner: owner)
+        store.ownChangeStarted(for: owner)
+        store.bind(owner: other)
+        store.setDirectory(current: { .assigned(handle: try NativeHandle("other_handle"), generation: 1) },
+                           contacts: nil)
+        await store.loadOwnHandle()
+        XCTAssertEqual(store.ownHandle, "other_handle")
+        // The old account's late end changes nothing here.
+        store.ownChangeEnded(for: owner)
+        XCTAssertEqual(store.ownHandle, "other_handle")
+    }
+
+    func testAdoptedOwnHandleIsScopedToTheBoundAccount() throws {
+        let store = VerifiedHandleStore(defaults: nil)
+        store.bind(owner: owner)
+        store.remember(userID: owner, handle: "mine")
+        store.adoptOwnHandle(try NativeHandle("theirs"), for: other)
+        XCTAssertEqual(store.ownHandle, "mine")
+        XCTAssertNil(store.handle(for: other))
+        store.adoptOwnHandle(nil, for: owner)
+        XCTAssertNil(store.ownHandle)
+    }
+
     func testOwnNullForgetsCachedValueAndIsCached() async {
         let store = VerifiedHandleStore(defaults: nil)
         store.bind(owner: owner)

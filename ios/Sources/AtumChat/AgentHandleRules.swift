@@ -162,3 +162,26 @@ public enum AgentHandleRules {
     private static func isLower(_ scalar: Unicode.Scalar) -> Bool { ("a"..."z").contains(scalar) }
     private static func isDigit(_ scalar: Unicode.Scalar) -> Bool { ("0"..."9").contains(scalar) }
 }
+
+/// A person's own public handle as they type it (`spec/public-handles/v1`
+/// "Grammar"): a leading `@` and capitals fold; anything else (a hyphen, a
+/// dot, an accent) is refused, never mapped. People never end in `_bot`.
+/// The phone checks only this, to save a request; the platform decides
+/// availability, reserved names, ownership and the 30-day rule.
+public enum PersonHandleRules {
+    /// The handle a person's typing stands for: surrounding spaces and any
+    /// leading `@` dropped, ASCII capitals lowered. Nothing else changes.
+    public static func typed(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasPrefix("@") { text.removeFirst() }
+        return String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
+            ("A"..."Z").contains(scalar) ? Unicode.Scalar(scalar.value + 32)! : scalar
+        }))
+    }
+
+    /// The grammar and the suffix rule for a person; nil when it may ask.
+    public static func localProblem(_ handle: String) -> AgentHandleRules.Problem? {
+        guard AgentHandleRules.isWellFormed(handle) else { return .invalid }
+        return handle.hasSuffix(AgentHandleRules.botSuffix) ? .botReserved : nil
+    }
+}
