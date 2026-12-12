@@ -229,3 +229,11 @@ the item was removed, the catch block recorded a failure on a removed item and a
 | New AppTest (`CaptureHeldRecoveryTests`) | `testHeldCheckSurvivesACaptureSessionSwapDuringItsRefresh`: session A retires mid-refresh, the check reruns on B and confirms; confirming on B releases only the shown destination; nothing sends. **Not run here** (coordinator) |
 | `swiftc -parse -swift-version 6` on changed App and AppTests files | Pass |
 | `design_lint`, the 44 Python tests, `git diff --check` | See the final report |
+
+## Hosted UI flakes (coordinator)
+
+UI shard 1 failed twice on this branch, each time on a different test. Each of those tests passed in the other run, and both are scripted UI tests that don't reach the domain, auth or capture code changed here:
+- `TranscriptKeyboardAndFoldUITests.testALongAnswerFoldsAndOpens` checked `isHittable` straight after Show less, before the collapse had finished scrolling the footer back into view. It now waits with `eventually(3)`.
+- `ChatInfoUITests.testAssistantRoutineCreatesAndShowsAuthenticatedRunHistory` swiped for Run before the routine page had settled. Each swipe now waits up to 1.5 s for Run, with at most 5 swipes.
+
+These are test-only changes. Following CI policy (one rerun, then fix), there was no second rerun.
