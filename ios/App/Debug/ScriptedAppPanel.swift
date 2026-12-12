@@ -73,7 +73,105 @@ enum ScriptedAppPanel {
         }
     }
 
-    private static func descriptor(linked: Bool) -> AppDescriptor {
+    // MARK: Account and Settings (account-settings plan slice 1)
+
+    enum ManageMode: String {
+        /// Linked and allowed; Disconnect and Withdraw are confirmed.
+        case linked
+        /// Linked and allowed; both answers are lost after they left the phone,
+        /// and the fresh reads still show the old state.
+        case unknown
+        /// Every read fails: "Can't check right now", no action.
+        case cantCheck
+        /// A Bot API app never linked through Atum; Withdraw is not offered.
+        case botapi
+    }
+
+    static func manageMode(arguments: [String] = ProcessInfo.processInfo.arguments) -> ManageMode? {
+        guard let index = arguments.firstIndex(of: AtumLaunchArguments.scriptedAppManageFlag) else { return nil }
+        guard index + 1 < arguments.count else { return .linked }
+        return ManageMode(rawValue: arguments[index + 1]) ?? .linked
+    }
+
+    /// One scripted account's link and permission, changed by the scripted answers.
+    @MainActor
+    private final class ManageWorld {
+        var linked = true
+        var consent = "accepted"
+    }
+
+    private static let manageMemory = AppManageMemory()
+
+    static func manageActions(isAppChat: Bool,
+                              arguments: [String] = ProcessInfo.processInfo.arguments) -> AppManagePort? {
+        guard isAppChat, let mode = manageMode(arguments: arguments) else { return nil }
+        let app = descriptor(linked: mode != .botapi, botAPI: mode == .botapi)
+        let world = ManageWorld()
+        world.linked = mode != .botapi
+        let binding = AppManageBinding(accountGeneration: 1, accountKey: "scripted-account",
+                                       appID: app.appID.rawValue, appVersionID: app.appVersionID.rawValue,
+                                       roomID: "!scripted-app")
+        func log(_ line: String) { UITestProbe.append(line, to: "app-manage.txt") }
+        func connection() -> AppConnectionSnapshot.Connection {
+            let body = world.linked
+                ? #"{"state":"linked","connectionRequired":true,"available":true,"readiness":"ready"}"#
+                : mode == .botapi
+                    ? #"{"state":"never_linked","connectionRequired":true,"available":true,"readiness":"not_linked"}"#
+                    : #"{"state":"unlinked","connectionRequired":true,"cleanup":"complete","available":true,"readiness":"not_linked"}"#
+            return decode(AppConnectionSnapshot.Connection.self, json(body))
+        }
+        func status() -> AppBotSetupStatus {
+            let consent = world.consent == "accepted"
+                ? #"{"state":"accepted","disclosure_version":3,"locale":"vi","accepted_at":"2026-12-01T00:00:00.000Z"}"#
+                : #"{"state":"\#(world.consent)","disclosure_version":3,"locale":null,"accepted_at":null}"#
+            let link = world.linked ? #"{"state":"linked","ready":true,"available":true}"#
+                : #"{"state":"\#(mode == .botapi ? "never_linked" : "unlinked")","ready":false,"available":false}"#
+            return decode(AppBotSetupStatus.self,
+                          json(#"{"profile":"atum.app-bot-status/1","bot":null,"consent":\#(consent),"link":\#(link),"room_id":null}"#))
+        }
+        return AppManagePort(
+            facts: { AppManageFacts(app: app) },
+            binding: { binding },
+            readConnection: {
+                log("read connection")
+                try? await Task.sleep(for: .milliseconds(150))
+                return mode == .cantCheck ? nil : connection()
+            },
+            readStatus: {
+                log("read status")
+                try? await Task.sleep(for: .milliseconds(150))
+                return mode == .cantCheck ? nil : status()
+            },
+            disconnect: { gate in
+                guard gate() else { return .failed }
+                log("disconnect")
+                try? await Task.sleep(for: .milliseconds(300))
+                guard mode != .unknown else { return .failed }
+                world.linked = false
+                return .answered(AppDisconnectAnswer(state: .unlinked, proxyCleanup: .complete))
+            },
+            withdraw: { gate in
+                guard gate() else { return .failed }
+                log("withdraw")
+                try? await Task.sleep(for: .milliseconds(300))
+                guard mode != .unknown else { return .failed }
+                world.consent = "revoked"
+                return .answered(status())
+            },
+            closeLocalAuthority: { _ in log("close pages") },
+            refreshCatalog: {
+                log("catalog")
+                return mode != .cantCheck
+            },
+            memory: manageMemory
+        )
+    }
+
+    private static func json(_ text: String) -> Any {
+        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) ?? [:]
+    }
+
+    private static func descriptor(linked: Bool, botAPI: Bool = false) -> AppDescriptor {
         let icon: [String: Any] = ["url": "https://scripted.atum.test/moon.png",
                                    "sha256": String(repeating: "a", count: 64)]
         let entry: [String: Any] = [
@@ -95,7 +193,7 @@ enum ScriptedAppPanel {
             "supported_modes": ["direct"],
             "matrix_room_context": "addressed_only",
             "has_surface": true,
-            "link": ["mode": "external_account", "state": linked ? "linked" : "unlinked"],
+            "link": ["mode": "external_account", "state": linked ? "linked" : (botAPI ? "never_linked" : "unlinked")],
             "bot": [
                 "v": 1,
                 "user_id": "@app-moon:atumplatform.com",
@@ -113,6 +211,7 @@ enum ScriptedAppPanel {
                 "open_route_id": "chat",
                 "open_shared_memory": false,
                 "purchase_route_id": "top-up",
+                "transport_mode": botAPI ? "bot_api" : "legacy_turn",
             ] as [String: Any],
         ]
         return decode(AppCatalogResponse.self, ["profile": AppCatalogResponse.profile, "apps": [entry]]).apps[0]

@@ -32,6 +32,9 @@ struct ChatPanelHost: View {
     @State private var appSheet: AppPanelSheetRoute?
     /// Stage A4-S1I (T11): the declared `default_page` opens once per panel open.
     @State private var defaultPageGate = AppPanelDefaultPageGate()
+    /// Account-settings slice 1: the app's Account and Settings reads and
+    /// actions, shared by the home rows and the two screens; one per panel open.
+    @State private var appManage: AppManageSession?
 
     init(design: LiveDesign, info: ChatInfoPresentation, actions: ChatInfoActions,
          loadMatrixThumbnail: ((String, Int) async -> Data?)?, deskChat: AgentDeskChat? = nil,
@@ -44,6 +47,7 @@ struct ChatPanelHost: View {
         self.close = close
         let opening = ChatPanelPolicy.openingPage(for: info.panelSurface, hasAgentDesk: actions.agentDesk != nil)
         _path = State(initialValue: opening.map { [$0] } ?? [])
+        _appManage = State(initialValue: actions.appManage.map(AppManageSession.init(port:)))
         _height = State(initialValue: Self.detent(ChatPanelPolicy.openingHeight(for: info.panelSurface,
                                                                                 page: opening)))
     }
@@ -84,6 +88,12 @@ struct ChatPanelHost: View {
                 .onDisappear { AtumDiagnostics.appPageClosed() }
         }
         .environment(\.appPanelDefaultPage, AppPanelDefaultPageAction { offerDefaultPage($0) })
+        .environment(\.appManageSession, appManage)
+        // Read both projections when the panel opens and again whenever a
+        // catalog fact they depend on changes (a Connect or consent made in
+        // the chat or on another device). On the panel's stable root, so a
+        // section's state change never restarts it.
+        .task(id: appManage?.trigger) { await appManage?.reconcile() }
         .atumDesign(visual: atum)
         // W4-AH2: an app chat's panel stands on the app's declared panel
         // ground (desktop `app-bots/panel.tsx`, `panel-look.ts`).
@@ -184,6 +194,14 @@ struct ChatPanelHost: View {
             if let look = actions.look {
                 ChatLookPickerPage(design: design, look: look, windowScheme: windowScheme)
             }
+        case .appAccount:
+            if let appManage {
+                AppManageAccountScreen(design: design, appName: info.title, session: appManage)
+            }
+        case .appPermissions:
+            if let appManage {
+                AppManagePermissionsScreen(design: design, appName: info.title, session: appManage)
+            }
         }
     }
 
@@ -191,7 +209,7 @@ struct ChatPanelHost: View {
         switch page {
         case .appPage: .appPage
         case .background: .window
-        case .members, .shared, .pinnedMessages, .agentDesk: .ground
+        case .members, .shared, .pinnedMessages, .agentDesk, .appAccount, .appPermissions: .ground
         }
     }
 

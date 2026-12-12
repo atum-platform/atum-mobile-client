@@ -306,6 +306,7 @@
 		8B73498266FB02E9B53FD6CD /* MatrixRustSDK in Frameworks */ = {isa = PBXBuildFile; productRef = 9EA8632D7132A61A9D206B79 /* MatrixRustSDK */; };
 		8F5485A7F4B3363C9C1751B7 /* AppBotChatChipsStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76DD6FE9EE8EA1553CE95DF2 /* AppBotChatChipsStrip.swift */; };
 		904034885B6F1B339170FA54 /* AppPanelPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8E28A78D35C95FA4D9D23F1 /* AppPanelPages.swift */; };
+		FB18D5FBAC9E28C1CDAFD6C1 /* AppManageSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB0968C337288C0DC01E0050 /* AppManageSections.swift */; };
 		90823C2E2F8BC7064716900E /* GroupThreadsCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2B718FF2BB8AFFED83CA6A /* GroupThreadsCopy.swift */; };
 		909B026E90BDB2BD0255B368 /* MacCompanionBridgeCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = E18DB3A0E5B8FDD0388126D5 /* MacCompanionBridgeCard.swift */; };
 		910DB36DC94EE2AAD85F5D4C /* AtumNativeAPI in Frameworks */ = {isa = PBXBuildFile; productRef = 159CC59E32ABF2D178ACB317 /* AtumNativeAPI */; };
@@ -951,6 +952,7 @@
 		A79DAA0826AD59000F42AC06 /* AtumAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AtumAppearance.swift; sourceTree = "<group>"; };
 		A7A764E5BA8E2DC8FB2CC2EC /* ProviderMarkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderMarkTests.swift; sourceTree = "<group>"; };
 		A8E28A78D35C95FA4D9D23F1 /* AppPanelPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPanelPages.swift; sourceTree = "<group>"; };
+		DB0968C337288C0DC01E0050 /* AppManageSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppManageSections.swift; sourceTree = "<group>"; };
 		A959224C834A607E693ECD47 /* TranscriptView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptView.swift; sourceTree = "<group>"; };
 		A978118D2881F551EC2169DA /* CompanySpaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanySpaceViews.swift; sourceTree = "<group>"; };
 		A9AE23583FF6BB2E20023C0C /* StoreItemSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreItemSheet.swift; sourceTree = "<group>"; };
@@ -2112,6 +2114,7 @@
 				A0C7A780280FAA98EA785C42 /* AgentPlaceGlyph.swift */,
 				76DD6FE9EE8EA1553CE95DF2 /* AppBotChatChipsStrip.swift */,
 				A8E28A78D35C95FA4D9D23F1 /* AppPanelPages.swift */,
+				DB0968C337288C0DC01E0050 /* AppManageSections.swift */,
 				CCD5AAA5DB301D749DE40E08 /* AssistantCard.swift */,
 				81EE1ADB09752658386AF07F /* AssistantHandleEditor.swift */,
 				271735A94A42C3A31E7A200F /* AssistantHomeSheet.swift */,
@@ -2867,6 +2870,7 @@
 				CED2DC3151DC60AD9B69DA0B /* AppOnboardingCopy.swift in Sources */,
 				45B2E0A47981943C690ADDE7 /* AppOnboardingViews.swift in Sources */,
 				904034885B6F1B339170FA54 /* AppPanelPages.swift in Sources */,
+				FB18D5FBAC9E28C1CDAFD6C1 /* AppManageSections.swift in Sources */,
 				6DDC7222D59F800598DBBB8D /* AppRoot.swift in Sources */,
 				76B5CBA2A922D36DA3548994 /* AppleDeviceBridge.swift in Sources */,
 				18CC129E5008F626C9B2C28B /* ApplePromptQueue.swift in Sources */,

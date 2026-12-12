@@ -2222,6 +2222,7 @@ private struct LiveChatHost: View {
                             openRoom: { shell.routeFromRootDestination($0) },
                             onExit: { router.popHomeToRoot() })),
                     appPanel: model.appPanelActions(roomID: roomID),
+                    appManage: model.appManageActions(roomID: roomID),
                     agentDesk: model.agentDeskActions(roomID: roomID),
                     // HC-7: Rename from the panel (desktop conversation menu).
                     rename: model.offersPersonalExits(roomID: roomID)
