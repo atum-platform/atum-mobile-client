@@ -5,7 +5,8 @@ import PhotosUI
 import SwiftUI
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
 /// "changing names and avatar here should happen inline - like desktop").
-/// Tapping the photo picks a new one (or removes it); tapping the name edits it
+/// Tapping the photo picks a new one (or removes it) and frames it in a crop
+/// screen before anything is written; tapping the name edits it
 /// in place and saves on Return, when the field loses focus, or when the screen
 /// goes away. The public handle stays read-only. Writes go through
 /// `AccountActions`, which use the SDK's own-profile calls; this view never
@@ -38,6 +39,7 @@ struct AccountProfileHeader: View {
     private var editsName: Bool { editable && actions.saveProfileName != nil }
     private var editsPhoto: Bool { editable && actions.saveProfilePhoto != nil }
     private var hasPhoto: Bool { presentation.avatarURL != nil }
+    private var photoBusy: Bool { editor.photoStatus == .uploading || editor.photoStatus == .opening }
     /// The name the profile holds; empty when there is none (or only the
     /// Matrix ID standing in for one), so the field shows its placeholder
     /// instead of pretending an ID is a name.
@@ -78,9 +80,20 @@ struct AccountProfileHeader: View {
                 AccessibilityNotification.Announcement(status.text).post()
             }
         }
+        // The library and the crop screen are presented from the header, a
+        // host that outlives the photo menu (see `AccountProfileEditor`).
+        .photosPicker(isPresented: Bindable(editor).isChoosingPhoto, selection: $photoItem,
+                      matching: .images)
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
-            Task { await choosePhoto(item) }
+            Task { await openPhoto(item) }
+        }
+        .atumFullScreenCover(item: Binding(get: { editor.crop },
+                                           set: { if $0 == nil { editor.cancelCrop() } })) { crop in
+            AccountPhotoCropScreen(design: design, crop: crop,
+                                   identifierPrefix: identifierPrefix + ".photoCrop",
+                                   cancel: { editor.cancelCrop() },
+                                   use: { rect in useCrop(rect) })
         }
         .task(id: ThumbnailRequest(uri: presentation.avatarURL, size: avatarSize)) {
             await loadThumbnail()
@@ -126,30 +139,37 @@ struct AccountProfileHeader: View {
                 .accessibilityHidden(true)
         } else if hasPhoto || pendingArt != nil {
             Menu {
-                PhotosPicker(selection: $photoItem, matching: .images) {
+                // A plain button: the picker itself lives on the header.
+                Button {
+                    editor.choosePhoto()
+                } label: {
                     Label(copy("desktop.atum.account.changePhoto"), image: atum.symbol(.photo))
                 }
+                .accessibilityIdentifier(identifierPrefix + ".photo.change")
                 Button(role: .destructive) {
                     Task { await savePhoto(nil) }
                 } label: {
                     Label(copy("desktop.atum.account.removePhoto"), image: atum.symbol(.trash))
                 }
+                .accessibilityIdentifier(identifierPrefix + ".photo.remove")
             } label: {
                 avatar
             }
             .menuStyle(.button)
             .buttonStyle(.borderless)
-            .disabled(editor.photoStatus == .uploading)
+            .disabled(photoBusy)
             .accessibilityLabel(copy("desktop.atum.account.changePhoto"))
             .accessibilityIdentifier(identifierPrefix + ".photo")
         } else {
-            PhotosPicker(selection: $photoItem, matching: .images) {
+            Button {
+                editor.choosePhoto()
+            } label: {
                 avatar
             }
             // In a List row a default-style button claims the whole row, so a
             // tap on the name would open the picker.
             .buttonStyle(.borderless)
-            .disabled(editor.photoStatus == .uploading)
+            .disabled(photoBusy)
             .accessibilityLabel(copy("desktop.atum.account.changePhoto"))
             .accessibilityIdentifier(identifierPrefix + ".photo")
         }
@@ -158,14 +178,14 @@ struct AccountProfileHeader: View {
     private var avatarImage: some View {
         AtumAvatar(kind: .person, name: shownName, art: pendingArt ?? art,
                    size: avatarSize)
-            .opacity(editor.photoStatus == .uploading ? 0.5 : 1)
+            .opacity(photoBusy ? 0.5 : 1)
             .overlay {
-                if editor.photoStatus == .uploading {
+                if photoBusy {
                     ProgressView().tint(atum.color(.ink, scheme: scheme))
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if editsPhoto, editor.photoStatus != .uploading {
+                if editsPhoto, !photoBusy {
                     Image(atum.symbol(.photo))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
@@ -182,28 +202,22 @@ struct AccountProfileHeader: View {
     /// The phone re-encodes whatever the library hands over, so there is no
     /// format to get wrong: a photo that cannot be opened is said to be
     /// unreadable, and only a photo still over 2 MB after shrinking is too large.
-    private func choosePhoto(_ item: PhotosPickerItem) async {
+    /// Clearing the selection afterwards lets the same photo be picked again.
+    private func openPhoto(_ item: PhotosPickerItem) async {
         defer { photoItem = nil }
         editor.photoChoiceStarted()
-        guard let data = try? await item.loadTransferable(type: Data.self) else {
+        guard let data = try? await item.loadTransferable(type: Data.self),
+              let crop = await AccountPhotoCrop.open(data) else {
             editor.photoUnreadable()
             return
         }
-        let prepared: AgentAvatarImage
-        do {
-            prepared = try AssistantAvatarPhoto.prepare(data)
-        } catch AssistantAvatarPhoto.Failure.tooLarge {
-            editor.photoTooLarge()
-            return
-        } catch {
-            editor.photoUnreadable()
-            return
-        }
-        guard let bytes = Data(base64Encoded: prepared.base64) else {
-            editor.photoUnreadable()
-            return
-        }
-        await savePhoto(AccountProfilePhoto(mimeType: prepared.type.rawValue, data: bytes))
+        editor.photoOpened(crop)
+    }
+
+    /// "Use photo": the only path from the crop screen to a write.
+    private func useCrop(_ rect: CGRect) {
+        guard let photo = editor.confirmCrop(rect) else { return }
+        Task { await savePhoto(photo) }
     }
 
     private func savePhoto(_ photo: AccountProfilePhoto?) async {
@@ -309,6 +323,8 @@ struct AccountProfileHeader: View {
             break
         }
         switch editor.photoStatus {
+        case .opening:
+            return Status(text: copy("src.matrix.assistant-card.photo-crop-copy.copies.loading"), isError: false)
         case .uploading:
             return Status(text: copy("desktop.atum.account.photoUploading"), isError: false)
         case .unreadable:
@@ -325,5 +341,165 @@ struct AccountProfileHeader: View {
 
     private func copy(_ key: String) -> String {
         design.text(key)
+    }
+}
+
+// MARK: - Crop
+
+/// "Crop photo": the picked photo under a circle, moved with a finger and
+/// zoomed with a pinch, a double tap or the Zoom slider, like the system's own
+/// "Move and Scale". Cancel writes nothing; Use photo hands back the square
+/// under the circle, in the photo's pixels.
+struct AccountPhotoCropScreen: View {
+    let design: LiveDesign
+    let crop: AccountPhotoCrop
+    var identifierPrefix = "account.profile.photoCrop"
+    let cancel: () -> Void
+    let use: (CGRect) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var geometry: AvatarCropGeometry
+    @State private var drag: DragStart?
+    @State private var pinch: AvatarCropGeometry?
+
+    private struct DragStart {
+        let center: CGPoint
+        let translation: CGSize
+    }
+
+    init(design: LiveDesign, crop: AccountPhotoCrop, identifierPrefix: String = "account.profile.photoCrop",
+         cancel: @escaping () -> Void, use: @escaping (CGRect) -> Void) {
+        self.design = design
+        self.crop = crop
+        self.identifierPrefix = identifierPrefix
+        self.cancel = cancel
+        self.use = use
+        _geometry = State(initialValue: AvatarCropGeometry(pixelSize: crop.pixelSize))
+    }
+
+    private var kit: AtumKit { design.kit }
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { proxy in
+                cropArea(size: proxy.size)
+            }
+            .background(Color.black)
+            .safeAreaInset(edge: .bottom) { zoomControl }
+            .navigationTitle(copy("title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(copy("cancel"), action: cancel)
+                        .accessibilityIdentifier(identifierPrefix + ".cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(copy("use")) { use(geometry.cropRect) }
+                        .accessibilityIdentifier(identifierPrefix + ".use")
+                }
+            }
+            .accessibilityAction(.escape, cancel)
+        }
+        // A photo is framed on black, as in Photos; this applies to the cover only.
+        .preferredColorScheme(.dark)
+    }
+
+    private func cropArea(size: CGSize) -> some View {
+        let viewport = max(1, min(size.width, size.height) - 2 * kit.space(.s4))
+        let centre = CGPoint(x: size.width / 2, y: size.height / 2)
+        let frame = geometry.imageFrame(viewport: viewport, around: centre)
+        let circle = CGRect(x: centre.x - viewport / 2, y: centre.y - viewport / 2,
+                            width: viewport, height: viewport)
+        return ZStack {
+            Image(decorative: crop.image, scale: 1)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: frame.width, height: frame.height)
+                .position(x: frame.midX, y: frame.midY)
+            // Dims what will be cut away, leaving the circle clear.
+            Path { path in
+                path.addRect(CGRect(origin: .zero, size: size))
+                path.addEllipse(in: circle)
+            }
+            .fill(Color.black.opacity(0.6), style: FillStyle(eoFill: true))
+            Circle()
+                .stroke(Color.white.opacity(0.8), lineWidth: 1)
+                .frame(width: viewport, height: viewport)
+                .position(centre)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .contentShape(Rectangle())
+        .gesture(SimultaneousGesture(dragGesture(viewport: viewport),
+                                     pinchGesture(viewport: viewport, centre: centre)))
+        .onTapGesture(count: 2) {
+            withMotion(.standard, reduceMotion: reduceMotion) {
+                geometry.setZoom(geometry.zoom > 1 ? 1 : min(2, geometry.maximumZoom))
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(copy("position"))
+        .accessibilityAddTraits(.isImage)
+        .accessibilityScrollAction { edge in
+            switch edge {
+            case .top: geometry.nudge(dx: 0, dy: -1)
+            case .bottom: geometry.nudge(dx: 0, dy: 1)
+            case .leading: geometry.nudge(dx: -1, dy: 0)
+            case .trailing: geometry.nudge(dx: 1, dy: 0)
+            }
+        }
+        .accessibilityIdentifier(identifierPrefix + ".area")
+    }
+
+    private func dragGesture(viewport: CGFloat) -> some Gesture {
+        DragGesture()
+            .onChanged { value in
+                // A pinch moves the photo itself; the drag picks up afterwards
+                // from wherever the pinch left it.
+                guard pinch == nil else {
+                    drag = nil
+                    return
+                }
+                let start = drag ?? DragStart(center: geometry.center, translation: value.translation)
+                drag = start
+                geometry.pan(from: start.center,
+                             by: CGSize(width: value.translation.width - start.translation.width,
+                                        height: value.translation.height - start.translation.height),
+                             viewport: viewport)
+            }
+            .onEnded { _ in drag = nil }
+    }
+
+    private func pinchGesture(viewport: CGFloat, centre: CGPoint) -> some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                let start = pinch ?? geometry
+                pinch = start
+                geometry.pinch(from: start, magnification: value.magnification,
+                               anchor: CGSize(width: value.startLocation.x - centre.x,
+                                              height: value.startLocation.y - centre.y),
+                               viewport: viewport)
+            }
+            .onEnded { _ in
+                pinch = nil
+                drag = nil
+            }
+    }
+
+    @ViewBuilder private var zoomControl: some View {
+        // A photo too small to zoom into has nothing to slide.
+        if geometry.maximumZoom > 1 {
+            Slider(value: Binding(get: { geometry.zoom }, set: { geometry.setZoom($0) }),
+                   in: 1...geometry.maximumZoom) {
+                Text(copy("zoom"))
+            }
+            .accessibilityIdentifier(identifierPrefix + ".zoom")
+            .padding(.horizontal, kit.space(.s6))
+            .padding(.vertical, kit.space(.s4))
+        }
+    }
+
+    private func copy(_ key: String) -> String {
+        design.text("src.matrix.assistant-card.photo-crop-copy.copies." + key)
     }
 }
