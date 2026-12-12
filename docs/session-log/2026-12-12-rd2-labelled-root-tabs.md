@@ -83,3 +83,15 @@ without indexing an empty array. No Work screen or S1 prototype is included.
 
 Project plist lint, Swift parse, design lint, eight project-source tests and
 diff checks passed. Native execution and visual inspection remain pending.
+
+## Native verification on iOS 27
+
+10 of 11 selected tests passed on 54a18516, including all three Home tests.
+The five screenshots show visible Vietnamese labels on the beta bar,
+icon-only controls at 320 pt and without beta, mirrored RTL order and the
+large text header with search below its controls. The remaining test failed
+before re-tapping. It expected the first row to disappear from accessibility
+after two swipes of a short list. Use the existing long roster, target the
+exact assistant room and verify that it leaves hit testing and returns to
+its original position on re-tap. No production change. Parse and diff
+checks passed. Focused simulator recheck pending.

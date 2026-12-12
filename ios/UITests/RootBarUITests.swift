@@ -60,25 +60,33 @@ final class RootBarUITests: TranscriptUITestCase {
     /// return keeps each stack.
     @MainActor
     func testRetapScrollNeverMinimisesAndChatPushHidesTheBar() {
-        let app = launchBar(labelled: true)
+        let app = launchBar(labelled: true, extra: ["-AtumDebugLongRoster"])
         let list = element(app, "home.list")
         let chats = phoneTab(app, "chats")
         let store = phoneTab(app, "store")
         let hero = phoneTab(app, "voiceCapture")
-        let atum = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Atum'")).firstMatch
-        XCTAssertTrue(atum.exists)
+        let atum = app.buttons["home.roster.row.!atum-plain:atum.test"]
+        guard atum.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+            return XCTFail("Missing first assistant. \(boundedHierarchy(app))")
+        }
+        let initialY = atum.frame.midY
         let barTop = chats.frame.minY
 
-        list.swipeUp()
-        list.swipeUp()
-        XCTAssertTrue(waitFor(2) { !atum.exists }, "Atum never moved offscreen")
+        // The normal roster can fit on a tall phone. Use the existing long
+        // fixture and allow a recycled offscreen cell to remain in the AX tree.
+        for _ in 0..<3 where atum.exists && atum.isHittable { list.swipeUp() }
+        guard waitFor(5, { !atum.exists || !atum.isHittable }) else {
+            return XCTFail("First assistant remained tappable after scrolling. \(boundedHierarchy(app))")
+        }
         for slot in Self.slots {
             XCTAssertTrue(phoneTab(app, slot).isHittable, "\(slot) minimised or hid on scroll")
         }
         XCTAssertEqual(chats.frame.minY, barTop, accuracy: Self.framePoints, "the bar minimised on scroll")
 
         chats.tap()
-        XCTAssertTrue(atum.waitForExistence(timeout: 3), "Home re-tap did not restore the roster top")
+        XCTAssertTrue(waitFor(5) {
+            atum.exists && atum.isHittable && abs(atum.frame.midY - initialY) <= Self.framePoints
+        }, "Home re-tap did not restore the roster top")
 
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Luna'")).firstMatch.tap()
         let destination = element(app, "home.scripted.destination")
