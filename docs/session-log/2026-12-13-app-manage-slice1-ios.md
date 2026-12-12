@@ -27,3 +27,30 @@
   disk, so hosted lane-check and the UI shard are the verdict.
 - **Next:** real-bytes fixtures from platform lane L1, the copy lock, the 0630
   switch, then slices 2, 3 and 5.
+
+## Round 1 review fixes (Codex Sol R1 HOLD, five P1)
+
+- **What changed:** P1-1: a Disconnect or Withdraw and its reads now hold
+  the account and app in `AppManageMemory`. While one is in flight, a
+  reopened panel reads nothing, offers nothing and settles nothing, and a read
+  that was out across a write is dropped. P1-2: a new port closure,
+  `activeRoomID`. A confirmation must still match the open room, and its
+  action must still be offered, both at confirm and at dispatch. P1-3: a
+  confirmed answer supersedes the pre-write cache, so a failed follow-up read
+  never redraws Allowed or Connected. P1-4: a failed connection read with
+  nothing kept is "Can't check"; the bot status never stands in for it. P1-5:
+  `AppContentLaunch.withdrawn` closes an open page sheet (panel or chat) when
+  the pages close, instead of leaving Retry. P2-2: the copy is now the locked
+  L0 EN and VI, verbatim. P2-1 and P2-3 are deferred, with reasons in the port
+  doc.
+- **Why:** review `account-slice1-ios-review-r1.md`; plan §4.2 and §4.5.
+- **Verified:** package build with tests; 230 tests pass (AppManageStateTests
+  32, of which 10 new). Seven mutation reverts each fail their tests and are
+  restored. The locked copy matches by script (54 keys × 2, 0 mismatches).
+  `swiftc -parse` passes on the changed app and UI-test files. Project sources
+  (8), copy keys (9) and design lint (10) pass. Public guard: below. Not run:
+  the app target build, AtumMobileTests and AppSidePanelUITests (the new
+  `testAppManageWithdrawClosesAPageSheetOpenedBeforeItLeft` included). There is
+  no simulator here; the coordinator runs these on the Mac mini.
+- **Next:** the coordinator's app-target and UI run. After #360 merges, refresh
+  the pinned export. Backlog rows for P2-1 and P2-3.

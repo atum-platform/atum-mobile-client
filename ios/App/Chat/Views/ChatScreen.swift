@@ -825,6 +825,7 @@ struct ChatScreen: View {
                 accessibilityPrefix: "chat.app.page",
                 mint: request.actions.launch,
                 authority: request.actions.authority,
+                withdrawn: request.actions.withdrawn,
                 startParam: request.startParam
             ),
             isPresented: appBotPresenter.pageRequest?.id == request.id,

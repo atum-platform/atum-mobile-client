@@ -5270,6 +5270,11 @@ final class LiveAppModel {
             },
             authority: { [weak self] in
                 self?.appContentAuthority(slug: slug)
+            },
+            withdrawn: { [weak self] in
+                guard let self,
+                      let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else { return false }
+                return self.appManagePending(app)
             }
         )
     }
@@ -5329,6 +5334,9 @@ final class LiveAppModel {
                                         appID: appID.rawValue, appVersionID: app.appVersionID.rawValue,
                                         roomID: roomID)
             },
+            // The chat open now: a confirmation from a room the person left is
+            // dropped even while that room still maps to the app (review R1 P1-2).
+            activeRoomID: { [weak self] in self?.conversation?.roomID },
             readConnection: { [weak self] in
                 guard let client = self?.domainClient else { return nil }
                 return try? await client.appConnection(slug: slug).connection

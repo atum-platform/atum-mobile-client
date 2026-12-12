@@ -292,4 +292,38 @@ final class AppSidePanelUITests: TranscriptUITestCase {
         XCTAssertTrue(element(app, "info.app.permissions.version").waitForExistence(timeout: 5), boundedHierarchy(app))
         XCTAssertFalse(element(app, "info.app.permissions.withdraw").exists)
     }
+
+    /// Review R1 P1-5: a page opened while a confirmed Withdraw waited at its
+    /// dispatch check. When the request leaves, the pages close and so does the
+    /// page sheet: no content loads, and no Retry that can only fail stays in
+    /// front of the chat.
+    @MainActor
+    func testAppManageWithdrawClosesAPageSheetOpenedBeforeItLeft() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launchMoonPanel("pages", manage: "heldGate")
+        _ = openManageScreen("info.app.permissions", in: app)
+        let withdraw = element(app, "info.app.permissions.withdraw")
+        XCTAssertTrue(withdraw.waitForExistence(timeout: 5), boundedHierarchy(app))
+        withdraw.tap()
+        let confirm = app.sheets.buttons["Rút lại"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3), boundedHierarchy(app))
+        confirm.tap()
+        // The request waits for authorization: back to the pages, open one.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let page = element(app, "info.app.page.readings")
+        XCTAssertTrue(page.waitForExistence(timeout: 3), boundedHierarchy(app))
+        reveal(page, in: app)
+        page.tap()
+        let browser = element(app, "app-content.close")
+        XCTAssertTrue(browser.waitForExistence(timeout: 3), boundedHierarchy(app))
+        // The request leaves: the sheet closes by itself.
+        XCTAssertTrue(waitFor(12) { !browser.exists }, "the page sheet stayed open: \(boundedHierarchy(app))")
+        XCTAssertFalse(element(app, "info.app.page.retry").exists, "no Retry is left in front of the chat")
+        XCTAssertFalse(element(app, "info.app.page.failed").exists)
+        let lines = manageLines()
+        let began = try XCTUnwrap(lines.firstIndex(of: "launch began"))
+        let closed = try XCTUnwrap(lines.firstIndex(of: "close pages"))
+        XCTAssertLessThan(began, closed, "the page opened before the request left")
+        XCTAssertTrue(lines.contains("withdraw"))
+    }
 }

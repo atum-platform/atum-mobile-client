@@ -265,6 +265,14 @@ final class AppManageStateTests: XCTestCase {
         /// A connection read that waits for the test to answer it.
         var heldConnection: CheckedContinuation<AppConnectionSnapshot.Connection?, Never>?
         var holdNextConnection = false
+        /// The room open now (the model's current conversation).
+        var activeRoom: String? = "!room"
+        /// Where the next write waits for the test to let it go: before its
+        /// dispatch check (authorization suspended) or after it (the request is
+        /// in flight; the server commits when it is let go).
+        enum Hold { case beforeGate, inFlight }
+        var holdNextWrite: Hold?
+        var heldWrite: CheckedContinuation<Void, Never>?
         var log: [String] = []
         let memory = AppManageMemory()
 
@@ -274,10 +282,28 @@ final class AppManageStateTests: XCTestCase {
                                        appVersionID: app.appVersionID.rawValue, roomID: "!room")
         }
 
+        func hold(_ point: Hold) async {
+            guard holdNextWrite == point else { return }
+            holdNextWrite = nil
+            await withCheckedContinuation { heldWrite = $0 }
+        }
+
+        func releaseWrite() {
+            let held = heldWrite
+            heldWrite = nil
+            held?.resume()
+        }
+
+        /// Waits until a held write is parked.
+        func untilWriteHeld() async {
+            while heldWrite == nil { await Task.yield() }
+        }
+
         var port: AppManagePort {
             AppManagePort(
                 facts: { [unowned self] in AppManageFacts(app: self.app) },
                 binding: { [unowned self] in self.binding },
+                activeRoomID: { [unowned self] in self.activeRoom },
                 readConnection: { [unowned self] in
                     self.log.append("read connection")
                     if self.holdNextConnection {
@@ -291,16 +317,20 @@ final class AppManageStateTests: XCTestCase {
                     return self.status
                 },
                 disconnect: { [unowned self] gate in
+                    await self.hold(.beforeGate)
                     self.beforeGate()
                     guard gate() else { return .failed }
                     self.log.append("disconnect")
+                    await self.hold(.inFlight)
                     self.onSend()
                     return self.disconnectAnswer
                 },
                 withdraw: { [unowned self] gate in
+                    await self.hold(.beforeGate)
                     self.beforeGate()
                     guard gate() else { return .failed }
                     self.log.append("withdraw")
+                    await self.hold(.inFlight)
                     self.onSend()
                     return self.withdrawAnswer
                 },
@@ -583,6 +613,270 @@ final class AppManageStateTests: XCTestCase {
         XCTAssertEqual(view?.recheck, true)
     }
 
+    // MARK: Review R1 (Codex Sol HOLD) regressions
+
+    /// R1 P1-1, the reviewer's scenario: a Withdraw's request is in flight; the
+    /// panel is dismissed and opened again; the reopened panel's reads would
+    /// answer the pre-commit state. It reads nothing, offers nothing and
+    /// settles nothing; the write's own refresh then fails, and the pages stay
+    /// closed.
+    func testAPanelReopenedDuringAWriteNeitherReadsOffersNorSettles() async throws {
+        let model = try linkedModel()
+        let first = AppManageSession(port: model.port)
+        await first.reconcile()
+        let confirmation = try XCTUnwrap(first.confirmation(.withdraw))
+        model.holdNextWrite = .inFlight
+        model.withdrawAnswer = .answered(try status(consent: "revoked"))
+        let write = Task { @MainActor in await first.withdraw(confirmation) }
+        await model.untilWriteHeld()
+        XCTAssertTrue(model.pending, "the request left the phone: the pages are closed")
+
+        // Reopened: the server has not committed, so a read would answer "accepted".
+        let reopened = AppManageSession(port: model.port)
+        model.log.removeAll()
+        await reopened.reconcile()
+        XCTAssertTrue(model.pending, "pre-commit reads never settle the closure")
+        XCTAssertFalse(model.log.contains("read status"), "nothing is read while another panel's write is out")
+        XCTAssertFalse(model.log.contains("catalog"))
+        XCTAssertEqual(reopened.permission, .loading)
+        XCTAssertEqual(reopened.account, .loading)
+        // No second destructive action off pre-commit projections.
+        await reopened.withdraw(try XCTUnwrap(reopened.confirmation(.withdraw)))
+        XCTAssertFalse(model.log.contains("withdraw"))
+        let during = reopened.trigger
+
+        // The server commits; the write's own refresh fails.
+        model.onSend = {
+            model.status = nil
+            model.connection = nil
+        }
+        model.catalogFresh = false
+        model.releaseWrite()
+        await write.value
+        XCTAssertTrue(model.pending, "the closure stands until a fresh catalog and status read")
+        XCTAssertNotEqual(reopened.trigger, during, "the reopened panel reads again once the write is over")
+
+        // Its next read is after the commit and may settle it.
+        model.status = try status(consent: "revoked")
+        model.connection = try connection("linked")
+        model.catalogFresh = true
+        await reopened.reconcile()
+        XCTAssertFalse(model.pending)
+        XCTAssertEqual(shown(reopened.permission)?.state, .withdrawn)
+    }
+
+    /// R1 P1-1: a read that was out while another panel's write began and
+    /// ended may predate the commit; it never lands.
+    func testAReadOutAcrossAnotherPanelsWriteIsDropped() async throws {
+        let model = try linkedModel()
+        let first = AppManageSession(port: model.port)
+        await first.reconcile()
+        let other = AppManageSession(port: model.port)
+        model.holdNextConnection = true
+        let early = Task { @MainActor in await other.reconcile() }
+        while model.heldConnection == nil { await Task.yield() }
+        // Its status read already answered "accepted", before the write.
+        model.onSend = { model.status = try? self.status(consent: "revoked") }
+        model.withdrawAnswer = .answered(try status(consent: "revoked"))
+        await first.withdraw(try XCTUnwrap(first.confirmation(.withdraw)))
+        XCTAssertEqual(shown(first.permission)?.state, .withdrawn)
+
+        model.heldConnection?.resume(returning: try connection("linked"))
+        await early.value
+        if case let .state(view) = other.permission {
+            XCTFail("a pre-write read landed after the write: \(view)")
+        }
+        await other.reconcile()
+        XCTAssertEqual(shown(other.permission)?.state, .withdrawn)
+        XCTAssertEqual(shown(other.permission)?.withdrawOffered, false)
+    }
+
+    /// R1 P1-2: the person moved to another room while authorization was
+    /// suspended; the first room still maps to the app, so the binding is
+    /// unchanged. Nothing is sent and nothing on the phone changes.
+    func testARoomSwitchWhileAuthorizationIsSuspendedSendsNothing() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        let confirmation = try XCTUnwrap(session.confirmation(.disconnect))
+        model.catalogFresh = false
+        model.beforeGate = { model.activeRoom = "!other" }
+        model.log.removeAll()
+        await session.disconnect(confirmation)
+        XCTAssertFalse(model.log.contains("disconnect"))
+        XCTAssertFalse(model.log.contains("close pages"))
+        XCTAssertFalse(model.memory.isWithdrawalPending(confirmation.binding))
+        XCTAssertNil(session.disconnectRecord)
+        XCTAssertEqual(session.unknownAnnouncements, 0)
+        XCTAssertFalse(model.memory.isWriting(confirmation.binding), "the write's claim is released")
+    }
+
+    /// R1 P1-2: an answer from a confirmation given in another room, or that
+    /// arrives after the person left the room, is dropped.
+    func testAConfirmationFromARoomNoLongerOpenIsDropped() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        let confirmation = try XCTUnwrap(session.confirmation(.withdraw))
+        model.activeRoom = "!other"
+        model.log.removeAll()
+        await session.withdraw(confirmation)
+        XCTAssertFalse(model.log.contains("withdraw"))
+        XCTAssertFalse(model.log.contains("close pages"))
+
+        model.activeRoom = "!room"
+        model.onSend = { model.activeRoom = "!other" }
+        model.withdrawAnswer = .answered(try status(consent: "revoked"))
+        await session.withdraw(try XCTUnwrap(session.confirmation(.withdraw)))
+        XCTAssertNil(session.withdrawRecord, "the answer arrived in another room: nothing reported")
+        XCTAssertEqual(session.unknownAnnouncements, 0)
+    }
+
+    /// R1 P1-2: a read while the dialog was open showed the link gone (same
+    /// account, app and version): the old confirmation sends nothing.
+    func testAnActionNoLongerOfferedWhileTheDialogWasOpenSendsNothing() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        let disconnect = try XCTUnwrap(session.confirmation(.disconnect))
+        let withdraw = try XCTUnwrap(session.confirmation(.withdraw))
+        model.connection = try connection("unlinked", cleanup: "complete")
+        model.status = try status(consent: "revoked", link: "unlinked")
+        await session.reconcile()
+        model.log.removeAll()
+        await session.disconnect(disconnect)
+        await session.withdraw(withdraw)
+        XCTAssertFalse(model.log.contains("disconnect"))
+        XCTAssertFalse(model.log.contains("withdraw"))
+        XCTAssertFalse(model.log.contains("close pages"))
+        XCTAssertNil(session.disconnectRecord)
+        XCTAssertNil(session.withdrawRecord)
+    }
+
+    /// R1 P1-2: eligibility is checked again at dispatch. A catalog refresh
+    /// while authorization was suspended moved the disclosure on, so the
+    /// permission is no longer the one accepted.
+    func testEligibilityIsCheckedAgainAtDispatch() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        let confirmation = try XCTUnwrap(session.confirmation(.withdraw))
+        let newer = try catalogApp(disclosure: 4)
+        model.beforeGate = { model.app = newer }
+        model.catalogFresh = false
+        model.log.removeAll()
+        await session.withdraw(confirmation)
+        XCTAssertFalse(model.log.contains("withdraw"))
+        XCTAssertFalse(model.log.contains("close pages"))
+        XCTAssertFalse(model.memory.isWithdrawalPending(confirmation.binding))
+    }
+
+    /// R1 P1-3: Allowed, the revoke answers "revoked", the status read after
+    /// it fails. The pre-write "Allowed" is never redrawn beside "Atum withdrew…".
+    func testAConfirmedWithdrawWithAFailedReadNeverShowsAllowed() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        model.withdrawAnswer = .answered(try status(consent: "revoked"))
+        model.onSend = { model.status = nil }
+        await session.withdraw(try XCTUnwrap(session.confirmation(.withdraw)))
+        let view = shown(session.permission)
+        XCTAssertEqual(view?.state, .withdrawn, "the revoke's own answer, not the pre-write status")
+        XCTAssertEqual(view?.outcome, .done)
+        XCTAssertEqual(view?.stale, true, "the failed read is shown: out of date, Retry")
+        XCTAssertEqual(view?.withdrawOffered, false)
+    }
+
+    /// R1 P1-3: a confirmed unlink, then the connection read (and the status
+    /// read) fail. Account never says Connected beside the disconnect.
+    func testAConfirmedDisconnectWithFailedReadsNeverShowsConnected() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        model.disconnectAnswer = .answered(.init(state: .unlinked, proxyCleanup: .complete))
+        model.onSend = {
+            model.connection = nil
+            model.status = nil
+        }
+        await session.disconnect(try XCTUnwrap(session.confirmation(.disconnect)))
+        let view = shown(session.account)
+        XCTAssertEqual(view?.state, .disconnected)
+        XCTAssertEqual(view?.outcome, .done)
+        XCTAssertEqual(view?.stale, true)
+        XCTAssertEqual(view?.disconnectOffered, false)
+        XCTAssertEqual(view?.cleanup, .confirmed)
+        XCTAssertEqual(session.permission, .cantCheck, "the pre-write status is not redrawn either")
+
+        // Only the connection read fails; the status read answers.
+        let other = try linkedModel()
+        let second = AppManageSession(port: other.port)
+        await second.reconcile()
+        other.disconnectAnswer = .answered(.init(state: .unlinked, proxyCleanup: .complete))
+        other.onSend = {
+            other.connection = nil
+            other.status = try? self.status(link: "unlinked")
+        }
+        await second.disconnect(try XCTUnwrap(second.confirmation(.disconnect)))
+        XCTAssertEqual(shown(second.account)?.state, .disconnected)
+        XCTAssertEqual(shown(second.account)?.outcome, .done)
+    }
+
+    /// R1 P1-4, the reviewer's scenario: first open, `GET …/connection` is
+    /// 403 and `GET …/bot` answers `never_linked`. "Can't check", never "Not connected".
+    func testAForbiddenConnectionReadWithAStatusIsCantCheck() async throws {
+        let model = try linkedModel()
+        model.connection = nil
+        model.status = try status(consent: "required", link: "never_linked")
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        XCTAssertEqual(session.account, .cantCheck)
+        XCTAssertEqual(shown(session.permission)?.state, .notGiven, "the status still answers its own section")
+
+        let botAPI = facts(try catalogApp(linkState: "never_linked", transport: "bot_api"))
+        XCTAssertEqual(AppManageMapping.account(facts: botAPI,
+                                                status: .ok(try status(link: "never_linked"), round: 1),
+                                                connection: .failed(cached: nil), record: nil, busy: false),
+                       .cantCheck, "never 'Not connected through Atum' either")
+    }
+
+    /// R1 P1-5: the pages close the moment the request passes its dispatch
+    /// check, and the host observes it (`AppManageSession.pagesWithdrawn`;
+    /// the sheet reads the same mark through `AppContentLaunch.withdrawn`) to
+    /// close an open page sheet. A mint released afterwards opens nothing.
+    func testAnOpenSheetIsToldToCloseAtDispatchAndAHeldMintOpensNothing() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        let binding = try XCTUnwrap(model.binding)
+        let sheet = SheetProbe()
+        withObservationTracking { _ = session.pagesWithdrawn } onChange: { sheet.told = true }
+        let authority: () -> String? = { model.memory.isWithdrawalPending(binding) ? nil : "authority" }
+        let requested = authority()
+        let launch = MintingLaunch()
+        let mint = Task { @MainActor in
+            await withCheckedContinuation { launch.resume = $0 }
+            launch.landed = authority() == requested ? "launch-url" : nil
+        }
+        while launch.resume == nil { await Task.yield() }
+        model.holdNextWrite = .inFlight
+        model.withdrawAnswer = .answered(try status(consent: "revoked"))
+        let confirmation = try XCTUnwrap(session.confirmation(.withdraw))
+        let write = Task { @MainActor in await session.withdraw(confirmation) }
+        await model.untilWriteHeld()
+        XCTAssertTrue(sheet.told, "the sheet is told as soon as the request leaves")
+        XCTAssertTrue(session.pagesWithdrawn, "so the host closes the sheet")
+        launch.resume?.resume()
+        await mint.value
+        XCTAssertNil(launch.landed, "the held mint opens nothing")
+        model.catalogFresh = false
+        model.releaseWrite()
+        await write.value
+    }
+
+    private final class SheetProbe: @unchecked Sendable {
+        var told = false
+    }
+
     // MARK: Copy
 
     func testEveryKeyHasEnglishAndVietnameseWithTheSameArguments() {
@@ -595,7 +889,15 @@ final class AppManageStateTests: XCTestCase {
             XCTAssertTrue(key.exportKey.hasPrefix("src.matrix.app-bots.panel-copy.manageCopy."))
         }
         XCTAssertEqual(AppManagePendingCopy.text(.disconnectDone, locale: "ja", argument: "App"),
-                       "Atum disconnected App.", "other locales read English, as on desktop")
+                       "Atum ended its connection to App.", "other locales read English, as on desktop")
+        // The locked copy (lane L0): the dialog promises only to start closing
+        // sessions; clean-up still pending says so plainly (R1 P2-2).
+        XCTAssertEqual(AppManagePendingCopy.text(.disconnectConfirmBody, locale: "en", argument: "App"),
+                       "Atum will end its connection to your App account and start closing the sessions Atum holds for it.")
+        XCTAssertEqual(AppManagePendingCopy.text(.disconnectConfirmBody, locale: "vi", argument: "App"),
+                       "Atum sẽ kết thúc kết nối với tài khoản App của bạn và bắt đầu đóng các phiên Atum đang giữ cho tài khoản đó.")
+        XCTAssertTrue(AppManagePendingCopy.text(.disconnectCleanupPending, locale: "en", argument: "App")
+            .hasPrefix("Clean-up is still pending."))
         // Neutral withdrawal wording (plan R3-A3): nothing promises pages or messages stop.
         for locale in AppManagePendingCopy.locales {
             for key in [AppManagePendingCopy.Key.withdrawDone, .withdrawConfirmBodyChat, .withdrawConfirmBodyPages] {

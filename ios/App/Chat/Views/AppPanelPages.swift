@@ -26,6 +26,10 @@ struct AppPanelActions {
     /// the browser sheet's container continuity is checked against; nil when
     /// unavailable (the sheet then never reuses its container).
     var authority: @MainActor () -> AppContentContainerAuthority? = { nil }
+    /// Account-settings slice 1 (review R1 P1-5): true while a Disconnect or
+    /// Withdraw has closed the app's pages on this phone. An open page sheet
+    /// closes when it turns true, instead of offering Retry.
+    var withdrawn: @MainActor () -> Bool = { false }
 }
 
 /// Stage A4-S1I (T11): the panel host's once-per-open gate for the declared

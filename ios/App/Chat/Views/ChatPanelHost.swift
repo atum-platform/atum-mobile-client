@@ -146,7 +146,8 @@ struct ChatPanelHost: View {
                     pages: Self.launchPages(appPanel.current(false), locale: design.locale),
                     accessibilityPrefix: "info.app.page",
                     mint: appPanel.launch,
-                    authority: appPanel.authority
+                    authority: appPanel.authority,
+                    withdrawn: appPanel.withdrawn
                 ),
                 isPresented: appSheet?.id == route.id,
                 close: { appSheet = nil }

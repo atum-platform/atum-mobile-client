@@ -334,6 +334,12 @@ public enum AppManageMapping {
                             available: true, cleanup: nil)
     }
 
+    /// The link a confirmed Disconnect answer committed.
+    private static func committed(_ record: AppManageDisconnectRecord) -> ObservedLink {
+        ObservedLink(state: record.result.unlink == .unlinked ? .unlinked : .neverLinked,
+                     readiness: .notLinked, available: true, cleanup: nil)
+    }
+
     private static func guestReady(_ facts: AppManageFacts, status: AppBotSetupStatus?) -> Bool {
         guard let status, let version = facts.disclosureVersion else { return false }
         return AppStartPolicy.guestReady(status, disclosureVersion: version)
@@ -375,19 +381,31 @@ public enum AppManageMapping {
         } else if connection?.isLoading == true {
             // The connection read is under way: no other source stands in for it.
             return .loading
+        } else if connection?.isFailed == true {
+            // The connection read failed (403 included) and nothing of it is
+            // kept: "Can't check" with Retry (plan §4.2 "Denied", §4.5). The bot
+            // status never stands in for it, so a status reading `never_linked`
+            // is never drawn as "Not connected" (iOS review R1 P1-4).
+            // One exception: this panel's own Disconnect just had its answer
+            // confirmed, and that answer is newer than anything read before
+            // it. Its committed state is shown, marked out of date, beside the
+            // outcome (review R1 P1-3).
+            guard let record, record.announce, record.result.unlink != .unknown else { return .cantCheck }
+            link = committed(record)
+            stale = true
         } else if let status, let value = status.value {
+            // The connection has not been read yet: the status is a partial view, shown, never acted on.
             link = observed(value)
-            // Without the connection read the status is a partial view: shown, never acted on.
-            stale = !status.isFresh || connection?.isFailed == true
-        } else if !facts.hasBot, connection?.isFailed != true {
+            stale = true
+        } else if !facts.hasBot {
             link = observed(facts)
         } else if let record, record.result.unlink != .unknown {
             // Nothing newer is readable, but the Disconnect's own answer committed this state.
-            link = ObservedLink(state: record.result.unlink == .unlinked ? .unlinked : .neverLinked,
-                                readiness: .notLinked, available: true, cleanup: nil)
+            link = committed(record)
         }
         guard let link else {
-            let reading = status?.isLoading == true || connection?.isLoading == true
+            // Nothing read yet is a skeleton, never "Can't check".
+            let reading = connection == nil || status?.isLoading == true
             return reading ? .loading : .cantCheck
         }
 
@@ -466,10 +484,39 @@ public enum AppManageMapping {
 @MainActor @Observable
 public final class AppManageMemory {
     private var withdrawals = Set<String>()
+    /// A Disconnect or Withdraw in flight, with its own reconciliation, for
+    /// one account and app. Shared by every panel open on the app (review R1
+    /// P1-1): a panel reopened during the write reads nothing, offers no
+    /// action and settles no closure until the write and its reads are done.
+    private var writing = Set<String>()
+    /// Bumped when a write begins and when it ends, so a read that was out
+    /// across either is recognised and dropped.
+    @ObservationIgnored private var writeSerials = [String: UInt64]()
     @ObservationIgnored private var disconnects = [String: AppManageDisconnectRecord]()
     @ObservationIgnored private var withdraws = [String: AppManageWithdrawRecord]()
 
     public init() {}
+
+    /// Claims the account and app for one write; false when another panel's
+    /// write holds them.
+    public func beginWrite(_ binding: AppManageBinding) -> Bool {
+        let key = binding.memoryKey
+        guard !writing.contains(key) else { return false }
+        writing.insert(key)
+        writeSerials[key, default: 0] &+= 1
+        return true
+    }
+
+    /// The write and its reconciliation are over.
+    public func endWrite(_ binding: AppManageBinding) {
+        let key = binding.memoryKey
+        guard writing.remove(key) != nil else { return }
+        writeSerials[key, default: 0] &+= 1
+    }
+
+    public func isWriting(_ binding: AppManageBinding) -> Bool { writing.contains(binding.memoryKey) }
+
+    func writeSerial(_ binding: AppManageBinding) -> UInt64 { writeSerials[binding.memoryKey] ?? 0 }
 
     /// The phone closed the app's pages because a Disconnect or Withdraw may
     /// have reached the platform (plan §4.2 step 2). Observable: the browser
@@ -502,6 +549,8 @@ public final class AppManageMemory {
     /// A new account generation: nothing of the previous account's carries over.
     public func reset() {
         withdrawals.removeAll()
+        writing.removeAll()
+        writeSerials.removeAll()
         disconnects.removeAll()
         withdraws.removeAll()
     }
@@ -523,6 +572,9 @@ public struct AppManagePort {
     public var facts: @MainActor () -> AppManageFacts?
     /// The live binding; nil when signed out or the room no longer maps to the app.
     public var binding: @MainActor () -> AppManageBinding?
+    /// The room the person has open now. A confirmation bound to another room
+    /// is dropped, even while that room still maps to the app (review R1 P1-2).
+    public var activeRoomID: @MainActor () -> String?
     public var readConnection: @MainActor () async -> AppConnectionSnapshot.Connection?
     public var readStatus: @MainActor () async -> AppBotSetupStatus?
     /// `POST …/disconnect`, sent only while `gate` holds at dispatch.
@@ -538,6 +590,7 @@ public struct AppManagePort {
 
     public init(facts: @escaping @MainActor () -> AppManageFacts?,
                 binding: @escaping @MainActor () -> AppManageBinding?,
+                activeRoomID: @escaping @MainActor () -> String?,
                 readConnection: @escaping @MainActor () async -> AppConnectionSnapshot.Connection?,
                 readStatus: @escaping @MainActor () async -> AppBotSetupStatus?,
                 disconnect: @escaping @MainActor (_ gate: @escaping NativeDispatchGate) async
@@ -549,6 +602,7 @@ public struct AppManagePort {
                 memory: AppManageMemory) {
         self.facts = facts
         self.binding = binding
+        self.activeRoomID = activeRoomID
         self.readConnection = readConnection
         self.readStatus = readStatus
         self.disconnect = disconnect
@@ -606,25 +660,42 @@ public final class AppManageSession {
 
     /// Changes whenever the panel must read both projections again: a
     /// binding, availability, link or consent change in the catalog (a
-    /// Connect or consent made in the chat or on another device).
+    /// Connect or consent made in the chat or on another device), and the
+    /// end of another panel's Disconnect or Withdraw for this app (R1 P1-1).
+    /// This panel's own write never changes it: the action reads for itself.
     public var trigger: AnyHashable? {
         guard let facts = port.facts(), let binding = port.binding() else { return nil }
-        return AnyHashable([AnyHashable(facts), AnyHashable(binding)])
+        return AnyHashable([AnyHashable(facts), AnyHashable(binding), AnyHashable(othersWriting(binding))])
     }
 
     public var facts: AppManageFacts? { port.facts() }
+
+    /// Another panel's write for this account and app is in flight: this panel
+    /// shows "Checking…" and offers nothing until that write and its reads end.
+    private func othersWriting(_ binding: AppManageBinding?) -> Bool {
+        guard let binding, !disconnecting, !withdrawing else { return false }
+        return port.memory.isWriting(binding)
+    }
 
     public var account: AppManageAccountView {
         guard let facts = port.facts() else { return .hidden }
         return AppManageMapping.account(facts: facts, status: facts.hasBot ? status : nil,
                                         connection: connection, record: disconnectRecord,
-                                        busy: disconnecting)
+                                        busy: disconnecting || othersWriting(port.binding()))
     }
 
     public var permission: AppManagePermissionView {
         guard let facts = port.facts() else { return .hidden }
         return AppManageMapping.permission(facts: facts, status: status, record: withdrawRecord,
-                                           busy: withdrawing)
+                                           busy: withdrawing || othersWriting(port.binding()))
+    }
+
+    /// Whether the app's pages are closed on this phone after a Disconnect or
+    /// Withdraw left it (observable). The host closes an open page sheet when
+    /// this turns true (review R1 P1-5).
+    public var pagesWithdrawn: Bool {
+        guard let binding = port.binding() else { return false }
+        return port.memory.isWithdrawalPending(binding)
     }
 
     /// Reads both projections again (panel shown, screen opened, a catalog fact
@@ -654,7 +725,12 @@ public final class AppManageSession {
             withdrawRecord = nil
             readBinding = binding
         }
-        _ = await read(binding: binding, facts: facts, catalog: port.memory.isWithdrawalPending(binding))
+        // Another panel's write and its own reads are under way: anything read
+        // now may predate the write, so nothing is read, shown or settled until
+        // it ends (the trigger changes then).
+        guard !port.memory.isWriting(binding) else { return }
+        _ = await read(binding: binding, facts: facts, catalog: port.memory.isWithdrawalPending(binding),
+                       serial: port.memory.writeSerial(binding))
     }
 
     /// Opens a confirmation bound to what the screen shows now; nil when there is nothing to bind.
@@ -663,12 +739,51 @@ public final class AppManageSession {
         return AppManageConfirmation(action: action, binding: binding)
     }
 
+    /// The binding still holds and its room is the one open now (R1 P1-2).
+    private func holds(_ bound: AppManageBinding) -> Bool {
+        port.binding() == bound && port.activeRoomID() == bound.roomID
+    }
+
+    /// The action is offered now, from the reads and catalog facts this panel
+    /// holds: Disconnect only while a fresh read shows the link, Withdraw only
+    /// while a fresh read shows the permission accepted at the current
+    /// disclosure (plan §4.5, §4.3). Checked at confirm and at dispatch (R1 P1-2).
+    /// A read still under way is no evidence of change: its kept value counts
+    /// as current here. A completed read (fresh or failed) counts as it is.
+    private func offered(_ action: AppManageConfirmation.Action) -> Bool {
+        guard let facts = port.facts() else { return false }
+        func settled<Value: Equatable & Sendable>(_ read: AppManageRead<Value>?) -> AppManageRead<Value>? {
+            if case let .loading(cached?)? = read { return .ok(cached, round: -1) }
+            return read
+        }
+        switch action {
+        case .disconnect:
+            guard case let .state(shown) = AppManageMapping.account(
+                facts: facts, status: facts.hasBot ? settled(status) : nil, connection: settled(connection),
+                record: disconnectRecord, busy: false) else { return false }
+            return shown.disconnectOffered
+        case .withdraw:
+            guard case let .state(shown) = AppManageMapping.permission(
+                facts: facts, status: settled(status), record: withdrawRecord, busy: false) else { return false }
+            return shown.withdrawOffered
+        }
+    }
+
+    /// Whether the confirmed action may start: the binding and room still
+    /// hold, the action is still offered, and no other panel's write holds the
+    /// app. Claims the app for this write when it may.
+    private func admit(_ confirmation: AppManageConfirmation) -> Bool {
+        holds(confirmation.binding) && offered(confirmation.action)
+            && port.memory.beginWrite(confirmation.binding)
+    }
+
     /// The person confirmed Disconnect. Dropped silently (nothing sent, nothing
-    /// reported) when the binding no longer holds, at confirm or at dispatch.
+    /// reported) when the binding, the open room or the action's eligibility
+    /// no longer holds, at confirm or at dispatch.
     public func disconnect(_ confirmation: AppManageConfirmation) async {
         guard confirmation.action == .disconnect, !disconnecting, !withdrawing else { return }
         let bound = confirmation.binding
-        guard port.binding() == bound, let facts = port.facts(), facts.accountShown else {
+        guard let facts = port.facts(), facts.accountShown, admit(confirmation) else {
             await reconcile()
             return
         }
@@ -676,10 +791,11 @@ public final class AppManageSession {
         // A read begun before the action never lands after it.
         ticket &+= 1
         let dispatch = AppManageDispatch()
-        let send = await port.disconnect(gate(bound, dispatch))
-        guard port.binding() == bound else {
+        let send = await port.disconnect(gate(.disconnect, bound, dispatch))
+        guard holds(bound) else {
             // The answer arrived under another account, app, version or room: dropped.
             disconnecting = false
+            port.memory.endWrite(bound)
             await reconcile()
             return
         }
@@ -692,11 +808,20 @@ public final class AppManageSession {
         // A drain the POST did not report is unknown once bytes left the phone,
         // and nothing to claim when they never did.
         let proxy = answer?.proxyCleanup ?? (dispatch.sent ? .unknown : .notReported)
-        let reads = await read(binding: bound, facts: facts, catalog: true)
+        let reads = await read(binding: bound, facts: facts, catalog: true, serial: nil)
         disconnecting = false
         guard let reads else {
+            port.memory.endWrite(bound)
             await reconcile()
             return
+        }
+        if unlink != .unknown {
+            // A confirmed unlink is newer than anything read before it. A
+            // failed follow-up read must not redraw the old link as fact (R1
+            // P1-3): the pre-write values are dropped, and the mapping shows the
+            // committed state, out of date, beside the outcome.
+            if facts.accountShown, reads.connection == nil { connection = .failed(cached: nil) }
+            if facts.hasBot, reads.status == nil { status = .failed(cached: nil) }
         }
         // The phone's own closure runs at dispatch and cannot fail: its pages
         // keep no stored data (non-persistent web views).
@@ -708,23 +833,26 @@ public final class AppManageSession {
         port.memory.setDisconnect(record, bound)
         disconnectRecord = record
         if unlink == .unknown { unknownAnnouncements &+= 1 }
+        port.memory.endWrite(bound)
     }
 
-    /// The person confirmed Withdraw. Same binding rule as Disconnect.
+    /// The person confirmed Withdraw. Same binding, room and eligibility rule as Disconnect.
     public func withdraw(_ confirmation: AppManageConfirmation) async {
         guard confirmation.action == .withdraw, !withdrawing, !disconnecting else { return }
         let bound = confirmation.binding
-        guard port.binding() == bound, let facts = port.facts(), facts.settingsShown,
-              facts.transport != .botAPI || AppManagePolicy.botAPIWithdrawEnforced else {
+        guard let facts = port.facts(), facts.settingsShown,
+              facts.transport != .botAPI || AppManagePolicy.botAPIWithdrawEnforced,
+              admit(confirmation) else {
             await reconcile()
             return
         }
         withdrawing = true
         ticket &+= 1
         let dispatch = AppManageDispatch()
-        let send = await port.withdraw(gate(bound, dispatch))
-        guard port.binding() == bound else {
+        let send = await port.withdraw(gate(.withdraw, bound, dispatch))
+        guard holds(bound) else {
             withdrawing = false
+            port.memory.endWrite(bound)
             await reconcile()
             return
         }
@@ -732,25 +860,34 @@ public final class AppManageSession {
         // Confirmed: a status whose consent is no longer accepted. Anything else is unknown.
         let outcome: AppManageWithdrawRecord.Outcome =
             answered.map { $0.consent.state != .accepted } == true ? .confirmed : .unknown
-        let reads = await read(binding: bound, facts: facts, catalog: true)
+        let reads = await read(binding: bound, facts: facts, catalog: true, serial: nil)
         withdrawing = false
         guard let reads else {
+            port.memory.endWrite(bound)
             await reconcile()
             return
+        }
+        if outcome == .confirmed, reads.status == nil, let answered {
+            // The revoke's own answer is the newest status: it replaces the
+            // pre-write one, shown out of date because the read after it failed (R1 P1-3).
+            status = .failed(cached: answered)
         }
         let record = AppManageWithdrawRecord(outcome: outcome, observedAfter: reads.status != nil, announce: true)
         port.memory.setWithdraw(record, bound)
         withdrawRecord = record
         if outcome == .unknown { unknownAnnouncements &+= 1 }
+        port.memory.endWrite(bound)
     }
 
-    /// The dispatch check (plan §4.2, desktop R2 P1-5): the binding is checked
-    /// right before the bytes leave, and the phone's local closure runs only
-    /// when it holds, once, however many times the request is replayed.
-    private func gate(_ bound: AppManageBinding, _ dispatch: AppManageDispatch) -> NativeDispatchGate {
+    /// The dispatch check (plan §4.2, desktop R2 P1-5): right before the bytes
+    /// leave, the binding, the open room and the action's eligibility are
+    /// checked again (R1 P1-2), and the phone's local closure runs only when
+    /// they hold, once, however many times the request is replayed.
+    private func gate(_ action: AppManageConfirmation.Action, _ bound: AppManageBinding,
+                      _ dispatch: AppManageDispatch) -> NativeDispatchGate {
         let port = port
-        return {
-            guard port.binding() == bound else { return false }
+        return { [weak self] in
+            guard let self, self.holds(bound), self.offered(action) else { return false }
             if dispatch.note() {
                 port.memory.markWithdrawalPending(bound)
                 port.closeLocalAuthority(bound)
@@ -769,7 +906,11 @@ public final class AppManageSession {
     /// the latest ticket lands; nil when a newer read or another binding took
     /// over. The phone's page closure is settled only by a fresh catalog and a
     /// fresh status read, whatever they say; a failed refresh keeps it.
-    private func read(binding: AppManageBinding, facts: AppManageFacts, catalog: Bool) async -> Reads? {
+    /// `serial` is the shared write serial when the read began (nil for an
+    /// action's own reads): a read that was out while another panel's write
+    /// began or ended may predate it, and is dropped (R1 P1-1).
+    private func read(binding: AppManageBinding, facts: AppManageFacts, catalog: Bool,
+                      serial: UInt64?) async -> Reads? {
         ticket &+= 1
         let round = ticket
         if facts.accountShown { connection = connection?.reloading ?? .loading(cached: nil) }
@@ -779,6 +920,9 @@ public final class AppManageSession {
         async let catalogRead = refreshCatalog(catalog)
         let (connectionValue, statusValue, catalogFresh) = await (connectionRead, statusRead, catalogRead)
         guard round == ticket, port.binding() == binding else { return nil }
+        if let serial, port.memory.isWriting(binding) || port.memory.writeSerial(binding) != serial {
+            return nil
+        }
         if facts.accountShown {
             connection = connectionValue.map { .ok($0, round: round) } ?? connection?.failing
             // A read of the link after an action: the observed state may now be shown.

@@ -1,10 +1,13 @@
 import Foundation
 
 /// The standard Account and Settings sections' words (account-settings plan
-/// §7, slice 1). PENDING-COPY: the copywriting owner is locking EN and VI;
-/// until desktop's copy export carries `manageCopy`, the phone reads these
-/// values, copied from desktop `apps/desktop/src/matrix/app-bots/panel-copy.ts`
-/// (`manageEn`, `manageVi`, atum-desktop #359). The app asks the pin first
+/// §7, slice 1). The values are the copywriting owner's LOCKED EN and VI
+/// (lane L0, `account-settings-copy-l0.md`, 2026-12-13), verbatim; desktop
+/// adopts the same lock in atum-desktop #360. PENDING-COPY only in where it
+/// lives: until the pinned desktop export carries `manageCopy`, the phone reads
+/// this table. Not here: `rowValue` (the system reads a row's label and value
+/// together) and the Withdraw clean-up line (the phone's pages keep no stored
+/// data, so there is no local clean-up to report). The app asks the pin first
 /// (`design.copy.contains(exportKey)`), so the locked table replaces these
 /// with no code change. ja, zh and zh-Hant read English, as on desktop.
 /// Nothing here is hand-edited into `ios/Vendor/AtumDesign`.
@@ -94,7 +97,7 @@ public enum AppManagePendingCopy {
             .stateConnected: "Connected",
             .stateNotConnected: "Not connected",
             .stateNotConnectedBotApi: "Not connected through Atum",
-            .stateNotConnectedBotApiNote: "{0} may still know you through its own sign-in.",
+            .stateNotConnectedBotApiNote: "{0} may still recognise you through its own sign-in.",
             .stateGuest: "Using as guest",
             .stateFinishing: "Finishing setup",
             .stateNeedsAttention: "Needs attention",
@@ -108,16 +111,16 @@ public enum AppManagePendingCopy {
             .checkAgain: "Check again",
             .disconnectAction: "Disconnect",
             .disconnectConfirmTitle: "Disconnect {0}?",
-            .disconnectConfirmBody: "Atum will end its connection to your {0} account and close the sessions Atum holds for it.",
+            .disconnectConfirmBody: "Atum will end its connection to your {0} account and start closing the sessions Atum holds for it.",
             .disconnectKeepsAppAccount: "This doesn’t sign you out of {0} or delete your {0} account.",
             .disconnectGuestAlsoWithdraws: "This also withdraws {0}’s chat permission. You can use {0} as a guest again after you agree again.",
             .disconnectBotApiStillKnown: "{0} may still recognise you in the chat through its own sign-in.",
             .disconnectConfirmAction: "Disconnect",
-            .disconnectDone: "Atum disconnected {0}.",
+            .disconnectDone: "Atum ended its connection to {0}.",
             .disconnectUnknown: "Atum couldn’t confirm the disconnect. Check again to see where it stands.",
             .disconnectNotDone: "Atum couldn’t confirm the disconnect, and {0} still shows as connected. You can try again.",
             .disconnectCleanupConfirmed: "Atum closed its sessions for {0}.",
-            .disconnectCleanupPending: "Atum hasn’t confirmed that all its sessions for {0} are closed.",
+            .disconnectCleanupPending: "Clean-up is still pending. Atum couldn’t confirm that all of its sessions for {0} are closed.",
             .permissions: "Permissions",
             .permissionsTitle: "Permissions",
             .consentLabel: "Chat permission",
@@ -145,7 +148,7 @@ public enum AppManagePendingCopy {
             .unconfirmedValue: "Chưa xác nhận được",
             .accountRow: "Kết nối Atum",
             .accountTitle: "Kết nối Atum",
-            .explainAtumConnection: "Kết nối Atum liên kết tài khoản Atum của bạn với tài khoản của bạn trong {0}.",
+            .explainAtumConnection: "Kết nối Atum liên kết tài khoản Atum với tài khoản của bạn trong {0}.",
             .explainAppOwnSignIn: "Việc đăng nhập, đăng xuất, đổi tài khoản và xóa tài khoản {0} được thực hiện trong {0}. Atum không làm những việc này.",
             .stateConnected: "Đã kết nối",
             .stateNotConnected: "Chưa kết nối",
@@ -164,16 +167,16 @@ public enum AppManagePendingCopy {
             .checkAgain: "Kiểm tra lại",
             .disconnectAction: "Ngắt kết nối",
             .disconnectConfirmTitle: "Ngắt kết nối {0}?",
-            .disconnectConfirmBody: "Atum sẽ kết thúc kết nối với tài khoản {0} của bạn và đóng các phiên Atum đang giữ cho tài khoản đó.",
+            .disconnectConfirmBody: "Atum sẽ kết thúc kết nối với tài khoản {0} của bạn và bắt đầu đóng các phiên Atum đang giữ cho tài khoản đó.",
             .disconnectKeepsAppAccount: "Việc này không đăng xuất bạn khỏi {0} và không xóa tài khoản {0} của bạn.",
             .disconnectGuestAlsoWithdraws: "Việc này cũng rút lại quyền trò chuyện của {0}. Bạn có thể dùng {0} với tư cách khách sau khi đồng ý lại.",
             .disconnectBotApiStillKnown: "{0} vẫn có thể nhận ra bạn trong trò chuyện qua đăng nhập riêng của {0}.",
             .disconnectConfirmAction: "Ngắt kết nối",
-            .disconnectDone: "Atum đã ngắt kết nối {0}.",
+            .disconnectDone: "Atum đã ngắt kết nối với {0}.",
             .disconnectUnknown: "Atum chưa xác nhận được việc ngắt kết nối. Hãy kiểm tra lại để xem tình trạng hiện tại.",
-            .disconnectNotDone: "Atum chưa xác nhận được việc ngắt kết nối và {0} vẫn hiện là đã kết nối. Bạn có thể thử lại.",
-            .disconnectCleanupConfirmed: "Atum đã đóng các phiên của mình cho {0}.",
-            .disconnectCleanupPending: "Atum chưa xác nhận được rằng mọi phiên của mình cho {0} đều đã đóng.",
+            .disconnectNotDone: "Atum chưa xác nhận được việc ngắt kết nối, và {0} vẫn hiện là đã kết nối. Bạn có thể thử lại.",
+            .disconnectCleanupConfirmed: "Atum đã đóng các phiên Atum giữ cho {0}.",
+            .disconnectCleanupPending: "Việc dọn dẹp vẫn đang chờ. Atum chưa xác nhận được rằng mọi phiên Atum giữ cho {0} đều đã đóng.",
             .permissions: "Quyền",
             .permissionsTitle: "Quyền",
             .consentLabel: "Quyền trò chuyện",

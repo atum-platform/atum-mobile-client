@@ -86,7 +86,9 @@ A port of desktop `account-state.ts` and its review fixes, in the package so `sw
 - `appManagePending(_:)` reads the mark. While it is set:
   - `appContentAuthority` returns nil, so an open app sheet and a launch still minting are torn
     down (`AppContentBrowserSession.authorityChanged` through its `.onChange` of the launch's
-    authority).
+    authority), and `AppPanelActions.withdrawn` turns true, so the sheet closes through its own
+    close callback instead of offering a Retry that can only fail (review R1 P1-5). This covers
+    both the side panel's page sheet and the chat's route sheet.
   - `launchAppPage` refuses a new launch and a late one after its mint.
   - the panel's page rows are drawn but not openable (`AppManagePolicy.closingPages`).
   - the declared default page does not open.
@@ -108,10 +110,11 @@ A port of desktop `account-state.ts` and its review fixes, in the package so `sw
 - Each confirmation is a `.confirmationDialog`, as the info sheet's Delete chat is. It is dropped
   when its screen disappears.
 
-### Copy (PENDING-COPY)
+### Copy (locked EN and VI; PENDING-COPY only in where it lives)
 
-`ios/Sources/AtumChat/AppManagePendingCopy.swift` holds desktop's provisional EN and VI values
-(`manageEn`, `manageVi`). It is read only while the pinned export lacks
+`ios/Sources/AtumChat/AppManagePendingCopy.swift` holds the copywriting owner's **locked** EN and VI
+values (lane L0, `account-settings-copy-l0.md`, 13 Dec), verbatim, under the same keys; desktop
+adopts the same lock in atum-desktop #360 (not yet merged). It is read only while the pinned export lacks
 `src.matrix.app-bots.panel-copy.manageCopy.<path>`; `AppManageCopy.text` asks
 `design.copy.contains` first. Once Neon's locked table reaches desktop's copy export and the phone's
 pin, those words replace these with no code change. ja, zh and zh-Hant read English, as on desktop.
@@ -174,8 +177,10 @@ page-closure mark, the two screens, and the scripted fixture.
    "nothing happened" class.
 6. **Reads are only the panel's.** A connection and a status read happen on panel open, on a
    catalog fact or binding change, on screen open, after each action, and on Retry or Check again.
-7. **Scripted fixture flag** `-AtumScriptedAppManage <linked|unknown|cantCheck|botapi>`. It runs
-   the real `AppManageSession` over scripted answers and logs to `app-manage.txt`.
+7. **Scripted fixture flag** `-AtumScriptedAppManage <linked|unknown|cantCheck|botapi|heldGate>`.
+   It runs the real `AppManageSession` over scripted answers and logs to `app-manage.txt`. With the
+   flag, the scripted pages close as the live model's do while the mark is set. `heldGate` holds a
+   Withdraw at its dispatch check until a page launch has begun (review R1 P1-5).
 
 ## Wire fixtures expected (lane L1, not yet produced)
 
@@ -210,10 +215,65 @@ Use hosted `lane-check.yml` with `app_tests=""` and
 `AppSidePanelUITests`. Live acceptance (two accounts, a second device, an interrupted network) is
 plan §8.6 and is not done.
 
+## Round 1 review fixes (Codex Sol R1 HOLD, five P1) · December 13, 2026
+
+Review: coordinator session memory `integration-seams-1212/account-slice1-ios-review-r1.md`.
+Each fix has a package test that fails when the fix is reverted. All seven reverts were run, each
+failed its tests, and each was restored (table below). P1-5's app wiring also has a UI test, which
+was not run here.
+
+| Finding | Fix | Regression test(s) |
+| --- | --- | --- |
+| **P1-1** A panel reopened during a write could read pre-commit state, clear the page block and offer a second action | The write and its reconciliation are claimed at the shared account/app scope: `AppManageMemory.beginWrite`/`endWrite`/`isWriting`, plus a write serial. While another panel's write is out, a session reads nothing (`reconcile` returns), shows both rows as loading, refuses a confirmation (`admit` cannot claim the write), and settles nothing. A read that was out while a write began or ended is dropped (serial check in `read`). `trigger` includes "another panel is writing", so a reopened panel reads once that write ends. The owner panel's own write never changes its trigger | `testAPanelReopenedDuringAWriteNeitherReadsOffersNorSettles` (the reviewer's scenario: write held in flight, reopened panel reconciles, original refresh fails, mark stays); `testAReadOutAcrossAnotherPanelsWriteIsDropped` |
+| **P1-2** The dispatch gate accepted a confirmation from a room the person had left, and one whose action was no longer offered | New port closure `activeRoomID` (the live model: `conversation?.roomID`). `holds(bound)` requires the binding **and** the open room, at confirm, at dispatch and on the answer. `offered(action)` recomputes the §4.5 mapping from the session's reads and the live catalog facts. A read still under way counts with its kept value; a completed read counts as it is. It is checked at confirm (`admit`) and inside the gate, before any local effect | `testARoomSwitchWhileAuthorizationIsSuspendedSendsNothing`, `testAConfirmationFromARoomNoLongerOpenIsDropped` (confirm and answer), `testAnActionNoLongerOfferedWhileTheDialogWasOpenSendsNothing`, `testEligibilityIsCheckedAgainAtDispatch` (disclosure moved on during a suspended authorization) |
+| **P1-3** A failed follow-up read redrew Allowed or Connected beside a confirmed Withdraw or Disconnect | A confirmed answer supersedes the pre-write cache. Withdraw: the DELETE's own status becomes the kept value (`.failed(cached: answered)`), so the screen shows Withdrawn, out of date, with Retry. Disconnect: a failed connection or status read keeps nothing from before the write. The mapping shows the committed unlink from this panel's own confirmed record, marked out of date, beside "Atum ended its connection" | `testAConfirmedWithdrawWithAFailedReadNeverShowsAllowed`, `testAConfirmedDisconnectWithFailedReadsNeverShowsConnected` (both reads failing, and only the connection read failing) |
+| **P1-4** A 403 on `GET …/connection` with `GET …/bot` answering `never_linked` rendered "Not connected" | In `AppManageMapping.account`, a failed connection read with nothing kept is "Can't check" + Retry. The bot status never stands in for it. The only exception is this panel's own confirmed Disconnect (P1-3). The status still drives the Permissions section. Nothing read yet is a skeleton, not "Can't check" | `testAForbiddenConnectionReadWithAStatusIsCantCheck` (the reviewer's mixed responses, plus the Bot API mapping case) |
+| **P1-5** Losing page authority cancelled the launch but left the sheet open with Retry | `AppContentLaunch.withdrawn` (fed by `AppPanelActions.withdrawn`, which reads the same mark). `AppContentBrowser` closes itself through its own `dismissSheet` (session close plus the host's close callback) when it turns true, and does not start a mint when it is already true. Both the panel's and the chat's page sheets pass it. `AppManageSession.pagesWithdrawn` exposes the same observable mark | Package: `testAnOpenSheetIsToldToCloseAtDispatchAndAHeldMintOpensNothing` (the mark is observed at dispatch while the mint is held; the released mint opens nothing). UI (not run here): `AppSidePanelUITests.testAppManageWithdrawClosesAPageSheetOpenedBeforeItLeft` (`heldGate`: confirm Withdraw, go back, open a page, the request leaves, the sheet closes, no Retry) |
+
+P2 dispositions:
+
+- **P2-2 copy — fixed.** The table now holds the locked L0 strings verbatim. They were checked
+  mechanically against the locked `manageEn`/`manageVi` block: 54 keys × 2 locales, 0
+  mismatches. Changes: the Disconnect dialog says "start closing"; "done" says "Atum ended its
+  connection to {app}"; clean-up still pending says so plainly; "recognise"; and the VI
+  "phiên Atum giữ" wording. The pending table stays until #360 merges and the coordinator refreshes
+  the pinned export.
+- **P2-1 Connect readiness can leave "Finishing setup" — deferred.** Invalidating on every catalog
+  publish would re-read both projections on each domain refresh, a cost on the shared read budget.
+  The panel has no Connect until slice 5. Fix it with the slice 5 Connect completion signal.
+  Backlog row needed.
+- **P2-3 unrelated domain reads delay the action result — deferred.** A catalog-only publish path
+  means extracting the catalog block from `refreshDomainReads` (onboarding cancel, Bot API direct
+  start, identity refresh, workspace prefetch). That is a refactor of a 12k-line model that cannot
+  be built here. The cost is a slower result, not a wrong state; the outcome rule holds meanwhile.
+  Backlog row needed.
+
+Decision recorded: while a confirmation is open and a read is still under way, its kept value
+counts toward eligibility. Without this, a routine screen-open read would silently drop a
+confirmation. A completed read that shows the action gone drops it.
+
+Round 1 verification (MacBook Air, Swift 6.4.2; build under the session scratchpad, removed afterwards):
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Package build | `swift build --build-tests` | pass, no warnings in changed files |
+| Focused and neighbouring | `swift test --skip-build --filter 'NativeDomainClientTests\|AppPanelPagesTests\|AppStartTests\|AppOnboarding\|AppCatalog\|AppWorkspaceReads\|AppManageStateTests'` | 230 pass (AppManageStateTests 32, of which 10 new) |
+| Mutation checks | revert each fix in turn: the shared-write guard; the serial check; the room check; the eligibility check; the cache supersession; the 403 rule; the observable mark | each fails its named test(s) above; all restored |
+| Locked copy | compare the table with the locked TS block (script) | 54 keys × EN/VI, 0 mismatches |
+| Syntax | `swiftc -parse` on every changed app and UI-test file | pass |
+| Project file | `plutil -lint`; `python3 -m unittest tests.test_ios_project_sources` | OK; 8 pass |
+| Copy keys | `python3 -m unittest tests.test_copy_keys_in_pin` | 9 pass |
+| Design lint | `scripts/design_lint.py`; `tests.test_design_lint` | OK (same baseline note); 10 pass |
+| Public guard | `bash scripts/pre-push-public origin/main HEAD` | see the session log |
+
+Not run here: the app target build, `AtumMobileTests` and `AppSidePanelUITests` (six cases now),
+for the same reasons as before (no simulator runtime, little disk).
+
 ## Left for later
 
 - Consume L1's real-bytes fixtures in `AppManageStateTests` and the client tests.
 - Flip `AppManagePolicy.botAPIWithdrawEnforced` once 0630 is verified live.
-- Take Neon's locked copy through desktop's export and the phone's pin; then drop
-  `AppManagePendingCopy`.
+- When atum-desktop #360 merges, the coordinator refreshes the pinned export; then drop
+  `AppManagePendingCopy` (its values already equal the lock).
+- P2-1 (Connect completion invalidation, slice 5) and P2-3 (catalog-only post-action refresh).
 - Slices 2, 3 and 5 (About, management routes, Connect/Reconnect where reachable).

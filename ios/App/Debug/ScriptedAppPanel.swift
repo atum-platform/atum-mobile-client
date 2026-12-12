@@ -33,9 +33,15 @@ enum ScriptedAppPanel {
         case .empty: Self.workspace(pages: false)
         case .failed: nil
         }
+        // With `-AtumScriptedAppManage`, the pages close as the live model's do
+        // while a Disconnect or Withdraw has left the phone (slice 1).
+        let closed: @MainActor () -> Bool = {
+            manageMode(arguments: arguments) != nil && manageMemory.isWithdrawalPending(manageBinding)
+        }
         return AppPanelActions(
             current: { failed in
-                AppPanelPagesPolicy.state(app: app, workspace: manifest, readFailed: failed)
+                let state = AppPanelPagesPolicy.state(app: app, workspace: manifest, readFailed: failed)
+                return closed() ? AppManagePolicy.closingPages(state) : state
             },
             refresh: {
                 UITestProbe.append("refresh", to: "app-panel.txt")
@@ -43,17 +49,28 @@ enum ScriptedAppPanel {
             },
             launch: { routeID in
                 UITestProbe.append("launch \(routeID)", to: "app-panel.txt")
-                try? await Task.sleep(for: .milliseconds(400))
+                guard manageMode(arguments: arguments) == .heldGate else {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    return nil
+                }
+                // The mint is held until the Withdraw has left the phone, then released.
+                heldGate.launchBegan = true
+                UITestProbe.append("launch began", to: "app-manage.txt")
+                for _ in 0..<100 where !closed() { try? await Task.sleep(for: .milliseconds(100)) }
+                try? await Task.sleep(for: .milliseconds(300))
+                UITestProbe.append("mint released", to: "app-manage.txt")
                 return nil
             },
             authority: {
-                AppContentContainerAuthority(
+                guard !closed() else { return nil }
+                return AppContentContainerAuthority(
                     accountKey: "scripted-account",
                     accountGeneration: 1,
                     appID: app.appID.rawValue,
                     bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue
                 )
-            }
+            },
+            withdrawn: closed
         )
     }
 
@@ -85,6 +102,10 @@ enum ScriptedAppPanel {
         case cantCheck
         /// A Bot API app never linked through Atum; Withdraw is not offered.
         case botapi
+        /// As `linked`, but a Withdraw waits at its dispatch check (authorization
+        /// suspended) until a page launch has begun, and that launch's mint is
+        /// held until the request has left (review R1 P1-5).
+        case heldGate
     }
 
     static func manageMode(arguments: [String] = ProcessInfo.processInfo.arguments) -> ManageMode? {
@@ -101,6 +122,16 @@ enum ScriptedAppPanel {
     }
 
     private static let manageMemory = AppManageMemory()
+    private static let manageBinding = AppManageBinding(
+        accountGeneration: 1, accountKey: "scripted-account", appID: ScriptedCast.moonAppID,
+        appVersionID: version, roomID: "!scripted-app")
+
+    @MainActor
+    private final class HeldGate {
+        var launchBegan = false
+    }
+
+    private static let heldGate = HeldGate()
 
     static func manageActions(isAppChat: Bool,
                               arguments: [String] = ProcessInfo.processInfo.arguments) -> AppManagePort? {
@@ -108,9 +139,7 @@ enum ScriptedAppPanel {
         let app = descriptor(linked: mode != .botapi, botAPI: mode == .botapi)
         let world = ManageWorld()
         world.linked = mode != .botapi
-        let binding = AppManageBinding(accountGeneration: 1, accountKey: "scripted-account",
-                                       appID: app.appID.rawValue, appVersionID: app.appVersionID.rawValue,
-                                       roomID: "!scripted-app")
+        let binding = manageBinding
         func log(_ line: String) { UITestProbe.append(line, to: "app-manage.txt") }
         func connection() -> AppConnectionSnapshot.Connection {
             let body = world.linked
@@ -132,6 +161,7 @@ enum ScriptedAppPanel {
         return AppManagePort(
             facts: { AppManageFacts(app: app) },
             binding: { binding },
+            activeRoomID: { binding.roomID },
             readConnection: {
                 log("read connection")
                 try? await Task.sleep(for: .milliseconds(150))
@@ -151,6 +181,9 @@ enum ScriptedAppPanel {
                 return .answered(AppDisconnectAnswer(state: .unlinked, proxyCleanup: .complete))
             },
             withdraw: { gate in
+                if mode == .heldGate {
+                    for _ in 0..<100 where !heldGate.launchBegan { try? await Task.sleep(for: .milliseconds(100)) }
+                }
                 guard gate() else { return .failed }
                 log("withdraw")
                 try? await Task.sleep(for: .milliseconds(300))
