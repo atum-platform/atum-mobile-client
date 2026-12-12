@@ -143,3 +143,7 @@ above) and `DriveRevampUITests.testDriveSettingsEntranceSharesTheToolbarView`.
 - **Work:** when the Work tab lands (mockup §5), give its header the same
   sliders button left of + if Work has screen settings by then, and extend the
   frame-order test to it.
+
+## Delete and reopen regression check
+
+The broader Home run timed out before entering the delete flow. Address the scripted Moon room and its replacement by separate accessibility IDs. Require hittability, permit one extra long press if the menu never appears, and retain the exactly-once hidden action assertion. Swift parse and diff checked. Simulator verification pending.

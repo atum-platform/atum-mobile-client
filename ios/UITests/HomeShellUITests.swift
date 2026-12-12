@@ -1187,28 +1187,32 @@ final class HomeShellUITests: TranscriptUITestCase {
 
         let list = app.descendants(matching: .any).matching(identifier: "home.list").firstMatch
         XCTAssertTrue(list.waitForExistence(timeout: 15))
-        let moonQuery = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Moon'"))
-        var attempts = 0
-        while !moonQuery.firstMatch.exists, attempts < 5 {
+        let moon = app.buttons["home.roster.row.!moon-plain:atum.test"]
+        for _ in 0..<5 where !(moon.exists && moon.isHittable) {
             list.swipeUp()
-            attempts += 1
         }
-        var moon = moonQuery.firstMatch
-        XCTAssertTrue(moon.exists)
+        guard moon.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+            return XCTFail("Moon room never became hittable")
+        }
         moon.press(forDuration: 1)
-        let delete = app.buttons.matching(NSPredicate(format: "label == 'Xóa cuộc trò chuyện'"))
-            .firstMatch
-        XCTAssertTrue(delete.waitForExistence(timeout: 2))
+        let delete = app.buttons["Xóa cuộc trò chuyện"]
+        if !delete.waitForExistence(timeout: 5), moon.isHittable {
+            moon.press(forDuration: 1)
+        }
+        guard delete.waitForExistence(timeout: 5) else { return XCTFail("Missing room delete action") }
         delete.tap()
         let confirm = app.sheets.buttons["Xóa cuộc trò chuyện"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 2))
         confirm.tap()
 
-        moon = app.buttons.matching(NSPredicate(
-            format: "label BEGINSWITH 'Moon' AND NOT label CONTAINS 'Hôm nay bạn sẽ có một ngày thuận lợi'"
-        )).firstMatch
-        XCTAssertTrue(moon.waitForExistence(timeout: 2), "Synthetic app row did not replace the hidden room")
-        moon.tap()
+        let replacement = app.buttons["home.roster.row.app:00000000-0000-4000-8000-00000000a001"]
+        for _ in 0..<5 where !(replacement.exists && replacement.isHittable) {
+            list.swipeUp()
+        }
+        guard replacement.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+            return XCTFail("Synthetic app row did not replace the hidden room")
+        }
+        replacement.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "home.scripted.destination")
             .firstMatch.waitForExistence(timeout: 2))
         XCTAssertEqual(probeLines("home-actions.txt").map(\.text), [
