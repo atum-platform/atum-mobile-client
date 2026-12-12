@@ -88,7 +88,7 @@
 | `python3 -m unittest tests.test_ios_project_sources tests.test_copy_keys_in_pin tests.test_info_plist_localization tests.test_design_lint` | 31 tests OK |
 | `python3 scripts/design_lint.py` | exit 0 |
 | `xcodegen generate` | Project regenerated. Only this change's hunks were kept; the worktree-folder LICENSE group drift was dropped. |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | see the commit's handoff |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS, exit 0 (on `1bdf59ad`) |
 | `xcodebuild` / simulator / UI tests | **Not run**: the brief forbids it (disk, about 5 GiB free) |
 
 **App files not compiled** (type-checked by nobody yet; hosted CI or the Mac mini must build them):
