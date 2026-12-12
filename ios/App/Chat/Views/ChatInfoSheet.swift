@@ -1287,16 +1287,37 @@ enum AssistantAvatarPhoto {
     /// metadata. The provider's hard boundary is 2 MiB; progressively smaller
     /// renders avoid uploading an image it will necessarily reject.
     @MainActor static func prepare(_ data: Data) throws -> AgentAvatarImage {
-        guard !data.isEmpty, let source = UIImage(data: data),
-              source.size.width > 0, source.size.height > 0 else { throw Failure.unreadable }
-        let maximum = max(source.size.width, source.size.height)
-        let first = max(64, min(1_024, Int(maximum.rounded(.up))))
+        guard !data.isEmpty, let source = UIImage(data: data) else { throw Failure.unreadable }
+        return try prepare(source)
+    }
+
+    /// `crop` is the square someone framed (the account photo's crop screen),
+    /// in the source's points; nil takes the centred square, as before.
+    @MainActor static func prepare(_ source: UIImage, crop: CGRect? = nil) throws -> AgentAvatarImage {
+        let width = source.size.width
+        let height = source.size.height
+        guard width > 0, height > 0 else { throw Failure.unreadable }
+        let square: CGRect
+        let wanted: CGFloat
+        if let crop {
+            let side = min(crop.width, crop.height)
+            guard side.isFinite, side > 0, crop.minX.isFinite, crop.minY.isFinite else {
+                throw Failure.unreadable
+            }
+            square = CGRect(x: crop.minX, y: crop.minY, width: side, height: side)
+            wanted = side
+        } else {
+            let side = min(width, height)
+            square = CGRect(x: (width - side) / 2, y: (height - side) / 2, width: side, height: side)
+            wanted = max(width, height)
+        }
+        let first = max(64, min(1_024, Int(wanted.rounded(.up))))
         let sides = Array(Set([first, min(first, 768), min(first, 512)])).sorted(by: >)
         for side in sides {
             let size = CGFloat(side)
-            let scale = max(size / source.size.width, size / source.size.height)
-            let draw = CGSize(width: source.size.width * scale, height: source.size.height * scale)
-            let origin = CGPoint(x: (size - draw.width) / 2, y: (size - draw.height) / 2)
+            let scale = size / square.width
+            let draw = CGSize(width: width * scale, height: height * scale)
+            let origin = CGPoint(x: -square.minX * scale, y: -square.minY * scale)
             let format = UIGraphicsImageRendererFormat()
             format.opaque = true
             format.scale = 1

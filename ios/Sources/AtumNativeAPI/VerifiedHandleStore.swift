@@ -23,6 +23,13 @@ import Foundation
     private var current: Current?
     private var contacts: Contacts?
     private var ownAnswered: Set<String> = []
+    /// Moves on every adopted own answer and when an own claim or rename
+    /// starts or ends, so a read that overlapped a change cannot publish over
+    /// the handle the person has just changed.
+    private var ownRevision: UInt64 = 0
+    /// Own claims or renames sent and not yet answered. While one is out, a
+    /// background read could land on either side of it, so none publishes.
+    private var ownWrites = 0
     private var ownTask: Task<Void, Never>?
     private var contactsTask: Task<Void, Never>?
     private var queued: [String] = []
@@ -47,6 +54,7 @@ import Foundation
     public func bind(owner: String?) {
         guard self.owner != owner else { return }
         stopRequests()
+        ownWrites = 0
         current = nil
         contacts = nil
         self.owner = owner
@@ -81,15 +89,17 @@ import Foundation
     /// Successful current reads (including null) are reused per account for this store's lifetime.
     /// Concurrent consumers join one read. An unanswered read is eligible next time.
     public func loadOwnHandle() async {
-        guard let owner, !ownAnswered.contains(owner), let current else { return }
+        guard let owner, !ownAnswered.contains(owner), ownWrites == 0, let current else { return }
         if let ownTask { await ownTask.value; return }
         let epoch = generation
+        let revision = ownRevision
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { if self.generation == epoch { self.ownTask = nil } }
             do {
                 let result = try await current()
-                guard self.generation == epoch, !Task.isCancelled, let owner = self.owner else { return }
+                guard self.generation == epoch, self.ownRevision == revision, self.ownWrites == 0,
+                      !Task.isCancelled, let owner = self.owner else { return }
                 self.ownAnswered.insert(owner)
                 switch result {
                 case let .assigned(handle, _): self.remember(userID: owner, handle: handle.rawValue)
@@ -99,6 +109,41 @@ import Foundation
         }
         ownTask = task
         await task.value
+    }
+
+    /// The person's own directory answer from Settings (a fresh `current`, or
+    /// a claim/rename the platform just confirmed), for `owner` only: an
+    /// answer for an account this store no longer binds is dropped. It wins
+    /// over any own read still in flight. A rename's old handle simply stops
+    /// being this person's here; nothing redirects it.
+    public func adoptOwnHandle(_ handle: NativeHandle?, for owner: String) {
+        guard self.owner == owner else { return }
+        ownRevision &+= 1
+        ownAnswered.insert(owner)
+        if let handle {
+            remember(userID: owner, handle: handle.rawValue, exact: true)
+        } else if entries.removeValue(forKey: owner) != nil {
+            publish()
+        }
+    }
+
+    /// An own claim or rename is about to be sent for `owner`. Until
+    /// `ownChangeEnded`, no background own read publishes, and any read
+    /// already in flight is retired: it may have been answered on either side
+    /// of the change. Settings orders its own reads and changes itself and
+    /// adopts their answers with `adoptOwnHandle`.
+    public func ownChangeStarted(for owner: String) {
+        guard self.owner == owner else { return }
+        ownWrites += 1
+        ownRevision &+= 1
+    }
+
+    /// The change `ownChangeStarted` announced has an answer, or none will
+    /// come. A read that overlapped it is still retired.
+    public func ownChangeEnded(for owner: String) {
+        guard self.owner == owner, ownWrites > 0 else { return }
+        ownWrites -= 1
+        ownRevision &+= 1
     }
 
     /// Only directory-proven search/current/lookup answers belong here.
