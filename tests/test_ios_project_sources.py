@@ -18,7 +18,7 @@ class IOSProjectSourcesTests(unittest.TestCase):
     @staticmethod
     def objects():
         return dict(re.findall(
-            r"\t\t([0-9A-F]{24}) /\* .*? \*/ = \{\n(.*?)\n\t\t\};",
+            r"\t\t([0-9A-F]{24})(?: /\* [^\n]*? \*/)? = \{\n(.*?)\n\t\t\};",
             PROJECT.read_text(), re.S,
         ))
 
@@ -44,6 +44,29 @@ class IOSProjectSourcesTests(unittest.TestCase):
             if not (reference and build and membership):
                 missing.append(str(path.relative_to(ROOT)))
         self.assertEqual(missing, [], "App Swift files missing from generated Sources phase")
+
+    def test_app_sources_resolve_under_their_actual_groups(self):
+        # A file can be in Sources but resolve under Products or another
+        # unrelated group. Follow the generated group paths from App.
+        objects = self.objects()
+        paths = dict(re.findall(
+            r'([0-9A-F]{24}) /\* .*? \*/ = \{isa = PBXFileReference; [^\n]*?path = "?([^;"\n]+\.swift)"?;',
+            PROJECT.read_text(),
+        ))
+
+        def sources(group, directory):
+            for child in re.findall(r"([0-9A-F]{24}) /\* .*? \*/,", group):
+                if child in paths:
+                    yield directory / paths[child]
+                elif "isa = PBXGroup;" in objects.get(child, ""):
+                    nested = objects[child]
+                    path = re.search(r'path = "?([^;"\n]+)"?;', nested)
+                    yield from sources(nested, directory / (path[1] if path else ""))
+
+        app = next(group for group in objects.values()
+                   if "isa = PBXGroup;" in group and "path = App;" in group)
+        expected = {file.relative_to(APP) for file in APP.rglob("*.swift") if file.is_file()}
+        self.assertEqual(set(sources(app, Path())), expected)
 
     def test_new_founder_raven_view_is_in_the_committed_project(self):
         project = PROJECT.read_text()

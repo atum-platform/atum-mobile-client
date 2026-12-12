@@ -1228,7 +1228,6 @@
 		024A806B413742CED1546150 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				E1D566DCF439FD943ABA1C84 /* RootAccessory.swift */,
 				83512ADC6230E271BAEB51D0 /* AtumMobile.app */,
 				B0C5457A5495F8263F9B4B28 /* AtumMobileTests.xctest */,
 				ECE7745AE55313511629B0DB /* AtumMobileUITests.xctest */,
@@ -1363,6 +1362,7 @@
 		218EC47B162BE379283099AB /* Shell */ = {
 			isa = PBXGroup;
 			children = (
+				E1D566DCF439FD943ABA1C84 /* RootAccessory.swift */,
 				9029419E7D96871E7953588E /* RootTabs.swift */,
 			);
 			path = Shell;

@@ -67,3 +67,12 @@ projection and seven accessory tests. Project sources and design lint passed
 does not mount the accessory or enable any status feature. Once mounted,
 the host must follow protected-data transitions and suppress stale account
 state, including while an account is being replaced.
+
+## Correct the generated source group
+
+The first native build stopped before tests. The project registered the
+RootAccessory.swift file in Products, which made Xcode resolve it from the
+project root. Restored the XcodeGen App/Shell group and added a project check
+that walks the App group tree and matches actual Swift paths. The check
+rejected the original project and passed the corrected project. Nineteen
+project and design tests passed. Native verification follows.
