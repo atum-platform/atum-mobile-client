@@ -169,6 +169,8 @@ jobs:
           sleep 5
           xcrun simctl terminate "$udid" com.atum.mobile 2>/dev/null || true
       - name: Run ${{ matrix.shard.classes }}
+        # A stalled simulator launch consumed the rest of a 135-minute shard.
+        # Let XCTest fail the individual test and continue with the next one.
         env:
           CLASSES: ${{ matrix.shard.classes }}
         run: |
@@ -182,6 +184,7 @@ jobs:
             -destination "$IOS_DESTINATION" -destination-timeout 60 \
             -derivedDataPath "$RUNNER_TEMP/dd" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+            -test-timeouts-enabled YES \
             -resultBundlePath "$RUNNER_TEMP/ui-${{ matrix.shard.index }}.xcresult" \
             "${args[@]}" CODE_SIGNING_ALLOWED=NO test-without-building
       - name: Report executed test counts

@@ -420,6 +420,7 @@ struct ChatInfoHome: View {
     /// The panel's Shared scope owner (`ChatPanelHost`); nil hides the section.
     var sharedCollections: SharedCollectionsController? = nil
 
+    @Environment(\.lookPanelBase) private var panelBase
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var confirmation: SheetConfirmation?
@@ -604,6 +605,13 @@ struct ChatInfoHome: View {
         Section {
             header
                 .frame(maxWidth: .infinity)
+                .background {
+                    if isAppInfo, let panelBase {
+                        EllipticalGradient(colors: [panelBase, panelBase.opacity(0)],
+                                           center: UnitPoint(x: 0.5, y: 0.75),
+                                           startRadiusFraction: 0.12, endRadiusFraction: 0.5)
+                    }
+                }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: kit.space(.s6), bottom: 0, trailing: kit.space(.s6)))
         }
@@ -805,7 +813,7 @@ struct ChatInfoHome: View {
 
     private var header: some View {
         VStack(spacing: kit.space(.s2)) {
-            ChatInfoAvatar(info: info, size: 72, loadMatrixThumbnail: loadMatrixThumbnail)
+            headerAvatar
             HStack(spacing: kit.space(.s2)) {
                 Text(verbatim: info.title)
                     .font(.title2.weight(.semibold))
@@ -819,9 +827,10 @@ struct ChatInfoHome: View {
                 }
             }
             if let subtitle = info.subtitle {
+                // Over app artwork, use the same high-contrast ink as the title.
                 Text(verbatim: subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .font(isAppInfo ? Font.subheadline.weight(.medium) : Font.subheadline)
+                    .foregroundStyle(atum.color(isAppInfo ? .ink : .soft, scheme: scheme))
                     .multilineTextAlignment(.center)
             }
             if info.isFounder, let handle = info.founderHandle {
@@ -841,10 +850,25 @@ struct ChatInfoHome: View {
             if let kindLine {
                 Text(kindLine)
                     .font(.subheadline)
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .foregroundStyle(atum.color(isAppInfo ? .ink : .soft, scheme: scheme))
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// A concentric rim separates an app icon from its declared artwork.
+    @ViewBuilder private var headerAvatar: some View {
+        let side: CGFloat = 72
+        if isAppInfo {
+            let rim = kit.space(.s1)
+            let plate = RoundedRectangle(cornerRadius: side * AtumAppIconShape.cornerRatio + rim, style: .continuous)
+            ChatInfoAvatar(info: info, size: side, loadMatrixThumbnail: loadMatrixThumbnail)
+                .padding(rim)
+                .background(rowBackground, in: plate)
+                .atumKitElevation(.one, in: plate)
+        } else {
+            ChatInfoAvatar(info: info, size: side, loadMatrixThumbnail: loadMatrixThumbnail)
+        }
     }
 
     /// Pin and Mute for app and Team Space chats: two tiles under the header
@@ -1104,6 +1128,11 @@ struct ChatInfoHome: View {
 
     private var isAssistantInfo: Bool {
         if case .assistant = info.kind { return true }
+        return false
+    }
+
+    private var isAppInfo: Bool {
+        if case .app = info.kind { return true }
         return false
     }
 

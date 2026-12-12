@@ -234,7 +234,7 @@ final class ChatLookUITests: TranscriptUITestCase {
     }
 
     /// An app chat's panel stands on the app's declared panel ground, with
-    /// its pages on the ground's capsules.
+    /// its pages in the panel's grouped list.
     @MainActor
     func testAppPanelStandsOnTheAppPanelGround() throws {
         try XCTSkipIf(isPad, "iPhone sheet")

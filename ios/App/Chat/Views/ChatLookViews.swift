@@ -293,8 +293,10 @@ extension EnvironmentValues {
     /// The open chat's resolved look, for the composer chips' colours
     /// (`LookChipColors`); nil keeps the Kit chips.
     @Entry var chatLook: ResolvedConversationLook? = nil
-    /// An app panel's ground tone: its page capsules take the ground's material.
+    /// An app panel's ground tone: its bars and controls take the ground's ink.
     @Entry var lookPanelTone: LookAppearance? = nil
+    /// Soften artwork behind the identity with the app's own panel color.
+    @Entry var lookPanelBase: Color? = nil
     /// An app panel's accent for its one primary action, with its ink.
     @Entry var lookPanelAccent: LookAccentFill? = nil
     /// An open app page's host: the declared page base and its own tone.
@@ -343,26 +345,22 @@ struct ChatLookScope: ViewModifier {
 
 // MARK: - App side panel
 
-/// Desktop `panel.css`: on a dark ground a page capsule is a translucent tint
-/// of white over the art; on a light ground solid white with the Kit's first
-/// shadow. The panel's primary takes the pack's accent with the ink the
+/// The panel's one primary action takes the pack's accent with the ink the
 /// accent policy chose for it (review r1: forced white read 3.70:1 on Moon).
+/// The pages themselves are grouped rows (`AppPanelPagesSection`).
 struct LookPanelButtonStyle: ButtonStyle {
-    enum Kind { case page(LookAppearance), primary(LookAccentFill) }
-
-    let kind: Kind
+    let accent: LookAccentFill
 
     func makeBody(configuration: Configuration) -> some View {
-        LookPanelButtonBody(configuration: configuration, kind: kind)
+        LookPanelButtonBody(configuration: configuration, accent: accent)
     }
 }
 
 private struct LookPanelButtonBody: View {
     let configuration: ButtonStyleConfiguration
-    let kind: LookPanelButtonStyle.Kind
+    let accent: LookAccentFill
 
     @Environment(\.atumKit) private var kit
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -370,11 +368,12 @@ private struct LookPanelButtonBody: View {
             let pressed = configuration.isPressed
             configuration.label
                 .font(kit.font(.bodyStrong))
-                .lineLimit(lineLimit)
-                .foregroundStyle(foreground(kit))
+                .lineLimit(1)
+                .foregroundStyle(Color(lookHex: accent.ink))
                 .padding(.horizontal, kit.space(.s5))
-                .frame(minHeight: kit.phoneControlHeight(isPrimary ? .primary : .regular))
-                .background { background(kit, pressed: pressed) }
+                .frame(minHeight: kit.phoneControlHeight(.primary))
+                // Pressed moves away from the ink, so it never reads worse.
+                .background { Capsule().fill(Color(lookHex: pressed ? accent.pressedFill : accent.fill)) }
                 .contentShape(Capsule())
                 .opacity(isEnabled ? 1 : 0.38)
                 .motion(.quick, value: pressed)
@@ -382,51 +381,13 @@ private struct LookPanelButtonBody: View {
             configuration.label
         }
     }
-
-    private var isPrimary: Bool {
-        if case .primary = kind { return true }
-        return false
-    }
-
-    /// A page capsule's name may wrap to a second line (long localized names
-    /// at the accessibility sizes); the one primary action stays one line.
-    private var lineLimit: Int { isPrimary ? 1 : 2 }
-
-    private func foreground(_ kit: AtumKit) -> Color {
-        switch kind {
-        case .page: kit.color(.ink, scheme: scheme)
-        case let .primary(accent): Color(lookHex: accent.ink)
-        }
-    }
-
-    @ViewBuilder private func background(_ kit: AtumKit, pressed: Bool) -> some View {
-        switch kind {
-        case .page(.dark):
-            Capsule().fill(Color.white.opacity(pressed ? 0.24 : 0.12))
-        case .page(.light):
-            Capsule().fill(pressed ? Color.white.mix(with: kit.color(.ink, scheme: scheme), by: 0.06) : .white)
-                .atumKitElevation(.one, in: Capsule())
-        case let .primary(accent):
-            // Pressed moves away from the ink, so it never reads worse.
-            Capsule().fill(Color(lookHex: pressed ? accent.pressedFill : accent.fill))
-        }
-    }
 }
 
 extension View {
-    /// An app panel page capsule on a look's ground, else the Kit secondary.
-    @ViewBuilder func lookPanelPageStyle(_ tone: LookAppearance?) -> some View {
-        if let tone {
-            buttonStyle(LookPanelButtonStyle(kind: .page(tone)))
-        } else {
-            buttonStyle(.atumSecondary)
-        }
-    }
-
     /// The panel's one primary action, in the pack's accent when it has one.
     @ViewBuilder func lookPanelPrimaryStyle(_ accent: LookAccentFill?) -> some View {
         if let accent {
-            buttonStyle(LookPanelButtonStyle(kind: .primary(accent)))
+            buttonStyle(LookPanelButtonStyle(accent: accent))
         } else {
             buttonStyle(.atumPrimary)
         }
@@ -452,6 +413,7 @@ struct AppPanelLookScope: ViewModifier {
                 .tint(AtumVisualSystem(design: design).kitColor(.ink, scheme: ground.tone.colorScheme))
                 .environment(\.colorScheme, ground.tone.colorScheme)
                 .environment(\.lookPanelTone, ground.tone)
+                .environment(\.lookPanelBase, Color(lookHex: ground.base))
                 .environment(\.lookPanelAccent, LookAccentFill(accentHex: look.accent))
                 .environment(\.lookPanelPage, look.pageBase.flatMap { base in
                     look.pageTone.map { LookPanelPage(base: base, tone: $0) }
