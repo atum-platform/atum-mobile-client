@@ -712,6 +712,12 @@ final class VoiceCaptureSettingsModel {
         await run(.retry) { try await self.operations.retryNow() }
     }
 
+    /// The "Try now" row shows while recordings wait, and also while its last
+    /// attempt's error stands: a pass-level failure (e.g. a queue read) can
+    /// refresh to nothing waiting, and that failure must stay on the page
+    /// until the next "Try now" (REQ-CAPTURE-DELIVERY-01).
+    var showsRetry: Bool { state.waiting > 0 || failed == .retry }
+
     /// Step 1 for a held recording: checks its assistant without granting;
     /// the recording stays held, untouched, until the owner confirms.
     func allowHeldTranscription(_ id: UUID) async {
@@ -1414,17 +1420,22 @@ struct VoiceCaptureSettingsPage: View {
 
     private var status: some View {
         Section {
-            if state.waiting > 0 {
+            // The retry error renders with the button, not with the count:
+            // a failed "Try now" stays visible when nothing is listed waiting.
+            if model.showsRetry {
                 HStack(spacing: kit.space(.s3)) {
-                    Text(copy.statusWaiting(state.waiting))
-                        .font(.body)
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("capture.status.waiting")
+                    if state.waiting > 0 {
+                        Text(copy.statusWaiting(state.waiting))
+                            .font(.body)
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("capture.status.waiting")
+                    }
                     actionButton(copy.tryNow, kind: .secondary, busy: .retry, id: "capture.status.tryNow") {
                         await model.retryNow()
                     }
+                    if state.waiting == 0 { Spacer(minLength: 0) }
                 }
                 .frame(minHeight: 52)
             }

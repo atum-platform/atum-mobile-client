@@ -441,6 +441,62 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         XCTAssertNil(model.failed)
     }
 
+    /// R3 P1: a pass-level "Try now" failure (a queue read) whose refresh
+    /// lists nothing waiting keeps its error, and the row that renders it, on
+    /// the page until the next "Try now" succeeds.
+    func testTryNowPassLevelFailureKeepsItsErrorWhenNothingIsListedWaiting() async {
+        var waiting = 1
+        var fails = true
+        let model = VoiceCaptureSettingsModel(
+            state: VoiceCaptureSettingsState(microphone: .allowed, routingConsent: true, room: .ready, waiting: 1),
+            operations: .init(
+                refresh: {
+                    VoiceCaptureSettingsState(microphone: .allowed, routingConsent: true, room: .ready,
+                                              waiting: waiting)
+                },
+                allowMicrophone: {},
+                allowRouting: { _ in nil },
+                createRoom: {},
+                cancel: { _ in .cancelled },
+                decide: { _, _ in },
+                setAliases: { _, _ in },
+                retryNow: {
+                    if fails {
+                        // The queue could not be read: the pass failed and
+                        // the refresh projects zero waiting items.
+                        waiting = 0
+                        throw CaptureManualPasses.Failure.passFailed
+                    }
+                },
+                deleteHeld: { _ in },
+                openChat: {},
+                openSystemSettings: {}
+            ))
+        XCTAssertTrue(model.showsRetry)
+        await model.retryNow()
+        XCTAssertEqual(model.state.waiting, 0)
+        XCTAssertTrue(model.lastActionFailed)
+        XCTAssertEqual(model.failed, .retry)
+        XCTAssertTrue(model.showsRetry, "the retry error stays on the page with nothing waiting")
+
+        // A later refresh still showing nothing waiting does not hide it.
+        await model.refresh()
+        XCTAssertEqual(model.failed, .retry)
+        XCTAssertTrue(model.showsRetry)
+
+        // The next "Try now" that succeeds clears it, and the row goes.
+        fails = false
+        await model.retryNow()
+        XCTAssertFalse(model.lastActionFailed)
+        XCTAssertNil(model.failed)
+        XCTAssertFalse(model.showsRetry)
+
+        // With recordings waiting the row shows regardless of errors.
+        waiting = 2
+        await model.refresh()
+        XCTAssertTrue(model.showsRetry)
+    }
+
     /// A `roomChanged` row (owner's 1.0.17 screenshot) shows its destination
     /// before anything is sent, follows the fresh check on confirm, and never
     /// confirms a proposal it isn't showing.

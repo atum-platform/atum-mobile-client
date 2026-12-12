@@ -1432,6 +1432,12 @@ final class CaptureDelivery {
 ///
 /// Only the retry deadline is skipped for a manual pass (`ignoreBackoff`);
 /// every other delivery gate is `CaptureDelivery`'s and still applies.
+///
+/// Each capture session owns its own ledger, so work retired with one
+/// session can never serve, consume or fail a later session's taps. When a
+/// session's delivery worker stops (normally, cancelled, expired or retired)
+/// it calls `finish()`: a tap still waiting is answered as failed, never left
+/// for a later automatic wake to run past the retry deadline.
 @MainActor
 final class CaptureManualPasses {
     enum Outcome: Equatable, Sendable {
@@ -1497,16 +1503,30 @@ final class CaptureManualPasses {
         return outcome
     }
 
+    /// One delivery worker: runs passes while `again()` reports another wake
+    /// and the task is not cancelled, then `finish()`es however it stopped.
+    func serve(_ pass: @MainActor (_ ignoreBackoff: Bool) async -> Outcome,
+               again: @MainActor () -> Bool) async {
+        defer { finish() }
+        repeat {
+            await run(pass)
+        } while !Task.isCancelled && again()
+    }
+
     /// The outcome of the manual pass that served `ticket`; nil while it has
-    /// not finished, or when it never ran (work stopped or was abandoned).
+    /// not finished. A tap no pass started for reads `.passFailed` once the
+    /// worker or session finished.
     func outcome(for ticket: UInt64) -> Outcome? {
         outcomes.first { $0.ticket >= ticket }?.outcome
     }
 
-    /// The session ended: pending tickets are never served by a later
-    /// session's pass, and their callers see no outcome.
-    func abandon() {
-        served = requested
-        outcomes = []
+    /// The worker serving this ledger stopped, or its session ended: every
+    /// tap no pass started for fails, and no later pass treats it as manual.
+    func finish() {
+        guard requested > served else { return }
+        let covers = requested
+        served = covers
+        outcomes.append((covers, .passFailed))
+        if outcomes.count > 8 { outcomes.removeFirst(outcomes.count - 8) }
     }
 }

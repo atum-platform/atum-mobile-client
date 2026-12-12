@@ -106,7 +106,6 @@ final class LiveAppModel {
     @ObservationIgnored private var captureWork: Task<Bool, Never>?
     @ObservationIgnored private var captureWorkRequested = false
     /// Pairs each owner "Try now" with the one pass that served it.
-    @ObservationIgnored private let captureManualPasses = CaptureManualPasses()
     @ObservationIgnored private var captureWake: Task<Void, Never>?
     @ObservationIgnored private let captureNotificationStop = CaptureNotificationStop()
     private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
@@ -11449,7 +11448,9 @@ final class LiveAppModel {
         captureWork?.cancel()
         captureWork = nil
         captureWorkRequested = false
-        captureManualPasses.abandon()
+        // A tap still waiting on this session fails now; the retired worker
+        // only ever touches this session's own ledger.
+        captureSession?.manualPasses.finish()
         cancelRetiredCaptureProbes(clearInFlight: true)
         captureSession = nil
         captureChatRequest = nil
@@ -11490,16 +11491,17 @@ final class LiveAppModel {
                 // (REQ-CAPTURE-DELIVERY-01). Every other delivery gate holds.
                 // The ticket binds this tap to the manual pass that serves
                 // it, even when an automatic pass is running or follows.
-                let ticket = self.captureManualPasses.request()
+                let passes = session.manualPasses
+                let ticket = passes.request()
                 guard let work = self.wakeCaptureWork() else {
-                    self.captureManualPasses.abandon()
+                    passes.finish()
                     throw CancellationError()
                 }
                 _ = await work.value
                 // That pass's own result: a failed item or a failed pass says
                 // so; a hold it reached (e.g. consent) shows on its own row.
                 guard session.isCurrent(),
-                      let outcome = self.captureManualPasses.outcome(for: ticket) else {
+                      let outcome = passes.outcome(for: ticket) else {
                     throw CancellationError()
                 }
                 try outcome.check()
@@ -11912,8 +11914,9 @@ final class LiveAppModel {
     }
 
     /// A pass skips the journal's retry deadline only when the owner's
-    /// explicit "Try now" registered with `captureManualPasses` before it
-    /// started. Automatic wakes keep it.
+    /// explicit "Try now" registered with the session's `manualPasses` before
+    /// it started. Automatic wakes keep it. When the worker stops for any
+    /// reason, a tap it did not serve fails instead of lingering.
     @discardableResult
     func wakeCaptureWork() -> Task<Bool, Never>? {
         guard let session = captureSession, session.isCurrent() else { return nil }
@@ -11923,17 +11926,22 @@ final class LiveAppModel {
             captureWorkRequested = true
             return captureWork
         }
+        let passes = session.manualPasses
         let task = Task { [weak self] in
-            guard let self else { return false }
             var success = false
-            repeat {
+            // Cancelled, expired or retired: a queued tap this worker never
+            // served is answered as failed, not consumed by a later wake.
+            await passes.serve({ ignoreBackoff in
+                guard let self else { return .passFailed }
                 self.captureWorkRequested = false
-                await self.captureManualPasses.run { ignoreBackoff in
-                    let pass = await self.runCaptureWork(session, ignoreBackoff: ignoreBackoff)
-                    success = pass.success
-                    return pass.outcome
-                }
-            } while self.captureSession === session && !Task.isCancelled && self.captureWorkRequested
+                let pass = await self.runCaptureWork(session, ignoreBackoff: ignoreBackoff)
+                success = pass.success
+                return pass.outcome
+            }, again: {
+                guard let self else { return false }
+                return self.captureSession === session && self.captureWorkRequested
+            })
+            guard let self else { return false }
             if self.captureSession === session {
                 self.captureWork = nil
                 self.scheduleCaptureWake(session)
@@ -13413,6 +13421,8 @@ private final class LiveCaptureSession {
     var checkedTranscriptionConsent = false
     var checkedAssistantUserID: String?
     var syncObservedAt: Date?
+    /// This session's "Try now" taps (REQ-CAPTURE-DELIVERY-01).
+    let manualPasses = CaptureManualPasses()
 
     init(owner: CaptureQueue.Owner, matrix: LiveMatrixSession, intake: CaptureIntakeClient,
          room: CaptureRoom, delivery: CaptureDelivery, isCurrent: @escaping NativeDispatchGate) {

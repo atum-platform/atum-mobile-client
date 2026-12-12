@@ -69,6 +69,30 @@ Branch `fix/ios-capture-openrouter-provider-r2`, one commit on top of `d1e4a9e1`
 - Verification: SPM `AtumChat` and `AtumVoiceNote` tests passed; every modified Swift file is
   Swift 6 parse-clean; App-target tests still await `xcodebuild`.
 
+## R3: Sol R2 review fixes
+
+Branch `fix/ios-capture-openrouter-provider-r3`, one commit on top of `fb0d3d40`.
+
+- P1, no leftover Try now ticket: each `LiveCaptureSession` owns its own
+  `CaptureManualPasses` (`manualPasses`), so a worker retired with one session can never
+  serve, consume or fail the next session's taps. The worker loop is now
+  `CaptureManualPasses.serve(_:again:)`, which always ends in `finish()`: a tap no pass
+  started for (the task was cancelled, expired or retired) is answered `.passFailed` at once
+  and is never run past the retry deadline by a later automatic wake. `abandon()` is gone;
+  retiring a session calls `finish()` on that session's ledger.
+- P1, visible pass-level error: `VoiceCaptureSettingsModel.showsRetry` keeps the Try now row
+  (and its inline error) on the page while `failed == .retry`, even when the refresh after a
+  queue read failure lists nothing waiting. The waiting count renders only when non-zero; the
+  next successful Try now clears the error and the row.
+- P2: `CaptureDeliveryTests.swift` no longer names the incident assistant anywhere; fixtures
+  use a synthetic `Test Assistant` (`@test_assistant:test`).
+- Tests: `testTryNowQueuedBehindACancelledWorkerFailsAndLeavesNoTicketForTheNextWake`,
+  `testRetiredWorkerCannotConsumeOrFailTheReplacementSessionsTryNow`,
+  `testTryNowPassLevelFailureKeepsItsErrorWhenNothingIsListedWaiting`.
+- Verification: SPM `AtumChat` and `AtumVoiceNote` tests passed; modified Swift files are
+  Swift 6 parse-clean; a synthetic Swift 6 typecheck and run of the ledger plus the worker
+  `Task` pattern passed. App-target tests still await `xcodebuild`.
+
 ## Next
 
 Run the app-target tests on the Mac mini or CI. Then do the cross-family review and the PR.
