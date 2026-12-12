@@ -26,6 +26,11 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// `RootBarLayout.compactWidth`, and the bar never minimises. False keeps
     /// today's icon-only bar.
     let labelledBar: Bool
+    /// RD-3 (`RedesignGate`, `.floatingMark`): the hero becomes the bar's
+    /// prominent tab, a detached circle alone on the trailing edge, where the
+    /// running OS draws that role (`VoiceMarkRole`). False, or an OS without
+    /// it, keeps today's hero. Tap, refusal, label and artwork are the hero's.
+    let floatingMark: Bool
     private let home: () -> HomeContent
     private let drive: () -> DriveContent
     private let store: () -> StoreContent
@@ -47,6 +52,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
          teamSpaceGate: TeamSpaceBetaGate = .open,
          onVoiceCapture: (() -> Void)? = nil,
          labelledBar: Bool = false,
+         floatingMark: Bool = false,
          @ViewBuilder home: @escaping () -> HomeContent,
          @ViewBuilder drive: @escaping () -> DriveContent,
          @ViewBuilder store: @escaping () -> StoreContent,
@@ -59,6 +65,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         self.teamSpaceGate = teamSpaceGate
         self.onVoiceCapture = onVoiceCapture
         self.labelledBar = labelledBar
+        self.floatingMark = floatingMark
         self.home = home
         self.drive = drive
         self.store = store
@@ -79,22 +86,29 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         // `RootTabSlot.slotOrder`), rather than through `ForEach`, so iOS 26
         // preserves each tab's `NavigationStack` identity and tab-bar
         // visibility across tab switches.
+        //
+        // RD-3: with a mark role the hero is declared last instead, so the
+        // system draws it as the detached trailing circle.
         TabView(selection: selection) {
             tab(.home) { NavigationStack(path: $router.homePath) { home() } }
             tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
-            if !teamSpaceGate.isHidden, onVoiceCapture != nil {
+            if !teamSpaceGate.isHidden, onVoiceCapture != nil, markRole == nil {
                 voiceHeroTab()
             }
             tab(.store) { NavigationStack(path: $router.storePath) { store() } }
             if !teamSpaceGate.isHidden {
                 tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
-            } else if onVoiceCapture != nil {
+            } else if onVoiceCapture != nil, markRole == nil {
                 voiceHeroTab()
             }
+            if onVoiceCapture != nil, let markRole {
+                voiceMarkTab(role: markRole)
+            }
         }
-        // RD-2 (plan A5): the labelled bar never minimises, set explicitly
-        // rather than left to the system default. Today's bar is unchanged.
-        .tabBarMinimizeBehavior(labelledBar ? .never : .automatic)
+        // RD-2/RD-3 (plan A5): the redesigned bar never minimises, set
+        // explicitly rather than left to the system default. Today's bar is
+        // unchanged.
+        .tabBarMinimizeBehavior(labelledBar || markRole != nil ? .never : .automatic)
         .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { barWidth = $0 }
         .atumDesign(design)
         // Settings › Team Space hands the company sheet off only once this
@@ -146,7 +160,19 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// Ordered bar slots: the destinations, plus the hero when the shell has
     /// a capture action.
     private var slots: [RootTabSlot] {
-        RootTabSlot.slotOrder(showingTeamSpace: !teamSpaceGate.isHidden, showingVoiceHero: onVoiceCapture != nil)
+        RootTabSlot.slotOrder(showingTeamSpace: !teamSpaceGate.isHidden, showingVoiceHero: onVoiceCapture != nil,
+                              placement: markPlacement)
+    }
+
+    /// RD-3: where the hero sits. Trailing only when the gate is on and the
+    /// OS draws the prominent role; otherwise today's slot.
+    private var markPlacement: VoiceMarkPlacement {
+        VoiceMarkPlacement(floatingMark: floatingMark, prominentRole: VoiceMarkRole.prominent != nil)
+    }
+
+    /// The role the trailing mark is declared with; nil keeps today's hero.
+    private var markRole: TabRole? {
+        markPlacement == .trailing ? VoiceMarkRole.prominent : nil
     }
 
     private func fireVoiceCapture() {
@@ -181,14 +207,37 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// selection and the binding guard never selects it. It has no badge.
     private func voiceHeroTab() -> some TabContent<RootTabSlot> {
         Tab(value: RootTabSlot.voiceCapture) {
-            Color.clear
-                .background(barBridge)
-                .accessibilityHidden(true)
+            voiceHeroContent()
         } label: {
             voiceHeroIcon()
         }
         .accessibilityLabel(Text(verbatim: CaptureCopy(design: design).title))
         .accessibilityIdentifier("phone.tab." + RootTabSlot.voiceCapture.identifier)
+    }
+
+    /// RD-3 (plan A4, spike S1b on iOS 27): the same hero as the bar's
+    /// prominent tab, declared last. The system draws it as a detached 62 pt
+    /// circle after the capsule (mirrored in right-to-left) and takes it away
+    /// with the bar on a chat push, a cancelled swipe-back included. The
+    /// refusal, the one-tap guard, the spoken name (not "Search"), the pinned
+    /// identifier, the button trait and the medallion are today's. The hold's
+    /// destination list and the waiting count are later slices.
+    private func voiceMarkTab(role: TabRole) -> some TabContent<RootTabSlot> {
+        Tab(value: RootTabSlot.voiceCapture, role: role) {
+            voiceHeroContent()
+        } label: {
+            voiceHeroIcon()
+        }
+        .accessibilityLabel(Text(verbatim: CaptureCopy(design: design).title))
+        .accessibilityIdentifier("phone.tab." + RootTabSlot.voiceCapture.identifier)
+    }
+
+    /// The hero's content is never shown (the selection is refused); it only
+    /// carries the bar bridge.
+    private func voiceHeroContent() -> some View {
+        Color.clear
+            .background(barBridge)
+            .accessibilityHidden(true)
     }
 
     /// The hero's face (REQ-HERO-ATUM-MARK-GLASS-01): the real Atum Eclipse
@@ -672,12 +721,14 @@ enum RootTabSlot: Hashable, Sendable {
     /// four destinations put it in the true centre
     /// (`Home · Drive · ● · Store · Team Space`); three have no centre, so it
     /// closes the bar as a trailing end-cap (`Home · Drive · Store · ●`).
-    static func slotOrder(showingTeamSpace: Bool, showingVoiceHero: Bool) -> [RootTabSlot] {
+    /// RD-3's trailing mark is always last, after every destination
+    /// (`VoiceMarkPlacement.index`).
+    static func slotOrder(showingTeamSpace: Bool, showingVoiceHero: Bool,
+                          placement: VoiceMarkPlacement = .hero) -> [RootTabSlot] {
         let destinations = Router.Tab.barOrder(showingTeamSpace: showingTeamSpace)
         var slots = destinations.map(RootTabSlot.destination)
         guard showingVoiceHero else { return slots }
-        let count = destinations.count
-        slots.insert(.voiceCapture, at: count.isMultiple(of: 2) ? count / 2 : count)
+        slots.insert(.voiceCapture, at: placement.index(destinationCount: destinations.count))
         return slots
     }
 
@@ -687,6 +738,21 @@ enum RootTabSlot: Hashable, Sendable {
         case let .destination(tab): tab.identifier
         case .voiceCapture: "voiceCapture"
         }
+    }
+}
+
+/// RD-3: the tab role that makes the mark the bar's detached trailing circle.
+enum VoiceMarkRole {
+    /// `TabRole.prominent` (SwiftUI, `anyAppleOS 27.0`: "a separate, trailing
+    /// position"), when this SDK declares it and this OS runs it. Nil on an
+    /// older SDK or iOS 26.x, where nothing is verified (the search role
+    /// stayed inline and did not mirror in spike S1), so the shell keeps
+    /// today's hero there.
+    static var prominent: TabRole? {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) { return .prominent }
+        #endif
+        return nil
     }
 }
 

@@ -7,6 +7,11 @@ public enum RedesignFeature: String, CaseIterable, Sendable {
     /// RD-2: the root bar's destinations show their name under the icon,
     /// icon-only below `RootBarLayout.compactWidth`.
     case labelledBar
+    /// RD-3: the voice capture mark alone on the bar's trailing edge, as the
+    /// system's prominent tab (`VoiceMarkPlacement.trailing`). Not switched
+    /// live in this build: it waits for the hold flow and a device sign-off,
+    /// so today's hero stays.
+    case floatingMark
     /// RD-7: the Work destination. Not implemented in this build, so never
     /// available (A3: it is drawn only once Team space has left the bar).
     case work
@@ -14,7 +19,7 @@ public enum RedesignFeature: String, CaseIterable, Sendable {
     /// Which server contract the feature needs before it can turn on.
     public var contract: RedesignContract {
         switch self {
-        case .labelledBar: .clientOnly
+        case .labelledBar, .floatingMark: .clientOnly
         // P-0/P-1: this client supports no Work contract version yet.
         case .work: .server(supported: [])
         }
@@ -25,7 +30,8 @@ public enum RedesignFeature: String, CaseIterable, Sendable {
     public var spaces: Set<RedesignSpace> {
         switch self {
         case .labelledBar: [.personal, .company]
-        case .work: [.personal]
+        // A10: a company space offers no way to record until OC-1 settles.
+        case .floatingMark, .work: [.personal]
         }
     }
 }
@@ -144,5 +150,31 @@ public enum RootBarLayout {
     public static func showsTitles(labelledBar: Bool, width: Double?) -> Bool {
         guard labelledBar, let width else { return false }
         return width >= compactWidth
+    }
+}
+
+/// RD-3 (plan A4): where the root bar draws the voice capture mark.
+public enum VoiceMarkPlacement: Equatable, Sendable {
+    /// Today's hero, a plain tab inside the bar: the centre of four
+    /// destinations, the trailing end-cap of three.
+    case hero
+    /// The system's prominent tab: a detached circle after the bar's
+    /// destinations, on the trailing edge (the left one in right-to-left).
+    case trailing
+
+    /// Trailing only with `floatingMark` available and the prominent role
+    /// both compiled (SDK 27) and running (iOS 27). The search role is not a
+    /// substitute: on iOS 27 it stays inline and does not mirror (spike S1),
+    /// and on 26.x nothing is verified, so those keep today's hero.
+    public init(floatingMark: Bool, prominentRole: Bool) {
+        self = floatingMark && prominentRole ? .trailing : .hero
+    }
+
+    /// The mark's slot among `destinationCount` destinations.
+    public func index(destinationCount count: Int) -> Int {
+        switch self {
+        case .hero: count.isMultiple(of: 2) ? count / 2 : count
+        case .trailing: count
+        }
     }
 }

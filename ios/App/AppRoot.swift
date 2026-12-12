@@ -1551,7 +1551,10 @@ private struct RootTabsHost: View {
             badges: shell.tabBadges.value,
             teamSpaceGate: shell.teamSpaceGate,
             onVoiceCapture: { Task { await model.startVoiceCaptureFromHero() } },
-            labelledBar: shell.redesignGate.isAvailable(.labelledBar, space: .personal)
+            labelledBar: shell.redesignGate.isAvailable(.labelledBar, space: .personal),
+            // RD-3: off in this build (`RedesignGate.releaseFeatures`), so
+            // today's hero stays until the hold flow and a device sign-off.
+            floatingMark: shell.redesignGate.isAvailable(.floatingMark, space: .personal)
         ) {
             HomeTabHost(shell: shell, account: account)
         } drive: {

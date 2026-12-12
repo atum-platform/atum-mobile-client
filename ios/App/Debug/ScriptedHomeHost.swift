@@ -118,10 +118,18 @@ struct ScriptedHomeHost: View {
     /// so the bar is labelled for a beta account and unchanged with
     /// `-AtumScriptedBetaFeatures NO`. Without the flag the entitlement is
     /// unknown and every other scripted walk keeps today's icon-only bar.
+    ///
+    /// RD-3: `-AtumScriptedFloatingMark` is a synthetic opt-in. It compiles
+    /// `.floatingMark` into this host's gate only (the release list leaves it
+    /// out), with the same beta-features entitlement, so a UI test reaches
+    /// the trailing mark while the live shell keeps today's hero.
     private var redesignGate: RedesignGate {
-        ProcessInfo.processInfo.arguments.contains("-AtumScriptedLabelledBar")
-            ? RedesignGate(signedIn: true, betaFeatures: betaFeatures)
-            : RedesignGate(entitlement: .unknown, account: .yes)
+        let arguments = ProcessInfo.processInfo.arguments
+        var compiledIn: Set<RedesignFeature> = []
+        if arguments.contains("-AtumScriptedLabelledBar") { compiledIn.insert(.labelledBar) }
+        if arguments.contains("-AtumScriptedFloatingMark") { compiledIn.insert(.floatingMark) }
+        guard !compiledIn.isEmpty else { return RedesignGate(entitlement: .unknown, account: .yes) }
+        return RedesignGate(entitlement: betaFeatures ? .yes : .no, account: .yes, compiledIn: compiledIn)
     }
 
     /// RD-2: `-AtumScriptedBarWidth <points>` lays the shell out at that width
@@ -157,7 +165,8 @@ struct ScriptedHomeHost: View {
                      badges: PhoneTabBadges(teamSpace: scriptedTabBadge),
                      teamSpaceGate: teamSpaceGate,
                      onVoiceCapture: scriptedVoiceCapture,
-                     labelledBar: redesignGate.isAvailable(.labelledBar, space: .personal)) {
+                     labelledBar: redesignGate.isAvailable(.labelledBar, space: .personal),
+                     floatingMark: redesignGate.isAvailable(.floatingMark, space: .personal)) {
                 HomeScreen(
                     design: design,
                     router: router,
