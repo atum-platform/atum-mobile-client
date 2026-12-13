@@ -50,6 +50,10 @@ targets:
         # each approval. Base-language (vi) text; InfoPlist.xcstrings carries
         # every locale (PENDING-COPY until the export has it).
         NSFaceIDUsageDescription: Atum dùng Face ID để chỉ bạn mới có thể cho phép những việc trợ lý xin làm.
+        # RD-9 Drive Scan document (VisionKit's document camera). Base-language
+        # (vi) text of the locked cameraUsage copy; InfoPlist.xcstrings carries
+        # every locale (PENDING-COPY until the export has it).
+        NSCameraUsageDescription: Atum dùng camera để quét tài liệu và lưu vào Atum Drive.
         UILaunchScreen:
           UIColorName: ground
         # Communication notifications (sender/group face as the big image):

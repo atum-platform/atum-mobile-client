@@ -1,6 +1,40 @@
 {
   "sourceLanguage": "vi",
   "strings": {
+    "NSCameraUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum uses the camera to scan documents and save them to Atum Drive."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum は、書類をスキャンして Atum Drive に保存するためにカメラを使用します。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum dùng camera để quét tài liệu và lưu vào Atum Drive."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum 会使用相机扫描文档并将其保存到 Atum Drive。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum 會使用相機掃描文件並將其儲存到 Atum Drive。"
+          }
+        }
+      }
+    },
     "NSFaceIDUsageDescription": {
       "localizations": {
         "en": {

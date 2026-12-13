@@ -1,5 +1,6 @@
 import Foundation
 import AtumDrive
+import AtumNativeAPI
 
 /// Drive reuses the pinned desktop vocabulary wherever it says the same thing.
 /// Phone-only Stage A words are the exact committed atum-app export fragment;
@@ -79,6 +80,53 @@ struct DriveCopy {
         let key = "src.matrix.mobile-copy.mobilePhoneCopy.drive.searchFolderOnly"
         if design.copy.contains(key) { return design.text(key) }
         return DrivePendingCopy.searchFolderOnly[design.locale] ?? DrivePendingCopy.searchFolderOnly["en"]!
+    }
+
+    // MARK: RD-9 Drive `+`, uploads and the scanner
+
+    // Reused pinned words (copy lock §0).
+    var newFolder: String { design.text("desktop.atum.workspace.filesNewFolder") }
+    var photosAndVideos: String { design.text("src.matrix.person-info-copy.copy.media") }
+    var createAction: String { design.text("desktop.atum.workspace.capability.operationCreate") }
+    var creating: String { design.text("src.matrix.roster-create-copy.copies.creating") }
+    var uploading: String { text("sync.uploading") }
+    /// The compact Retry on a failed upload row (`desktop.common.retry`);
+    /// `retry` is the alert and banner "Try again".
+    var retryShort: String { design.text("desktop.common.retry") }
+
+    /// PENDING-COPY: the 43 locked `mobile-drive-create` keys. The pinned
+    /// export wins once it carries a key; until then the locked 5-locale
+    /// table (`DriveCreatePendingCopy`) answers, byte for byte.
+    func create(_ key: DriveCreatePendingCopy.Key, _ replacements: [String: String] = [:]) -> String {
+        if !key.placeholders.isEmpty, design.copy.contains(key.exportKey) {
+            // The export names its parameters positionally (`%@` / `%d`).
+            return design.text(key.exportKey, words: key.placeholders.map { replacements[$0] ?? "" })
+        }
+        return DriveCreatePendingCopy.text(
+            key,
+            locale: design.locale,
+            exportLookup: { design.copy.contains($0) ? design.text($0) : nil },
+            replacements: replacements
+        )
+    }
+
+    /// A byte count as Files and Settings write it ("2.4 MB"), in the app's language.
+    func bytes(_ count: Int64) -> String {
+        max(0, count).formatted(.byteCount(style: .file).locale(Locale(identifier: design.locale)))
+    }
+
+    /// "1.2 MB of 4.8 MB".
+    func byteProgress(sent: Int64, total: Int64) -> String {
+        create(.uploadByteProgress, ["sent": bytes(sent), "total": bytes(total)])
+    }
+
+    /// Every write failure in plain words; never the raw error.
+    func writeFailure(_ failure: DriveWriteFailure, isUpload: Bool) -> String {
+        let key = DriveCreatePendingCopy.key(for: failure, isUpload: isUpload)
+        if case let .fileTooLarge(limit?) = failure {
+            return create(key, ["limit": bytes(limit)])
+        }
+        return create(key)
     }
 
     func sortLabel(_ key: DriveSortKey) -> String {

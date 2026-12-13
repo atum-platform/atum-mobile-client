@@ -20,13 +20,16 @@ struct DriveScreen: View {
     let design: LiveDesign
     @Bindable var router: Router
     @Bindable var model: DriveFeatureModel
+    /// RD-9: the `+` flow, shared by the root and every pushed folder.
+    @State private var createFlow = DriveCreateFlow()
     private var kit: AtumKit { design.kit }
 
     var body: some View {
-        DriveDirectoryView(design: design, router: router, model: model, route: nil)
+        DriveDirectoryView(design: design, router: router, model: model, flow: createFlow, route: nil)
             .navigationDestination(for: DriveFolderRoute.self) { route in
-                DriveDirectoryView(design: design, router: router, model: model, route: route)
+                DriveDirectoryView(design: design, router: router, model: model, flow: createFlow, route: route)
             }
+            .modifier(DriveCreatePresentations(design: design, model: model, flow: createFlow))
             // Connecting the Drive is a connect that completes: one success haptic.
             .sensoryFeedback(.success, trigger: model.connection) { old, new in
                 old == .connecting && new == .ready
@@ -130,13 +133,14 @@ extension DriveKindFamily {
 /// (owner, 7 Dec 2026, REQ-MOBILE-DRIVE-GDRIVE-01): the search pill on top
 /// (`PhoneRootHeader`), an underline tab strip for Drive's two places, a
 /// sort and view bar ("Name ↑ … grid"), then borderless rows with a "•••"
-/// each. Only actions the Drive reader really has are offered: open,
-/// preview, share and keep offline. It has no upload, new folder or scan,
-/// so no "+" or scan button is drawn.
+/// each. Only actions the Drive really has are offered: open, preview,
+/// share and keep offline, and (RD-9) a "+" for new folders, documents,
+/// spreadsheets, uploads and scans while the Drive is writable.
 private struct DriveDirectoryView: View {
     let design: LiveDesign
     @Bindable var router: Router
     @Bindable var model: DriveFeatureModel
+    let flow: DriveCreateFlow
     let route: DriveFolderRoute?
 
     @Environment(\.atum) private var atum
@@ -212,12 +216,21 @@ private struct DriveDirectoryView: View {
         // entrance is always there (review r1).
         .modifier(PhoneHeaderChrome(isRoot: route == nil, query: $query, prompt: copy.search,
                                     rootHeader: { header }, barItems: {
-                                        ToolbarItem(placement: .topBarTrailing) { headerMenu(inBar: true) }
+                                        ToolbarItemGroup(placement: .topBarTrailing) {
+                                            headerMenu(inBar: true)
+                                            newButton(inBar: true)
+                                        }
                                     }))
+        // RD-9: the upload queue, over the files in every folder.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            DriveUploadBanner(design: design, model: model) { flow.showsUploads = true }
+        }
         .refreshable { await refresh() }
         .sensoryFeedback(.selection, trigger: storedLayout)
         .sensoryFeedback(.selection, trigger: destination)
         .onAppear {
+            // Back from a folder, the folder on screen is again `+`'s target.
+            syncCurrentFolder()
             // Settings › Drive reads the same key with its own Icons default;
             // storing the phone's List fallback once keeps both on one view.
             if UserDefaults.standard.string(forKey: DriveLayout.storageKey) == nil {
@@ -225,6 +238,7 @@ private struct DriveDirectoryView: View {
             }
         }
         .task(id: parentID) {
+            syncCurrentFolder()
             if route == nil { await model.start() }
             else {
                 await model.load(parentID: parentID,
@@ -392,6 +406,34 @@ private struct DriveDirectoryView: View {
         PhoneRootHeader(design: design, query: $query, prompt: copy.search, label: copy.search,
                         identifier: "drive.search") {
             headerMenu(inBar: false)
+            newButton(inBar: false)
+        }
+    }
+
+    // MARK: RD-9 +
+
+    /// The folder on screen: the target of every `+` action.
+    private var createDestination: DriveCreateDestination {
+        DriveCreateDestination(parentID: parentID,
+                               parentPath: route?.path.map(\.name) ?? [],
+                               driveID: route?.driveID ?? model.rootDriveID,
+                               folderName: route?.current.name)
+    }
+
+    private func syncCurrentFolder() {
+        let destination = createDestination
+        model.setCurrentFolder(parentID: destination.parentID, parentPath: destination.parentPath,
+                               driveID: destination.driveID)
+    }
+
+    /// "+" last in the header (Search, then its options, then +); only
+    /// while the Drive is ready and writable, so an old or read-only Drive
+    /// shows none.
+    @ViewBuilder private func newButton(inBar: Bool) -> some View {
+        if model.canWrite {
+            DriveNewButton(design: design, inBar: inBar) {
+                flow.begin(createDestination, model: model)
+            }
         }
     }
 
@@ -726,7 +768,7 @@ private struct DriveDirectoryView: View {
                         .foregroundStyle(muted)
                         .accessibilityHidden(true)
                     Text(copy.emptyRootTitle).font(.headline)
-                    Text(copy.emptyRootBody)
+                    Text(model.canWrite ? copy.create(.emptyRootCreateBody) : copy.emptyRootBody)
                         .font(.subheadline)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(soft)

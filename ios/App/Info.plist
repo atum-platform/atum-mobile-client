@@ -53,6 +53,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Atum dùng camera để quét tài liệu và lưu vào Atum Drive.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Atum dùng Face ID để chỉ bạn mới có thể cho phép những việc trợ lý xin làm.</string>
 	<key>NSMicrophoneUsageDescription</key>

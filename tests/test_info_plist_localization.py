@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import unittest
 
 
@@ -33,8 +34,10 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         projected = MODULE.projected_catalog(source)
         self.assertEqual(
             set(projected["strings"]),
-            # Face ID is always projected (export key or the pending table).
-            {MODULE.PLIST_KEY, "NSMicrophoneUsageDescription", "NSFaceIDUsageDescription"},
+            # Face ID and the camera are always projected (export key or the
+            # pending table).
+            {MODULE.PLIST_KEY, "NSMicrophoneUsageDescription", "NSFaceIDUsageDescription",
+             "NSCameraUsageDescription"},
         )
 
     def test_microphone_prompt_covers_voice_notes_in_every_locale(self):
@@ -56,6 +59,25 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         plist = (ROOT / "ios/App/Info.plist").read_text()
         for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"):
             self.assertIn(f"<key>{key}</key>", plist)
+
+    def test_camera_prompt_is_the_locked_drive_scan_copy_in_every_locale(self):
+        # RD-9: Scan document needs the camera. Five locales in the catalog,
+        # the base (vi) text in Info.plist and project.yml, and the pending
+        # table equal to the app's locked Swift table byte for byte.
+        generated = json.loads(MODULE.OUTPUT.read_text())
+        values = {locale: unit["stringUnit"]["value"]
+                  for locale, unit in generated["strings"]["NSCameraUsageDescription"]["localizations"].items()}
+        self.assertEqual(set(values), {"en", "vi", "ja", "zh", "zh-Hant"})
+        source = json.loads(MODULE.SOURCE.read_text())
+        if MODULE.CAMERA_COPY_KEY not in source["strings"]:
+            self.assertEqual(values, MODULE.CAMERA_PENDING)
+        swift = (ROOT / "ios/Sources/AtumNativeAPI/DriveCreatePendingCopy.swift").read_text()
+        tables = re.findall(r'"(en|vi|ja|zh|zh-Hant)": \[(.*?)\n        \]', swift, re.S)
+        swift_values = {locale: re.search(r'\.cameraUsage: "([^"]*)"', body)[1] for locale, body in tables}
+        self.assertEqual(swift_values, MODULE.CAMERA_PENDING)
+        plist = (ROOT / "ios/App/Info.plist").read_text()
+        self.assertIn(f"<key>NSCameraUsageDescription</key>\n\t<string>{values['vi']}</string>", plist)
+        self.assertIn(f"NSCameraUsageDescription: {values['vi']}", (ROOT / "ios/project.yml").read_text())
 
 
 if __name__ == "__main__":
