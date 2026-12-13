@@ -346,6 +346,22 @@ private struct RootShell {
                            request: { model.requestHandles(for: $0) })
     }
 
+    /// REQ-CONTACT-MANAGEMENT-01: Personal Contacts, only while the account's
+    /// Contacts answered and is on (nil hides every entry point). Search is
+    /// the existing people search; Message is the existing `openPerson`.
+    var personalContactsActions: PersonalContactsActions? {
+        guard model.personalContactsEntryVisible, model.liveMatrix != nil else { return nil }
+        let shell = self
+        return PersonalContactsActions(
+            store: model.personalContacts,
+            search: { await shell.model.searchPeople($0) },
+            profile: { await shell.model.personalContactProfile($0) },
+            message: { await shell.model.openPerson($0) },
+            openRoom: { shell.requestRoomOpen($0) },
+            loadMatrixThumbnail: { await shell.model.avatarThumbnail(uri: $0, pixelSide: $1) },
+            handles: personHandles)
+    }
+
     /// ML5 trust UI: one live runtime's verification, recovery key and
     /// Private readiness. Nil while no session is live hides every entry.
     var securityActions: SecurityActions? {
@@ -1683,6 +1699,7 @@ private struct HomeTabHost: View {
         actions.rename = ChatRenameActions(request: { await model.renameRequest(roomID: $0) },
                                            save: { await model.rename($0, to: $1) })
         actions.handles = personHandles
+        actions.personalContacts = shell.personalContactsActions
         actions.blockablePeer = { model.blockablePeer(roomID: $0) }
         actions.blockedUserIDs = { await model.blockedUserIDs() }
         actions.setBlocked = { await model.setIgnored(userID: $0, ignored: $1) }
@@ -2231,7 +2248,10 @@ private struct LiveChatHost: View {
                     notifications: model.chatNotificationActions,
                     handles: personHandles,
                     groupThreads: groupThreads.panelThreads(roomID: roomID),
-                    roomPins: groupThreads.panelPins(roomID: roomID)
+                    roomPins: groupThreads.panelPins(roomID: roomID),
+                    personalContact: model.personalContactPeer(roomID: roomID).flatMap { peer in
+                        shell.personalContactsActions.map { PersonalContactInfoActions(peerUserID: peer, contacts: $0) }
+                    }
                 ),
                 appBot: model.appBotPresentation(roomID: roomID),
                 loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },

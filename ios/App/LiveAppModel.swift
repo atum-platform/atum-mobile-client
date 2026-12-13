@@ -571,6 +571,24 @@ final class LiveAppModel {
     }
     func handle(for userID: String) -> String? { knownHandles[userID] }
 
+    /// REQ-CONTACT-MANAGEMENT-01: the account's personal contacts
+    /// (`atum.contacts/1`). Owner-private, Personal mode only; it never reads
+    /// the device address book and is wiped with the account.
+    @ObservationIgnored let personalContacts = PersonalContactsStore()
+    /// The store's state as the shell's entry points see it (observable).
+    private(set) var personalContactsStatus: PersonalContactsStoreStatus = .idle
+    /// Contacts answered with something other than "off" in this account
+    /// scope, so a quiet background reload keeps the entry points steady.
+    private(set) var personalContactsAnswered = false
+    @ObservationIgnored private var personalContactsClient: NativeDomainClient?
+
+    /// Home, Start chat and a person chat's info show Contacts only after the
+    /// account has answered and Contacts is not off (`404 not_found`).
+    var personalContactsEntryVisible: Bool {
+        PersonalContactsListProjection.entryVisible(status: personalContactsStatus,
+                                                    hasAnswered: personalContactsAnswered)
+    }
+
     @ObservationIgnored private lazy var handleStore: VerifiedHandleStore = {
         let store = VerifiedHandleStore()
         store.onChange = { [weak self] in self?.knownHandles = $0 }
@@ -601,6 +619,42 @@ final class LiveAppModel {
         Task { @MainActor [weak self] in await self?.loadOwnHandle() }
     }
 
+    /// Binds the contacts store to this account and its domain client (a new
+    /// account wipes it; a renewed client keeps the book). Reads go through
+    /// `refreshPersonalContactsQuietly`: launch never waits on them, a `404`
+    /// hides every entry point, and a failed read keeps them (the list says so).
+    private func configurePersonalContacts() {
+        personalContacts.onChange = { [weak self] state in self?.personalContactsDidChange(state) }
+        guard let client = domainClient, let owner = context?.runtime.ticket.session.userID else {
+            personalContactsClient = nil
+            personalContacts.setAPI(nil)
+            return
+        }
+        guard personalContacts.owner != owner || personalContactsClient !== client else { return }
+        if personalContacts.owner != owner { personalContactsAnswered = false }
+        personalContactsClient = client
+        personalContacts.bind(owner: owner, api: client)
+    }
+
+    /// Sign-in, a new domain client, launch, pull to refresh and every
+    /// foreground return: bind if needed, then one background read (the
+    /// store joins a read already in flight).
+    func refreshPersonalContactsQuietly() {
+        configurePersonalContacts()
+        guard personalContacts.owner != nil else { return }
+        Task { @MainActor [weak self] in await self?.personalContacts.refresh() }
+    }
+
+    private func personalContactsDidChange(_ state: PersonalContactsStore.State) {
+        let status = PersonalContactsEditing.status(state)
+        personalContactsStatus = status
+        switch status {
+        case .loaded, .failed: personalContactsAnswered = true
+        case .unavailable: personalContactsAnswered = false
+        case .idle, .loading: break
+        }
+    }
+
     private var domainClient: NativeDomainClient? {
         didSet {
             let replaced: Bool
@@ -622,6 +676,7 @@ final class LiveAppModel {
             }
             bindNativeDisplayReaders()
             configureHandleDirectory()
+            refreshPersonalContactsQuietly()
             rebindPhoneApprovals()
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
             assistantTurnStopUnavailable.removeAll()
@@ -2135,6 +2190,32 @@ final class LiveAppModel {
             if person.handle == nil { person.handle = handle(for: person.id) }
             return person
         }
+    }
+
+    /// A saved contact's profile (name, photo) and verified handle, for the
+    /// Contacts list and card. Display only: contacts are keyed by Matrix ID.
+    func personalContactProfile(_ userID: String) async -> HomeGroupCandidate? {
+        guard let session = liveMatrix, var person = await session.personProfile(userID: userID),
+              liveMatrix === session, !Task.isCancelled else { return nil }
+        requestHandles(for: [userID])
+        if person.handle == nil { person.handle = handle(for: userID) }
+        return person
+    }
+
+    /// The other person of a one-to-one Personal chat, when the chat may show
+    /// "Personal contact": never an assistant, an app bot, a group, a Team
+    /// Space room or conversation, a private Chief of Staff, or yourself.
+    func personalContactPeer(roomID: String) -> String? {
+        guard personalContactsEntryVisible, let session = liveMatrix,
+              companyWorkspace.personalChatRestoreClassification(roomID) == .personal,
+              let room = session.rooms.first(where: { $0.roomID == roomID }),
+              room.isDirect, room.memberCount <= 2, !TeamSpaceRoomType.isClaimed(room.roomType),
+              room.memberUserIDs.count == 1, let peer = room.memberUserIDs.first,
+              peer != context?.runtime.ticket.session.userID,
+              PersonalContactsContract.isValidMatrixUser(peer) else { return nil }
+        let nonPeople = Set((agentsRead.value?.agents.compactMap { $0.matrixUser?.rawValue } ?? [])
+            + (appsRead.value?.apps.compactMap { $0.bot?.userID.rawValue } ?? []))
+        return nonPeople.contains(peer) ? nil : peer
     }
 
     func openPerson(_ userID: String) async -> HomeAddFriendResult {
@@ -7147,6 +7228,7 @@ final class LiveAppModel {
             if let binding = assistantProjectionBinding(for: agent) { refreshAssistantPlace(binding) }
         }
         if let phoneApprovals { Task { await phoneApprovals.refresh() } }
+        refreshPersonalContactsQuietly()
         await refreshCompanyWorkspace()
         if let liveMatrix { acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
         await refreshAppBotPointers()
@@ -7445,6 +7527,7 @@ final class LiveAppModel {
 
         configureCompanyWorkspaceIfNeeded()
         Task { @MainActor [weak self] in await self?.loadOwnHandle() }
+        refreshPersonalContactsQuietly()
         async let matrixRefresh: Void = refreshMatrix()
         async let domainRefresh: Void = refreshDomainReads()
         async let recoveryRefresh: Void = refreshRecoveryState()
@@ -8790,6 +8873,7 @@ final class LiveAppModel {
         let fallback = LiveAccountSummary(matrixUserID: current.runtime.ticket.session.userID,
                                           displayName: profile?.displayName, avatarURL: profile?.avatarURL)
         handleStore.bind(owner: fallback.matrixUserID)
+        refreshPersonalContactsQuietly()
         ownerTimeZone.begin(accountID: fallback.matrixUserID)
         betaFeatureState.beginAccountScope(fallback.matrixUserID)
         if let betaFeatures { betaFeatureState.record(betaFeatures) }
@@ -8914,6 +8998,10 @@ final class LiveAppModel {
         rosterAccessWithdrawn = false
         stopAgentScreen()
         handleStore.bind(owner: nil)
+        personalContacts.signOut()
+        personalContactsClient = nil
+        personalContactsStatus = .idle
+        personalContactsAnswered = false
         roomTurnStops.removeAll()
         cancelAppOnboarding()
         appCatalogRetryRefreshTask?.cancel()
