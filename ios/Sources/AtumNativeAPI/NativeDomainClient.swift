@@ -123,9 +123,21 @@ public struct AgentsRead: Sendable {
 
     /// Read the current Matrix bearer for Shell and Drive. The existing
     /// Matrix renewal owner rotates it for both services, including the NSE.
+    ///
+    /// An expired stored bearer (the phone slept past its 300 s lifetime) is
+    /// renewed once through `renewExpiredBearer` (default: the same journaled
+    /// `refreshRejectedBearer` a 401 uses, rejecting the expired token so a
+    /// successor another caller already stored is reused, never spent again).
+    /// Every request that meets the same expired bearer joins that one
+    /// renewal (`MobileSharedFlight`); `onExpiredBearerRenewal` reports how
+    /// many shared it. Before 1.0.19 each request failed at once with
+    /// `OIDCGrantFailure.storageUnavailable`, which on a foreground return
+    /// failed the whole domain read herd (agents, apps, Store, wallet).
     public init(combinedStore: MatrixSessionKeychain, marker: OIDCInstallationMarker,
                 isCurrent: @escaping @MainActor @Sendable () -> Bool,
                 refreshRejectedBearer: (@MainActor @Sendable (MatrixBearerRejection) async throws -> String)? = nil,
+                renewExpiredBearer: (@MainActor @Sendable (MatrixBearerRejection) async throws -> String)? = nil,
+                onExpiredBearerRenewal: (@MainActor @Sendable (_ callers: Int, _ failure: (any Error)?) -> Void)? = nil,
                 onBearerRejection: (@MainActor @Sendable (MatrixBearerRecovery, any Error) -> Void)? = nil,
                 onAuthenticationFailure: @escaping AuthenticationFailureObserver = { _ in }) {
         storedAuthorization = {
@@ -134,6 +146,10 @@ public struct AgentsRead: Sendable {
                   ticket.session.expiresAt > Date().addingTimeInterval(Self.pollBearerMargin) else { return nil }
             return ticket.session.accessToken
         }
+        let renew = renewExpiredBearer ?? refreshRejectedBearer
+        let expiredRenewal = MobileSharedFlight<String>(onSettled: { callers, failure in
+            onExpiredBearerRenewal?(callers, failure)
+        })
         authorization = { rejected in
             guard isCurrent() else { throw CancellationError() }
             if let rejected {
@@ -142,11 +158,20 @@ public struct AgentsRead: Sendable {
                 guard isCurrent() else { throw CancellationError() }
                 return token
             }
-            let ticket = try combinedStore.resume(marker: marker)
-            guard ticket.usesCombinedGrant, ticket.session.expiresAt > Date() else {
-                throw OIDCGrantFailure.storageUnavailable
+            // A renewal in progress is journaling a spend: join it rather
+            // than reopening custody mid-write (`refreshRequired`).
+            if renew != nil, let shared = try await expiredRenewal.joinIfRunning() {
+                guard isCurrent() else { throw CancellationError() }
+                return shared
             }
-            return ticket.session.accessToken
+            let ticket = try combinedStore.resume(marker: marker)
+            guard ticket.usesCombinedGrant else { throw OIDCGrantFailure.storageUnavailable }
+            if ticket.session.expiresAt > Date() { return ticket.session.accessToken }
+            guard let renew else { throw OIDCGrantFailure.storageUnavailable }
+            let expired = MatrixBearerRejection(accessToken: ticket.session.accessToken)
+            let token = try await expiredRenewal.run { try await renew(expired) }
+            guard isCurrent() else { throw CancellationError() }
+            return token
         }
         authenticationFailureObserver = onAuthenticationFailure
         combinedRejectionObserver = onBearerRejection
@@ -986,6 +1011,18 @@ public struct AgentsRead: Sendable {
         return check
     }
 
+    /// Whether `handle` could be the signed-in person's own (Settings › Account
+    /// › Public handle). No assistant selector: the bearer names the person.
+    /// Advisory only; the claim or rename can still lose to someone else.
+    public func aliasCheck(handle: NativeHandle) async throws -> AgentAliasCheck {
+        var components = URLComponents(url: Self.aliasCheckURL, resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "handle", value: handle.rawValue)]
+        guard let url = components.url else { throw NativeDomainClientFailure.invalidRequest }
+        let check = try await read(AgentAliasCheck.self, url: url, maximumResponseBodyBytes: 4_096)
+        if let returned = check.handle, returned != handle { throw NativeDomainClientFailure.invalidResponse }
+        return check
+    }
+
     /// The signed-in human's handle. No assistant selector; the bearer names the owner.
     public func aliasCurrent() async throws -> AliasCurrentResponse {
         let result = try await response(url: Self.aliasCurrentURL, method: "GET", body: nil,
@@ -1031,6 +1068,28 @@ public struct AgentsRead: Sendable {
     /// Changes an assistant's handle (once every 30 days; the old one stays
     /// held for 30 days). A refusal inside the wait is `limit` with its wait.
     public func aliasRename(_ input: AgentAliasRenameRequest,
+                            isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
+        let assignment = try await aliasChange(input, url: Self.aliasRenameURL, isCurrent: isCurrent)
+        guard assignment.handle == input.handle, assignment.previous == input.from else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return assignment
+    }
+
+    /// Gives the signed-in person their first handle. Same idempotency as an
+    /// assistant's: a resend with the same request ID is a replay.
+    public func aliasClaim(_ input: PersonAliasClaimRequest,
+                           isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
+        let assignment = try await aliasChange(input, url: Self.aliasClaimURL, isCurrent: isCurrent)
+        guard assignment.handle == input.handle, assignment.previous == nil else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return assignment
+    }
+
+    /// Changes the signed-in person's handle (once per rolling 30 days; the
+    /// old one is held for them for 30 days and stops resolving at once).
+    public func aliasRename(_ input: PersonAliasRenameRequest,
                             isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
         let assignment = try await aliasChange(input, url: Self.aliasRenameURL, isCurrent: isCurrent)
         guard assignment.handle == input.handle, assignment.previous == input.from else {
@@ -2671,8 +2730,12 @@ public struct AgentsRead: Sendable {
             return true
         }
         if url.path == Self.aliasCheckURL.path {
-            guard query.count == 2, query[0].name == "handle", query[1].name == "assistantId",
-                  let handle = query[0].value, (try? NativeHandle(handle)) != nil,
+            // The person's own check names only the handle; an assistant's
+            // also names that assistant.
+            guard (1...2).contains(query.count), query[0].name == "handle",
+                  let handle = query[0].value, (try? NativeHandle(handle)) != nil else { return false }
+            if query.count == 1 { return true }
+            guard query[1].name == "assistantId",
                   let assistant = query[1].value, (try? NativeID(assistant)) != nil else { return false }
             return true
         }

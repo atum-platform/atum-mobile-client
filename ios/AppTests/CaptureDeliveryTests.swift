@@ -1568,4 +1568,183 @@ final class CaptureHeldRecoveryTests: XCTestCase {
         try await delivery.deliverToAssistant(syncObservedAt: start + 3_600)
         XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")
     }
+
+    // MARK: 1.0.19: Check and send resolves stale inputs itself
+
+    /// Owner 1.0.18: three held recordings answered "Couldn't check right now"
+    /// on every tap because the roster never settled again after a failed
+    /// agents read. The check now refreshes once and the same tap ends in a
+    /// destination to confirm. Nothing is sent or released by checking.
+    func testUnsettledRosterIsRefreshedOnceAndTheSameTapEndsInAConfirmation() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, secondary.roomID))
+        let h = Harness(destinations: [])
+        h.settled = false
+        let delivery = makeDelivery(queue, root: root, h)
+        var refreshes: [CaptureDelivery.HeldRecoveryWait] = []
+
+        let checked = try await delivery.checkHeldRecovery(id: id, roster: { h.roster }, syncObservedAt: { nil },
+                                                           refresh: { wait in
+            refreshes.append(wait)
+            h.destinations = [self.primary, self.secondary]
+            h.settled = true
+        })
+        guard case let .confirm(proposal) = checked else { return XCTFail("expected a proposal, got \(checked)") }
+        XCTAssertEqual(refreshes, [.rosterUnsettled])
+        XCTAssertEqual(proposal.destination, secondary, "only the recording's own assistant is proposed")
+        XCTAssertTrue(h.sends.isEmpty, "checking never sends")
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged", "checking never releases")
+    }
+
+    /// The refresh could not bring the roster back within its limit: the tap
+    /// still ends (no second refresh, no loop) in `.checking`, and the hold
+    /// stays untouched for the owner to try again.
+    func testRefreshThatCannotSettleEndsInCheckingWithOneRefreshAndNoSend() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, secondary.roomID))
+        let h = Harness(destinations: [])
+        h.settled = false
+        let delivery = makeDelivery(queue, root: root, h)
+        var refreshes = 0
+
+        let checked = try await delivery.checkHeldRecovery(id: id, roster: { h.roster }, syncObservedAt: { nil },
+                                                           refresh: { _ in refreshes += 1 })
+        XCTAssertEqual(checked, .blocked(.checking))
+        XCTAssertEqual(refreshes, 1, "one bounded refresh per tap")
+        XCTAssertTrue(h.sends.isEmpty)
+        XCTAssertFalse(delivery.isRecoveringHeld(id), "a finished check frees the row for Delete and retry")
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")
+
+        // The next tap, after the roster has settled, resolves.
+        h.destinations = [primary, secondary]
+        h.settled = true
+        let retried = try await delivery.checkHeldRecovery(id: id, roster: { h.roster }, syncObservedAt: { nil },
+                                                           refresh: { _ in refreshes += 1 })
+        guard case .confirm = retried else { return XCTFail("expected a proposal, got \(retried)") }
+        XCTAssertEqual(refreshes, 1, "a check with fresh inputs needs no refresh")
+    }
+
+    /// An unconfirmed send with no sync checkpoint: the refresh takes one,
+    /// the original room is reconciled, and a send found there is recorded
+    /// as delivered without sending again.
+    func testMissingSyncCheckpointIsTakenAndAFoundSendIsRecordedAsDelivered() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, secondary.roomID),
+                           journal: Journal(roomID: secondary.roomID, state: "unconfirmed", attempts: 1,
+                                            attemptAt: start))
+        let h = Harness(destinations: [primary, secondary])
+        h.reconcile[secondary.roomID] = .found("$found")
+        let delivery = makeDelivery(queue, root: root, h)
+        var observed: Date?
+        var refreshes: [CaptureDelivery.HeldRecoveryWait] = []
+
+        let checked = try await delivery.checkHeldRecovery(id: id, roster: { h.roster }, syncObservedAt: { observed },
+                                                           refresh: { wait in
+            refreshes.append(wait)
+            observed = h.date
+        })
+        XCTAssertEqual(checked, .delivered)
+        XCTAssertEqual(refreshes, [.syncCheckpoint])
+        XCTAssertEqual(h.reconciledRooms, [secondary.roomID])
+        XCTAssertTrue(h.sends.isEmpty, "a found send is never sent twice")
+        XCTAssertEqual(try delivery.deliveryEvidence().map(\.eventID), ["$found"])
+    }
+
+    /// Confirm refreshes stale inputs too, but a refresh that finds a
+    /// different room never retargets: the owner is asked again.
+    func testConfirmAfterRefreshNeverRetargetsWithoutANewConfirmation() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, secondary.roomID))
+        let h = Harness(destinations: [primary, secondary])
+        let delivery = makeDelivery(queue, root: root, h)
+        let checked = try await check(delivery, id, h)
+        guard case let .confirm(proposal) = checked else { return XCTFail("expected a proposal, got \(checked)") }
+
+        let moved = CaptureDestination(assistantUserID: secondary.assistantUserID, roomID: "!raymond-new:test",
+                                       name: secondary.name, isPrimary: false)
+        h.destinations = []
+        h.settled = false
+        let result = try await delivery.confirmHeldRecovery(proposal, roster: { h.roster }, syncObservedAt: { nil },
+                                                            refresh: { _ in
+            h.destinations = [self.primary, moved]
+            h.settled = true
+        })
+        guard case let .changed(.confirm(fresh)) = result else { return XCTFail("expected a new proposal, got \(result)") }
+        XCTAssertEqual(fresh.destination, moved)
+        XCTAssertTrue(fresh.roomChanged)
+        XCTAssertTrue(h.sends.isEmpty)
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged", "nothing released")
+        try await delivery.deliverToAssistant(syncObservedAt: start + 600)
+        XCTAssertTrue(h.sends.isEmpty, "background delivery never sends an unconfirmed hold")
+    }
+
+    /// Sol R1 P1 ordering: a check starts on capture session A, its refresh
+    /// waits through a keep-alive renewal that installs session B (A's gate
+    /// closes), and the refresh then succeeds. The check no longer exits on
+    /// A: it runs again from the start on B and ends in a confirmation, and
+    /// confirming on B still requires exactly the proposal the owner saw.
+    func testHeldCheckSurvivesACaptureSessionSwapDuringItsRefresh() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, secondary.roomID))
+        let h = Harness(destinations: [])
+        h.settled = false
+        @MainActor final class Runtime {
+            var aCurrent = true
+            var bCurrent = false
+            var live: CaptureDelivery?
+        }
+        let runtime = Runtime()
+        let a = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(h),
+                                isCurrent: { runtime.aCurrent }, now: { h.date })
+        let b = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(h),
+                                isCurrent: { runtime.bCurrent }, now: { h.date })
+        runtime.live = a
+        var swaps = 0
+        var refreshes = 0
+
+        let checked = try await MobileSessionSwapRetry.run(current: { runtime.live }, onRetry: { swaps += 1 }) { delivery in
+            try await delivery.checkHeldRecovery(id: id, roster: { h.roster }, syncObservedAt: { nil },
+                                                 refresh: { _ in
+                refreshes += 1
+                // The renewal lands mid-refresh: A retires, B goes live, roster settles.
+                runtime.aCurrent = false
+                runtime.bCurrent = true
+                runtime.live = b
+                h.destinations = [self.primary, self.secondary]
+                h.settled = true
+            })
+        }
+        guard case let .confirm(proposal) = checked else { return XCTFail("expected a proposal, got \(checked)") }
+        XCTAssertEqual(swaps, 1)
+        XCTAssertEqual(refreshes, 1, "B found fresh inputs and needed no refresh")
+        XCTAssertEqual(proposal.destination, secondary)
+        XCTAssertFalse(a.isRecoveringHeld(id))
+        XCTAssertTrue(h.sends.isEmpty)
+        XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")
+
+        // Confirm on the live session releases only the shown destination.
+        let released = try await MobileSessionSwapRetry.run(current: { runtime.live }) { delivery in
+            try await delivery.confirmHeldRecovery(proposal, roster: { h.roster }, syncObservedAt: { nil },
+                                                   refresh: nil)
+        }
+        XCTAssertEqual(released, .queued)
+        let item = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(item.targetRoomID, secondary.roomID)
+        XCTAssertTrue(h.sends.isEmpty, "release only; delivery sends on its own pass")
+    }
 }

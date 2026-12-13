@@ -369,6 +369,59 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         XCTAssertNil(model.heldRecovery[id])
     }
 
+    /// Owner 1.0.18: tapping Check and send left the row exactly as it was.
+    /// A check that still can't resolve now says when it last tried, so
+    /// every tap visibly lands, and the button stays a working retry.
+    func testEveryUnresolvedCheckShowsWhenItLastTriedAndAResolvedCheckClearsIt() async {
+        let id = UUID()
+        let raymond = CaptureDestination(assistantUserID: "@raymond:test", roomID: "!raymond:test",
+                                         name: "Raymond", isPrimary: false)
+        let proposal = CaptureDelivery.HeldRecoveryProposal(id: id, destination: raymond,
+                                                            previousRoomID: nil, attempts: 1)
+        let current = VoiceCaptureSettingsState(held: [.init(id: id, reason: .roomChanged, file: nil)])
+        var answer = CaptureDelivery.HeldRecoveryCheck.blocked(.checking)
+        var checks = 0
+        let model = VoiceCaptureSettingsModel(state: current, operations: .init(
+            refresh: { current },
+            allowMicrophone: {},
+            allowRouting: {},
+            createRoom: {},
+            cancel: { _ in .cancelled },
+            decide: { _, _ in },
+            setAliases: { _, _ in },
+            retryNow: {},
+            checkHeldRecovery: { _ in
+                checks += 1
+                return answer
+            },
+            confirmHeldRecovery: { _ in
+                XCTFail("checking never confirms")
+                return .queued
+            },
+            deleteHeld: { _ in },
+            openChat: {},
+            openSystemSettings: {}
+        ))
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        model.now = { clock }
+
+        await model.checkHeldRecovery(id)
+        XCTAssertEqual(model.heldRecovery[id], .blocked(.checking))
+        XCTAssertEqual(model.heldRecoveryCheckedAt[id], clock)
+        XCTAssertFalse(model.busy.contains(.heldRecovery(id)), "the retry button is enabled again")
+
+        clock += 7
+        await model.checkHeldRecovery(id)
+        XCTAssertEqual(checks, 2, "each tap runs a new check")
+        XCTAssertEqual(model.heldRecoveryCheckedAt[id], clock, "the row changes on every tap")
+
+        answer = .confirm(proposal)
+        await model.checkHeldRecovery(id)
+        XCTAssertEqual(model.heldRecovery[id], .confirm(proposal))
+        XCTAssertNil(model.heldRecoveryCheckedAt[id])
+        XCTAssertFalse(model.lastActionFailed)
+    }
+
     func testTranscriptionConsentCacheIsScopedPerUserAndAssistant() throws {
         let suite = "VoiceCaptureSettingsStateTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

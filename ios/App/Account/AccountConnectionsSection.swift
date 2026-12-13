@@ -1,6 +1,7 @@
 import AtumChat
 import AtumDesign
 import AtumNativeAPI
+import ContactsUI
 import Observation
 import SwiftUI
 import UIKit
@@ -294,7 +295,12 @@ struct AccountConnectionsSections: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
+    /// REQ-APPLE-INTEGRATIONS-01 Wave 3: nil unless `AppleSourcesFeatureFlag` is on.
+    @Environment(\.atumAppleSources) private var appleSources
     @State private var expiryTick = Date.distantPast
+    /// The source whose switch is being turned on: its disclosure is open.
+    @State private var appleConsent: AppleSourceConsentRequest?
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var content: AccountConnectionsContent {
@@ -354,6 +360,107 @@ struct AccountConnectionsSections: View {
             ForEach(content.toolRows, id: \.self) { row in toolRow(row) }
         } header: {
             Text(words(AccountConnectionsCopy.dataAndTools))
+        }
+        if let appleSources, appleSources.isFeatureEnabled {
+            appleSection(appleSources)
+        }
+    }
+
+    // MARK: Apple on this iPhone
+
+    /// REQ-APPLE-INTEGRATIONS-01 Wave 3 (S4u): Calendar, Reminders and
+    /// Contacts on this iPhone, each off until the person turns it on. Turning
+    /// one on shows the disclosure first (and third-party AI consent before
+    /// it, when that is off); only its Allow may raise the iOS dialog, and
+    /// only while AI consent still holds (`turnOnFromSettings`).
+    private func appleSection(_ engine: AppleSourcesEngine) -> some View {
+        let state = engine.state
+        return Section {
+            ForEach(AppleSource.allCases, id: \.self) { source in
+                appleRow(source, state: state)
+            }
+        } header: {
+            Text(AppleSourcesText.text(design, .sectionTitle))
+        } footer: {
+            Text(AppleSourcesText.text(design, .sectionFooter))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .task { state.refreshAuthorization() }
+        .onChange(of: scenePhase) { _, phase in
+            // Back from iOS Settings: the grant may have changed there.
+            if phase == .active { state.refreshAuthorization() }
+        }
+        .atumSheet(item: $appleConsent) { request in
+            AppleConsentSheet(design: design, source: request.source,
+                              allow: {
+                                  appleConsent = nil
+                                  // AI consent is re-read at the OS dialog (Sol R1 P1 #2).
+                                  Task { await engine.turnOnFromSettings(request.source) }
+                              },
+                              notNow: { _ in appleConsent = nil })
+        }
+    }
+
+    private func appleRow(_ source: AppleSource, state: AppleSourcesState) -> some View {
+        let kit = design.kit
+        let row = state.state(for: source)
+        let authorization = state.authorizations[source] ?? .notDetermined
+        let title = AppleSourcesText.text(design, AppleSourcesPendingCopy.rowTitle(source))
+        return VStack(alignment: .leading, spacing: kit.space(.s2)) {
+            connectionRow(lead: AnyView(glyph(Self.appleGlyph(source))), title: title,
+                          line: AppleSourcesText.text(design, AppleSourcesPendingCopy.rowLine(source)),
+                          status: AppleSourcesText.text(design, AppleSourcesPendingCopy.state(row)),
+                          identifier: "account.settings.connections.apple.\(source.rawValue)") {
+                Toggle(title, isOn: Binding(
+                    get: { AppleSourcesSettingsPolicy.isOn(row) },
+                    set: { on in
+                        switch AppleSourcesSettingsPolicy.toggle(to: on) {
+                        case .showDisclosure: appleConsent = AppleSourceConsentRequest(source: source)
+                        case .turnOff: Task { await state.setSwitch(source, on: false) }
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .tint(atum.color(.ink, scheme: scheme))
+                .disabled(!state.isBound)
+                .accessibilityHint(AppleSourcesText.text(design, .a11ySwitchHint))
+                .accessibilityIdentifier("account.settings.connections.apple.\(source.rawValue).switch")
+            }
+            switch AppleSourcesSettingsPolicy.followUp(row, authorization: authorization, source: source) {
+            case .openSettings:
+                if authorization == .denied {
+                    appleNote(AppleSourcesText.text(design, AppleSourcesPendingCopy.osDenied(source)))
+                }
+                Button(AppleSourcesText.text(design, .actionOpenSettings)) {
+                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                    UIApplication.shared.open(url)
+                }
+                .buttonStyle(.atumSecondary)
+                .accessibilityIdentifier("account.settings.connections.apple.\(source.rawValue).openSettings")
+            case .addContacts:
+                // iOS limited access: the system control adds people to the shared set.
+                ContactAccessButton(queryString: "")
+                    .accessibilityIdentifier("account.settings.connections.apple.contacts.addContacts")
+            case .restricted:
+                appleNote(AppleSourcesText.text(design, .errorRestricted))
+            case nil:
+                EmptyView()
+            }
+        }
+    }
+
+    private func appleNote(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(atum.color(.soft, scheme: scheme))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static func appleGlyph(_ source: AppleSource) -> AtumGlyph {
+        switch source {
+        case .calendar: .clock
+        case .reminders: .checkCircle
+        case .contacts: .userCircle
         }
     }
 
@@ -573,6 +680,7 @@ struct AccountConnectionsSections: View {
                     if let status {
                         // The row's label already says it.
                         Text(status).font(.subheadline).foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
                             .accessibilityHidden(true)
                     }
                     control

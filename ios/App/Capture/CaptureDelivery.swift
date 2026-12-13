@@ -86,7 +86,43 @@ final class CaptureDelivery {
     struct HeldRecoveryRoster: Equatable, Sendable {
         var destinations: [CaptureDestination]
         var settled: Bool
+        /// Closed `key=value` tokens saying why (agents read condition, room
+        /// list provenance), for the diagnostic log only.
+        var why: String = ""
     }
+
+    /// Why a check stopped at `.checking`. Logged on every check; the
+    /// stale-data reasons let the caller refresh and look once more.
+    enum HeldRecoveryWait: String, Sendable {
+        /// Another check or confirmation for this recording is running.
+        case busy
+        /// Agents read not fresh or the room list not synced yet.
+        case rosterUnsettled = "roster_unsettled"
+        /// An unconfirmed send needs a sync observed 120 s after it.
+        case syncCheckpoint = "sync_checkpoint"
+        case reconcileFailed = "reconcile_failed"
+        case reconcileIncomplete = "reconcile_incomplete"
+        /// The journal changed while the check ran.
+        case progressChanged = "progress_changed"
+        case roomCheckFailed = "room_check_failed"
+        case transcriptionLookup = "transcription_lookup"
+        case consentChanged = "consent_changed"
+        /// An unconfirmed send with no journal room: it cannot be reconciled.
+        case sendRoomMissing = "send_room_missing"
+
+        /// Fresh roster, agents and sync data can clear it.
+        var refreshable: Bool {
+            switch self {
+            case .rosterUnsettled, .syncCheckpoint, .reconcileFailed, .reconcileIncomplete,
+                 .roomCheckFailed, .transcriptionLookup: true
+            case .busy, .progressChanged, .consentChanged, .sendRoomMissing: false
+            }
+        }
+    }
+
+    /// Brings stale inputs up to date (agents read, synced room list, a
+    /// catch-up sync checkpoint) within the caller's own time limit.
+    typealias HeldRecoveryRefresh = @MainActor (HeldRecoveryWait) async -> Void
 
     /// What the owner confirms for a `roomChanged` hold: the assistant and
     /// room it will go to, and the room it was bound to when that changed.
@@ -457,17 +493,73 @@ final class CaptureDelivery {
         delivering = true
         defer { delivering = false }
         try? evidenceStore.pruneExpired(now: now())
-        for item in try ownedItems() where Self.isRetryable(item) {
+        let items = try ownedItems()
+        deliveredInPass = []
+        logDeliveryPass(items, syncObservedAt: syncObservedAt)
+        for item in items where Self.isRetryable(item) {
             try requireCurrent()
+            let deferral = deliveryDeferral(item, syncObservedAt: syncObservedAt)
             do {
                 try await deliver(item, using: assistantOperations, syncObservedAt: syncObservedAt)
+                // Logged from what this pass did: no queue re-scan that could
+                // throw after the item was removed and abort the pass.
+                if deliveredInPass.contains(item.id) {
+                    logDeliveryItem("item_delivered", code: nil)
+                } else {
+                    logDeliveryItem("item_waiting", code: deferral ?? "deferred")
+                }
             } catch Failure.admission {
                 try requireCurrent()
+                logDeliveryItem("item_waiting", code: "admission")
             } catch {
                 try requireCurrent()
-                try recordFailure(item, error: error)
+                let token = try recordFailure(item, error: error)
+                logDeliveryItem("item_failed", code: Self.snakeCase(token))
             }
         }
+    }
+
+    /// Why `deliver` would return early without sending, for the log only.
+    private func deliveryDeferral(_ item: CaptureQueue.Item, syncObservedAt: Date?) -> String? {
+        guard let progress = try? readProgress(progressURL(item)) else { return nil }
+        if let retry = progress.nextAttemptAt, retry > now() { return "backoff" }
+        if progress.send.state == .unconfirmed, !progress.send.canReconcile(syncObservedAt: syncObservedAt) {
+            return "sync_checkpoint"
+        }
+        return nil
+    }
+
+    private var lastDeliverySummary: (text: String, at: Date)?
+    /// Recordings this delivery pass finished (`finishAssistantDelivery`).
+    private var deliveredInPass: Set<UUID> = []
+
+    /// One line per pass when anything is queued or held: counts by state and
+    /// hold reason. Repeats of the same summary are logged at most every 10 min.
+    private func logDeliveryPass(_ items: [CaptureQueue.Item], syncObservedAt: Date?) {
+        let open = items.filter { [.queued, .uploading, .sent].contains($0.state) }
+        guard !open.isEmpty else { return }
+        func count(_ predicate: (CaptureQueue.Item) -> Bool) -> String { String(min(open.filter(predicate).count, 99)) }
+        let summary = [
+            "retryable=" + count(Self.isRetryable),
+            "held_room_changed=" + count { $0.lastError == Hold.roomChanged.rawValue },
+            "held_consent=" + count { $0.lastError == Hold.transcriptionConsentRequired.rawValue },
+            "held_too_large=" + count { $0.lastError == Hold.mediaTooLarge.rawValue },
+            "sync=" + (syncObservedAt.map { Self.ageBucket(now().timeIntervalSince($0)) } ?? "none")
+        ].joined(separator: " ")
+        if let last = lastDeliverySummary, last.text == summary, now().timeIntervalSince(last.at) < 600 { return }
+        lastDeliverySummary = (summary, now())
+        LiveFlowLog.capture(.delivery, outcome: "pass_started", detail: summary)
+    }
+
+    /// Manifest tokens are camelCase; breadcrumbs keep only lower-case tokens.
+    nonisolated static func snakeCase(_ token: String) -> String {
+        token.reduce(into: "") { out, character in
+            if character.isUppercase { out += "_" + character.lowercased() } else { out.append(character) }
+        }
+    }
+
+    private func logDeliveryItem(_ outcome: String, code: String?) {
+        LiveFlowLog.capture(.delivery, outcome: outcome, code: code)
     }
 
     /// I1 runs this on foreground, enqueue, and BGProcessingTask. The same
@@ -702,6 +794,7 @@ final class CaptureDelivery {
             $0.lastError = nil
         }
         try queue.removeAfterReceipt(id: item.id, owner: item.owner)
+        deliveredInPass.insert(item.id)
         do { try FileManager.default.removeItem(at: file) }
         catch CocoaError.fileNoSuchFile {}
         lastIntakeAt = now()
@@ -719,13 +812,29 @@ final class CaptureDelivery {
     /// send found there is recorded as delivered, never sent twice).
     func checkHeldRecovery(id: UUID, roster: @MainActor () -> HeldRecoveryRoster,
                            syncObservedAt: Date?) async throws -> HeldRecoveryCheck {
+        try await checkHeldRecovery(id: id, roster: roster, syncObservedAt: { syncObservedAt }, refresh: nil)
+    }
+
+    /// As above; when the first look stops at `.checking` for stale data,
+    /// `refresh` brings it up to date and the check looks once more, so a
+    /// tap ends in a destination to confirm, a delivery, or a specific
+    /// reason. Nothing is ever sent from a check.
+    func checkHeldRecovery(id: UUID, roster: @MainActor () -> HeldRecoveryRoster,
+                           syncObservedAt: @MainActor () -> Date?,
+                           refresh: HeldRecoveryRefresh?) async throws -> HeldRecoveryCheck {
         guard let assistantOps = assistantOperations else { return .blocked(.notHeld) }
         try requireCurrent()
-        guard !recoveringHeld.contains(id) else { return .blocked(.checking) }
+        LiveFlowLog.capture(.heldCheck, outcome: "started")
+        guard !recoveringHeld.contains(id) else {
+            LiveFlowLog.capture(.heldCheck, outcome: "blocked_checking", code: HeldRecoveryWait.busy.rawValue)
+            return .blocked(.checking)
+        }
         recoveringHeld.insert(id)
         defer { recoveringHeld.remove(id) }
-        return try await evaluateHeldRecovery(id: id, using: assistantOps, roster: roster,
-                                              syncObservedAt: syncObservedAt).check
+        let evaluation = try await evaluateWithRefresh(.heldCheck, id: id, using: assistantOps, roster: roster,
+                                                       syncObservedAt: syncObservedAt, refresh: refresh)
+        LiveFlowLog.capture(.heldCheck, outcome: Self.outcomeCode(evaluation.check), code: evaluation.wait?.rawValue)
+        return evaluation.check
     }
 
     /// Releases a held `roomChanged` recording only for the destination the
@@ -735,14 +844,32 @@ final class CaptureDelivery {
     /// a later room change holds it again rather than sending elsewhere.
     func confirmHeldRecovery(_ proposal: HeldRecoveryProposal, roster: @MainActor () -> HeldRecoveryRoster,
                              syncObservedAt: Date?) async throws -> HeldRecoveryResult {
+        try await confirmHeldRecovery(proposal, roster: roster, syncObservedAt: { syncObservedAt }, refresh: nil)
+    }
+
+    func confirmHeldRecovery(_ proposal: HeldRecoveryProposal, roster: @MainActor () -> HeldRecoveryRoster,
+                             syncObservedAt: @MainActor () -> Date?,
+                             refresh: HeldRecoveryRefresh?) async throws -> HeldRecoveryResult {
         guard let assistantOps = assistantOperations else { return .blocked(.notHeld) }
         try requireCurrent()
+        LiveFlowLog.capture(.heldConfirm, outcome: "started")
         // A second tap, or a check still running for this row, never doubles up.
-        guard !recoveringHeld.contains(proposal.id) else { return .blocked(.checking) }
+        guard !recoveringHeld.contains(proposal.id) else {
+            LiveFlowLog.capture(.heldConfirm, outcome: "blocked_checking", code: HeldRecoveryWait.busy.rawValue)
+            return .blocked(.checking)
+        }
         recoveringHeld.insert(proposal.id)
         defer { recoveringHeld.remove(proposal.id) }
-        let evaluation = try await evaluateHeldRecovery(id: proposal.id, using: assistantOps, roster: roster,
-                                                        syncObservedAt: syncObservedAt)
+        let evaluation = try await evaluateWithRefresh(.heldConfirm, id: proposal.id, using: assistantOps,
+                                                       roster: roster, syncObservedAt: syncObservedAt,
+                                                       refresh: refresh)
+        let result = try releaseConfirmedHold(proposal, evaluation: evaluation, using: assistantOps)
+        LiveFlowLog.capture(.heldConfirm, outcome: Self.outcomeCode(result), code: evaluation.wait?.rawValue)
+        return result
+    }
+
+    private func releaseConfirmedHold(_ proposal: HeldRecoveryProposal, evaluation: Evaluation,
+                                      using assistantOps: AssistantDeliveryOperations) throws -> HeldRecoveryResult {
         switch evaluation.check {
         case .delivered: return .delivered
         case let .blocked(block): return .blocked(block)
@@ -773,6 +900,68 @@ final class CaptureDelivery {
         }
     }
 
+    /// One look; when it stops at `.checking` for stale data and a refresh
+    /// is available, refresh and look exactly once more.
+    private func evaluateWithRefresh(_ stage: LiveFlowLog.CaptureStage, id: UUID,
+                                     using assistantOps: AssistantDeliveryOperations,
+                                     roster: @MainActor () -> HeldRecoveryRoster,
+                                     syncObservedAt: @MainActor () -> Date?,
+                                     refresh: HeldRecoveryRefresh?) async throws -> Evaluation {
+        var evaluation = try await evaluateHeldRecovery(id: id, using: assistantOps, roster: roster(),
+                                                        syncObservedAt: syncObservedAt())
+        LiveFlowLog.capture(stage, outcome: "pass1_" + Self.outcomeCode(evaluation.check),
+                            code: evaluation.wait?.rawValue, detail: evaluation.trace)
+        guard case .blocked(.checking) = evaluation.check, let wait = evaluation.wait, wait.refreshable,
+              let refresh else { return evaluation }
+        await refresh(wait)
+        try requireCurrent()
+        evaluation = try await evaluateHeldRecovery(id: id, using: assistantOps, roster: roster(),
+                                                    syncObservedAt: syncObservedAt())
+        LiveFlowLog.capture(stage, outcome: "pass2_" + Self.outcomeCode(evaluation.check),
+                            code: evaluation.wait?.rawValue, detail: evaluation.trace)
+        return evaluation
+    }
+
+    private nonisolated static func outcomeCode(_ check: HeldRecoveryCheck) -> String {
+        switch check {
+        case .confirm: "confirm"
+        case .delivered: "delivered"
+        case let .blocked(block): "blocked_" + blockCode(block)
+        }
+    }
+
+    private nonisolated static func outcomeCode(_ result: HeldRecoveryResult) -> String {
+        switch result {
+        case .queued: "queued"
+        case .delivered: "delivered"
+        case let .blocked(block): "blocked_" + blockCode(block)
+        case let .changed(check): "changed_" + outcomeCode(check)
+        }
+    }
+
+    private nonisolated static func blockCode(_ block: HeldRecoveryBlock) -> String {
+        switch block {
+        case .checking: "checking"
+        case .assistantUnavailable: "assistant_unavailable"
+        case .ambiguous: "ambiguous"
+        case .aiConsentRequired: "ai_consent"
+        case .transcriptionConsentRequired: "transcription_consent"
+        case .notHeld: "not_held"
+        }
+    }
+
+    /// A coarse age for logs: never a timestamp.
+    nonisolated static func ageBucket(_ seconds: TimeInterval) -> String {
+        switch seconds {
+        case ..<0: "future"
+        case ..<120: "lt2m"
+        case ..<600: "lt10m"
+        case ..<3600: "lt1h"
+        case ..<86_400: "lt1d"
+        default: "gt1d"
+        }
+    }
+
     /// True while a check or confirmation for `id` is running; Delete waits for it.
     func isRecoveringHeld(_ id: UUID) -> Bool { recoveringHeld.contains(id) }
 
@@ -781,18 +970,42 @@ final class CaptureDelivery {
         let consentRevision: UInt64
     }
 
+    /// One look at a held recording. `wait` names why a `.checking` result
+    /// stopped; `trace` is the closed-token log detail for that look.
+    private struct Evaluation {
+        var check: HeldRecoveryCheck
+        var snapshot: RecoverySnapshot?
+        var wait: HeldRecoveryWait?
+        var trace: String
+    }
+
     private func evaluateHeldRecovery(id: UUID, using assistantOps: AssistantDeliveryOperations,
-                                      roster: @MainActor () -> HeldRecoveryRoster,
-                                      syncObservedAt: Date?) async throws
-        -> (check: HeldRecoveryCheck, snapshot: RecoverySnapshot?) {
+                                      roster live: HeldRecoveryRoster,
+                                      syncObservedAt: Date?) async throws -> Evaluation {
+        var trace = ["settled=" + (live.settled ? "1" : "0"),
+                     "assistants=" + String(min(live.destinations.count, 9))]
+        if !live.why.isEmpty { trace.append(live.why) }
+        trace.append("sync=" + (syncObservedAt.map { Self.ageBucket(now().timeIntervalSince($0)) } ?? "none"))
+        func result(_ check: HeldRecoveryCheck, _ snapshot: RecoverySnapshot? = nil) -> Evaluation {
+            Evaluation(check: check, snapshot: snapshot, wait: nil, trace: trace.joined(separator: " "))
+        }
+        func checking(_ wait: HeldRecoveryWait) -> Evaluation {
+            Evaluation(check: .blocked(.checking), snapshot: nil, wait: wait, trace: trace.joined(separator: " "))
+        }
+
         guard let item = try ownedItems().first(where: { $0.id == id }), Self.isRecoverableHold(item) else {
-            return (.blocked(.notHeld), nil)
+            return result(.blocked(.notHeld))
         }
         let files = try queue.files(id: item.id, owner: item.owner)
         let file = try progressURL(item)
         var progress = try readProgress(file)
         let originalRoom = progress.roomID ?? item.targetRoomID
-        let live = roster()
+        trace.append("send=" + progress.send.state.rawValue)
+        trace.append("send_attempts=" + String(progress.send.attempts))
+        if let attemptAt = progress.send.attemptAt {
+            trace.append("attempt_age=" + Self.ageBucket(now().timeIntervalSince(attemptAt)))
+        }
+        trace.append("target=" + (item.targetAssistantUserID != nil ? "pinned" : originalRoom != nil ? "room" : "primary"))
 
         func assistant(inRoom roomID: String?) -> String? {
             guard let roomID else { return nil }
@@ -801,14 +1014,15 @@ final class CaptureDelivery {
 
         // A send already on record is finished truthfully, never sent again.
         if progress.send.state == .posted {
-            guard let roomID = progress.roomID else { return (.blocked(.ambiguous), nil) }
+            guard let roomID = progress.roomID else { return result(.blocked(.ambiguous)) }
             try finishAssistantDelivery(item, progress: progress, file: file,
                                         assistantUserID: item.targetAssistantUserID ?? assistant(inRoom: roomID),
                                         roomID: roomID)
-            return (.delivered, nil)
+            return result(.delivered)
         }
         guard FileManager.default.fileExists(atPath: files.ogg.path), item.voiceMetadata != nil else {
-            return (.blocked(.ambiguous), nil)
+            trace.append("audio=missing")
+            return result(.blocked(.ambiguous))
         }
 
         let intended: String
@@ -816,54 +1030,71 @@ final class CaptureDelivery {
             intended = target
         } else if let originalRoom {
             guard let found = assistant(inRoom: originalRoom) else {
-                return (.blocked(live.settled ? .ambiguous : .checking), nil)
+                trace.append("journal_room=unresolved")
+                return live.settled ? result(.blocked(.ambiguous)) : checking(.rosterUnsettled)
             }
             intended = found
         } else {
             guard let primary = live.destinations.first(where: \.isPrimary) ?? live.destinations.first else {
-                return (.blocked(live.settled ? .assistantUnavailable : .checking), nil)
+                return live.settled ? result(.blocked(.assistantUnavailable)) : checking(.rosterUnsettled)
             }
             intended = primary.assistantUserID
         }
         guard let destination = live.destinations.first(where: { $0.assistantUserID == intended }) else {
-            return (.blocked(live.settled ? .assistantUnavailable : .checking), nil)
+            trace.append("assistant=absent")
+            return live.settled ? result(.blocked(.assistantUnavailable)) : checking(.rosterUnsettled)
         }
         let previousRoomID = originalRoom.flatMap { $0 == destination.roomID ? nil : $0 }
+        trace.append("room_changed=" + (previousRoomID != nil ? "1" : "0"))
 
         // The original room is the only place an earlier attempt could have landed.
         if previousRoomID != nil || progress.send.state == .unconfirmed {
             if progress.send.state == .unconfirmed {
-                guard let room = progress.roomID, progress.send.canReconcile(syncObservedAt: syncObservedAt) else {
-                    return (.blocked(.checking), nil)
+                guard let room = progress.roomID else {
+                    trace.append("send_room=missing")
+                    return checking(.sendRoomMissing)
                 }
-                let result: CaptureReconcile.Result
-                do { result = try await assistantOps.reconcile(room, .capture(item.id), progress.boundary) }
-                catch { try requireCurrent(); return (.blocked(.checking), nil) }
+                guard progress.send.canReconcile(syncObservedAt: syncObservedAt) else {
+                    return checking(.syncCheckpoint)
+                }
+                let reconciled: CaptureReconcile.Result
+                do { reconciled = try await assistantOps.reconcile(room, .capture(item.id), progress.boundary) }
+                catch {
+                    try requireCurrent()
+                    trace.append("reconcile=error")
+                    return checking(.reconcileFailed)
+                }
                 try requireCurrent()
-                guard try readProgress(file) == progress else { return (.blocked(.checking), nil) }
-                try progress.send.reconcile(result)
+                trace.append("reconcile=" + Self.reconcileCode(reconciled))
+                guard try readProgress(file) == progress else { return checking(.progressChanged) }
+                try progress.send.reconcile(reconciled)
                 progress.acknowledge(.historyCheck, at: now())
                 try CaptureProtectedFiles.write(progress, at: file)
                 if progress.send.state == .posted {
                     try finishAssistantDelivery(item, progress: progress, file: file,
                                                 assistantUserID: item.targetAssistantUserID ?? assistant(inRoom: room),
                                                 roomID: room)
-                    return (.delivered, nil)
+                    return result(.delivered)
                 }
                 guard progress.send.state == .pending else {
-                    return (.blocked(result == .incomplete ? .checking : .ambiguous), nil)
+                    return reconciled == .incomplete ? checking(.reconcileIncomplete) : result(.blocked(.ambiguous))
                 }
             } else if progress.send.attempts > 0 {
                 // An earlier attempt was found absent once; check its room again before binding another.
-                guard let room = progress.roomID else { return (.blocked(.ambiguous), nil) }
-                let result: CaptureReconcile.Result
-                do { result = try await assistantOps.reconcile(room, .capture(item.id), progress.boundary) }
-                catch { try requireCurrent(); return (.blocked(.checking), nil) }
+                guard let room = progress.roomID else { return result(.blocked(.ambiguous)) }
+                let reconciled: CaptureReconcile.Result
+                do { reconciled = try await assistantOps.reconcile(room, .capture(item.id), progress.boundary) }
+                catch {
+                    try requireCurrent()
+                    trace.append("reconcile=error")
+                    return checking(.reconcileFailed)
+                }
                 try requireCurrent()
-                switch result {
+                trace.append("reconcile=" + Self.reconcileCode(reconciled))
+                switch reconciled {
                 case .absent: break
-                case .incomplete: return (.blocked(.checking), nil)
-                case .found: return (.blocked(.ambiguous), nil)
+                case .incomplete: return checking(.reconcileIncomplete)
+                case .found: return result(.blocked(.ambiguous))
                 }
             }
         }
@@ -871,30 +1102,38 @@ final class CaptureDelivery {
         // Fresh proofs for the destination the owner will see: joined room and both consents.
         let consentRevision = assistantOps.consentRevision()
         do { _ = try await assistantOps.verifyAssistantRoom(destination) }
-        catch { try requireCurrent(); return (.blocked(.checking), nil) }
+        catch { try requireCurrent(); return checking(.roomCheckFailed) }
         try requireCurrent()
         guard await assistantOps.admitsAIConsent(destination.roomID) else {
             try requireCurrent()
-            return (.blocked(.aiConsentRequired), nil)
+            return result(.blocked(.aiConsentRequired))
         }
         try requireCurrent()
         let decision: VoiceNoteTranscription.Decision
         do { decision = try await assistantOps.checkTranscriptionConsent(destination) }
-        catch { try requireCurrent(); return (.blocked(.checking), nil) }
+        catch { try requireCurrent(); return checking(.transcriptionLookup) }
         try requireCurrent()
         switch decision {
         case .allowed: break
-        case .required: return (.blocked(.transcriptionConsentRequired), nil)
-        case .unavailable: return (.blocked(.checking), nil)
+        case .required: return result(.blocked(.transcriptionConsentRequired))
+        case .unavailable: return checking(.transcriptionLookup)
         }
-        guard assistantOps.consentRevision() == consentRevision,
-              let current = try ownedItems().first(where: { $0.id == id }),
+        guard assistantOps.consentRevision() == consentRevision else { return checking(.consentChanged) }
+        guard let current = try ownedItems().first(where: { $0.id == id }),
               Self.isRecoverableHold(current), current.attempts == item.attempts else {
-            return (.blocked(.checking), nil)
+            return checking(.progressChanged)
         }
         let proposal = HeldRecoveryProposal(id: item.id, destination: destination, previousRoomID: previousRoomID,
                                             attempts: item.attempts)
-        return (.confirm(proposal), RecoverySnapshot(progress: progress, consentRevision: consentRevision))
+        return result(.confirm(proposal), RecoverySnapshot(progress: progress, consentRevision: consentRevision))
+    }
+
+    private nonisolated static func reconcileCode(_ result: CaptureReconcile.Result) -> String {
+        switch result {
+        case .found: "found"
+        case .absent: "absent"
+        case .incomplete: "incomplete"
+        }
     }
 
     private nonisolated static func isRecoverableHold(_ item: CaptureQueue.Item) -> Bool {
@@ -1051,7 +1290,9 @@ final class CaptureDelivery {
         [.queued, .uploading, .sent].contains(item.state) && item.lastError.flatMap(Hold.init(rawValue:)) == nil
     }
 
-    private func recordFailure(_ item: CaptureQueue.Item, error: any Error) throws {
+    /// Returns the token recorded on the manifest.
+    @discardableResult
+    private func recordFailure(_ item: CaptureQueue.Item, error: any Error) throws -> String {
         let hold: Hold?
         switch error {
         case Failure.mediaTooLarge: hold = .mediaTooLarge
@@ -1067,12 +1308,13 @@ final class CaptureDelivery {
             $0.lastError = token
         }
         // The manifest is the durable hold. A stale journal date cannot make it eligible.
-        if hold != nil || current.state == .intakeAccepted { return }
+        if hold != nil || current.state == .intakeAccepted { return token }
         let delays: [TimeInterval] = [5, 30, 120, 600]
         let file = try progressURL(item)
         var progress = try readProgress(file)
         progress.nextAttemptAt = current.attempts <= delays.count ? now().addingTimeInterval(delays[current.attempts - 1]) : nil
         try CaptureProtectedFiles.write(progress, at: file)
+        return token
     }
 
     private func progressURL(_ item: CaptureQueue.Item) throws -> URL {

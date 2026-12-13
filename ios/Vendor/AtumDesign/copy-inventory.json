@@ -134,7 +134,8 @@
     {
       "source": "apps/desktop/src/matrix/app-bots/panel-copy.ts",
       "tables": [
-        "panelCopy"
+        "panelCopy",
+        "manageCopy"
       ]
     },
     {
@@ -183,6 +184,18 @@
       "source": "apps/desktop/src/matrix/check-ins-copy.ts",
       "tables": [
         "matrixCheckInsCopy"
+      ]
+    },
+    {
+      "source": "apps/desktop/src/matrix/company-people-roles/copy.ts",
+      "tables": [
+        "copies"
+      ]
+    },
+    {
+      "source": "apps/desktop/src/matrix/contacts/copy.ts",
+      "tables": [
+        "copies"
       ]
     },
     {

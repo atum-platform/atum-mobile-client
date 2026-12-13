@@ -93,3 +93,22 @@
 | `python3 -m unittest tests.test_copy_keys_in_pin tests.test_design_lint tests.test_app_review_hygiene` | 36 passed |
 | `git diff --check` | Clean |
 | App build, AppTests | Not run here (coordinator). New: `CaptureHeldRecoveryTests` (11 tests) in `CaptureDeliveryTests.swift`; two model tests in `VoiceCaptureSettingsStateTests.swift` |
+
+## 1.0.19 addendum (2026-12-12): Check and send resolves stale inputs
+
+On 1.0.18 every check of the owner's three holds returned `checking` and the row never changed. Two causes:
+
+- An auth herd: an expired combined bearer was reported as `grant_storage_unavailable`. It failed the agents
+  read, and nothing read agents again afterwards.
+- The check never refreshed its own inputs.
+
+What changed:
+
+- Each `.checking` result now carries a `HeldRecoveryWait` reason.
+- For refreshable reasons, the check and confirm paths call an injected refresh once: an agents re-read,
+  then a wait for the synced room list, then a catch-up sync checkpoint, bounded to 12 s in total. They then
+  evaluate once more.
+- A row that is still blocked shows "Last checked at {time}".
+- Confirm keeps every earlier gate and still never retargets without a new confirmation.
+
+Details: `docs/session-log/2026-12-12-held-recovery-check.md`.

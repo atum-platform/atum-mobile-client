@@ -23,10 +23,19 @@ import Foundation
     private var current: Current?
     private var contacts: Contacts?
     private var ownAnswered: Set<String> = []
+    /// Moves on every adopted own answer and when an own claim or rename
+    /// starts or ends, so a read that overlapped a change cannot publish over
+    /// the handle the person has just changed.
+    private var ownRevision: UInt64 = 0
+    /// Own claims or renames sent and not yet answered. While one is out, a
+    /// background read could land on either side of it, so none publishes.
+    private var ownWrites = 0
     private var ownTask: Task<Void, Never>?
+    private var ownTaskID: UInt64 = 0
     private var contactsTask: Task<Void, Never>?
     private var queued: [String] = []
     private var inFlight: Set<String> = []
+    private var invalidatedInFlight: Set<String> = []
     private var misses: [String: Date] = [:]
     private var revision: Int64?
     private var legacy = false
@@ -47,6 +56,7 @@ import Foundation
     public func bind(owner: String?) {
         guard self.owner != owner else { return }
         stopRequests()
+        ownWrites = 0
         current = nil
         contacts = nil
         self.owner = owner
@@ -72,24 +82,29 @@ import Foundation
 
     private func stopRequests() {
         generation &+= 1
+        ownTaskID &+= 1
         ownTask?.cancel(); ownTask = nil
         contactsTask?.cancel(); contactsTask = nil
-        queued = []; inFlight = []; misses = [:]; revision = nil
+        queued = []; inFlight = []; invalidatedInFlight = []; misses = [:]; revision = nil
         legacy = false; sentAt = []; failures = 0; waitUntil = .distantPast
     }
 
     /// Successful current reads (including null) are reused per account for this store's lifetime.
     /// Concurrent consumers join one read. An unanswered read is eligible next time.
     public func loadOwnHandle() async {
-        guard let owner, !ownAnswered.contains(owner), let current else { return }
+        guard let owner, !ownAnswered.contains(owner), ownWrites == 0, let current else { return }
         if let ownTask { await ownTask.value; return }
         let epoch = generation
+        let revision = ownRevision
+        ownTaskID &+= 1
+        let taskID = ownTaskID
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { if self.generation == epoch { self.ownTask = nil } }
+            defer { if self.ownTaskID == taskID { self.ownTask = nil } }
             do {
                 let result = try await current()
-                guard self.generation == epoch, !Task.isCancelled, let owner = self.owner else { return }
+                guard self.generation == epoch, self.ownRevision == revision, self.ownWrites == 0,
+                      !Task.isCancelled, let owner = self.owner else { return }
                 self.ownAnswered.insert(owner)
                 switch result {
                 case let .assigned(handle, _): self.remember(userID: owner, handle: handle.rawValue)
@@ -101,9 +116,74 @@ import Foundation
         await task.value
     }
 
+    /// The person's own directory answer from Settings (a fresh `current`, or
+    /// a claim/rename the platform just confirmed), for `owner` only: an
+    /// answer for an account this store no longer binds is dropped. It wins
+    /// over any own read still in flight. A rename's old handle simply stops
+    /// being this person's here; nothing redirects it.
+    public func adoptOwnHandle(_ handle: NativeHandle?, for owner: String) {
+        guard self.owner == owner else { return }
+        ownRevision &+= 1
+        ownAnswered.insert(owner)
+        if let handle {
+            remember(userID: owner, handle: handle.rawValue, exact: true)
+        } else if entries.removeValue(forKey: owner) != nil {
+            publish()
+        }
+    }
+
+    /// An own claim or rename is about to be sent for `owner`. Until
+    /// `ownChangeEnded`, no background own read publishes, and any read
+    /// already in flight is retired: it may have been answered on either side
+    /// of the change. Settings orders its own reads and changes itself and
+    /// adopts their answers with `adoptOwnHandle`.
+    public func ownChangeStarted(for owner: String) {
+        guard self.owner == owner else { return }
+        ownWrites += 1
+        ownRevision &+= 1
+    }
+
+    /// The change `ownChangeStarted` announced has an answer, or none will
+    /// come. A read that overlapped it is still retired.
+    public func ownChangeEnded(for owner: String) {
+        guard self.owner == owner, ownWrites > 0 else { return }
+        ownWrites -= 1
+        ownRevision &+= 1
+    }
+
     /// Only directory-proven search/current/lookup answers belong here.
     public func remember(userID: String, handle: String) {
         remember(userID: userID, handle: handle, exact: true)
+    }
+
+    /// Explicitly evicts cached directory evidence (including `exact` entries)
+    /// and any cached miss for `userID`, so a confirmed rename, revocation or
+    /// manual refresh can drop stale state and re-query immediately.
+    public func invalidate(userID: String) {
+        invalidate(userIDs: CollectionOfOne(userID))
+    }
+
+    /// Explicitly evicts cached directory evidence and misses for every user in `userIDs`.
+    public func invalidate(userIDs: some Sequence<String>) {
+        var removedEntry = false
+        for userID in userIDs {
+            if entries.removeValue(forKey: userID) != nil {
+                removedEntry = true
+            }
+            misses.removeValue(forKey: userID)
+            if inFlight.contains(userID) {
+                invalidatedInFlight.insert(userID)
+            }
+            if let owner, userID == owner {
+                ownAnswered.remove(owner)
+                ownRevision &+= 1
+                ownTaskID &+= 1
+                ownTask?.cancel(); ownTask = nil
+            }
+        }
+        if removedEntry {
+            publish()
+        }
     }
 
     private func remember(userID: String, handle: String, exact: Bool) {
@@ -135,7 +215,7 @@ import Foundation
         for user in userIDs {
             guard user != owner, AliasContactsRequest.accepts(user),
                   user.split(separator: ":", maxSplits: 1).last == server,
-                  !queued.contains(user), !inFlight.contains(user),
+                  !queued.contains(user), (!inFlight.contains(user) || invalidatedInFlight.contains(user)),
                   entries[user].map({ date.timeIntervalSince($0.at) >= Self.refreshInterval }) ?? true,
                   misses[user].map({ date.timeIntervalSince($0) >= Self.nullMemory }) ?? true else { continue }
             queued.append(user)
@@ -191,6 +271,7 @@ import Foundation
             if revision != (result.revision ?? 0) { revision = result.revision ?? 0; misses = [:] }
             for contact in result.contacts {
                 let user = contact.matrixUser.rawValue
+                guard !invalidatedInFlight.contains(user) else { continue }
                 if let handle = contact.handle {
                     remember(userID: user, handle: handle.rawValue, exact: false)
                 } else {
@@ -201,7 +282,8 @@ import Foundation
         } catch {
             guard generation == epoch, !Task.isCancelled else { return }
             // Errors are never negative evidence; preserve the cache and retry later.
-            queued = batch + queued
+            let retry = batch.filter { !queued.contains($0) }
+            queued = retry + queued
             failures += 1
             let wait: TimeInterval
             switch AgentAliasRefusal.from(error) {
@@ -213,6 +295,7 @@ import Foundation
         }
         guard generation == epoch else { return }
         inFlight = []
+        invalidatedInFlight = []
         schedule(after: 0.25)
     }
 }

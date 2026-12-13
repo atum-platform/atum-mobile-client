@@ -25,6 +25,43 @@ FACE_ID_PENDING = {
     "zh-Hant": "Atum 使用 Face ID，確保只有你能核准助理請求執行的操作。",
 }
 
+# REQ-APPLE-INTEGRATIONS-01 Wave 3 (S4u): PENDING-COPY. Neon's locked C0
+# section A purpose strings (2026-12-13), mirrored in
+# AppleSourcesPendingCopy.purposeStrings. Each export key wins once the export
+# carries it; until then the five locales below are projected.
+APPLE_PENDING = {
+    "NSCalendarsFullAccessUsageDescription": (
+        "src.matrix.mobile-copy.mobilePhoneCopy.calendarsFullAccessUsage",
+        {
+            "en": "Atum lets your assistant check your calendar and add events only when you ask from this iPhone.",
+            "ja": "この iPhone から頼んだときだけ、Atum のアシスタントがカレンダーを確認し、予定を追加できるようにします。",
+            "vi": "Atum cho phép trợ lý xem lịch và thêm sự kiện chỉ khi bạn nhờ từ iPhone này.",
+            "zh": "仅当你在这台 iPhone 上提问时，Atum 才允许助手查看你的日历并添加日程。",
+            "zh-Hant": "僅當你在這台 iPhone 上提問時，Atum 才允許助理查看你的行事曆並新增活動。",
+        },
+    ),
+    "NSRemindersFullAccessUsageDescription": (
+        "src.matrix.mobile-copy.mobilePhoneCopy.remindersFullAccessUsage",
+        {
+            "en": "Atum lets your assistant check, add, and complete reminders only when you ask from this iPhone.",
+            "ja": "この iPhone から頼んだときだけ、Atum のアシスタントがリマインダーを確認・追加・完了できるようにします。",
+            "vi": "Atum cho phép trợ lý xem, thêm và đánh dấu xong lời nhắc chỉ khi bạn nhờ từ iPhone này.",
+            "zh": "仅当你在这台 iPhone 上提问时，Atum 才允许助手查看、添加和完成提醒事项。",
+            "zh-Hant": "僅當你在這台 iPhone 上提問時，Atum 才允許助理查看、新增和完成提醒事項。",
+        },
+    ),
+    "NSContactsUsageDescription": (
+        "src.matrix.mobile-copy.mobilePhoneCopy.contactsUsage",
+        {
+            "en": "Atum lets your assistant look up a person’s phone number or email in your contacts only when you ask from this iPhone.",
+            "ja": "この iPhone から頼んだときだけ、Atum のアシスタントが連絡先から相手の電話番号やメールアドレスを探せるようにします。",
+            "vi": "Atum cho phép trợ lý tìm số điện thoại hoặc email của một người trong Danh bạ chỉ khi bạn nhờ từ iPhone này.",
+            "zh": "仅当你在这台 iPhone 上提问时，Atum 才允许助手在通讯录中查找对方的电话号码或电子邮件。",
+            "zh-Hant": "僅當你在這台 iPhone 上提問時，Atum 才允許助理在聯絡人中查找對方的電話號碼或電子郵件。",
+        },
+    ),
+}
+
 
 def pending_entry(values: dict) -> dict:
     return {"localizations": {locale: {"stringUnit": {"state": "translated", "value": value}}
@@ -37,6 +74,8 @@ def projected_catalog(source: dict) -> dict:
         "NSMicrophoneUsageDescription": source["strings"][MICROPHONE_COPY_KEY],
     }
     strings["NSFaceIDUsageDescription"] = source["strings"].get(FACE_ID_COPY_KEY) or pending_entry(FACE_ID_PENDING)
+    for plist_key, (copy_key, pending) in APPLE_PENDING.items():
+        strings[plist_key] = source["strings"].get(copy_key) or pending_entry(pending)
     return {
         "sourceLanguage": source["sourceLanguage"],
         "strings": strings,

@@ -20,7 +20,7 @@ settings:
   base:
     SWIFT_VERSION: '6.0'
     DEVELOPMENT_TEAM: 7D5FC62RXD
-    MARKETING_VERSION: 1.0.18
+    MARKETING_VERSION: 1.0.20
     CURRENT_PROJECT_VERSION: 1
 targets:
   AtumMobile:
@@ -42,11 +42,18 @@ targets:
         NSPhotoLibraryAddUsageDescription: Atum lưu ảnh bạn chọn vào Thư viện ảnh.
         # Voice recording. InfoPlist.xcstrings projects the five exported
         # locales. Keep the base value in sync with the Vietnamese export.
-        NSMicrophoneUsageDescription: Atum dùng micrô để chuyển giọng nói của bạn thành chữ và để ghi âm tin nhắn thoại.
+        NSMicrophoneUsageDescription: Atum sử dụng micro của bạn để ghi lại ghi chú thoại và thu âm giọng nói.
         # Phone approvals (slice 2b): Face ID confirms an enrolment and, later,
         # each approval. Base-language (vi) text; InfoPlist.xcstrings carries
         # every locale (PENDING-COPY until the export has it).
         NSFaceIDUsageDescription: Atum dùng Face ID để chỉ bạn mới có thể cho phép những việc trợ lý xin làm.
+        # REQ-APPLE-INTEGRATIONS-01 Wave 3: Calendar, Reminders and Contacts on
+        # this iPhone, asked only when the person turns a source on. Base (vi)
+        # text of Neon's locked C0 section A; InfoPlist.xcstrings carries every
+        # locale (PENDING-COPY until the export has the keys).
+        NSCalendarsFullAccessUsageDescription: Atum cho phép trợ lý xem lịch và thêm sự kiện chỉ khi bạn nhờ từ iPhone này.
+        NSRemindersFullAccessUsageDescription: Atum cho phép trợ lý xem, thêm và đánh dấu xong lời nhắc chỉ khi bạn nhờ từ iPhone này.
+        NSContactsUsageDescription: Atum cho phép trợ lý tìm số điện thoại hoặc email của một người trong Danh bạ chỉ khi bạn nhờ từ iPhone này.
         UILaunchScreen:
           UIColorName: ground
         # Communication notifications (sender/group face as the big image):

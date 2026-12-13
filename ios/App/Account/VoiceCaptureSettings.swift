@@ -525,6 +525,10 @@ final class VoiceCaptureSettingsModel {
     private(set) var lastActionFailed = false
     /// Recovery prompts on `roomChanged` rows, until sent, dismissed, or no longer held.
     private(set) var heldRecovery: [UUID: HeldRecoveryPrompt] = [:]
+    /// When a check or confirmation of a row last ended without sending: the
+    /// row shows it, so every tap visibly lands even when the answer repeats.
+    private(set) var heldRecoveryCheckedAt: [UUID: Date] = [:]
+    @ObservationIgnored var now: @MainActor () -> Date = Date.init
 
     /// Captures whose Stop was pressed here: their outcome stays on the page.
     @ObservationIgnored private var stoppedHere: Set<UUID> = []
@@ -572,6 +576,9 @@ final class VoiceCaptureSettingsModel {
         heldRecovery = heldRecovery.filter { id, _ in
             next.held.contains { $0.id == id && $0.reason == .roomChanged }
         }
+        heldRecoveryCheckedAt = heldRecoveryCheckedAt.filter { id, _ in
+            next.held.contains { $0.id == id && $0.reason == .roomChanged }
+        }
     }
 
     func allowMicrophone() async {
@@ -611,9 +618,14 @@ final class VoiceCaptureSettingsModel {
         await run(.heldRecovery(id)) {
             self.heldRecovery[id] = nil
             switch try await self.operations.checkHeldRecovery(id) {
-            case let .confirm(proposal): self.heldRecovery[id] = .confirm(proposal)
-            case let .blocked(block): self.heldRecovery[id] = .blocked(block)
-            case .delivered: break
+            case let .confirm(proposal):
+                self.heldRecovery[id] = .confirm(proposal)
+                self.heldRecoveryCheckedAt[id] = nil
+            case let .blocked(block):
+                self.heldRecovery[id] = .blocked(block)
+                self.heldRecoveryCheckedAt[id] = self.now()
+            case .delivered:
+                self.heldRecoveryCheckedAt[id] = nil
             }
         }
     }
@@ -627,11 +639,14 @@ final class VoiceCaptureSettingsModel {
         await run(.heldRecovery(id)) {
             self.heldRecovery[id] = nil
             switch try await self.operations.confirmHeldRecovery(proposal) {
-            case .queued, .delivered: break
-            case let .blocked(block): self.heldRecovery[id] = .blocked(block)
-            case let .changed(.confirm(fresh)): self.heldRecovery[id] = .confirm(fresh)
-            case let .changed(.blocked(block)): self.heldRecovery[id] = .blocked(block)
-            case .changed(.delivered): break
+            case .queued, .delivered, .changed(.delivered):
+                self.heldRecoveryCheckedAt[id] = nil
+            case let .blocked(block), let .changed(.blocked(block)):
+                self.heldRecovery[id] = .blocked(block)
+                self.heldRecoveryCheckedAt[id] = self.now()
+            case let .changed(.confirm(fresh)):
+                self.heldRecovery[id] = .confirm(fresh)
+                self.heldRecoveryCheckedAt[id] = nil
             }
         }
     }
@@ -1347,6 +1362,11 @@ struct VoiceCaptureSettingsPage: View {
         .accessibilityIdentifier("capture.recording")
     }
 
+    /// Hours, minutes and seconds, so two taps a few seconds apart differ.
+    static func clockTime(_ date: Date, locale: String) -> String {
+        date.formatted(Date.FormatStyle(date: .omitted, time: .standard).locale(Locale(identifier: locale)))
+    }
+
     static func timestamp(_ date: Date, locale: String) -> String {
         date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(Locale(identifier: locale)))
     }
@@ -1435,6 +1455,13 @@ struct VoiceCaptureSettingsPage: View {
                         .foregroundStyle(atum.color(.soft, scheme: scheme))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("capture.held.recovery.blocked")
+                    if let checkedAt = model.heldRecoveryCheckedAt[recording.id] {
+                        Text(copy.recoveryLastChecked(Self.clockTime(checkedAt, locale: design.locale)))
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("capture.held.recovery.checkedAt")
+                    }
                 }
             }
             .padding(.top, kit.space(.s1))
