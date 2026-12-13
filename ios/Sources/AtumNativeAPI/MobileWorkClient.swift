@@ -491,7 +491,8 @@ private final class MobileWorkDoorBoundedOperation: NSObject, URLSessionDataDele
             return session.dataTask(with: request)
         }
         guard let task else {
-            continuation.resume(throwing: MobileWorkClientFailure.cancelled)
+            // Cancelled before any URLSessionTask was created: definitively unsent.
+            continuation.resume(throwing: NativeDispatchBlocked())
             return
         }
         task.resume()
