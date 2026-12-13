@@ -654,6 +654,7 @@ public final class DriveFeatureModel {
             let serverNames = Set(livePage.items.map(\.name))
             let finalName = try await resolveCreateOnlyName(
                 base: validatedBase,
+                nonDeduplicatedName: kind.normalizedFileName(from: validatedBase),
                 fileExtension: kind.fileExtension,
                 existingNames: serverNames,
                 pageIsTruncated: livePage.isTruncated,
@@ -1320,6 +1321,7 @@ public final class DriveFeatureModel {
                 let combined = serverNames.union(pendingUploadNames(in: snapshot.parentID, excluding: id))
                 let resolved = try await resolveCreateOnlyName(
                     base: activeFileName,
+                    nonDeduplicatedName: activeFileName,
                     fileExtension: nil,
                     existingNames: combined,
                     pageIsTruncated: preflightPage.isTruncated,
@@ -1352,10 +1354,24 @@ public final class DriveFeatureModel {
                 onCreatedLocation: { [weak self] location in
                     guard let self, token == self.generation,
                           DrivePathValidation.isVerifiedTUSTransferURL(location, matchingOrigin: allowedOrigin),
-                          let idx = self.uploads.firstIndex(where: { $0.id == id }) else { return }
+                          let idx = self.uploads.firstIndex(where: { $0.id == id }) else {
+                        throw DriveWriteFailure.cancelled
+                    }
+                    let priorLocation = self.uploads[idx].resumeLocation
+                    let priorHandle = self.verifiedTransferHandles[id]
                     self.verifiedTransferHandles[id] = location
                     self.uploads[idx].resumeLocation = location
-                    try? targetStore?.save(self.uploads)
+                    do {
+                        try targetStore?.save(self.uploads)
+                    } catch {
+                        self.uploads[idx].resumeLocation = priorLocation
+                        if let priorHandle {
+                            self.verifiedTransferHandles[id] = priorHandle
+                        } else {
+                            self.verifiedTransferHandles.removeValue(forKey: id)
+                        }
+                        throw error
+                    }
                 },
                 onProvisionalFileID: { [weak self] fileID in
                     guard let self, token == self.generation, !fileID.isEmpty,
@@ -1377,7 +1393,7 @@ public final class DriveFeatureModel {
                             self.uploads[idx].hasSentBytes = true
                         }
                         if transitionedToSent {
-                            try? targetStore?.save(self.uploads)
+                            try? self.uploadStore?.save(self.uploads)
                         }
                     }
                 },
@@ -1690,6 +1706,7 @@ public final class DriveFeatureModel {
 
     private func resolveCreateOnlyName(
         base: String,
+        nonDeduplicatedName: String,
         fileExtension: String?,
         existingNames: Set<String>,
         pageIsTruncated: Bool,
@@ -1710,12 +1727,7 @@ public final class DriveFeatureModel {
                 )
             )
         } else {
-            let normalized = DrivePathValidation.uniqueFileName(
-                base: base,
-                fileExtension: fileExtension,
-                existingNames: []
-            )
-            candidate = try DrivePathValidation.validateSegment(normalized)
+            candidate = try DrivePathValidation.validateSegment(nonDeduplicatedName)
             if Self.canonicalNameSet(occupiedNames).contains(Self.canonicalName(candidate)) {
                 throw DriveWriteFailure.alreadyExists
             }

@@ -44,7 +44,7 @@ public extension DriveReading {
         contentType: String,
         resumeLocation: URL?,
         previousBytesSent: Int64,
-        onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
         onProvisionalFileID: @escaping @MainActor (String) -> Void,
         progress: @escaping @Sendable (Int64, Int64) -> Void,
         isCurrent: @escaping NativeDispatchGate
@@ -121,7 +121,7 @@ public extension DriveWriting {
         fileName: String,
         contentType: String,
         resumeLocation: URL?,
-        onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> DriveUploadReceipt {
         try await uploadFile(
@@ -147,7 +147,7 @@ public extension DriveWriting {
         contentType: String,
         resumeLocation: URL?,
         previousBytesSent: Int64,
-        onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> DriveUploadReceipt {
         try await uploadFile(
@@ -173,7 +173,7 @@ public extension DriveWriting {
         contentType: String,
         resumeLocation: URL?,
         previousBytesSent: Int64,
-        onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
         progress: @escaping @Sendable (Int64, Int64) -> Void,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveUploadReceipt {
@@ -717,7 +717,7 @@ public extension DriveWriting {
         contentType: String,
         resumeLocation: URL?,
         previousBytesSent: Int64,
-        onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
         onProvisionalFileID: @escaping @MainActor (String) -> Void,
         progress: @escaping @Sendable (Int64, Int64) -> Void,
         isCurrent: @escaping NativeDispatchGate
@@ -837,6 +837,12 @@ public extension DriveWriting {
             }
 
             if (200...299).contains(response.status) {
+                // Capture OC-FileId before checking Upload-Offset so even a
+                // malformed 2xx response never discards a server-issued file ID.
+                if let fileID = Self.nonEmptyHeader("oc-fileid", in: response.headers) {
+                    provisionalFileID = fileID
+                    onProvisionalFileID(fileID)
+                }
                 let expected = patchOffset + Int64(chunk.count)
                 guard let rawOffset = Self.header("upload-offset", in: response.headers),
                       let acknowledged = Int64(rawOffset),
@@ -847,10 +853,6 @@ public extension DriveWriting {
                 conflictRetries = 0
                 if let etag = Self.nonEmptyHeader("etag", in: response.headers) {
                     finalETag = etag
-                }
-                if let fileID = Self.nonEmptyHeader("oc-fileid", in: response.headers) {
-                    provisionalFileID = fileID
-                    onProvisionalFileID(fileID)
                 }
                 progress(offset, totalBytes)
             } else if response.status == 409, conflictRetries < 2 {
@@ -901,7 +903,7 @@ public extension DriveWriting {
         parentPath: [String],
         fileName: String,
         totalBytes: Int64,
-        onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> (
         location: URL?,
@@ -939,8 +941,16 @@ public extension DriveWriting {
               allowedTUSTransferURL(resolved) else {
             throw DriveWriteFailure.redirectRefused
         }
-        if isCurrent() {
-            onCreatedLocation(resolved)
+        guard isCurrent() else {
+            throw DriveWriteFailure.cancelled
+        }
+        do {
+            try onCreatedLocation(resolved)
+        } catch {
+            // If persisting the transfer handle fails, abort before sending
+            // any PATCH bytes and best-effort cancel the unused server session.
+            await cancelUpload(location: resolved, isCurrent: isCurrent)
+            throw error
         }
         return (resolved, 0, etag, provisionalFileID, totalBytes == 0)
     }

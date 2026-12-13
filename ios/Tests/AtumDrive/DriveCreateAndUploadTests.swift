@@ -675,7 +675,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
             XCTAssertEqual(contentType, "application/pdf")
             XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
             let loc = URL(string: "https://drive.atum.test/data/upload-1")!
-            onCreated(loc)
+            try onCreated(loc)
             progress(6, 12)
             seenBytesSent.append(6)
             progress(12, 12)
@@ -740,7 +740,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
         reader.uploadHandler = { driveID, parentPath, _, fileName, contentType, resumeLocation, _, onCreated, progress, _ in
             attempt += 1
             if attempt == 1 {
-                onCreated(savedLocation)
+                try onCreated(savedLocation)
                 progress(4, 10)
                 throw DriveWriteFailure.serviceUnavailable(retryAfter: 5)
             }
@@ -794,7 +794,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
         let startedGate = UploadGate()
 
         reader.uploadHandler = { _, _, _, _, _, _, _, onCreated, _, _ in
-            onCreated(activeLocation)
+            try onCreated(activeLocation)
             await startedGate.signalAndWaitUntilCancelled()
             throw DriveWriteFailure.cancelled
         }
@@ -830,7 +830,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
         )
         let savedLoc = URL(string: "https://drive.atum.test/data/relaunch-1")!
         failingReader.uploadHandler = { _, _, _, _, _, _, _, onCreated, _, _ in
-            onCreated(savedLoc)
+            try onCreated(savedLoc)
             throw DriveWriteFailure.offline
         }
 
@@ -878,7 +878,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
         var wasCancelled = false
 
         reader.uploadHandler = { _, _, _, _, _, _, _, onCreated, _, _ in
-            onCreated(URL(string: "https://drive.atum.test/data/upload-withdraw")!)
+            try onCreated(URL(string: "https://drive.atum.test/data/upload-withdraw")!)
             await gate.signalAndWaitUntilCancelled()
             wasCancelled = true
             await gate.markCancelled()
@@ -1060,7 +1060,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
         )
         let gate = UploadGate()
         reader.uploadHandler = { _, _, _, _, _, _, _, onCreated, _, _ in
-            onCreated(davItemURL)
+            try? onCreated(davItemURL)
             await gate.signalAndWaitUntilCancelled()
             throw DriveWriteFailure.cancelled
         }
@@ -1322,7 +1322,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
         )
         let transferLoc = URL(string: "https://drive.atum.test/data/verify-pub-1")!
         reader.uploadHandler = { driveID, parentPath, _, fileName, contentType, _, _, onCreated, progress, _ in
-            onCreated(transferLoc)
+            try onCreated(transferLoc)
             progress(12, 12)
             return DriveUploadReceipt(
                 driveID: driveID,
@@ -1897,7 +1897,7 @@ extension DriveCreateAndUploadTests {
             contentType: String,
             resumeLocation: URL?,
             _: Int64,
-            onCreatedLocation: @escaping @MainActor (URL) -> Void,
+            onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
             onProvisionalFileID: @escaping @MainActor (String) -> Void,
             _: @escaping @Sendable (Int64, Int64) -> Void,
             _: @escaping NativeDispatchGate
@@ -1905,7 +1905,7 @@ extension DriveCreateAndUploadTests {
             attempt += 1
             let loc = resumeLocation ?? URL(string: "https://drive.atum.test/data/prov-test")!
             if attempt == 1 {
-                onCreatedLocation(loc)
+                try onCreatedLocation(loc)
                 onProvisionalFileID("\(self.modelSpaceID)!file-real")
                 return DriveUploadReceipt(
                     driveID: driveID,
@@ -1989,6 +1989,105 @@ extension DriveCreateAndUploadTests {
         XCTAssertEqual(modelB.uploads.count, 1)
         XCTAssertNil(modelB.uploads[0].resumeLocation, "Foreign-origin /data/ handle must be stripped on restore")
     }
+
+    func testR4_FailedHandlePersistAbortsBeforePatchAndCancelsUnusedSession() async throws {
+        let fileURL = try makeTempFile(name: "journal-fail.txt", contents: Data("abcdef".utf8))
+        let client = try makeClient(chunkSize: 3)
+        let createdLocation = URL(string: "https://drive.atum.test/data/unpersisted-handle")!
+
+        DriveWriteTestProtocol.state.handler = { request in
+            switch request.httpMethod {
+            case "POST":
+                return .init(status: 201, headers: ["Tus-Resumable": "1.0.0", "Location": createdLocation.absoluteString])
+            case "DELETE":
+                XCTAssertEqual(request.url, createdLocation)
+                return .init(status: 204)
+            default:
+                XCTFail("Must not send \(request.httpMethod ?? "") after onCreatedLocation throws")
+                return .init(status: 500)
+            }
+        }
+
+        do {
+            _ = try await client.uploadFile(
+                driveID: spaceID,
+                parentPath: [],
+                fileURL: fileURL,
+                fileName: "journal-fail.txt",
+                contentType: "text/plain",
+                resumeLocation: nil,
+                onCreatedLocation: { _ in throw DriveWriteFailure.lowDisk },
+                progress: { _, _ in }
+            )
+            XCTFail("Expected .lowDisk from throwing onCreatedLocation")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .lowDisk)
+        }
+        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["POST", "DELETE"])
+    }
+
+    func testR4_Malformed2xxPatchStillReportsProvisionalFileIDBeforeThrowing() async throws {
+        let fileURL = try makeTempFile(name: "bad-offset.txt", contents: Data("abc".utf8))
+        let client = try makeClient(chunkSize: 3)
+        let location = URL(string: "https://drive.atum.test/data/bad-offset")!
+        var observedFileID: String?
+
+        DriveWriteTestProtocol.state.handler = { request in
+            switch request.httpMethod {
+            case "POST":
+                return .init(status: 201, headers: ["Tus-Resumable": "1.0.0", "Location": location.absoluteString])
+            case "PATCH":
+                // 204 with OC-FileId but missing Upload-Offset header.
+                return .init(status: 204, headers: ["Tus-Resumable": "1.0.0", "OC-FileId": "file-captured-before-throw"])
+            default:
+                return .init(status: 500)
+            }
+        }
+
+        do {
+            _ = try await client.uploadFile(
+                driveID: spaceID,
+                parentPath: [],
+                fileURL: fileURL,
+                fileName: "bad-offset.txt",
+                contentType: "text/plain",
+                resumeLocation: nil,
+                previousBytesSent: 0,
+                onCreatedLocation: { _ in },
+                onProvisionalFileID: { observedFileID = $0 },
+                progress: { _, _ in },
+                isCurrent: { true }
+            )
+            XCTFail("Expected .invalidResponse when Upload-Offset is missing")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .invalidResponse)
+        }
+        XCTAssertEqual(observedFileID, "file-captured-before-throw")
+    }
+
+    func testR4_NonDeduplicatedDotExtensionDocumentDoesNotDoubleSuffix() async throws {
+        let root = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
+        let fake = FakeDriveReadWriteClient(rootPages: [root])
+        fake.existingPaths.insert(".md")
+
+        let stagingRoot = try makeScratchDir("staging-r4-dotmd")
+        let cache = try makeCache()
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "acct-r4-dotmd",
+            resume: { LiveDriveAccess(cache: cache, state: .active(fake)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(fake)) }
+        )
+        await model.start()
+
+        do {
+            _ = try await model.createDocument(named: ".md", kind: .document, deduplicateOnCollision: false)
+            XCTFail("Expected .alreadyExists on exact .md name, not .md.md")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .alreadyExists)
+        }
+        XCTAssertTrue(fake.createdDocs.isEmpty)
+    }
 }
 
 private actor UploadGate {
@@ -2049,7 +2148,7 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
         _ contentType: String,
         _ resumeLocation: URL?,
         _ previousBytesSent: Int64,
-        _ onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        _ onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
         _ progress: @escaping @Sendable (Int64, Int64) -> Void,
         _ isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveUploadReceipt = { driveID, parentPath, _, fileName, contentType, _, _, _, _, _ in
@@ -2071,7 +2170,7 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
         _ contentType: String,
         _ resumeLocation: URL?,
         _ previousBytesSent: Int64,
-        _ onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        _ onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
         _ onProvisionalFileID: @escaping @MainActor (String) -> Void,
         _ progress: @escaping @Sendable (Int64, Int64) -> Void,
         _ isCurrent: @escaping NativeDispatchGate
@@ -2160,7 +2259,7 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
         contentType: String,
         resumeLocation: URL?,
         previousBytesSent: Int64,
-        onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
         onProvisionalFileID: @escaping @MainActor (String) -> Void,
         progress: @escaping @Sendable (Int64, Int64) -> Void,
         isCurrent: @escaping NativeDispatchGate
