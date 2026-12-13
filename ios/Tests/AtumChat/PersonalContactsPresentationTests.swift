@@ -5,80 +5,20 @@ import XCTest
 /// REQ-CONTACT-MANAGEMENT-01 Slice 2: the Personal Contacts copy lock, list
 /// phases, local search and the editor's form diff.
 final class PersonalContactsPresentationTests: XCTestCase {
-    // MARK: - Copy lock
+    // MARK: - Copy keys
 
-    func testEveryKeyHasAValueInEveryLockedLocale() {
-        XCTAssertEqual(ContactsPendingCopy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
-        for locale in ContactsPendingCopy.locales {
-            let table = ContactsPendingCopy.tables[locale] ?? [:]
-            for key in ContactsPendingCopy.Key.allCases {
-                let value = table[key]
-                XCTAssertNotNil(value, "\(locale).\(key.rawValue)")
-                XCTAssertFalse(value?.isEmpty ?? true, "\(locale).\(key.rawValue)")
-            }
-            XCTAssertEqual(table.count, ContactsPendingCopy.Key.allCases.count, locale)
-        }
-    }
-
-    func testCopyIsNFCAndCarriesNoWireJargon() {
-        let jargon = ["MXID", "principal", "schemaVersion", "bookRevision", "revision", "409", "503",
-                      "API", "endpoint", "cache", "Guest", "audience", "Team Space"]
-        for (locale, table) in ContactsPendingCopy.tables {
-            for (key, value) in table {
-                XCTAssertTrue(value.unicodeScalars.elementsEqual(value.precomposedStringWithCanonicalMapping.unicodeScalars),
-                              "\(locale).\(key.rawValue) is not NFC")
-                for word in jargon {
-                    XCTAssertFalse(value.contains(word), "\(locale).\(key.rawValue) mentions \(word)")
-                }
-                // Only `count` carries an argument.
-                XCTAssertEqual(value.contains("%d"), key == .count, "\(locale).\(key.rawValue)")
-                XCTAssertFalse(value.contains("{"), "\(locale).\(key.rawValue)")
-            }
-        }
-    }
-
-    func testLockedValuesAreVerbatim() {
-        XCTAssertEqual(ContactsPendingCopy.text(.title, locale: "en"), "Contacts")
-        XCTAssertEqual(ContactsPendingCopy.text(.title, locale: "vi"), "Danh bạ")
-        XCTAssertEqual(ContactsPendingCopy.text(.title, locale: "ja"), "連絡先")
-        XCTAssertEqual(ContactsPendingCopy.text(.title, locale: "zh"), "联系人")
-        XCTAssertEqual(ContactsPendingCopy.text(.title, locale: "zh-Hant"), "聯絡人")
-        XCTAssertEqual(ContactsPendingCopy.text(.staleBanner, locale: "en"),
-                       "Showing saved contacts from earlier. Couldn’t refresh right now.")
-        XCTAssertEqual(ContactsPendingCopy.text(.errorLimitReached, locale: "en"),
-                       "You’ve reached the limit of 500 saved contacts. Remove one to add another.")
-        XCTAssertEqual(ContactsPendingCopy.text(.removeConfirmBody, locale: "vi"),
-                       "Tên gợi nhớ, mối quan hệ và ghi chú riêng của họ sẽ bị xóa khỏi danh bạ. Các cuộc trò chuyện của bạn sẽ không bị ảnh hưởng.")
-        XCTAssertEqual(ContactsPendingCopy.text(.findPersonPlaceholder, locale: "zh-Hant"), "姓名、@帳號或電子郵件")
-        XCTAssertEqual(ContactsPendingCopy.text(.relationshipPresetPartner, locale: "zh"), "合作伙伴")
-        XCTAssertEqual(ContactsPendingCopy.text(.chatInfoEditPrompt, locale: "ja"), "連絡先を編集")
-    }
-
-    func testExportKeysFollowTheSharedContract() {
-        XCTAssertEqual(ContactsPendingCopy.Key.title.exportKey, "src.matrix.contacts.copy.copies.title")
-        XCTAssertEqual(ContactsPendingCopy.Key.relationshipPresetFriend.exportKey,
+    func testEveryCopyKeyFollowsTheSharedExportContract() {
+        XCTAssertEqual(PersonalContactsCopyKey.allCases.count, 61)
+        XCTAssertEqual(PersonalContactsCopyKey.title.exportKey, "src.matrix.contacts.copy.copies.title")
+        XCTAssertEqual(PersonalContactsCopyKey.relationshipPresetFriend.exportKey,
                        "src.matrix.contacts.copy.copies.relationshipPreset.friend")
-    }
-
-    func testLocaleNormalizationAndFallback() {
-        XCTAssertEqual(ContactsPendingCopy.text(.title, locale: "zh_TW"), "聯絡人")
-        XCTAssertEqual(ContactsPendingCopy.text(.title, locale: "zh-Hant-HK"), "聯絡人")
-        XCTAssertEqual(ContactsPendingCopy.text(.title, locale: "zh-Hans-CN"), "联系人")
-        XCTAssertEqual(ContactsPendingCopy.text(.title, locale: "vi-VN"), "Danh bạ")
-        XCTAssertEqual(ContactsPendingCopy.text(.title, locale: "de"), "Contacts")
-    }
-
-    func testCountUsesTheSingularForOne() {
-        XCTAssertEqual(ContactsPendingCopy.countText(1, locale: "en"), "1 contact")
-        XCTAssertEqual(ContactsPendingCopy.countText(3, locale: "en"), "3 contacts")
-        XCTAssertEqual(ContactsPendingCopy.countText(12, locale: "ja"), "12件の連絡先")
-        XCTAssertEqual(ContactsPendingCopy.countText(2, locale: "zh-Hant"), "2 位聯絡人")
-        XCTAssertEqual(ContactsPendingCopy.countText(5, locale: "vi"), "5 liên hệ")
+        XCTAssertEqual(PersonalContactsCopyKey.allCases.filter(\.takesCount), [.count])
     }
 
     func testPresetsCoverTheSixLockedChips() {
-        XCTAssertEqual(PersonalContactRelationshipPreset.allCases.map { ContactsPendingCopy.text($0.copyKey, locale: "en") },
-                       ["Friend", "Family", "Colleague", "Partner", "Client", "Advisor"])
+        XCTAssertEqual(PersonalContactRelationshipPreset.allCases.map(\.copyKey),
+                       [.relationshipPresetFriend, .relationshipPresetFamily, .relationshipPresetColleague,
+                        .relationshipPresetPartner, .relationshipPresetClient, .relationshipPresetAdvisor])
     }
 
     // MARK: - List phase
@@ -273,8 +213,7 @@ final class PersonalContactsPresentationTests: XCTestCase {
     func testAPresetIsOnlyFreeTextTheOwnerMayEdit() {
         // A chip writes its localized word into the box; the plan treats it
         // like anything typed (no closed vocabulary reaches the wire).
-        let word = ContactsPendingCopy.text(PersonalContactRelationshipPreset.advisor.copyKey, locale: "vi")
-        XCTAssertEqual(word, "Cố vấn")
+        let word = "Cố vấn"
         var fields = PersonalContactsEditorFields(alias: "Lan", relationship: word, note: "")
         fields.relationship += " cũ"
         XCTAssertEqual(PersonalContactsEditor.plan(fields, baseline: nil, sanitize: fake),

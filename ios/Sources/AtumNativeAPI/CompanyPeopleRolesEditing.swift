@@ -32,7 +32,7 @@ public enum CompanyPeopleRolesNotice: Error, Equatable, Hashable, Sendable {
     case reauth
     case saveFailed
 
-    public var copyKey: CompanyPeopleRolesPendingCopy.Key {
+    public var copyKey: CompanyPeopleRolesCopyKey {
         switch self {
         case .titleTooLong: .errorTitleTooLong
         case .invalidCharacters: .errorInvalidCharacters
@@ -101,7 +101,7 @@ public enum CompanyMemberDescriptionConflictChoice: String, CaseIterable, Sendab
     /// Take the server's latest values.
     case useLatest
 
-    public var copyKey: CompanyPeopleRolesPendingCopy.Key {
+    public var copyKey: CompanyPeopleRolesCopyKey {
         switch self {
         case .keepMyChanges: .conflictKeepMyChangesAction
         case .useLatest: .conflictUseLatestAction

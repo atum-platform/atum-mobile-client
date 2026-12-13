@@ -1,4 +1,5 @@
 import AtumChat
+import AtumDesign
 import Foundation
 import XCTest
 @testable import AtumNativeAPI
@@ -37,11 +38,49 @@ final class NativePersonalContactsPresentationTests: XCTestCase {
                        .value(String(repeating: "😀", count: 1_000)))
     }
 
-    func testInvalidInputMapsToTheLockedCopy() {
+    // MARK: - Pinned AtumDesign copy (61 keys × 5 locales)
+
+    func testPinnedExportResolvesAll61KeysAcrossAllFiveLocales() throws {
+        let copy = try AtumCopy()
+        let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
+        let jargon = ["MXID", "principal", "schemaVersion", "bookRevision", "revision", "409", "503",
+                      "API", "endpoint", "cache", "Guest", "audience", "Team Space"]
+        XCTAssertEqual(PersonalContactsCopyKey.allCases.count, 61)
+        for key in PersonalContactsCopyKey.allCases {
+            XCTAssertTrue(copy.contains(key.exportKey), "missing from pin: \(key.exportKey)")
+            let expectedKinds = key.takesCount ? ["number"] : []
+            XCTAssertEqual(copy.parameterKinds(key.exportKey), expectedKinds, key.exportKey)
+            let args: [AtumCopy.Argument] = key.takesCount ? [.number(3)] : []
+            for locale in locales {
+                let value = try copy.text(key.exportKey, locale: locale, arguments: args)
+                XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(locale).\(key.rawValue)")
+                XCTAssertTrue(value.unicodeScalars.elementsEqual(value.precomposedStringWithCanonicalMapping.unicodeScalars),
+                              "\(locale).\(key.rawValue) is not NFC")
+                for word in jargon {
+                    XCTAssertFalse(value.contains(word), "\(locale).\(key.rawValue) mentions \(word)")
+                }
+            }
+        }
+        XCTAssertEqual(try copy.text(PersonalContactsCopyKey.title.exportKey, locale: "en"), "Contacts")
+        XCTAssertEqual(try copy.text(PersonalContactsCopyKey.title.exportKey, locale: "vi"), "Danh bạ")
+        XCTAssertEqual(try copy.text(PersonalContactsCopyKey.title.exportKey, locale: "ja"), "連絡先")
+        XCTAssertEqual(try copy.text(PersonalContactsCopyKey.title.exportKey, locale: "zh"), "联系人")
+        XCTAssertEqual(try copy.text(PersonalContactsCopyKey.title.exportKey, locale: "zh-Hant"), "聯絡人")
+        XCTAssertEqual(try copy.text(PersonalContactsCopyKey.countOne.exportKey, locale: "en"), "1 contact")
+        XCTAssertEqual(try copy.text(PersonalContactsCopyKey.count.exportKey, locale: "en", arguments: [.number(3)]), "3 contacts")
+        XCTAssertEqual(try copy.text(PersonalContactsCopyKey.count.exportKey, locale: "ja", arguments: [.number(12)]), "12件の連絡先")
+        XCTAssertEqual(try copy.text(PersonalContactsCopyKey.count.exportKey, locale: "zh-Hant", arguments: [.number(2)]), "2 位聯絡人")
+        XCTAssertEqual(try copy.text(PersonalContactsCopyKey.count.exportKey, locale: "vi", arguments: [.number(5)]), "5 liên hệ")
+        XCTAssertEqual(try PersonalContactRelationshipPreset.allCases.map { try copy.text($0.copyKey.exportKey, locale: "en") },
+                       ["Friend", "Family", "Colleague", "Partner", "Client", "Advisor"])
+    }
+
+    func testInvalidInputMapsToTheLockedCopy() throws {
+        let copy = try AtumCopy()
         let plan = PersonalContactsEditing.plan(.init(alias: "Lan", relationship: "Bad\u{200F}", note: ""), contact: nil)
         XCTAssertEqual(plan, .failure(.invalidCharacters(.relationship)))
         if case let .failure(notice) = plan {
-            XCTAssertEqual(ContactsPendingCopy.text(notice.copyKey, locale: "en"),
+            XCTAssertEqual(try copy.text(notice.copyKey.exportKey, locale: "en"),
                            "Remove unsupported special or formatting characters and try again.")
         }
         let tooLong = PersonalContactsEditing.plan(.init(note: String(repeating: "n", count: 1_001)), contact: nil)

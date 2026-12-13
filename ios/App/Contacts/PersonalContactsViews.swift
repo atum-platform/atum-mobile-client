@@ -44,20 +44,16 @@ struct PersonalContactInfoActions {
     let contacts: PersonalContactsActions
 }
 
-/// Export first, then the five-locale PENDING-COPY lock.
+/// Pinned `AtumDesign` copy for Personal Contacts (`atum-desktop@44097055`).
 @MainActor
 enum PersonalContactsCopy {
-    static func text(_ key: ContactsPendingCopy.Key, design: LiveDesign) -> String {
-        if design.copy.contains(key.exportKey) { return design.text(key.exportKey) }
-        return ContactsPendingCopy.text(key, locale: design.locale)
+    static func text(_ key: PersonalContactsCopyKey, design: LiveDesign) -> String {
+        design.text(key.exportKey)
     }
 
     static func count(_ count: Int, design: LiveDesign) -> String {
-        let key = count == 1 ? ContactsPendingCopy.Key.countOne : .count
-        if design.copy.contains(key.exportKey) {
-            return design.text(key.exportKey, arguments: count == 1 ? [] : [.number(Int64(count))])
-        }
-        return ContactsPendingCopy.countText(count, locale: design.locale)
+        if count == 1 { return design.text(PersonalContactsCopyKey.countOne.exportKey) }
+        return design.text(PersonalContactsCopyKey.count.exportKey, arguments: [.number(Int64(count))])
     }
 
     /// Message's failure reuses Start chat's existing words.
@@ -326,7 +322,7 @@ struct PersonalContactsListView: View {
         }
     }
 
-    private func copy(_ key: ContactsPendingCopy.Key) -> String {
+    private func copy(_ key: PersonalContactsCopyKey) -> String {
         PersonalContactsCopy.text(key, design: design)
     }
 }
@@ -525,7 +521,7 @@ struct PersonalContactAddView: View {
         }
     }
 
-    private func copy(_ key: ContactsPendingCopy.Key) -> String {
+    private func copy(_ key: PersonalContactsCopyKey) -> String {
         PersonalContactsCopy.text(key, design: design)
     }
 }
@@ -868,7 +864,7 @@ struct PersonalContactDetailSheet: View {
 
     private var handleLine: String? { PersonHandleText.line(verifiedHandle, name: displayName) }
 
-    private func label(for field: PersonalContactsEditorField) -> ContactsPendingCopy.Key {
+    private func label(for field: PersonalContactsEditorField) -> PersonalContactsCopyKey {
         switch field {
         case .alias: .aliasLabel
         case .relationship: .relationshipLabel
@@ -876,7 +872,7 @@ struct PersonalContactDetailSheet: View {
         }
     }
 
-    private func copy(_ key: ContactsPendingCopy.Key) -> String {
+    private func copy(_ key: PersonalContactsCopyKey) -> String {
         PersonalContactsCopy.text(key, design: design)
     }
 
@@ -1062,7 +1058,7 @@ struct PersonalContactChatInfoSection: View {
         }
     }
 
-    private func fact(_ label: ContactsPendingCopy.Key, _ value: String, id: String) -> some View {
+    private func fact(_ label: PersonalContactsCopyKey, _ value: String, id: String) -> some View {
         VStack(alignment: .leading, spacing: atum.kit.space(.s1)) {
             Text(verbatim: copy(label))
                 .font(.caption)
@@ -1095,7 +1091,7 @@ struct PersonalContactChatInfoSection: View {
         }
     }
 
-    private func copy(_ key: ContactsPendingCopy.Key) -> String {
+    private func copy(_ key: PersonalContactsCopyKey) -> String {
         PersonalContactsCopy.text(key, design: design)
     }
 }

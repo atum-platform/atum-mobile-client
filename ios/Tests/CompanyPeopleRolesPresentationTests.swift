@@ -1,3 +1,4 @@
+import AtumDesign
 @testable import AtumNativeAPI
 import Foundation
 import XCTest
@@ -18,18 +19,29 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
     private static let refGone = String(repeating: "Z", count: 43) // in no list
     private static let digest = String(repeating: "ab", count: 32)
 
-    // MARK: - Copy
+    // MARK: - Copy (pinned AtumDesign export, 72 keys × 5 locales)
 
-    func testCopyHasAll72KeysInEveryLocale() {
-        XCTAssertEqual(CompanyPeopleRolesPendingCopy.Key.allCases.count, 72)
-        XCTAssertEqual(CompanyPeopleRolesPendingCopy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
-        XCTAssertEqual(Set(CompanyPeopleRolesPendingCopy.tables.keys), Set(CompanyPeopleRolesPendingCopy.locales))
+    private static let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
+
+    private static func sampleArguments(for key: CompanyPeopleRolesCopyKey) -> [AtumCopy.Argument] {
+        key.argumentKinds.enumerated().map { index, kind in
+            switch kind {
+            case .string: .text(index == 0 ? "#design" : "Chi")
+            case .number: .number(Int64(index + 2))
+            }
+        }
+    }
+
+    func testPinnedExportResolvesAll72KeysInEveryLocale() throws {
+        let copy = try AtumCopy()
+        XCTAssertEqual(CompanyPeopleRolesCopyKey.allCases.count, 72)
         var total = 0
-        for locale in CompanyPeopleRolesPendingCopy.locales {
-            let table = CompanyPeopleRolesPendingCopy.tables[locale] ?? [:]
-            XCTAssertEqual(table.count, 72, locale)
-            for key in CompanyPeopleRolesPendingCopy.Key.allCases {
-                let value = table[key] ?? ""
+        for key in CompanyPeopleRolesCopyKey.allCases {
+            XCTAssertTrue(copy.contains(key.exportKey), "missing from pin: \(key.exportKey)")
+            XCTAssertEqual(copy.parameterKinds(key.exportKey), key.argumentKinds.map(\.rawValue), key.exportKey)
+            let args = Self.sampleArguments(for: key)
+            for locale in Self.locales {
+                let value = try copy.text(key.exportKey, locale: locale, arguments: args)
                 XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(locale).\(key)")
                 XCTAssertEqual(value, value.precomposedStringWithCanonicalMapping, "\(locale).\(key) NFC")
                 total += 1
@@ -38,12 +50,15 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
         XCTAssertEqual(total, 360)
     }
 
-    func testCopyHasNoWireJargonOrOtherSurfaces() {
+    func testPinnedCopyHasNoWireJargonOrOtherSurfaces() throws {
+        let copy = try AtumCopy()
         let banned = ["memberRef", "snapshotDigest", "schemaVersion", "expectedRevision", "descriptionRevision",
                       "409", "503", "404", "403", "API", "endpoint", "cache", "CAS", "Contacts", "Guest",
                       "%@", "%d", "null", "undefined"]
-        for locale in CompanyPeopleRolesPendingCopy.locales {
-            for (key, value) in CompanyPeopleRolesPendingCopy.tables[locale] ?? [:] {
+        for key in CompanyPeopleRolesCopyKey.allCases {
+            let args = Self.sampleArguments(for: key)
+            for locale in Self.locales {
+                let value = try copy.text(key.exportKey, locale: locale, arguments: args)
                 for word in banned {
                     XCTAssertFalse(value.contains(word), "\(locale).\(key) contains \(word)")
                 }
@@ -51,51 +66,29 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
         }
     }
 
-    func testCopyPlaceholdersMatchParametersInEveryLocale() {
-        for locale in CompanyPeopleRolesPendingCopy.locales {
-            for key in CompanyPeopleRolesPendingCopy.Key.allCases {
-                let value = CompanyPeopleRolesPendingCopy.tables[locale]?[key] ?? ""
-                let placeholders = Set(value.matches(of: #/\{([a-z]+)\}/#).map { String($0.output.1) })
-                XCTAssertEqual(placeholders, Set(key.parameters), "\(locale).\(key)")
-            }
-        }
-    }
-
-    func testCopyVerbatimSpotChecksAndExportKeys() {
-        typealias Copy = CompanyPeopleRolesPendingCopy
-        XCTAssertEqual(Copy.Key.title.exportKey, "src.matrix.company-people-roles.copy.copies.title")
-        XCTAssertEqual(Copy.text(.title, locale: "en"), "People & roles")
-        XCTAssertEqual(Copy.text(.title, locale: "vi"), "Thành viên & vai trò")
-        XCTAssertEqual(Copy.text(.title, locale: "ja"), "メンバーと役割")
-        XCTAssertEqual(Copy.text(.title, locale: "zh"), "成员与角色")
-        XCTAssertEqual(Copy.text(.title, locale: "zh-Hant"), "成員與角色")
-        XCTAssertEqual(Copy.text(.title, locale: "zh_TW"), "成員與角色")
-        XCTAssertEqual(Copy.text(.title, locale: "fr"), "People & roles")
-        XCTAssertEqual(Copy.text(.staleBanner, locale: "en"),
+    func testPinnedCopyVerbatimSpotChecksAndFormatting() throws {
+        let copy = try AtumCopy()
+        typealias Key = CompanyPeopleRolesCopyKey
+        XCTAssertEqual(Key.title.exportKey, "src.matrix.company-people-roles.copy.copies.title")
+        XCTAssertEqual(try copy.text(Key.title.exportKey, locale: "en"), "People & roles")
+        XCTAssertEqual(try copy.text(Key.title.exportKey, locale: "vi"), "Thành viên & vai trò")
+        XCTAssertEqual(try copy.text(Key.title.exportKey, locale: "ja"), "メンバーと役割")
+        XCTAssertEqual(try copy.text(Key.title.exportKey, locale: "zh"), "成员与角色")
+        XCTAssertEqual(try copy.text(Key.title.exportKey, locale: "zh-Hant"), "成員與角色")
+        XCTAssertEqual(try copy.text(Key.staleBanner.exportKey, locale: "en"),
                        "Showing people & roles from earlier. Couldn’t refresh right now.")
-        XCTAssertEqual(Copy.text(.errorSaveFailed, locale: "zh-Hant"), "暫時無法儲存職務詳情，請重試。")
-        XCTAssertEqual(Copy.text(.reportsToLine, locale: "ja", arguments: ["name": "佐藤"]), "上長：佐藤")
-        XCTAssertEqual(Copy.text(.leadsChannel, locale: "en", arguments: ["channel": "#design"]), "Leads #design")
-        XCTAssertEqual(Copy.countText(1, locale: "en"), "1 person")
-        XCTAssertEqual(Copy.countText(12, locale: "vi"), "12 thành viên")
-        XCTAssertEqual(Copy.filteredCountText(shown: 3, total: 9, locale: "ja"), "9人中 3人を表示")
-        XCTAssertEqual(Copy.leadsCountText(1, locale: "zh"), "负责 1 个频道")
-        XCTAssertEqual(Copy.leadsCountText(4, locale: "en"), "Leads 4 channels")
-    }
-
-    func testInterpolationIsSinglePassAndExportWins() {
-        typealias Copy = CompanyPeopleRolesPendingCopy
-        XCTAssertEqual(Copy.text(.reportsToLine, locale: "en", arguments: ["name": "{name} {count}"]),
-                       "Reports to {name} {count}")
-        XCTAssertEqual(Copy.interpolate("{unknown} {name", ["name": "x"]), "{unknown} {name")
-        var asked: [(Copy.Key, [String])] = []
-        let lookup: Copy.Lookup = { key, arguments in
-            asked.append((key, arguments))
-            return key == .filteredCount ? "EXPORT \(arguments.joined(separator: "/"))" : nil
-        }
-        XCTAssertEqual(Copy.filteredCountText(shown: 2, total: 5, locale: "en", lookup: lookup), "EXPORT 2/5")
-        XCTAssertEqual(Copy.text(.title, locale: "en", lookup: lookup), "People & roles")
-        XCTAssertEqual(asked.first?.1, ["2", "5"])
+        XCTAssertEqual(try copy.text(Key.errorSaveFailed.exportKey, locale: "zh-Hant"), "暫時無法儲存職務詳情，請重試。")
+        XCTAssertEqual(try copy.text(Key.reportsToLine.exportKey, locale: "ja", arguments: [.text("佐藤")]), "上長：佐藤")
+        XCTAssertEqual(try copy.text(Key.leadsChannel.exportKey, locale: "en", arguments: [.text("#design")]), "Leads #design")
+        XCTAssertEqual(try copy.text(Key.countOne.exportKey, locale: "en"), "1 person")
+        XCTAssertEqual(try copy.text(Key.count.exportKey, locale: "vi", arguments: [.number(12)]), "12 thành viên")
+        XCTAssertEqual(try copy.text(Key.filteredCount.exportKey, locale: "ja",
+                                     arguments: [.number(3), .number(9)]), "9人中 3人を表示")
+        XCTAssertEqual(try copy.text(Key.leadsChannelsCountOne.exportKey, locale: "zh"), "负责 1 个频道")
+        XCTAssertEqual(try copy.text(Key.leadsChannelsCount.exportKey, locale: "en", arguments: [.number(4)]), "Leads 4 channels")
+        // Substitution must be single-pass: a literal placeholder token in a person's name stays verbatim.
+        XCTAssertEqual(try copy.text(Key.reportsToLine.exportKey, locale: "en", arguments: [.text("%1$@ {count}")]),
+                       "Reports to %1$@ {count}")
     }
 
     // MARK: - Surface
@@ -154,6 +147,7 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
     }
 
     func testRowsResolveRolesLeadsAndManagersWithoutRawIDs() throws {
+        let copy = try AtumCopy()
         let snapshot = Self.loadedSnapshot(viewerRole: .admin)
         let directory = try XCTUnwrap(surface(snapshot, roster: Self.roster(),
                                               channels: [Self.designChannel: "#design", Self.opsChannel: "#ops"])
@@ -166,29 +160,43 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
         XCTAssertTrue(viewer.isSelf)
         XCTAssertEqual(viewer.role, .admin)
         XCTAssertEqual(viewer.reportsToName, "Chi Owner")
-        XCTAssertEqual(viewer.reportsToLine(locale: "en"), "Reports to Chi Owner")
+        XCTAssertEqual(try copy.text(CompanyPeopleRolesCopyKey.reportsToLine.exportKey, locale: "en",
+                                     arguments: [.text(try XCTUnwrap(viewer.reportsToName))]),
+                       "Reports to Chi Owner")
         let owner = try XCTUnwrap(directory.row(memberRef: Self.refC))
         XCTAssertEqual(owner.role, .owner)
         XCTAssertEqual(owner.leadChannelNames, ["#design", "#ops"])
         XCTAssertEqual(owner.leadChannelCount, 3) // one channel the viewer cannot read
-        XCTAssertEqual(owner.leadSummary(locale: "en"), "Leads 3 channels")
+        XCTAssertEqual(owner.leadSummaryKind, .channels(3))
         let member = try XCTUnwrap(directory.row(memberRef: Self.refB))
         XCTAssertEqual(member.title, "Head of Design")
-        XCTAssertEqual(member.leadSummary(locale: "en"), "Leads #design")
+        XCTAssertEqual(member.leadSummaryKind, .namedChannel("#design"))
         // Not on the roster: the unnamed word, never the memberRef.
         let unlisted = try XCTUnwrap(directory.row(memberRef: Self.refD))
         XCTAssertEqual(unlisted.name, "Someone")
         // A manager in no list: no line at all.
         XCTAssertNil(unlisted.reportsToName)
-        XCTAssertNil(unlisted.reportsToLine(locale: "en"))
         // A single unreadable lead channel: the count line, not an ID.
-        XCTAssertEqual(unlisted.leadSummary(locale: "en"), "Leads 1 channel")
+        XCTAssertEqual(unlisted.leadSummaryKind, .oneChannel)
 
         let rawIDs = [Self.refA, Self.refB, Self.refC, Self.refD, Self.refGone, Self.designChannel.rawValue,
                       Self.opsChannel.rawValue, Self.hiddenChannel.rawValue]
         for row in directory.rows {
-            let drawn = [row.name, row.title ?? "", row.reportsToLine(locale: "en") ?? "",
-                         row.leadSummary(locale: "en") ?? ""] + row.leadChannelNames
+            let leadText: String
+            switch row.leadSummaryKind {
+            case nil: leadText = ""
+            case let .namedChannel(name):
+                leadText = try copy.text(CompanyPeopleRolesCopyKey.leadsChannel.exportKey, locale: "en", arguments: [.text(name)])
+            case .oneChannel:
+                leadText = try copy.text(CompanyPeopleRolesCopyKey.leadsChannelsCountOne.exportKey, locale: "en")
+            case let .channels(count):
+                leadText = try copy.text(CompanyPeopleRolesCopyKey.leadsChannelsCount.exportKey, locale: "en",
+                                         arguments: [.number(Int64(count))])
+            }
+            let reportsText = try row.reportsToName.map {
+                try copy.text(CompanyPeopleRolesCopyKey.reportsToLine.exportKey, locale: "en", arguments: [.text($0)])
+            } ?? ""
+            let drawn = [row.name, row.title ?? "", reportsText, leadText] + row.leadChannelNames
             for text in drawn {
                 for raw in rawIDs { XCTAssertFalse(text.contains(raw), "\(text) leaks \(raw)") }
             }
@@ -196,22 +204,24 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
         XCTAssertEqual(directory.managerCandidates(for: Self.refB).map(\.id).contains(Self.refB), false)
     }
 
-    func testRoleBadgesAreDistinctAndReadOnly() {
+    func testRoleBadgesAreDistinctAndReadOnly() throws {
+        let copy = try AtumCopy()
         XCTAssertEqual(CompanyPersonRole.owner.copyKey, .roleOwner)
         XCTAssertEqual(CompanyPersonRole.admin.copyKey, .roleAdmin)
         XCTAssertEqual(CompanyPersonRole.member.copyKey, .roleMember)
-        let words = Set(["en", "vi", "ja", "zh", "zh-Hant"].flatMap { locale in
-            [CompanyPersonRole.owner, .admin, .member].map {
-                locale + CompanyPeopleRolesPendingCopy.text($0.copyKey, locale: locale)
+        let words = Set(try Self.locales.flatMap { locale in
+            try [CompanyPersonRole.owner, .admin, .member].map {
+                locale + (try copy.text($0.copyKey.exportKey, locale: locale))
             }
         })
         XCTAssertEqual(words.count, 15)
     }
 
     func testSearchFilterAndPhases() throws {
+        let copy = try AtumCopy()
         let directory = try XCTUnwrap(surface(Self.loadedSnapshot(viewerRole: .admin), roster: Self.roster(),
                                               channels: [Self.designChannel: "#design"]).directory)
-        let roleWord: (CompanyPersonRole) -> String = { CompanyPeopleRolesPendingCopy.text($0.copyKey, locale: "en") }
+        let roleWord: (CompanyPersonRole) -> String = { (try? copy.text($0.copyKey.exportKey, locale: "en")) ?? "" }
         let all = directory.rows
         XCTAssertEqual(CompanyPeopleRolesProjection.filter(all, query: "", filter: .admins, roleWord: roleWord)
             .map(\.id), [Self.refA, Self.refC])
@@ -478,10 +488,11 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
 
     // MARK: - Sol R1: new locked copy (P1 #5, P2)
 
-    func testNewLockedKeysVerbatim() {
-        typealias Copy = CompanyPeopleRolesPendingCopy
-        XCTAssertEqual(Copy.Key.deniedTitle.exportKey, "src.matrix.company-people-roles.copy.copies.deniedTitle")
-        let expected: [(Copy.Key, [String])] = [
+    func testNewLockedKeysVerbatim() throws {
+        let copy = try AtumCopy()
+        typealias Key = CompanyPeopleRolesCopyKey
+        XCTAssertEqual(Key.deniedTitle.exportKey, "src.matrix.company-people-roles.copy.copies.deniedTitle")
+        let expected: [(Key, [String])] = [
             (.deniedTitle, ["You don’t have access to this Team Space", "Bạn không có quyền truy cập Không gian nhóm này",
                             "このチームスペースにアクセスできません", "你无权访问此团队空间", "你無權存取此團隊空間"]),
             (.deniedBody, ["Ask a Team Space owner or admin if you think this is a mistake.",
@@ -494,19 +505,20 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
             (.conflictUseLatestAction, ["Use latest", "Dùng bản mới nhất", "最新を使う", "使用最新内容", "使用最新內容"]),
         ]
         for (key, values) in expected {
-            for (locale, value) in zip(Copy.locales, values) {
-                XCTAssertEqual(Copy.text(key, locale: locale), value, "\(locale).\(key)")
+            for (locale, value) in zip(Self.locales, values) {
+                XCTAssertEqual(try copy.text(key.exportKey, locale: locale), value, "\(locale).\(key)")
             }
         }
     }
 
     func testConflictChoicesUseLockedActionCopy() throws {
+        let copy = try AtumCopy()
         XCTAssertEqual(CompanyMemberDescriptionConflictChoice.keepMyChanges.copyKey, .conflictKeepMyChangesAction)
         XCTAssertEqual(CompanyMemberDescriptionConflictChoice.useLatest.copyKey, .conflictUseLatestAction)
-        XCTAssertEqual(CompanyPeopleRolesPendingCopy.text(CompanyMemberDescriptionConflictChoice.keepMyChanges.copyKey,
-                                                          locale: "en"), "Keep my changes")
-        XCTAssertEqual(CompanyPeopleRolesPendingCopy.text(CompanyMemberDescriptionConflictChoice.useLatest.copyKey,
-                                                          locale: "en"), "Use latest")
+        XCTAssertEqual(try copy.text(CompanyMemberDescriptionConflictChoice.keepMyChanges.copyKey.exportKey,
+                                     locale: "en"), "Keep my changes")
+        XCTAssertEqual(try copy.text(CompanyMemberDescriptionConflictChoice.useLatest.copyKey.exportKey,
+                                     locale: "en"), "Use latest")
         let latest = try CompanyMemberDescription(memberRef: Self.refB, title: "Latest", reportsTo: Self.refA,
                                                   descriptionRevision: 7)
         var mine = try Self.session(title: "Designer", reportsTo: Self.refC)

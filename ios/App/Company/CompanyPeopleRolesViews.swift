@@ -1,3 +1,4 @@
+import AtumDesign
 import AtumNativeAPI
 import SwiftUI
 
@@ -35,23 +36,39 @@ struct CompanyPeopleRolesActions {
     let currentScope: @MainActor (_ companyID: String) -> CompanyPeopleRolesScope?
 }
 
-/// Export first, then the five-locale PENDING-COPY lock.
+/// Pinned `AtumDesign` copy for Team Space People & roles (`atum-desktop@44097055`).
 @MainActor
 enum CompanyPeopleRolesCopy {
-    static func lookup(_ design: LiveDesign) -> CompanyPeopleRolesPendingCopy.Lookup {
-        { key, words in
-            guard design.copy.contains(key.exportKey) else { return nil }
-            return design.text(key.exportKey, words: words)
-        }
-    }
-
-    static func text(_ key: CompanyPeopleRolesPendingCopy.Key, design: LiveDesign,
-                     arguments: [String: String] = [:]) -> String {
-        CompanyPeopleRolesPendingCopy.text(key, locale: design.locale, arguments: arguments, lookup: lookup(design))
+    static func text(_ key: CompanyPeopleRolesCopyKey, design: LiveDesign,
+                     arguments: [AtumCopy.Argument] = []) -> String {
+        design.text(key.exportKey, arguments: arguments)
     }
 
     static func role(_ role: CompanyPersonRole, design: LiveDesign) -> String {
         text(role.copyKey, design: design)
+    }
+
+    static func count(_ count: Int, design: LiveDesign) -> String {
+        if count == 1 { return text(.countOne, design: design) }
+        return text(.count, design: design, arguments: [.number(Int64(count))])
+    }
+
+    static func filteredCount(shown: Int, total: Int, design: LiveDesign) -> String {
+        text(.filteredCount, design: design, arguments: [.number(Int64(shown)), .number(Int64(total))])
+    }
+
+    static func leadSummary(for row: CompanyPeopleRolesRow, design: LiveDesign) -> String? {
+        switch row.leadSummaryKind {
+        case nil: nil
+        case let .namedChannel(name): text(.leadsChannel, design: design, arguments: [.text(name)])
+        case .oneChannel: text(.leadsChannelsCountOne, design: design)
+        case let .channels(count): text(.leadsChannelsCount, design: design, arguments: [.number(Int64(count))])
+        }
+    }
+
+    static func reportsToLine(for row: CompanyPeopleRolesRow, design: LiveDesign) -> String? {
+        guard let name = row.reportsToName else { return nil }
+        return text(.reportsToLine, design: design, arguments: [.text(name)])
     }
 }
 
@@ -302,11 +319,9 @@ struct CompanyPeopleRolesDirectoryView: View {
                     }
                 } header: {
                     Text(verbatim: shown.count == directory.rows.count
-                         ? CompanyPeopleRolesPendingCopy.countText(directory.rows.count, locale: design.locale,
-                                                                    lookup: CompanyPeopleRolesCopy.lookup(design))
-                         : CompanyPeopleRolesPendingCopy.filteredCountText(
-                            shown: shown.count, total: directory.rows.count, locale: design.locale,
-                            lookup: CompanyPeopleRolesCopy.lookup(design)))
+                         ? CompanyPeopleRolesCopy.count(directory.rows.count, design: design)
+                         : CompanyPeopleRolesCopy.filteredCount(shown: shown.count,
+                                                                total: directory.rows.count, design: design))
                         .accessibilityIdentifier("company.peopleRoles.count")
                 } footer: {
                     if !directory.viewerCanEditDescriptions {
@@ -413,7 +428,7 @@ struct CompanyPeopleRolesDirectoryView: View {
         await store.refresh()
     }
 
-    private func copy(_ key: CompanyPeopleRolesPendingCopy.Key) -> String {
+    private func copy(_ key: CompanyPeopleRolesCopyKey) -> String {
         CompanyPeopleRolesCopy.text(key, design: design)
     }
 }
@@ -485,17 +500,17 @@ struct CompanyPeopleRolesRowView: View {
     private var lineLimit: Int { dynamicTypeSize.isAccessibilitySize ? 4 : 1 }
 
     private var reportsLine: String? {
-        row.reportsToLine(locale: design.locale, lookup: CompanyPeopleRolesCopy.lookup(design))
+        CompanyPeopleRolesCopy.reportsToLine(for: row, design: design)
     }
 
     private var spoken: String {
         [row.name, row.isSelf ? copy(.youBadge) : nil, CompanyPeopleRolesCopy.role(row.role, design: design),
-         row.leadSummary(locale: design.locale, lookup: CompanyPeopleRolesCopy.lookup(design)),
+         CompanyPeopleRolesCopy.leadSummary(for: row, design: design),
          row.title, reportsLine]
             .compactMap { $0 }.joined(separator: ", ")
     }
 
-    private func copy(_ key: CompanyPeopleRolesPendingCopy.Key) -> String {
+    private func copy(_ key: CompanyPeopleRolesCopyKey) -> String {
         CompanyPeopleRolesCopy.text(key, design: design)
     }
 }
@@ -665,8 +680,7 @@ struct CompanyPersonRoleDetailSheet: View {
                 } header: {
                     HStack(spacing: atum.kit.space(.s2)) {
                         CompanyPeopleRolesBadge(design: design, text: copy(.channelLeadBadge))
-                        Text(verbatim: row.leadSummary(locale: design.locale,
-                                                       lookup: CompanyPeopleRolesCopy.lookup(design)) ?? "")
+                        Text(verbatim: CompanyPeopleRolesCopy.leadSummary(for: row, design: design) ?? "")
                     }
                 }
                 .listRowBackground(atum.color(.cell, scheme: scheme))
@@ -712,7 +726,7 @@ struct CompanyPersonRoleDetailSheet: View {
         .accessibilityIdentifier(identifier)
     }
 
-    private func copy(_ key: CompanyPeopleRolesPendingCopy.Key) -> String {
+    private func copy(_ key: CompanyPeopleRolesCopyKey) -> String {
         CompanyPeopleRolesCopy.text(key, design: design)
     }
 }
@@ -1026,7 +1040,7 @@ struct CompanyMemberDescriptionEditorSheet: View {
         }
     }
 
-    private func copy(_ key: CompanyPeopleRolesPendingCopy.Key) -> String {
+    private func copy(_ key: CompanyPeopleRolesCopyKey) -> String {
         CompanyPeopleRolesCopy.text(key, design: design)
     }
 }
@@ -1126,7 +1140,7 @@ struct CompanyManagerPickerView: View {
         .accessibilityIdentifier(identifier)
     }
 
-    private func copy(_ key: CompanyPeopleRolesPendingCopy.Key) -> String {
+    private func copy(_ key: CompanyPeopleRolesCopyKey) -> String {
         CompanyPeopleRolesCopy.text(key, design: design)
     }
 }

@@ -99,9 +99,106 @@ public struct CompanyPeopleRolesStoreSnapshot: Equatable, Sendable {
 
 // MARK: - Output
 
+/// Exported copy keys for Team Space People & roles (the directory, a person's
+/// details and the owner/admin editor), pinned in `AtumDesign`
+/// (`src.matrix.company-people-roles.copy.copies.*`, `atum-desktop@44097055`).
+/// Every key resolves in all five export locales (`en`, `vi`, `ja`, `zh`, `zh-Hant`).
+public enum CompanyPeopleRolesCopyKey: String, CaseIterable, Sendable {
+    case title
+    case subtitle
+    case roleOwner
+    case roleAdmin
+    case roleMember
+    case channelLeadBadge
+    case leadsChannel
+    case leadsChannelsCount
+    case leadsChannelsCountOne
+    case reportsToLine
+    case noTitleSet
+    case noManagerSet
+    case searchPlaceholder
+    case filterAll
+    case filterAdmins
+    case filterChannelLeads
+    case count
+    case countOne
+    case filteredCount
+    case refreshAction
+    case editRoleDetailsAction
+    case editAction
+    case youBadge
+    case editorTitle
+    case membershipRoleLabel
+    case membershipRoleReadOnlyNote
+    case descriptiveOnlyHint
+    case titleLabel
+    case titlePlaceholder
+    case titleHelper
+    case reportsToLabel
+    case reportsToPickerTitle
+    case reportsToPickerSearchPlaceholder
+    case reportsToNoneOption
+    case reportsToHelper
+    case reportsToSelectAction
+    case reportsToChangeAction
+    case saveAction
+    case savingAction
+    case cancelAction
+    case clearFieldAction
+    case removeManagerAction
+    case staleBanner
+    case loading
+    case loadFailedTitle
+    case loadFailedBody
+    case retryAction
+    case searchEmptyTitle
+    case searchEmptyBody
+    case filterEmptyTitle
+    case filterEmptyBody
+    case emptyTitle
+    case emptyBody
+    case readOnlyHint
+    case featureUnavailableTitle
+    case featureUnavailableBody
+    case deniedTitle
+    case deniedBody
+    case errorTitleTooLong
+    case errorInvalidCharacters
+    case errorNoChanges
+    case errorSelfReporting
+    case errorInvalidManager
+    case errorMemberNotFound
+    case errorDenied
+    case errorConflictUpdated
+    case conflictKeepMyChangesAction
+    case conflictUseLatestAction
+    case errorRateLimited
+    case errorUnavailable
+    case errorReauth
+    case errorSaveFailed
+
+    public static let namespace = "src.matrix.company-people-roles.copy.copies."
+    public var exportKey: String { Self.namespace + rawValue }
+
+    /// Typed parameter kinds matching `copy-contract.json` in positional order.
+    public enum ArgumentKind: String, Equatable, Sendable {
+        case string
+        case number
+    }
+
+    public var argumentKinds: [ArgumentKind] {
+        switch self {
+        case .leadsChannel, .reportsToLine: [.string]
+        case .leadsChannelsCount, .count: [.number]
+        case .filteredCount: [.number, .number]
+        default: []
+        }
+    }
+}
+
 /// The copy key for a server-authorized membership role.
 public extension CompanyPersonRole {
-    var copyKey: CompanyPeopleRolesPendingCopy.Key {
+    var copyKey: CompanyPeopleRolesCopyKey {
         switch self {
         case .owner: .roleOwner
         case .admin: .roleAdmin
@@ -143,22 +240,21 @@ public struct CompanyPeopleRolesRow: Equatable, Hashable, Sendable, Identifiable
     public var isOwnerOrAdmin: Bool { role == .owner || role == .admin }
     public var memberRef: String { id }
 
-    /// The compact lead line: "Leads #design" when the one channel is named,
-    /// else "Leads 1 channel" / "Leads {count} channels"; nil for no lead.
-    public func leadSummary(locale: String, lookup: CompanyPeopleRolesPendingCopy.Lookup? = nil) -> String? {
-        guard leadChannelCount > 0 else { return nil }
-        if leadChannelCount == 1, let name = leadChannelNames.first {
-            return CompanyPeopleRolesPendingCopy.text(.leadsChannel, locale: locale,
-                                                      arguments: ["channel": name], lookup: lookup)
-        }
-        return CompanyPeopleRolesPendingCopy.leadsCountText(leadChannelCount, locale: locale, lookup: lookup)
+    /// Structured compact lead summary: a named single channel, an unnamed
+    /// single channel, or a count of multiple channels.
+    public enum LeadSummaryKind: Equatable, Hashable, Sendable {
+        case namedChannel(String)
+        case oneChannel
+        case channels(Int)
     }
 
-    /// "Reports to {name}", or nil when no manager can be named.
-    public func reportsToLine(locale: String, lookup: CompanyPeopleRolesPendingCopy.Lookup? = nil) -> String? {
-        guard let reportsToName else { return nil }
-        return CompanyPeopleRolesPendingCopy.text(.reportsToLine, locale: locale,
-                                                  arguments: ["name": reportsToName], lookup: lookup)
+    /// The compact lead line's structured kind; nil for no lead.
+    public var leadSummaryKind: LeadSummaryKind? {
+        guard leadChannelCount > 0 else { return nil }
+        if leadChannelCount == 1, let name = leadChannelNames.first {
+            return .namedChannel(name)
+        }
+        return leadChannelCount == 1 ? .oneChannel : .channels(leadChannelCount)
     }
 }
 
@@ -186,7 +282,7 @@ public enum CompanyPeopleRolesSurface: Equatable, Sendable {
 
     /// Title and body for a surface drawn as a full-screen state (`.denied`,
     /// `.failed`, `.loading`); nil for the directory and the legacy list.
-    public var stateCopy: (title: CompanyPeopleRolesPendingCopy.Key, body: CompanyPeopleRolesPendingCopy.Key?)? {
+    public var stateCopy: (title: CompanyPeopleRolesCopyKey, body: CompanyPeopleRolesCopyKey?)? {
         switch self {
         case .fallbackToLegacy, .directory: nil
         case .loading: (.loading, nil)
@@ -223,7 +319,7 @@ public enum CompanyPeopleRolesFilter: String, CaseIterable, Sendable {
     case admins
     case channelLeads
 
-    public var copyKey: CompanyPeopleRolesPendingCopy.Key {
+    public var copyKey: CompanyPeopleRolesCopyKey {
         switch self {
         case .all: .filterAll
         case .admins: .filterAdmins
