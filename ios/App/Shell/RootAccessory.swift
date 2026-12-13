@@ -2,23 +2,51 @@ import AtumChat
 import SwiftUI
 
 // RD-4: the root bar's bottom accessory and the voice capture provider that
-// fills it. Lane A mounts it (S1 settles `tabViewBottomAccessory` on 26.0 /
-// `isEnabled:` on 26.1 / UIKit `bottomAccessory`); nothing here mounts itself,
-// touches delivery, or changes what Recordings can do.
-//
-// Mount sketch (lane A, inside the shell where `\.voiceCaptureSettings` is set):
-//
-//     let providers: [any RootAccessoryProvider] = [CaptureTransferAccessory(
-//         model: voiceCaptureSettings, design: design, personalSpace: scope == .personal)]
-//     TimelineView(.explicit(RootAccessory.schedule(providers, now: .now))) { context in
-//         if let item = RootAccessory.current(providers, now: context.date) {
-//             RootAccessory(design: design, item: item) { route in
-//                 if route == .recordings { router.presentSettings(<Settings › Voice capture>) }
-//             }
-//         }
-//     }
-//
-// With no item the accessory is not drawn at all (never an empty capsule).
+// fills it. `RootTabs` mounts it through `RootAccessoryMount`; nothing here
+// touches delivery or changes what Recordings can do. With no item the
+// accessory is not drawn at all (never an empty capsule).
+
+/// Mounts the bar's bottom accessory (`tabViewBottomAccessory(isEnabled:)`,
+/// iOS 26.1) only while a provider has an item, and re-chooses when a brief
+/// report expires. On iOS 26.0 the only form has no `isEnabled`, so it would
+/// always draw a capsule or, attached conditionally, rebuild the `TabView`
+/// and lose every tab's state; 26.0 therefore shows no accessory, and the
+/// mark's badge still carries the waiting count and the upload ring.
+struct RootAccessoryMount: ViewModifier {
+    let design: LiveDesign
+    let providers: [any RootAccessoryProvider]
+    /// Sol R2 P1: hide the bottom accessory whenever the active tab's pushed
+    /// route hides the root tab bar (such as inside an open chat), matching S1.
+    var isSuppressed: Bool = false
+    let open: (RootAccessoryItem.Route) -> Void
+
+    /// Bumped when the next expiry passes, so the enablement is chosen again.
+    @State private var expiries = 0
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            let _ = expiries
+            let now = Date()
+            let next = isSuppressed ? nil : RootAccessory.schedule(providers, now: now).first
+            content
+                .tabViewBottomAccessory(isEnabled: !isSuppressed && RootAccessory.current(providers, now: now) != nil) {
+                    TimelineView(.explicit(isSuppressed ? [] : RootAccessory.schedule(providers, now: now))) { context in
+                        if !isSuppressed, let item = RootAccessory.current(providers, now: context.date) {
+                            RootAccessory(design: design, item: item, open: open)
+                        }
+                    }
+                }
+                .task(id: next) {
+                    guard let next else { return }
+                    do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow))) } catch { return }
+                    expiries &+= 1
+                }
+        } else {
+            content
+        }
+    }
+}
 
 /// One accessory line: glyph, title, and in the expanded placement either the
 /// measured bar or a one-line detail. The whole line is one button.
@@ -51,9 +79,20 @@ struct RootAccessory: View {
                     .foregroundStyle(item.priority == .attention ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: design.kit.space(.s1)) {
-                    Text(item.title)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
+                    HStack(spacing: design.kit.space(.s2)) {
+                        Text(item.title)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                        // A measured upload: "{sent} of {total}" beside the
+                        // title, the bar under it.
+                        if expanded, item.fraction != nil, let detail = item.detail {
+                            Spacer(minLength: 0)
+                            Text(detail)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
                     if expanded, let fraction = item.fraction {
                         ProgressView(value: fraction)
                             .accessibilityHidden(true)
@@ -75,6 +114,9 @@ struct RootAccessory: View {
         .accessibilityLabel(item.detail.map { item.title + ", " + $0 } ?? item.title)
         .accessibilityValue(item.fraction.map { Text($0, format: .percent.precision(.fractionLength(0))) } ?? Text(""))
         .accessibilityAddTraits(.isButton)
+        .accessibilityHint(item.route == .recordings
+                           ? Text(verbatim: RedesignCopy.text(.captureAccessoryOpenRecordingsHint, design: design))
+                           : Text(""))
         .accessibilityShowsLargeContentViewer {
             Label { Text(item.title) } icon: { Image(design.symbol(item.glyph)) }
         }
@@ -104,7 +146,8 @@ struct CaptureTransferAccessory: RootAccessoryProvider {
               let status = CaptureTransferStatus.project(model.shownState, now: now,
                                                          cancelled: model.cancelled, liveAttempt: liveAttempt,
                                                          measurement: measurement) else { return nil }
-        return Self.item(status, state: model.state, copy: CaptureCopy(design: design))
+        return Self.item(status, state: model.state, copy: CaptureCopy(design: design), design: design,
+                         measurement: measurement)
     }
 
     /// The mark's badge input for lane A (D7).
@@ -113,19 +156,33 @@ struct CaptureTransferAccessory: RootAccessoryProvider {
         return CaptureTransferStatus.badge(model.state, liveAttempt: liveAttempt, measurement: measurement)
     }
 
+    /// The locked RD-4 words (`RedesignCopy`) where the redesign added them,
+    /// Recordings' own words (`CaptureCopy`) everywhere else. Byte counts are
+    /// said only beside a measured fraction, which exists only for the live
+    /// attempt (A7).
     static func item(_ status: CaptureTransferStatus, state: VoiceCaptureSettingsState,
-                     copy: CaptureCopy) -> RootAccessoryItem {
+                     copy: CaptureCopy, design: LiveDesign,
+                     measurement: CaptureUploadMeasurement? = nil) -> RootAccessoryItem {
         let id = "capture." + status.kind
         switch status {
         case let .actionNeeded(count):
             return RootAccessoryItem(id: id, priority: .attention, glyph: AtumGlyph.alertCircle.rawValue,
-                                     title: copy.statusNeedsAction(count), route: .recordings)
+                                     title: RedesignCopy.count(.captureAccessoryHeldOne, .captureAccessoryHeldCount,
+                                                               count, design: design),
+                                     route: .recordings)
         case let .needsConfirmation(count):
             return RootAccessoryItem(id: id, priority: .attention, glyph: AtumGlyph.alertCircle.rawValue,
                                      title: copy.statusConfirm(count), route: .recordings)
-        case let .uploading(_, fraction):
+        case let .uploading(count, fraction):
+            let bytes: String? = if fraction != nil, let measurement {
+                RedesignCopy.byteProgress(sent: measurement.sentBytes, total: measurement.totalBytes, design: design)
+            } else {
+                nil
+            }
             return RootAccessoryItem(id: id, priority: .active, glyph: AtumGlyph.arrowUpRight.rawValue,
-                                     title: copy.recordingSending, route: .recordings, fraction: fraction)
+                                     title: RedesignCopy.count(.captureAccessorySendingOne,
+                                                               .captureAccessorySendingCount, count, design: design),
+                                     detail: bytes, route: .recordings, fraction: fraction)
         case .confirming:
             return RootAccessoryItem(id: id, priority: .active, glyph: AtumGlyph.clock.rawValue,
                                      title: copy.recordingChecking, route: .recordings)
@@ -146,8 +203,11 @@ struct CaptureTransferAccessory: RootAccessoryProvider {
             case .needsConfirmation: copy.recordingNeedsConfirmation
             case .ended: nil
             }
+            let title = agent.map {
+                RedesignCopy.text(.captureAccessorySentTo, design: design, values: ["destination": $0])
+            } ?? copy.recordingDelivered(nil)
             return RootAccessoryItem(id: id, priority: .report, glyph: AtumGlyph.checkCircle.rawValue,
-                                     title: copy.recordingDelivered(agent), detail: detail, route: .recordings,
+                                     title: title, detail: detail, route: .recordings,
                                      expiresAt: status.expiresAt)
         }
     }

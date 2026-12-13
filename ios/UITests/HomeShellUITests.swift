@@ -520,7 +520,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertLessThan(avatar.frame.minX, search.frame.minX, "avatar leads")
         XCTAssertLessThan(search.frame.minX, preferences.frame.minX, "sliders after Search")
         XCTAssertLessThan(preferences.frame.minX, plus.frame.minX, "plus rightmost, after the sliders")
-        XCTAssertEqual(preferences.label, "Cài đặt", "the entrance's exported Settings words")
+        XCTAssertEqual(preferences.label, "Tùy chọn", "the locked Preferences words (RD-1b copy)")
         XCTAssertEqual(preferences.value as? String, "Trò chuyện", "spoken with the section it opens")
         XCTAssertGreaterThanOrEqual(preferences.frame.width, 44, "a 44 pt target")
         XCTAssertGreaterThanOrEqual(preferences.frame.height, 44, "a 44 pt target")
@@ -584,7 +584,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         let plus = app.buttons.matching(identifier: "home.create").firstMatch
         XCTAssertTrue(preferences.waitForExistence(timeout: 15), boundedHierarchy(app))
         XCTAssertTrue(preferences.isHittable, "Preferences is not reachable at AX5")
-        XCTAssertEqual(preferences.label, "Settings")
+        XCTAssertEqual(preferences.label, "Preferences")
         XCTAssertEqual(preferences.value as? String, "Chat")
         XCTAssertGreaterThanOrEqual(preferences.frame.width, 44, "a 44 pt target")
         XCTAssertEqual(preferences.frame.midY, plus.frame.midY, accuracy: Self.framePoints,

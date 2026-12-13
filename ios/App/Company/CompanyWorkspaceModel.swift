@@ -847,6 +847,29 @@ final class CompanyWorkspaceModel {
         return !list.companies.isEmpty || !visibleInvitations(list).isEmpty || list.canCreate
     }
 
+    /// Listed companies where a fresh (non-stale) member snapshot confirms the
+    /// viewer's own member state is `.active` and no leave is pending (RD-5).
+    /// Empty for invitation-only, create-only, leaving, stale, or unconfirmed
+    /// accounts.
+    var confirmedCompanyIDs: Set<String> {
+        guard phase == .ready, let list else { return [] }
+        var leaving = leavePending
+        if let pendingCompanyID = leaveTracker.pending?.companyID {
+            leaving.insert(pendingCompanyID)
+        }
+        return snapshotCache.confirmedActiveCompanyIDs(
+            listedCompanyIDs: list.companies.map(\.id.rawValue),
+            leavingCompanyIDs: leaving
+        )
+    }
+
+    /// True only when this account holds a confirmed active membership in at
+    /// least one listed company (redesign plan RD-5). Unlike `isVisible`, this
+    /// is false for invitation-only or create-only accounts.
+    var hasConfirmedMembership: Bool {
+        !confirmedCompanyIDs.isEmpty
+    }
+
     /// Whether to offer "Create company". The platform decides who may create
     /// (`canCreate` is its advisory answer); a refused create still lands as
     /// `.closed`, so hiding the button is a courtesy, not the enforcement.
@@ -941,19 +964,24 @@ final class CompanyWorkspaceModel {
         prefsRevision &+= 1
     }
 
+    /// Returns the authoritative company ID that owns `roomID`, or `nil` if
+    /// `roomID` is personal, quarantined, or unknown.
+    func companyID(owning roomID: String) -> String? {
+        switch roomClassification(roomID) {
+        case let .company(claim): claim.companyID
+        case let .conversation(claim): claim.companyID
+        case let .privateCos(company), let .notesSelf(company): company
+        case .quarantined, .personal, .unknown: nil
+        }
+    }
+
     /// Home search: a confirmed result's own company becomes the active one
     /// before routing, so the selection fence (`isSelected`) then holds for its
     /// room. Only when the directory says that company owns the room. True when
     /// that company is now active.
     @discardableResult
     func activateCompany(_ companyID: String, owning roomID: String) -> Bool {
-        let owner: String? = switch roomClassification(roomID) {
-        case let .company(claim): claim.companyID
-        case let .conversation(claim): claim.companyID
-        case let .privateCos(company), let .notesSelf(company): company
-        case .quarantined, .personal, .unknown: nil
-        }
-        guard owner == companyID else { return false }
+        guard self.companyID(owning: roomID) == companyID else { return false }
         selectCompany(companyID)
         return activeCompanyID == companyID
     }
@@ -962,11 +990,8 @@ final class CompanyWorkspaceModel {
     /// root, so Back from the chat lands on the same company's list. A room
     /// that is not a company channel changes nothing.
     func activateCompany(owning roomID: String) {
-        switch roomClassification(roomID) {
-        case let .company(claim): selectCompany(claim.companyID)
-        case let .conversation(claim): selectCompany(claim.companyID)
-        case let .privateCos(companyID), let .notesSelf(companyID): selectCompany(companyID)
-        case .quarantined, .personal, .unknown: break
+        if let companyID = companyID(owning: roomID) {
+            selectCompany(companyID)
         }
     }
 

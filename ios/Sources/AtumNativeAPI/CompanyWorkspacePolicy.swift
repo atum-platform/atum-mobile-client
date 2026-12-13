@@ -1,3 +1,4 @@
+import AtumChat
 import Foundation
 
 // Pure rules for the phone's Team Space surface (B19 S4): which rooms belong
@@ -479,6 +480,25 @@ public struct CompanySnapshotCache: Equatable, Sendable {
     public mutating func clear() {
         snapshots.removeAll()
         staleCompanyIDs.removeAll()
+    }
+
+    /// Listed companies whose cached member snapshot is fresh (not marked stale
+    /// by a failed refresh), where the viewer is not currently leaving, and
+    /// where the viewer's own member state is `.active` (redesign plan RD-5).
+    public func confirmedActiveCompanyIDs(
+        listedCompanyIDs: [String],
+        leavingCompanyIDs: Set<String>
+    ) -> Set<String> {
+        var ids = Set<String>()
+        for companyID in listedCompanyIDs {
+            guard SpaceScope.isValidCompanyID(companyID),
+                  !leavingCompanyIDs.contains(companyID),
+                  !isStale(companyID: companyID),
+                  let me = snapshots[companyID]?.members.first(where: \.isSelf),
+                  me.state == .active else { continue }
+            ids.insert(companyID)
+        }
+        return ids
     }
 }
 

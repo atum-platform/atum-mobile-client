@@ -8,9 +8,15 @@ final class RedesignGateTests: XCTestCase {
     private let facts: [RedesignFact] = [.yes, .no, .unknown, .stale]
     private let spaces: [RedesignSpace?] = [.personal, .company, nil]
 
-    func testThisBuildShipsOnlyTheLabelledBar() {
-        XCTAssertEqual(RedesignGate.releaseFeatures, [.labelledBar])
-        XCTAssertEqual(RedesignFeature.labelledBar.contract, .clientOnly)
+    /// T2: the labelled bar, the floating mark, the status accessory and the
+    /// space switch ship; Work never does in this build.
+    func testThisBuildShipsTheT2FeaturesAndNeverWork() {
+        XCTAssertEqual(RedesignGate.releaseFeatures, [.labelledBar, .floatingMark, .statusAccessory, .spaceSwitch])
+        XCTAssertFalse(RedesignGate.releaseFeatures.contains(.work))
+        XCTAssertEqual(RedesignFeature.work.contract, .server(supported: []))
+        for feature in [RedesignFeature.labelledBar, .floatingMark, .statusAccessory, .spaceSwitch] {
+            XCTAssertEqual(feature.contract, .clientOnly, "\(feature)")
+        }
     }
 
     /// The whole truth table for the labelled bar: available only for a known
@@ -111,5 +117,59 @@ final class RedesignGateTests: XCTestCase {
             XCTAssertFalse(RootBarLayout.showsTitles(labelledBar: true, width: width), "\(width)")
         }
         XCTAssertFalse(RootBarLayout.showsTitles(labelledBar: true, width: nil), "an unmeasured bar is icon-only")
+    }
+
+    /// T2: `statusAccessory` (RD-4) and `spaceSwitch` (RD-5) are live for a
+    /// signed-in beta account; the accessory only in personal space (A10),
+    /// the switch in both. Non-beta and signed-out accounts stay on the
+    /// legacy shell.
+    func testStatusAccessoryAndSpaceSwitchFollowTheBetaEntitlement() {
+        XCTAssertTrue(RedesignGate.releaseFeatures.contains(.statusAccessory))
+        XCTAssertTrue(RedesignGate.releaseFeatures.contains(.spaceSwitch))
+        XCTAssertEqual(RedesignFeature.statusAccessory.spaces, [.personal])
+        XCTAssertEqual(RedesignFeature.spaceSwitch.spaces, [.personal, .company])
+
+        let beta = RedesignGate(signedIn: true, betaFeatures: true)
+        XCTAssertTrue(beta.isAvailable(.statusAccessory, space: .personal))
+        XCTAssertEqual(beta.availability(.statusAccessory, space: .company), .off(.space))
+        XCTAssertTrue(beta.isAvailable(.spaceSwitch, space: .personal))
+        XCTAssertTrue(beta.isAvailable(.spaceSwitch, space: .company))
+        XCTAssertFalse(beta.isAvailable(.work, space: .personal))
+
+        for gate in [RedesignGate(signedIn: true, betaFeatures: false),
+                     RedesignGate(signedIn: false, betaFeatures: true), .off] {
+            for feature in [RedesignFeature.statusAccessory, .spaceSwitch, .floatingMark, .labelledBar] {
+                XCTAssertFalse(gate.isAvailable(feature, space: .personal), "\(feature)")
+            }
+        }
+    }
+
+    /// Full four-condition truth table for `statusAccessory` (personal only)
+    /// and `spaceSwitch` (personal and company) when compiled in.
+    func testStatusAccessoryAndSpaceSwitchTruthTableWhenCompiledIn() {
+        let compiled: Set<RedesignFeature> = [.statusAccessory, .spaceSwitch]
+        for entitlement in facts {
+            for account in facts {
+                for space in spaces {
+                    let gate = RedesignGate(entitlement: entitlement, account: account, compiledIn: compiled)
+
+                    let expectedAccessory: RedesignAvailability =
+                        account != .yes ? .off(.account)
+                        : space != .personal ? .off(.space)
+                        : entitlement != .yes ? .off(.entitlement)
+                        : .available
+                    XCTAssertEqual(gate.availability(.statusAccessory, space: space), expectedAccessory,
+                                   "statusAccessory \(entitlement) \(account) \(String(describing: space))")
+
+                    let expectedSpaceSwitch: RedesignAvailability =
+                        account != .yes ? .off(.account)
+                        : space == nil ? .off(.space)
+                        : entitlement != .yes ? .off(.entitlement)
+                        : .available
+                    XCTAssertEqual(gate.availability(.spaceSwitch, space: space), expectedSpaceSwitch,
+                                   "spaceSwitch \(entitlement) \(account) \(String(describing: space))")
+                }
+            }
+        }
     }
 }
