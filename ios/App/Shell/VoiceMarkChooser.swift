@@ -2,11 +2,13 @@ import AtumChat
 import SwiftUI
 import UIKit
 
-// RD-3: tap records, hold picks where the recording goes. The hold is the
-// mark's own context menu (`TabContent.contextMenu`); VoiceOver reaches the
-// same list as a custom action that opens `VoiceMarkDestinationSheet`. Both
-// read and write only the personal capture destinations (A10: a company space
-// draws no mark), through `LiveAppModel`'s space-scoped accessors.
+// RD-3: tap records, hold picks where the recording goes. The hold is a UIKit
+// long press on the bar (`VoiceMarkHold`; `TabContent.contextMenu` never fires
+// on an iPhone bottom bar) and VoiceOver's "Choose destination" custom action;
+// both open `VoiceMarkDestinationSheet` through `Router.presentVoiceMarkChooser`,
+// which is personal-only. Both read and write only the personal capture
+// destinations (A10: a company space draws no mark), through `LiveAppModel`'s
+// space-scoped accessors.
 
 /// The personal capture destinations as the mark offers them.
 struct VoiceMarkDestinations {
@@ -21,55 +23,9 @@ struct VoiceMarkDestinations {
     var offersChoice: Bool { destinations.count > 1 }
 }
 
-/// The hold's menu: Record now, then every destination with the current one
-/// checked and the primary marked Default.
-struct VoiceMarkDestinationMenu: View {
-    let design: LiveDesign
-    let model: VoiceMarkDestinations
-
-    var body: some View {
-        if model.offersChoice {
-            Section {
-                Button(action: model.record) {
-                    Label {
-                        Text(verbatim: CaptureCopy(design: design).overlaySetupRecordNow)
-                    } icon: {
-                        Image(design.symbol("Mic"))
-                    }
-                }
-                .accessibilityIdentifier("voiceMark.menu.record")
-            }
-            Section(RedesignCopy.text(.voiceMarkMenuTitle, design: design)) {
-                ForEach(model.destinations) { destination in
-                    Button {
-                        VoiceMarkAnnouncement.select(destination, in: model, design: design)
-                    } label: {
-                        if destination.id == model.selectedID {
-                            Label {
-                                destinationTitle(destination)
-                            } icon: {
-                                Image(AtumVisualSystem(design: design).symbol(.check))
-                            }
-                        } else {
-                            destinationTitle(destination)
-                        }
-                    }
-                    .accessibilityIdentifier("voiceMark.menu.destination." + destination.id)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func destinationTitle(_ destination: CaptureDestination) -> some View {
-        Text(verbatim: destination.name)
-        if destination.isPrimary {
-            Text(verbatim: design.text("src.matrix.model-picker-copy.COPY.badgeDefault"))
-        }
-    }
-}
-
-/// The same list for VoiceOver's "Choose destination" action: a sheet, since
-/// a tab item's context menu has no spoken entry of its own.
+/// The destination list, from the mark's hold or VoiceOver's "Choose
+/// destination" action: Record now, then every destination with the current
+/// one checked and the primary marked Default.
 struct VoiceMarkDestinationSheet: View {
     let design: LiveDesign
     let model: VoiceMarkDestinations

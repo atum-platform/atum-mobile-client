@@ -1370,9 +1370,9 @@
 			sourceTree = "<group>";
 		};
 		218EC47B162BE379283099AB /* Shell */ = {
-				4297711368164A36A77027D5 /* RedesignCopy.swift */,
 			isa = PBXGroup;
 			children = (
+				4297711368164A36A77027D5 /* RedesignCopy.swift */,
 				E1D566DCF439FD943ABA1C84 /* RootAccessory.swift */,
 				9029419E7D96871E7953588E /* RootTabs.swift */,
 				3B357BD37700ED6CE56D8D30 /* SpaceSwitcherSheet.swift */,

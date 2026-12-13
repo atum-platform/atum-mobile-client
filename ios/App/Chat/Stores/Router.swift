@@ -152,7 +152,11 @@ final class Router: RouterOpening {
     private(set) var hidesTeamSpace = false
     /// RD-5 (Decision A8/A9): active space scope for the shell. Defaults to
     /// `.personal` and stays `.personal` whenever `spaceSwitchEnabled == false`.
-    private(set) var spaceScope: SpaceScope = .personal
+    private(set) var spaceScope: SpaceScope = .personal {
+        // A10: the voice mark's destination chooser belongs to the space it
+        // was opened in; any space change takes it away.
+        didSet { if spaceScope != oldValue { isVoiceMarkChooserPresented = false } }
+    }
     /// RD-5 (Decision A9): when true, company navigation lives on the scoped
     /// Chats stack under `SpaceScope.company(id:)` rather than a `.teamSpace`
     /// bottom tab. Defaults to `false` so existing behavior is unchanged until
@@ -256,43 +260,60 @@ final class Router: RouterOpening {
         pendingTeamSpaceSettings = nil
         settingsRoute = route
         settingsRouteGeneration &+= 1
+        isVoiceMarkChooserPresented = false
         // RD-5: both sheets present from the shell root, so Settings waits
         // for the space switcher's `onDismiss` instead of colliding with it.
-        if isSpaceSwitcherPresented {
-            settingsAfterSpaceSwitcher = true
-            isSpaceSwitcherPresented = false
-            return
-        }
+        // A second request while it is still animating out only updates the
+        // waiting hand-off (Sol R1 P1 #5).
+        if spaceSwitcherSheet.queue(.settings) { return }
         isAccountPresented = true
     }
 
     /// RD-5: the avatar's space switcher sheet, presented from the shell root
     /// beside Settings. Only while avatar space switching is on, and never
-    /// over Settings.
-    private(set) var isSpaceSwitcherPresented = false
-    /// Settings asked for while the switcher was up; it opens from the
-    /// switcher's `onDismiss` (`spaceSwitcherDismissed`).
-    private var settingsAfterSpaceSwitcher = false
+    /// over Settings. Its dismissal is tracked (`SpaceSwitcherSheetState`) so
+    /// a Settings hand-off waits for its `onDismiss`, and an account reset
+    /// makes a late `onDismiss` inert.
+    private(set) var spaceSwitcherSheet = SpaceSwitcherSheetState()
+
+    /// The switcher sheet's binding.
+    var isSpaceSwitcherPresented: Bool { spaceSwitcherSheet.isPresented }
 
     func presentSpaceSwitcher() {
         guard spaceSwitchEnabled, !isAccountPresented else { return }
-        settingsAfterSpaceSwitcher = false
-        isSpaceSwitcherPresented = true
+        isVoiceMarkChooserPresented = false
+        spaceSwitcherSheet.present()
     }
 
     /// Closes the switcher; a Settings hand-off already asked for is dropped.
     func dismissSpaceSwitcher() {
-        settingsAfterSpaceSwitcher = false
-        isSpaceSwitcherPresented = false
+        spaceSwitcherSheet.dismiss()
     }
 
     /// The switcher sheet finished dismissing: a Settings request made while
-    /// it was up presents now, so the two sheets never overlap.
-    func spaceSwitcherDismissed() {
-        isSpaceSwitcherPresented = false
-        guard settingsAfterSpaceSwitcher else { return }
-        settingsAfterSpaceSwitcher = false
-        isAccountPresented = true
+    /// it was up presents now, so the two sheets never overlap. A callback
+    /// from an earlier sheet or account (`observedGeneration`) opens nothing.
+    func spaceSwitcherDismissed(observedGeneration: UInt64? = nil) {
+        switch spaceSwitcherSheet.didDismiss(observedGeneration: observedGeneration) {
+        case .settings?: isAccountPresented = true
+        case nil: break
+        }
+    }
+
+    /// RD-3: the voice mark's destination chooser (its hold, or VoiceOver's
+    /// "Choose destination"). Personal space only (A10); never over Settings
+    /// or the space switcher. A space change or account reset takes it away.
+    private(set) var isVoiceMarkChooserPresented = false
+
+    @discardableResult
+    func presentVoiceMarkChooser() -> Bool {
+        guard spaceScope == .personal, !isAccountPresented, !spaceSwitcherSheet.isActive else { return false }
+        isVoiceMarkChooserPresented = true
+        return true
+    }
+
+    func dismissVoiceMarkChooser() {
+        isVoiceMarkChooserPresented = false
     }
 
     func presentSettings(entrance: AccountSettingsRoute.Entrance) {
@@ -319,11 +340,21 @@ final class Router: RouterOpening {
     /// and never the user tab callback: that callback reopens Team Space's
     /// retained channel, which would land the person on that channel instead
     /// of the root (review r1).
-    func openTeamSpaceSettings(_ tab: CompanySettingsSection?, companyID: String?) {
+    ///
+    /// RD-5 (Sol R1 P1 #3): with space switching the company must be a
+    /// confirmed membership; the scope then moves to it in the same turn the
+    /// workspace shows it. An unconfirmed (or missing) company fails closed:
+    /// Settings stays up and nothing moves.
+    func openTeamSpaceSettings(_ tab: CompanySettingsSection?, companyID: String?,
+                               confirmedCompanyIDs: Set<String>? = nil) {
         guard hasCompanyEntitlement else { return }
+        if case .denied = spaceRouting.companyDestination(companyID: companyID, currentScope: spaceScope,
+                                                          confirmedCompanyIDs: confirmedCompanyIDs) {
+            return
+        }
         isAccountPresented = false
         teamSpaceSettingsRequest = nil
-        showTeamSpaceRoot(companyID: companyID)
+        showTeamSpaceRoot(companyID: companyID, confirmedCompanyIDs: confirmedCompanyIDs)
         guard let tab, let companyID, !companyID.isEmpty else {
             pendingTeamSpaceSettings = nil
             return
@@ -484,7 +515,14 @@ final class Router: RouterOpening {
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
-        if spaceSwitchEnabled, spaceScope.isCompany { spaceScope = .personal }
+        if spaceSwitchEnabled, spaceScope.isCompany {
+            // Sol R1 P1 #4: the personal chat retained under the company
+            // space is no longer loaded; the app's chat (or its onboarding)
+            // replaces it, so Chats is shown from its root, never blank.
+            spaceScope = .personal
+            homePath = NavigationPath()
+            homeRoomID = nil
+        }
         selectedTab = .home
         onOpenApp(app)
     }
@@ -507,14 +545,16 @@ final class Router: RouterOpening {
         showTeamSpaceRoot(companyID: nil, confirmedCompanyIDs: nil)
     }
 
-    func showTeamSpaceRoot(companyID: String?, confirmedCompanyIDs: Set<String>? = nil) {
+    /// True when Team Space (or the company space) is now shown at its root.
+    @discardableResult
+    func showTeamSpaceRoot(companyID: String?, confirmedCompanyIDs: Set<String>? = nil) -> Bool {
         switch spaceRouting.companyDestination(
             companyID: companyID,
             currentScope: spaceScope,
             confirmedCompanyIDs: confirmedCompanyIDs
         ) {
         case .denied:
-            return
+            return false
         case .teamSpaceTab:
             claimNavigation()
             dismissPresentation()
@@ -523,6 +563,7 @@ final class Router: RouterOpening {
             teamSpacePath = NavigationPath()
             teamSpaceRoomID = nil
             retainedCompanyID = nil
+            return true
         case let .scopedChats(targetScope):
             claimNavigation()
             dismissPresentation()
@@ -532,6 +573,7 @@ final class Router: RouterOpening {
             teamSpacePath = NavigationPath()
             teamSpaceRoomID = nil
             retainedCompanyID = nil
+            return true
         }
     }
 
@@ -694,6 +736,11 @@ final class Router: RouterOpening {
     /// unless a notification already owns the route.
     func applyAccountScope(replacesAccount: Bool) {
         if replacesAccount { resetAccountScope() } else { claimNavigation(preservingWidget: true) }
+        // RD-5 (Sol R1 P1 #6): the account's saved space may be restored
+        // once, and only while nothing has navigated since this point.
+        spaceRestoreEpoch &+= 1
+        spaceRestoreBaseline = (pendingDeepLinkRoomID == nil && latestPushIntentRoomID == nil
+                                && widgetArrival == nil) ? navigationGeneration : nil
         // A full reset clears the received intent, so one still recorded here
         // arrived while no account was scoped.
         guard pendingDeepLinkRoomID == nil, latestPushIntentRoomID == nil, widgetArrival == nil,
@@ -701,8 +748,52 @@ final class Router: RouterOpening {
         beginChatRestore(.launch)
     }
 
+    // MARK: Saved space (RD-5, Sol R1 P1 #6)
+
+    /// Bumped by every applied account scope; the shell keys its one restore
+    /// attempt on it.
+    private(set) var spaceRestoreEpoch: UInt64 = 0
+    /// The navigation generation the account scope started on; nil once the
+    /// restore is settled (applied, refused or overtaken by a choice).
+    private var spaceRestoreBaseline: UInt64?
+
+    /// True until this account scope's saved space is settled.
+    var spaceRestorePending: Bool { spaceRestoreBaseline != nil }
+
+    /// The person chose a space (or there is nothing to restore): a later
+    /// restore for this account scope never applies.
+    func settleSpaceRestore() {
+        spaceRestoreBaseline = nil
+    }
+
+    /// Restores the account's saved company space, once. It applies only when
+    /// nothing has claimed navigation since the account scope began (a cold
+    /// notification, a widget, a tap, Settings: each claims it), Chats is
+    /// shown in Personal and nothing is presented. A launch chat restore does
+    /// not count as navigation. The company must be confirmed; the scope and
+    /// the workspace then move together (the shell's scope observer).
+    @discardableResult
+    func restoreSpace(_ scope: SpaceScope, confirmedCompanyIDs: Set<String>) -> Bool {
+        guard let baseline = spaceRestoreBaseline else { return false }
+        spaceRestoreBaseline = nil
+        guard scope.isCompany, spaceSwitchEnabled, hasCompanyEntitlement,
+              baseline == navigationGeneration,
+              pendingDeepLinkRoomID == nil, widgetArrival == nil, pendingWidgetAction == nil,
+              selectedTab == .home, spaceScope == .personal,
+              !isAccountPresented, !spaceSwitcherSheet.isActive, !hasActivePresentation,
+              scope.reconciled(confirmedCompanyIDs: confirmedCompanyIDs) == scope else { return false }
+        selectSpace(scope, confirmedCompanyIDs: confirmedCompanyIDs)
+        return spaceScope == scope
+    }
+
     func resetAccountScope() {
         cancelWidgetAction(reason: .signedOut)
+        // Sol R1 P1 #5: a switcher animating out (or its Settings hand-off)
+        // belongs to the account that is ending; its late `onDismiss` opens
+        // nothing for the next one. The voice mark's chooser goes too.
+        spaceSwitcherSheet.reset()
+        isVoiceMarkChooserPresented = false
+        spaceRestoreBaseline = nil
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
@@ -921,7 +1012,11 @@ final class Router: RouterOpening {
         }
         guard let roomID = restore(intent.entry, intent.id, hasExplicitRoute || extraExplicitRoute, stillCurrent),
               !roomID.isEmpty, chatRestoreIsCurrent(intent) else { return nil }
+        // The launch restore is not the person navigating: a saved space
+        // still pending may apply over it (the chat stays on Chats' stack).
+        let keepsSpaceRestore = spaceRestoreBaseline == navigationGeneration
         claimNavigation()
+        if keepsSpaceRestore { spaceRestoreBaseline = navigationGeneration }
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {

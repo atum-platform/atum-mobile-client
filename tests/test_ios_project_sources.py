@@ -22,6 +22,16 @@ class IOSProjectSourcesTests(unittest.TestCase):
             PROJECT.read_text(), re.S,
         ))
 
+    def test_every_multiline_object_opens_with_its_isa(self):
+        # Xcode refuses to load a project whose object has an entry before
+        # its `isa` (a child reference spliced above `isa = PBXGroup;`), while
+        # the regex checks below still pass. Portable stand-in for `plutil -lint`.
+        broken = re.findall(
+            r"^\t\t([0-9A-F]{24}(?: /\* [^\n]*? \*/)?) = \{\n(?!\t\t\tisa = )",
+            PROJECT.read_text(), re.M,
+        )
+        self.assertEqual(broken, [], "project objects whose first entry is not `isa`")
+
     def test_every_app_swift_file_is_a_source_build_file(self):
         project = PROJECT.read_text()
         files = sorted(path for path in APP.rglob("*.swift") if path.is_file())

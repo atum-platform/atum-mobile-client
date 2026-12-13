@@ -110,6 +110,16 @@ private struct CompanyMembershipReconciliationKey: Equatable {
     let membersLoading: Set<String>
 }
 
+/// RD-5 (Sol R1 P1 #6): what the one saved-space restore per account scope
+/// waits on: the scope, space switching, and the company directory's answer.
+private struct SpaceRestoreKey: Equatable {
+    let epoch: UInt64
+    let enabled: Bool
+    let phase: CompanyWorkspaceModel.Phase
+    let confirmedCompanyIDs: Set<String>
+    let membersLoading: Set<String>
+}
+
 /// A held notification's roster hold restarts for a new room or readiness.
 private struct PushRosterHoldKey: Equatable {
     let roomID: String?
@@ -420,6 +430,78 @@ private struct RootShell {
         requestRoomOpen(roomID)
     }
 
+    // MARK: Spaces (RD-5)
+
+    /// The person chose a space (the switcher, or Team Space's company
+    /// picker inside a company space). A company must be a confirmed
+    /// membership: the workspace and the router's scope then move together
+    /// (Sol R1 P1 #3). The choice is saved for this account (P1 #6) and the
+    /// space's retained chat is reopened if it is no longer loaded (P1 #4).
+    @discardableResult
+    func chooseSpace(_ scope: SpaceScope) -> Bool {
+        let confirmed = model.companyWorkspace.confirmedCompanyIDs
+        if let companyID = scope.companyID {
+            guard router.spaceSwitchEnabled, confirmed.contains(companyID) else { return false }
+            model.companyWorkspace.selectCompany(companyID)
+        }
+        router.selectSpace(scope, confirmedCompanyIDs: confirmed)
+        router.settleSpaceRestore()
+        guard router.spaceScope == scope else { return false }
+        if router.spaceSwitchEnabled, let accountID = model.accountScopeID {
+            SpaceScopeMemory().save(scope, accountID: accountID)
+        }
+        reopenDisplayedRetainedRoom()
+        return true
+    }
+
+    /// Sol R1 P1 #4: Chats' stack for the shown space still names a room
+    /// whose conversation is not loaded (another space's room replaced it),
+    /// so reopen it. A room that cannot open pops that stack to its root
+    /// (`routeRoom`), so Chats never stays on a blank chat.
+    func reopenDisplayedRetainedRoom() {
+        guard router.selectedTab == .home, let roomID = router.retainedRoomID(for: .home),
+              model.conversation?.roomID != roomID, model.appBotRoomOpening?.roomID != roomID else { return }
+        requestRoomOpen(roomID, requiringCompany: router.spaceSwitchEnabled ? router.spaceScope.companyID : nil)
+    }
+
+    /// RD-5 (Sol R1 P1 #6): the account's saved space, once per account
+    /// scope, after the company directory has answered. A saved company that
+    /// is no longer a confirmed membership fails closed to Personal and
+    /// Personal is saved. `Router.restoreSpace` refuses it when anything has
+    /// navigated since the scope began (a cold notification, a widget, a tap).
+    func restoreSavedSpace() {
+        guard router.spaceRestorePending, router.spaceSwitchEnabled,
+              let accountID = model.accountScopeID else { return }
+        let workspace = model.companyWorkspace
+        switch workspace.phase {
+        case .ready: break
+        case .hidden:
+            router.settleSpaceRestore()
+            return
+        case .idle, .probing, .unavailable:
+            return
+        }
+        let memory = SpaceScopeMemory()
+        let confirmed = workspace.confirmedCompanyIDs
+        switch SpaceScopeMemory.restore(storedValue: memory.storedValue(accountID: accountID),
+                                        confirmedCompanyIDs: confirmed,
+                                        loadingCompanyIDs: workspace.membersLoading) {
+        case .wait:
+            return
+        case .none:
+            router.settleSpaceRestore()
+        case let .company(scope):
+            // The scope moves first; the workspace follows it in the same
+            // turn, and not at all when the restore is refused.
+            if router.restoreSpace(scope, confirmedCompanyIDs: confirmed), let companyID = scope.companyID {
+                workspace.selectCompany(companyID)
+            }
+        case .failClosed:
+            memory.save(.personal, accountID: accountID)
+            router.settleSpaceRestore()
+        }
+    }
+
     /// Workplace's "Create company": nil once the company exists and its
     /// #general is open (like the desktop; while the channel is still being
     /// prepared the list says so), else why it was not created.
@@ -478,10 +560,12 @@ private struct RootShell {
         let requestedCompanyID = requestedDestination == .teamSpace
             ? model.companyWorkspace.companyID(owning: roomID)
             : nil
-        if requestedDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: roomID) }
         guard prepareRoot(requestedDestination, roomID: roomID, companyID: requestedCompanyID, stagedCold: stagedCold) else {
             return .failed
         }
+        // Sol R1 P1 #3: the workspace shows the room's company only once the
+        // router has moved to it (a denied, unconfirmed company moves neither).
+        if requestedDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: roomID) }
         let request = router.navigationGeneration
         func ownsRoute() -> Bool {
             request == router.navigationGeneration
@@ -1140,6 +1224,8 @@ struct AppRoot: View {
                            || model.appBotRoomOpening?.roomID == openCompanyRoom {
                         model.closeConversation()
                     }
+                    // Sol R1 P1 #4: back in Personal, its retained chat loads.
+                    if wasCompany, !router.spaceScope.isCompany { shell.reopenDisplayedRetainedRoom() }
                 }
                 if router.pendingDeepLinkRoomID != nil {
                     shell.validatePendingPush()
@@ -1563,13 +1649,27 @@ private struct SignedInShell: View {
                     }
                     router.popTeamSpaceToRoot()
                 }
+                let wasCompany = router.spaceScope.isCompany
                 router.setTeamSpaceHidden(teamSpaceGate.isHidden)
+                if wasCompany, !router.spaceScope.isCompany { shell.reopenDisplayedRetainedRoom() }
             }
             // RD-5: avatar space switching for a signed-in beta account only
             // (`RedesignGate`, `.spaceSwitch`); everyone else keeps today's
             // Team Space tab, and turning it off returns to Personal.
             .onChange(of: shell.redesignGate.isAvailable(.spaceSwitch, space: .personal), initial: true) { _, on in
+                let wasCompany = router.spaceScope.isCompany
                 router.setSpaceSwitchEnabled(on)
+                if wasCompany, !router.spaceScope.isCompany { shell.reopenDisplayedRetainedRoom() }
+            }
+            // RD-5 (Sol R1 P1 #6): the account's saved space, once per scope.
+            .onChange(of: SpaceRestoreKey(
+                epoch: router.spaceRestoreEpoch,
+                enabled: router.spaceSwitchEnabled,
+                phase: model.companyWorkspace.phase,
+                confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs,
+                membersLoading: model.companyWorkspace.membersLoading
+            ), initial: true) { _, _ in
+                shell.restoreSavedSpace()
             }
             .onChange(of: model.companyLeftToken) { _, _ in
                 if CompanyRoomRemovalFence.closes(
@@ -1712,7 +1812,11 @@ private struct RootTabsHost: View {
         .atumSheet(isPresented: Binding(
             get: { router.isSpaceSwitcherPresented },
             set: { if !$0, router.isSpaceSwitcherPresented { router.dismissSpaceSwitcher() } }
-        ), onDismiss: { router.spaceSwitcherDismissed() }) {
+        ), onDismiss: { [generation = router.spaceSwitcherSheet.generation] in
+            // Sol R1 P1 #5: only this sheet's dismissal (same generation,
+            // same account) may hand on to Settings.
+            router.spaceSwitcherDismissed(observedGeneration: generation)
+        }) {
             SpaceSwitcherHost(shell: shell, account: account)
         }
         .background {
@@ -1724,6 +1828,14 @@ private struct RootTabsHost: View {
             if let id = scope.companyID, model.companyWorkspace.activeCompanyID != id {
                 model.companyWorkspace.selectCompany(id)
             }
+        }
+        // Sol R1 P1 #3: in a company space the scope is the authority. A
+        // workspace selection that moved on its own (an accepted invitation,
+        // a denied route) is brought back, so the shown company and the
+        // active scope never split.
+        .onChange(of: model.companyWorkspace.activeCompanyID) { _, active in
+            guard router.spaceSwitchEnabled, let id = router.spaceScope.companyID, active != id else { return }
+            model.companyWorkspace.selectCompany(id)
         }
     }
 
@@ -1809,17 +1921,14 @@ private struct SpaceSwitcherHost: View {
             actions: SpaceSwitcherActions(
                 selectPersonal: {
                     let wasCompany = router.spaceScope.isCompany
-                    router.selectSpace(.personal)
+                    shell.chooseSpace(.personal)
                     if wasCompany {
                         AccessibilityNotification.Announcement(
                             RedesignCopy.text(.spaceBackInPersonal, design: design)).post()
                     }
                 },
                 selectCompany: { companyID in
-                    let confirmed = model.companyWorkspace.confirmedCompanyIDs
-                    guard confirmed.contains(companyID) else { return }
-                    model.companyWorkspace.selectCompany(companyID)
-                    router.selectSpace(.company(id: companyID), confirmedCompanyIDs: confirmed)
+                    guard shell.chooseSpace(.company(id: companyID)) else { return }
                     if let title = companies.first(where: { $0.id == companyID })?.title,
                        router.spaceScope == .company(id: companyID) {
                         AccessibilityNotification.Announcement(
@@ -2104,12 +2213,13 @@ private struct TeamSpaceTabHost: View {
             actions: TeamSpaceActions(
                 refresh: { await model.refreshCompanyWorkspace() },
                 selectCompany: { companyID in
-                    model.companyWorkspace.selectCompany(companyID)
-                    // RD-5: in a company space the scope follows the company
-                    // Team Space shows (a board link names another one).
+                    // RD-5: in a company space the scope and the company Team
+                    // Space shows move together, and only to a confirmed
+                    // membership (Sol R1 P1 #3).
                     if router.spaceSwitchEnabled, router.spaceScope.isCompany {
-                        router.selectSpace(.company(id: companyID),
-                                           confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs)
+                        shell.chooseSpace(.company(id: companyID))
+                    } else {
+                        model.companyWorkspace.selectCompany(companyID)
                     }
                 },
                 openRoom: { roomID in
@@ -2344,7 +2454,12 @@ private struct AccountSheetHost: View {
                           .gated(by: teamSpaceGate),
                       // The hand-off is bound to the company the section shows.
                       openTeamSpace: { tab in
-                          router.openTeamSpaceSettings(tab, companyID: model.companyWorkspace.activeCompanyID)
+                          // Sol R1 P1 #3: with space switching the company must
+                          // be confirmed; the scope then follows it.
+                          router.openTeamSpaceSettings(
+                              tab, companyID: model.companyWorkspace.activeCompanyID,
+                              confirmedCompanyIDs: router.spaceSwitchEnabled
+                                  ? model.companyWorkspace.confirmedCompanyIDs : nil)
                       },
                       openStorePurchased: StoreScreen.showsPurchasedEntry(model.storeCommerce)
                           ? { router.openStorePurchasedFromSettings() } : nil,
@@ -2542,7 +2657,15 @@ private struct LiveChatHost: View {
                     // REL-B1: without beta features Team Space is hidden, so a board
                     // link opens nothing and no board request waits for a later account.
                     guard !teamSpaceGate.isHidden else { return }
-                    if model.companyWorkspace.requestBoardLink(target) {
+                    if router.spaceSwitchEnabled {
+                        // Sol R1 P1 #3: the board's company becomes the scope
+                        // and the workspace together, and only when it is a
+                        // confirmed membership; otherwise nothing moves.
+                        let confirmed = model.companyWorkspace.confirmedCompanyIDs
+                        guard confirmed.contains(target.companyID),
+                              model.companyWorkspace.requestBoardLink(target) else { return }
+                        router.showTeamSpaceRoot(companyID: target.companyID, confirmedCompanyIDs: confirmed)
+                    } else if model.companyWorkspace.requestBoardLink(target) {
                         router.showTeamSpaceRoot()
                     }
                 },
