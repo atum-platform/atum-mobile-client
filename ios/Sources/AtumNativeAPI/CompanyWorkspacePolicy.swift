@@ -431,3 +431,70 @@ public enum CompanySwitcherFooter: Equatable, Sendable {
         return companyCount > 0 ? .nothing : .closedNote
     }
 }
+
+/// Per-company member snapshots paired with explicit staleness tracking.
+/// A transient refresh failure retains the last good snapshot while marking
+/// that company stale until a fresh snapshot is applied or the scope clears.
+public struct CompanySnapshotCache: Equatable, Sendable {
+    public private(set) var snapshots = [String: CompanySnapshot]()
+    public private(set) var staleCompanyIDs = Set<String>()
+
+    public init() {}
+
+    public subscript(companyID: String) -> CompanySnapshot? {
+        snapshots[companyID]
+    }
+
+    public func isStale(companyID: String) -> Bool {
+        staleCompanyIDs.contains(companyID)
+    }
+
+    public mutating func apply(_ snapshot: CompanySnapshot, companyID: String) {
+        snapshots[companyID] = snapshot
+        staleCompanyIDs.remove(companyID)
+    }
+
+    /// Marks `companyID` stale only when a prior cached snapshot is retained.
+    public mutating func markRefreshFailed(companyID: String) {
+        if snapshots[companyID] != nil {
+            staleCompanyIDs.insert(companyID)
+        }
+    }
+
+    /// Marks every retained cached snapshot stale when a list-level refresh fails.
+    public mutating func markAllRefreshFailed() {
+        staleCompanyIDs.formUnion(snapshots.keys)
+    }
+
+    public mutating func retain(companies: Set<String>) {
+        snapshots = snapshots.filter { companies.contains($0.key) }
+        staleCompanyIDs.formIntersection(companies)
+    }
+
+    public mutating func remove(companyID: String) {
+        snapshots.removeValue(forKey: companyID)
+        staleCompanyIDs.remove(companyID)
+    }
+
+    public mutating func clear() {
+        snapshots.removeAll()
+        staleCompanyIDs.removeAll()
+    }
+}
+
+/// Pure active-member eligibility rules for Team Space rosters and channel pickers.
+/// Eligibility always checks the typed `CompanyMemberState`, never localized display text.
+public enum CompanyMemberRosterPolicy {
+    public static func isActive(_ state: CompanyMemberState) -> Bool {
+        state == .active
+    }
+
+    public static func canAddToChannel(
+        memberID: String,
+        memberState: CompanyMemberState,
+        isSelf: Bool,
+        admitted: Set<String> = []
+    ) -> Bool {
+        !isSelf && isActive(memberState) && !admitted.contains(memberID)
+    }
+}

@@ -834,9 +834,10 @@ struct ChatScreen: View {
         // The panel's look scope (tone, accent, `\.lookPanelPage`) for the
         // target app, read for the window's appearance. The browser paints
         // the page base over the whole sheet, so the panel art behind it is
-        // never materialized.
+        // never materialized. The browser resolves its own route's declared
+        // tone (v1.3), so the panel home's default is not applied here.
         .modifier(AppPanelLookScope(design: design, look: request.look(LookAppearance(scheme)),
-                                    materialize: nil))
+                                    materialize: nil, appliesHome: false))
     }
 
     private func dismissPresentations() {
