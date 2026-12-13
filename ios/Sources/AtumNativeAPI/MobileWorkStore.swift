@@ -600,9 +600,7 @@ public final class MobileWorkStore {
         cancelEventPolling()
         detailRevision &+= 1
         detail = MobileWorkDetailSnapshot()
-        inFlightReplyToken = nextActionToken()
-        replyOutcome = .idle
-        replyOutcomeTarget = nil
+        clearReplyOutcome()
     }
 
     // MARK: - Host Presentation & Capabilities
@@ -909,12 +907,7 @@ public final class MobileWorkStore {
         cancelEventPolling()
         detailRevision &+= 1
         let rev = detailRevision
-        let openingTarget = MobileWorkThreadTarget(hostID: hostID, threadID: threadID)
-        if replyOutcomeTarget != openingTarget {
-            inFlightReplyToken = nextActionToken()
-            replyOutcome = .idle
-            replyOutcomeTarget = nil
-        }
+        clearReplyOutcome()
 
         if isOffline {
             invalidateAllHostsContent(listState: .offline, detailState: .offline, clearAssertions: true)
@@ -2275,12 +2268,16 @@ public final class MobileWorkStore {
         }
     }
 
-    private func clearAllOutcomes() {
-        approvalOutcomes.removeAll()
-        questionOutcomes.removeAll()
+    private func clearReplyOutcome() {
         inFlightReplyToken = nextActionToken()
         replyOutcome = .idle
         replyOutcomeTarget = nil
+    }
+
+    private func clearAllOutcomes() {
+        approvalOutcomes.removeAll()
+        questionOutcomes.removeAll()
+        clearReplyOutcome()
         inFlightApprovalTokens.removeAll()
         inFlightQuestionTokens.removeAll()
     }
@@ -2293,6 +2290,7 @@ public final class MobileWorkStore {
         next.threadID = threadID
         next.state = state
         detail = next
+        clearReplyOutcome()
     }
 
     private func invalidationStates(
@@ -2421,6 +2419,7 @@ public final class MobileWorkStore {
             return
         }
         detail = next
+        clearReplyOutcome()
     }
 
     private func isCancellationOrBlocked(_ error: Error) -> Bool {

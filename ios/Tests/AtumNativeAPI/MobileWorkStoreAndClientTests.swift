@@ -2084,6 +2084,61 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         XCTAssertNil(store.replyOutcomeTarget)
     }
 
+    func testExpiryInvalidatesInFlightReplySoSameThreadReopenCannotRestoreExpiredDraft() async throws {
+        let clock = LockBox<TimeInterval>(1_000)
+        let sleeper = ManualSleeper()
+        let platform = ScriptedWorkPlatform()
+        let door = ScriptedWorkDoor()
+        let keys = SoftwareWorkKeyStore()
+        platform.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+
+        let store = MobileWorkStore(
+            monotonicNow: { clock.get() },
+            wallNow: { Date(timeIntervalSince1970: 1_797_140_020) },
+            sleep: { duration in try await sleeper.sleep(duration) }
+        )
+        store.rebind(accountID: "acct-1", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: door, keys: keys)
+        await store.refreshHosts()
+
+        let rowA = makeRow(id: "thr_A", state: .running)
+        door.detailResult = .success(MobileWorkThreadDetailResponse(
+            view: "v1:detail-A1", thread: rowA, items: [], history: nil, events: sampleCursor, partial: false
+        ))
+        await store.openThread(hostID: hostID, threadID: "thr_A")
+        await sleeper.waitForCount(1)
+
+        var replyCont: CheckedContinuation<MobileWorkReplyResponse, Error>?
+        door.replyHandler = { _, _ in
+            try await withCheckedThrowingContinuation { cont in replyCont = cont }
+        }
+        let sendTask = Task {
+            await store.sendReply(hostID: hostID, threadID: "thr_A", text: "Expired private draft")
+        }
+        for _ in 0..<20 where replyCont == nil { await Task.yield() }
+        XCTAssertEqual(store.replyOutcome, .sending)
+
+        // 90-second expiry fires -> clears detail AND fences the in-flight reply!
+        clock.set(1_090)
+        sleeper.fireNext()
+        for _ in 0..<20 where store.detail.state != .refreshing { await Task.yield() }
+        XCTAssertEqual(store.replyOutcome, .idle)
+        XCTAssertNil(store.replyOutcomeTarget)
+
+        // Same thread automatically reloads to `.live`.
+        door.detailResult = .success(MobileWorkThreadDetailResponse(
+            view: "v1:detail-A2", thread: rowA, items: [], history: nil, events: sampleCursor, partial: false
+        ))
+        await store.openThread(hostID: hostID, threadID: "thr_A")
+        XCTAssertEqual(store.detail.state, .live)
+
+        // Pre-expiry in-flight reply now fails -> MUST NOT restore expired preservedText!
+        replyCont?.resume(throwing: MobileWorkClientFailure.transportUnavailable)
+        await sendTask.value
+        XCTAssertEqual(store.replyOutcome, .idle)
+        XCTAssertNil(store.replyOutcomeTarget)
+    }
+
     private func makeRow(id: String, state: MobileWorkRowState) -> MobileWorkThreadRow {
         MobileWorkThreadRow(
             id: id, title: "Fix parser", project: "personal-app", branch: "main",
