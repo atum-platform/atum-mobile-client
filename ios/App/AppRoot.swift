@@ -352,10 +352,11 @@ private struct RootShell {
     var personalContactsActions: PersonalContactsActions? {
         guard model.personalContactsEntryVisible, model.liveMatrix != nil else { return nil }
         let shell = self
+        let model = self.model
         let generation = model.accountScopeGeneration
         let owner = model.personalContacts.owner
-        let isCurrent: @MainActor () -> Bool = {
-            shell.model.accountScopeGeneration == generation && shell.model.personalContacts.owner == owner
+        let isCurrent: HomeSearchSources.IsCurrent = {
+            model.accountScopeGeneration == generation && model.personalContacts.owner == owner
         }
         return PersonalContactsActions(
             store: model.personalContacts,
@@ -373,13 +374,18 @@ private struct RootShell {
             },
             openRoom: {
                 guard isCurrent() else { return }
-                shell.requestRoomOpen($0)
+                shell.requestRoomOpen($0, isCurrent: isCurrent)
             },
             loadMatrixThumbnail: {
                 guard isCurrent() else { return nil }
                 return await shell.model.avatarThumbnail(uri: $0, pixelSide: $1)
             },
-            handles: personHandles,
+            handles: PersonHandleLookup(
+                handle: { isCurrent() ? model.handle(for: $0) : nil },
+                request: {
+                    guard isCurrent() else { return }
+                    model.requestHandles(for: $0)
+                }),
             accountGeneration: generation,
             isCurrent: isCurrent)
     }
@@ -413,11 +419,13 @@ private struct RootShell {
         }
     }
 
-    func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil) {
+    func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil,
+                         isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) {
         let request = router.claimNavigation()
         Task {
-            guard request == router.navigationGeneration else { return }
-            _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany)
+            guard request == router.navigationGeneration, isCurrent() else { return }
+            _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany,
+                                       isCurrent: isCurrent)
         }
     }
 
@@ -472,8 +480,10 @@ private struct RootShell {
     }
 
     func openRoomAndRoute(_ roomID: String, stagedCold: Bool = false,
-                                  requiringCompany: String? = nil) async -> Bool {
-        await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany) == .opened
+                                  requiringCompany: String? = nil,
+                                  isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) async -> Bool {
+        await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany,
+                        isCurrent: isCurrent) == .opened
     }
 
     /// The company a tap started in must still be selected and own the room
