@@ -318,7 +318,12 @@ final class CaptureDelivery {
         resolveTarget: @escaping @MainActor (CaptureQueue.Item) async throws -> TargetResolution,
         admitsAIConsent: @escaping @MainActor (String) async -> Bool,
         consentRevision: @escaping @MainActor () -> UInt64 = { 0 },
-        onTranscriptionConsentAllowed: @escaping @MainActor (CaptureDestination) -> Void = { _ in },
+        /// Every transcription consent answer delivery observes, so the
+        /// app's local readiness cache follows the server: `.allowed` marks
+        /// the assistant ready for that provider, `.required`/`.unavailable`
+        /// drop a stale mark (REQ-CAPTURE-DELIVERY-01).
+        onTranscriptionConsentDecision: @escaping @MainActor (CaptureDestination,
+                                                              VoiceNoteTranscription.Decision) -> Void = { _, _ in },
         isCurrent: @escaping NativeDispatchGate
     ) {
         self.init(
@@ -337,9 +342,7 @@ final class CaptureDelivery {
                         confirmed: nil,
                         isCurrent: isCurrent
                     )
-                    if case .allowed = decision, isCurrent() {
-                        onTranscriptionConsentAllowed(target)
-                    }
+                    if isCurrent() { onTranscriptionConsentDecision(target, decision) }
                     return decision
                 },
                 verifyAssistantRoom: { target in
@@ -488,19 +491,32 @@ final class CaptureDelivery {
     /// Hermes-native direct delivery: sends queued recordings as `m.audio` +
     /// MSC4133 transcription voice notes straight into the chosen cloud
     /// assistant's verified Matrix room.
-    func deliverToAssistant(syncObservedAt: Date?) async throws {
-        guard !delivering, let assistantOperations else { return }
+    ///
+    /// `ignoreBackoff` is only for the owner's explicit "Try now": it skips
+    /// the journal's retry deadline and nothing else. The unconfirmed-send
+    /// reconcile gate, account, room, encryption, AI consent, transcription
+    /// consent and hold checks all still apply, so it can never send twice.
+    ///
+    /// Returns this pass's own retryable item failures (see
+    /// `lastPassFailures`), or nil when no pass ran (one already running, or
+    /// no assistant delivery). Throws on a pass-level failure.
+    @discardableResult
+    func deliverToAssistant(syncObservedAt: Date?, ignoreBackoff: Bool = false) async throws -> [UUID: String]? {
+        guard !delivering, let assistantOperations else { return nil }
         delivering = true
         defer { delivering = false }
         try? evidenceStore.pruneExpired(now: now())
         let items = try ownedItems()
         deliveredInPass = []
+        lastPassFailures = [:]
+        var failures: [UUID: String] = [:]
         logDeliveryPass(items, syncObservedAt: syncObservedAt)
         for item in items where Self.isRetryable(item) {
             try requireCurrent()
-            let deferral = deliveryDeferral(item, syncObservedAt: syncObservedAt)
+            let deferral = deliveryDeferral(item, syncObservedAt: syncObservedAt, ignoreBackoff: ignoreBackoff)
             do {
-                try await deliver(item, using: assistantOperations, syncObservedAt: syncObservedAt)
+                try await deliver(item, using: assistantOperations, syncObservedAt: syncObservedAt,
+                                  ignoreBackoff: ignoreBackoff)
                 // Logged from what this pass did: no queue re-scan that could
                 // throw after the item was removed and abort the pass.
                 if deliveredInPass.contains(item.id) {
@@ -514,15 +530,28 @@ final class CaptureDelivery {
             } catch {
                 try requireCurrent()
                 let token = try recordFailure(item, error: error)
+                if Hold(rawValue: token) == nil {
+                    failures[item.id] = token
+                    lastPassFailures[item.id] = token
+                }
                 logDeliveryItem("item_failed", code: Self.snakeCase(token))
             }
         }
+        return failures
     }
 
+    /// Recordings the last assistant pass tried and failed with a retryable
+    /// error (manifest token, e.g. `transcriptionUnavailable`). Holds are not
+    /// failures here: the page shows them as held rows with their own action.
+    /// The next pass clears it, so "Try now" never reads it: it takes its own
+    /// pass's result from `deliverToAssistant` via `CaptureManualPasses`.
+    private(set) var lastPassFailures: [UUID: String] = [:]
+
     /// Why `deliver` would return early without sending, for the log only.
-    private func deliveryDeferral(_ item: CaptureQueue.Item, syncObservedAt: Date?) -> String? {
+    private func deliveryDeferral(_ item: CaptureQueue.Item, syncObservedAt: Date?,
+                                  ignoreBackoff: Bool) -> String? {
         guard let progress = try? readProgress(progressURL(item)) else { return nil }
-        if let retry = progress.nextAttemptAt, retry > now() { return "backoff" }
+        if !ignoreBackoff, let retry = progress.nextAttemptAt, retry > now() { return "backoff" }
         if progress.send.state == .unconfirmed, !progress.send.canReconcile(syncObservedAt: syncObservedAt) {
             return "sync_checkpoint"
         }
@@ -668,11 +697,11 @@ final class CaptureDelivery {
     }
 
     private func deliver(_ item: CaptureQueue.Item, using assistantOps: AssistantDeliveryOperations,
-                         syncObservedAt: Date?) async throws {
+                         syncObservedAt: Date?, ignoreBackoff: Bool = false) async throws {
         let files = try queue.files(id: item.id, owner: item.owner)
         let file = files.directory.appendingPathComponent("delivery.json")
         var progress = try readProgress(file)
-        if let retry = progress.nextAttemptAt, retry > now() { return }
+        if !ignoreBackoff, let retry = progress.nextAttemptAt, retry > now() { return }
         if progress.send.state == .unconfirmed, !progress.send.canReconcile(syncObservedAt: syncObservedAt) { return }
         guard let metadata = item.voiceMetadata else { throw CaptureQueue.Failure.invalidState }
 
@@ -1307,8 +1336,21 @@ final class CaptureDelivery {
             $0.attempts += 1
             $0.lastError = token
         }
-        // The manifest is the durable hold. A stale journal date cannot make it eligible.
-        if hold != nil || current.state == .intakeAccepted { return token }
+        // The manifest is the durable hold. A stale journal date cannot make it
+        // eligible, and it must not delay the send once the owner releases the
+        // hold (e.g. confirms transcription consent after "Try now" reached it).
+        if let hold {
+            let file = try progressURL(item)
+            if FileManager.default.fileExists(atPath: file.path) {
+                var progress = try readProgress(file)
+                if progress.nextAttemptAt != nil {
+                    progress.nextAttemptAt = nil
+                    try CaptureProtectedFiles.write(progress, at: file)
+                }
+            }
+            return hold.rawValue
+        }
+        if current.state == .intakeAccepted { return token }
         let delays: [TimeInterval] = [5, 30, 120, 600]
         let file = try progressURL(item)
         var progress = try readProgress(file)
@@ -1378,5 +1420,113 @@ final class CaptureDelivery {
         let parts = value.dropFirst("mxc://".count).split(separator: "/", omittingEmptySubsequences: false)
         return parts.count == 2 && parts[0] == userID[userID.index(after: separator)...]
             && parts[1].wholeMatch(of: #/[a-zA-Z0-9_-]+/#) != nil
+    }
+}
+
+/// REQ-CAPTURE-DELIVERY-01: pairs each owner "Try now" with the one delivery
+/// pass that served it, so the page reports that pass's own result. Capture
+/// work runs passes one at a time and coalesces wakes; a later automatic pass
+/// (which keeps the retry deadline and clears `lastPassFailures`) can never
+/// overwrite or hide a failed manual pass, and a "Try now" that arrives while
+/// an automatic pass is running is answered by the manual pass that follows.
+///
+/// Only the retry deadline is skipped for a manual pass (`ignoreBackoff`);
+/// every other delivery gate is `CaptureDelivery`'s and still applies.
+///
+/// Each capture session owns its own ledger, so work retired with one
+/// session can never serve, consume or fail a later session's taps. When a
+/// session's delivery worker stops (normally, cancelled, expired or retired)
+/// it calls `finish()`: a tap still waiting is answered as failed, never left
+/// for a later automatic wake to run past the retry deadline.
+@MainActor
+final class CaptureManualPasses {
+    enum Outcome: Equatable, Sendable {
+        /// The pass ran and no item failed (holds are shown on their own rows).
+        case completed
+        /// The pass ran and these items failed again (manifest tokens).
+        case itemsFailed([UUID: String])
+        /// The pass itself failed or did not run (session, transport, account).
+        case passFailed
+
+        /// `failures` nil means no pass ran.
+        init(passSucceeded: Bool, failures: [UUID: String]?) {
+            guard passSucceeded, let failures else {
+                self = .passFailed
+                return
+            }
+            self = failures.isEmpty ? .completed : .itemsFailed(failures)
+        }
+
+        /// Throws unless the pass ran and nothing failed.
+        func check() throws {
+            switch self {
+            case .completed: return
+            case .itemsFailed: throw Failure.itemsFailed
+            case .passFailed: throw Failure.passFailed
+            }
+        }
+    }
+
+    enum Failure: Error, Equatable {
+        case itemsFailed
+        case passFailed
+    }
+
+    /// The last ticket handed out, and the last one a started pass covers.
+    private var requested: UInt64 = 0
+    private var served: UInt64 = 0
+    /// Finished manual passes by the highest ticket each covered.
+    private var outcomes: [(ticket: UInt64, outcome: Outcome)] = []
+
+    /// A "Try now" is waiting for a pass that has not started yet.
+    var isPending: Bool { requested > served }
+
+    /// Registers one "Try now"; the next pass to start serves it.
+    func request() -> UInt64 {
+        requested += 1
+        return requested
+    }
+
+    /// Runs one pass. It is a manual pass (`ignoreBackoff == true`) only when
+    /// a "Try now" registered before it started; its outcome is kept for
+    /// every ticket it covers.
+    @discardableResult
+    func run(_ pass: @MainActor (_ ignoreBackoff: Bool) async -> Outcome) async -> Outcome {
+        let covers = requested
+        let manual = covers > served
+        served = covers
+        let outcome = await pass(manual)
+        if manual {
+            outcomes.append((covers, outcome))
+            if outcomes.count > 8 { outcomes.removeFirst(outcomes.count - 8) }
+        }
+        return outcome
+    }
+
+    /// One delivery worker: runs passes while `again()` reports another wake
+    /// and the task is not cancelled, then `finish()`es however it stopped.
+    func serve(_ pass: @MainActor (_ ignoreBackoff: Bool) async -> Outcome,
+               again: @MainActor () -> Bool) async {
+        defer { finish() }
+        repeat {
+            await run(pass)
+        } while !Task.isCancelled && again()
+    }
+
+    /// The outcome of the manual pass that served `ticket`; nil while it has
+    /// not finished. A tap no pass started for reads `.passFailed` once the
+    /// worker or session finished.
+    func outcome(for ticket: UInt64) -> Outcome? {
+        outcomes.first { $0.ticket >= ticket }?.outcome
+    }
+
+    /// The worker serving this ledger stopped, or its session ended: every
+    /// tap no pass started for fails, and no later pass treats it as manual.
+    func finish() {
+        guard requested > served else { return }
+        let covers = requested
+        served = covers
+        outcomes.append((covers, .passFailed))
+        if outcomes.count > 8 { outcomes.removeFirst(outcomes.count - 8) }
     }
 }

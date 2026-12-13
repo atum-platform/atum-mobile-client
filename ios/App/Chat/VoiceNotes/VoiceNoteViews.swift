@@ -18,9 +18,12 @@ extension LiveDesign {
         text(VoiceNoteWords.transcribeWith.key, arguments: [.text(displayName(provider))])
     }
 
-    /// The provider's name from the export's choice key (wave 4r).
+    /// The provider's name from the export's choice key (wave 4r). A provider
+    /// the pin does not name yet (`openrouter`) draws its pending name, never
+    /// the raw key: `text(_:)` traps on a missing production key.
     func displayName(_ provider: VoiceNoteProvider) -> String {
-        text(provider.displayNameKey, arguments: [.text(provider.rawValue)])
+        if !copy.contains(provider.displayNameKey), let pending = provider.pendingDisplayName { return pending }
+        return text(provider.displayNameKey, arguments: [.text(provider.rawValue)])
     }
 }
 
