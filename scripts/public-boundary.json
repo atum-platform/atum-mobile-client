@@ -132,6 +132,7 @@
     "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-no-client-id.reject.json": "85efe45a5799a8e70cdec4ef6b405789cc2c0f25c6fa7c94e71a7de1f242dfaa",
     "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-off.accept.json": "665ed6f6c6393b7689d8322b404dd7d9ba6e6d74dc8052d553387c911a556031",
     "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-on.accept.json": "77085691970cbda4031c72c81ceee22a0ff6a6ee58fc068c64f20457dfe1810c",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-per-agent-token.reject.json": "30dcdba5e5cadee77f198ddd45e96c2959c8bb7c68cf49331fdb18374728591d",
     "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-rotation.accept.json": "27ea86c5bf5fe166b389611dfebe55f64159aa4e1921922073b8549dbba17879",
     "ios/Vendor/AtumDesign/manifest.json": "9cad63984f16550400f3477ec99399f4f581b2b695f4d46f53d0216ffc275c3e"
   }

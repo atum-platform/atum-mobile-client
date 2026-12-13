@@ -2911,10 +2911,6 @@
 				CE63529B31F5F185F2F9B27F /* MatrixNotificationFetcher.swift in Sources */,
 				A834570A57D394C6026ADE61 /* NotificationService.swift in Sources */,
 				62BDCB93BDA9CB60F59B0E88 /* ScriptedNotificationFixtures.swift in Sources */,
-				2E90C59F616097BE58B3ED87 /* WorkApprovalAndQuestionViews.swift in Sources */,
-				48B1FC4946EAD5304A1889A4 /* WorkCopyResolver.swift in Sources */,
-				177452C820F4D93AF703A281 /* WorkTabRootView.swift in Sources */,
-				1E944CA7F42EB60A94ED07DF /* WorkThreadDetailView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -3205,6 +3201,10 @@
 				865E1A3B61633A02876FCABA /* VoiceNoteViews.swift in Sources */,
 				E73D01F168ADDC164B304FBC /* WidgetRouteAdapter.swift in Sources */,
 				CECA8B9613BA86D9E968FA99 /* WidgetSnapshotPublisher.swift in Sources */,
+				2E90C59F616097BE58B3ED87 /* WorkApprovalAndQuestionViews.swift in Sources */,
+				48B1FC4946EAD5304A1889A4 /* WorkCopyResolver.swift in Sources */,
+				177452C820F4D93AF703A281 /* WorkTabRootView.swift in Sources */,
+				1E944CA7F42EB60A94ED07DF /* WorkThreadDetailView.swift in Sources */,
 				65A715CD0B9DDC7F9585B768 /* WorkingLineRow.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

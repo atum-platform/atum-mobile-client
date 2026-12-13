@@ -129,7 +129,8 @@ final class LiveAppModel {
         spaceScopeProvider?() ?? widgetRouter.spaceScope
     }
     private(set) var aiConsentPromptRequested = false
-    private var captureAccessFenced = false
+    // Set synchronously on revocation or deletion, before async cleanup.
+    private var accountAccessFenced = false
     private var captureStateRevision: UInt64 = 0
     private(set) var captureSetupRequest: UInt64 = 0
     struct CaptureChatRequest: Equatable {
@@ -437,10 +438,9 @@ final class LiveAppModel {
             }
             if accountChanged || oldValue?.installation != context?.installation {
                 betaFeatureState.endAccountScope()
+                // The outgoing client cannot be paired with the new context.
+                // publishSignedIn and the new domain client activate Work.
                 resetMobileWorkStore()
-                if domainClient != nil, context != nil {
-                    rebindMobileWorkStore()
-                }
             }
         }
     }
@@ -1255,6 +1255,15 @@ final class LiveAppModel {
             return .failed
         }
         beginSignOutPreflight()
+        // Recovery can interrupt sign-out before phone cleanup starts. Only
+        // restore a still-live account, through a fresh registration read.
+        var startedPhoneCleanup = false
+        defer {
+            if !deletingAccount, !startedPhoneCleanup, context?.installation == installation,
+               !signOutInProgress, case .signedIn = stage {
+                rebindMobileWorkStore()
+            }
+        }
         _ = await matrixRenewal.joinIfRunning()
         guard let current = context, current.installation == installation else {
             signOutInProgress = false
@@ -1332,7 +1341,6 @@ final class LiveAppModel {
             return .failed
         }
         personalChatRestoreSession.beginSignOut()
-        resetMobileWorkStore()
         liveMatrix?.clearPersonalChatClaimChecks()
         // Phone approvals: fence any in-flight set-up, revoke this iPhone's
         // registrations while the bearer still works (or record them for the
@@ -1341,6 +1349,7 @@ final class LiveAppModel {
         let combined = current.runtime.ticket.usesCombinedGrant
         let approvalServer = combined
             ? makePhoneApprovalCleanupClient(current) : domainClient ?? makePhoneApprovalCleanupClient(current)
+        startedPhoneCleanup = true
         let approvalCleanup = await phoneApprovalCleanup(current.runtime.ticket.session.userID,
                                                          combined || domainClient == nil ? nil : phoneApprovals,
                                                          current.runtime.ticket.session.deviceID, approvalServer)
@@ -1355,11 +1364,6 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return .failed
         }
-        if deletingAccount, usesLiveAccountCleanup {
-            mobileWorkStore.wipeForAccountDeletion(owner: current.runtime.ticket.session.userID,
-                                                   vault: SecureEnclavePhoneKeyVault())
-        }
-        resetMobileWorkStore()
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
         defer {
@@ -1535,7 +1539,6 @@ final class LiveAppModel {
             return .failed
         }
         beginSignOutPreflight()
-        resetMobileWorkStore()
         // Immediately stop and clear any active capture (for example, a locked
         // cold-launch recording that predated a recovery/unavailable stage)
         // before async cleanup or stranded-record archiving begins.
@@ -8854,10 +8857,10 @@ final class LiveAppModel {
         bindWidgetPublisher(current.installation.generation)
         widgetRouter.widgetSessionReady(WidgetSnapshot.generation(for: current.installation.generation))
         stage = .signedIn(fallback)
-        rebindMobileWorkStore()
         if clearingCaptureFence {
-            captureAccessFenced = false
+            accountAccessFenced = false
         }
+        rebindMobileWorkStore()
         lockedCaptureOwner = nil
         launchFailureOutcome = nil
         renewalRetry = MobileSessionContinuityPolicy.RenewalRetry()
@@ -9047,9 +9050,13 @@ final class LiveAppModel {
         mobileWorkBindTask?.cancel()
         mobileWorkBindTask = nil
 
-        guard !signOutInProgress,
+        guard !signOutInProgress, !accountAccessFenced,
+              case let .signedIn(account) = stage,
               let client = domainClient,
               let current = context,
+              appAccountInstallationID == current.installation.id,
+              account.matrixUserID == current.runtime.ticket.session.userID,
+              phoneApprovals?.owner == account.matrixUserID, phoneApprovals?.busy == nil,
               let ownerAccount = try? boundAccount(current) else {
             mobileWorkBoundScope = nil
             mobileWorkStore.reset()
@@ -9074,7 +9081,9 @@ final class LiveAppModel {
             guard let self,
                   !Task.isCancelled,
                   self.mobileWorkBindGeneration == generation,
-                  !self.signOutInProgress,
+                  !self.signOutInProgress, !self.accountAccessFenced,
+                  case let .signedIn(active) = self.stage, active.matrixUserID == accountID,
+                  self.appAccountInstallationID == installation.id,
                   self.domainClient === client,
                   self.context?.installation == installation,
                   self.context?.runtime.ticket.session.userID == accountID else {
@@ -9083,8 +9092,11 @@ final class LiveAppModel {
             let vault = SecureEnclavePhoneKeyVault()
             if self.usesLiveAccountCleanup, self.mobileWorkStore.isKeyWipePending(for: accountID) {
                 self.mobileWorkStore.retryPendingKeyWipe(owner: accountID, vault: vault)
+                // The registration read above predates the key sweep.
+                self.resetMobileWorkStore()
+                return
             }
-            guard let registration,
+            guard let registration, registration.owner == accountID,
                   let phoneID = try? NativeID(registration.deviceServiceId.uuidString.lowercased()) else {
                 self.mobileWorkBoundScope = nil
                 self.mobileWorkStore.reset()
@@ -11554,7 +11566,7 @@ final class LiveAppModel {
     }
 
     private var currentCaptureOwner: CaptureQueue.Owner? {
-        guard !captureAccessFenced else { return nil }
+        guard !accountAccessFenced else { return nil }
         if let shareAccount, let ticket = context?.runtime.ticket {
             return .init(account: shareAccount, deviceID: ticket.session.deviceID)
         }
@@ -12264,7 +12276,8 @@ final class LiveAppModel {
             ?? captureSession?.owner.account.generation
             ?? CaptureOwnerCache.load(defaults: resolvedDefaults)?.account.generation
             ?? CaptureOwnerCache.activeGeneration(defaults: resolvedDefaults)
-        captureAccessFenced = true
+        accountAccessFenced = true
+        resetMobileWorkStore()
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: resolvedDefaults)
         if let knownGeneration {
@@ -12282,7 +12295,7 @@ final class LiveAppModel {
         isProtectedDataAvailable: Bool,
         defaults: UserDefaults? = nil
     ) -> Bool {
-        guard !captureAccessFenced else { return false }
+        guard !accountAccessFenced else { return false }
         let resolvedDefaults = defaults ?? captureDefaults
         let hasPendingSignOut = localSignOut?.hasPendingJournal ?? false
         let cachedOwner = CaptureOwnerCache.load(defaults: resolvedDefaults)
@@ -12322,8 +12335,19 @@ final class LiveAppModel {
         }
     }
 
-    func signOutAfterAccountDeletion() async -> AccountSignOutResult {
+    /// Acceptance is irreversible. The sheet and flow can both report it,
+    /// and later local sign-out can fail before phone cleanup runs.
+    func accountDeletionAccepted(owner: String) {
+        guard context?.runtime.ticket.session.userID == owner, !accountAccessFenced else { return }
         fenceCaptureAccessForRevokedOrDeletedAccount()
+        if usesLiveAccountCleanup {
+            mobileWorkStore.wipeForAccountDeletion(owner: owner, vault: SecureEnclavePhoneKeyVault())
+        }
+    }
+
+    func signOutAfterAccountDeletion(owner: String) async -> AccountSignOutResult {
+        guard context?.runtime.ticket.session.userID == owner else { return .failed }
+        accountDeletionAccepted(owner: owner)
         return await signOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: true,
                              preserveHistory: false, deletingAccount: true)
     }
@@ -13951,6 +13975,7 @@ extension LiveAppModel {
 
     func beginSignOutPreflight() {
         signOutInProgress = true
+        resetMobileWorkStore()
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: captureDefaults)
         cancelRetiredCaptureProbes(clearInFlight: true)

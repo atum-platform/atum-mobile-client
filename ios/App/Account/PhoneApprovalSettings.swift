@@ -19,8 +19,8 @@ final class PhoneApprovalSettingsModel {
     private(set) var removeFailed = false
     /// Bumped on every finished attempt, for announcements.
     private(set) var outcomeToken = 0
-    /// Notified whenever a refresh, enrolment, or removal settles so dependent
-    /// stores (RD-7 Mobile Work) can rebind or reset immediately.
+    /// Fence Work when a mutation begins, then re-read the registration
+    /// whenever a refresh, enrolment or removal settles.
     @ObservationIgnored var onRegistrationChanged: (@MainActor () -> Void)?
 
     @ObservationIgnored private let lifecycle: PhoneApprovalLifecycle
@@ -59,6 +59,7 @@ final class PhoneApprovalSettingsModel {
         guard busy == nil else { return }
         authentication = device().authentication
         busy = .settingUp
+        onRegistrationChanged?()
         failure = nil
         removeFailed = false
         defer {
@@ -82,6 +83,7 @@ final class PhoneApprovalSettingsModel {
     func remove() async {
         guard busy == nil else { return }
         busy = .removing
+        onRegistrationChanged?()
         failure = nil
         removeFailed = false
         defer {

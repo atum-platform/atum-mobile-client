@@ -1710,6 +1710,10 @@ private struct SignedInShell: View {
             .onChange(of: model.accountConnection == .offline, initial: true) { _, offline in
                 model.mobileWorkStore.handleConnectivityChanged(isOffline: offline)
             }
+            // A Work route carries the old phone's host and thread identifiers.
+            .onChange(of: model.mobileWorkStore.accountGeneration) { _, _ in
+                if !router.workPath.isEmpty { router.workPath = NavigationPath() }
+            }
             // RD-5 (Sol R1 P1 #6): the account's saved space, once per scope.
             .onChange(of: SpaceRestoreKey(
                 epoch: router.spaceRestoreEpoch,
@@ -1925,6 +1929,9 @@ private struct WorkTabHost: View {
 
     var body: some View {
         WorkTabRootView(design: shell.design, store: shell.model.mobileWorkStore)
+            // Re-run bootstrap if the tab appeared before the async bind, or
+            // the client or phone changed while the tab was mounted.
+            .id(shell.model.mobileWorkStore.accountGeneration)
     }
 }
 
@@ -2620,9 +2627,9 @@ private struct AccountSheetHost: View {
                 makeService: { model.accountDeletionService() },
                 // The server ended every session at acceptance; the recovery
                 // key belongs to an account that is going away.
-                signOut: { await model.signOutAfterAccountDeletion() },
+                signOut: { await model.signOutAfterAccountDeletion(owner: account.matrixUserID) },
                 open: { UIApplication.shared.open($0) },
-                onAccepted: { model.fenceCaptureAccessForRevokedOrDeletedAccount() }),
+                onAccepted: { model.accountDeletionAccepted(owner: account.matrixUserID) }),
             publicHandle: model.accountHandleActions()
         )
     }
