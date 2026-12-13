@@ -137,17 +137,31 @@ public final class DriveFeatureModel {
     public private(set) var busyItemIDs = Set<String>()
     public private(set) var transferProgress = [String: Double]()
     public private(set) var lastExitReason: DriveExitReason?
+    public private(set) var currentParentID: String = DrivePage.rootParentID
+    public private(set) var currentParentPath: [String] = []
+    public private(set) var isCreatingItem: Bool = false
+    public private(set) var uploads: [DriveUploadTaskItem] = []
     public var preview: DrivePreview?
     public var gallery: DriveGallery?
     public var notice: DriveNotice?
     /// The clock a fresh listing is stamped with (tests pin it).
     @ObservationIgnored public var now: () -> Date = Date.init
 
+    /// Whether write operations (`+` creation & upload) can run right now.
+    public var canWrite: Bool {
+        connection == .ready && activeWriter != nil && rootDriveID != nil
+    }
+
     @ObservationIgnored private var accountID: String?
     @ObservationIgnored private var resumeAccess: Access?
     @ObservationIgnored private var connectAccess: Access?
     @ObservationIgnored private var cache: DriveCache?
     @ObservationIgnored private var client: (any DriveReading)?
+    @ObservationIgnored private let injectedWriter: (any DriveWriting)?
+    @ObservationIgnored private var configuredWriter: (any DriveWriting)?
+    @ObservationIgnored private let uploadStagingRoot: URL?
+    @ObservationIgnored private var uploadStore: DriveUploadStagingStore?
+    @ObservationIgnored private var uploadTasks = [UUID: Task<Void, Never>]()
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var provisioningTask: Task<Void, Never>?
     @ObservationIgnored private var retryTasks = [String: Task<Void, Never>]()
@@ -157,19 +171,29 @@ public final class DriveFeatureModel {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var generation: UInt64 = 0
 
-    public init() {}
+    private var activeWriter: (any DriveWriting)? {
+        configuredWriter ?? injectedWriter ?? (client as? any DriveWriting)
+    }
+
+    public init(writer: (any DriveWriting)? = nil, uploadStagingRoot: URL? = nil) {
+        injectedWriter = writer
+        self.uploadStagingRoot = uploadStagingRoot
+    }
 
     public func configure(accountID: String, resume: @escaping Access,
-                          connect: @escaping Access) {
+                          connect: @escaping Access,
+                          writer: (any DriveWriting)? = nil) {
         guard self.accountID != accountID else {
             resumeAccess = resume
             connectAccess = connect
+            if let writer { configuredWriter = writer }
             return
         }
         generation &+= 1
         startTask?.cancel()
         provisioningTask?.cancel()
         retryTasks.values.forEach { $0.cancel() }
+        uploadTasks.values.forEach { $0.cancel() }
         startTask = nil
         provisioningTask = nil
         retryTasks = [:]
@@ -177,22 +201,33 @@ public final class DriveFeatureModel {
         provisioningAttempts = 0
         transferTasks.values.forEach { $0.cancel() }
         transferTasks = [:]
+        uploadTasks = [:]
         started = false
         lastExitReason = nil
         self.accountID = accountID
         resumeAccess = resume
         connectAccess = connect
+        configuredWriter = writer
         cache = nil
         client = nil
         connection = .idle
         directories = [:]
         rootDriveID = nil
+        currentParentID = DrivePage.rootParentID
+        currentParentPath = []
+        isCreatingItem = false
         keptItemIDs = []
         busyItemIDs = []
         transferProgress = [:]
         preview = nil
         gallery = nil
         notice = nil
+        let store = DriveUploadStagingStore(
+            root: uploadStagingRoot ?? DriveUploadStagingStore.defaultRoot(),
+            accountID: accountID
+        )
+        uploadStore = store
+        uploads = store.load()
     }
 
     public func start() async {
@@ -438,26 +473,351 @@ public final class DriveFeatureModel {
         transferTasks[itemID]?.cancel()
     }
 
+    // MARK: - RD-9 Folder Context, Creation & Staged Upload Queue
+
+    /// Tracks the currently viewed folder so `+` actions default to the open destination.
+    public func setCurrentFolder(parentID: String, parentPath: [String], driveID: String? = nil) {
+        currentParentID = parentID
+        currentParentPath = parentPath
+        if rootDriveID == nil, let driveID {
+            rootDriveID = driveID
+        }
+    }
+
+    /// Computes a collision-free folder name (`Untitled folder`, `Untitled folder 2`, …)
+    /// against the items currently listed in `parentID`.
+    public func suggestedUniqueFolderName(base: String, parentID: String? = nil) -> String {
+        let targetParentID = parentID ?? currentParentID
+        return DrivePathValidation.uniqueFolderName(
+            base: base,
+            existingNames: existingNames(in: targetParentID)
+        )
+    }
+
+    /// Computes a collision-free document/spreadsheet name (`Untitled document.md`,
+    /// `Untitled document 2.md`, …) against the items currently listed in `parentID`.
+    public func suggestedUniqueDocumentName(
+        base: String,
+        kind: DriveNewFileKind,
+        parentID: String? = nil
+    ) -> String {
+        let targetParentID = parentID ?? currentParentID
+        return DrivePathValidation.uniqueFileName(
+            base: base,
+            fileExtension: kind.fileExtension,
+            existingNames: existingNames(in: targetParentID)
+        )
+    }
+
+    /// Computes a collision-free upload file name against both listed items and pending uploads.
+    public func suggestedUniqueUploadName(fileName: String, parentID: String? = nil) -> String {
+        let targetParentID = parentID ?? currentParentID
+        let existing = existingNames(in: targetParentID).union(pendingUploadNames(in: targetParentID))
+        return DrivePathValidation.uniqueFileName(base: fileName, existingNames: existing)
+    }
+
+    /// Creates a new folder (`MKCOL`) in the currently viewed (or specified) folder
+    /// and refreshes that folder's listing upon success.
+    @discardableResult
+    public func createFolder(
+        named rawName: String,
+        in parentID: String? = nil,
+        parentPath: [String]? = nil,
+        driveID: String? = nil,
+        deduplicateOnCollision: Bool = false
+    ) async throws -> DriveCreatedItem {
+        let validatedName = try DrivePathValidation.validateSegment(rawName)
+        let targetParentID = parentID ?? currentParentID
+        let targetParentPath = try DrivePathValidation.validatePath(parentPath ?? currentParentPath)
+        guard let writer = activeWriter, let targetDriveID = driveID ?? rootDriveID else {
+            throw unavailableWriteFailure()
+        }
+        let finalName = deduplicateOnCollision
+            ? DrivePathValidation.uniqueFolderName(
+                base: validatedName,
+                existingNames: existingNames(in: targetParentID)
+            )
+            : validatedName
+
+        let token = generation
+        isCreatingItem = true
+        defer {
+            if token == generation { isCreatingItem = false }
+        }
+        do {
+            let created = try await writer.createFolder(
+                driveID: targetDriveID,
+                parentPath: targetParentPath,
+                name: finalName
+            )
+            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+            await load(parentID: targetParentID, driveID: targetDriveID)
+            return created
+        } catch {
+            let writeFailure = Self.mapWriteError(error)
+            if token == generation { applyWriteConnectionImpact(writeFailure) }
+            throw writeFailure
+        }
+    }
+
+    /// Creates a new document (`.md`) or spreadsheet (`.csv`) (`PUT` with `If-None-Match: *`)
+    /// in the currently viewed (or specified) folder and refreshes that folder on success.
+    @discardableResult
+    public func createDocument(
+        named rawName: String,
+        kind: DriveNewFileKind,
+        in parentID: String? = nil,
+        parentPath: [String]? = nil,
+        driveID: String? = nil,
+        deduplicateOnCollision: Bool = false
+    ) async throws -> DriveCreatedItem {
+        let validatedBase = try DrivePathValidation.validateSegment(rawName)
+        let targetParentID = parentID ?? currentParentID
+        let targetParentPath = try DrivePathValidation.validatePath(parentPath ?? currentParentPath)
+        guard let writer = activeWriter, let targetDriveID = driveID ?? rootDriveID else {
+            throw unavailableWriteFailure()
+        }
+        let candidateName: String
+        if deduplicateOnCollision {
+            candidateName = DrivePathValidation.uniqueFileName(
+                base: validatedBase,
+                fileExtension: kind.fileExtension,
+                existingNames: existingNames(in: targetParentID)
+            )
+        } else {
+            candidateName = kind.normalizedFileName(from: validatedBase)
+        }
+        let finalName = try DrivePathValidation.validateSegment(candidateName)
+
+        let token = generation
+        isCreatingItem = true
+        defer {
+            if token == generation { isCreatingItem = false }
+        }
+        do {
+            let created = try await writer.createDocument(
+                driveID: targetDriveID,
+                parentPath: targetParentPath,
+                name: finalName,
+                kind: kind
+            )
+            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+            await load(parentID: targetParentID, driveID: targetDriveID)
+            return created
+        } catch {
+            let writeFailure = Self.mapWriteError(error)
+            if token == generation { applyWriteConnectionImpact(writeFailure) }
+            throw writeFailure
+        }
+    }
+
+    /// Stages a local file into the account-scoped upload directory and enqueues
+    /// it for resumable nested TUS 1.0.0 upload.
+    @discardableResult
+    public func enqueueUpload(
+        fileURL: URL,
+        fileName: String,
+        contentType: String,
+        parentID: String? = nil,
+        parentPath: [String]? = nil,
+        driveID: String? = nil,
+        deduplicateOnCollision: Bool = false
+    ) throws -> DriveUploadTaskItem {
+        let validatedName = try DrivePathValidation.validateSegment(fileName)
+        let targetParentID = parentID ?? currentParentID
+        let targetParentPath = try DrivePathValidation.validatePath(parentPath ?? currentParentPath)
+        guard let targetDriveID = driveID ?? rootDriveID else {
+            throw unavailableWriteFailure()
+        }
+        guard let store = uploadStore else {
+            throw DriveWriteFailure.unauthenticated
+        }
+        let finalName = deduplicateOnCollision
+            ? suggestedUniqueUploadName(fileName: validatedName, parentID: targetParentID)
+            : validatedName
+        let id = UUID()
+        let staged = try store.stageFile(from: fileURL, id: id, fileName: finalName)
+        let item = DriveUploadTaskItem(
+            id: id,
+            fileName: finalName,
+            contentType: contentType,
+            stagedURL: staged.url,
+            parentDriveID: targetDriveID,
+            parentID: targetParentID,
+            parentPath: targetParentPath,
+            totalBytes: staged.totalBytes,
+            bytesSent: 0,
+            resumeLocation: nil,
+            state: .queued,
+            createdAt: now()
+        )
+        uploads.append(item)
+        store.save(uploads)
+        pumpUploads()
+        return item
+    }
+
+    /// Stages in-memory bytes (such as a scanned PDF or exported photo) into the
+    /// account-scoped upload directory and enqueues it for TUS 1.0.0 upload.
+    @discardableResult
+    public func enqueueUpload(
+        data: Data,
+        fileName: String,
+        contentType: String,
+        parentID: String? = nil,
+        parentPath: [String]? = nil,
+        driveID: String? = nil,
+        deduplicateOnCollision: Bool = false
+    ) throws -> DriveUploadTaskItem {
+        let validatedName = try DrivePathValidation.validateSegment(fileName)
+        let targetParentID = parentID ?? currentParentID
+        let targetParentPath = try DrivePathValidation.validatePath(parentPath ?? currentParentPath)
+        guard let targetDriveID = driveID ?? rootDriveID else {
+            throw unavailableWriteFailure()
+        }
+        guard let store = uploadStore else {
+            throw DriveWriteFailure.unauthenticated
+        }
+        let finalName = deduplicateOnCollision
+            ? suggestedUniqueUploadName(fileName: validatedName, parentID: targetParentID)
+            : validatedName
+        let id = UUID()
+        let staged = try store.stageData(data, id: id, fileName: finalName)
+        let item = DriveUploadTaskItem(
+            id: id,
+            fileName: finalName,
+            contentType: contentType,
+            stagedURL: staged.url,
+            parentDriveID: targetDriveID,
+            parentID: targetParentID,
+            parentPath: targetParentPath,
+            totalBytes: staged.totalBytes,
+            bytesSent: 0,
+            resumeLocation: nil,
+            state: .queued,
+            createdAt: now()
+        )
+        uploads.append(item)
+        store.save(uploads)
+        pumpUploads()
+        return item
+    }
+
+    /// Re-queues a failed upload so it resumes from its persisted TUS `resumeLocation`
+    /// (or starts a fresh TUS session if the server handle expired).
+    public func retryUpload(id: UUID) {
+        guard let index = uploads.firstIndex(where: { $0.id == id }),
+              case .failed = uploads[index].state else { return }
+        if !FileManager.default.fileExists(atPath: uploads[index].stagedURL.path) {
+            uploads[index].state = .failed(.fileUnreadable)
+            uploadStore?.save(uploads)
+            return
+        }
+        uploads[index].state = .queued
+        uploadStore?.save(uploads)
+        pumpUploads()
+    }
+
+    /// Re-queues every failed upload whose staged file is still present on disk.
+    public func retryAllFailedUploads() {
+        var changed = false
+        for index in uploads.indices {
+            guard case .failed = uploads[index].state else { continue }
+            if FileManager.default.fileExists(atPath: uploads[index].stagedURL.path) {
+                uploads[index].state = .queued
+            } else {
+                uploads[index].state = .failed(.fileUnreadable)
+            }
+            changed = true
+        }
+        if changed {
+            uploadStore?.save(uploads)
+            pumpUploads()
+        }
+    }
+
+    /// Cancels an upload, removes its staged file from disk, and issues a
+    /// best-effort TUS `DELETE` on its remote upload location if created.
+    public func cancelUpload(id: UUID) async {
+        uploadTasks.removeValue(forKey: id)?.cancel()
+        guard let index = uploads.firstIndex(where: { $0.id == id }) else { return }
+        let removed = uploads.remove(at: index)
+        uploadStore?.save(uploads)
+        uploadStore?.removeStagedFile(at: removed.stagedURL)
+        try? FileManager.default.removeItem(at: removed.stagedURL)
+        if let location = removed.resumeLocation, let writer = activeWriter {
+            await writer.cancelUpload(location: location)
+        }
+        pumpUploads()
+    }
+
+    /// Cancels all queued, uploading, and failed uploads and deletes their staged files.
+    public func cancelAllUploads() async {
+        let targets = uploads.filter { $0.state != .completed }
+        for item in targets {
+            uploadTasks.removeValue(forKey: item.id)?.cancel()
+            uploadStore?.removeStagedFile(at: item.stagedURL)
+            try? FileManager.default.removeItem(at: item.stagedURL)
+        }
+        uploads.removeAll { $0.state != .completed }
+        uploadStore?.save(uploads)
+        if let writer = activeWriter {
+            for item in targets {
+                if let location = item.resumeLocation {
+                    await writer.cancelUpload(location: location)
+                }
+            }
+        }
+    }
+
+    /// Clears completed upload rows from the visible queue list.
+    public func clearCompletedUploads() {
+        uploads.removeAll { $0.state == .completed }
+        uploadStore?.save(uploads)
+    }
+
+    /// Awaits all currently running upload tasks until the upload pump becomes idle.
+    public func waitForUploads() async {
+        while let nextTask = uploadTasks.values.first {
+            await nextTask.value
+        }
+    }
+
+    /// Removes all staged upload directories across every account scope.
+    public static func wipeAllUploadStaging(root: URL? = nil) {
+        DriveUploadStagingStore.wipeAll(root: root)
+    }
+
     public func withdraw(reason: DriveExitReason = .signOut) async {
         generation &+= 1
         startTask?.cancel()
         provisioningTask?.cancel()
         retryTasks.values.forEach { $0.cancel() }
         transferTasks.values.forEach { $0.cancel() }
+        uploadTasks.values.forEach { $0.cancel() }
         startTask = nil
         provisioningTask = nil
         retryTasks = [:]
         retryCounts = [:]
         provisioningAttempts = 0
         transferTasks = [:]
+        uploadTasks = [:]
         started = false
         let outgoing = cache
+        let outgoingUploadStore = uploadStore
+        let outgoingStagedFiles = uploads.map(\.stagedURL)
         cache = nil
         client = nil
+        configuredWriter = nil
+        uploadStore = nil
         accountID = nil
         connection = .idle
         directories = [:]
         rootDriveID = nil
+        currentParentID = DrivePage.rootParentID
+        currentParentPath = []
+        isCreatingItem = false
+        uploads = []
         keptItemIDs = []
         busyItemIDs = []
         transferProgress = [:]
@@ -465,6 +825,10 @@ public final class DriveFeatureModel {
         gallery = nil
         notice = nil
         lastExitReason = reason
+        for url in outgoingStagedFiles {
+            try? FileManager.default.removeItem(at: url)
+        }
+        outgoingUploadStore?.wipeAccount()
         try? await outgoing?.withdraw()
     }
 
@@ -541,6 +905,7 @@ public final class DriveFeatureModel {
                 await load(parentID: DrivePage.rootParentID, driveID: rootDriveID)
                 guard token == generation else { return }
             }
+            pumpUploads()
         }
     }
 
@@ -753,6 +1118,155 @@ public final class DriveFeatureModel {
         case .storageUnavailable: .storageUnavailable
         default: .failed
         }
+    }
+
+    private func pumpUploads() {
+        guard let writer = activeWriter,
+              accountID != nil,
+              uploadTasks.isEmpty,
+              !uploads.contains(where: { $0.state == .uploading }),
+              let nextIndex = uploads.firstIndex(where: { $0.state == .queued }) else {
+            return
+        }
+        let itemID = uploads[nextIndex].id
+        uploads[nextIndex].state = .uploading
+        uploadStore?.save(uploads)
+        let token = generation
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runUpload(id: itemID, writer: writer, token: token)
+        }
+        uploadTasks[itemID] = task
+    }
+
+    private func runUpload(id: UUID, writer: any DriveWriting, token: UInt64) async {
+        defer {
+            if token == generation {
+                uploadTasks[id] = nil
+            }
+        }
+        guard token == generation,
+              let startIndex = uploads.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let snapshot = uploads[startIndex]
+        guard FileManager.default.fileExists(atPath: snapshot.stagedURL.path) else {
+            uploads[startIndex].state = .failed(.fileUnreadable)
+            uploadStore?.save(uploads)
+            uploadTasks[id] = nil
+            pumpUploads()
+            return
+        }
+
+        do {
+            _ = try await writer.uploadFile(
+                driveID: snapshot.parentDriveID,
+                parentPath: snapshot.parentPath,
+                fileURL: snapshot.stagedURL,
+                fileName: snapshot.fileName,
+                contentType: snapshot.contentType,
+                resumeLocation: snapshot.resumeLocation,
+                onCreatedLocation: { [weak self] location in
+                    guard let self, token == self.generation,
+                          let idx = self.uploads.firstIndex(where: { $0.id == id }) else { return }
+                    self.uploads[idx].resumeLocation = location
+                    self.uploadStore?.save(self.uploads)
+                },
+                progress: { [weak self] sent, _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, token == self.generation,
+                              let idx = self.uploads.firstIndex(where: { $0.id == id }),
+                              self.uploads[idx].state == .uploading else { return }
+                        self.uploads[idx].bytesSent = min(self.uploads[idx].totalBytes, max(0, sent))
+                    }
+                }
+            )
+            guard !Task.isCancelled, token == generation else { return }
+            if let idx = uploads.firstIndex(where: { $0.id == id }) {
+                let finished = uploads[idx]
+                uploadStore?.removeStagedFile(at: finished.stagedURL)
+                try? FileManager.default.removeItem(at: finished.stagedURL)
+                uploads[idx].bytesSent = finished.totalBytes
+                uploads[idx].resumeLocation = nil
+                uploads[idx].state = .completed
+                uploadStore?.save(uploads)
+            }
+            await load(parentID: snapshot.parentID, driveID: snapshot.parentDriveID)
+            guard token == generation else { return }
+            uploadTasks[id] = nil
+            pumpUploads()
+        } catch {
+            guard token == generation else { return }
+            let failure = Self.mapWriteError(error)
+            if failure == .cancelled || Task.isCancelled {
+                return
+            }
+            if let idx = uploads.firstIndex(where: { $0.id == id }) {
+                uploads[idx].state = .failed(failure)
+                uploadStore?.save(uploads)
+            }
+            applyWriteConnectionImpact(failure)
+            uploadTasks[id] = nil
+            if failure != .offline && failure != .unauthenticated {
+                pumpUploads()
+            }
+        }
+    }
+
+    private func existingNames(in parentID: String) -> Set<String> {
+        Set(directory(parentID: parentID).items.map(\.name))
+    }
+
+    private func pendingUploadNames(in parentID: String) -> Set<String> {
+        Set(uploads.filter { $0.parentID == parentID && $0.state != .completed }.map(\.fileName))
+    }
+
+    private func unavailableWriteFailure() -> DriveWriteFailure {
+        switch connection {
+        case .offline: .offline
+        case .reauthenticationRequired: .unauthenticated
+        case .denied: .denied(.notAllowed)
+        default: .serviceUnavailable(retryAfter: nil)
+        }
+    }
+
+    private func applyWriteConnectionImpact(_ failure: DriveWriteFailure) {
+        switch failure {
+        case .unauthenticated:
+            connection = .reauthenticationRequired
+        case .offline:
+            connection = .offline
+        default:
+            break
+        }
+    }
+
+    private static func mapWriteError(_ error: any Error) -> DriveWriteFailure {
+        if let write = error as? DriveWriteFailure { return write }
+        if error is CancellationError { return .cancelled }
+        if let failure = error as? DriveFailure {
+            switch failure {
+            case .cancelled: return .cancelled
+            case .offline: return .offline
+            case .timedOut: return .timedOut
+            case .secureConnectionFailed: return .secureConnectionFailed
+            case .redirectRefused: return .redirectRefused
+            case let .serviceUnavailable(retryAfter): return .serviceUnavailable(retryAfter: retryAfter)
+            case let .rateLimited(retryAfter): return .rateLimited(retryAfter: retryAfter)
+            case .reauthenticationRequired: return .unauthenticated
+            case let .denied(reason): return .denied(reason)
+            case .serverQuota: return .storageFull
+            case .lowDisk: return .lowDisk
+            case .notFound: return .parentNotFound
+            case .changed: return .alreadyExists
+            case .invalidAccount, .invalidRequest: return .invalidRequest
+            case .invalidResponse, .responseTooLarge: return .invalidResponse
+            case let .provisioning(retryAfter): return .serviceUnavailable(retryAfter: retryAfter)
+            case .providerUnavailable: return .serviceUnavailable(retryAfter: nil)
+            case .storageUnavailable: return .fileUnreadable
+            }
+        }
+        return .serviceUnavailable(retryAfter: nil)
     }
 }
 

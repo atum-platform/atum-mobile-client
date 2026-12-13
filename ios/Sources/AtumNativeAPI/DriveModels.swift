@@ -480,3 +480,240 @@ public enum DriveFailure: Error, Equatable, Sendable {
         }
     }
 }
+
+// MARK: - RD-9 Drive Writes & TUS 1.0.0 Upload Models
+
+/// Supported blank/starter file kinds created directly in Atum Drive (`PUT`).
+public enum DriveNewFileKind: String, Codable, CaseIterable, Sendable {
+    case document
+    case spreadsheet
+
+    /// Safe lowercase extension without a leading dot.
+    public var fileExtension: String {
+        switch self {
+        case .document: "md"
+        case .spreadsheet: "csv"
+        }
+    }
+
+    /// MIME type sent on the WebDAV `PUT` request.
+    public var contentType: String {
+        switch self {
+        case .document: "text/markdown"
+        case .spreadsheet: "text/csv"
+        }
+    }
+
+    /// Starter payload written for newly created items.
+    public var starterData: Data {
+        Data()
+    }
+
+    /// Ensures the validated base name ends with the safe extension for this kind.
+    public func normalizedFileName(from name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = "." + fileExtension
+        if trimmed.lowercased().hasSuffix(suffix) {
+            return trimmed
+        }
+        return trimmed + suffix
+    }
+}
+
+/// Typed failures for Drive creation (`MKCOL`, `PUT`) and nested TUS 1.0.0 uploads.
+public enum DriveWriteFailure: Error, Codable, Equatable, Sendable {
+    case emptyName
+    case invalidName
+    case invalidRequest
+    case alreadyExists
+    case storageFull
+    case fileTooLarge(limitBytes: Int64?)
+    case denied(DriveDenialReason)
+    case unauthenticated
+    case parentNotFound
+    case uploadNotFound
+    case rateLimited(retryAfter: Int?)
+    case offline
+    case timedOut
+    case secureConnectionFailed
+    case redirectRefused
+    case serviceUnavailable(retryAfter: Int?)
+    case fileUnreadable
+    case lowDisk
+    case cancelled
+    case invalidResponse
+
+    public var isRetryable: Bool {
+        switch self {
+        case .offline, .timedOut, .serviceUnavailable, .rateLimited:
+            true
+        default:
+            false
+        }
+    }
+}
+
+/// Strict path-segment validation and collision-suffixing helpers shared by
+/// `DriveClient` and `DriveFeatureModel`.
+public enum DrivePathValidation {
+    public static let maxSegmentUTF8Bytes = 255
+    public static let maxPathDepth = 128
+
+    /// Validates a single Drive file or folder name segment.
+    /// Rejects empty/whitespace-only names, `.`, `..`, `/`, `\`, NUL, control characters,
+    /// and segments longer than 255 UTF-8 bytes.
+    public static func validateSegment(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DriveWriteFailure.emptyName
+        }
+        guard trimmed != ".", trimmed != "..",
+              !trimmed.contains("/"), !trimmed.contains("\\"),
+              !trimmed.unicodeScalars.contains(where: { $0.value == 0 || CharacterSet.controlCharacters.contains($0) }),
+              !raw.unicodeScalars.contains(where: { $0.value == 0 || CharacterSet.controlCharacters.contains($0) }),
+              trimmed.utf8.count <= maxSegmentUTF8Bytes else {
+            throw DriveWriteFailure.invalidName
+        }
+        return trimmed
+    }
+
+    /// Validates every segment of a space-relative parent path.
+    public static func validatePath(_ segments: [String]) throws -> [String] {
+        guard segments.count <= maxPathDepth else {
+            throw DriveWriteFailure.invalidName
+        }
+        return try segments.map { segment in
+            guard !segment.isEmpty, segment != ".", segment != "..",
+                  !segment.contains("/"), !segment.contains("\\"),
+                  !segment.unicodeScalars.contains(where: { $0.value == 0 || CharacterSet.controlCharacters.contains($0) }),
+                  segment.utf8.count <= maxSegmentUTF8Bytes else {
+                throw DriveWriteFailure.invalidName
+            }
+            return segment
+        }
+    }
+
+    /// Generates a collision-free folder name (`Untitled folder`, `Untitled folder 2`, ...).
+    public static func uniqueFolderName(base: String, existingNames: Set<String>) -> String {
+        let cleaned = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let root = cleaned.isEmpty ? "Untitled folder" : cleaned
+        let occupied = Set(existingNames.map { $0.precomposedStringWithCanonicalMapping.lowercased() })
+        if !occupied.contains(root.precomposedStringWithCanonicalMapping.lowercased()) {
+            return root
+        }
+        var counter = 2
+        while true {
+            let candidate = "\(root) \(counter)"
+            if !occupied.contains(candidate.precomposedStringWithCanonicalMapping.lowercased()) {
+                return candidate
+            }
+            counter += 1
+        }
+    }
+
+    /// Generates a collision-free file name preserving its extension
+    /// (`Untitled document.md`, `Untitled document 2.md`, or `photo.jpg`, `photo 2.jpg`).
+    public static func uniqueFileName(
+        base: String,
+        fileExtension: String? = nil,
+        existingNames: Set<String>
+    ) -> String {
+        let cleaned = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let occupied = Set(existingNames.map { $0.precomposedStringWithCanonicalMapping.lowercased() })
+
+        let stem: String
+        let extWithDot: String
+        if let explicitExt = fileExtension?.trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+           !explicitExt.isEmpty {
+            let suffix = "." + explicitExt
+            if cleaned.lowercased().hasSuffix(suffix.lowercased()), cleaned.count > suffix.count {
+                stem = String(cleaned.dropLast(suffix.count))
+                extWithDot = String(cleaned.suffix(suffix.count))
+            } else {
+                stem = cleaned
+                extWithDot = suffix
+            }
+        } else if let dot = cleaned.lastIndex(of: "."), dot > cleaned.startIndex,
+                  cleaned.index(after: dot) < cleaned.endIndex {
+            stem = String(cleaned[..<dot])
+            extWithDot = String(cleaned[dot...])
+        } else {
+            stem = cleaned
+            extWithDot = ""
+        }
+
+        let first = stem + extWithDot
+        if !occupied.contains(first.precomposedStringWithCanonicalMapping.lowercased()) {
+            return first
+        }
+        var counter = 2
+        while true {
+            let candidate = "\(stem) \(counter)\(extWithDot)"
+            if !occupied.contains(candidate.precomposedStringWithCanonicalMapping.lowercased()) {
+                return candidate
+            }
+            counter += 1
+        }
+    }
+}
+
+/// Receipt returned after WebDAV `MKCOL` or `PUT` creation succeeds.
+public struct DriveCreatedItem: Codable, Equatable, Sendable {
+    public let driveID: String
+    public let parentPath: [String]
+    public let name: String
+    public let kind: DriveItemKind
+    public let webDavURL: URL
+    public let etag: String?
+    public let contentType: String?
+    public let size: Int64
+
+    public init(
+        driveID: String,
+        parentPath: [String],
+        name: String,
+        kind: DriveItemKind,
+        webDavURL: URL,
+        etag: String? = nil,
+        contentType: String? = nil,
+        size: Int64 = 0
+    ) {
+        self.driveID = driveID
+        self.parentPath = parentPath
+        self.name = name
+        self.kind = kind
+        self.webDavURL = webDavURL
+        self.etag = etag
+        self.contentType = contentType
+        self.size = size
+    }
+}
+
+/// Receipt returned after a nested TUS 1.0.0 upload finishes.
+public struct DriveUploadReceipt: Codable, Equatable, Sendable {
+    public let driveID: String
+    public let parentPath: [String]
+    public let fileName: String
+    public let contentType: String
+    public let bytesUploaded: Int64
+    public let uploadLocation: URL
+    public let etag: String?
+
+    public init(
+        driveID: String,
+        parentPath: [String],
+        fileName: String,
+        contentType: String,
+        bytesUploaded: Int64,
+        uploadLocation: URL,
+        etag: String? = nil
+    ) {
+        self.driveID = driveID
+        self.parentPath = parentPath
+        self.fileName = fileName
+        self.contentType = contentType
+        self.bytesUploaded = bytesUploaded
+        self.uploadLocation = uploadLocation
+        self.etag = etag
+    }
+}
