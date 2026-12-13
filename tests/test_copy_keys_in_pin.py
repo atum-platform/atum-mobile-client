@@ -39,7 +39,6 @@ RETIRED_REFERENCE = re.compile(
 # says it is there, with a fallback or nothing shown. Remove an entry once the key
 # lands in the pin; add one only if its reader already guards it or gains a guard.
 PENDING = {
-    "src.matrix.mobile-device-copy.mobileDeviceCopy.dictationListening",
     "src.matrix.model-picker-copy.COPY.taglineEveryday",
     "src.matrix.model-picker-copy.COPY.taglineHard",
     "src.matrix.model-picker-copy.COPY.options",
@@ -246,12 +245,12 @@ class CopyKeysInPinTests(unittest.TestCase):
     def test_catalog_matches_the_copy_pin(self):
         pin = json.loads((ROOT / "atum-design.lock").read_text())
         strings, _ = pin_key_sets()
-        self.assertEqual(pin["revision"], "1675822c8ac22823c27d2e112b55fd9339e2fa60")
+        self.assertEqual(pin["revision"], "440970551813de51baf55db87f710ce2454645ee")
         # The pristine export, then the vendored folder: that export minus scripts/design-ship-policy.json.
-        self.assertEqual(pin["exportManifestSha256"], "193b3c38c7f31af0b7084141215c2d67b23ebb3ea36d813a372bc4036fcb644d")
-        self.assertEqual(pin["manifestSha256"], "990c3095e5830b11eb2a35e896122d3fce611e8d59b281d118a719f7dd5940da")
-        # 4,468 exported - 74 (T1 keys) - 642 (T2: 40 desktop-only namespaces) = 3,752.
-        self.assertEqual(len(strings), 3752)
+        self.assertEqual(pin["exportManifestSha256"], "624269e59dcad679bfe60e3271716bb792b3b6e1298a0ac8de30f2d93c725f0b")
+        self.assertEqual(pin["manifestSha256"], "a4f343cf4bd5e76ddafafc715982008cb23ad1d54dd5866ed82da1bd44e86fdf")
+        # 4,690 exported - 74 (T1 keys) - 642 (T2: 40 desktop-only namespaces) = 3,974.
+        self.assertEqual(len(strings), 3974)
 
     def test_no_phone_source_test_or_fixture_names_a_dropped_namespace(self):
         """T2 is safe only while nothing on the phone names those namespaces."""

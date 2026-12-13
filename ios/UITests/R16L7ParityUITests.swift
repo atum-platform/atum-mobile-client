@@ -5,9 +5,9 @@ import XCTest
 /// the Work launch hold), checked as rendered. Scripted synthetic data only.
 ///
 /// - Send: the round ink Send is always drawn, disabled at idle, and does not
-///   move or resize when a draft enables it; the mic stays the quiet control
-///   beside it. (R17 VN2 adds the voice-note control beside Send; see
-///   `VoiceNoteUITests` and `docs/ports/r17-voice-note-ui.md`.)
+///   move or resize when a draft enables it. The composer's one mic is the
+///   voice-note control beside Send (`VoiceNoteUITests`,
+///   `SingleMicrophoneUITests`); the in-app dictation mic is retired.)
 /// - Rail-foot circles: the account face, the roster funnel and the plus are
 ///   one circle size; the open face wears desktop's soft ring.
 /// - Work startup hold: a Work assistant's chip pulses, unnamed and without a
@@ -30,12 +30,12 @@ final class R16L7ParityUITests: TranscriptUITestCase {
     func testIdleSendIsDrawnDisabledAndKeepsItsFrameWhenADraftEnablesIt() {
         let app = launch(.chatEmpty)
         let send = element(app, AccessibilityID.composerSend)
-        let mic = element(app, AccessibilityID.composerMic)
+        let add = element(app, AccessibilityID.mediaAdd)
         XCTAssertTrue(send.waitForExistence(timeout: 15), boundedHierarchy(app))
-        XCTAssertTrue(mic.exists, "the mic is the secondary control beside Send")
+        XCTAssertFalse(element(app, AccessibilityID.composerMic).exists, "the dictation mic is retired")
         XCTAssertFalse(send.isEnabled, "idle Send is drawn, disabled")
         XCTAssertEqual(send.frame.width, send.frame.height, accuracy: 0.5, "Send is a circle")
-        XCTAssertEqual(mic.frame.midY, send.frame.midY, accuracy: Self.framePoints, "one controls row")
+        XCTAssertEqual(add.frame.midY, send.frame.midY, accuracy: Self.framePoints, "one controls row")
         let idle = send.frame
         keepScreenshot("r16-l7-send-idle", of: app)
 

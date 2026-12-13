@@ -538,6 +538,22 @@ import XCTest
         XCTAssertEqual(state.value?.readySnapshot?.selection, pick)
     }
 
+    func testSelectingWorkUsesProviderDefaultDespiteAssistantWideEfforts() async throws {
+        let sonnet = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-sonnet-5-5"))
+        let state = picker([
+            .init(200, #"{"revision":2,"selection":null,"efforts":["low","medium","high"]}"#),
+            .init(200, #"{"revision":3,"provider":"atum-work","plan":"claude","model":"claude-sonnet-5-5"}"#)
+        ], plans: [sonnet])
+        await state.reload()
+        XCTAssertEqual(operations, ["work_selection_read"])
+        await state.save(sonnet)
+        XCTAssertEqual(try XCTUnwrap(WorkSelectionFixture.requests.last?.body) as NSDictionary, [
+            "operation": "work_selection_set", "agentPrincipal": agent.rawValue, "expectedRevision": 2,
+            "selection": ["provider": "atum-work", "plan": "claude", "model": "claude-sonnet-5-5"]
+        ] as NSDictionary)
+        XCTAssertEqual(state.value?.readySnapshot?.selection, sonnet)
+    }
+
     private func decode(_ body: String) throws -> WorkModelSelectionSnapshot {
         try NativeAPI.decode(WorkModelSelectionSnapshot.self, from: Data(body.utf8))
     }

@@ -188,7 +188,7 @@
       "copyright": [
         "Copyright (c) 2026 T3 Tools Inc."
       ],
-      "source": "https://github.com/pingdotgg/t3code/tree/bede1303c571f486c3bb3e095d9631ca7053c574 (apps/mobile model picker, packages/client-runtime/src/modelTraits.ts, apps/server/src/provider/CodexProvider.ts)",
+      "source": "https://github.com/pingdotgg/t3code/tree/bede1303c571f486c3bb3e095d9631ca7053c574 (apps/mobile model picker, packages/client-runtime/src/modelTraits.ts, apps/server/src/provider/CodexProvider.ts); T3 Code at ed478ae0aec490af4c534626da8bae829f3bc966 (packages/provider-core/src/modelShortName.ts, packages/client-runtime/src/providerClients.ts, apps/mobile-nitro/src/features/modelPicker/ModelPicker.tsx, modelOptions.ts)",
       "files": [
         "ios/Sources/AtumNativeAPI/PhoneModelPickerCatalog.swift",
         "ios/App/Chat/Views/PhoneModelPickerList.swift",
