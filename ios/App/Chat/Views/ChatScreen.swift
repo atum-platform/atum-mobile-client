@@ -142,6 +142,7 @@ struct ChatScreen: View {
     @State private var appBotNoticeDisplays = [String: AppBotNoticeDisplay]()
     @Namespace private var mediaNamespace
     @State private var infoPresented = false
+    @State private var pendingPanelOnboarding: (@MainActor () -> Void)?
     @State private var composerModelPresented = false
     @State private var addPeoplePresented = false
     @State private var agentScreenPresented = false
@@ -420,7 +421,12 @@ struct ChatScreen: View {
             // inside the app's NavigationStack, it left the whole chat blank on
             // iPhone (CI 2026-11-06, every scripted chat). The iPad column waits
             // for an inspector placed outside the stack (M1 follow-up).
-            .atumSheet(isPresented: $infoPresented) {
+            .atumSheet(isPresented: $infoPresented, onDismiss: {
+                // The root can present onboarding once this sheet has gone.
+                let start = pendingPanelOnboarding
+                pendingPanelOnboarding = nil
+                start?()
+            }) {
                 if let info {
                     ChatPanelHost(design: design, info: neutralRoomFace ? info.withNeutralFace : info,
                                   actions: panelActions,
@@ -429,6 +435,11 @@ struct ChatScreen: View {
                                       : AgentDeskChat(rows: store.snapshot.rows, media: mediaAccess)) {
                         infoPresented = false
                     }
+                    .environment(\.appManageOnboard, { session, action in
+                        guard infoPresented, let start = session.onboardingHandoff(for: action) else { return }
+                        pendingPanelOnboarding = start
+                        infoPresented = false
+                    })
                     // No `.id` here: the panel closes on a room change
                     // (`panelScope`), and `.id` on a view whose body is a
                     // NavigationStack crashes on iOS 26 (M1 presentation fix).
@@ -437,6 +448,7 @@ struct ChatScreen: View {
             .onChange(of: panelScope) { old, new in
                 // A panel never outlives its chat or its account.
                 if !ChatPanelPolicy.staysOpen(from: old, to: new) {
+                    pendingPanelOnboarding = nil
                     infoPresented = false
                     appBotPresenter.pageRequest = nil
                 }
@@ -868,6 +880,7 @@ struct ChatScreen: View {
     }
 
     private func dismissPresentations() {
+        pendingPanelOnboarding = nil
         infoPresented = false
         addPeoplePresented = false
         composerModelPresented = false

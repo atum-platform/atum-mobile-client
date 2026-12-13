@@ -35,10 +35,6 @@ struct ChatPanelHost: View {
     /// Account-settings slice 1: the app's Account and Settings reads and
     /// actions, shared by the home rows and the two screens; one per panel open.
     @State private var appManage: AppManageSession?
-    /// Slice 5: Connect, Reconnect or Agree again closed the panel; the
-    /// existing onboarding flow starts once the panel is gone (its sheet is
-    /// the root's, and one sheet is presented at a time).
-    @State private var onboardsAfterClose = false
     /// Slice 2: an About link open in the existing app-content viewer.
     @State private var aboutLink: AppAboutLinkRoute?
 
@@ -99,10 +95,6 @@ struct ChatPanelHost: View {
                 .presentationDetents([.large])
         }
         .environment(\.appManageSession, appManage)
-        .environment(\.appManageOnboard, {
-            onboardsAfterClose = true
-            close()
-        })
         .environment(\.appManageOpenLink, { url in
             // The same policy the row was drawn under, checked again at the tap.
             guard LinkPolicy.appContentDecision(for: url) == .allow else { return }
@@ -122,13 +114,7 @@ struct ChatPanelHost: View {
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("info.sheet")
         .onAppear { AtumDiagnostics.panelOpened() }
-        .onDisappear {
-            AtumDiagnostics.panelClosed()
-            if onboardsAfterClose {
-                onboardsAfterClose = false
-                appManage?.beginOnboarding()
-            }
-        }
+        .onDisappear { AtumDiagnostics.panelClosed() }
         .onChange(of: path) { old, new in
             guard new.count > old.count, let page = new.last else { return }
             height = Self.detent(ChatPanelPolicy.height(afterPushing: page, from: Self.height(height)))

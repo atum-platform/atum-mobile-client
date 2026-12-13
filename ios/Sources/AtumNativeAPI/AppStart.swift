@@ -67,7 +67,12 @@ public enum AppStartPolicy {
         guard let bot = app.bot else { return nil }
         guard bot.transportMode == .legacyTurn else { return nil }
         guard bot.guestEnabled else { return .linked }
-        guard bot.supportsGuestChat, let guest = status.guest, guest.enabled else { return nil }
+        guard bot.supportsGuestChat else { return nil }
+        return guestMode(for: status)
+    }
+
+    static func guestMode(for status: AppBotSetupStatus) -> Mode? {
+        guard let guest = status.guest, guest.enabled else { return nil }
         switch guest.state {
         case .startRequired, .ready: return .guest
         case .linked: return .linked

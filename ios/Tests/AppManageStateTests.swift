@@ -1073,6 +1073,22 @@ final class AppManageStateTests: XCTestCase {
         XCTAssertEqual(botView?.connect?.reachable, false)
     }
 
+    func testGuestStartCanRestoreConsentButCannotReconnectAnAccount() throws {
+        let app = try catalogApp(linkState: "unlinked", guest: true)
+        let guest = try status(consent: "revoked", link: "unlinked", guest: "start_required")
+        XCTAssertEqual(AppStartPolicy.mode(for: app, status: guest), .guest)
+        let account = AppManageMapping.account(facts: facts(app), status: .ok(guest, round: 1),
+                                              connection: .ok(try connection("unlinked"), round: 1),
+                                              record: nil, busy: false, reach: true)
+        XCTAssertEqual(shown(account)?.connect, .init(action: .reconnect, reachable: false))
+        for state in ["start_required", "unavailable", nil] {
+            let value = try status(consent: "revoked", link: "unlinked", guest: state)
+            let permission = AppManageMapping.permission(facts: facts(app), status: .ok(value, round: 1),
+                                                         record: nil, busy: false, reach: true)
+            XCTAssertEqual(shown(permission)?.agreeAgainReachable, state == "start_required")
+        }
+    }
+
     func testAgreeAgainFollowsTheReachabilityGate() throws {
         let app = facts(try catalogApp())
         func permission(_ status: AppManageRead<AppBotSetupStatus>, reach: Bool?) -> AppManagePermissionView {
@@ -1146,12 +1162,14 @@ final class AppManageStateTests: XCTestCase {
         await session.reconcile()
         XCTAssertEqual(shown(session.account)?.connect, .init(action: .reconnect, reachable: false))
         XCTAssertEqual(shown(session.permission)?.agreeAgainReachable, false)
-        XCTAssertFalse(session.beginOnboarding())
+        XCTAssertNil(session.onboardingHandoff(for: .connect))
         XCTAssertEqual(started, 0)
 
         reachable = true
         XCTAssertEqual(shown(session.account)?.connect, .init(action: .reconnect, reachable: true))
-        XCTAssertTrue(session.beginOnboarding())
+        let start = try XCTUnwrap(session.onboardingHandoff(for: .connect))
+        XCTAssertEqual(started, 0, "wait for the sheet to dismiss")
+        start()
         XCTAssertEqual(started, 1)
 
         // Onboarding finished (the catalog facts may read the same): the trigger moves.
@@ -1166,5 +1184,26 @@ final class AppManageStateTests: XCTestCase {
         XCTAssertEqual(shown(session.account)?.state, .connected)
         XCTAssertNil(shown(session.account)?.connect)
         XCTAssertNil(shown(session.permission)?.agreeAgainReachable)
+    }
+
+    func testPanelDismissalDropsOnboardingWhenRoomOrGenerationChanges() async throws {
+        let model = try Model(app: try catalogApp(linkState: "unlinked"))
+        model.connection = try connection("unlinked", cleanup: "complete")
+        model.status = try status(consent: "revoked", link: "unlinked")
+        var port = model.port
+        port.onboardingReachable = { true }
+        port.beginOnboarding = { XCTFail("onboarding escaped its original binding") }
+        let session = AppManageSession(port: port)
+        await session.reconcile()
+        let reconnect = try XCTUnwrap(session.onboardingHandoff(for: .connect))
+        let agree = try XCTUnwrap(session.onboardingHandoff(for: .agreeAgain))
+        let bound = try XCTUnwrap(model.binding)
+        model.activeRoom = "!elsewhere"
+        reconnect()
+        model.activeRoom = bound.roomID
+        model.binding = AppManageBinding(accountGeneration: bound.accountGeneration + 1, accountKey: bound.accountKey,
+                                         appID: bound.appID, appVersionID: bound.appVersionID, roomID: bound.roomID)
+        await session.reconcile()
+        agree()
     }
 }

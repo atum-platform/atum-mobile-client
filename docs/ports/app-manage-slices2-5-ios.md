@@ -50,10 +50,8 @@ route-review header).
 ### 2. Slice 5: Connect, Reconnect and Agree again where reachable
 
 - **Gate** (`AppManageReachability.onboardingReachable`, `AppManageState.swift`): a pure,
-  side-effect-free mirror of `prepareAppOnboarding`'s guard over declared facts: a bot,
-  `legacy_turn` transport, a direct-intake profile only when `AppStartPolicy.action` says
-  `.startChat`, a disclosure version the phone has a reader for, a required legal URL that
-  resolves. The live model adds what only it holds: `LiveAppModel.appOnboardingStart` is the
+  side-effect-free check for `legacy_turn`, a startable app under `AppStartPolicy.action`
+  and a resolved legal URL. The live model's `LiveAppModel.appOnboardingStart` is the
   guard of `prepareAppOnboarding` factored out unchanged (client, copy export, locale, signed-in
   session), and `appOnboardingReachable` requires both. So the panel offers exactly the flow that
   then runs.
@@ -63,10 +61,14 @@ route-review header).
   When the flow is not reachable the screen shows the locked line
   (`appManage.account.connectUnavailable`, `appManage.settings.consent.agreeUnavailable`), never a
   disabled button. The Bot API "may still recognise you through its own sign-in" note is kept.
-- **Action:** the button closes the panel (the onboarding sheet is the root's, one sheet at a
-  time), and when the panel is gone `AppManageSession.beginOnboarding()` re-checks the gate and
-  calls the port, which runs the existing `prepareAppOnboarding`: the same flow the chat's setup
-  card runs, never a second one. The pages' own single Connect (`info.app.connect`) is untouched.
+- **Guest recovery.** An unlinked guest flow restores consent only. The account screen shows
+  the unavailable line. Permissions offers Agree again when the bot status supports starting
+  the flow, using the same guest mode selection as onboarding.
+- **Action.** `AppManageSession.onboardingHandoff(for:)` captures the binding behind the tapped
+  row. The chat consumes the handoff once in the panel sheet's `onDismiss`. The session checks
+  the account generation, installation, app, version, active room and selected action again
+  before running `prepareAppOnboarding`. A room change or a forced dismissal clears the handoff.
+  The pages' own single Connect (`info.app.connect`) is untouched.
 - **Refresh after it finishes:** `completeAppOnboarding` already re-reads the catalog
   (`refreshDomainReads`); it now also bumps `appOnboardingRevision`, which is part of the panel's
   `trigger`, so an open panel re-reads the connection and the status even when the catalog facts
@@ -142,8 +144,7 @@ the only named one).
    legal pages in released builds for no gain.
 3. **A malformed About link never blocks onboarding.** Only Terms and Privacy keep the fail-closed
    legal rule.
-4. **Connect closes the panel first**, as the pages' Connect does, and the flow starts on the
-   panel's `onDisappear`; the onboarding sheet is presented from the root.
+4. **Connect closes the panel first** so the root can present onboarding after sheet dismissal.
 5. **A gate refusal is silent** (nothing sent, nothing reported), the same as a binding change at
    dispatch; before, an eligibility refusal at dispatch showed "couldn't confirm".
 6. **Scripted fixture:** `-AtumScriptedAppManage reconnect|unreachable` (through the real
@@ -153,6 +154,9 @@ the only named one).
 ## Verification (MacBook Air, Swift 6.4.2, Xcode 27.2)
 
 See the session log `docs/session-log/2026-12-14-app-manage-slices2-5-ios.md` for the table.
+
+The review fix adds guest-flow and room/account handoff regressions.
+`cd ios && swift test --filter AppManageStateTests` passed all 43 cases during review.
 
 Not run here: the app target build, `AtumMobileTests` and `AppSidePanelUITests` (six new or changed
 cases). This Mac has about 2.5 GiB free and the app needs the MatrixRustSDK package; hosted

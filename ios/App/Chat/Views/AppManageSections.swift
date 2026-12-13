@@ -22,9 +22,8 @@ import SwiftUI
 extension EnvironmentValues {
     /// The panel's one session, owned by `ChatPanelHost`; nil outside an app chat's panel.
     @Entry var appManageSession: AppManageSession? = nil
-    /// Slice 5: the host closes the panel, then starts the existing onboarding
-    /// flow (as the pages' Connect hands back to the chat). Nil starts it in place.
-    @Entry var appManageOnboard: (@MainActor () -> Void)? = nil
+    /// The chat owns the sheet and runs the selected action after dismissal.
+    @Entry var appManageOnboard: (@MainActor (AppManageSession, AppManageSession.OnboardingAction) -> Void)? = nil
     /// Slice 2: opens an About link in the existing app-content viewer.
     @Entry var appManageOpenLink: (@MainActor (URL) -> Void)? = nil
 }
@@ -238,10 +237,6 @@ struct AppManageAccountScreen: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appManageOnboard) private var hostOnboard
 
-    private func onboard() {
-        if let hostOnboard { hostOnboard() } else { session.beginOnboarding() }
-    }
-
     private func text(_ key: AppManagePendingCopy.Key, _ argument: String? = nil) -> String {
         AppManageCopy.text(key, design: design, argument)
     }
@@ -284,7 +279,9 @@ struct AppManageAccountScreen: View {
             if case let .state(shown) = view, let connect = shown.connect {
                 Section {
                     if connect.reachable {
-                        Button(text(connect.action == .reconnect ? .reconnect : .connect)) { onboard() }
+                        Button(text(connect.action == .reconnect ? .reconnect : .connect)) {
+                            hostOnboard?(session, .connect)
+                        }
                             .accessibilityIdentifier("info.app.account.connect")
                     } else {
                         AppManageLine(design: design, text: text(.connectUnavailable, appName),
@@ -381,10 +378,6 @@ struct AppManagePermissionsScreen: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appManageOnboard) private var hostOnboard
 
-    private func onboard() {
-        if let hostOnboard { hostOnboard() } else { session.beginOnboarding() }
-    }
-
     private func text(_ key: AppManagePendingCopy.Key, _ argument: String? = nil) -> String {
         AppManageCopy.text(key, design: design, argument)
     }
@@ -415,7 +408,7 @@ struct AppManagePermissionsScreen: View {
             if case let .state(shown) = view, let reachable = shown.agreeAgainReachable {
                 Section {
                     if reachable {
-                        Button(text(.agreeAgain)) { onboard() }
+                        Button(text(.agreeAgain)) { hostOnboard?(session, .agreeAgain) }
                             .accessibilityIdentifier("info.app.permissions.agree-again")
                     } else {
                         AppManageLine(design: design, text: text(.agreeUnavailable, appName),

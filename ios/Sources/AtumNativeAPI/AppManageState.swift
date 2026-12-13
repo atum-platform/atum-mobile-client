@@ -49,13 +49,9 @@ public enum AppManagePolicy {
 /// it holds (the copy export, the signed-in session).
 public enum AppManageReachability {
     public static func onboardingReachable(_ app: AppDescriptor, copyTerms: AppCopyTermsState = .absent) -> Bool {
-        guard let bot = app.bot, bot.transportMode == .legacyTurn,
-              app.intakeProfile == nil
-                || AppStartPolicy.action(for: app, existingRoomID: nil, copyTerms: copyTerms) == .startChat,
-              AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app),
-              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTerms: copyTerms),
-              AppOnboardingPolicy.resolvedLegalURL(for: app, copyTerms: copyTerms) != nil else { return false }
-        return true
+        app.bot?.transportMode == .legacyTurn
+            && AppStartPolicy.action(for: app, existingRoomID: nil, copyTerms: copyTerms) == .startChat
+            && AppOnboardingPolicy.resolvedLegalURL(for: app, copyTerms: copyTerms) != nil
     }
 }
 
@@ -68,6 +64,7 @@ public struct AppManageFacts: Equatable, Hashable, Sendable {
     public let hasBot: Bool
     public let transport: Transport
     public let guestEnabled: Bool
+    let usesGuestFlow: Bool
     /// The bot's current disclosure version; nil without a bot.
     public let disclosureVersion: Int64?
     public let available: Bool
@@ -79,6 +76,7 @@ public struct AppManageFacts: Equatable, Hashable, Sendable {
         hasBot = app.bot != nil
         transport = app.bot?.transportMode == .botAPI ? .botAPI : .legacyTurn
         guestEnabled = app.bot?.guestEnabled == true
+        usesGuestFlow = guestEnabled && app.intakeProfile == nil
         disclosureVersion = app.bot?.disclosureVersion
         available = app.availability == .available
         consent = app.bot?.consent
@@ -493,7 +491,8 @@ public enum AppManageMapping {
         }()
         // Slice 5: never in a linked, stale or unknown state (those return above or are excluded here).
         let connect: AppManageAccountView.Shown.Connect? = linked || stale ? nil : reach.map {
-            .init(action: link.state == .unlinked ? .reconnect : .connect, reachable: $0)
+            // An unlinked guest start accepts consent but never links an account.
+            .init(action: link.state == .unlinked ? .reconnect : .connect, reachable: $0 && !facts.usesGuestFlow)
         }
         return .state(.init(state: state, stale: stale, disconnectOffered: linked && !stale,
                             receipt: receipt, outcome: outcome, cleanup: cleanup,
@@ -543,7 +542,9 @@ public enum AppManageMapping {
                             transport: facts.transport, guest: facts.guestEnabled,
                             disclosureVersion: status.consent.disclosureVersion, outcome: outcome,
                             // Slice 5: never while allowed, stale or unknown.
-                            agreeAgainReachable: allowed || stale ? nil : reach))
+                            agreeAgainReachable: allowed || stale ? nil : reach.map {
+                                $0 && (!facts.usesGuestFlow || AppStartPolicy.guestMode(for: status) != nil)
+                            }))
     }
 }
 
@@ -806,15 +807,28 @@ public final class AppManageSession {
                                            reach: port.onboardingReachable())
     }
 
-    /// Slice 5: starts the existing onboarding flow for Connect, Reconnect or
-    /// Agree again, only while it is reachable now; false when it is not (the
-    /// screen then already shows the "can't from here" line). The host closes
-    /// the panel first, as the pages' Connect does.
-    @discardableResult
-    public func beginOnboarding() -> Bool {
-        guard !disconnecting, !withdrawing, port.binding() != nil, port.onboardingReachable() else { return false }
-        port.beginOnboarding()
-        return true
+    public enum OnboardingAction: Sendable { case connect, agreeAgain }
+
+    /// Capture the binding behind the displayed action at tap time. The chat
+    /// consumes the handoff only after the panel sheet has finished dismissing.
+    public func onboardingHandoff(for action: OnboardingAction) -> (@MainActor @Sendable () -> Void)? {
+        guard let bound = readBinding, holds(bound), offersOnboarding(action) else { return nil }
+        return { [self] in
+            guard holds(bound), offersOnboarding(action) else { return }
+            port.beginOnboarding()
+        }
+    }
+
+    private func offersOnboarding(_ action: OnboardingAction) -> Bool {
+        guard !disconnecting, !withdrawing else { return false }
+        switch action {
+        case .connect:
+            guard case let .state(shown) = account else { return false }
+            return shown.connect?.reachable == true
+        case .agreeAgain:
+            guard case let .state(shown) = permission else { return false }
+            return shown.agreeAgainReachable == true
+        }
     }
 
     /// Whether the app's pages are closed on this phone after a Disconnect or
