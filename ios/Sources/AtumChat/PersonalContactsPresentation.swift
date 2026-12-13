@@ -497,16 +497,14 @@ public enum PersonalContactsListProjection {
         }
     }
 
-    /// Entry points (Home, Start chat, Chat info) appear once the account has
-    /// answered at least once with something other than "off". Before the
-    /// first answer they stay hidden, so a phone with Contacts off never
-    /// flashes a button that then disappears.
-    public static func entryVisible(status: PersonalContactsStoreStatus, hasAnswered: Bool) -> Bool {
-        switch status {
-        case .unavailable: return false
-        case .loaded, .failed: return true
-        case .idle, .loading: return hasAnswered
-        }
+    /// Entry points (Home, Start chat, Chat info) appear only once the
+    /// Contacts service itself has answered this account with something
+    /// other than "off" (`PersonalContactsStore.hasConfirmedAvailability`).
+    /// An offline first launch therefore stays hidden (fail closed); once
+    /// confirmed, a later offline or `503` read keeps them, and the list says
+    /// it could not refresh. "Off" (`404`) always hides them.
+    public static func entryVisible(status: PersonalContactsStoreStatus, availabilityConfirmed: Bool) -> Bool {
+        status != .unavailable && availabilityConfirmed
     }
 
     private static func listPhase(matchCount: Int, query: String) -> PersonalContactsListPhase {

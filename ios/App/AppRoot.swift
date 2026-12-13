@@ -352,6 +352,8 @@ private struct RootShell {
     var personalContactsActions: PersonalContactsActions? {
         guard model.personalContactsEntryVisible, model.liveMatrix != nil else { return nil }
         let shell = self
+        let generation = model.accountScopeGeneration
+        let owner = model.personalContacts.owner
         return PersonalContactsActions(
             store: model.personalContacts,
             search: { await shell.model.searchPeople($0) },
@@ -359,7 +361,11 @@ private struct RootShell {
             message: { await shell.model.openPerson($0) },
             openRoom: { shell.requestRoomOpen($0) },
             loadMatrixThumbnail: { await shell.model.avatarThumbnail(uri: $0, pixelSide: $1) },
-            handles: personHandles)
+            handles: personHandles,
+            accountGeneration: generation,
+            isCurrent: {
+                shell.model.accountScopeGeneration == generation && shell.model.personalContacts.owner == owner
+            })
     }
 
     /// ML5 trust UI: one live runtime's verification, recovery key and

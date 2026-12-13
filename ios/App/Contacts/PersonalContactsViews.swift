@@ -29,6 +29,12 @@ struct PersonalContactsActions {
     var openRoom: ((String) -> Void)?
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
     var handles: PersonHandleLookup?
+    /// The account scope these actions were built in
+    /// (`LiveAppModel.accountScopeGeneration`). A change closes every sheet.
+    let accountGeneration: UInt64
+    /// Still that account scope: checked before every store call and after
+    /// every `await`, so nothing runs against a rebound account.
+    let isCurrent: @MainActor () -> Bool
 }
 
 /// A one-to-one Personal chat's "Personal contact" (`ChatInfoActions`).
@@ -137,7 +143,10 @@ struct PersonalContactsListView: View {
             .background(atum.color(.ground, scheme: scheme))
             .overlay { stateOverlay }
             .scrollDismissesKeyboard(.immediately)
-            .refreshable { await store.refresh() }
+            .refreshable {
+                guard actions.isCurrent() else { return }
+                await store.refresh()
+            }
             .phoneScreenName(copy(.title))
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: Text(verbatim: copy(.searchPlaceholder)))
@@ -177,11 +186,13 @@ struct PersonalContactsListView: View {
                 }
             }
         }
-        // Contacts switched off while open: leave quietly.
+        // Contacts switched off, or the account changed, while open: leave quietly.
         .onChange(of: store.state) { _, state in
             if state == .unavailable { close() }
         }
+        .onChange(of: actions.accountGeneration) { _, _ in close() }
         .task {
+            guard actions.isCurrent() else { return close() }
             if store.state == .idle || store.isStale { await store.refresh() }
         }
     }
@@ -528,15 +539,15 @@ struct PersonalContactDetailSheet: View {
     let finish: (Outcome) -> Void
 
     @ObservedObject private var store: PersonalContactsStore
-    @State private var contactID: NativeID?
-    @State private var fields = PersonalContactsEditorFields()
-    @State private var notice: PersonalContactsNotice?
+    /// The contact as loaded into the form, the draft and the line shown
+    /// (`PersonalContactCardSession`): every diff and revision fence comes
+    /// from here, never from the store's newer copy.
+    @State private var session: PersonalContactCardSession
     @State private var busy = false
     @State private var messageFailed = false
     @State private var confirmingRemove = false
     @State private var profile: HomeGroupCandidate?
     @State private var art: AtumAvatarArt?
-    @State private var started = false
     @FocusState private var focus: PersonalContactsEditorField?
     @Environment(\.colorScheme) private var scheme
 
@@ -548,21 +559,29 @@ struct PersonalContactDetailSheet: View {
         self.showsMessage = showsMessage
         self.finish = finish
         _store = ObservedObject(wrappedValue: actions.store)
+        _session = State(initialValue: PersonalContactCardSession(
+            subject: request.subject, opening: actions.store.contact(forSubject: request.subject),
+            fromSearch: request.fromSearch))
+        _profile = State(initialValue: request.profile)
     }
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private let avatarSize: CGFloat = 72
 
-    private var saved: PersonalContact? { contactID.flatMap { store.contact(id: $0) } }
-    private var isCreating: Bool { contactID == nil }
-    private var subjectUnavailable: Bool { saved?.subject.state == .unavailable }
+    private var saved: PersonalContact? { session.base }
+    private var isCreating: Bool { session.isCreating }
+    /// The subject's live state may move on without touching the form.
+    private var subjectUnavailable: Bool {
+        guard let base = session.base else { return false }
+        return (store.contact(id: base.contactId) ?? base).subject.state == .unavailable
+    }
     private var subject: NativeMatrixUser? { try? NativeMatrixUser(request.subject) }
 
     var body: some View {
         NavigationStack {
             Form {
                 headerSection
-                if let notice, notice.field == nil { noticeSection(notice) }
+                if let notice = session.notice, notice.field == nil { noticeSection(notice) }
                 aliasSection
                 relationshipSection
                 noteSection
@@ -592,7 +611,8 @@ struct PersonalContactDetailSheet: View {
         .atumDesign(visual: atum)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .interactiveDismissDisabled(busy || PersonalContactsEditor.isDirty(fields, baseline: baseline) && !isPristineCreate)
+        .interactiveDismissDisabled(busy || PersonalContactsEditor.isDirty(session.fields, baseline: baseline)
+                                    && !isPristineCreate)
         .accessibilityIdentifier("contact.card")
         .alert(copy(.removeConfirmTitle), isPresented: $confirmingRemove) {
             Button(copy(.removeAction), role: .destructive) { remove() }
@@ -600,13 +620,16 @@ struct PersonalContactDetailSheet: View {
         } message: {
             Text(verbatim: copy(.removeConfirmBody))
         }
-        .onAppear(perform: start)
         .onChange(of: store.state) { _, state in
             if state == .unavailable { finish(.unavailable) }
         }
+        .onChange(of: actions.accountGeneration) { _, _ in finish(.closed) }
         .task(id: request.subject) {
             // The card's header always reads the person's own profile.
-            if let fresh = await actions.profile(request.subject) { profile = fresh }
+            guard actions.isCurrent() else { return }
+            let fresh = await actions.profile(request.subject)
+            guard actions.isCurrent(), let fresh else { return }
+            profile = fresh
         }
         .task(id: profile?.avatarURL) {
             art = nil
@@ -737,9 +760,9 @@ struct PersonalContactDetailSheet: View {
     }
 
     private func field(_ field: PersonalContactsEditorField, placeholder: String) -> some View {
-        let binding = Binding<String>(get: { fields[field] }, set: { value in
-            fields[field] = value
-            if notice?.field == field || notice == .noChanges { notice = nil }
+        let binding = Binding<String>(get: { session.fields[field] }, set: { value in
+            session.fields[field] = value
+            if session.notice?.field == field || session.notice == .noChanges { session.notice = nil }
         })
         return HStack(alignment: field == .note ? .top : .center, spacing: atum.kit.space(.s2)) {
             Group {
@@ -756,14 +779,15 @@ struct PersonalContactDetailSheet: View {
             .foregroundStyle(atum.color(.ink, scheme: scheme))
             .accessibilityLabel(Text(verbatim: copy(label(for: field))))
             .accessibilityIdentifier("contact.field.\(field.rawValue)")
-            if !fields[field].isEmpty {
+            if !session.fields[field].isEmpty {
                 Button {
                     binding.wrappedValue = ""
                 } label: {
+                    // A 44 pt target around the small glyph (HIG, AX sizes).
                     Image(atum.symbol(.close))
                         .font(.footnote)
                         .foregroundStyle(atum.color(.muted, scheme: scheme))
-                        .frame(width: 32, height: 32)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -776,11 +800,12 @@ struct PersonalContactDetailSheet: View {
 
     private func presetChip(_ preset: PersonalContactRelationshipPreset) -> some View {
         let word = copy(preset.copyKey)
-        let selected = fields.relationship.trimmingCharacters(in: .whitespacesAndNewlines) == word
+        let selected = session.fields.relationship.trimmingCharacters(in: .whitespacesAndNewlines) == word
         return Button {
-            fields.relationship = word
-            if notice?.field == .relationship || notice == .noChanges { notice = nil }
+            session.fields.relationship = word
+            if session.notice?.field == .relationship || session.notice == .noChanges { session.notice = nil }
         } label: {
+            // The capsule is drawn at 32 pt inside a 44 pt tap target.
             Text(verbatim: word)
                 .font(.subheadline)
                 .foregroundStyle(selected ? atum.kitColor(.onInk, scheme: scheme) : atum.color(.ink, scheme: scheme))
@@ -788,6 +813,8 @@ struct PersonalContactDetailSheet: View {
                 .frame(minHeight: 32)
                 .background(selected ? atum.kitColor(.ink, scheme: scheme) : atum.kitColor(.fillQuiet, scheme: scheme),
                             in: Capsule())
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -795,7 +822,7 @@ struct PersonalContactDetailSheet: View {
     }
 
     @ViewBuilder private func inlineNotice(for field: PersonalContactsEditorField) -> some View {
-        if let notice, notice.field == field {
+        if let notice = session.notice, notice.field == field {
             Text(verbatim: copy(notice.copyKey))
                 .foregroundStyle(atum.color(.danger, scheme: scheme))
                 .accessibilityIdentifier("contact.fieldNotice.\(field.rawValue)")
@@ -804,14 +831,14 @@ struct PersonalContactDetailSheet: View {
 
     // MARK: Values
 
-    private var baseline: PersonalContactsEditorBaseline? { saved.map(PersonalContactsEditing.baseline(for:)) }
+    private var baseline: PersonalContactsEditorBaseline? { session.baseline }
 
     /// A new card with nothing typed yet may be swiped away freely.
-    private var isPristineCreate: Bool { isCreating && fields == PersonalContactsEditorFields() }
+    private var isPristineCreate: Bool { isCreating && session.fields == PersonalContactsEditorFields() }
 
     private var canSave: Bool {
         guard !busy, subject != nil else { return false }
-        return isCreating || PersonalContactsEditor.isDirty(fields, baseline: baseline)
+        return isCreating || PersonalContactsEditor.isDirty(session.fields, baseline: baseline)
     }
 
     private var displayName: String {
@@ -841,143 +868,124 @@ struct PersonalContactDetailSheet: View {
 
     // MARK: Actions
 
-    private func start() {
-        guard !started else { return }
-        started = true
-        profile = request.profile
-        if let existing = store.contact(forSubject: request.subject) {
-            contactID = existing.contactId
-            fields = PersonalContactsEditing.fields(for: existing)
-            // Found again from Add contact: say they are already saved.
-            if request.fromSearch { notice = .alreadySaved }
-        }
-    }
-
     private func save() {
-        guard let subject else { return }
-        if !isCreating, saved == nil {
-            // Removed elsewhere since the card opened: Save puts them back.
-            contactID = nil
-        }
-        switch PersonalContactsEditing.plan(fields, contact: saved) {
+        guard let subject, actions.isCurrent() else { return }
+        switch session.submission() {
         case let .failure(stop):
-            notice = stop
+            session.notice = stop
             if let field = stop.field { focus = field }
-        case let .success(plan):
+        case let .success(submission):
             busy = true
-            notice = nil
+            session.notice = nil
             Task { @MainActor in
                 defer { busy = false }
-                switch plan {
+                switch submission {
                 case let .create(alias, relationship, note):
                     await create(subject, alias: alias, relationship: relationship, note: note)
-                case let .update(alias, relationship, note):
-                    await update(alias: alias, relationship: relationship, note: note)
+                case let .update(contactId, expectedRevision, alias, relationship, note):
+                    await update(contactId, expectedRevision: expectedRevision,
+                                 alias: alias, relationship: relationship, note: note)
                 }
             }
         }
     }
 
     private func create(_ subject: NativeMatrixUser, alias: String?, relationship: String?, note: String?) async {
-        if store.bookRevision == nil { await store.refresh() }
+        if store.bookRevision == nil {
+            await store.refresh()
+            guard actions.isCurrent() else { return finish(.closed) }
+        }
         guard store.state != .unavailable else { return finish(.unavailable) }
         guard store.bookRevision != nil else {
-            notice = .unavailable
+            session.notice = .unavailable
             return
         }
         var retried = false
         while true {
+            guard actions.isCurrent() else { return finish(.closed) }
             do {
-                let contact = try await store.save(subjectMatrixUser: subject, alias: alias,
-                                                   relationship: relationship, note: note)
-                contactID = contact.contactId
+                _ = try await store.save(subjectMatrixUser: subject, alias: alias,
+                                         relationship: relationship, note: note)
+                guard actions.isCurrent() else { return finish(.closed) }
                 return finish(.saved)
             } catch let failure as PersonalContactsFailure {
-                if case let .conflict(conflict) = failure {
-                    if let current = conflict.current, current.subject.matrixUser == subject {
-                        // Saved on another device meanwhile: show theirs.
-                        adopt(current.contactId)
-                        notice = .conflictUpdated
-                        return
-                    }
-                    if !retried {
-                        // Only the book's revision moved; the store adopted it.
-                        retried = true
-                        continue
-                    }
+                guard actions.isCurrent() else { return finish(.closed) }
+                if !retried, PersonalContactCardSession.shouldRetryCreate(after: failure) {
+                    // Only the book's revision moved; the store adopted it.
+                    retried = true
+                    continue
                 }
                 if store.state == .unavailable { return finish(.unavailable) }
-                notice = PersonalContactsEditing.notice(for: failure, operation: .create)
+                session.settle(failure, operation: .create)
                 return
             } catch {
-                notice = .unavailable
+                session.notice = .unavailable
                 return
             }
         }
     }
 
-    private func update(alias: PersonalContactsFieldEdit, relationship: PersonalContactsFieldEdit,
-                        note: PersonalContactsFieldEdit) async {
-        guard let contactID else { return }
+    /// Fenced on the revision the form was loaded from, so a newer edit made
+    /// elsewhere comes back as a conflict instead of being overwritten.
+    private func update(_ contactId: NativeID, expectedRevision: Int, alias: PersonalContactFieldPatch,
+                        relationship: PersonalContactFieldPatch, note: PersonalContactFieldPatch) async {
+        guard actions.isCurrent() else { return finish(.closed) }
         do {
-            _ = try await store.update(contactId: contactID,
-                                       alias: PersonalContactsEditing.patch(alias),
-                                       relationship: PersonalContactsEditing.patch(relationship),
-                                       note: PersonalContactsEditing.patch(note))
+            _ = try await store.update(contactId: contactId, expectedRevision: expectedRevision,
+                                       alias: alias, relationship: relationship, note: note)
+            guard actions.isCurrent() else { return finish(.closed) }
             finish(.saved)
         } catch let failure as PersonalContactsFailure {
-            settle(failure, operation: .update)
+            guard actions.isCurrent() else { return finish(.closed) }
+            settleAndRefresh(failure, operation: .update)
         } catch {
-            notice = .unavailable
+            session.notice = .unavailable
         }
     }
 
+    /// Removes exactly the version the person saw (a newer one is a conflict).
     private func remove() {
-        guard let contactID else { return }
+        guard let removal = session.removal, actions.isCurrent() else { return }
         busy = true
-        notice = nil
+        session.notice = nil
         Task { @MainActor in
             defer { busy = false }
             do {
-                _ = try await store.remove(contactId: contactID)
+                _ = try await store.remove(contactId: removal.contactId, expectedRevision: removal.expectedRevision)
+                guard actions.isCurrent() else { return finish(.closed) }
                 finish(.removed)
             } catch let failure as PersonalContactsFailure {
-                settle(failure, operation: .remove)
+                guard actions.isCurrent() else { return finish(.closed) }
+                settleAndRefresh(failure, operation: .remove)
             } catch {
-                notice = .unavailable
+                session.notice = .unavailable
             }
         }
     }
 
-    /// A refused update or remove: the card shows the store's authoritative
-    /// contact (a conflict's `current`), or becomes a new card when the
-    /// contact is gone, keeping what was typed.
-    private func settle(_ failure: PersonalContactsFailure, operation: PersonalContactsEditing.Operation) {
-        notice = PersonalContactsEditing.notice(for: failure, operation: operation)
-        switch notice {
-        case .conflictUpdated?:
-            if let current = store.contact(forSubject: request.subject) { adopt(current.contactId) }
-        case .conflictRemoved?:
-            contactID = nil
-            if let current = store.contact(forSubject: request.subject) { adopt(current.contactId) }
-            Task { await store.refresh() }
-        default:
-            break
+    /// A refused update or remove (`PersonalContactCardSession.settle`): a
+    /// conflict reloads the form from its current contact; a removed contact
+    /// detaches the card into create mode with the draft intact, and the
+    /// book is read again in the background.
+    private func settleAndRefresh(_ failure: PersonalContactsFailure, operation: PersonalContactsEditing.Operation) {
+        session.settle(failure, operation: operation)
+        if session.isCreating {
+            Task { @MainActor in
+                guard actions.isCurrent() else { return }
+                await store.refresh()
+            }
         }
     }
 
-    private func adopt(_ id: NativeID) {
-        contactID = id
-        if let contact = store.contact(id: id) { fields = PersonalContactsEditing.fields(for: contact) }
-    }
-
     private func message() {
-        guard let send = actions.message, !busy else { return }
+        guard let send = actions.message, !busy, actions.isCurrent() else { return }
         busy = true
         messageFailed = false
         Task { @MainActor in
             defer { busy = false }
-            if case let .openRoom(roomID) = await send(request.subject) {
+            let result = await send(request.subject)
+            guard actions.isCurrent() else { return finish(.closed) }
+            if case let .openRoom(roomID) = result {
                 finish(.messaged(roomID))
             } else {
                 messageFailed = true

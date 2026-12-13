@@ -134,6 +134,120 @@ final class NativePersonalContactsPresentationTests: XCTestCase {
         XCTAssertNil(map(.cancelled, .update))
     }
 
+    // MARK: - Card session (review R1)
+
+    private let subject = "@binh:chat.example"
+
+    func testSessionDiffsAndFencesOnTheLoadedContactNotANewerOne() throws {
+        let v1 = try contact(alias: "Bình", relationship: "Friend", note: "Hanoi", revision: 1)
+        var card = PersonalContactCardSession(subject: subject, opening: v1)
+        XCTAssertFalse(card.isCreating)
+        // Whatever the store adopts later, the card's base stays v1.
+        card.fields.note = "Hanoi meetup"
+        XCTAssertEqual(card.submission(), .success(.update(contactId: v1.contactId, expectedRevision: 1,
+                                                           alias: .unchanged, relationship: .unchanged,
+                                                           note: .set("Hanoi meetup"))))
+        XCTAssertEqual(card.removal?.contactId, v1.contactId)
+        XCTAssertEqual(card.removal?.expectedRevision, 1)
+        card.fields.note = "Hanoi"
+        XCTAssertEqual(card.submission(), .failure(.noChanges))
+    }
+
+    func testItem404DetachesIntoCreateModeKeepingTheDraft() throws {
+        let v1 = try contact(revision: 2)
+        var card = PersonalContactCardSession(subject: subject, opening: v1)
+        card.fields = .init(alias: "Bình mới", relationship: "", note: "typed")
+        card.settle(.notFound, operation: .update)
+        XCTAssertEqual(card.notice, .conflictRemoved)
+        XCTAssertTrue(card.isCreating)
+        XCTAssertNil(card.removal)
+        XCTAssertEqual(card.fields, .init(alias: "Bình mới", relationship: "", note: "typed"), "draft intact")
+        // Save now creates from the draft; nothing re-adopts the stale row.
+        XCTAssertEqual(card.submission(), .success(.create(alias: "Bình mới", relationship: nil, note: "typed")))
+    }
+
+    func testRemovedConflictDetachesAndUpdatedConflictReloads() throws {
+        let v1 = try contact(revision: 1)
+        var removed = PersonalContactCardSession(subject: subject, opening: v1)
+        removed.fields.alias = "kept"
+        removed.settle(.conflict(try PersonalContactsConflict(scope: .book, current: nil, bookRevision: 5)),
+                       operation: .remove)
+        XCTAssertEqual(removed.notice, .conflictRemoved)
+        XCTAssertTrue(removed.isCreating)
+        XCTAssertEqual(removed.fields.alias, "kept")
+
+        let v3 = try contact(alias: "Anh Bình", revision: 3)
+        var updated = PersonalContactCardSession(subject: subject, opening: v1)
+        updated.fields.alias = "mine"
+        updated.settle(.conflict(try PersonalContactsConflict(scope: .contact, current: v3, bookRevision: 5)),
+                       operation: .update)
+        XCTAssertEqual(updated.notice, .conflictUpdated)
+        XCTAssertEqual(updated.base, v3)
+        XCTAssertEqual(updated.fields.alias, "Anh Bình")
+        XCTAssertEqual(updated.removal?.expectedRevision, 3)
+    }
+
+    func testAConflictForAnotherPersonIsNeverAdopted() throws {
+        let other = try PersonalContact(contactId: NativeID("0b6f1a20-0000-4000-8000-000000000009"),
+                                        subject: PersonalContactSubject(matrixUser: NativeMatrixUser("@chi:chat.example"),
+                                                                        state: .active),
+                                        alias: "Chi", relationship: nil, note: nil, revision: 1,
+                                        createdAt: "2026-12-13T02:00:00Z", updatedAt: "2026-12-13T02:00:00Z")
+        var card = PersonalContactCardSession(subject: subject, opening: nil)
+        card.fields.alias = "Bình"
+        card.settle(.conflict(try PersonalContactsConflict(scope: .book, current: other, bookRevision: 5)),
+                    operation: .create)
+        XCTAssertTrue(card.isCreating)
+        XCTAssertEqual(card.fields.alias, "Bình")
+        XCTAssertEqual(card.notice, .unavailable)
+        // Opening with another person's record is refused too.
+        XCTAssertTrue(PersonalContactCardSession(subject: subject, opening: other).isCreating)
+    }
+
+    func testCreateConflictWithTheSameSubjectLoadsTheirVersion() throws {
+        let saved = try contact(alias: "From laptop", revision: 1)
+        var card = PersonalContactCardSession(subject: subject, opening: nil)
+        card.fields.alias = "From phone"
+        card.settle(.conflict(try PersonalContactsConflict(scope: .book, current: saved, bookRevision: 4)),
+                    operation: .create)
+        XCTAssertEqual(card.notice, .conflictUpdated)
+        XCTAssertEqual(card.base, saved)
+        XCTAssertEqual(card.fields.alias, "From laptop")
+    }
+
+    func testCreateRetriesOnlyABookOnlyConflict() throws {
+        let current = try contact()
+        XCTAssertTrue(PersonalContactCardSession.shouldRetryCreate(
+            after: .conflict(try PersonalContactsConflict(scope: .book, current: nil, bookRevision: 2))))
+        XCTAssertFalse(PersonalContactCardSession.shouldRetryCreate(
+            after: .conflict(try PersonalContactsConflict(scope: .book, current: current, bookRevision: 2))))
+        XCTAssertFalse(PersonalContactCardSession.shouldRetryCreate(
+            after: .conflict(try PersonalContactsConflict(scope: .contact, current: current, bookRevision: 2))))
+        XCTAssertFalse(PersonalContactCardSession.shouldRetryCreate(after: .unavailable))
+    }
+
+    func testOpeningFromSearchSaysAlreadySaved() throws {
+        let saved = try contact()
+        XCTAssertEqual(PersonalContactCardSession(subject: subject, opening: saved, fromSearch: true).notice, .alreadySaved)
+        XCTAssertNil(PersonalContactCardSession(subject: subject, opening: saved).notice)
+        XCTAssertNil(PersonalContactCardSession(subject: subject, opening: nil, fromSearch: true).notice)
+        var card = PersonalContactCardSession(subject: subject, opening: nil)
+        card.load(saved)
+        XCTAssertEqual(card.base, saved)
+        XCTAssertEqual(card.fields, .init(alias: "Bình", relationship: "Friend", note: "Hanoi"))
+    }
+
+    func testAvailabilityProofExcludesTransportAndOff() {
+        XCTAssertFalse(PersonalContactsFailure.transportUnavailable.provesAvailability)
+        XCTAssertFalse(PersonalContactsFailure.cancelled.provesAvailability)
+        XCTAssertFalse(PersonalContactsFailure.notFound.provesAvailability)
+        XCTAssertFalse(PersonalContactsFailure.invalidResponse.provesAvailability)
+        XCTAssertTrue(PersonalContactsFailure.unavailable.provesAvailability)
+        XCTAssertTrue(PersonalContactsFailure.rateLimited(retryAfterSeconds: nil).provesAvailability)
+        XCTAssertTrue(PersonalContactsFailure.unauthenticated.provesAvailability)
+        XCTAssertTrue(PersonalContactsFailure.denied.provesAvailability)
+    }
+
     func testStoreStateReducesForTheList() throws {
         XCTAssertEqual(PersonalContactsEditing.status(.idle), .idle)
         XCTAssertEqual(PersonalContactsEditing.status(.loading), .loading)

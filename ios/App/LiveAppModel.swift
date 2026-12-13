@@ -577,16 +577,17 @@ final class LiveAppModel {
     @ObservationIgnored let personalContacts = PersonalContactsStore()
     /// The store's state as the shell's entry points see it (observable).
     private(set) var personalContactsStatus: PersonalContactsStoreStatus = .idle
-    /// Contacts answered with something other than "off" in this account
-    /// scope, so a quiet background reload keeps the entry points steady.
-    private(set) var personalContactsAnswered = false
+    /// The Contacts service has answered this account with something other
+    /// than "off" (`PersonalContactsStore.hasConfirmedAvailability`); a
+    /// transport failure before any answer never sets it (fail closed).
+    private(set) var personalContactsAvailabilityConfirmed = false
     @ObservationIgnored private var personalContactsClient: NativeDomainClient?
 
     /// Home, Start chat and a person chat's info show Contacts only after the
     /// account has answered and Contacts is not off (`404 not_found`).
     var personalContactsEntryVisible: Bool {
         PersonalContactsListProjection.entryVisible(status: personalContactsStatus,
-                                                    hasAnswered: personalContactsAnswered)
+                                                    availabilityConfirmed: personalContactsAvailabilityConfirmed)
     }
 
     @ObservationIgnored private lazy var handleStore: VerifiedHandleStore = {
@@ -631,9 +632,9 @@ final class LiveAppModel {
             return
         }
         guard personalContacts.owner != owner || personalContactsClient !== client else { return }
-        if personalContacts.owner != owner { personalContactsAnswered = false }
         personalContactsClient = client
         personalContacts.bind(owner: owner, api: client)
+        personalContactsDidChange(personalContacts.state)
     }
 
     /// Sign-in, a new domain client, launch, pull to refresh and every
@@ -641,18 +642,21 @@ final class LiveAppModel {
     /// store joins a read already in flight).
     func refreshPersonalContactsQuietly() {
         configurePersonalContacts()
-        guard personalContacts.owner != nil else { return }
-        Task { @MainActor [weak self] in await self?.personalContacts.refresh() }
+        guard let owner = personalContacts.owner else { return }
+        // Fenced on the account scope and owner it was asked for: a read that
+        // starts after sign-out or a switch never runs (the store also drops
+        // a late answer from a retired binding).
+        let generation = accountScopeGeneration
+        Task { @MainActor [weak self] in
+            guard let self, self.accountScopeGeneration == generation,
+                  self.personalContacts.owner == owner else { return }
+            await self.personalContacts.refresh()
+        }
     }
 
     private func personalContactsDidChange(_ state: PersonalContactsStore.State) {
-        let status = PersonalContactsEditing.status(state)
-        personalContactsStatus = status
-        switch status {
-        case .loaded, .failed: personalContactsAnswered = true
-        case .unavailable: personalContactsAnswered = false
-        case .idle, .loading: break
-        }
+        personalContactsStatus = PersonalContactsEditing.status(state)
+        personalContactsAvailabilityConfirmed = personalContacts.hasConfirmedAvailability
     }
 
     private var domainClient: NativeDomainClient? {
@@ -2209,7 +2213,10 @@ final class LiveAppModel {
         guard personalContactsEntryVisible, let session = liveMatrix,
               companyWorkspace.personalChatRestoreClassification(roomID) == .personal,
               let room = session.rooms.first(where: { $0.roomID == roomID }),
-              room.isDirect, room.memberCount <= 2, !TeamSpaceRoomType.isClaimed(room.roomType),
+              // A cold room whose `m.room.create` has not arrived is not yet
+              // known to be Personal (`PersonalChatRestore`).
+              room.hasCreateState, room.isDirect, room.memberCount <= 2,
+              !TeamSpaceRoomType.isClaimed(room.roomType),
               room.memberUserIDs.count == 1, let peer = room.memberUserIDs.first,
               peer != context?.runtime.ticket.session.userID,
               PersonalContactsContract.isValidMatrixUser(peer) else { return nil }
@@ -9001,7 +9008,7 @@ final class LiveAppModel {
         personalContacts.signOut()
         personalContactsClient = nil
         personalContactsStatus = .idle
-        personalContactsAnswered = false
+        personalContactsAvailabilityConfirmed = false
         roomTurnStops.removeAll()
         cancelAppOnboarding()
         appCatalogRetryRefreshTask?.cancel()

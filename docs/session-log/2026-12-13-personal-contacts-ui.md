@@ -31,3 +31,29 @@
   and off.
 - **Next:** a cross-family review of the assembled branch. Then flip
   `ATUM_MATRIX_CONTACTS_ENABLED` for internal accounts and do device QA.
+
+## Review-fix pass (same day, cross-family R1 on `c046245c`)
+
+- **What changed:**
+  - The card keeps the contact as loaded (`PersonalContactCardSession.base`).
+    It diffs against that copy and fences updates and removes on its revision,
+    so a background refresh's newer edit comes back as a `409` and reloads the
+    form.
+  - An item `404` detaches the card into create mode with the draft intact,
+    without re-adopting the stale cached row.
+  - Contacts refresh and the open sheets are fenced by the account-scope
+    generation and the store owner.
+  - `personalContactPeer` requires `hasCreateState`.
+  - Entry points need `PersonalContactsStore.hasConfirmedAvailability`, set
+    only by a non-`404` service answer, never a transport error, so an
+    offline first launch stays hidden.
+  - Polish: Home's dismissal handler also closes Contacts; create retries only
+    on a book-only conflict; Clear and chip targets are 44 pt.
+- **Why:** the review's five P1 and three P2 findings.
+- **Verified:**
+  - The `swift test` filter: `PersonalContactsPresentationTests` 24,
+    `NativePersonalContactsPresentationTests` 18, `PersonalContactsTests` 19,
+    all passing.
+  - The project, seam and hygiene unittests; `plutil`; design lint;
+    `swiftc -parse` on the touched App files; the public guard.
+- **Not run:** the App target build (unchanged constraint).

@@ -40,7 +40,8 @@ no wire types. The seam file only adapts the two.
    **Edit contact details**, or **Save to Contacts** once the book has been
    read in full. A failed read never claims "not saved". Assistants, app
    bots, groups, Team Space rooms and conversations, private Chief of Staff
-   rooms and neutral bot-DM faces are excluded, by both
+   rooms, neutral bot-DM faces and rooms whose `m.room.create` has not
+   arrived (`hasCreateState`) are excluded, by both
    `LiveAppModel.personalContactPeer` and the panel.
 
 ## Feature flag and states
@@ -51,10 +52,22 @@ returns `404 not_found`.
 - The store is bound in `refreshPersonalContactsQuietly()`. That runs on
   sign-in, on a new domain client, at launch, on pull to refresh and on each
   foreground return. It reads in the background and never blocks launch.
-- `personalContactsEntryVisible` is false until the account has answered with
-  `.loaded` or `.failed`, and false whenever the store is `.unavailable`. A
-  phone with Contacts off never flashes a button, and never shows an error
+- `personalContactsEntryVisible` requires
+  `PersonalContactsStore.hasConfirmedAvailability` and a store that is not
+  `.unavailable`. The flag is set only once the Contacts service has answered
+  this account with something other than `404`: a `200`/`201`, a `409`,
+  `401`/`403`, `429` or `503 unavailable`. A transport error, a cancelled
+  request or an unreadable body never sets it, and `bind`, `signOut` and a
+  `404` clear it. So an offline first launch stays hidden. Once confirmed, a
+  later offline or `503` read keeps the entry points and shows the stale or
+  load-failed UI. A phone with Contacts off never flashes a button, an error
   banner or a dead button.
+- Account fencing: every quiet refresh is pinned to the
+  `accountScopeGeneration` and store owner it was asked for.
+  `PersonalContactsActions` carries `accountGeneration` and `isCurrent`. The
+  list and the card close when the generation changes, and the card checks
+  `isCurrent()` before every store call and after every `await`. Nothing runs
+  against a rebound account.
 - An open Contacts sheet or card closes itself if the store turns
   `.unavailable`.
 - List phases come from `PersonalContactsListProjection.phase`. A failed first
@@ -66,19 +79,28 @@ returns `404 not_found`.
 
 ## Card behaviour
 
+- Clear buttons and relationship chips have 44 pt tap targets.
 - Fields: Name (`alias`), Relationship (free text, with six suggestion chips
   that only fill the box), and Private note (multiline). Each has a Clear
   control.
-- Save runs `PersonalContactsEditing.plan`. The first failing field, in form
+- The card's state is a `PersonalContactCardSession`. `base` is the contact
+  exactly as the person last loaded it: on open, after a conflict reload, or
+  after a save. Every diff, and the `expectedRevision` of each update and
+  remove, comes from `base`, never from the store's newer copy. A background
+  refresh to a newer revision therefore comes back as a `409` and reloads
+  the form. It is never silently overwritten or deleted.
+- Save runs `PersonalContactsEditing.plan` (via the session). The first failing field, in form
   order, stops the save with its own line under the field (too long or
   unsupported characters). An unchanged edit says **Make a change before
   saving.**
-- A create with no book revision reads the book first. A create that raced
-  only the book revision retries once by itself.
+- A create with no book revision reads the book first. A create retries
+  once by itself only on a book-only conflict (`scope == .book`, no
+  `current`). A conflict whose `current` is another person is never adopted.
 - `409 conflict` with the latest contact shows **updated on another device**
   and reloads the boxes from the store's adopted contact. Without one, or on
-  an item `404`, it shows **removed on another device**, and the card becomes
-  a new-contact card that keeps what was typed.
+  an item `404`, it shows **removed on another device**, and the card
+  detaches into a new-contact card that keeps what was typed. It never
+  re-adopts the cached row for that person.
 - `limit_reached`, `subject_unavailable`, `429`, `401`, and `503` or transport
   errors map to the locked copy (`PersonalContactsEditing.notice`).
 - An unavailable subject shows **Account unavailable** and its detail line.
@@ -98,7 +120,7 @@ strings (`startFailed`, `searchFailed`).
 ## Verification
 
 ```bash
-swift test --package-path ios --filter "PersonalContactsPresentationTests|PersonalContactsTests"
+swift test --package-path ios --filter "PersonalContactsPresentationTests|NativePersonalContactsPresentationTests|PersonalContactsTests"
 python3 -m unittest tests/test_ios_project_sources.py tests/test_scroll_edge_seam.py tests/test_app_review_hygiene.py
 plutil -lint ios/AtumMobile.xcodeproj/project.pbxproj
 python3 scripts/design_lint.py

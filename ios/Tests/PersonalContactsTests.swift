@@ -1044,6 +1044,124 @@ final class PersonalContactsTests: XCTestCase {
         XCTAssertTrue(laggingStore.isStale)
         XCTAssertEqual(laggingStore.contact(id: contactA.contactId), contactA)
     }
+
+    // MARK: - 6. Slice 2 review R1: confirmed availability and revision fences
+
+    @MainActor
+    func testFirstLoadTransportFailureNeverConfirmsAvailability() async throws {
+        let api = MockPersonalContactsAPI()
+        let store = PersonalContactsStore()
+        store.bind(owner: "@an:chat.example", api: api)
+        XCTAssertFalse(store.hasConfirmedAvailability)
+
+        // (a) Offline before the service ever answered: fail closed.
+        api.onList = { throw NativeDomainClientFailure.transportUnavailable }
+        await store.refresh()
+        XCTAssertEqual(store.state, .failed(.transportUnavailable))
+        XCTAssertFalse(store.hasConfirmedAvailability)
+
+        // A cancelled request proves nothing either.
+        api.onList = { throw NativeDomainClientFailure.cancelled }
+        await store.refresh()
+        XCTAssertFalse(store.hasConfirmedAvailability)
+    }
+
+    @MainActor
+    func testServiceAnswersConfirmAvailabilityAndOfflineAfterwardKeepsIt() async throws {
+        let api = MockPersonalContactsAPI()
+        let store = PersonalContactsStore()
+        store.bind(owner: "@an:chat.example", api: api)
+
+        // (b) A first-load 503 is the service answering: confirmed.
+        api.onList = { throw PersonalContactsWireError.unavailable }
+        await store.refresh()
+        XCTAssertEqual(store.state, .failed(.unavailable))
+        XCTAssertTrue(store.hasConfirmedAvailability)
+
+        // A loaded book confirms too.
+        api.onList = { try PersonalContactsListResponse(bookRevision: 1, contacts: [try self.makeContact()]) }
+        await store.refresh()
+        XCTAssertTrue(store.hasConfirmedAvailability)
+
+        // (c) Offline later: still confirmed, book kept and marked stale.
+        api.onList = { throw NativeDomainClientFailure.transportUnavailable }
+        await store.refresh()
+        XCTAssertTrue(store.hasConfirmedAvailability)
+        XCTAssertTrue(store.isStale)
+        XCTAssertEqual(store.contacts.count, 1)
+
+        // The feature switching off clears it, as does a new binding.
+        api.onList = { throw PersonalContactsWireError.notFound }
+        await store.refresh()
+        XCTAssertEqual(store.state, .unavailable)
+        XCTAssertFalse(store.hasConfirmedAvailability)
+
+        api.onList = { throw PersonalContactsWireError.unavailable }
+        await store.refresh()
+        XCTAssertTrue(store.hasConfirmedAvailability)
+        store.bind(owner: "@other:chat.example", api: api)
+        XCTAssertFalse(store.hasConfirmedAvailability)
+        store.signOut()
+        XCTAssertFalse(store.hasConfirmedAvailability)
+    }
+
+    @MainActor
+    func testCardFencesUpdateAndRemoveOnTheLoadedRevisionAfterABackgroundRefresh() async throws {
+        let v1 = try makeContact(alias: "Bình", relationship: "Friend", note: "Hanoi", revision: 1)
+        let v2 = try makeContact(alias: "Anh Bình", relationship: "Friend", note: "Hanoi", revision: 2,
+                                 updatedAt: "2026-12-13T03:00:00Z")
+        let api = MockPersonalContactsAPI()
+        let store = PersonalContactsStore()
+        store.bind(owner: "@an:chat.example", api: api)
+        api.onList = { try PersonalContactsListResponse(bookRevision: 1, contacts: [v1]) }
+        await store.refresh()
+
+        // The card opens on v1, then a background refresh adopts v2.
+        var card = PersonalContactCardSession(subject: "@binh:chat.example",
+                                              opening: store.contact(forSubject: "@binh:chat.example"))
+        api.onList = { try PersonalContactsListResponse(bookRevision: 2, contacts: [v2]) }
+        await store.refresh()
+        XCTAssertEqual(store.contact(id: v1.contactId)?.revision, 2)
+
+        // The person edits only the note: the patch leaves alias alone and is
+        // fenced on v1, so the server refuses rather than overwrite v2's alias.
+        card.fields.note = "Hanoi meetup"
+        guard case let .success(.update(contactId, expectedRevision, alias, relationship, note)) = card.submission() else {
+            return XCTFail("expected an update")
+        }
+        XCTAssertEqual(expectedRevision, 1)
+        XCTAssertEqual(alias, .unchanged)
+        XCTAssertEqual(relationship, .unchanged)
+        XCTAssertEqual(note, .set("Hanoi meetup"))
+
+        var sentRevision: Int?
+        api.onUpdate = { _, request in
+            sentRevision = request.expectedRevision
+            throw PersonalContactsWireError.conflict(
+                try PersonalContactsConflict(scope: .contact, current: v2, bookRevision: 2))
+        }
+        do {
+            _ = try await store.update(contactId: contactId, expectedRevision: expectedRevision,
+                                       alias: alias, relationship: relationship, note: note)
+            XCTFail("expected a conflict")
+        } catch let failure as PersonalContactsFailure {
+            XCTAssertEqual(sentRevision, 1)
+            card.settle(failure, operation: .update)
+        }
+        XCTAssertEqual(card.notice, .conflictUpdated)
+        XCTAssertEqual(card.base, v2)
+        XCTAssertEqual(card.fields.alias, "Anh Bình", "the form now shows what changed elsewhere")
+
+        // Remove is fenced on what the card shows (v2 now), never a newer copy.
+        XCTAssertEqual(card.removal?.expectedRevision, 2)
+        var removeRevision: Int?
+        api.onRemove = { id, request in
+            removeRevision = request.expectedRevision
+            return try PersonalContactRemoveResponse(bookRevision: 3, contactId: id)
+        }
+        _ = try await store.remove(contactId: v1.contactId, expectedRevision: 2)
+        XCTAssertEqual(removeRevision, 2)
+    }
 }
 
 // MARK: - Test Doubles

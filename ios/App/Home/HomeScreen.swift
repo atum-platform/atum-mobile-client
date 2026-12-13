@@ -868,6 +868,7 @@ struct HomeScreen: View {
             invitePreview = nil
             appCard = nil
             founderDraftPresented = false
+            contactsPresented = false
             // A chat pushed from search keeps the search for Back; a routed chat
             // (a notification) returns to Chats, not to an old search.
             if searchPresented && !openingFromSearch { endSearch() }
@@ -900,7 +901,7 @@ struct HomeScreen: View {
                           leave: "src.matrix.chat-copy.copies.leaveBody"))
         }
         .onChange(of: pendingDeleteRoomID != nil || startChatPresented || founderDraftPresented
-                  || invitePreview != nil, initial: true) { _, active in
+                  || invitePreview != nil || contactsPresented, initial: true) { _, active in
             onPresentationChanged(active)
         }
         .onDisappear { onPresentationChanged(false) }

@@ -60,6 +60,19 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         }
         self = .transportUnavailable
     }
+
+    /// The Contacts service itself answered (the feature is on): any typed
+    /// refusal other than `404 not_found`. A transport error, a cancelled
+    /// request, a client-side refusal or an unreadable body proves nothing.
+    public var provesAvailability: Bool {
+        switch self {
+        case .unauthenticated, .denied, .subjectUnavailable, .conflict, .limitReached, .tooLarge,
+             .rateLimited, .unavailable:
+            return true
+        case .invalid, .notFound, .transportUnavailable, .invalidResponse, .cancelled, .unbound:
+            return false
+        }
+    }
 }
 
 /// Account-scoped authoritative store for `atum.contacts/1` personal contacts.
@@ -94,6 +107,12 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
     @Published public private(set) var hasCompleteSnapshot: Bool = false
     @Published public private(set) var isStale: Bool = false
     @Published public private(set) var lastError: PersonalContactsFailure?
+    /// The Contacts service has answered this account with something other
+    /// than `404 not_found` (a success, a conflict, `401`/`403`, `429`,
+    /// `503 unavailable`, …). Never set by a transport error. Cleared by
+    /// `bind`, `signOut` and a `404` (feature off). Entry points stay hidden
+    /// until it is true, so an offline first launch fails closed.
+    @Published public private(set) var hasConfirmedAvailability: Bool = false
 
     private var api: (any PersonalContactsAPI)?
     private var generation: UInt64 = 0
@@ -184,6 +203,8 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
             do {
                 let response = try await currentAPI.listPersonalContacts()
                 guard self.generation == epoch, !Task.isCancelled else { return }
+                // Any `200` list is the service answering: the feature is on.
+                self.hasConfirmedAvailability = true
                 // Never rewind past a newer authoritative revision adopted while this read was in flight.
                 if let existingRevision = self.bookRevision, response.bookRevision < existingRevision {
                     if !self.hasCompleteSnapshot {
@@ -203,6 +224,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
             } catch {
                 guard self.generation == epoch, !Task.isCancelled else { return }
                 let failure = PersonalContactsFailure(error)
+                self.noteAnswer(failure)
                 if failure == .notFound {
                     self.clearCache(nextState: .unavailable, error: nil)
                 } else if self.hasCompleteSnapshot, let existingRevision = self.bookRevision {
@@ -236,6 +258,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
             let failure = PersonalContactsFailure(error)
+            noteAnswer(failure)
             if failure == .notFound, bookRevision != nil {
                 isStale = true
             }
@@ -276,6 +299,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
             let failure = PersonalContactsFailure(error)
+            noteAnswer(failure)
             switch failure {
             case let .conflict(conflict):
                 applyConflict(conflict, subjectMatrixUser: subjectMatrixUser.rawValue, contactId: nil)
@@ -323,6 +347,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
             let failure = PersonalContactsFailure(error)
+            noteAnswer(failure)
             switch failure {
             case let .conflict(conflict):
                 applyConflict(conflict, subjectMatrixUser: nil, contactId: contactId)
@@ -361,6 +386,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
             let failure = PersonalContactsFailure(error)
+            noteAnswer(failure)
             switch failure {
             case let .conflict(conflict):
                 applyConflict(conflict, subjectMatrixUser: nil, contactId: contactId)
@@ -378,6 +404,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
     // MARK: - Authoritative State Adoption
 
     private func adoptList(_ response: PersonalContactsListResponse) {
+        hasConfirmedAvailability = true
         contacts = response.contacts
         rebuildIndices()
         bookRevision = response.bookRevision
@@ -399,6 +426,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
                                     bookRevision nextBookRevision: Int,
                                     expectedDelta: Int,
                                     forceStale: Bool = false) {
+        hasConfirmedAvailability = true
         if let existingRevision = bookRevision {
             if nextBookRevision < existingRevision {
                 return
@@ -446,6 +474,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
     }
 
     private func adoptRemoval(contactId: NativeID, bookRevision nextBookRevision: Int) {
+        hasConfirmedAvailability = true
         if let existingRevision = bookRevision {
             if nextBookRevision < existingRevision {
                 return
@@ -537,6 +566,8 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
     }
 
     private func clearCache(nextState: State, error: PersonalContactsFailure?) {
+        // Sign-in, sign-out and `404 not_found` all start over unconfirmed.
+        hasConfirmedAvailability = false
         contacts = []
         contactsByID = [:]
         contactIDBySubject = [:]
@@ -545,6 +576,11 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         isStale = false
         lastError = error
         setState(nextState)
+    }
+
+    /// Records that a failed request still came from the Contacts service.
+    private func noteAnswer(_ failure: PersonalContactsFailure) {
+        if failure.provesAvailability { hasConfirmedAvailability = true }
     }
 
     private func setState(_ nextState: State) {

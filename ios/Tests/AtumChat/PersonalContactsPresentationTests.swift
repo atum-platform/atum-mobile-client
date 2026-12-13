@@ -86,7 +86,7 @@ final class PersonalContactsPresentationTests: XCTestCase {
     func testUnavailableHidesEverything() {
         XCTAssertEqual(PersonalContactsListProjection.phase(status: .unavailable, contactCount: 0, matchCount: 0, query: ""),
                        .hidden)
-        XCTAssertFalse(PersonalContactsListProjection.entryVisible(status: .unavailable, hasAnswered: true))
+        XCTAssertFalse(PersonalContactsListProjection.entryVisible(status: .unavailable, availabilityConfirmed: true))
     }
 
     func testFailedFirstReadIsNeverTheEmptyBook() {
@@ -126,12 +126,18 @@ final class PersonalContactsPresentationTests: XCTestCase {
         XCTAssertFalse(PersonalContactsListProjection.showsStaleBanner(phase: .loading, isStale: true))
     }
 
-    func testEntryPointsWaitForTheFirstAnswer() {
-        XCTAssertFalse(PersonalContactsListProjection.entryVisible(status: .idle, hasAnswered: false))
-        XCTAssertFalse(PersonalContactsListProjection.entryVisible(status: .loading, hasAnswered: false))
-        XCTAssertTrue(PersonalContactsListProjection.entryVisible(status: .loading, hasAnswered: true))
-        XCTAssertTrue(PersonalContactsListProjection.entryVisible(status: .loaded, hasAnswered: false))
-        XCTAssertTrue(PersonalContactsListProjection.entryVisible(status: .failed, hasAnswered: false))
+    func testEntryPointsWaitForAConfirmedServerAnswer() {
+        // (a) First read failed in transport before the server ever answered: hidden.
+        XCTAssertFalse(PersonalContactsListProjection.entryVisible(status: .failed, availabilityConfirmed: false))
+        XCTAssertFalse(PersonalContactsListProjection.entryVisible(status: .idle, availabilityConfirmed: false))
+        XCTAssertFalse(PersonalContactsListProjection.entryVisible(status: .loading, availabilityConfirmed: false))
+        // (b) A 503 or a loaded book confirmed the feature is on: shown.
+        XCTAssertTrue(PersonalContactsListProjection.entryVisible(status: .failed, availabilityConfirmed: true))
+        XCTAssertTrue(PersonalContactsListProjection.entryVisible(status: .loaded, availabilityConfirmed: true))
+        // (c) Confirmed, then reloading or offline again: still shown.
+        XCTAssertTrue(PersonalContactsListProjection.entryVisible(status: .loading, availabilityConfirmed: true))
+        // Off always hides.
+        XCTAssertFalse(PersonalContactsListProjection.entryVisible(status: .unavailable, availabilityConfirmed: true))
     }
 
     // MARK: - Local search
