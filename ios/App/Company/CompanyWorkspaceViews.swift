@@ -133,6 +133,9 @@ struct TeamSpaceActions {
     var channelAdmission: TeamSpaceChannelListHooks?
     /// RD-1b: the header's Preferences, Settings › Team Space; nil draws none.
     var openPreferences: (() -> Void)?
+    /// Team Space People & roles in the company overview (REQ-CONTACT-MANAGEMENT-01
+    /// Slice 3B). Nil keeps the existing People list.
+    var peopleRoles: CompanyPeopleRolesActions?
 }
 
 /// Workplace is a separate mode from Personal Home. It reuses the existing
@@ -360,7 +363,8 @@ struct TeamSpaceScreen: View {
                                      initialSection: destination.initialSection,
                                      marketplaceAvailable: presentation.marketplaceAvailable,
                                      loadMatrixThumbnail: actions.loadMatrixThumbnail,
-                                     leave: { confirmsLeave = true })
+                                     leave: { confirmsLeave = true },
+                                     peopleRoles: actions.peopleRoles)
                     .atumDesign(visual: atum)
             }
         }
@@ -404,6 +408,9 @@ struct TeamSpaceScreen: View {
         // sheet's onDismiss, so it never races that dismissal (review r1).
         .onChange(of: presentation.settingsRequest, initial: true) { _, _ in applySettingsRequest() }
         .onChange(of: presentation.workspace?.id) { _, _ in
+            // People & roles follows the open company at once: the old
+            // company's roster is wiped and its late answers dropped.
+            actions.peopleRoles?.sync()
             applyBoardLink()
             applySettingsRequest()
         }

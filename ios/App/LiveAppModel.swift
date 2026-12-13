@@ -709,6 +709,7 @@ final class LiveAppModel {
             bindNativeDisplayReaders()
             configureHandleDirectory()
             refreshPersonalContactsQuietly()
+            syncCompanyPeopleRoles()
             rebindPhoneApprovals()
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
             assistantTurnStopUnavailable.removeAll()
@@ -7393,6 +7394,8 @@ final class LiveAppModel {
             guard let self, let matrix = self.liveMatrix else { return false }
             return await matrix.acceptInvite(roomID: roomID, directoryConfirmedConversation: true)
         }
+        // Selection, list reads and leaves re-bind People & roles at once.
+        companyWorkspace.onActiveCompanyMayChange = { [weak self] in self?.syncCompanyPeopleRoles() }
         companyWorkspace.onLeft = { [weak self] rooms in
             guard let self else { return }
             self.companyLeftRooms = rooms
@@ -7416,6 +7419,7 @@ final class LiveAppModel {
         companyLeftRooms.removeAll()
         companyLeftToken &+= 1
         accountScopeGeneration &+= 1
+        syncCompanyPeopleRoles()
     }
 
     private func clearCompanyAccountScope() {
@@ -7430,6 +7434,7 @@ final class LiveAppModel {
         companyLeftRooms.removeAll()
         companyLeftToken &+= 1
         accountScopeGeneration &+= 1
+        syncCompanyPeopleRoles()
     }
 
     /// The non-E2EE line above the composer: company channels only, until
@@ -7498,7 +7503,81 @@ final class LiveAppModel {
     func refreshCompanyWorkspace() async {
         configureCompanyWorkspaceIfNeeded()
         await companyWorkspace.refresh()
+        // A refresh can change or remove the open company (left, removed).
+        syncCompanyPeopleRoles()
         await refreshCompanyNotesSelf()
+    }
+
+    // MARK: Team Space People & roles (REQ-CONTACT-MANAGEMENT-01 Slice 3B)
+
+    /// The open company's People & roles (`company-people-roles` v1): roles,
+    /// channel leads, job titles and reporting lines. Team Space only; bound to
+    /// (account scope, open company, domain client) by `syncCompanyPeopleRoles`.
+    @ObservationIgnored let companyPeopleRoles = CompanyPeopleRolesStore()
+    /// The client last handed to the store (nil after a rebind wiped it).
+    @ObservationIgnored private var companyPeopleRolesClient: NativeDomainClient?
+
+    /// Binds the People & roles store to this account scope, its domain client
+    /// and the open company. A new account (or sign-out) wipes it; a new
+    /// client retires in-flight work and keeps the roster; another or no open
+    /// company wipes it. Idempotent: called on every scope, client and company
+    /// change and before every People & roles read.
+    func syncCompanyPeopleRoles() {
+        if companyPeopleRoles.externalScopeCheck == nil {
+            // Checked by the store at every dispatch and adoption, so a read or
+            // save for a company the app has just left or switched away from
+            // (room routing, a leave) never goes out or lands, even before
+            // this re-bind runs.
+            companyPeopleRoles.externalScopeCheck = { [weak self] owner, companyID in
+                guard let self else { return false }
+                return self.companyAccountID == owner && self.companyPeopleRolesLiveCompanyID == companyID.rawValue
+            }
+        }
+        let owner = companyAccountID
+        if companyPeopleRoles.owner != owner {
+            companyPeopleRoles.bind(owner: owner)
+            companyPeopleRolesClient = nil
+        }
+        let client = owner == nil ? nil : domainClient
+        if companyPeopleRolesClient !== client {
+            companyPeopleRolesClient = client
+            companyPeopleRoles.setAPI(client)
+        }
+        companyPeopleRoles.selectCompany(owner == nil ? nil
+            : companyPeopleRolesLiveCompanyID.flatMap { try? NativeID($0) })
+    }
+
+    /// The open company for People & roles: none while a leave of it is in
+    /// flight or acknowledged (the company list refresh that drops it is
+    /// asynchronous).
+    private var companyPeopleRolesLiveCompanyID: String? {
+        CompanyPeopleRolesScope.liveCompanyID(activeCompanyID: companyWorkspace.activeCompanyID,
+                                              leaving: companyWorkspace.leavePending,
+                                              departed: companyWorkspace.departedCompanies)
+    }
+
+    /// The scope for `companyID` when the store is already bound to it as the
+    /// open company, without re-binding (safe while a view draws).
+    func currentCompanyPeopleRolesScope(companyID: String) -> CompanyPeopleRolesScope? {
+        guard companyAccountID != nil, companyPeopleRolesLiveCompanyID == companyID,
+              let id = companyPeopleRoles.activeCompanyID, id.rawValue == companyID,
+              companyPeopleRoles.owner == companyAccountID else { return nil }
+        return CompanyPeopleRolesScope(accountGeneration: accountScopeGeneration, companyID: id)
+    }
+
+    /// The fence for a People & roles sheet, read or save started now for
+    /// `companyID`: nil unless it is the open company of this account scope.
+    func companyPeopleRolesScope(companyID: String) -> CompanyPeopleRolesScope? {
+        syncCompanyPeopleRoles()
+        return currentCompanyPeopleRolesScope(companyID: companyID)
+    }
+
+    /// Still the account scope and open company `scope` was taken in (and
+    /// that company is not being left).
+    func isCompanyPeopleRolesScopeCurrent(_ scope: CompanyPeopleRolesScope) -> Bool {
+        scope.isCurrent(accountGeneration: accountScopeGeneration,
+                        activeCompanyID: companyPeopleRolesLiveCompanyID,
+                        storeCompanyID: companyPeopleRoles.activeCompanyID)
     }
 
     // MARK: Company notes to self ("You")

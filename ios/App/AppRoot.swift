@@ -2370,7 +2370,13 @@ private struct TeamSpaceTabHost: View {
                 settingsRequestShown: { router.teamSpaceSettingsShown($0) },
                 channelAdmission: model.companyWorkspace.channelListHooks,
                 // RD-1b: Team Space's Preferences, Settings › Team Space.
-                openPreferences: { router.presentSettings(entrance: .teamSpace) }
+                openPreferences: { router.presentSettings(entrance: .teamSpace) },
+                peopleRoles: CompanyPeopleRolesActions(
+                    store: model.companyPeopleRoles,
+                    sync: { model.syncCompanyPeopleRoles() },
+                    prepare: { model.companyPeopleRolesScope(companyID: $0) },
+                    isCurrent: { model.isCompanyPeopleRolesScopeCurrent($0) },
+                    currentScope: { model.currentCompanyPeopleRolesScope(companyID: $0) })
             )
         )
         .navigationDestination(for: String.self) { roomID in
