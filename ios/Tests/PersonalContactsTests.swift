@@ -948,6 +948,102 @@ final class PersonalContactsTests: XCTestCase {
         // 500 contacts × (~5,100 bytes max UTF-8 payload each) ≈ 2.55 MB must fit below the response ceiling.
         XCTAssertGreaterThanOrEqual(PersonalContactsContract.maximumResponseBodyBytes, 3_000_000)
     }
+
+    @MainActor
+    func testFirstLoadTransientFailurePreservesPartialRevisionFenceAgainstLateReads() async throws {
+        let contactV2 = try makeContact(id: "0b6f1a20-0000-4000-8000-000000000030",
+                                        matrixUser: "@alice:chat.example",
+                                        alias: "Alice v2",
+                                        revision: 2,
+                                        updatedAt: "2026-12-13T02:25:00Z")
+        let staleV1 = try makeContact(id: "0b6f1a20-0000-4000-8000-000000000030",
+                                      matrixUser: "@alice:chat.example",
+                                      alias: "Alice stale",
+                                      revision: 1)
+
+        let api = MockPersonalContactsAPI()
+        let store = PersonalContactsStore()
+        store.bind(owner: "@an:chat.example", api: api)
+
+        // Direct item read establishes revision fence 12 before any complete snapshot exists.
+        api.onRead = { _ in try PersonalContactReadResponse(bookRevision: 12, contact: contactV2) }
+        _ = try await store.read(contactId: contactV2.contactId)
+        XCTAssertEqual(store.bookRevision, 12)
+        XCTAssertFalse(store.hasCompleteSnapshot)
+        XCTAssertEqual(store.contact(id: contactV2.contactId), contactV2)
+
+        // First list refresh hits 503 -> moves to .failed(.unavailable) WITHOUT erasing bookRevision 12 or partial index!
+        api.onList = { throw PersonalContactsWireError.unavailable }
+        await store.refresh()
+        XCTAssertEqual(store.state, .failed(.unavailable))
+        XCTAssertEqual(store.bookRevision, 12)
+        XCTAssertFalse(store.hasCompleteSnapshot)
+        XCTAssertTrue(store.isStale)
+        XCTAssertEqual(store.contact(id: contactV2.contactId), contactV2)
+
+        // A late rev-11 response is still blocked by the preserved rev-12 fence.
+        api.onRead = { _ in try PersonalContactReadResponse(bookRevision: 11, contact: staleV1) }
+        _ = try await store.read(contactId: contactV2.contactId)
+        XCTAssertEqual(store.bookRevision, 12)
+        XCTAssertEqual(store.contact(id: contactV2.contactId), contactV2)
+    }
+
+    @MainActor
+    func testFirstLoadOlderListRetriesAndNeverSticksInLoading() async throws {
+        let contactA = try makeContact(id: "0b6f1a20-0000-4000-8000-000000000040",
+                                       matrixUser: "@alice:chat.example",
+                                       alias: "Alice",
+                                       revision: 2)
+        let contactB = try makeContact(id: "0b6f1a20-0000-4000-8000-000000000041",
+                                       matrixUser: "@bob:chat.example",
+                                       alias: "Bob",
+                                       revision: 1)
+
+        // Case 1: First refresh returns rev 11 after item read moved fence to rev 12; retry fetches rev 12 and succeeds.
+        let api = MockPersonalContactsAPI()
+        let store = PersonalContactsStore()
+        store.bind(owner: "@an:chat.example", api: api)
+
+        var listCalls = 0
+        var releaseFirstList: CheckedContinuation<PersonalContactsListResponse, any Error>?
+        api.onList = {
+            listCalls += 1
+            if listCalls == 1 {
+                return try await withCheckedThrowingContinuation { releaseFirstList = $0 }
+            }
+            return try PersonalContactsListResponse(bookRevision: 12, contacts: [contactA, contactB])
+        }
+        api.onRead = { _ in try PersonalContactReadResponse(bookRevision: 12, contact: contactA) }
+
+        let firstRefresh = Task { await store.refresh() }
+        while releaseFirstList == nil { await Task.yield() }
+        XCTAssertEqual(store.state, .loading)
+
+        _ = try await store.read(contactId: contactA.contactId)
+        XCTAssertEqual(store.bookRevision, 12)
+
+        releaseFirstList?.resume(returning: try PersonalContactsListResponse(bookRevision: 11, contacts: [contactB]))
+        await firstRefresh.value
+        XCTAssertEqual(listCalls, 2)
+        XCTAssertTrue(store.hasCompleteSnapshot)
+        XCTAssertFalse(store.isStale)
+        XCTAssertEqual(store.state, .loaded(bookRevision: 12, contacts: [contactA, contactB]))
+
+        // Case 2: If even the retry returns an older revision, store exits .loading cleanly into .failed(.unavailable).
+        let laggingAPI = MockPersonalContactsAPI()
+        let laggingStore = PersonalContactsStore()
+        laggingStore.bind(owner: "@an:chat.example", api: laggingAPI)
+        laggingAPI.onRead = { _ in try PersonalContactReadResponse(bookRevision: 12, contact: contactA) }
+        _ = try await laggingStore.read(contactId: contactA.contactId)
+        laggingAPI.onList = { try PersonalContactsListResponse(bookRevision: 11, contacts: [contactB]) }
+
+        await laggingStore.refresh()
+        XCTAssertEqual(laggingStore.state, .failed(.unavailable))
+        XCTAssertEqual(laggingStore.bookRevision, 12)
+        XCTAssertFalse(laggingStore.hasCompleteSnapshot)
+        XCTAssertTrue(laggingStore.isStale)
+        XCTAssertEqual(laggingStore.contact(id: contactA.contactId), contactA)
+    }
 }
 
 // MARK: - Test Doubles

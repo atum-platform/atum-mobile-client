@@ -148,6 +148,10 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         refreshTask?.cancel()
         refreshTask = nil
         self.api = owner == nil ? nil : api
+        if state == .loading {
+            isStale = bookRevision != nil
+            setState(.idle)
+        }
     }
 
     /// Explicit sign-out: wipes state and fences all prior requests.
@@ -182,6 +186,17 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
                 guard self.generation == epoch, !Task.isCancelled else { return }
                 // Never rewind past a newer authoritative revision adopted while this read was in flight.
                 if let existingRevision = self.bookRevision, response.bookRevision < existingRevision {
+                    if !self.hasCompleteSnapshot {
+                        let retry = try await currentAPI.listPersonalContacts()
+                        guard self.generation == epoch, !Task.isCancelled else { return }
+                        if let currentRevision = self.bookRevision, retry.bookRevision < currentRevision {
+                            self.isStale = true
+                            self.lastError = .unavailable
+                            self.setState(.failed(.unavailable))
+                            return
+                        }
+                        self.adoptList(retry)
+                    }
                     return
                 }
                 self.adoptList(response)
@@ -195,7 +210,11 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
                     self.lastError = failure
                     self.setState(.loaded(bookRevision: existingRevision, contacts: self.contacts))
                 } else {
-                    self.clearCache(nextState: .failed(failure), error: failure)
+                    self.contacts = []
+                    self.hasCompleteSnapshot = false
+                    self.isStale = self.bookRevision != nil
+                    self.lastError = failure
+                    self.setState(.failed(failure))
                 }
             }
         }
