@@ -478,3 +478,105 @@ public enum ConversationAddPeople: Equatable, Sendable {
         }
     }
 }
+
+/// Pure candidate selection for the personal New Group picker (`LiveAppModel.groupCandidates`).
+/// Only genuine personal 1:1 direct rooms contribute people: Team Space claimed room types,
+/// rooms not classified as personal, hidden non-chat room types, and private Chief-of-Staff
+/// agents are excluded so Team Space identities never leak into personal group creation.
+public enum PersonalGroupCandidatesPolicy {
+    public struct MemberProfile: Equatable, Sendable {
+        public let userID: String
+        public let displayName: String?
+        public let avatarURL: String?
+
+        public init(userID: String, displayName: String? = nil, avatarURL: String? = nil) {
+            self.userID = userID
+            self.displayName = displayName
+            self.avatarURL = avatarURL
+        }
+    }
+
+    public struct DirectRoom: Equatable, Sendable {
+        public let roomID: String
+        public let displayName: String
+        public let isDirect: Bool
+        public let memberCount: UInt64
+        public let roomType: String?
+        public let hasCreateState: Bool
+        public let isCaptureRoom: Bool
+        public let latestTimestamp: UInt64?
+        public let memberUserIDs: [String]
+        public let memberProfiles: [MemberProfile]
+
+        public init(roomID: String, displayName: String, isDirect: Bool, memberCount: UInt64,
+                    roomType: String? = nil, hasCreateState: Bool = true, isCaptureRoom: Bool = false,
+                    latestTimestamp: UInt64? = nil,
+                    memberUserIDs: [String], memberProfiles: [MemberProfile] = []) {
+            self.roomID = roomID
+            self.displayName = displayName
+            self.isDirect = isDirect
+            self.memberCount = memberCount
+            self.roomType = roomType
+            self.hasCreateState = hasCreateState
+            self.isCaptureRoom = isCaptureRoom
+            self.latestTimestamp = latestTimestamp
+            self.memberUserIDs = memberUserIDs
+            self.memberProfiles = memberProfiles
+        }
+    }
+
+    public struct Candidate: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let avatarURL: String?
+        public let handle: String?
+
+        public init(id: String, name: String, avatarURL: String? = nil, handle: String? = nil) {
+            self.id = id
+            self.name = name
+            self.avatarURL = avatarURL
+            self.handle = handle
+        }
+    }
+
+    public static func candidates(
+        rooms: [DirectRoom],
+        ownUserID: String,
+        agentUserIDs: some Sequence<String> = EmptyCollection(),
+        appBotUserIDs: some Sequence<String> = EmptyCollection(),
+        privateCosAgentUserIDs: some Sequence<String> = EmptyCollection(),
+        isPersonalRoom: (String) -> Bool,
+        handle: (String) -> String? = { _ in nil },
+        locale: Locale = Locale(identifier: "en")
+    ) -> [Candidate] {
+        var excluded = Set<String>([ownUserID])
+        excluded.formUnion(agentUserIDs)
+        excluded.formUnion(appBotUserIDs)
+        excluded.formUnion(privateCosAgentUserIDs)
+
+        var newest = [String: (name: String, avatarURL: String?, timestamp: UInt64)]()
+        for room in rooms where room.isDirect && room.memberCount <= 2 {
+            guard room.hasCreateState,
+                  !room.isCaptureRoom,
+                  !TeamSpaceRoomType.isClaimed(room.roomType),
+                  !MobileRoomTypePolicy.isHiddenFromChats(room.roomType),
+                  !MobileRoomTypePolicy.isAssistant(room.roomType),
+                  isPersonalRoom(room.roomID) else { continue }
+            for userID in room.memberUserIDs where !excluded.contains(userID) {
+                let timestamp = room.latestTimestamp ?? 0
+                if newest[userID]?.timestamp ?? 0 > timestamp { continue }
+                let profile = room.memberProfiles.first { $0.userID == userID }
+                newest[userID] = (profile?.displayName ?? room.displayName, profile?.avatarURL, timestamp)
+            }
+        }
+
+        return newest.map { userID, value in
+            Candidate(id: userID, name: value.name, avatarURL: value.avatarURL, handle: handle(userID))
+        }.sorted {
+            let order = $0.name.compare($1.name, options: [.caseInsensitive, .diacriticInsensitive],
+                                        range: nil, locale: locale)
+            if order != .orderedSame { return order == .orderedAscending }
+            return $0.id < $1.id
+        }
+    }
+}

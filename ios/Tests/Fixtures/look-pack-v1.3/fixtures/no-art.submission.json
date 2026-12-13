@@ -1,0 +1,18 @@
+{
+  "profile": "atum.look-pack/1",
+  "name": {
+    "en": "River"
+  },
+  "accent": null,
+  "chat": null,
+  "start_card": null,
+  "regions": {},
+  "panel_appearance": {
+    "default": "dark",
+    "routes": {
+      "home": "light",
+      "chat": "automatic",
+      "reports-reader": "light"
+    }
+  }
+}

@@ -37,13 +37,23 @@ final class ListingHireUITests: TranscriptUITestCase {
     }
 
     @MainActor
-    private func openNewAssistant(_ app: XCUIApplication) -> XCUIElement {
+    private func enterNewAssistant(_ app: XCUIApplication) {
+        // This flow relaunches Home between seat types. Match HomeShell's
+        // lifecycle checks and require an actionable header before the one tap.
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
         let create = app.buttons.matching(identifier: "home.create").firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 40))
+        XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 10), boundedHierarchy(app))
         create.tap()
         let newAssistant = app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch
-        XCTAssertTrue(newAssistant.waitForExistence(timeout: 15))
+        XCTAssertTrue(newAssistant.waitForExistence(timeout: 15), boundedHierarchy(app))
+        XCTAssertTrue(newAssistant.wait(for: \.isHittable, toEqual: true, timeout: 10), boundedHierarchy(app))
         newAssistant.tap()
+    }
+
+    @MainActor
+    private func openNewAssistant(_ app: XCUIApplication) -> XCUIElement {
+        enterNewAssistant(app)
         let hire = app.buttons.matching(identifier: "home.newAssistant.listing.hire").firstMatch
         XCTAssertTrue(hire.waitForExistence(timeout: 20), "no Ready to hire shelf")
         return hire
@@ -78,12 +88,7 @@ final class ListingHireUITests: TranscriptUITestCase {
                            "-atum.appearance", dark ? "dark" : "light",
                            "-UIPreferredContentSizeCategoryName", size] + probeArguments
                     app.launch()
-                    let create = app.buttons.matching(identifier: "home.create").firstMatch
-                    XCTAssertTrue(create.waitForExistence(timeout: 40))
-                    create.tap()
-                    let newAssistant = app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch
-                    XCTAssertTrue(newAssistant.waitForExistence(timeout: 15))
-                    newAssistant.tap()
+                    enterNewAssistant(app)
                     XCTAssertTrue(element(app, "home.newAssistant.create").waitForExistence(timeout: 20),
                                   "the New assistant sheet never opened")
                     let name = element(app, "home.newAssistant.name")
@@ -100,6 +105,7 @@ final class ListingHireUITests: TranscriptUITestCase {
                                    "a hire request went out without beta features")
                     keepScreenshot("hire-hidden-\(suffix)", of: app)
                     app.terminate()
+                    XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
                 }
             }
         }
@@ -187,6 +193,7 @@ final class ListingHireUITests: TranscriptUITestCase {
                       "Done did not close the sheet")
         XCTAssertFalse(element(app, "home.newAssistant.hire.status").exists)
         app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
 
         // The third+ assistant: the price once, in Protons; no Hire while
         // checkout is closed; Back returns to the shelf.
@@ -201,6 +208,7 @@ final class ListingHireUITests: TranscriptUITestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "home.newAssistant.listing.hire").firstMatch
             .waitForExistence(timeout: 15), "Back did not return to the shelf")
         app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
 
         // Hired, but the platform placed it as `capacity`: no "in your chats"
         // until its chat opens; Done still closes the sheet.
@@ -214,5 +222,6 @@ final class ListingHireUITests: TranscriptUITestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "home.create").firstMatch.waitForExistence(timeout: 20),
                       "Done did not close the sheet")
         app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
     }
 }

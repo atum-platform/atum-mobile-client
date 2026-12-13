@@ -41,9 +41,10 @@ window schemes and both ground tones, the name resolves to the ground tone's
 ink (dark on a light ground, light on a dark one), and the header source keeps
 the explicit style. App-target test: runs in hosted CI (no local Xcode build).
 
-## Known follow-up (unverified)
+## Follow-up (resolved)
 
-System-drawn chrome on a pushed app page (`AppPanelPageView`: the bar title,
-Back, the progress spinner) still follows the window's traits, not the page
-tone. Needs a device check in Dark Mode over a light page base before changing;
-a candidate is `toolbarColorScheme` in `AppPanelPageHost`. Not changed here.
+`AppPanelPageView` and `AppPanelPageHost` were subsequently removed; integrated
+app pages now open in `AppContentBrowser`
+([SafariView.swift](../../ios/App/Chat/Views/SafariView.swift)), which applies
+`toolbarColorScheme(page?.tone.colorScheme, for: .navigationBar)` and explicit
+title ink resolved from `ResolvedAppPageSurfaces` (`spec/look-pack/v1.3`).

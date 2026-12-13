@@ -301,7 +301,7 @@ final class AppleRequestFence: Sendable {
     /// already on; on contextual Allow `AppleSourcesState.setSwitch` turns it
     /// on and syncs the fence synchronously before awaiting `requestAccess`.
     /// Turning the source off during that actor hop therefore blocks the OS
-    /// dialog. User-initiated Settings toggles use `AppleSourcesState.unfenced`.
+    /// dialog. Settings toggles use `settingsPermissionAuthorizer(for:)`.
     func permissionDecision(for requestID: String) -> AppleDeviceStatus? {
         decision(for: requestID)
     }
@@ -309,6 +309,19 @@ final class AppleRequestFence: Sendable {
     /// What the service calls on its executor right before the OS dialog.
     func permissionAuthorizer(for requestID: String) -> AppleRequestAuthorization {
         authorizer(for: requestID)
+    }
+
+    /// A Settings switch turned on (no request): AI consent and the source's
+    /// switch must still hold on the service executor right before the OS
+    /// dialog, so consent withdrawn during the actor hop blocks it (S4u Sol
+    /// R1 P1 #2).
+    func settingsPermissionAuthorizer(for source: AppleSource) -> AppleRequestAuthorization {
+        { [self] in
+            state.withLock { state in
+                guard state.consentGranted, state.switchesOn.contains(source) else { return .sourceOff }
+                return nil
+            }
+        }
     }
 
     /// The receipt of a save that already committed (spec §6, Sol R2 P1 #1):
@@ -1064,7 +1077,8 @@ final class AppleDeviceBridge {
         guard var entry = pending[id], liveBlock(admission) == nil else { return .cancelled }
         entry.promptID = prompt.id
         pending[id] = entry
-        let outcome = await engine.prompts.enqueue(prompt)
+        // Only the requesting assistant chat shows it (S4u Sol R1 P1 #3).
+        let outcome = await engine.prompts.enqueue(prompt, roomID: admission.request.roomID)
         pending[id]?.promptID = nil
         return outcome
     }

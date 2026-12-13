@@ -28,17 +28,19 @@ import XCTest
     }
 
     func testRequestsCarryNoAssistantOwnerOrTarget() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         let id = try NativeID("00000000-0000-4000-8000-0000000000e1")
         let claim = PersonAliasClaimRequest(handle: try NativeHandle("lan_nguyen"), requestId: id)
-        let claimed = try JSONSerialization.jsonObject(with: JSONEncoder().encode(claim)) as! [String: String]
+        let claimed = try JSONSerialization.jsonObject(with: encoder.encode(claim)) as! [String: String]
         XCTAssertEqual(claimed, ["handle": "lan_nguyen", "requestId": id.rawValue])
 
         let rename = try PersonAliasRenameRequest(handle: try NativeHandle("lan_ng"),
                                                   from: try NativeHandle("lan_nguyen"), requestId: id)
-        let renamed = try JSONSerialization.jsonObject(with: JSONEncoder().encode(rename)) as! [String: String]
+        let renamed = try JSONSerialization.jsonObject(with: encoder.encode(rename)) as! [String: String]
         XCTAssertEqual(renamed, ["handle": "lan_ng", "from": "lan_nguyen", "requestId": id.rawValue])
-        // The same body encodes the same bytes, so a resend is a replay.
-        XCTAssertEqual(try JSONEncoder().encode(rename), try JSONEncoder().encode(rename))
+        // The same body encodes the same bytes under sorted keys, so a resend is a replay.
+        XCTAssertEqual(try encoder.encode(rename), try encoder.encode(rename))
     }
 
     func testARenameToTheSameHandleIsRefusedBeforeSending() throws {

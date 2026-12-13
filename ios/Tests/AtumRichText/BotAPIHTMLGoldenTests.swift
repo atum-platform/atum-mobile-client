@@ -84,9 +84,10 @@ final class BotAPIHTMLGoldenTests: XCTestCase {
                exactText: "See https://atumplatform.com/moon now"),
         Golden(html: "<a href=\"https://a.example/x?y=1&amp;z=2\">q</a>",
                lines: ["q"], styled: ["q|0|https://a.example/x?y=1&z=2"], exactText: "q"),
+        // App formatters use literal newlines between lines of inline HTML.
         Golden(html: "  spaced   text \n with newline  ",
-               lines: ["spaced text with newline"], styled: ["spacedtextwithnewline|0|-"],
-               exactText: "spaced text with newline"),
+               lines: ["spaced text", "with newline"], styled: ["spacedtextwithnewline|0|-"],
+               exactText: "spaced text\nwith newline"),
         Golden(html: "<strong>Đặt <em>lịch</em></strong> 🌗",
                lines: ["Đặt lịch 🌗"], styled: ["Đặt|2|-", "lịch|3|-", "🌗|0|-"], exactText: "Đặt lịch 🌗"),
         Golden(html: "<p>a</p>\n<p>b</p>", lines: ["a", "b"], styled: ["ab|0|-"], exactText: nil),
