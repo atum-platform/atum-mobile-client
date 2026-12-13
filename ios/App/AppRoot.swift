@@ -480,7 +480,7 @@ private struct RootShell {
                         && router.spaceScope == expectedScope
                 }
             )
-            if result == .failed,
+            if result != .opened,
                request == router.navigationGeneration,
                router.accountScopeGeneration == expectedAccount,
                router.spaceScope == expectedScope,
