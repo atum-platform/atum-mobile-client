@@ -144,4 +144,22 @@ final class SpaceShellStateTests: XCTestCase {
                                                    rightToLeft: false))
         XCTAssertNil(VoiceMarkHoldTarget.heroFrame(itemFrames: [], heroIndex: 0, slotCount: 0, rightToLeft: false))
     }
+
+    func testDetachedTrailingFrameCoversOnlyTheProminentStripInLTRAndRTL() {
+        let container = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let ltrBar = CGRect(x: 16, y: 760, width: 295, height: 62)
+        XCTAssertEqual(
+            VoiceMarkHoldTarget.detachedTrailingFrame(containerBounds: container, barFrame: ltrBar, rightToLeft: false),
+            CGRect(x: 311, y: 760, width: 82, height: 62)
+        )
+        let rtlBar = CGRect(x: 82, y: 760, width: 295, height: 62)
+        XCTAssertEqual(
+            VoiceMarkHoldTarget.detachedTrailingFrame(containerBounds: container, barFrame: rtlBar, rightToLeft: true),
+            CGRect(x: 0, y: 760, width: 82, height: 62)
+        )
+        let fullBar = CGRect(x: 0, y: 760, width: 393, height: 62)
+        XCTAssertNil(
+            VoiceMarkHoldTarget.detachedTrailingFrame(containerBounds: container, barFrame: fullBar, rightToLeft: false)
+        )
+    }
 }

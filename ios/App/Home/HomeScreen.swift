@@ -1038,6 +1038,7 @@ struct HomeScreen: View {
     private var rosterQuery: String { scope == .plain ? query : "" }
 
     private func beginSearch() {
+        router.settleSpaceRestore()
         searchTab = .chats
         searchExpanded = []
         searchQuickFilter = nil

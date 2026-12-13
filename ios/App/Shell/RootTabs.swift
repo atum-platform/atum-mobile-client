@@ -140,7 +140,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         // unchanged.
         .tabBarMinimizeBehavior(labelledBar || markRole != nil ? .never : .automatic)
         .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { barWidth = $0 }
-        .modifier(RootAccessoryMount(design: design, providers: accessoryProviders, open: openAccessory))
+        .modifier(RootAccessoryMount(design: design, providers: accessoryProviders,
+                                     isSuppressed: activeTabHidesBar, open: openAccessory))
         .atumDesign(design)
         // RD-3: the mark's hold (and VoiceOver's "Choose destination") opens
         // the destination list. Router owns it so it is personal-only (A10)
@@ -265,7 +266,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
                           hidesTabBar: activeTabHidesBar,
                           selectedTab: router.selectedTab,
                           voiceHeroChoiceName: voiceMarkDestinations?.offersChoice == true
-                              ? RedesignCopy.text(.voiceMarkChooseDestinationAction, design: design) : nil),
+                              ? RedesignCopy.text(.voiceMarkChooseDestinationAction, design: design) : nil,
+                          voiceHeroIsProminent: markRole != nil),
             onVoiceHero: fireVoiceCapture,
             onVoiceHeroChoice: chooseVoiceDestination)
     }
@@ -584,6 +586,9 @@ struct TabBarItemIdentifiers: UIViewControllerRepresentable {
         /// RD-3: the spoken name of the mark's "choose destination" custom
         /// action; nil offers none (one destination, or no hold).
         var voiceHeroChoiceName: String?
+        /// RD-3 (Sol R2 P1 #2): true when the mark is drawn as the detached
+        /// prominent trailing tab, which can sit outside `UITabBar`'s subtree.
+        var voiceHeroIsProminent: Bool = false
     }
 
     let inputs: Inputs
@@ -677,6 +682,7 @@ struct TabBarItemIdentifiers: UIViewControllerRepresentable {
                                   heroIdentifier: inputs.voiceHeroIndex.flatMap {
                                       identifiers.indices.contains($0) ? identifiers[$0] : nil
                                   },
+                                  isProminent: inputs.voiceHeroIsProminent,
                                   choose: onVoiceHeroChoice)
             if isInSelectedTab(of: tabBarController) {
                 TabBarVisibilityFallback.sync(on: tabBarController, hidesTabBar: inputs.hidesTabBar)
@@ -808,7 +814,8 @@ private final class VoiceHeroTabBarDelegate: NSObject, UITabBarControllerDelegat
                           shouldSelect viewController: UIViewController) -> Bool {
         let controllers = tabBarController.viewControllers ?? []
         if isHero(controllers.firstIndex(of: viewController), of: controllers.count) {
-            if !holdSuppressesTap { action() }
+            let holding = VoiceMarkHold.installed(on: tabBarController)?.isHolding == true
+            if !holdSuppressesTap, !holding { action() }
             return false
         }
         return original?.tabBarController?(tabBarController, shouldSelect: viewController) ?? true
@@ -817,7 +824,8 @@ private final class VoiceHeroTabBarDelegate: NSObject, UITabBarControllerDelegat
     func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
         let tabs = tabBarController.tabs
         if isHero(tabs.firstIndex(of: tab), of: tabs.count) {
-            if !holdSuppressesTap { action() }
+            let holding = VoiceMarkHold.installed(on: tabBarController)?.isHolding == true
+            if !holdSuppressesTap, !holding { action() }
             return false
         }
         return original?.tabBarController?(tabBarController, shouldSelectTab: tab) ?? true
@@ -833,19 +841,18 @@ private final class VoiceHeroTabBarDelegate: NSObject, UITabBarControllerDelegat
     }
 }
 
-/// RD-3 (Sol R1 P1 #2): hold the voice mark to choose where the recording
+/// RD-3 (Sol R1/R2 P1 #2): hold the voice mark to choose where the recording
 /// goes. `TabContent.contextMenu` is a sidebar affordance and never fires on
-/// an iPhone bottom bar, so the hold is a UIKit long press on the bar itself,
-/// one per `UITabBarController` (every tab's bridge shares it).
+/// an iPhone bottom bar, so the hold is a UIKit long press, one per
+/// `UITabBarController` (every tab's bridge shares it).
 ///
-/// It only ever receives touches that start on the mark: the mark is the
-/// view the bar tags with its pinned identifier, else the bar's item control
-/// at the mark's slot (`VoiceMarkHoldTarget`). This covers today's hero slot
-/// and the detached trailing prominent tab alike. Touches anywhere else are
-/// never seen, so other tabs and the system's own gestures are untouched. A
-/// quick tap ends before `minimumPressDuration`, so it still records. Once the
-/// hold begins it cancels the item's touch and `VoiceHeroTabBarDelegate`
-/// ignores a selection reported on lift, so a hold never also records.
+/// For the standard hero slot the recognizer attaches to `UITabBar`. For the
+/// detached prominent trailing mark (`isProminent`) UIKit can place the circle
+/// outside `UITabBar`'s subtree, so the recognizer attaches to
+/// `UITabBarController.view` with simultaneous recognition (matching S1b).
+/// In both layouts `shouldReceive` restricts touches strictly to the mark's
+/// rect (never tab content, never another tab), a quick tap still records, and
+/// a hold suppresses any selection reported on lift so zero recordings fire.
 @MainActor
 final class VoiceMarkHold: NSObject, UIGestureRecognizerDelegate {
     private static var key: UInt8 = 0
@@ -853,11 +860,16 @@ final class VoiceMarkHold: NSObject, UIGestureRecognizerDelegate {
 
     private weak var controller: UITabBarController?
     private let recognizer: UILongPressGestureRecognizer
-    private weak var bar: UITabBar?
+    private weak var hostView: UIView?
     private var heroIndex: Int?
     private var slotCount = 0
     private var heroIdentifier: String?
+    private var isProminent = false
     var choose: @MainActor () -> Void = {}
+
+    var isHolding: Bool {
+        recognizer.state == .began || recognizer.state == .changed
+    }
 
     private init(controller: UITabBarController) {
         self.controller = controller
@@ -876,7 +888,8 @@ final class VoiceMarkHold: NSObject, UIGestureRecognizerDelegate {
     /// Installs (or updates) the hold; a nil `heroIndex` disables it (no
     /// mark, or a single destination: there is nothing to choose).
     static func install(on controller: UITabBarController, heroIndex: Int?, slotCount: Int,
-                        heroIdentifier: String?, choose: @escaping @MainActor () -> Void) {
+                        heroIdentifier: String?, isProminent: Bool = false,
+                        choose: @escaping @MainActor () -> Void) {
         let hold: VoiceMarkHold
         if let current = installed(on: controller) {
             hold = current
@@ -888,21 +901,32 @@ final class VoiceMarkHold: NSObject, UIGestureRecognizerDelegate {
         hold.heroIndex = heroIndex
         hold.slotCount = slotCount
         hold.heroIdentifier = heroIdentifier
+        hold.isProminent = isProminent
         hold.choose = choose
-        let bar = controller.tabBar
-        if hold.bar !== bar {
-            hold.bar?.removeGestureRecognizer(hold.recognizer)
-            bar.addGestureRecognizer(hold.recognizer)
-            hold.bar = bar
+        let targetView: UIView = isProminent ? controller.view : controller.tabBar
+        if hold.hostView !== targetView {
+            hold.hostView?.removeGestureRecognizer(hold.recognizer)
+            targetView.addGestureRecognizer(hold.recognizer)
+            hold.hostView = targetView
         }
+        hold.recognizer.cancelsTouchesInView = !isProminent
         hold.recognizer.isEnabled = heroIndex != nil
     }
 
     // MARK: UIGestureRecognizerDelegate
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard let bar, let frame = heroFrame(in: bar) else { return false }
-        return frame.contains(touch.location(in: bar))
+        guard let controller, let hostView, !TabBarVisibilityFallback.isHidden(controller) else { return false }
+        if isProminent, let touched = touch.view, Self.isInsideChildContent(touched, of: controller) {
+            return false
+        }
+        guard let frame = heroFrame(in: hostView, controller: controller) else { return false }
+        return frame.contains(touch.location(in: hostView))
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        isProminent
     }
 
     // MARK: Hold
@@ -922,37 +946,74 @@ final class VoiceMarkHold: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
-    /// The mark's frame in `bar`: the view tagged with its identifier, else
-    /// the bar's item control at its slot. Nil when neither is certain.
-    private func heroFrame(in bar: UITabBar) -> CGRect? {
+    /// The mark's frame in `host`: the chrome view tagged with its identifier,
+    /// else the item control at its slot, else (prominent detached layout only)
+    /// the trailing strip beside `UITabBar`. Nil when none is certain.
+    private func heroFrame(in host: UIView, controller: UITabBarController) -> CGRect? {
         guard let heroIndex else { return nil }
-        if let heroIdentifier, let tagged = Self.descendant(of: bar, where: {
-            $0.accessibilityIdentifier == heroIdentifier && !$0.isHidden && $0.alpha > 0.01
-        }) {
-            return tagged.convert(tagged.bounds, to: bar)
+        let bar = controller.tabBar
+        let excluded = Self.childContentViews(of: controller)
+        let isRTL = host.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        if let heroIdentifier {
+            if let tagged = Self.descendant(of: bar, excluding: [], where: {
+                $0.accessibilityIdentifier == heroIdentifier && !$0.isHidden && $0.alpha > 0.01
+            }) {
+                return tagged.convert(tagged.bounds, to: host)
+            }
+            if isProminent, let tagged = Self.descendant(of: host, excluding: excluded, where: {
+                $0.accessibilityIdentifier == heroIdentifier && !$0.isHidden && $0.alpha > 0.01
+            }) {
+                return tagged.convert(tagged.bounds, to: host)
+            }
         }
-        let items = Self.itemControls(in: bar).map { $0.convert($0.bounds, to: bar) }
-        return VoiceMarkHoldTarget.heroFrame(
-            itemFrames: items, heroIndex: heroIndex, slotCount: slotCount,
-            rightToLeft: bar.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+        let barItems = Self.itemControls(in: bar, excluding: []).map { $0.convert($0.bounds, to: host) }
+        if let frame = VoiceMarkHoldTarget.heroFrame(
+            itemFrames: barItems, heroIndex: heroIndex, slotCount: slotCount, rightToLeft: isRTL
+        ) {
+            return frame
+        }
+        guard isProminent else { return nil }
+        let barFrameInHost = bar.convert(bar.bounds, to: host)
+        let chromeItems = Self.itemControls(in: host, excluding: excluded)
+            .map { $0.convert($0.bounds, to: host) }
+            .filter { $0.maxY >= barFrameInHost.minY - 24 }
+        if let frame = VoiceMarkHoldTarget.heroFrame(
+            itemFrames: chromeItems, heroIndex: heroIndex, slotCount: slotCount, rightToLeft: isRTL
+        ) {
+            return frame
+        }
+        return VoiceMarkHoldTarget.detachedTrailingFrame(
+            containerBounds: host.bounds, barFrame: barFrameInHost, rightToLeft: isRTL
+        )
     }
 
-    private static func descendant(of view: UIView, where match: (UIView) -> Bool) -> UIView? {
+    private static func childContentViews(of controller: UITabBarController) -> [UIView] {
+        (controller.viewControllers ?? []).compactMap { $0.isViewLoaded ? $0.view : nil }
+    }
+
+    private static func isInsideChildContent(_ view: UIView, of controller: UITabBarController) -> Bool {
+        childContentViews(of: controller).contains { view.isDescendant(of: $0) }
+    }
+
+    private static func descendant(of view: UIView, excluding: [UIView],
+                                   where match: (UIView) -> Bool) -> UIView? {
         for child in view.subviews {
+            if excluding.contains(where: { $0 === child }) { continue }
             if match(child) { return child }
-            if let found = descendant(of: child, where: match) { return found }
+            if let found = descendant(of: child, excluding: excluding, where: match) { return found }
         }
         return nil
     }
 
-    /// The bar's outermost visible controls: one per item.
-    private static func itemControls(in view: UIView) -> [UIView] {
+    /// Outermost visible item controls under `view`, skipping child tab content.
+    private static func itemControls(in view: UIView, excluding: [UIView]) -> [UIView] {
         var found: [UIView] = []
         for child in view.subviews where !child.isHidden && child.alpha > 0.01 {
+            if excluding.contains(where: { $0 === child }) { continue }
             if child is UIControl, child.bounds.width >= 20, child.bounds.height >= 20 {
                 found.append(child)
             } else {
-                found.append(contentsOf: itemControls(in: child))
+                found.append(contentsOf: itemControls(in: child, excluding: excluding))
             }
         }
         return found

@@ -454,21 +454,53 @@ private struct RootShell {
         return true
     }
 
-    /// Sol R1 P1 #4: Chats' stack for the shown space still names a room
+    /// Sol R1/R2 P1 #4: Chats' stack for the shown space still names a room
     /// whose conversation is not loaded (another space's room replaced it),
-    /// so reopen it. A room that cannot open pops that stack to its root
-    /// (`routeRoom`), so Chats never stays on a blank chat.
+    /// so reopen it. If opening fails early (before `routeRoom`'s own pop path,
+    /// e.g. a room removed from the product roster), pop that stack to its root
+    /// only if the same account, scope, and retained route still own the request.
     func reopenDisplayedRetainedRoom() {
         guard router.selectedTab == .home, let roomID = router.retainedRoomID(for: .home),
               model.conversation?.roomID != roomID, model.appBotRoomOpening?.roomID != roomID else { return }
-        requestRoomOpen(roomID, requiringCompany: router.spaceSwitchEnabled ? router.spaceScope.companyID : nil)
+        let expectedScope = router.spaceScope
+        let expectedCompanyID = router.spaceSwitchEnabled ? expectedScope.companyID : nil
+        let expectedAccount = router.accountScopeGeneration
+        let request = router.claimNavigation()
+        Task {
+            guard request == router.navigationGeneration,
+                  router.accountScopeGeneration == expectedAccount,
+                  router.spaceScope == expectedScope,
+                  router.selectedTab == .home,
+                  router.retainedRoomID(for: .home) == roomID else { return }
+            let result = await routeRoom(
+                roomID,
+                requiringCompany: expectedCompanyID,
+                isCurrent: { [self] in
+                    router.accountScopeGeneration == expectedAccount
+                        && router.spaceScope == expectedScope
+                }
+            )
+            if result == .failed,
+               request == router.navigationGeneration,
+               router.accountScopeGeneration == expectedAccount,
+               router.spaceScope == expectedScope,
+               router.selectedTab == .home,
+               router.retainedRoomID(for: .home) == roomID {
+                if expectedCompanyID != nil {
+                    router.popTeamSpaceToRoot()
+                } else {
+                    router.popHomeToRoot()
+                }
+            }
+        }
     }
 
-    /// RD-5 (Sol R1 P1 #6): the account's saved space, once per account
+    /// RD-5 (Sol R1/R2 P1 #6): the account's saved space, once per account
     /// scope, after the company directory has answered. A saved company that
-    /// is no longer a confirmed membership fails closed to Personal and
-    /// Personal is saved. `Router.restoreSpace` refuses it when anything has
-    /// navigated since the scope began (a cold notification, a widget, a tap).
+    /// is not currently confirmed fails closed to Personal for this launch
+    /// without overwriting the saved preference (writes stay in `chooseSpace`).
+    /// `Router.restoreSpace` refuses it when anything has navigated since the
+    /// scope began (a cold notification, a widget, a tap, search, or chooser).
     func restoreSavedSpace() {
         guard router.spaceRestorePending, router.spaceSwitchEnabled,
               let accountID = model.accountScopeID else { return }
@@ -497,7 +529,6 @@ private struct RootShell {
                 workspace.selectCompany(companyID)
             }
         case .failClosed:
-            memory.save(.personal, accountID: accountID)
             router.settleSpaceRestore()
         }
     }
@@ -2177,6 +2208,16 @@ private struct TeamSpaceTabHost: View {
             if let date = room.latestEventAt { result[room.id] = date }
         }
         let home = shell.home.value.home
+        // RD-5 (Sol R2 P1 #3): in a scoped company space, build presentation
+        // strictly from the router's company ID while it remains confirmed so
+        // a directory refresh cannot flash another company under A's scope.
+        // The legacy Team Space tab keeps using `activeCompanyID`.
+        let displayedCompanyID: String? = if router.spaceSwitchEnabled,
+                                             let scopedID = router.spaceScope.companyID {
+            model.companyWorkspace.confirmedCompanyIDs.contains(scopedID) ? scopedID : nil
+        } else {
+            model.companyWorkspace.activeCompanyID
+        }
         TeamSpaceScreen(
             design: design,
             presentation: TeamSpacePresentation(
@@ -2184,7 +2225,7 @@ private struct TeamSpaceTabHost: View {
                     || model.companyWorkspace.phase == .probing,
                 isUnavailable: model.companyWorkspace.phase == .unavailable,
                 invitations: model.companyWorkspace.invitationRows(),
-                workspace: model.companyWorkspace.activeCompanyID.flatMap {
+                workspace: displayedCompanyID.flatMap {
                     model.companyWorkspace.workspace(companyID: $0, signals: companySignals,
                                                      activity: roomActivity,
                                                      favourites: model.companyWorkspace.favouriteChannelRooms(
@@ -2195,16 +2236,16 @@ private struct TeamSpaceTabHost: View {
                 appIconCount: home.appIconCount,
                 logos: model.companyWorkspace.logoURIs(from: rooms),
                 menu: model.companyWorkspace.menuAllowed(
-                    companyID: model.companyWorkspace.activeCompanyID,
+                    companyID: displayedCompanyID,
                     inviteAvailable: model.companyWorkspace.inviteAbilities(
-                        companyID: model.companyWorkspace.activeCompanyID).invite),
-                viewerRole: model.companyWorkspace.activeCompanyID.flatMap {
+                        companyID: displayedCompanyID).invite),
+                viewerRole: displayedCompanyID.flatMap {
                     model.companyWorkspace.viewerRole(companyID: $0)
                 },
                 inviteAbilities: model.companyWorkspace.inviteAbilities(
-                    companyID: model.companyWorkspace.activeCompanyID),
+                    companyID: displayedCompanyID),
                 canCreateChannel: model.companyWorkspace.channelCreationAllowed(
-                    companyID: model.companyWorkspace.activeCompanyID),
+                    companyID: displayedCompanyID),
                 sectionsChannels: model.companyWorkspace.teamSpaceProfile.channels,
                 boardLinkRequest: model.companyWorkspace.boardLinkRequest,
                 activeRoomID: router.teamSpaceRoomID,
@@ -2224,7 +2265,7 @@ private struct TeamSpaceTabHost: View {
                 },
                 openRoom: { roomID in
                     if case let .privateCos(companyID) = model.companyWorkspace.roomClassification(roomID) {
-                        guard model.companyWorkspace.activeCompanyID == companyID else { return }
+                        guard displayedCompanyID == companyID else { return }
                         shell.requestRoomOpen(roomID, requiringCompany: companyID)
                     } else {
                         shell.routeFromRootDestination(roomID)

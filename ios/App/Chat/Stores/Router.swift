@@ -308,6 +308,7 @@ final class Router: RouterOpening {
     @discardableResult
     func presentVoiceMarkChooser() -> Bool {
         guard spaceScope == .personal, !isAccountPresented, !spaceSwitcherSheet.isActive else { return false }
+        settleSpaceRestore()
         isVoiceMarkChooserPresented = true
         return true
     }

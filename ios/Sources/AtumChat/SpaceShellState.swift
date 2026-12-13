@@ -137,7 +137,8 @@ public struct SpaceScopeMemory {
         /// Show this confirmed company space.
         case company(SpaceScope)
         /// The saved value is malformed or names a company that is not a
-        /// confirmed membership: stay in Personal and save Personal.
+        /// confirmed membership: stay in Personal for this launch without
+        /// overwriting the saved preference.
         case failClosed
     }
 
@@ -165,5 +166,21 @@ public enum VoiceMarkHoldTarget {
         let visual = itemFrames.sorted { $0.midX < $1.midX }
         let ordered = rightToLeft ? Array(visual.reversed()) : visual
         return ordered[heroIndex]
+    }
+
+    /// RD-3 (Sol R2 P1 #2): when UIKit draws the detached prominent trailing
+    /// mark outside `UITabBar` beside its trailing edge, `barFrame` stops short
+    /// of `containerBounds`'s trailing edge by at least one hit target (44 pt).
+    /// Restrict the fallback hit region strictly to that trailing strip at the
+    /// bar's vertical band, mirrored in right-to-left.
+    public static func detachedTrailingFrame(containerBounds: CGRect, barFrame: CGRect,
+                                             rightToLeft: Bool) -> CGRect? {
+        guard !containerBounds.isEmpty, !barFrame.isEmpty, barFrame.height >= 20 else { return nil }
+        let trailingGap = rightToLeft
+            ? (barFrame.minX - containerBounds.minX)
+            : (containerBounds.maxX - barFrame.maxX)
+        guard trailingGap >= 44 else { return nil }
+        let x = rightToLeft ? containerBounds.minX : barFrame.maxX
+        return CGRect(x: x, y: barFrame.minY, width: trailingGap, height: barFrame.height)
     }
 }

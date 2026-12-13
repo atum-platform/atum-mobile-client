@@ -15,6 +15,9 @@ import SwiftUI
 struct RootAccessoryMount: ViewModifier {
     let design: LiveDesign
     let providers: [any RootAccessoryProvider]
+    /// Sol R2 P1: hide the bottom accessory whenever the active tab's pushed
+    /// route hides the root tab bar (such as inside an open chat), matching S1.
+    var isSuppressed: Bool = false
     let open: (RootAccessoryItem.Route) -> Void
 
     /// Bumped when the next expiry passes, so the enablement is chosen again.
@@ -25,11 +28,11 @@ struct RootAccessoryMount: ViewModifier {
         if #available(iOS 26.1, *) {
             let _ = expiries
             let now = Date()
-            let next = RootAccessory.schedule(providers, now: now).first
+            let next = isSuppressed ? nil : RootAccessory.schedule(providers, now: now).first
             content
-                .tabViewBottomAccessory(isEnabled: RootAccessory.current(providers, now: now) != nil) {
-                    TimelineView(.explicit(RootAccessory.schedule(providers, now: now))) { context in
-                        if let item = RootAccessory.current(providers, now: context.date) {
+                .tabViewBottomAccessory(isEnabled: !isSuppressed && RootAccessory.current(providers, now: now) != nil) {
+                    TimelineView(.explicit(isSuppressed ? [] : RootAccessory.schedule(providers, now: now))) { context in
+                        if !isSuppressed, let item = RootAccessory.current(providers, now: context.date) {
                             RootAccessory(design: design, item: item, open: open)
                         }
                     }
