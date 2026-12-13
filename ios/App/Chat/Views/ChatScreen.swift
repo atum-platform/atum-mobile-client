@@ -131,6 +131,8 @@ struct ChatScreen: View {
     @Environment(\.showsConnectionGlyph) private var showsConnectionGlyph
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.protonTopUp) private var protonTopUp
+    /// REQ-APPLE-INTEGRATIONS-01 Wave 3: nil unless `AppleSourcesFeatureFlag` is on.
+    @Environment(\.atumAppleSources) private var appleSources
     @State private var links = ChatLinkRouter()
     @State private var chrome = ChatChrome()
     @State private var haptics = ChatHaptics()
@@ -159,6 +161,8 @@ struct ChatScreen: View {
     /// Native share sheet hosted at the ChatScreen level so Surface 4 can
     /// retire immediately once sharing completes without tearing down the sheet.
     @State private var macCompanionSharePresented = false
+    /// REQ-APPLE-INTEGRATIONS-01 Wave 3: answered and timed-out Apple prompts.
+    @State private var applePresenter = ApplePromptPresenter()
 
     var body: some View {
         let theme = ChatTheme(design: design)
@@ -169,6 +173,7 @@ struct ChatScreen: View {
             || composerModelPresented
             || appBotPresenter.covers || appOnboardingPresented || mediaPresenter.covers
             || threadPanelPresented || agentScreenPresented || macCompanionSharePresented
+            || appleSheetCovers
         let members = Dictionary(uniqueKeysWithValues: (info?.members ?? []).map { member in
             let sanitized = neutralRoomFace && !member.isCurrentUser
                 ? ChatInfoMember(userID: member.userID, name: member.name, matrixAvatarURI: nil,
@@ -526,6 +531,9 @@ struct ChatScreen: View {
                 get: { mediaPresenter.quickLookFile?.url },
                 set: { if $0 == nil { mediaPresenter.quickLookFile = nil } }
             ))
+            // REQ-APPLE-INTEGRATIONS-01 Wave 3: the Apple disclosure, confirm and picker sheets.
+            .modifier(ApplePromptSheets(design: design, engine: appleEngine, presenter: applePresenter,
+                                         roomID: store.roomID))
             .alert(theme.copy.text(.linkHeld), isPresented: $links.showsHeld) {
                 Button(theme.copy.text(.dismiss), role: .cancel) {}
             }
@@ -557,6 +565,19 @@ struct ChatScreen: View {
         return ProtonTopUpPresentation.isOut(balance)
     }
 
+    /// The Apple sources engine for this chat: assistant chats only, and only
+    /// while `AppleSourcesFeatureFlag` is on (`AppRoot` installs it then).
+    private var appleEngine: AppleSourcesEngine? {
+        guard store.kind == .assistant, let appleSources, appleSources.isFeatureEnabled else { return nil }
+        return appleSources
+    }
+
+    private var appleSheetCovers: Bool {
+        // Only this room's prompt: another assistant's never shows here (Sol R1 P1 #3).
+        ApplePromptSheetPolicy.covers(appleEngine.flatMap { applePresenter.prompt($0.prompts, room: store.roomID) },
+                                      disclosurePromptID: applePresenter.disclosurePromptID)
+    }
+
     private var workConsentOccupiesComposerSlot: Bool {
         guard workConsent != nil, let notice = store.workConsentNotice else { return false }
         return workConsentGoneEventID != notice.eventID
@@ -586,6 +607,11 @@ struct ChatScreen: View {
             // driven by actual visibility of top-up and Work consent cards.
             if !showsProtonTopUpNotice && !workConsentOccupiesComposerSlot {
                 macCompanionBridge
+            }
+            // REQ-APPLE-INTEGRATIONS-01 Wave 3: the Apple consent card and its calm lines.
+            if let appleEngine {
+                ApplePromptCardSlot(design: design, engine: appleEngine, presenter: applePresenter,
+                                    roomID: store.roomID)
             }
             if let banner = conversationChat?.banner {
                 // Read-only is the platform's word: no composer, only the banner.

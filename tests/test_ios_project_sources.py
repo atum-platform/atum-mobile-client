@@ -173,9 +173,11 @@ class IOSProjectSourcesTests(unittest.TestCase):
             if target_name == "AtumMobile":
                 # OtherDataTypes: Moon's intake (date of birth, birth time, birth city, gender), REL-B2/B5.
                 # PerformanceData: Sentry app-hang reports (2026-12-10).
+                # Contacts: the one picked phone number or email an assistant
+                # looks up on this iPhone (REQ-APPLE-INTEGRATIONS-01 Wave 3, OD-4).
                 required |= {"EmailAddress", "PurchaseHistory", "CustomerSupport", "CrashData",
                              "OtherDiagnosticData", "PerformanceData", "ProductInteraction", "AudioData",
-                             "OtherDataTypes"}
+                             "OtherDataTypes", "Contacts"}
             if target_name == "AtumNotifications":
                 required.add("AudioData")
                 self.assertEqual(types["AudioData"]["NSPrivacyCollectedDataTypePurposes"],
