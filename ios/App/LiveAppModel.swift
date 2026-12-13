@@ -229,6 +229,9 @@ final class LiveAppModel {
     private(set) var conversation: LiveConversationStore?
     private(set) var appBotRoomOpening: AppBotRoomOpening?
     private(set) var appOnboarding: AppOnboardingPresentation?
+    /// Bumped each time an app onboarding finishes (account-settings slice 5):
+    /// an open app panel reads its connection and permission again.
+    private(set) var appOnboardingRevision: UInt64 = 0
     private(set) var appOnboardingReadyRoomID: String?
     private(set) var appContentPage: AppContentPage?
     /// The open chat's avatar, from the row it was opened from (Home's
@@ -4667,17 +4670,28 @@ final class LiveAppModel {
         return prepareAppOnboarding(requested, notice: notice)
     }
 
-    private func prepareAppOnboarding(_ requested: AppBotPresentation,
-                                      notice: AppBotSetupNotice? = nil,
-                                      requireDirectIntake: Bool = false,
-                                      requiresExplicitDisclosure: Bool = false) -> Bool {
+    /// Everything `prepareAppOnboarding` checks before it starts, and nothing
+    /// it does: the panel's slice 5 reachability reads the same guard
+    /// (`appOnboardingReachable`), so the panel offers exactly the flow that runs.
+    private struct AppOnboardingStart {
+        let client: NativeDomainClient
+        let descriptor: AppDescriptor
+        let bot: AppBotDescriptor
+        let legalURL: URL
+        let app: AppBotPresentation
+        let copy: AppOnboardingCopy
+        let locale: AppBotConsentLocale
+    }
+
+    private func appOnboardingStart(_ requested: AppBotPresentation,
+                                    requireDirectIntake: Bool = false) -> AppOnboardingStart? {
         guard let client = domainClient,
               let descriptor = appsRead.value?.apps.first(where: {
                   $0.appID.rawValue == requested.appID && $0.app == requested.slug
-              }), let bot = descriptor.bot else { return false }
+              }), let bot = descriptor.bot else { return nil }
         if requireDirectIntake {
             guard appsRead.condition == .fresh,
-                  descriptor.intakeProfile == ProviderDirectIntake.profile else { return false }
+                  descriptor.intakeProfile == ProviderDirectIntake.profile else { return nil }
         }
         let copyTerms = appCopyTermsState(for: descriptor.app)
         guard descriptor.intakeProfile == nil
@@ -4698,7 +4712,17 @@ final class LiveAppModel {
               }),
               copy.termsURL == resolvedLegalURL,
               let locale = AppBotConsentLocale(designLocale: appLanguage),
-              case .signedIn = stage else { return false }
+              case .signedIn = stage else { return nil }
+        return AppOnboardingStart(client: client, descriptor: descriptor, bot: bot, legalURL: resolvedLegalURL,
+                                  app: app, copy: copy, locale: locale)
+    }
+
+    private func prepareAppOnboarding(_ requested: AppBotPresentation,
+                                      notice: AppBotSetupNotice? = nil,
+                                      requireDirectIntake: Bool = false,
+                                      requiresExplicitDisclosure: Bool = false) -> Bool {
+        guard let start = appOnboardingStart(requested, requireDirectIntake: requireDirectIntake) else { return false }
+        let app = start.app
         var knownSetupNotices = Set<AppBotSetupNotice>()
         if app.hasProviderDirectIntake {
             if let store = conversation {
@@ -4708,13 +4732,24 @@ final class LiveAppModel {
             }
             if let notice { knownSetupNotices.insert(notice) }
         }
-        startAppOnboarding(app: app, descriptor: descriptor, legalURL: resolvedLegalURL,
-                           copy: copy, locale: locale,
-                           disclosureVersion: bot.disclosureVersion,
-                           knownSetupNotices: knownSetupNotices, client: client,
+        startAppOnboarding(app: app, descriptor: start.descriptor, legalURL: start.legalURL,
+                           copy: start.copy, locale: start.locale,
+                           disclosureVersion: start.bot.disclosureVersion,
+                           knownSetupNotices: knownSetupNotices, client: start.client,
                            automaticallyContinue: false,
                            requiresExplicitDisclosure: requireDirectIntake || requiresExplicitDisclosure)
         return true
+    }
+
+    /// Account-settings slice 5 (plan §4.4): the panel offers Connect,
+    /// Reconnect or Agree again only when the phone's one onboarding flow can
+    /// run for the app: the declared-facts gate (`AppManageReachability`) and
+    /// everything `prepareAppOnboarding` checks, side-effect free.
+    private func appOnboardingReachable(slug: String, appID: AppCatalogID) -> Bool {
+        guard let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }), descriptor.appID == appID,
+              AppManageReachability.onboardingReachable(descriptor, copyTerms: appCopyTermsState(for: slug)),
+              let app = appBotPresentation(descriptor) else { return false }
+        return appOnboardingStart(app) != nil
     }
 
     @discardableResult
@@ -5389,13 +5424,21 @@ final class LiveAppModel {
             },
             refreshCatalog: { [weak self] in
                 guard let self else { return false }
-                let serial = self.appCatalogPublishSerial
-                let generation = self.appAccountGeneration
-                // A new catalog revision: a read begun before the action can no longer publish.
-                await self.refreshDomainReads()
-                return self.appAccountGeneration == generation && self.appCatalogPublishSerial != serial
+                // The catalog alone (review R1 P2-3): its own revision fencing,
+                // without waiting on the roster, store, wallet or other reads.
+                return await self.refreshAppCatalogOnly()
             },
-            memory: appManageMemory
+            memory: appManageMemory,
+            onboardingReachable: { [weak self] in
+                self?.appOnboardingReachable(slug: slug, appID: appID) == true
+            },
+            beginOnboarding: { [weak self] in
+                guard let self, self.appOnboardingReachable(slug: slug, appID: appID),
+                      let app = self.appBotPresentation(slug: slug) else { return }
+                _ = self.prepareAppOnboarding(app)
+            },
+            onboardingRevision: { [weak self] in self?.appOnboardingRevision ?? 0 },
+            about: { live().flatMap(AppAboutPresentation.init(app:)) }
         )
     }
 
@@ -5859,6 +5902,8 @@ final class LiveAppModel {
         appOnboardingAttempt = nil
         appOnboarding = nil
         appOnboardingReadyRoomID = roomID
+        // An open app panel reads its connection and permission again (slice 5, R1 P2-1).
+        appOnboardingRevision &+= 1
     }
 
     private func makeAppLinkPresenter() throws -> AppLinkWebAuthPresenter {
@@ -10587,39 +10632,8 @@ final class LiveAppModel {
         let canPublishCatalog = !Task.isCancelled && self.domainClient === domainClient
             && appAccountGeneration == appGeneration && appCatalogRefresh.canPublish(catalogRevision)
         if canPublishCatalog {
-            switch appsResult {
-            case .success(let catalog):
-                appsRead.receive(catalog)
-                appCatalogPublishSerial &+= 1
-                appWorkspaceReads.updateCatalog(catalog)
-                try? providerRoomStarts.reconcile(account: current.installation.id, catalog: catalog)
-                refreshFulfilledProviderNotices(catalog: catalog, client: domainClient, catalogRevision: catalogRevision)
-            case .failure(.denied):
-                appsRead.clear()
-                appsRead.fail(.unavailable)
-                appWorkspaceReads.updateCatalog(nil, withdrawDisplay: true)
-            case .failure(.offline): appsRead.fail(.offline)
-            case .failure(.unavailable): appsRead.fail(.unavailable)
-            case .failure: appsRead.fail(.failed)
-            }
-            if let attempt = appOnboardingAttempt, !appOnboardingCatalogMatches(attempt) {
-                appOnboardingTask?.cancel()
-                appLinkPresenter?.cancel()
-                failAppOnboarding(attempt.id)
-            }
-            if let directAttempt = activeBotAPIDirectStart,
-               directAttempt.session.map({
-                   !isEligibleForBotAPIDirectStart(pinned: directAttempt.app, session: $0,
-                                                   generation: directAttempt.generation)
-               }) ?? true {
-                activeBotAPIDirectStart = nil
-                if appOnboardingTaskID == directAttempt.id {
-                    appOnboardingTaskID = nil
-                }
-                appOnboardingTask?.cancel()
-                appOnboardingTask = nil
-            }
-            refreshConversationIdentity()
+            publishAppCatalog(appsResult, account: current.installation.id, client: domainClient,
+                              catalogRevision: catalogRevision)
         }
         apply(storeCatalogResult, to: &storeCatalogRead)
         applyWalletRefresh(walletResult, request: walletRequest, client: domainClient)
@@ -10665,6 +10679,71 @@ final class LiveAppModel {
                 }
             }
         }
+    }
+
+    /// Publishes one catalog read (the domain reads' and the panel's
+    /// catalog-only refresh): the roster, workspace and provider facts that
+    /// follow the catalog, and an onboarding attempt the new catalog no longer matches.
+    private func publishAppCatalog(_ appsResult: Result<AppCatalogResponse, NativeDisplayRefresh.Condition>,
+                                   account: UUID, client domainClient: NativeDomainClient,
+                                   catalogRevision: UInt64) {
+        switch appsResult {
+        case .success(let catalog):
+            appsRead.receive(catalog)
+            appCatalogPublishSerial &+= 1
+            appWorkspaceReads.updateCatalog(catalog)
+            try? providerRoomStarts.reconcile(account: account, catalog: catalog)
+            refreshFulfilledProviderNotices(catalog: catalog, client: domainClient, catalogRevision: catalogRevision)
+        case .failure(.denied):
+            appsRead.clear()
+            appsRead.fail(.unavailable)
+            appWorkspaceReads.updateCatalog(nil, withdrawDisplay: true)
+        case .failure(.offline): appsRead.fail(.offline)
+        case .failure(.unavailable): appsRead.fail(.unavailable)
+        case .failure: appsRead.fail(.failed)
+        }
+        if let attempt = appOnboardingAttempt, !appOnboardingCatalogMatches(attempt) {
+            appOnboardingTask?.cancel()
+            appLinkPresenter?.cancel()
+            failAppOnboarding(attempt.id)
+        }
+        if let directAttempt = activeBotAPIDirectStart,
+           directAttempt.session.map({
+               !isEligibleForBotAPIDirectStart(pinned: directAttempt.app, session: $0,
+                                               generation: directAttempt.generation)
+           }) ?? true {
+            activeBotAPIDirectStart = nil
+            if appOnboardingTaskID == directAttempt.id {
+                appOnboardingTaskID = nil
+            }
+            appOnboardingTask?.cancel()
+            appOnboardingTask = nil
+        }
+        refreshConversationIdentity()
+    }
+
+    /// Account-settings panel (iOS slice 1 review R1 P2-3): the catalog alone,
+    /// under the same revision fencing as the domain reads, so a Disconnect or
+    /// Withdraw's follow-up never waits on the roster, store or wallet. A new
+    /// revision begins first, so a read begun before the action can no longer
+    /// publish. True when a fresh catalog was published by this read.
+    func refreshAppCatalogOnly() async -> Bool {
+        let catalogRevision = appCatalogRefresh.begin()
+        guard let domainClient, let current = context, case .signedIn = stage, !signOutInProgress else {
+            return false
+        }
+        let generation = appAccountGeneration
+        let serial = appCatalogPublishSerial
+        let result = await readApps(using: domainClient)
+        guard !Task.isCancelled, self.domainClient === domainClient, context?.runtime === current.runtime,
+              appAccountGeneration == generation, !signOutInProgress,
+              appCatalogRefresh.canPublish(catalogRevision) else { return false }
+        publishAppCatalog(result, account: current.installation.id, client: domainClient,
+                          catalogRevision: catalogRevision)
+        if case let .success(catalog) = result {
+            appWorkspaceReads.prefetch(catalog, fetch: domainClient.appWorkspace(slug:))
+        }
+        return appCatalogPublishSerial != serial
     }
 
     private func refreshLookGallery(using client: NativeDomainClient) {

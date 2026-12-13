@@ -680,7 +680,11 @@ struct ChatInfoHome: View {
                     .panelEmbeddedRow(bleed: kit.space(.s4))
             }
         }
-        if case .app = info.kind { deleteSection }
+        // Slice 2 (plan §6 order): About after the conversation controls, before Delete chat.
+        if case .app = info.kind {
+            AppManageAboutSection(design: design, appName: info.title, rowBackground: rowBackground)
+            deleteSection
+        }
         exitSection
     }
 

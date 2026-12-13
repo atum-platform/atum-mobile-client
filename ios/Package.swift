@@ -53,6 +53,7 @@ let package = Package(
                                 .copy("Fixtures/opencloud-drive-graph"),
                                 .copy("Fixtures/store-v1.1"), .copy("Fixtures/plan-readiness"),
                                 .copy("Fixtures/look-pack-v1"), .copy("Fixtures/look-pack-v1.3"),
+                                .copy("Fixtures/app-catalog-v1.2"),
                                 .copy("Fixtures/native-auth-http-v1")]),
         .testTarget(name: "AtumChatTests", dependencies: ["AtumChat"], path: "Tests/AtumChat",
                     resources: [.copy("Fixtures")]),

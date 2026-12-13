@@ -79,7 +79,8 @@ A port of desktop `account-state.ts` and its review fixes, in the package so `sw
 - `AppManagePolicy.botAPIWithdrawEnforced = false` is the plan §4.3 fallback, the same switch as
   desktop's `BOT_API_WITHDRAW_ENFORCED`. Until the coordinator verifies migration 0630 live in
   production, Bot API apps show their permission state without Withdraw, and the session refuses
-  to send one.
+  to send one. **Superseded 2026-12-14:** 0630 is live and the flag is `true`
+  (`docs/ports/app-manage-slices2-5-ios.md`).
 
 ### Page closure (`ios/App/LiveAppModel.swift`)
 
@@ -270,6 +271,9 @@ Not run here: the app target build, `AtumMobileTests` and `AppSidePanelUITests` 
 for the same reasons as before (no simulator runtime, little disk).
 
 ## Left for later
+
+Update 2026-12-14: the Bot API Withdraw flip, P2-1, P2-3, the waived R2 race and failed-read
+provenance, and slices 2 and 5 are done in `docs/ports/app-manage-slices2-5-ios.md`.
 
 - Consume L1's real-bytes fixtures in `AppManageStateTests` and the client tests.
 - Flip `AppManagePolicy.botAPIWithdrawEnforced` once 0630 is verified live.

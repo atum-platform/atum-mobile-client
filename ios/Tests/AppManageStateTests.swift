@@ -193,13 +193,15 @@ final class AppManageStateTests: XCTestCase {
         XCTAssertEqual(stale?.stale, true)
         XCTAssertEqual(stale?.withdrawOffered, false)
 
-        // Plan §4.3: until 0630 is verified live, Bot API apps show the state without Withdraw.
-        XCTAssertFalse(AppManagePolicy.botAPIWithdrawEnforced)
+        // Plan §4.3: 0630 is live in production, so Bot API apps offer Withdraw too.
+        XCTAssertTrue(AppManagePolicy.botAPIWithdrawEnforced)
         let botAPI = facts(try catalogApp(transport: "bot_api"))
         let botAllowed = shown(view(.ok(try status(), round: 1), botAPI))
         XCTAssertEqual(botAllowed?.state, .allowed)
         XCTAssertEqual(botAllowed?.transport, .botAPI)
-        XCTAssertEqual(botAllowed?.withdrawOffered, false)
+        XCTAssertEqual(botAllowed?.withdrawOffered, true)
+        XCTAssertEqual(shown(view(.failed(cached: try status()), botAPI))?.withdrawOffered, false,
+                       "still never from a stale value")
     }
 
     // MARK: Disconnect answer and records
@@ -564,15 +566,23 @@ final class AppManageStateTests: XCTestCase {
         XCTAssertEqual(shown(session.account)?.state, .disconnected)
     }
 
-    func testBotAPIWithdrawIsNeverSentWhileNotEnforced() async throws {
+    /// Post-0630: a Bot API Withdraw is offered and sent like any other, and
+    /// its outcome follows the same confirmed-or-unknown rule.
+    func testBotAPIWithdrawIsSentNowThatTheplatformEnforcesIt() async throws {
         let model = try linkedModel(transport: "bot_api")
         let session = AppManageSession(port: model.port)
         await session.reconcile()
-        XCTAssertEqual(shown(session.permission)?.withdrawOffered, false)
+        XCTAssertEqual(shown(session.permission)?.withdrawOffered, true)
+        model.onSend = { model.status = try? self.status(consent: "revoked") }
+        model.withdrawAnswer = .answered(try status(consent: "revoked"))
         model.log.removeAll()
         await session.withdraw(try XCTUnwrap(session.confirmation(.withdraw)))
-        XCTAssertFalse(model.log.contains("withdraw"))
-        XCTAssertFalse(model.log.contains("close pages"))
+        XCTAssertTrue(model.log.contains("withdraw"))
+        let close = try XCTUnwrap(model.log.firstIndex(of: "close pages"))
+        XCTAssertLessThan(close, try XCTUnwrap(model.log.firstIndex(of: "withdraw")))
+        XCTAssertEqual(session.withdrawRecord?.outcome, .confirmed)
+        XCTAssertEqual(shown(session.permission)?.state, .withdrawn)
+        XCTAssertEqual(shown(session.permission)?.outcome, .done)
     }
 
     /// A request that never passed its dispatch check (an authorization failure
@@ -906,5 +916,255 @@ final class AppManageStateTests: XCTestCase {
                 XCTAssertFalse(value.contains("close"), "\(locale) \(key)")
             }
         }
+    }
+
+    // MARK: Slice 1 P2 follow-ups (iOS slice 1 review R2, waived)
+
+    /// The reviewer's case: the person confirms while an eligibility read is
+    /// still out and authorization is suspended; the read then answers that
+    /// the link is gone before the dispatch check runs. The check sees it:
+    /// nothing is sent, the pages are not closed, nothing is reported.
+    func testAnIneligibleReadLandingAfterConfirmBlocksTheStaleDispatch() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        let confirmation = try XCTUnwrap(session.confirmation(.disconnect))
+        // The link ended elsewhere. A refresh starts while the dialog is open and stays out.
+        model.holdNextConnection = true
+        model.connection = try connection("unlinked", cleanup: "complete")
+        model.status = try status(link: "unlinked")
+        let refresh = Task { @MainActor in await session.reconcile() }
+        while model.heldConnection == nil { await Task.yield() }
+        // The person confirms on the prior (linked) value; authorization is suspended.
+        model.holdNextWrite = .beforeGate
+        model.catalogFresh = false
+        model.log.removeAll()
+        let action = Task { @MainActor in await session.disconnect(confirmation) }
+        await model.untilWriteHeld()
+        // The read answers before dispatch: the link is gone.
+        model.heldConnection?.resume(returning: try connection("unlinked", cleanup: "complete"))
+        model.heldConnection = nil
+        await refresh.value
+        model.releaseWrite()
+        await action.value
+        XCTAssertFalse(model.log.contains("disconnect"), "a stale dispatch was sent")
+        XCTAssertFalse(model.log.contains("close pages"))
+        XCTAssertFalse(model.memory.isWithdrawalPending(confirmation.binding))
+        XCTAssertNil(session.disconnectRecord, "nothing reported")
+        XCTAssertEqual(session.unknownAnnouncements, 0)
+        XCTAssertFalse(model.memory.isWriting(confirmation.binding), "the write's claim is released")
+        XCTAssertEqual(shown(session.account)?.state, .disconnected)
+    }
+
+    /// The same for Withdraw: a status read landing after confirmation that
+    /// shows the permission already withdrawn blocks the dispatch.
+    func testAnIneligibleStatusReadLandingAfterConfirmBlocksTheStaleWithdraw() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        let confirmation = try XCTUnwrap(session.confirmation(.withdraw))
+        model.holdNextConnection = true
+        model.status = try status(consent: "revoked")
+        let refresh = Task { @MainActor in await session.reconcile() }
+        while model.heldConnection == nil { await Task.yield() }
+        model.holdNextWrite = .beforeGate
+        model.catalogFresh = false
+        model.log.removeAll()
+        let action = Task { @MainActor in await session.withdraw(confirmation) }
+        await model.untilWriteHeld()
+        model.heldConnection?.resume(returning: try connection("linked"))
+        model.heldConnection = nil
+        await refresh.value
+        model.releaseWrite()
+        await action.value
+        XCTAssertFalse(model.log.contains("withdraw"))
+        XCTAssertFalse(model.log.contains("close pages"))
+        XCTAssertNil(session.withdrawRecord)
+        XCTAssertEqual(shown(session.permission)?.state, .withdrawn)
+    }
+
+    /// A read still out when the request leaves never lands afterwards (the
+    /// agreed rule): the gate used the prior value, the action reads for itself.
+    func testAReadStillOutAtDispatchStillCannotLandAfterIt() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        let confirmation = try XCTUnwrap(session.confirmation(.disconnect))
+        model.holdNextConnection = true
+        let refresh = Task { @MainActor in await session.reconcile() }
+        while model.heldConnection == nil { await Task.yield() }
+        model.onSend = {
+            model.connection = try? self.connection("unlinked", cleanup: "complete")
+            model.status = try? self.status(link: "unlinked")
+        }
+        model.disconnectAnswer = .answered(.init(state: .unlinked, proxyCleanup: .complete))
+        await session.disconnect(confirmation)
+        XCTAssertTrue(model.log.contains("disconnect"), "the read was still out: the prior value stands")
+        model.heldConnection?.resume(returning: try connection("linked"))
+        await refresh.value
+        XCTAssertEqual(shown(session.account)?.state, .disconnected, "the late read never lands after dispatch")
+        XCTAssertEqual(shown(session.account)?.outcome, .done)
+    }
+
+    /// Failed-read provenance: a value kept across a failed read stays stale
+    /// while the next read is under way, at the dispatch check as on screen.
+    func testReloadingAFailedReadKeepsItsValueStale() throws {
+        let linked = try connection("linked")
+        let failed = AppManageRead<AppConnectionSnapshot.Connection>.failed(cached: linked)
+        XCTAssertEqual(failed.reloading, .loading(cached: linked, afterFailure: true))
+        XCTAssertEqual(failed.reloading.reloading, .loading(cached: linked, afterFailure: true))
+        XCTAssertEqual(failed.reloading.settled, .failed(cached: linked), "never promoted to current")
+        let fresh = AppManageRead<AppConnectionSnapshot.Connection>.ok(linked, round: 3)
+        XCTAssertEqual(fresh.reloading, .loading(cached: linked))
+        XCTAssertEqual(fresh.reloading.settled, .ok(linked, round: -1), "the agreed pre-read fallback")
+        XCTAssertEqual(AppManageRead<AppConnectionSnapshot.Connection>.loading(cached: nil).settled, .loading(cached: nil))
+    }
+
+    /// End to end: a failed refresh, then a confirmation while the next read is
+    /// out. The kept value is stale, so no Disconnect is offered or sent.
+    func testAConfirmationOverAReloadAfterAFailedReadSendsNothing() async throws {
+        let model = try linkedModel()
+        let session = AppManageSession(port: model.port)
+        await session.reconcile()
+        let confirmation = try XCTUnwrap(session.confirmation(.disconnect))
+        model.connection = nil
+        await session.reconcile()
+        XCTAssertEqual(shown(session.account)?.stale, true)
+        model.holdNextConnection = true
+        let refresh = Task { @MainActor in await session.reconcile() }
+        while model.heldConnection == nil { await Task.yield() }
+        XCTAssertEqual(shown(session.account)?.disconnectOffered, false)
+        model.log.removeAll()
+        await session.disconnect(confirmation)
+        XCTAssertFalse(model.log.contains("disconnect"))
+        XCTAssertFalse(model.log.contains("close pages"))
+        model.heldConnection?.resume(returning: try connection("linked"))
+        await refresh.value
+    }
+
+    // MARK: Slice 5 (plan §4.4): Connect, Reconnect, Agree again
+
+    func testConnectRowsFollowTheReachabilityGateAndNeverDisable() throws {
+        let app = facts(try catalogApp(linkState: "unlinked"))
+        func account(_ connection: AppManageRead<AppConnectionSnapshot.Connection>,
+                     reach: Bool?) -> AppManageAccountView {
+            AppManageMapping.account(facts: app, status: nil, connection: connection, record: nil, busy: false,
+                                     reach: reach)
+        }
+        let never = shown(account(.ok(try connection("never_linked"), round: 1), reach: true))
+        XCTAssertEqual(never?.connect, .init(action: .connect, reachable: true))
+        let ended = shown(account(.ok(try connection("unlinked", cleanup: "complete"), round: 1), reach: true))
+        XCTAssertEqual(ended?.connect, .init(action: .reconnect, reachable: true))
+        let unreachable = shown(account(.ok(try connection("unlinked", cleanup: "complete"), round: 1), reach: false))
+        XCTAssertEqual(unreachable?.connect, .init(action: .reconnect, reachable: false),
+                       "drawn as the \"can't connect from here\" line")
+        XCTAssertNil(shown(account(.ok(try connection("linked"), round: 1), reach: true))?.connect, "never while linked")
+        XCTAssertNil(shown(account(.failed(cached: try connection("never_linked")), reach: true))?.connect,
+                     "never from a stale value")
+        XCTAssertNil(shown(account(.ok(try connection("never_linked"), round: 1), reach: nil))?.connect,
+                     "nothing while the reach is unknown")
+        XCTAssertEqual(account(.failed(cached: nil), reach: true), .cantCheck)
+
+        let botAPI = facts(try catalogApp(linkState: "never_linked", transport: "bot_api"))
+        let botView = shown(AppManageMapping.account(facts: botAPI, status: nil,
+                                                     connection: .ok(try connection("never_linked"), round: 1),
+                                                     record: nil, busy: false, reach: false))
+        XCTAssertEqual(botView?.state, .notConnectedBotAPI, "the own-sign-in note is kept")
+        XCTAssertEqual(botView?.connect?.reachable, false)
+    }
+
+    func testAgreeAgainFollowsTheReachabilityGate() throws {
+        let app = facts(try catalogApp())
+        func permission(_ status: AppManageRead<AppBotSetupStatus>, reach: Bool?) -> AppManagePermissionView {
+            AppManageMapping.permission(facts: app, status: status, record: nil, busy: false, reach: reach)
+        }
+        XCTAssertEqual(shown(permission(.ok(try status(consent: "revoked"), round: 1), reach: true))?.agreeAgainReachable, true)
+        XCTAssertEqual(shown(permission(.ok(try status(consent: "required"), round: 1), reach: true))?.agreeAgainReachable, true)
+        XCTAssertEqual(shown(permission(.ok(try status(version: 2), round: 1), reach: false))?.agreeAgainReachable, false,
+                       "accepted at an older disclosure is not given yet")
+        XCTAssertNil(shown(permission(.ok(try status(), round: 1), reach: true))?.agreeAgainReachable, "never while allowed")
+        XCTAssertNil(shown(permission(.failed(cached: try status(consent: "revoked")), reach: true))?.agreeAgainReachable)
+        XCTAssertNil(shown(permission(.ok(try status(consent: "revoked"), round: 1), reach: nil))?.agreeAgainReachable)
+    }
+
+    /// Plan §4.4, iOS: the side-effect-free form of `prepareAppOnboarding`'s guard.
+    func testTheReachabilityGateMirrorsTheOnboardingGuard() throws {
+        func app(transport: String = "legacy_turn", disclosure: Int = 1, terms: Any? = "https://fixture.example/terms",
+                 bot: Bool = true) throws -> AppDescriptor {
+            var entry: [String: Any] = [
+                "app": "fixture-app", "app_id": "00000000-0000-4000-8000-00000000f001",
+                "app_version_id": "00000000-0000-4000-8000-00000000f0a1",
+                "name": ["en": "Fixture"], "subtitle": NSNull(), "description": NSNull(), "icon": NSNull(),
+                "accent": NSNull(), "affiliation": "third_party", "verified": false, "availability": "available",
+                "roster_default": false, "roster_order": 1, "supported_modes": ["direct"], "has_surface": true,
+                "link": ["mode": "external_account", "state": "unlinked"],
+            ]
+            if let terms { entry["terms_url"] = terms }
+            if bot {
+                entry["bot"] = [
+                    "v": 1, "user_id": "@app-fixture:atumplatform.com", "handle": "fixture_bot",
+                    "display_name": "Fixture",
+                    "avatar": ["url": "https://cdn.atumplatform.com/apps/fixture-bot.png",
+                               "sha256": String(repeating: "b", count: 64)],
+                    "device_generation": 1,
+                    "device": ["device_id": "FIXTURE.1", "ed25519": String(repeating: "A", count: 43),
+                               "curve25519": String(repeating: "B", count: 43)],
+                    "state": "active", "groups": false, "consent": "required", "disclosure_version": disclosure,
+                    "open_route_id": "open", "open_shared_memory": false, "purchase_route_id": "purchase",
+                    "transport_mode": transport,
+                ] as [String: Any]
+            }
+            let body = try JSONSerialization.data(withJSONObject: ["profile": "atum.app-catalog/1", "apps": [entry]])
+            return try NativeAPI.decode(AppCatalogResponse.self, from: body).apps[0]
+        }
+        XCTAssertTrue(AppManageReachability.onboardingReachable(try app()))
+        XCTAssertFalse(AppManageReachability.onboardingReachable(try app(transport: "bot_api")),
+                       "Bot API entry has no setup seam")
+        XCTAssertFalse(AppManageReachability.onboardingReachable(try app(disclosure: 7)),
+                       "a disclosure the phone has no reader for")
+        XCTAssertFalse(AppManageReachability.onboardingReachable(try app(terms: nil)), "no legal URL")
+        XCTAssertFalse(AppManageReachability.onboardingReachable(try app(terms: "http://fixture.example/terms")),
+                       "a malformed legal URL fails closed")
+        XCTAssertFalse(AppManageReachability.onboardingReachable(try app(bot: false)), "no bot")
+        XCTAssertFalse(AppManageReachability.onboardingReachable(try app(), copyTerms: .invalid))
+    }
+
+    /// The session offers the existing flow only while it is reachable, and a
+    /// finished onboarding (Connect or agreeing again) makes an open panel read again.
+    func testTheSessionStartsOnboardingOnlyWhenReachableAndReadsAgainAfterIt() async throws {
+        let model = try Model(app: try catalogApp(linkState: "unlinked"))
+        model.connection = try connection("unlinked", cleanup: "complete")
+        model.status = try status(consent: "revoked", link: "unlinked")
+        var reachable = false
+        var started = 0
+        var revision: UInt64 = 0
+        var port = model.port
+        port.onboardingReachable = { reachable }
+        port.beginOnboarding = { started += 1 }
+        port.onboardingRevision = { revision }
+        let session = AppManageSession(port: port)
+        await session.reconcile()
+        XCTAssertEqual(shown(session.account)?.connect, .init(action: .reconnect, reachable: false))
+        XCTAssertEqual(shown(session.permission)?.agreeAgainReachable, false)
+        XCTAssertFalse(session.beginOnboarding())
+        XCTAssertEqual(started, 0)
+
+        reachable = true
+        XCTAssertEqual(shown(session.account)?.connect, .init(action: .reconnect, reachable: true))
+        XCTAssertTrue(session.beginOnboarding())
+        XCTAssertEqual(started, 1)
+
+        // Onboarding finished (the catalog facts may read the same): the trigger moves.
+        let before = session.trigger
+        revision &+= 1
+        XCTAssertNotEqual(session.trigger, before)
+        model.connection = try connection("linked")
+        model.status = try status()
+        model.log.removeAll()
+        await session.reconcile()
+        XCTAssertTrue(model.log.contains("read connection") && model.log.contains("read status"))
+        XCTAssertEqual(shown(session.account)?.state, .connected)
+        XCTAssertNil(shown(session.account)?.connect)
+        XCTAssertNil(shown(session.permission)?.agreeAgainReachable)
     }
 }

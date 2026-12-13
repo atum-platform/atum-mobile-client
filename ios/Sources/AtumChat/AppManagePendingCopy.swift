@@ -1,7 +1,7 @@
 import Foundation
 
-/// The standard Account and Settings sections' words (account-settings plan
-/// §7, slice 1). The values are the copywriting owner's LOCKED EN and VI
+/// The standard Account, Settings and About sections' words (account-settings
+/// plan §7, slices 1, 2 and 5). The values are the copywriting owner's LOCKED EN and VI
 /// (lane L0, `account-settings-copy-l0.md`, 2026-12-13), verbatim; desktop
 /// adopts the same lock in atum-desktop #360. PENDING-COPY only in where it
 /// lives: until the pinned desktop export carries `manageCopy`, the phone reads
@@ -72,6 +72,24 @@ public enum AppManagePendingCopy {
         case withdrawDone = "settings.consent.withdraw.done"                      // manage.permission.withdrawn.neutral
         case withdrawUnknown = "settings.consent.withdraw.unknown"
         case withdrawNotDone = "settings.consent.withdraw.notDone"
+        // Slice 2: the About section.
+        case sectionAbout                                                         // appManage.section.about
+        case aboutRow = "about.row"                                               // appManage.about.row
+        case aboutTitle = "about.title"                                           // appManage.about.title
+        case aboutDeveloper = "about.developer"                                   // appManage.about.developer
+        case aboutWebsite = "about.website"                                       // appManage.about.website
+        case aboutPrivacy = "about.privacy"                                       // appManage.about.privacy
+        case aboutTerms = "about.terms"                                           // appManage.about.terms
+        case aboutSupport = "about.support"                                       // appManage.about.support
+        case aboutOpensInBrowser = "about.opensInBrowser"                         // appManage.about.opensInBrowser
+        // Slice 5: Connect, Reconnect and Agree again where the flow is reachable.
+        // (`appManage.account.connectInChat` is desktop's hand-off to the chat's
+        // setup card; the phone opens its onboarding sheet directly.)
+        case connect = "account.connect"                                          // appManage.account.connect
+        case reconnect = "account.reconnect"                                      // appManage.account.reconnect
+        case connectUnavailable = "account.connectUnavailable"                    // appManage.account.connectUnavailable
+        case agreeAgain = "settings.consent.agreeAgain"                           // appManage.settings.consent.agreeAgain
+        case agreeUnavailable = "settings.consent.agreeUnavailable"               // .consent.agreeUnavailable
 
         /// The export key the pin will carry.
         public var exportKey: String { AppManagePendingCopy.exportPrefix + rawValue }
@@ -141,6 +159,20 @@ public enum AppManagePendingCopy {
             .withdrawDone: "Atum withdrew {0}’s chat permission.",
             .withdrawUnknown: "Atum couldn’t confirm the withdrawal. Check again to see where it stands.",
             .withdrawNotDone: "Atum couldn’t confirm the withdrawal, and the permission still shows as allowed. You can try again.",
+            .sectionAbout: "About",
+            .aboutRow: "About {0}",
+            .aboutTitle: "About",
+            .aboutDeveloper: "Developer",
+            .aboutWebsite: "Website",
+            .aboutPrivacy: "Privacy policy",
+            .aboutTerms: "Terms",
+            .aboutSupport: "Support",
+            .aboutOpensInBrowser: "Opens in browser",
+            .connect: "Connect",
+            .reconnect: "Reconnect",
+            .connectUnavailable: "You can’t connect {0} from here right now.",
+            .agreeAgain: "Agree again",
+            .agreeUnavailable: "You can’t allow {0}’s chat permission from here right now.",
         ],
         "vi": [
             .sectionAccount: "Tài khoản",
@@ -197,6 +229,20 @@ public enum AppManagePendingCopy {
             .withdrawDone: "Atum đã rút lại quyền trò chuyện của {0}.",
             .withdrawUnknown: "Atum chưa xác nhận được việc rút lại quyền. Hãy kiểm tra lại để xem tình trạng hiện tại.",
             .withdrawNotDone: "Atum chưa xác nhận được việc rút lại quyền, và quyền này vẫn hiện là đã cho phép. Bạn có thể thử lại.",
+            .sectionAbout: "Giới thiệu",
+            .aboutRow: "Giới thiệu về {0}",
+            .aboutTitle: "Giới thiệu",
+            .aboutDeveloper: "Nhà phát triển",
+            .aboutWebsite: "Trang web",
+            .aboutPrivacy: "Chính sách quyền riêng tư",
+            .aboutTerms: "Điều khoản",
+            .aboutSupport: "Hỗ trợ",
+            .aboutOpensInBrowser: "Mở trong trình duyệt",
+            .connect: "Kết nối",
+            .reconnect: "Kết nối lại",
+            .connectUnavailable: "Hiện không thể kết nối {0} từ đây.",
+            .agreeAgain: "Đồng ý lại",
+            .agreeUnavailable: "Hiện không thể cho phép quyền trò chuyện của {0} từ đây.",
         ],
     ]
 
