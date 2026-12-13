@@ -86,7 +86,9 @@ struct CompanyChannelMembersCapsule: View {
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
-    private var active: [CompanyMemberRow] { company.members.filter { $0.state == nil } }
+    private var active: [CompanyMemberRow] {
+        company.members.filter { CompanyMemberRosterPolicy.isActive($0.memberState) }
+    }
     private var count: Int { company.memberCount ?? active.count }
 
     var body: some View {
