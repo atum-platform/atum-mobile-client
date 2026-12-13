@@ -91,6 +91,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
     @Published public private(set) var state: State = .idle
     @Published public private(set) var bookRevision: Int?
     @Published public private(set) var contacts: [PersonalContact] = []
+    @Published public private(set) var hasCompleteSnapshot: Bool = false
     @Published public private(set) var isStale: Bool = false
     @Published public private(set) var lastError: PersonalContactsFailure?
 
@@ -163,7 +164,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
             return
         }
         let epoch = generation
-        if bookRevision == nil {
+        if !hasCompleteSnapshot {
             isStale = false
             lastError = nil
             setState(.loading)
@@ -189,7 +190,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
                 let failure = PersonalContactsFailure(error)
                 if failure == .notFound {
                     self.clearCache(nextState: .unavailable, error: nil)
-                } else if let existingRevision = self.bookRevision {
+                } else if self.hasCompleteSnapshot, let existingRevision = self.bookRevision {
                     self.isStale = true
                     self.lastError = failure
                     self.setState(.loaded(bookRevision: existingRevision, contacts: self.contacts))
@@ -211,7 +212,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         do {
             let response = try await currentAPI.readPersonalContact(contactId: contactId)
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
-            upsert(response.contact, bookRevision: response.bookRevision, stale: false)
+            adoptSingleContact(response.contact, bookRevision: response.bookRevision, expectedDelta: 0)
             return response.contact
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
@@ -251,7 +252,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         do {
             let response = try await currentAPI.savePersonalContact(request)
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
-            upsert(response.contact, bookRevision: response.bookRevision, stale: false)
+            adoptSingleContact(response.contact, bookRevision: response.bookRevision, expectedDelta: 1)
             return response.contact
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
@@ -298,7 +299,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         do {
             let response = try await currentAPI.updatePersonalContact(contactId: contactId, request)
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
-            upsert(response.contact, bookRevision: response.bookRevision, stale: false)
+            adoptSingleContact(response.contact, bookRevision: response.bookRevision, expectedDelta: 1)
             return response.contact
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
@@ -336,11 +337,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         do {
             let response = try await currentAPI.removePersonalContact(contactId: contactId, request)
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
-            evict(contactId: response.contactId)
-            bookRevision = response.bookRevision
-            isStale = false
-            lastError = nil
-            setState(.loaded(bookRevision: response.bookRevision, contacts: contacts))
+            adoptRemoval(contactId: response.contactId, bookRevision: response.bookRevision)
             return response
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
@@ -365,32 +362,88 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         contacts = response.contacts
         rebuildIndices()
         bookRevision = response.bookRevision
+        hasCompleteSnapshot = true
         isStale = false
         lastError = nil
         setState(.loaded(bookRevision: response.bookRevision, contacts: contacts))
     }
 
-    private func upsert(_ contact: PersonalContact, bookRevision nextBookRevision: Int, stale: Bool) {
+    /// Adopts a single-contact authoritative response (item read, save, or update) while
+    /// preserving monotonic `bookRevision` ordering and snapshot completeness:
+    /// - Responses strictly older than our current `bookRevision` (or older than our cached
+    ///   per-contact `revision`) are discarded so late responses can never resurrect deleted
+    ///   contacts or rewind the book.
+    /// - A single-contact response never fabricates a complete `.loaded` snapshot when
+    ///   `hasCompleteSnapshot == false`, and marks the book stale whenever a revision gap
+    ///   indicates intervening changes (`nextBookRevision != previous + expectedDelta`).
+    private func adoptSingleContact(_ contact: PersonalContact,
+                                    bookRevision nextBookRevision: Int,
+                                    expectedDelta: Int,
+                                    forceStale: Bool = false) {
+        if let existingRevision = bookRevision {
+            if nextBookRevision < existingRevision {
+                return
+            }
+            if expectedDelta > 0, nextBookRevision == existingRevision, hasCompleteSnapshot, !isStale {
+                return
+            }
+        }
+        if let existingContact = contactsByID[contact.contactId], contact.revision < existingContact.revision {
+            return
+        }
+        let contiguous = !forceStale && hasCompleteSnapshot && !isStale
+            && bookRevision.map { nextBookRevision == $0 + expectedDelta } == true
+        let nextStale = !contiguous
+
         let subjectKey = contact.subject.matrixUser.rawValue
         // If the same subject previously existed under a different contactId (hard-delete + re-save), evict it.
         if let existingForSubject = contactIDBySubject[subjectKey], existingForSubject != contact.contactId {
             evict(contactId: existingForSubject)
         }
-        if let index = contacts.firstIndex(where: { $0.contactId == contact.contactId }) {
-            let previousSubject = contacts[index].subject.matrixUser.rawValue
+        if hasCompleteSnapshot {
+            if let index = contacts.firstIndex(where: { $0.contactId == contact.contactId }) {
+                let previousSubject = contacts[index].subject.matrixUser.rawValue
+                if previousSubject != subjectKey {
+                    contactIDBySubject.removeValue(forKey: previousSubject)
+                }
+                contacts[index] = contact
+            } else {
+                contacts.append(contact)
+            }
+        } else if let previous = contactsByID[contact.contactId] {
+            let previousSubject = previous.subject.matrixUser.rawValue
             if previousSubject != subjectKey {
                 contactIDBySubject.removeValue(forKey: previousSubject)
             }
-            contacts[index] = contact
-        } else {
-            contacts.append(contact)
         }
         contactsByID[contact.contactId] = contact
         contactIDBySubject[subjectKey] = contact.contactId
         bookRevision = nextBookRevision
-        isStale = stale
-        if !stale { lastError = nil }
-        setState(.loaded(bookRevision: nextBookRevision, contacts: contacts))
+        isStale = nextStale
+        if !forceStale { lastError = nil }
+        if hasCompleteSnapshot {
+            setState(.loaded(bookRevision: nextBookRevision, contacts: contacts))
+        }
+    }
+
+    private func adoptRemoval(contactId: NativeID, bookRevision nextBookRevision: Int) {
+        if let existingRevision = bookRevision {
+            if nextBookRevision < existingRevision {
+                return
+            }
+            if nextBookRevision == existingRevision, hasCompleteSnapshot, !isStale {
+                return
+            }
+        }
+        let contiguous = hasCompleteSnapshot && !isStale
+            && bookRevision.map { nextBookRevision == $0 + 1 } == true
+        evict(contactId: contactId)
+        bookRevision = nextBookRevision
+        isStale = !contiguous
+        lastError = nil
+        if hasCompleteSnapshot {
+            setState(.loaded(bookRevision: nextBookRevision, contacts: contacts))
+        }
     }
 
     private func evict(contactId: NativeID) {
@@ -412,9 +465,22 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
     private func applyConflict(_ conflict: PersonalContactsConflict,
                                subjectMatrixUser: String?,
                                contactId: NativeID?) {
-        let bookMoved = conflict.scope == .book
+        if let existingRevision = bookRevision, conflict.bookRevision < existingRevision {
+            return
+        }
         if let current = conflict.current {
-            upsert(current, bookRevision: conflict.bookRevision, stale: bookMoved)
+            let expectedDelta: Int
+            if conflict.scope == .contact,
+               let prevContactRev = contactsByID[current.contactId]?.revision,
+               current.revision >= prevContactRev {
+                expectedDelta = current.revision - prevContactRev
+            } else {
+                expectedDelta = 0
+            }
+            adoptSingleContact(current,
+                               bookRevision: conflict.bookRevision,
+                               expectedDelta: expectedDelta,
+                               forceStale: conflict.scope == .book)
         } else if conflict.scope == .book {
             if let subjectMatrixUser {
                 evict(subjectMatrixUser: subjectMatrixUser)
@@ -424,13 +490,22 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
             }
             bookRevision = conflict.bookRevision
             isStale = true
-            setState(.loaded(bookRevision: conflict.bookRevision, contacts: contacts))
+            if hasCompleteSnapshot {
+                setState(.loaded(bookRevision: conflict.bookRevision, contacts: contacts))
+            }
         }
     }
 
     private func adoptBookRevisionOnly(_ nextBookRevision: Int) {
+        if let existingRevision = bookRevision, nextBookRevision < existingRevision {
+            return
+        }
+        let unchanged = hasCompleteSnapshot && !isStale && bookRevision == nextBookRevision
         bookRevision = nextBookRevision
-        setState(.loaded(bookRevision: nextBookRevision, contacts: contacts))
+        isStale = !unchanged
+        if hasCompleteSnapshot {
+            setState(.loaded(bookRevision: nextBookRevision, contacts: contacts))
+        }
     }
 
     private func rebuildIndices() {
@@ -447,6 +522,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         contactsByID = [:]
         contactIDBySubject = [:]
         bookRevision = nil
+        hasCompleteSnapshot = false
         isStale = false
         lastError = error
         setState(nextState)

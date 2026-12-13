@@ -13,7 +13,7 @@ public enum PersonalContactsContract {
     public static let writesPerHour = 120
     public static let createsPerHour = 60
     public static let maximumRequestBodyBytes = 16_384
-    public static let maximumResponseBodyBytes = 2_500_000
+    public static let maximumResponseBodyBytes = 3_500_000
 
     static let clientForbiddenFields: Set<String> = [
         "accessToken", "access_token", "refreshToken", "refresh_token", "idToken", "id_token",

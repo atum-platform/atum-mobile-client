@@ -807,6 +807,147 @@ final class PersonalContactsTests: XCTestCase {
         XCTAssertNil(store.contact(forSubject: "@binh:chat.example"))
         XCTAssertEqual(store.state, .loaded(bookRevision: 5, contacts: []))
     }
+
+    @MainActor
+    func testLatePatchConflictAndReadCannotResurrectDeletedContactOrRewindBookRevision() async throws {
+        let contactA = try makeContact(id: "0b6f1a20-0000-4000-8000-000000000010",
+                                       matrixUser: "@alice:chat.example",
+                                       alias: "Alice",
+                                       revision: 1)
+        let contactAV2 = try makeContact(id: "0b6f1a20-0000-4000-8000-000000000010",
+                                         matrixUser: "@alice:chat.example",
+                                         alias: "Alice Updated",
+                                         revision: 2,
+                                         updatedAt: "2026-12-13T02:15:00Z")
+
+        let api = MockPersonalContactsAPI()
+        api.onList = { try PersonalContactsListResponse(bookRevision: 10, contacts: [contactA]) }
+
+        let store = PersonalContactsStore()
+        store.bind(owner: "@an:chat.example", api: api)
+        await store.refresh()
+        XCTAssertEqual(store.bookRevision, 10)
+        XCTAssertTrue(store.hasCompleteSnapshot)
+        XCTAssertFalse(store.isStale)
+
+        // Start a PATCH on contact A that suspends at rev 11 while another device deletes A at rev 12.
+        var releasePatch: CheckedContinuation<PersonalContactUpdateResponse, any Error>?
+        api.onUpdate = { _, _ in
+            try await withCheckedThrowingContinuation { releasePatch = $0 }
+        }
+        let patchTask = Task {
+            try await store.update(contactId: contactA.contactId, alias: .set("Alice Updated"))
+        }
+        while releasePatch == nil { await Task.yield() }
+
+        // Meanwhile refresh observes rev 12 where A was deleted.
+        api.onList = { try PersonalContactsListResponse(bookRevision: 12, contacts: []) }
+        await store.refresh()
+        XCTAssertEqual(store.bookRevision, 12)
+        XCTAssertTrue(store.contacts.isEmpty)
+        XCTAssertNil(store.contact(id: contactA.contactId))
+
+        // Late PATCH response at bookRevision 11 arrives -> MUST NOT resurrect A or rewind bookRevision!
+        releasePatch?.resume(returning: try PersonalContactUpdateResponse(bookRevision: 11, contact: contactAV2))
+        _ = try await patchTask.value
+        XCTAssertEqual(store.bookRevision, 12)
+        XCTAssertTrue(store.contacts.isEmpty)
+        XCTAssertNil(store.contact(id: contactA.contactId))
+        XCTAssertNil(store.contact(forSubject: "@alice:chat.example"))
+        XCTAssertEqual(store.state, .loaded(bookRevision: 12, contacts: []))
+
+        // Late 409 conflict at rev 11 and late item read at rev 11 also must not resurrect or rewind.
+        api.onUpdate = { _, _ in
+            throw PersonalContactsWireError.conflict(
+                try PersonalContactsConflict(scope: .contact, current: contactAV2, bookRevision: 11)
+            )
+        }
+        do {
+            _ = try await store.update(contactId: contactA.contactId, expectedRevision: 1, alias: .set("Again"))
+            XCTFail("Expected conflict")
+        } catch PersonalContactsFailure.conflict {}
+        XCTAssertEqual(store.bookRevision, 12)
+        XCTAssertTrue(store.contacts.isEmpty)
+        XCTAssertNil(store.contact(id: contactA.contactId))
+
+        api.onRead = { _ in try PersonalContactReadResponse(bookRevision: 11, contact: contactAV2) }
+        _ = try await store.read(contactId: contactA.contactId)
+        XCTAssertEqual(store.bookRevision, 12)
+        XCTAssertTrue(store.contacts.isEmpty)
+        XCTAssertNil(store.contact(id: contactA.contactId))
+
+        // Late limit_reached at rev 11 must not rewind bookRevision either.
+        api.onSave = { _ in
+            throw PersonalContactsWireError.limitReached(
+                try PersonalContactsLimitReached(bookRevision: 11)
+            )
+        }
+        do {
+            _ = try await store.save(subjectMatrixUser: NativeMatrixUser("@bob:chat.example"), alias: "Bob")
+            XCTFail("Expected limitReached")
+        } catch PersonalContactsFailure.limitReached {}
+        XCTAssertEqual(store.bookRevision, 12)
+    }
+
+    @MainActor
+    func testSingleItemResponsesKeepRevisionGapsStaleAndNeverFabricateLoadedBookOnEmptyCache() async throws {
+        let contactA = try makeContact(id: "0b6f1a20-0000-4000-8000-000000000020",
+                                       matrixUser: "@alice:chat.example",
+                                       alias: "Alice",
+                                       revision: 1)
+        let contactAV2 = try makeContact(id: "0b6f1a20-0000-4000-8000-000000000020",
+                                         matrixUser: "@alice:chat.example",
+                                         alias: "Alice v2",
+                                         revision: 2,
+                                         updatedAt: "2026-12-13T02:20:00Z")
+        let contactB = try makeContact(id: "0b6f1a20-0000-4000-8000-000000000021",
+                                       matrixUser: "@bob:chat.example",
+                                       alias: "Bob",
+                                       revision: 1)
+
+        // 1. Item read on an empty cache caches lookup by ID/subject, marks stale, and does NOT publish .loaded.
+        let coldAPI = MockPersonalContactsAPI()
+        coldAPI.onRead = { _ in try PersonalContactReadResponse(bookRevision: 10, contact: contactA) }
+        let coldStore = PersonalContactsStore()
+        coldStore.bind(owner: "@an:chat.example", api: coldAPI)
+
+        let readA = try await coldStore.read(contactId: contactA.contactId)
+        XCTAssertEqual(readA, contactA)
+        XCTAssertFalse(coldStore.hasCompleteSnapshot)
+        XCTAssertTrue(coldStore.isStale)
+        XCTAssertEqual(coldStore.state, .idle)
+        XCTAssertTrue(coldStore.contacts.isEmpty)
+        XCTAssertEqual(coldStore.contact(id: contactA.contactId), contactA)
+        XCTAssertEqual(coldStore.bookRevision, 10)
+
+        // Refreshing reconciles the complete snapshot at rev 10 and clears staleness.
+        coldAPI.onList = { try PersonalContactsListResponse(bookRevision: 10, contacts: [contactA, contactB]) }
+        await coldStore.refresh()
+        XCTAssertTrue(coldStore.hasCompleteSnapshot)
+        XCTAssertFalse(coldStore.isStale)
+        XCTAssertEqual(coldStore.state, .loaded(bookRevision: 10, contacts: [contactA, contactB]))
+
+        // 2. Revision gap (10 -> 12: another device deleted B at 11, phone edits A at 12):
+        //    updates A and advances bookRevision to 12, but keeps isStale = true until refresh reconciles!
+        coldAPI.onUpdate = { _, _ in try PersonalContactUpdateResponse(bookRevision: 12, contact: contactAV2) }
+        _ = try await coldStore.update(contactId: contactA.contactId, alias: .set("Alice v2"))
+        XCTAssertEqual(coldStore.bookRevision, 12)
+        XCTAssertEqual(coldStore.contact(id: contactA.contactId), contactAV2)
+        XCTAssertTrue(coldStore.isStale, "Revision gap 10 -> 12 must remain stale until a list refresh reconciles")
+
+        // List refresh at rev 12 reconciles the deletion of B and clears staleness.
+        coldAPI.onList = { try PersonalContactsListResponse(bookRevision: 12, contacts: [contactAV2]) }
+        await coldStore.refresh()
+        XCTAssertFalse(coldStore.isStale)
+        XCTAssertEqual(coldStore.contacts, [contactAV2])
+        XCTAssertNil(coldStore.contact(id: contactB.contactId))
+        XCTAssertEqual(coldStore.state, .loaded(bookRevision: 12, contacts: [contactAV2]))
+    }
+
+    func testResponseBodyCeilingAcceptsMax500ContactUTF8Book() {
+        // 500 contacts × (~5,100 bytes max UTF-8 payload each) ≈ 2.55 MB must fit below the response ceiling.
+        XCTAssertGreaterThanOrEqual(PersonalContactsContract.maximumResponseBodyBytes, 3_000_000)
+    }
 }
 
 // MARK: - Test Doubles
