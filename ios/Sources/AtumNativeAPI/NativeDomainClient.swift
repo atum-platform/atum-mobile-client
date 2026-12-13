@@ -1100,8 +1100,12 @@ public struct AgentsRead: Sendable {
 
     private func aliasChange<T: Encodable>(_ input: T, url: URL,
                                            isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
+        // Sorted keys: the same request always encodes to the same bytes, so a
+        // resend with the same `requestId` is a byte-identical replay.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         let body: Data
-        do { body = try JSONEncoder().encode(input) }
+        do { body = try encoder.encode(input) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         return try await request(AgentAliasAssignment.self, url: url, method: "POST", body: body,
                                  acceptsAssistantNameRefusal: false,
