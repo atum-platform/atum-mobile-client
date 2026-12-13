@@ -909,3 +909,127 @@ final class AppContentStartParamScopeTests: XCTestCase {
         XCTAssertNil(scope.target(for: URL(string: "http://app.example.test/launch")!))
     }
 }
+
+final class AppContentRouteHistoryTests: XCTestCase {
+    func testBackPrefersWebThenRelaunchesOnlyCommittedRoutesInTheSameBinding() {
+        let a = AppContentContainerAuthority(accountKey: "a", accountGeneration: 1,
+                                             appID: "app", bindingKey: "one")
+        let b = AppContentContainerAuthority(accountKey: "a", accountGeneration: 2,
+                                             appID: "app", bindingKey: "one")
+        var history = AppContentRouteHistory()
+        history.committed("reports-reader", authority: a)
+        history.committed("chat", authority: a)
+        history.committed("chat", authority: a)
+        XCTAssertEqual(history.back(webCanGoBack: true, current: "chat", authority: a), .web)
+        XCTAssertNil(history.back(webCanGoBack: false, current: "uncommitted", authority: a))
+        XCTAssertNil(history.back(webCanGoBack: false, current: "chat", authority: nil))
+        XCTAssertNil(history.back(webCanGoBack: false, current: "chat", authority: b))
+        XCTAssertEqual(history.back(webCanGoBack: false, current: "chat", authority: a),
+                       .relaunch("reports-reader"))
+        history.leaveCurrentRoute()
+        history.committed("reports-reader", authority: a)
+        XCTAssertNil(history.back(webCanGoBack: false, current: "reports-reader", authority: a))
+        history.committed("chat", authority: b)
+        XCTAssertNil(history.back(webCanGoBack: false, current: "chat", authority: b))
+        XCTAssertEqual(history.back(webCanGoBack: true, current: nil, authority: nil), .web)
+    }
+
+    func testSignedRouteBackSelectsColdCreateSoInPageBackFromDetailSucceeds() {
+        let authority = AppContentContainerAuthority(
+            accountKey: "acct-key", accountGeneration: 3, appID: "app-id", bindingKey: "v1|linked")
+        let reportsLaunch = URL(string: "https://app.example.test/atum/launch/panel?code=reports-1")!
+        let chatLaunch = URL(string: "https://app.example.test/atum/launch/panel?code=chat-2")!
+        let reportsReturnLaunch = URL(string: "https://app.example.test/atum/launch/panel?code=reports-3")!
+        let reportsURL = URL(string: "https://app.example.test/reports")!
+        let chatURL = URL(string: "https://app.example.test/chat")!
+        let reportDetailURL = URL(string: "https://app.example.test/reports/42")!
+        let origin = AppContentBrowserPolicy(initialURL: reportsLaunch).allowedOrigin!
+
+        var container = AppContentContainerState()
+        var load = AppContentLoadState.minting()
+        var floor = AppContentHistoryFloor<Int>()
+        var routes = AppContentRouteHistory()
+
+        // 1. Open Reports (cold create, container generation 1).
+        container.beginColdIntent()
+        let openIntent = load.beginMint()
+        XCTAssertEqual(container.admit(authority: authority, requestedAuthority: authority, origin: origin),
+                       .coldCreate(teardown: nil))
+        XCTAssertEqual(container.mount(AppContentContainerIdentity(authority: authority, allowedOrigin: origin)), 1)
+        XCTAssertTrue(load.mintFinished(generation: openIntent, launched: true))
+        floor.noteCommitted(item: 1, url: reportsLaunch, launchURL: reportsLaunch)
+        floor.noteCommitted(item: 2, url: reportsURL, launchURL: reportsLaunch)
+        container.noteCommit()
+        load.committed(url: reportsURL, generation: openIntent)
+        routes.committed("reports", authority: authority)
+
+        // 2. Switch to Chat via `⋯` (reuses container 1; Reports moves below the history floor).
+        XCTAssertTrue(AppContentContainerState.canReuse(
+            identity: container.identity, authority: authority, phase: load.phase,
+            isHeld: false, isDismissing: false, hasLiveView: true))
+        floor.raise(above: [1, 2])
+        container.beginReuseIntent()
+        let chatIntent = load.beginMint()
+        XCTAssertEqual(container.admit(authority: authority, requestedAuthority: authority, origin: origin), .reuse)
+        XCTAssertTrue(load.mintFinished(generation: chatIntent, launched: true))
+        floor.noteCommitted(item: 3, url: chatLaunch, launchURL: chatLaunch)
+        floor.noteCommitted(item: 4, url: chatURL, launchURL: chatLaunch)
+        container.noteCommit()
+        load.committed(url: chatURL, generation: chatIntent)
+        routes.committed("chat", authority: authority)
+
+        // WebKit Back is blocked by the floor; native Back resolves to a signed route return.
+        let canGoBackInChat = floor.allowsBack(webKitCanGoBack: true, backItem: 3)
+        XCTAssertFalse(canGoBackInChat)
+        XCTAssertEqual(routes.back(webCanGoBack: canGoBackInChat, current: "chat", authority: authority),
+                       .relaunch("reports"))
+
+        // If container 1 were reused for the return, the older Reports URL below
+        // the floor would make in-page Back from a detail page fail closed.
+        let reusedDuplicateHistory: [(item: Int, url: URL?)] = [
+            (1, reportsLaunch), (2, reportsURL), (3, chatLaunch), (4, chatURL), (5, reportsURL),
+        ]
+        XCTAssertFalse(floor.admitsBackForward(targetURL: reportsURL, history: reusedDuplicateHistory))
+
+        // 3. Signed route-level Back to Reports must select cold-create, even
+        // when authority, origin, phase and live view all still match.
+        routes.leaveCurrentRoute()
+        XCTAssertFalse(AppContentContainerState.canReuse(
+            identity: container.identity, authority: authority, phase: load.phase,
+            isHeld: false, isDismissing: false, hasLiveView: true, isRouteReturn: true))
+        XCTAssertTrue(container.teardown())
+        floor.reset()
+        container.beginColdIntent()
+        let returnIntent = load.beginMint()
+
+        // Authority and origin checks stay intact on the cold-create return path.
+        let revoked = AppContentContainerAuthority(
+            accountKey: "acct-key", accountGeneration: 4, appID: "app-id", bindingKey: "v1|linked")
+        XCTAssertEqual(container.admit(authority: revoked, requestedAuthority: authority, origin: origin),
+                       .reject(teardown: .revoked))
+        XCTAssertEqual(container.admit(authority: authority, requestedAuthority: authority, origin: nil), .hold)
+        XCTAssertEqual(container.admit(authority: authority, requestedAuthority: authority, origin: origin),
+                       .coldCreate(teardown: nil))
+
+        XCTAssertEqual(container.mount(AppContentContainerIdentity(authority: authority, allowedOrigin: origin)), 2)
+        XCTAssertTrue(load.mintFinished(generation: returnIntent, launched: true))
+        floor.noteCommitted(item: 10, url: reportsReturnLaunch, launchURL: reportsReturnLaunch)
+        floor.noteCommitted(item: 11, url: reportsURL, launchURL: reportsReturnLaunch)
+        container.noteCommit()
+        load.committed(url: reportsURL, generation: returnIntent)
+        routes.committed("reports", authority: authority)
+        XCTAssertFalse(floor.allowsBack(webKitCanGoBack: true, backItem: 10),
+                       "cold container still blocks Back onto its one-time launch URL")
+        XCTAssertNil(routes.back(webCanGoBack: false, current: "reports", authority: authority))
+
+        // 4. Open a report detail inside Reports, then tap in-page Back.
+        let freshHistory: [(item: Int, url: URL?)] = [(10, reportsReturnLaunch), (11, reportsURL)]
+        let canGoBackFromDetail = floor.allowsBack(webKitCanGoBack: true, backItem: 11)
+        XCTAssertTrue(canGoBackFromDetail)
+        XCTAssertEqual(routes.back(webCanGoBack: canGoBackFromDetail, current: "reports", authority: authority), .web)
+        XCTAssertTrue(floor.admitsBackForward(targetURL: reportsURL, history: freshHistory))
+        XCTAssertFalse(floor.admitsBackForward(targetURL: reportsReturnLaunch, history: freshHistory))
+        XCTAssertFalse(floor.hasCrossed(currentItem: 11))
+        XCTAssertNotEqual(reportDetailURL, reportsURL)
+    }
+}

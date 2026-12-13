@@ -173,8 +173,17 @@ extension LookPack: Encodable {
         try c.put(accent, "accent")
         try c.put(chat, "chat")
         try c.put(panel, "panel")
+        try c.put(panelAppearance, "panel_appearance")
         try c.put(startCardBand.map { ["band": $0] }, "start_card")
         try c.put(derived.mapKeysToAppearanceNames(), "derived")
+    }
+}
+
+extension LookPanelAppearance: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.put(defaultMode?.rawValue, "default")
+        try c.put(routes.mapValues(\.rawValue), "routes")
     }
 }
 

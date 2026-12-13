@@ -1,0 +1,26 @@
+{
+  "profile": "atum.look-pack/1",
+  "pack_id": "13800000-0000-4000-8000-000000000030",
+  "version": 3,
+  "publisher": {
+    "kind": "app",
+    "app_id": "13800000-0000-4000-8000-000000000010"
+  },
+  "name": {
+    "en": "River"
+  },
+  "accent": null,
+  "chat": null,
+  "panel": {
+    "background": null,
+    "page_base": {
+      "light": "#FFFFFF",
+      "dark": null
+    },
+    "derived": {}
+  },
+  "start_card": null,
+  "regions": {},
+  "derived": {},
+  "digest": "0050019679f8f29f76f7f12f3e7a148a28edfe3c384b10f1ad968401c4d12fc1"
+}

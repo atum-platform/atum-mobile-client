@@ -23,6 +23,12 @@ BARE_PRESENTATION = re.compile(r"\.(sheet|fullScreenCover)\(\s*(isPresented|item
 HARD_EDGE = re.compile(r"scrollEdgeEffectStyle\(\s*\.(hard|automatic)\b|EdgeEffect\.style\s*=\s*\.(hard|automatic)\b")
 OPAQUE_BAR = re.compile(r"configureWithOpaqueBackground|UINavigationBarAppearance|toolbarBackground\(\s*\.visible")
 UIKIT_SCROLL = re.compile(r"\b(UIScrollView|PDFView|UITableView|UICollectionView)\(\)")
+# spec/look-pack/v1.3 Rendering 4: on an app page whose declared controls tone
+# reads against its page base, Atum's bar must stand on an opaque Atum surface.
+# Only that conflict case (`backsControls`) shows the native toolbar background.
+OPAQUE_BAR_ALLOWED = {
+    ("ios/App/Chat/Views/SafariView.swift", ".toolbarBackground(.visible, for: .navigationBar)"),
+}
 
 
 def code_lines(path):
@@ -63,9 +69,19 @@ class ScrollEdgeSeamTests(unittest.TestCase):
         found = []
         for path in app_sources():
             for number, code in code_lines(path):
+                relative = str(path.relative_to(ROOT))
+                if OPAQUE_BAR.search(code) and (relative, code.strip()) in OPAQUE_BAR_ALLOWED:
+                    continue
                 if HARD_EDGE.search(code) or OPAQUE_BAR.search(code):
-                    found.append(f"{path.relative_to(ROOT)}:{number}: {code.strip()}")
+                    found.append(f"{relative}:{number}: {code.strip()}")
         self.assertEqual(found, [], "a hard scroll edge or an opaque bar is the ledge")
+
+    def test_allowed_opaque_bar_is_only_the_v13_conflict_backing(self):
+        for relative, line in OPAQUE_BAR_ALLOWED:
+            text = (ROOT / relative).read_text()
+            self.assertEqual(text.count(line), 1, relative)
+            before = text[:text.index(line)].splitlines()[-4:]
+            self.assertTrue(any("if backsControls {" in row for row in before), relative)
 
     def test_uikit_scroll_views_set_the_soft_edge(self):
         missing = []
