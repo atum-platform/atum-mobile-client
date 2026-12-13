@@ -91,6 +91,13 @@ container reuse. The old `openAppRoute` → full-screen `appContentPage` path is
 the opening route's launches (first and Retry) only (`AppContentStartParamScope`).
 See [the session log](../session-log/2026-12-10-app-page-unified-launch.md).
 
+## Account and Settings (slice 1, 13 Dec)
+
+Below the pages, the panel now draws Atum's standard Account and
+Settings › Permissions sections for every app. The rows come from declared
+catalog facts and live reads, with no per-app code. See
+[the slice 1 note](app-manage-slice1-ios.md).
+
 ## Remaining differences (desktop ↔ phone)
 
 1. **Commerce pages stay closed.** Owner decision (11 Nov): every declared page

@@ -467,6 +467,7 @@ struct ScriptedChatHost: View {
                                     ? Self.scriptedTurnStop : nil,
                                 sharedCollections: ScriptedSharedCollectionsScope.opener(),
                                 appPanel: ScriptedAppPanel.actions(isAppChat: script.context.kind == .appBot),
+                                appManage: ScriptedAppPanel.manageActions(isAppChat: script.context.kind == .appBot),
                                 agentDesk: ScriptedAgentDesk.actions(scenario: script.name),
                                 // HC-7: Rename names a group for everyone (the
                                 // scripted admin may), a person chat privately.

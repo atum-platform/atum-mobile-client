@@ -37,6 +37,10 @@ public enum ChatPanelPolicy {
         case pinnedMessages
         /// The chat's background picker (W4-AH2, desktop `look/look-picker.tsx`).
         case background
+        /// An app chat's Atum connection screen (account-settings plan slice 1).
+        case appAccount
+        /// An app chat's Permissions screen: the chat permission (slice 1).
+        case appPermissions
     }
 
     public enum SharedSection: String, Hashable, Sendable, CaseIterable {

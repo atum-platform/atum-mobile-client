@@ -316,6 +316,12 @@ final class LiveAppModel {
     @ObservationIgnored private var roomLookWrites = [String: UUID]()
     @ObservationIgnored private let lookAssets = LookAssetStore()
     @ObservationIgnored private var appCatalogRefresh = AppCatalogRefresh()
+    /// Bumped each time a catalog read is published, so an app panel's
+    /// post-mutation refresh knows a catalog begun after its action landed.
+    @ObservationIgnored private var appCatalogPublishSerial: UInt64 = 0
+    /// Account-settings slice 1: the account's Disconnect/Withdraw facts and
+    /// the per-app page closure (observable: `appContentAuthority` reads it).
+    @ObservationIgnored private let appManageMemory = AppManageMemory()
     private struct AppOnboardingAttempt {
         let id: UUID
         let app: AppDescriptor
@@ -5270,9 +5276,10 @@ final class LiveAppModel {
                       let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else {
                     return .unavailable(retry: false)
                 }
-                return AppPanelPagesPolicy.state(app: app,
-                                                 workspace: self.appWorkspaceReads.workspace(for: app),
-                                                 readFailed: failed)
+                let state = AppPanelPagesPolicy.state(app: app,
+                                                      workspace: self.appWorkspaceReads.workspace(for: app),
+                                                      readFailed: failed)
+                return self.appManagePending(app) ? AppManagePolicy.closingPages(state) : state
             },
             refresh: { [weak self] in await self?.refreshAppWorkspace(slug: slug) ?? false },
             launch: { [weak self] routeID in
@@ -5281,13 +5288,19 @@ final class LiveAppModel {
             },
             defaultPage: { [weak self] failed in
                 guard let self,
-                      let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else { return nil }
+                      let app = self.appsRead.value?.apps.first(where: { $0.app == slug }),
+                      !self.appManagePending(app) else { return nil }
                 return AppPanelPagesPolicy.defaultPage(app: app,
                                                        workspace: self.appWorkspaceReads.workspace(for: app),
                                                        readFailed: failed)
             },
             authority: { [weak self] in
                 self?.appContentAuthority(slug: slug)
+            },
+            withdrawn: { [weak self] in
+                guard let self,
+                      let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else { return false }
+                return self.appManagePending(app)
             }
         )
     }
@@ -5303,12 +5316,86 @@ final class LiveAppModel {
               let app = appsRead.value?.apps.first(where: { $0.app == slug }),
               AppPanelPagesPolicy.isReady(app),
               app.bot?.consent == .accepted,
-              app.link.state == .linked else { return nil }
+              app.link.state == .linked,
+              !appManagePending(app) else { return nil }
         return AppContentContainerAuthority(
             accountKey: accountKey,
             accountGeneration: appAccountGeneration,
             appID: app.appID.rawValue,
             bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue + "|" + app.availability.rawValue
+        )
+    }
+
+    /// Account-settings slice 1: the app's pages stay closed on this phone
+    /// while a Disconnect or Withdraw may have reached the platform and no
+    /// fresh catalog and status read has settled it.
+    private func appManagePending(_ app: AppDescriptor) -> Bool {
+        guard let accountKey = appAccountInstallationID?.uuidString else { return false }
+        return appManageMemory.isWithdrawalPending(
+            AppManageBinding(accountGeneration: appAccountGeneration, accountKey: accountKey,
+                             appID: app.appID.rawValue, appVersionID: app.appVersionID.rawValue, roomID: nil))
+    }
+
+    /// The standard Account and Settings sections of an app chat's panel
+    /// (account-settings plan slice 1): live reads of the Atum connection and
+    /// the chat permission, Disconnect and Withdraw. Nothing here names an app;
+    /// the binding is the account generation and installation, the app, its
+    /// version and this room.
+    func appManageActions(roomID: String) -> AppManagePort? {
+        guard let descriptor = appDescriptor(roomID: roomID) else { return nil }
+        let slug = descriptor.app
+        let appID = descriptor.appID
+        let live: @MainActor () -> AppDescriptor? = { [weak self] in
+            guard let self, let app = self.appsRead.value?.apps.first(where: { $0.app == slug }),
+                  app.appID == appID else { return nil }
+            return app
+        }
+        return AppManagePort(
+            facts: { live().map(AppManageFacts.init(app:)) },
+            binding: { [weak self] in
+                guard let self, case .signedIn = self.stage, self.domainClient != nil,
+                      let accountKey = self.appAccountInstallationID?.uuidString,
+                      let app = live(), self.appDescriptor(roomID: roomID)?.appID == appID else { return nil }
+                return AppManageBinding(accountGeneration: self.appAccountGeneration, accountKey: accountKey,
+                                        appID: appID.rawValue, appVersionID: app.appVersionID.rawValue,
+                                        roomID: roomID)
+            },
+            // The chat open now: a confirmation from a room the person left is
+            // dropped even while that room still maps to the app (review R1 P1-2).
+            activeRoomID: { [weak self] in self?.conversation?.roomID },
+            readConnection: { [weak self] in
+                guard let client = self?.domainClient else { return nil }
+                return try? await client.appConnection(slug: slug).connection
+            },
+            readStatus: { [weak self] in
+                guard let client = self?.domainClient else { return nil }
+                return try? await client.appBotStatus(slug: slug)
+            },
+            disconnect: { [weak self] gate in
+                guard let client = self?.domainClient else { return .failed }
+                do { return .answered(try await client.disconnectApp(slug: slug, dispatchGate: gate)) }
+                catch { return .failed }
+            },
+            withdraw: { [weak self] gate in
+                guard let client = self?.domainClient else { return .failed }
+                do { return .answered(try await client.revokeAppBotConsent(slug: slug, dispatchGate: gate)) }
+                catch { return .failed }
+            },
+            closeLocalAuthority: { [weak self] _ in
+                // The page closure itself is the memory's mark (read by
+                // `appContentAuthority`); a Connect attempt for this app stops.
+                guard let self, self.appOnboardingAttempt?.slug == slug else { return }
+                self.cancelAppOnboarding()
+            },
+            refreshCatalog: { [weak self] in
+                guard let self else { return false }
+                let serial = self.appCatalogPublishSerial
+                let generation = self.appAccountGeneration
+                // A new catalog revision: a read begun before the action can no longer publish.
+                await self.refreshDomainReads()
+                return self.appAccountGeneration == generation && self.appCatalogPublishSerial != serial
+            },
+            memory: appManageMemory
         )
     }
 
@@ -5363,6 +5450,7 @@ final class LiveAppModel {
               let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
               descriptor.appID == appID,
               AppPanelPagesPolicy.isReady(descriptor),
+              !appManagePending(descriptor),
               let workspace = appWorkspaceReads.workspace(for: descriptor),
               let route = workspace.routes.first(where: { $0.id == routeID }),
               !menuOnly || route.placements.contains(.menu),
@@ -5390,6 +5478,9 @@ final class LiveAppModel {
                   let liveRoute = liveWorkspace.routes.first(where: { $0.id == routeID }),
                   !menuOnly || liveRoute.placements.contains(.menu),
                   AppPanelPagesPolicy.opens(liveRoute, workspace: liveWorkspace, app: liveDescriptor),
+                  // A launch still minting when Disconnect or Withdraw left
+                  // the phone never opens (account-settings plan §4.2 step 2).
+                  !appManagePending(liveDescriptor),
                   appContentAuthority(slug: slug) == requestedAuthority else { return nil }
             return response.launchURL
         } catch {
@@ -8950,6 +9041,7 @@ final class LiveAppModel {
         appContentPage = nil
         appOnboardingReadyRoomID = nil
         appAccountGeneration &+= 1
+        appManageMemory.reset()
         appBotChatChips.beginAccount(appAccountGeneration, accountKey: nextInstallationID?.uuidString)
         appAccountInstallationID = nextInstallationID
         lookGalleryTask?.cancel()
@@ -10498,6 +10590,7 @@ final class LiveAppModel {
             switch appsResult {
             case .success(let catalog):
                 appsRead.receive(catalog)
+                appCatalogPublishSerial &+= 1
                 appWorkspaceReads.updateCatalog(catalog)
                 try? providerRoomStarts.reconcile(account: current.installation.id, catalog: catalog)
                 refreshFulfilledProviderNotices(catalog: catalog, client: domainClient, catalogRevision: catalogRevision)

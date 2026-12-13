@@ -33,9 +33,15 @@ enum ScriptedAppPanel {
         case .empty: Self.workspace(pages: false)
         case .failed: nil
         }
+        // With `-AtumScriptedAppManage`, the pages close as the live model's do
+        // while a Disconnect or Withdraw has left the phone (slice 1).
+        let closed: @MainActor () -> Bool = {
+            manageMode(arguments: arguments) != nil && manageMemory.isWithdrawalPending(manageBinding)
+        }
         return AppPanelActions(
             current: { failed in
-                AppPanelPagesPolicy.state(app: app, workspace: manifest, readFailed: failed)
+                let state = AppPanelPagesPolicy.state(app: app, workspace: manifest, readFailed: failed)
+                return closed() ? AppManagePolicy.closingPages(state) : state
             },
             refresh: {
                 UITestProbe.append("refresh", to: "app-panel.txt")
@@ -43,17 +49,30 @@ enum ScriptedAppPanel {
             },
             launch: { routeID in
                 UITestProbe.append("launch \(routeID)", to: "app-panel.txt")
-                try? await Task.sleep(for: .milliseconds(400))
+                guard manageMode(arguments: arguments) == .heldGate else {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    return nil
+                }
+                // The mint is held until the Withdraw has left the phone, then released.
+                heldGate.launchBegan = true
+                UITestProbe.append("launch began", to: "app-manage.txt")
+                // Bounded past the Withdraw's own wait, so the mint never
+                // outlasts a request that has not yet left.
+                for _ in 0..<400 where !closed() { try? await Task.sleep(for: .milliseconds(100)) }
+                try? await Task.sleep(for: .milliseconds(300))
+                UITestProbe.append("mint released", to: "app-manage.txt")
                 return nil
             },
             authority: {
-                AppContentContainerAuthority(
+                guard !closed() else { return nil }
+                return AppContentContainerAuthority(
                     accountKey: "scripted-account",
                     accountGeneration: 1,
                     appID: app.appID.rawValue,
                     bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue
                 )
-            }
+            },
+            withdrawn: closed
         )
     }
 
@@ -73,7 +92,131 @@ enum ScriptedAppPanel {
         }
     }
 
-    private static func descriptor(linked: Bool) -> AppDescriptor {
+    // MARK: Account and Settings (account-settings plan slice 1)
+
+    enum ManageMode: String {
+        /// Linked and allowed; Disconnect and Withdraw are confirmed.
+        case linked
+        /// Linked and allowed; both answers are lost after they left the phone,
+        /// and the fresh reads still show the old state.
+        case unknown
+        /// Every read fails: "Can't check right now", no action.
+        case cantCheck
+        /// A Bot API app never linked through Atum; Withdraw is not offered.
+        case botapi
+        /// As `linked`, but a Withdraw waits at its dispatch check (authorization
+        /// suspended) until a page launch has begun and XCTest has seen the page
+        /// sheet (`release-withdraw` in the probe folder), and that launch's mint
+        /// is held until the request has left (review R1 P1-5).
+        case heldGate
+    }
+
+    static func manageMode(arguments: [String] = ProcessInfo.processInfo.arguments) -> ManageMode? {
+        guard let index = arguments.firstIndex(of: AtumLaunchArguments.scriptedAppManageFlag) else { return nil }
+        guard index + 1 < arguments.count else { return .linked }
+        return ManageMode(rawValue: arguments[index + 1]) ?? .linked
+    }
+
+    /// One scripted account's link and permission, changed by the scripted answers.
+    @MainActor
+    private final class ManageWorld {
+        var linked = true
+        var consent = "accepted"
+    }
+
+    private static let manageMemory = AppManageMemory()
+    private static let manageBinding = AppManageBinding(
+        accountGeneration: 1, accountKey: "scripted-account", appID: ScriptedCast.moonAppID,
+        appVersionID: version, roomID: "!scripted-app")
+
+    @MainActor
+    private final class HeldGate {
+        var launchBegan = false
+        /// XCTest writes this once it has seen the page sheet, as B13 releases
+        /// Moon's answer. Without a probe folder only the launch is awaited.
+        let release = UITestProbe.folder?.appendingPathComponent("release-withdraw")
+
+        var released: Bool {
+            launchBegan && release.map { FileManager.default.fileExists(atPath: $0.path) } != false
+        }
+    }
+
+    private static let heldGate = HeldGate()
+
+    static func manageActions(isAppChat: Bool,
+                              arguments: [String] = ProcessInfo.processInfo.arguments) -> AppManagePort? {
+        guard isAppChat, let mode = manageMode(arguments: arguments) else { return nil }
+        let app = descriptor(linked: mode != .botapi, botAPI: mode == .botapi)
+        let world = ManageWorld()
+        world.linked = mode != .botapi
+        let binding = manageBinding
+        func log(_ line: String) { UITestProbe.append(line, to: "app-manage.txt") }
+        func connection() -> AppConnectionSnapshot.Connection {
+            let body = world.linked
+                ? #"{"state":"linked","connectionRequired":true,"available":true,"readiness":"ready"}"#
+                : mode == .botapi
+                    ? #"{"state":"never_linked","connectionRequired":true,"available":true,"readiness":"not_linked"}"#
+                    : #"{"state":"unlinked","connectionRequired":true,"cleanup":"complete","available":true,"readiness":"not_linked"}"#
+            return decode(AppConnectionSnapshot.Connection.self, json(body))
+        }
+        func status() -> AppBotSetupStatus {
+            let consent = world.consent == "accepted"
+                ? #"{"state":"accepted","disclosure_version":3,"locale":"vi","accepted_at":"2026-12-01T00:00:00.000Z"}"#
+                : #"{"state":"\#(world.consent)","disclosure_version":3,"locale":null,"accepted_at":null}"#
+            let link = world.linked ? #"{"state":"linked","ready":true,"available":true}"#
+                : #"{"state":"\#(mode == .botapi ? "never_linked" : "unlinked")","ready":false,"available":false}"#
+            return decode(AppBotSetupStatus.self,
+                          json(#"{"profile":"atum.app-bot-status/1","bot":null,"consent":\#(consent),"link":\#(link),"room_id":null}"#))
+        }
+        return AppManagePort(
+            facts: { AppManageFacts(app: app) },
+            binding: { binding },
+            activeRoomID: { binding.roomID },
+            readConnection: {
+                log("read connection")
+                try? await Task.sleep(for: .milliseconds(150))
+                return mode == .cantCheck ? nil : connection()
+            },
+            readStatus: {
+                log("read status")
+                try? await Task.sleep(for: .milliseconds(150))
+                return mode == .cantCheck ? nil : status()
+            },
+            disconnect: { gate in
+                guard gate() else { return .failed }
+                log("disconnect")
+                try? await Task.sleep(for: .milliseconds(300))
+                guard mode != .unknown else { return .failed }
+                world.linked = false
+                return .answered(AppDisconnectAnswer(state: .unlinked, proxyCleanup: .complete))
+            },
+            withdraw: { gate in
+                if mode == .heldGate {
+                    // Leaving closes the page sheet at once, so the request waits
+                    // until XCTest has seen it (bounded: it never hangs).
+                    for _ in 0..<300 where !heldGate.released { try? await Task.sleep(for: .milliseconds(100)) }
+                }
+                guard gate() else { return .failed }
+                log("withdraw")
+                try? await Task.sleep(for: .milliseconds(300))
+                guard mode != .unknown else { return .failed }
+                world.consent = "revoked"
+                return .answered(status())
+            },
+            closeLocalAuthority: { _ in log("close pages") },
+            refreshCatalog: {
+                log("catalog")
+                return mode != .cantCheck
+            },
+            memory: manageMemory
+        )
+    }
+
+    private static func json(_ text: String) -> Any {
+        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) ?? [:]
+    }
+
+    private static func descriptor(linked: Bool, botAPI: Bool = false) -> AppDescriptor {
         let icon: [String: Any] = ["url": "https://scripted.atum.test/moon.png",
                                    "sha256": String(repeating: "a", count: 64)]
         let entry: [String: Any] = [
@@ -95,7 +238,7 @@ enum ScriptedAppPanel {
             "supported_modes": ["direct"],
             "matrix_room_context": "addressed_only",
             "has_surface": true,
-            "link": ["mode": "external_account", "state": linked ? "linked" : "unlinked"],
+            "link": ["mode": "external_account", "state": linked ? "linked" : (botAPI ? "never_linked" : "unlinked")],
             "bot": [
                 "v": 1,
                 "user_id": "@app-moon:atumplatform.com",
@@ -113,6 +256,7 @@ enum ScriptedAppPanel {
                 "open_route_id": "chat",
                 "open_shared_memory": false,
                 "purchase_route_id": "top-up",
+                "transport_mode": botAPI ? "bot_api" : "legacy_turn",
             ] as [String: Any],
         ]
         return decode(AppCatalogResponse.self, ["profile": AppCatalogResponse.profile, "apps": [entry]]).apps[0]
