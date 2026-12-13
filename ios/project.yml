@@ -54,6 +54,13 @@ targets:
         # (vi) text of the locked cameraUsage copy; InfoPlist.xcstrings carries
         # every locale (PENDING-COPY until the export has it).
         NSCameraUsageDescription: Atum dùng camera để quét tài liệu và lưu vào Atum Drive.
+        # REQ-APPLE-INTEGRATIONS-01 Wave 3: Calendar, Reminders and Contacts on
+        # this iPhone, asked only when the person turns a source on. Base (vi)
+        # text of Neon's locked C0 section A; InfoPlist.xcstrings carries every
+        # locale (PENDING-COPY until the export has the keys).
+        NSCalendarsFullAccessUsageDescription: Atum cho phép trợ lý xem lịch và thêm sự kiện chỉ khi bạn nhờ từ iPhone này.
+        NSRemindersFullAccessUsageDescription: Atum cho phép trợ lý xem, thêm và đánh dấu xong lời nhắc chỉ khi bạn nhờ từ iPhone này.
+        NSContactsUsageDescription: Atum cho phép trợ lý tìm số điện thoại hoặc email của một người trong Danh bạ chỉ khi bạn nhờ từ iPhone này.
         UILaunchScreen:
           UIColorName: ground
         # Communication notifications (sender/group face as the big image):

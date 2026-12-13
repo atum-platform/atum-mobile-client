@@ -53,14 +53,20 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Atum cho phép trợ lý xem lịch và thêm sự kiện chỉ khi bạn nhờ từ iPhone này.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Atum dùng camera để quét tài liệu và lưu vào Atum Drive.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Atum cho phép trợ lý tìm số điện thoại hoặc email của một người trong Danh bạ chỉ khi bạn nhờ từ iPhone này.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Atum dùng Face ID để chỉ bạn mới có thể cho phép những việc trợ lý xin làm.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Atum dùng micrô để chuyển giọng nói của bạn thành chữ và để ghi âm tin nhắn thoại.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Atum lưu ảnh bạn chọn vào Thư viện ảnh.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Atum cho phép trợ lý xem, thêm và đánh dấu xong lời nhắc chỉ khi bạn nhờ từ iPhone này.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Atum dùng nhận dạng giọng nói để chuyển lời bạn nói thành chữ trong khung soạn tin.</string>
 	<key>NSSupportsLiveActivities</key>

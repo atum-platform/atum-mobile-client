@@ -34,10 +34,10 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         projected = MODULE.projected_catalog(source)
         self.assertEqual(
             set(projected["strings"]),
-            # Face ID and the camera are always projected (export key or the
-            # pending table).
+            # Face ID, the camera, and the three Apple sources are always
+            # projected (export key or the pending table).
             {MODULE.PLIST_KEY, "NSMicrophoneUsageDescription", "NSFaceIDUsageDescription",
-             "NSCameraUsageDescription"},
+             "NSCameraUsageDescription", *MODULE.APPLE_PENDING},
         )
 
     def test_microphone_prompt_covers_voice_notes_in_every_locale(self):
@@ -54,6 +54,29 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         plist = (ROOT / "ios/App/Info.plist").read_text()
         self.assertIn(f"<key>NSMicrophoneUsageDescription</key>\n\t<string>{values['vi']}</string>", plist)
         self.assertIn(f"NSMicrophoneUsageDescription: {values['vi']}", (ROOT / "ios/project.yml").read_text())
+
+    def test_apple_sources_purpose_strings_are_the_locked_c0_copy(self):
+        # REQ-APPLE-INTEGRATIONS-01 Wave 3: Neon's C0 section A, five locales,
+        # the plist's base (vi) text equal to the projected vi value, and the
+        # same table as AppleSourcesPendingCopy.purposeStrings.
+        generated = json.loads(MODULE.OUTPUT.read_text())
+        plist = (ROOT / "ios/App/Info.plist").read_text()
+        project = (ROOT / "ios/project.yml").read_text()
+        swift = (ROOT / "ios/Sources/AtumChat/AppleSourcesPendingCopy.swift").read_text()
+        self.assertEqual(set(MODULE.APPLE_PENDING), {"NSCalendarsFullAccessUsageDescription",
+                                                     "NSRemindersFullAccessUsageDescription",
+                                                     "NSContactsUsageDescription"})
+        self.assertEqual(len(generated["strings"]), 8)
+        for plist_key, (copy_key, pending) in MODULE.APPLE_PENDING.items():
+            self.assertTrue(copy_key.startswith("src.matrix.mobile-copy.mobilePhoneCopy."))
+            values = {locale: unit["stringUnit"]["value"]
+                      for locale, unit in generated["strings"][plist_key]["localizations"].items()}
+            self.assertEqual(values, pending)
+            self.assertEqual(set(values), {"en", "vi", "ja", "zh", "zh-Hant"})
+            self.assertIn(f"<key>{plist_key}</key>\n\t<string>{values['vi']}</string>", plist)
+            self.assertIn(f"{plist_key}: {values['vi']}", project)
+            for value in values.values():
+                self.assertIn(f'"{value}"', swift)
 
     def test_info_plist_declares_dictation_permissions(self):
         plist = (ROOT / "ios/App/Info.plist").read_text()

@@ -26,6 +26,7 @@ FRAMEWORK_BINARY = f"{APP}/Frameworks/MatrixRustSDK.framework/MatrixRustSDK"
 MACHO_HEADER = struct.pack("<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0, 0)
 PURCHASE_HOSTS = "LinkPolicy.purchaseHosts " + " ".join(VERIFIER["PAYMENT_HOSTS"])
 CATALOG = {"sourceLanguage": "en", "strings": {"hello": {}}, "version": "1.0"}
+APPLE_PURPOSE_KEYS = VERIFIER["APPLE_PURPOSE_KEYS"]
 TOOLS = all(shutil.which(tool) for tool in ("strings", "assetutil", "plutil"))
 
 
@@ -203,6 +204,72 @@ class VerifyAppReviewBundleTests(unittest.TestCase):
         reviewed = [(FRAMEWORK_BINARY, "payout"), (FRAMEWORK_BINARY, "seller_payout")]
         report = self.verify(root, app, repo, baseline_for(app, framework_hard=reviewed))
         self.assertTrue(report["pass"], report["failures"])
+
+    def s4u_fixture(self, purpose_keys=APPLE_PURPOSE_KEYS):
+        """An S4m/S4u-era app: the main executable links EventKit and Contacts."""
+        root, _, app, repo = self.fixture()
+        write(app / "AtumMobile", macho(PURCHASE_HOSTS + " /System/Library/Frameworks/EventKit.framework/EventKit"
+                                        " /System/Library/Frameworks/Contacts.framework/Contacts"))
+        plist = plistlib.loads((app / "Info.plist").read_bytes())
+        plist.update({key: "Atum asks only when you ask." for key in purpose_keys})
+        write(app / "Info.plist", plistlib.dumps(plist))
+        return root, app, repo
+
+    def test_legacy_1_0_12_without_apple_purpose_strings_passes(self):
+        # v1.0.12 (d7ed43e5) links neither EventKit nor Contacts and declares none of the keys.
+        root, _, app, repo = self.fixture()
+        plist = plistlib.loads((app / "Info.plist").read_bytes())
+        self.assertEqual(plist["CFBundleShortVersionString"], "1.0.12")
+        self.assertFalse(any(key in plist for key in APPLE_PURPOSE_KEYS))
+        report = self.verify(root, app, repo, baseline_for(app))
+        self.assertTrue(report["pass"], report["failures"])
+
+    def test_s4u_archive_with_all_apple_purpose_strings_passes(self):
+        root, app, repo = self.s4u_fixture()
+        report = self.verify(root, app, repo, baseline_for(app))
+        self.assertTrue(report["pass"], report["failures"])
+
+    def test_s4u_archive_missing_one_apple_purpose_string_fails(self):
+        for missing in APPLE_PURPOSE_KEYS:
+            with self.subTest(missing=missing):
+                root, app, repo = self.s4u_fixture([k for k in APPLE_PURPOSE_KEYS if k != missing])
+                report = self.verify(root, app, repo, baseline_for(app))
+                self.assertFalse(report["pass"])
+                self.assertEqual([f for f in report["failures"] if "purpose string" in f],
+                                 [f"Info.plist purpose string missing or empty: {missing}"])
+
+    def test_s4u_archive_without_any_apple_purpose_string_fails(self):
+        # Dropping every key cannot bypass the rule: linking EventKit or Contacts requires them.
+        root, app, repo = self.s4u_fixture(())
+        report = self.verify(root, app, repo, baseline_for(app))
+        self.assertFalse(report["pass"])
+        self.assertEqual(len([f for f in report["failures"] if "purpose string" in f]), 3)
+
+    def test_embedded_framework_linking_apple_sources_requires_purpose_strings(self):
+        # An embedded framework linking EventKit, Contacts, or ContactsUI also requires all three keys.
+        for framework in ("/System/Library/Frameworks/EventKit.framework/EventKit",
+                          "/System/Library/Frameworks/Contacts.framework/Contacts",
+                          "/System/Library/Frameworks/ContactsUI.framework/ContactsUI"):
+            with self.subTest(framework=framework):
+                root, _, app, repo = self.fixture()
+                write(app / "Frameworks/AppleBridge.framework/AppleBridge", macho(framework))
+                report = self.verify(root, app, repo, baseline_for(app))
+                self.assertFalse(report["pass"])
+                self.assertEqual(len([f for f in report["failures"] if "purpose string" in f]), 3)
+
+    def test_missing_apple_purpose_string_fails(self):
+        root, app, repo = self.s4u_fixture()
+        plist = plistlib.loads((app / "Info.plist").read_bytes())
+        plist["NSContactsUsageDescription"] = " "
+        del plist["NSRemindersFullAccessUsageDescription"]
+        write(app / "Info.plist", plistlib.dumps(plist))
+        report = self.verify(root, app, repo, baseline_for(app))
+        self.assertFalse(report["pass"])
+        self.assertIn("Info.plist purpose string missing or empty: NSContactsUsageDescription", report["failures"])
+        self.assertIn("Info.plist purpose string missing or empty: NSRemindersFullAccessUsageDescription",
+                      report["failures"])
+        self.assertNotIn("Info.plist purpose string missing or empty: NSCalendarsFullAccessUsageDescription",
+                         report["failures"])
 
     def test_unestablished_baseline_fails(self):
         root, _, app, repo = self.fixture()
