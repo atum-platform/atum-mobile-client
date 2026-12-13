@@ -26,6 +26,7 @@ public enum DriveUploadState: Codable, Equatable, Sendable {
 /// completed, cancelled, or wiped on `withdraw()`.
 public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
     public let id: UUID
+    public var operationKey: String
     public var fileName: String
     public var contentType: String
     public var stagedURL: URL
@@ -38,11 +39,14 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
     public var provisionalFileID: String?
     public var deduplicateOnCollision: Bool
     public var hasSentBytes: Bool
+    public var hasServerOperation: Bool
+    public var isSealedUnknown: Bool
     public var state: DriveUploadState
     public let createdAt: Date
 
     public init(
         id: UUID = UUID(),
+        operationKey: String? = nil,
         fileName: String,
         contentType: String,
         stagedURL: URL,
@@ -55,10 +59,14 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
         provisionalFileID: String? = nil,
         deduplicateOnCollision: Bool = false,
         hasSentBytes: Bool = false,
+        hasServerOperation: Bool = false,
+        isSealedUnknown: Bool = false,
         state: DriveUploadState = .queued,
         createdAt: Date = Date()
     ) {
         self.id = id
+        let candidateKey = operationKey ?? id.uuidString.lowercased()
+        self.operationKey = DriveWriteContract.isUUID(candidateKey) ? candidateKey : id.uuidString.lowercased()
         self.fileName = fileName
         self.contentType = contentType
         self.stagedURL = stagedURL
@@ -71,21 +79,29 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
         self.provisionalFileID = provisionalFileID
         self.deduplicateOnCollision = deduplicateOnCollision
         self.hasSentBytes = hasSentBytes || bytesSent > 0
+        self.hasServerOperation = hasServerOperation || resumeLocation != nil
+        self.isSealedUnknown = isSealedUnknown
         self.state = state
         self.createdAt = createdAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, fileName, contentType, stagedURL, parentDriveID, parentID, parentPath
+        case id, operationKey, fileName, contentType, stagedURL, parentDriveID, parentID, parentPath
         case totalBytes, bytesSent, resumeLocation, provisionalFileID, deduplicateOnCollision, hasSentBytes
+        case hasServerOperation, isSealedUnknown
         case state, createdAt
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(UUID.self, forKey: .id)
         let bytesSent = try c.decode(Int64.self, forKey: .bytesSent)
+        let resumeLocation = try c.decodeIfPresent(URL.self, forKey: .resumeLocation)
+        let decodedKey = try c.decodeIfPresent(String.self, forKey: .operationKey)
+        let hasServerOperation = try c.decodeIfPresent(Bool.self, forKey: .hasServerOperation) ?? (resumeLocation != nil)
         self.init(
-            id: try c.decode(UUID.self, forKey: .id),
+            id: id,
+            operationKey: decodedKey,
             fileName: try c.decode(String.self, forKey: .fileName),
             contentType: try c.decode(String.self, forKey: .contentType),
             stagedURL: try c.decode(URL.self, forKey: .stagedURL),
@@ -94,10 +110,12 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
             parentPath: try c.decode([String].self, forKey: .parentPath),
             totalBytes: try c.decode(Int64.self, forKey: .totalBytes),
             bytesSent: bytesSent,
-            resumeLocation: try c.decodeIfPresent(URL.self, forKey: .resumeLocation),
+            resumeLocation: resumeLocation,
             provisionalFileID: try c.decodeIfPresent(String.self, forKey: .provisionalFileID),
             deduplicateOnCollision: try c.decodeIfPresent(Bool.self, forKey: .deduplicateOnCollision) ?? false,
             hasSentBytes: try c.decodeIfPresent(Bool.self, forKey: .hasSentBytes) ?? (bytesSent > 0),
+            hasServerOperation: hasServerOperation,
+            isSealedUnknown: try c.decodeIfPresent(Bool.self, forKey: .isSealedUnknown) ?? false,
             state: try c.decode(DriveUploadState.self, forKey: .state),
             createdAt: try c.decode(Date.self, forKey: .createdAt)
         )
@@ -234,8 +252,13 @@ final class DriveUploadStagingStore {
             guard item.state != .completed else { continue }
             guard isInsideStagedDirectory(item.stagedURL) else { continue }
             if let location = item.resumeLocation,
-               !DrivePathValidation.isVerifiedTUSTransferURL(location, matchingOrigin: allowedOrigin) {
+               !DrivePathValidation.isVerifiedOperationTransferURL(location, matchingOrigin: allowedOrigin) {
                 item.resumeLocation = nil
+                item.hasServerOperation = false
+            }
+            if !DriveWriteContract.isUUID(item.operationKey) {
+                item.operationKey = item.id.uuidString.lowercased()
+                item.hasServerOperation = false
             }
             if item.state == .uploading {
                 item.state = .queued

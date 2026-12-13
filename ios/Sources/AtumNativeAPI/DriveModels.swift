@@ -437,6 +437,9 @@ public enum DriveDenialReason: String, Codable, Sendable {
     case publicLinksDisabled = "public_links_disabled"
     case provisioning
     case providerUnavailable = "provider_unavailable"
+    case writeDenied = "write_denied"
+    case grantDisabled = "grant_disabled"
+    case rolloutWithdrawn = "rollout_withdrawn"
     case quota
     case unknown
 
@@ -481,9 +484,9 @@ public enum DriveFailure: Error, Equatable, Sendable {
     }
 }
 
-// MARK: - RD-9 Drive Writes & TUS 1.0.0 Upload Models
+// MARK: - RD-9 Drive Writes & `atum.drive-write/1` Operation Models
 
-/// Supported blank/starter file kinds created directly in Atum Drive (`PUT`).
+/// Supported blank/starter file kinds created via `atum.drive-write/1` `/operations`.
 public enum DriveNewFileKind: String, Codable, CaseIterable, Sendable {
     case document
     case spreadsheet
@@ -496,7 +499,7 @@ public enum DriveNewFileKind: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// MIME type sent on the WebDAV `PUT` request.
+    /// MIME type of the frozen template written server-side.
     public var contentType: String {
         switch self {
         case .document: "text/markdown"
@@ -504,9 +507,14 @@ public enum DriveNewFileKind: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// Starter payload written for newly created items.
+    /// Frozen template version (`md-empty/1` / `csv-empty/1`).
+    public var templateVersion: String {
+        DriveWriteContract.template(for: self).version
+    }
+
+    /// Frozen template bytes (`\n` for document, `\r\n` for spreadsheet).
     public var starterData: Data {
-        Data()
+        DriveWriteContract.template(for: self).bytes
     }
 
     /// Ensures the validated base name ends with the safe extension for this kind.
@@ -521,7 +529,7 @@ public enum DriveNewFileKind: String, Codable, CaseIterable, Sendable {
 }
 
 /// One kind of write the server grants under `atum.drive-write/1` (§4.2).
-public enum DriveWriteGrant: String, Sendable, Hashable, CaseIterable {
+public enum DriveWriteGrant: String, Codable, Sendable, Hashable, CaseIterable {
     case folder
     case document
     case spreadsheet
@@ -532,16 +540,31 @@ public enum DriveWriteGrant: String, Sendable, Hashable, CaseIterable {
 /// the phone may offer. Anything missing, unknown, stale or undecodable is
 /// off (`disabled`): `+` and every New-menu row show only for granted kinds.
 public struct DriveWriteCapability: Sendable, Equatable {
-    public static let contract = "atum.drive-write/1"
-    public static let mobileProfile = "atum.mobile-drive/2"
+    public static let contract = DriveWriteContract.id
+    public static let mobileProfile = MobileDriveV2Contract.id
     public static let disabled = DriveWriteCapability(isSupported: false, grants: [])
 
     public let isSupported: Bool
     public let grants: Set<DriveWriteGrant>
+    public let spaceID: String?
+    public let spaceRootID: String?
+    public let limits: DriveWriteLimits?
+    public let quota: DriveWriteQuota?
 
-    public init(isSupported: Bool, grants: Set<DriveWriteGrant>) {
+    public init(
+        isSupported: Bool,
+        grants: Set<DriveWriteGrant>,
+        spaceID: String? = nil,
+        spaceRootID: String? = nil,
+        limits: DriveWriteLimits? = nil,
+        quota: DriveWriteQuota? = nil
+    ) {
         self.isSupported = isSupported
         self.grants = isSupported ? grants : []
+        self.spaceID = isSupported ? spaceID : nil
+        self.spaceRootID = isSupported ? spaceRootID : nil
+        self.limits = isSupported ? limits : nil
+        self.quota = isSupported ? quota : nil
     }
 
     public var canWrite: Bool { isSupported && !grants.isEmpty }
@@ -550,33 +573,16 @@ public struct DriveWriteCapability: Sendable, Equatable {
         isSupported && grants.contains(grant)
     }
 
-    /// Applies the consumer gate to a `200` body: schema 1, this contract,
-    /// the mobile profile, rollout `on`, an eligible personal space. Only
-    /// the known grant kinds are kept; everything else fails closed.
+    /// Strictly decodes `GET /atum/drive-write/v1/capability` against the frozen
+    /// `spec/drive-write/v1` schema and invariants. Any unknown field, forbidden
+    /// field (such as `subject`), `rollout: "off"` with non-empty grants,
+    /// non-empty `teamSpace.grants`, wrong profile/contract, or malformed field
+    /// fails closed to `.disabled`.
     public static func decode(_ data: Data) -> DriveWriteCapability {
-        struct Wire: Decodable {
-            struct Space: Decodable {
-                let kind: String?
-                let eligible: Bool?
-            }
-            let schemaVersion: Int?
-            let contract: String?
-            let profiles: [String]?
-            let rollout: String?
-            let space: Space?
-            let grants: [String]?
-        }
-        guard let wire = try? JSONDecoder().decode(Wire.self, from: data),
-              wire.schemaVersion == 1,
-              wire.contract == contract,
-              wire.profiles?.contains(mobileProfile) == true,
-              wire.rollout == "on",
-              wire.space?.kind == "personal",
-              wire.space?.eligible == true else {
+        guard let document = try? DriveWriteCapabilityDocument.decode(data) else {
             return .disabled
         }
-        let grants = Set((wire.grants ?? []).compactMap(DriveWriteGrant.init(rawValue:)))
-        return DriveWriteCapability(isSupported: true, grants: grants)
+        return document.toCapability()
     }
 }
 
@@ -620,22 +626,66 @@ public enum DrivePathValidation {
     public static let maxSegmentUTF8Bytes = 255
     public static let maxPathDepth = 128
 
-    /// Validates a single Drive file or folder name segment.
-    /// Rejects empty/whitespace-only names, `.`, `..`, `/`, `\`, NUL, control characters,
-    /// and segments longer than 255 UTF-8 bytes.
+    private static let excludedSegments: Set<String> = [
+        ".hermes", ".atum", ".git", ".ssh", ".gnupg", ".aws", ".kube", ".docker",
+        "node_modules", "__pycache__", ".venv", "venv", ".tox", ".cache",
+        ".pytest_cache", ".mypy_cache", ".trash", ".trashes", ".fseventsd",
+        ".spotlight-v100", ".temporaryitems", ".documentrevisions-v100",
+    ]
+
+    private static let forbiddenLeafChars = CharacterSet(charactersIn: "/\\<>:\"|?*")
+    private static let windowsDevicePattern = "^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\.|$)"
+    private static let excludedLeafPatterns: [String] = [
+        "^\\.env",
+        "^\\.(?:netrc|npmrc|pypirc|git-credentials)$",
+        "^id_(?:rsa|dsa|ecdsa|ed25519)",
+        "\\.(?:pem|key|p12|pfx|jks|keystore|kdbx)$",
+        "\\.(?:db|sqlite|sqlite3)$",
+        "\\.(?:db|sqlite|sqlite3)-",
+        "-(?:wal|shm|journal)$",
+        "^\\.ds_store$",
+        "^\\._",
+        "^~\\$",
+        "^\\.~lock\\.",
+        "\\.(?:part|filepart|crdownload|sock|socket)$",
+        "~$",
+        "^\\..*\\.sw[a-p]$",
+        "^\\.atum-drive",
+        "^\\._?sync_.*\\.db",
+        "^\\.csync_journal\\.db",
+        "^\\.owncloudsync\\.log",
+        "^\\.sync-exclude\\.lst$",
+    ]
+
+    /// Validates a single Drive file or folder leaf name per `atum.drive-write/1` §4.9:
+    /// NFC-normalized, 1–255 UTF-8 bytes, no `/`, `\`, NUL, control characters,
+    /// `< > : " | ? *`, not `.` or `..`, no leading dot, no trailing dot or space,
+    /// no Windows device names, and not excluded by workspace-rules.
     public static func validateSegment(_ raw: String) throws -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw DriveWriteFailure.emptyName
         }
-        guard trimmed != ".", trimmed != "..",
-              !trimmed.contains("/"), !trimmed.contains("\\"),
-              !trimmed.unicodeScalars.contains(where: { $0.value == 0 || CharacterSet.controlCharacters.contains($0) }),
-              !raw.unicodeScalars.contains(where: { $0.value == 0 || CharacterSet.controlCharacters.contains($0) }),
-              trimmed.utf8.count <= maxSegmentUTF8Bytes else {
+        let nfc = trimmed.precomposedStringWithCanonicalMapping
+        guard nfc != ".", nfc != "..",
+              !nfc.hasPrefix("."),
+              !nfc.hasSuffix("."),
+              !nfc.hasSuffix(" "),
+              !raw.unicodeScalars.contains(where: { $0.value == 0 || $0.value == 0x7f || CharacterSet.controlCharacters.contains($0) }),
+              !nfc.unicodeScalars.contains(where: { $0.value == 0 || $0.value == 0x7f || CharacterSet.controlCharacters.contains($0) || forbiddenLeafChars.contains($0) }),
+              nfc.utf8.count <= maxSegmentUTF8Bytes else {
             throw DriveWriteFailure.invalidName
         }
-        return trimmed
+        let lowered = nfc.lowercased()
+        if lowered.range(of: windowsDevicePattern, options: .regularExpression) != nil {
+            throw DriveWriteFailure.invalidName
+        }
+        if excludedSegments.contains(lowered) || excludedLeafPatterns.contains(where: {
+            lowered.range(of: $0, options: .regularExpression) != nil
+        }) {
+            throw DriveWriteFailure.invalidName
+        }
+        return nfc
     }
 
     /// Validates every segment of a space-relative parent path.
@@ -654,15 +704,15 @@ public enum DrivePathValidation {
         }
     }
 
-    /// Strict URL validation for TUS 1.0.0 transfer handles.
-    /// Only accepts HTTPS URLs whose path is strictly under `/data/<non-empty>`,
-    /// with no credentials, fragment, or dot segments. Never accepts `/dav/spaces/...`.
-    /// When `origin` is provided, also requires matching scheme, host, and effective port.
-    public static func isVerifiedTUSTransferURL(_ url: URL, matchingOrigin origin: URL? = nil) -> Bool {
+    /// Strict URL validation for contracted `atum.drive-write/1` scoped TUS transfer handles:
+    /// ONLY accepts HTTPS URLs whose exact path is
+    /// `/atum/drive-write/v1/operations/<lowercase-uuid>/transfer`, with no credentials,
+    /// query, fragment, or dot segments. Never accepts `/data/...` or `/dav/spaces/...`.
+    public static func isVerifiedOperationTransferURL(_ url: URL, matchingOrigin origin: URL? = nil) -> Bool {
         guard url.scheme == "https",
               let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil,
-              url.fragment == nil else {
+              url.query == nil, url.fragment == nil else {
             return false
         }
         if let origin {
@@ -677,17 +727,26 @@ public enum DrivePathValidation {
         let encodedPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? decodedPath
         guard !hasDotSegment(in: decodedPath),
               !hasDotSegment(in: encodedPath),
-              decodedPath.hasPrefix("/data/"),
-              encodedPath.hasPrefix("/data/"),
-              url.standardized.path.hasPrefix("/data/") else {
+              decodedPath == encodedPath,
+              url.standardized.path == decodedPath else {
             return false
         }
-        let remainder = decodedPath.dropFirst("/data/".count)
-        let standardizedRemainder = url.standardized.path.dropFirst("/data/".count)
-        return !remainder.isEmpty
-            && !remainder.allSatisfy({ $0 == "/" })
-            && !standardizedRemainder.isEmpty
-            && !standardizedRemainder.allSatisfy({ $0 == "/" })
+        let prefix = DriveWriteContract.operationsPath + "/"
+        let suffix = "/transfer"
+        guard decodedPath.hasPrefix(prefix), decodedPath.hasSuffix(suffix) else {
+            return false
+        }
+        let keyStart = decodedPath.index(decodedPath.startIndex, offsetBy: prefix.count)
+        let keyEnd = decodedPath.index(decodedPath.endIndex, offsetBy: -suffix.count)
+        guard keyStart < keyEnd else { return false }
+        let operationKey = String(decodedPath[keyStart..<keyEnd])
+        return DriveWriteContract.isUUID(operationKey)
+    }
+
+    /// Alias retaining API compatibility; strictly requires a contracted
+    /// `/atum/drive-write/v1/operations/<uuid>/transfer` URL (never `/data/...`).
+    public static func isVerifiedTUSTransferURL(_ url: URL, matchingOrigin origin: URL? = nil) -> Bool {
+        isVerifiedOperationTransferURL(url, matchingOrigin: origin)
     }
 
     private static func effectivePort(of url: URL) -> Int {
@@ -769,28 +828,41 @@ public enum DrivePathValidation {
     }
 }
 
-/// Receipt returned after WebDAV `MKCOL` or `PUT` creation succeeds.
+/// Receipt returned after an `atum.drive-write/1` folder, document, or spreadsheet operation commits.
 public struct DriveCreatedItem: Codable, Equatable, Sendable {
+    public let id: String?
+    public let operationKey: String?
     public let driveID: String
+    public let parentIDAtCreation: String?
     public let parentPath: [String]
     public let name: String
     public let kind: DriveItemKind
-    public let webDavURL: URL
+    public let webDavURL: URL?
     public let etag: String?
     public let contentType: String?
     public let size: Int64
+    public let checksum: String?
+    public let publishedAt: String?
 
     public init(
+        id: String? = nil,
+        operationKey: String? = nil,
         driveID: String,
+        parentIDAtCreation: String? = nil,
         parentPath: [String],
         name: String,
         kind: DriveItemKind,
-        webDavURL: URL,
+        webDavURL: URL? = nil,
         etag: String? = nil,
         contentType: String? = nil,
-        size: Int64 = 0
+        size: Int64 = 0,
+        checksum: String? = nil,
+        publishedAt: String? = nil
     ) {
+        self.id = id
+        self.operationKey = operationKey
         self.driveID = driveID
+        self.parentIDAtCreation = parentIDAtCreation
         self.parentPath = parentPath
         self.name = name
         self.kind = kind
@@ -798,12 +870,16 @@ public struct DriveCreatedItem: Codable, Equatable, Sendable {
         self.etag = etag
         self.contentType = contentType
         self.size = size
+        self.checksum = checksum
+        self.publishedAt = publishedAt
     }
 }
 
-/// Receipt returned after a nested TUS 1.0.0 upload finishes.
+/// Durable publication receipt returned after an `atum.drive-write/1` upload operation commits.
 public struct DriveUploadReceipt: Codable, Equatable, Sendable {
+    public let operationKey: String?
     public let driveID: String
+    public let parentIDAtCreation: String?
     public let parentPath: [String]
     public let fileName: String
     public let contentType: String
@@ -811,18 +887,26 @@ public struct DriveUploadReceipt: Codable, Equatable, Sendable {
     public let uploadLocation: URL?
     public let etag: String?
     public let provisionalFileID: String?
+    public let checksum: String?
+    public let publishedAt: String?
 
     public init(
+        operationKey: String? = nil,
         driveID: String,
+        parentIDAtCreation: String? = nil,
         parentPath: [String],
         fileName: String,
         contentType: String,
         bytesUploaded: Int64,
         uploadLocation: URL? = nil,
         etag: String? = nil,
-        provisionalFileID: String? = nil
+        provisionalFileID: String? = nil,
+        checksum: String? = nil,
+        publishedAt: String? = nil
     ) {
+        self.operationKey = operationKey
         self.driveID = driveID
+        self.parentIDAtCreation = parentIDAtCreation
         self.parentPath = parentPath
         self.fileName = fileName
         self.contentType = contentType
@@ -830,5 +914,7 @@ public struct DriveUploadReceipt: Codable, Equatable, Sendable {
         self.uploadLocation = uploadLocation
         self.etag = etag
         self.provisionalFileID = provisionalFileID
+        self.checksum = checksum
+        self.publishedAt = publishedAt
     }
 }

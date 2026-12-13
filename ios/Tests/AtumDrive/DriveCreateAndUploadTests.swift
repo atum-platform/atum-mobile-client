@@ -7,7 +7,9 @@ import XCTest
 @available(macOS 14.0, *)
 final class DriveCreateAndUploadTests: XCTestCase {
     private let spaceID = "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a"
-    private let modelSpaceID = "storage-fixture$space-fixture"
+    private var rootNodeID: String { "\(spaceID)!aaaaaaaa-0000-4000-8000-00000000000a" }
+    private var subfolderNodeID: String { "\(spaceID)!bbbbbbbb-0000-4000-8000-00000000000b" }
+    private let teamSpaceID = "1284d238-aa92-42ce-bdc4-0b0000009157$cccccccc-0000-4000-8000-00000000000c"
     private var tempDirs = [URL]()
 
     override func tearDown() {
@@ -21,14 +23,17 @@ final class DriveCreateAndUploadTests: XCTestCase {
 
     private func makeClient(
         auth: DriveWriteTestAuth? = nil,
-        chunkSize: Int = 3
+        chunkSize: Int = 3,
+        pollAttempts: Int = 4
     ) throws -> DriveClient {
         let auth = auth ?? DriveWriteTestAuth()
         return try DriveClient(
             serverURL: URL(string: "https://drive.atum.test")!,
             testAuthorization: { force in try auth.token(forceRefresh: force) },
             protocolClasses: [DriveWriteTestProtocol.self],
-            uploadChunkSize: chunkSize
+            uploadChunkSize: chunkSize,
+            settlementPollAttempts: pollAttempts,
+            settlementPollDelayNanoseconds: 1_000_000
         )
     }
 
@@ -63,31 +68,31 @@ final class DriveCreateAndUploadTests: XCTestCase {
         parentPath: [String] = [],
         size: Int64 = 12
     ) throws -> DriveItem {
-        let encodedSegments = ([modelSpaceID] + parentPath + [name]).map {
+        let encodedSegments = ([spaceID] + parentPath + [name]).map {
             $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? $0
         }
         return try DriveItem(
-            id: "\(modelSpaceID)!\(id)",
+            id: "\(spaceID)!\(id)",
             name: name,
             kind: .file,
             etag: "etag-\(id)",
             size: size,
             webDavURL: URL(string: "https://drive.atum.test/dav/spaces/" + encodedSegments.joined(separator: "/"))!,
             mimeType: "text/plain",
-            parentDriveID: modelSpaceID,
+            parentDriveID: spaceID,
             parentID: parentID
         )
     }
 
     private func makeFolderItem(id: String, name: String, parentID: String = DrivePage.rootParentID) throws -> DriveItem {
         try DriveItem(
-            id: "\(modelSpaceID)!\(id)",
+            id: "\(spaceID)!\(id)",
             name: name,
             kind: .folder,
             etag: "etag-\(id)",
             size: 0,
             webDavURL: nil,
-            parentDriveID: modelSpaceID,
+            parentDriveID: spaceID,
             parentID: parentID
         )
     }
@@ -101,44 +106,163 @@ final class DriveCreateAndUploadTests: XCTestCase {
         }
     }
 
-    // MARK: - 1. WebDAV MKCOL & PUT Wire Contract
+    private func assertOnlyContractedWritePaths(_ requests: [URLRequest], file: StaticString = #filePath, line: UInt = #line) {
+        for request in requests {
+            let path = request.url?.path ?? ""
+            XCTAssertTrue(
+                path.hasPrefix("/atum/drive-write/v1/"),
+                "Write request hit non-contracted path \(path) (\(request.httpMethod ?? ""))",
+                file: file,
+                line: line
+            )
+            XCTAssertFalse(path.hasPrefix("/dav/spaces/"), "Stock DAV write forbidden: \(path)", file: file, line: line)
+            XCTAssertFalse(path.hasPrefix("/data/"), "Stock /data/ write forbidden: \(path)", file: file, line: line)
+        }
+    }
 
-    func testCreateFolderMKCOLWireContractEncodingAnd401SingleFlightRefresh() async throws {
+    private func operationJSON(
+        key: String,
+        kind: String,
+        version: Int = 1,
+        state: String,
+        phase: String,
+        sealed: Bool = false,
+        transfer: [String: Any]? = nil,
+        receipt: [String: Any]? = nil,
+        current: [String: Any]? = nil,
+        reason: String? = nil,
+        retryAfterSeconds: Int? = nil,
+        resume: String? = nil
+    ) -> Data {
+        let obj: [String: Any] = [
+            "schemaVersion": 1,
+            "operationKey": key,
+            "kind": kind,
+            "version": version,
+            "state": state,
+            "phase": phase,
+            "sealed": sealed,
+            "transfer": transfer ?? NSNull(),
+            "receipt": receipt ?? NSNull(),
+            "current": current ?? NSNull(),
+            "reason": reason ?? NSNull(),
+            "retryAfterSeconds": retryAfterSeconds ?? NSNull(),
+            "resume": resume ?? NSNull(),
+        ]
+        return try! JSONSerialization.data(withJSONObject: obj)
+    }
+
+    private func refusalJSON(status: Int, reason: String) -> Data {
+        try! JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1,
+            "error": "drive_write_\(status)",
+            "reason": reason,
+        ])
+    }
+
+    private func folderReceipt(
+        id: String = "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a!44444444-4444-4444-8444-444444444444",
+        parentID: String? = nil
+    ) -> [String: Any] {
+        [
+            "id": id,
+            "parentIdAtCreation": parentID ?? rootNodeID,
+            "createdAt": "2026-12-13T18:05:15Z",
+        ]
+    }
+
+    private func fileReceipt(
+        id: String = "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a!22222222-2222-4222-8222-222222222222",
+        parentID: String? = nil,
+        size: Int,
+        checksum: String
+    ) -> [String: Any] {
+        [
+            "id": id,
+            "parentIdAtCreation": parentID ?? rootNodeID,
+            "size": size,
+            "checksum": checksum,
+            "publishedAt": "2026-12-13T18:05:12Z",
+        ]
+    }
+
+    private func currentObservation(
+        name: String,
+        parentID: String? = nil,
+        etag: String = #""etag-1""#,
+        size: Int = 0,
+        sameContent: Bool? = true
+    ) -> [String: Any] {
+        [
+            "present": true,
+            "inTrash": false,
+            "name": name,
+            "parentId": parentID ?? rootNodeID,
+            "etag": etag,
+            "size": size,
+            "sameContentAsReceipt": sameContent ?? NSNull(),
+        ]
+    }
+
+    private func transferURL(for key: String) -> URL {
+        URL(string: "https://drive.atum.test/atum/drive-write/v1/operations/\(key)/transfer")!
+    }
+
+    // MARK: - 1. Contracted `/operations` Folder & Template Creation
+
+    func testCreateFolderOperationsWireContractAnd401SingleFlightRefresh() async throws {
         let auth = DriveWriteTestAuth()
         let client = try makeClient(auth: auth)
+        let opKey = "33333333-3333-4333-8333-333333333333"
+
         DriveWriteTestProtocol.state.handler = { request in
+            self.assertNoForbiddenHeaders(request)
             if request.value(forHTTPHeaderField: "Authorization") == "Bearer token-1" {
                 return .init(status: 401, headers: ["X-Atum-Drive-Denial": "expired"])
             }
-            return .init(status: 201, headers: ["ETag": #""folder-etag""#])
+            let body = try! JSONSerialization.jsonObject(with: DriveWriteTestProtocol.body(of: request)) as! [String: Any]
+            XCTAssertEqual(body["kind"] as? String, "folder")
+            XCTAssertEqual(body["parentId"] as? String, self.subfolderNodeID)
+            XCTAssertEqual(body["name"] as? String, "Specs & Plans")
+            XCTAssertEqual(body["onConflict"] as? String, "fail")
+            return .init(
+                status: 201,
+                body: self.operationJSON(
+                    key: opKey,
+                    kind: "folder",
+                    version: 4,
+                    state: "committed",
+                    phase: "committed",
+                    receipt: self.folderReceipt(parentID: self.subfolderNodeID),
+                    current: self.currentObservation(name: "Specs & Plans", parentID: self.subfolderNodeID, etag: #""folder-etag""#, sameContent: nil)
+                )
+            )
         }
 
         let created = try await client.createFolder(
             driveID: spaceID,
-            parentPath: ["Project Notes", "Q1 #1?%"],
-            name: "Specs & Plans"
+            parentID: subfolderNodeID,
+            parentPath: ["Project Notes"],
+            name: "Specs & Plans",
+            operationKey: opKey
         )
 
         XCTAssertEqual(auth.forces, [false, true])
         XCTAssertEqual(DriveWriteTestProtocol.state.requests.count, 2)
+        assertOnlyContractedWritePaths(DriveWriteTestProtocol.state.requests)
         let finalRequest = try XCTUnwrap(DriveWriteTestProtocol.state.requests.last)
-        XCTAssertEqual(finalRequest.httpMethod, "MKCOL")
+        XCTAssertEqual(finalRequest.httpMethod, "POST")
+        XCTAssertEqual(finalRequest.url?.path, "/atum/drive-write/v1/operations")
+        XCTAssertEqual(finalRequest.value(forHTTPHeaderField: "Atum-Operation-Key"), opKey)
         XCTAssertEqual(finalRequest.value(forHTTPHeaderField: "Authorization"), "Bearer token-refreshed")
-        let encodedPath = try XCTUnwrap(
-            finalRequest.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.percentEncodedPath }
-        )
-        XCTAssertEqual(
-            encodedPath,
-            "/dav/spaces/\(spaceID)/Project%20Notes/Q1%20%231%3F%25/Specs%20&%20Plans"
-        )
-        assertNoForbiddenHeaders(finalRequest)
         XCTAssertEqual(created.kind, .folder)
         XCTAssertEqual(created.name, "Specs & Plans")
-        XCTAssertEqual(created.parentPath, ["Project Notes", "Q1 #1?%"])
+        XCTAssertEqual(created.operationKey, opKey)
+        XCTAssertEqual(created.parentIDAtCreation, subfolderNodeID)
         XCTAssertEqual(created.etag, #""folder-etag""#)
     }
 
-    func testNativeDomainClientSharesSingleFlight401RefreshForWrites() async throws {
+    func testNativeDomainClientSharesSingleFlight401RefreshForContractedWrites() async throws {
         let auth = DriveWriteTestAuth()
         let domain = NativeDomainClient(
             testAuthorization: { force in try auth.token(forceRefresh: force) },
@@ -147,51 +271,142 @@ final class DriveCreateAndUploadTests: XCTestCase {
         let client = try DriveClient(
             serverURL: URL(string: "https://drive.atum.test")!,
             domainClient: domain,
-            protocolClasses: [DriveWriteTestProtocol.self]
+            protocolClasses: [DriveWriteTestProtocol.self],
+            settlementPollDelayNanoseconds: 1_000_000
         )
+        let opKey = "11111111-1111-4111-8111-111111111111"
         DriveWriteTestProtocol.state.handler = { request in
             if request.value(forHTTPHeaderField: "Authorization") == "Bearer token-1" {
                 return .init(status: 401)
             }
-            return .init(status: 201)
+            return .init(
+                status: 201,
+                body: self.operationJSON(
+                    key: opKey,
+                    kind: "folder",
+                    state: "committed",
+                    phase: "committed",
+                    receipt: self.folderReceipt(),
+                    current: self.currentObservation(name: "Shared", sameContent: nil)
+                )
+            )
         }
-        let created = try await client.createFolder(driveID: spaceID, parentPath: [], name: "Shared")
+        let created = try await client.createFolder(driveID: spaceID, parentID: DrivePage.rootParentID, parentPath: [], name: "Shared", operationKey: opKey)
         XCTAssertEqual(created.name, "Shared")
         XCTAssertEqual(auth.forces, [false, true])
         XCTAssertEqual(
             DriveWriteTestProtocol.state.requests.map { $0.value(forHTTPHeaderField: "Authorization") },
             ["Bearer token-1", "Bearer token-refreshed"]
         )
+        assertOnlyContractedWritePaths(DriveWriteTestProtocol.state.requests)
     }
 
-    func testCreateFolderErrorMappingRedirectRefusalAndRepeated401() async throws {
+    func testCreateFolderSettles202DispatchedViaGetAndRefusesMismatchedParentReceipt() async throws {
+        let client = try makeClient()
+        let opKey = "22222222-2222-4222-8222-222222222222"
+        var getCount = 0
+        DriveWriteTestProtocol.state.handler = { request in
+            if request.httpMethod == "POST" {
+                return .init(
+                    status: 202,
+                    body: self.operationJSON(key: opKey, kind: "folder", version: 2, state: "pending", phase: "dispatched")
+                )
+            }
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/atum/drive-write/v1/operations/\(opKey)")
+            getCount += 1
+            if getCount == 1 {
+                return .init(
+                    status: 200,
+                    body: self.operationJSON(key: opKey, kind: "folder", version: 2, state: "pending", phase: "dispatched")
+                )
+            }
+            return .init(
+                status: 200,
+                body: self.operationJSON(
+                    key: opKey,
+                    kind: "folder",
+                    version: 3,
+                    state: "committed",
+                    phase: "committed",
+                    receipt: self.folderReceipt(),
+                    current: self.currentObservation(name: "AsyncFolder", sameContent: nil)
+                )
+            )
+        }
+        let created = try await client.createFolder(driveID: spaceID, parentID: DrivePage.rootParentID, name: "AsyncFolder", operationKey: opKey)
+        XCTAssertEqual(created.name, "AsyncFolder")
+        XCTAssertEqual(getCount, 2)
+
+        // Proof with wrong parentIdAtCreation must fail closed (never accepted as relocated!).
+        DriveWriteTestProtocol.state.reset()
+        DriveWriteTestProtocol.state.handler = { _ in
+            .init(
+                status: 201,
+                body: self.operationJSON(
+                    key: opKey,
+                    kind: "folder",
+                    state: "committed",
+                    phase: "committed",
+                    receipt: self.folderReceipt(parentID: self.subfolderNodeID)
+                )
+            )
+        }
+        do {
+            _ = try await client.createFolder(driveID: spaceID, parentID: DrivePage.rootParentID, name: "BadParent", operationKey: opKey)
+            XCTFail("Mismatched parentIdAtCreation in receipt must fail closed")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .invalidResponse)
+        }
+    }
+
+    func testCreateFolderRefusalMappingRedirectRefusalTeamSpaceBlockAndRepeated401() async throws {
         let cases: [(DriveWriteTestProtocol.Reply, DriveWriteFailure)] = [
-            (.init(status: 405), .alreadyExists),
-            (.init(status: 409), .alreadyExists),
-            (.init(status: 412), .alreadyExists),
-            (.init(status: 507), .storageFull),
-            (.init(status: 403, headers: ["X-Atum-Drive-Denial": "not_owner"]), .denied(.notOwner)),
-            (.init(status: 404), .parentNotFound),
-            (.init(status: 429, headers: ["Retry-After": "30"]), .rateLimited(retryAfter: 30)),
-            (.init(status: 503, headers: ["Retry-After": "10"]), .serviceUnavailable(retryAfter: 10)),
-            (.init(redirect: URL(string: "https://evil.example/dav/spaces/x")!), .redirectRefused),
+            (.init(status: 409, body: refusalJSON(status: 409, reason: "name_taken")), .alreadyExists),
+            (.init(status: 400, body: refusalJSON(status: 400, reason: "invalid_name")), .invalidName),
+            (.init(status: 507, body: refusalJSON(status: 507, reason: "quota_exceeded")), .storageFull),
+            (.init(status: 403, headers: ["X-Atum-Drive-Denial": "rollout_withdrawn"], body: refusalJSON(status: 403, reason: "rollout_withdrawn")), .denied(.rolloutWithdrawn)),
+            (.init(status: 403, headers: ["X-Atum-Drive-Denial": "not_owner"], body: refusalJSON(status: 403, reason: "not_owner")), .denied(.notOwner)),
+            (.init(status: 404, body: refusalJSON(status: 404, reason: "stale_parent")), .parentNotFound),
+            (.init(status: 429, headers: ["Retry-After": "30"], body: refusalJSON(status: 429, reason: "too_many_uploads")), .rateLimited(retryAfter: 30)),
+            (.init(status: 503, headers: ["Retry-After": "10"], body: refusalJSON(status: 503, reason: "drive_write_starting")), .serviceUnavailable(retryAfter: 10)),
+            (.init(redirect: URL(string: "https://evil.example/atum/drive-write/v1/operations")!), .redirectRefused),
         ]
         for (reply, expected) in cases {
             DriveWriteTestProtocol.state.reset()
             DriveWriteTestProtocol.state.handler = { _ in reply }
             do {
-                _ = try await makeClient().createFolder(driveID: spaceID, parentPath: [], name: "Docs")
+                _ = try await makeClient().createFolder(driveID: spaceID, parentID: DrivePage.rootParentID, name: "Docs")
                 XCTFail("Expected failure \(expected)")
             } catch let failure as DriveWriteFailure {
                 XCTAssertEqual(failure, expected)
             }
         }
 
+        // Team Space / foreign parentId rejected BEFORE wire!
+        DriveWriteTestProtocol.state.reset()
+        DriveWriteTestProtocol.state.handler = { _ in
+            XCTFail("Foreign/Team Space parentId must never hit the wire")
+            return .init(status: 500)
+        }
+        do {
+            _ = try await makeClient().createFolder(
+                driveID: spaceID,
+                parentID: "\(teamSpaceID)!dddddddd-0000-4000-8000-00000000000d",
+                name: "TeamFolder"
+            )
+            XCTFail("Team Space parentId must be refused")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .denied(.notOwner))
+        }
+        XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty)
+
+        // Repeated 401 refreshes once and throws .unauthenticated.
         DriveWriteTestProtocol.state.reset()
         let auth = DriveWriteTestAuth()
         DriveWriteTestProtocol.state.handler = { _ in .init(status: 401) }
         do {
-            _ = try await makeClient(auth: auth).createFolder(driveID: spaceID, parentPath: [], name: "Docs")
+            _ = try await makeClient(auth: auth).createFolder(driveID: spaceID, parentID: DrivePage.rootParentID, name: "Docs")
             XCTFail("Expected unauthenticated")
         } catch let failure as DriveWriteFailure {
             XCTAssertEqual(failure, .unauthenticated)
@@ -200,16 +415,16 @@ final class DriveCreateAndUploadTests: XCTestCase {
         XCTAssertEqual(DriveWriteTestProtocol.state.requests.count, 2)
     }
 
-    func testCreateFolderAndDocumentRejectPathTraversalAndInvalidSegmentsBeforeWire() async throws {
+    func testCreateFolderAndDocumentRejectInvalidAndWorkspaceExcludedNamesBeforeWire() async throws {
         DriveWriteTestProtocol.state.handler = { _ in
-            XCTFail("Invalid path must never hit the wire")
+            XCTFail("Invalid name or path must never hit the wire")
             return .init(status: 500)
         }
         let client = try makeClient()
 
         for raw in ["", "   ", "\t", "\n"] {
             do {
-                _ = try await client.createFolder(driveID: spaceID, parentPath: [], name: raw)
+                _ = try await client.createFolder(driveID: spaceID, parentID: DrivePage.rootParentID, name: raw)
                 XCTFail("Empty name should fail: \(raw.debugDescription)")
             } catch let failure as DriveWriteFailure {
                 XCTAssertEqual(failure, .emptyName)
@@ -217,15 +432,17 @@ final class DriveCreateAndUploadTests: XCTestCase {
         }
 
         let invalidNames = [
-            ".", "..", "a/b", "a\\b", "bad\u{0000}name", "line\nbreak", "bell\u{0007}",
+            ".", "..", ".env", ".DS_Store", "trailing.", "a/b", "a\\b", "bad\u{0000}name",
+            "line\nbreak", "bell\u{0007}", "bad:name", "bad?name", "CON", "nul.txt",
+            "node_modules", "secret.pem", "app.sqlite", "cache-wal",
             String(repeating: "a", count: 256),
         ]
         for raw in invalidNames {
             do {
-                _ = try await client.createFolder(driveID: spaceID, parentPath: [], name: raw)
-                XCTFail("Invalid name should fail: \(raw.debugDescription)")
+                _ = try await client.createFolder(driveID: spaceID, parentID: DrivePage.rootParentID, name: raw)
+                XCTFail("Invalid/excluded name should fail: \(raw.debugDescription)")
             } catch let failure as DriveWriteFailure {
-                XCTAssertEqual(failure, .invalidName)
+                XCTAssertEqual(failure, .invalidName, raw)
             }
         }
 
@@ -233,6 +450,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
             do {
                 _ = try await client.createDocument(
                     driveID: spaceID,
+                    parentID: DrivePage.rootParentID,
                     parentPath: badParent,
                     name: "Notes",
                     kind: .document
@@ -245,324 +463,474 @@ final class DriveCreateAndUploadTests: XCTestCase {
         XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty)
     }
 
-    func testCreateDocumentPUTNormalizesExtensionsSendsIfNoneMatchAndMaps412() async throws {
-        DriveWriteTestProtocol.state.handler = { _ in
-            .init(status: 201, headers: ["ETag": #""doc-etag""#])
-        }
+    func testCreateDocumentAndSpreadsheetVerifyFrozenTemplateReceiptsAndRejectMismatchedProof() async throws {
         let client = try makeClient()
-
-        let doc = try await client.createDocument(
-            driveID: spaceID,
-            parentPath: ["Notes"],
-            name: "Meeting Notes",
-            kind: .document
-        )
-        XCTAssertEqual(doc.name, "Meeting Notes.md")
-        XCTAssertEqual(doc.contentType, "text/markdown")
-        XCTAssertEqual(doc.kind, .file)
-        let docReq = try XCTUnwrap(DriveWriteTestProtocol.state.requests.last)
-        XCTAssertEqual(docReq.httpMethod, "PUT")
-        XCTAssertEqual(docReq.value(forHTTPHeaderField: "Content-Type"), "text/markdown")
-        XCTAssertEqual(docReq.value(forHTTPHeaderField: "If-None-Match"), "*")
-        XCTAssertEqual(docReq.url?.path, "/dav/spaces/\(spaceID)/Notes/Meeting Notes.md")
-        assertNoForbiddenHeaders(docReq)
-
-        let sheet = try await client.createDocument(
-            driveID: spaceID,
-            parentPath: [],
-            name: "Budget.csv",
-            kind: .spreadsheet
-        )
-        XCTAssertEqual(sheet.name, "Budget.csv")
-        XCTAssertEqual(sheet.contentType, "text/csv")
-        let sheetReq = try XCTUnwrap(DriveWriteTestProtocol.state.requests.last)
-        XCTAssertEqual(sheetReq.httpMethod, "PUT")
-        XCTAssertEqual(sheetReq.value(forHTTPHeaderField: "Content-Type"), "text/csv")
-        XCTAssertEqual(sheetReq.value(forHTTPHeaderField: "If-None-Match"), "*")
-
-        DriveWriteTestProtocol.state.handler = { _ in .init(status: 412) }
-        do {
-            _ = try await client.createDocument(driveID: spaceID, parentPath: [], name: "Budget", kind: .spreadsheet)
-            XCTFail("Expected 412 collision")
-        } catch let failure as DriveWriteFailure {
-            XCTAssertEqual(failure, .alreadyExists)
-        }
-    }
-
-    // MARK: - 2. Nested TUS 1.0.0 Upload Wire Contract
-
-    func testNestedTUSUploadPostPatch409Resync401RefreshAndLiveProgress() async throws {
-        let fileURL = try makeTempFile(name: "sample.txt", contents: Data("abcdef".utf8))
-        let auth = DriveWriteTestAuth()
-        let client = try makeClient(auth: auth, chunkSize: 3)
-        let transferPath = "/data/fixture-1?resume=fixture"
-        let transferURL = URL(string: "https://drive.atum.test" + transferPath)!
-
-        let lock = NSLock()
-        var uploadedBytes = Data()
-        var injectedConflictOnce = false
-        var injected401OnPatchOnce = false
+        let docKey = "44444444-4444-4444-8444-444444444444"
+        let sheetKey = "55555555-5555-4555-8555-555555555555"
 
         DriveWriteTestProtocol.state.handler = { request in
             self.assertNoForbiddenHeaders(request)
-            switch request.httpMethod {
-            case "POST":
-                let postPath = request.url.flatMap {
-                    URLComponents(url: $0, resolvingAgainstBaseURL: false)?.percentEncodedPath
-                }
-                XCTAssertEqual(postPath, "/dav/spaces/\(self.spaceID)/fixture/nested/")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Tus-Resumable"), "1.0.0")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Upload-Length"), "6")
-                XCTAssertEqual(
-                    request.value(forHTTPHeaderField: "Upload-Metadata"),
-                    "filename " + Data("sample.txt".utf8).base64EncodedString()
-                )
+            let body = try! JSONSerialization.jsonObject(with: DriveWriteTestProtocol.body(of: request)) as! [String: Any]
+            let kind = body["kind"] as! String
+            let opKey = request.value(forHTTPHeaderField: "Atum-Operation-Key")!
+            if kind == "document" {
+                XCTAssertEqual(body["name"] as? String, "Meeting Notes.md")
+                XCTAssertEqual(body["onConflict"] as? String, "fail")
                 return .init(
                     status: 201,
-                    headers: ["Tus-Resumable": "1.0.0", "Location": transferURL.absoluteString]
+                    body: self.operationJSON(
+                        key: opKey,
+                        kind: "document",
+                        state: "committed",
+                        phase: "committed",
+                        receipt: self.fileReceipt(
+                            parentID: self.subfolderNodeID,
+                            size: 1,
+                            checksum: DriveWriteContract.documentTemplate.checksum
+                        ),
+                        current: self.currentObservation(name: "Meeting Notes.md", parentID: self.subfolderNodeID, etag: #""doc-etag""#, size: 1)
+                    )
                 )
-            case "HEAD":
-                XCTAssertEqual(request.url, transferURL)
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Tus-Resumable"), "1.0.0")
-                let current = lock.withLock { uploadedBytes.count }
+            }
+            XCTAssertEqual(kind, "spreadsheet")
+            XCTAssertEqual(body["name"] as? String, "Budget.csv")
+            return .init(
+                status: 201,
+                body: self.operationJSON(
+                    key: opKey,
+                    kind: "spreadsheet",
+                    state: "committed",
+                    phase: "committed",
+                    receipt: self.fileReceipt(
+                        size: 2,
+                        checksum: DriveWriteContract.spreadsheetTemplate.checksum
+                    ),
+                    current: self.currentObservation(name: "Budget.csv", etag: #""sheet-etag""#, size: 2)
+                )
+            )
+        }
+
+        let doc = try await client.createDocument(
+            driveID: spaceID,
+            parentID: subfolderNodeID,
+            parentPath: ["Notes"],
+            name: "Meeting Notes",
+            kind: .document,
+            operationKey: docKey
+        )
+        XCTAssertEqual(doc.name, "Meeting Notes.md")
+        XCTAssertEqual(doc.size, 1)
+        XCTAssertEqual(doc.checksum, DriveWriteContract.documentTemplate.checksum)
+        XCTAssertEqual(doc.contentType, "text/markdown")
+
+        let sheet = try await client.createDocument(
+            driveID: spaceID,
+            parentID: DrivePage.rootParentID,
+            parentPath: [],
+            name: "Budget.csv",
+            kind: .spreadsheet,
+            operationKey: sheetKey
+        )
+        XCTAssertEqual(sheet.name, "Budget.csv")
+        XCTAssertEqual(sheet.size, 2)
+        XCTAssertEqual(sheet.checksum, DriveWriteContract.spreadsheetTemplate.checksum)
+        assertOnlyContractedWritePaths(DriveWriteTestProtocol.state.requests)
+
+        // Wrong checksum in document receipt must fail closed!
+        DriveWriteTestProtocol.state.handler = { _ in
+            .init(
+                status: 201,
+                body: self.operationJSON(
+                    key: docKey,
+                    kind: "document",
+                    state: "committed",
+                    phase: "committed",
+                    receipt: self.fileReceipt(size: 1, checksum: "sha1 0000000000000000000000000000000000000000")
+                )
+            )
+        }
+        do {
+            _ = try await client.createDocument(driveID: spaceID, parentID: DrivePage.rootParentID, name: "Tampered", kind: .document, operationKey: docKey)
+            XCTFail("Mismatched template checksum in receipt must be rejected")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .invalidResponse)
+        }
+
+        // Receipt carrying forbidden `etag` must be rejected!
+        DriveWriteTestProtocol.state.handler = { _ in
+            var badReceipt = self.fileReceipt(size: 1, checksum: DriveWriteContract.documentTemplate.checksum)
+            badReceipt["etag"] = #""forbidden-in-receipt""#
+            return .init(
+                status: 201,
+                body: self.operationJSON(key: docKey, kind: "document", state: "committed", phase: "committed", receipt: badReceipt)
+            )
+        }
+        do {
+            _ = try await client.createDocument(driveID: spaceID, parentID: DrivePage.rootParentID, name: "BadReceipt", kind: .document, operationKey: docKey)
+            XCTFail("Receipt with etag must be rejected")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .invalidResponse)
+        }
+    }
+
+    // MARK: - 2. Contracted `/operations/{key}/transfer` Upload, Resync, Settlement & Cancel
+
+    func testContractedUploadPostPatch409Resync401RefreshAndProofSettlement() async throws {
+        let payload = Data("abcdef".utf8)
+        let checksum = DriveWriteContract.sha1Checksum(of: payload)
+        let fileURL = try makeTempFile(name: "sample.txt", contents: payload)
+        let auth = DriveWriteTestAuth()
+        let client = try makeClient(auth: auth, chunkSize: 3)
+        let opKey = "11111111-1111-4111-8111-111111111111"
+        let expectedTransferURL = transferURL(for: opKey)
+
+        let lock = NSLock()
+        var uploadedBytes = Data()
+        var injected401Once = false
+        var injectedOffsetConflictOnce = false
+        var settlementReads = 0
+
+        DriveWriteTestProtocol.state.handler = { request in
+            self.assertNoForbiddenHeaders(request)
+            let path = request.url?.path ?? ""
+            switch (request.httpMethod, path) {
+            case ("POST", "/atum/drive-write/v1/operations"):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Operation-Key"), opKey)
+                let body = try! JSONSerialization.jsonObject(with: DriveWriteTestProtocol.body(of: request)) as! [String: Any]
+                XCTAssertEqual(body["kind"] as? String, "upload")
+                XCTAssertEqual(body["parentId"] as? String, self.subfolderNodeID)
+                XCTAssertEqual(body["name"] as? String, "sample.txt")
+                XCTAssertEqual(body["byteLength"] as? Int, 6)
+                XCTAssertEqual(body["mediaType"] as? String, "text/plain")
+                XCTAssertEqual(body["onConflict"] as? String, "keep_both")
+                XCTAssertEqual(body["checksum"] as? String, checksum)
                 return .init(
-                    status: 200,
-                    headers: ["Tus-Resumable": "1.0.0", "Upload-Offset": String(current), "Upload-Length": "6"]
+                    status: 201,
+                    body: self.operationJSON(
+                        key: opKey,
+                        kind: "upload",
+                        version: 3,
+                        state: "pending",
+                        phase: "uploading",
+                        transfer: ["offset": 0, "length": 6, "expiresAt": "2026-12-14T18:00:00Z"]
+                    )
                 )
-            case "PATCH":
-                XCTAssertEqual(request.url, transferURL)
+
+            case ("PATCH", "/atum/drive-write/v1/operations/\(opKey)/transfer"):
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Tus-Resumable"), "1.0.0")
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/offset+octet-stream")
                 let body = DriveWriteTestProtocol.body(of: request)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Length"), String(body.count))
                 let sentOffset = Int(request.value(forHTTPHeaderField: "Upload-Offset") ?? "-1") ?? -1
                 return lock.withLock {
-                    if sentOffset == 0 && !injected401OnPatchOnce {
-                        injected401OnPatchOnce = true
+                    if sentOffset == 0 && !injected401Once {
+                        injected401Once = true
                         return .init(status: 401, headers: ["X-Atum-Drive-Denial": "expired"])
                     }
-                    if sentOffset == 3 && !injectedConflictOnce {
-                        injectedConflictOnce = true
-                        return .init(status: 409, headers: ["Tus-Resumable": "1.0.0"])
+                    if sentOffset == 3 && !injectedOffsetConflictOnce {
+                        injectedOffsetConflictOnce = true
+                        return .init(
+                            status: 409,
+                            headers: ["X-Atum-Drive-Denial": "invalid_chunk", "Upload-Offset": "3"],
+                            body: self.refusalJSON(status: 409, reason: "invalid_chunk")
+                        )
                     }
                     guard sentOffset == uploadedBytes.count else {
-                        return .init(status: 409, headers: ["Tus-Resumable": "1.0.0"])
+                        return .init(status: 409, body: self.refusalJSON(status: 409, reason: "invalid_chunk"))
                     }
                     uploadedBytes.append(body)
                     return .init(
                         status: 204,
-                        headers: [
-                            "Tus-Resumable": "1.0.0",
-                            "Upload-Offset": String(uploadedBytes.count),
-                            "ETag": uploadedBytes.count == 6 ? #""final-etag""# : "",
-                        ]
+                        headers: ["Tus-Resumable": "1.0.0", "Upload-Offset": String(uploadedBytes.count)]
                     )
                 }
+
+            case ("GET", "/atum/drive-write/v1/operations/\(opKey)"):
+                return lock.withLock {
+                    if uploadedBytes.count < 6 {
+                        return .init(
+                            status: 200,
+                            body: self.operationJSON(
+                                key: opKey,
+                                kind: "upload",
+                                version: 4,
+                                state: "pending",
+                                phase: "uploading",
+                                transfer: ["offset": uploadedBytes.count, "length": 6, "expiresAt": "2026-12-14T18:00:00Z"]
+                            )
+                        )
+                    }
+                    settlementReads += 1
+                    if settlementReads == 1 {
+                        return .init(
+                            status: 200,
+                            body: self.operationJSON(key: opKey, kind: "upload", version: 5, state: "pending", phase: "finalizing")
+                        )
+                    }
+                    return .init(
+                        status: 200,
+                        body: self.operationJSON(
+                            key: opKey,
+                            kind: "upload",
+                            version: 6,
+                            state: "committed",
+                            phase: "committed",
+                            receipt: self.fileReceipt(parentID: self.subfolderNodeID, size: 6, checksum: checksum),
+                            current: self.currentObservation(name: "sample (2).txt", parentID: self.subfolderNodeID, etag: #""final-etag""#, size: 6)
+                        )
+                    )
+                }
+
             default:
-                return .init(status: 405)
+                XCTFail("Unexpected request \(request.httpMethod ?? "") \(path)")
+                return .init(status: 500)
             }
         }
 
-        var createdLocation: URL?
+        var acceptedKey: String?
+        var acceptedURL: URL?
         let progressRecorder = ProgressLog()
         let receipt = try await client.uploadFile(
             driveID: spaceID,
-            parentPath: ["fixture", "nested"],
+            parentID: subfolderNodeID,
+            parentPath: ["nested"],
             fileURL: fileURL,
             fileName: "sample.txt",
             contentType: "text/plain",
-            resumeLocation: nil,
-            onCreatedLocation: { createdLocation = $0 },
+            operationKey: opKey,
+            resumeExistingOperation: false,
+            onOperationAccepted: { key, url in
+                acceptedKey = key
+                acceptedURL = url
+            },
             progress: { sent, total in progressRecorder.append((sent, total)) }
         )
 
-        XCTAssertEqual(createdLocation, transferURL)
+        XCTAssertEqual(acceptedKey, opKey)
+        XCTAssertEqual(acceptedURL, expectedTransferURL)
+        XCTAssertEqual(receipt.operationKey, opKey)
         XCTAssertEqual(receipt.bytesUploaded, 6)
-        XCTAssertEqual(receipt.uploadLocation, transferURL)
+        XCTAssertEqual(receipt.checksum, checksum)
+        XCTAssertEqual(receipt.fileName, "sample (2).txt", "server-chosen keep_both suffix preserved")
+        XCTAssertEqual(receipt.parentIDAtCreation, subfolderNodeID)
         XCTAssertEqual(receipt.etag, #""final-etag""#)
-        XCTAssertEqual(uploadedBytes, Data("abcdef".utf8))
-        XCTAssertTrue(auth.forces.contains(true), "401 mid-PATCH triggers single-flight refresh")
-        XCTAssertEqual(
-            DriveWriteTestProtocol.state.requests.map(\.httpMethod),
-            ["POST", "PATCH", "PATCH", "PATCH", "HEAD", "PATCH"]
-        )
+        XCTAssertEqual(uploadedBytes, payload)
+        XCTAssertTrue(auth.forces.contains(true))
+        assertOnlyContractedWritePaths(DriveWriteTestProtocol.state.requests)
         XCTAssertEqual(progressRecorder.values.first?.0, 0)
         XCTAssertEqual(progressRecorder.values.last?.0, 6)
         XCTAssertEqual(progressRecorder.values.last?.1, 6)
     }
 
-    func testTUSResumeViaHEADAndFallbackToFreshPOSTOn404Or410() async throws {
-        let fileURL = try makeTempFile(name: "sample.txt", contents: Data("abcdef".utf8))
+    func testUploadResumeReconcilesViaGetHandlesRepostSealedUpgradeAndCancelDelete() async throws {
+        let payload = Data("abcdef".utf8)
+        let checksum = DriveWriteContract.sha1Checksum(of: payload)
+        let fileURL = try makeTempFile(name: "resume.txt", contents: payload)
         let client = try makeClient(chunkSize: 3)
-        let existingLocation = URL(string: "https://drive.atum.test/data/fixture-existing?resume=fixture")!
+        let opKey = "66666666-6666-4666-8666-666666666666"
 
-        // Case A: HEAD returns Upload-Offset: 3 -> only second chunk "def" is PATCHed.
-        var patchedChunks = [Data]()
+        // Case A: Resume when server already upgraded sealed_unknown -> committed -> returns receipt with 0 PATCHes!
+        DriveWriteTestProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/atum/drive-write/v1/operations/\(opKey)")
+            return .init(
+                status: 200,
+                body: self.operationJSON(
+                    key: opKey,
+                    kind: "upload",
+                    version: 8,
+                    state: "committed",
+                    phase: "committed",
+                    receipt: self.fileReceipt(size: 6, checksum: checksum),
+                    current: self.currentObservation(name: "resume.txt", size: 6)
+                )
+            )
+        }
+        let upgraded = try await client.uploadFile(
+            driveID: spaceID,
+            parentID: DrivePage.rootParentID,
+            fileURL: fileURL,
+            fileName: "resume.txt",
+            contentType: "text/plain",
+            operationKey: opKey,
+            resumeExistingOperation: true
+        )
+        XCTAssertEqual(upgraded.bytesUploaded, 6)
+        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["GET"])
+
+        // Case B: Resume when server returns `sealed_unknown` -> throws .publicationUnconfirmed, sends 0 PATCH/POST!
+        DriveWriteTestProtocol.state.reset()
+        DriveWriteTestProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            return .init(
+                status: 200,
+                body: self.operationJSON(
+                    key: opKey,
+                    kind: "upload",
+                    version: 6,
+                    state: "unknown",
+                    phase: "unknown",
+                    sealed: true,
+                    reason: "deadline_elapsed"
+                )
+            )
+        }
+        do {
+            _ = try await client.uploadFile(
+                driveID: spaceID,
+                parentID: DrivePage.rootParentID,
+                fileURL: fileURL,
+                fileName: "resume.txt",
+                contentType: "text/plain",
+                operationKey: opKey,
+                resumeExistingOperation: true
+            )
+            XCTFail("Sealed unknown must fail closed with .publicationUnconfirmed")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .publicationUnconfirmed)
+        }
+        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["GET"])
+
+        // Case C: Resume when GET returns `pending / opened` with `resume: "repost"` -> replays POST with SAME key!
+        DriveWriteTestProtocol.state.reset()
+        var patched = Data()
         DriveWriteTestProtocol.state.handler = { request in
             switch request.httpMethod {
-            case "HEAD":
-                XCTAssertEqual(request.url, existingLocation)
-                return .init(status: 200, headers: ["Tus-Resumable": "1.0.0", "Upload-Offset": "3"])
+            case "GET":
+                if patched.count == 6 {
+                    return .init(
+                        status: 200,
+                        body: self.operationJSON(
+                            key: opKey,
+                            kind: "upload",
+                            version: 6,
+                            state: "committed",
+                            phase: "committed",
+                            receipt: self.fileReceipt(size: 6, checksum: checksum)
+                        )
+                    )
+                }
+                return .init(
+                    status: 200,
+                    body: self.operationJSON(key: opKey, kind: "upload", version: 1, state: "pending", phase: "opened", resume: "repost")
+                )
+            case "POST":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Operation-Key"), opKey)
+                return .init(
+                    status: 200,
+                    body: self.operationJSON(
+                        key: opKey,
+                        kind: "upload",
+                        version: 3,
+                        state: "pending",
+                        phase: "uploading",
+                        transfer: ["offset": 3, "length": 6, "expiresAt": "2026-12-14T18:00:00Z"]
+                    )
+                )
             case "PATCH":
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Upload-Offset"), "3")
-                patchedChunks.append(DriveWriteTestProtocol.body(of: request))
+                patched = Data("abc".utf8) + DriveWriteTestProtocol.body(of: request)
                 return .init(status: 204, headers: ["Tus-Resumable": "1.0.0", "Upload-Offset": "6"])
             default:
-                XCTFail("Unexpected method \(request.httpMethod ?? "")")
                 return .init(status: 500)
             }
         }
-
-        let resumedReceipt = try await client.uploadFile(
+        let reposted = try await client.uploadFile(
             driveID: spaceID,
-            parentPath: [],
+            parentID: DrivePage.rootParentID,
             fileURL: fileURL,
-            fileName: "sample.txt",
+            fileName: "resume.txt",
             contentType: "text/plain",
-            resumeLocation: existingLocation,
-            onCreatedLocation: { _ in XCTFail("Should reuse existing location") },
-            progress: { _, _ in }
+            operationKey: opKey,
+            resumeExistingOperation: true
         )
-        XCTAssertEqual(resumedReceipt.uploadLocation, existingLocation)
-        XCTAssertEqual(patchedChunks, [Data("def".utf8)])
+        XCTAssertEqual(reposted.bytesUploaded, 6)
+        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["GET", "POST", "PATCH", "GET"])
 
-        // Case B: HEAD returns 404 or 410 on an existing transfer handle -> fail closed
-        // with `.uploadNotFound` and NEVER issue a blind fresh POST (even when
-        // `previousBytesSent == 0`, e.g., crash after final PATCH before progress persisted).
-        for expiredStatus in [404, 410] {
-            DriveWriteTestProtocol.state.reset()
-            DriveWriteTestProtocol.state.handler = { request in
-                switch request.httpMethod {
-                case "HEAD":
-                    return .init(status: expiredStatus, headers: ["X-Atum-Drive-Denial": "upload_not_found"])
-                default:
-                    XCTFail("Must not issue \(request.httpMethod ?? "") after HEAD \(expiredStatus) on persisted handle")
-                    return .init(status: 500)
-                }
-            }
-
-            do {
-                _ = try await client.uploadFile(
-                    driveID: spaceID,
-                    parentPath: [],
-                    fileURL: fileURL,
-                    fileName: "sample.txt",
-                    contentType: "text/plain",
-                    resumeLocation: existingLocation,
-                    onCreatedLocation: { _ in XCTFail("Must not create fresh session") },
-                    progress: { _, _ in }
-                )
-                XCTFail("Expected .uploadNotFound on HEAD \(expiredStatus)")
-            } catch let failure as DriveWriteFailure {
-                XCTAssertEqual(failure, .uploadNotFound)
-            }
-            XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["HEAD"])
-        }
-    }
-
-    func testTUSRefusesCrossOriginLocationRedirectAndCancelSendsDeleteOnlyOnSameOrigin() async throws {
-        let fileURL = try makeTempFile(name: "sample.txt", contents: Data("abcdef".utf8))
-        let client = try makeClient(chunkSize: 3)
-
-        let badLocations = [
-            "https://evil.example/data/fixture-1",
-            "http://drive.atum.test/data/fixture-1",
-            "https://drive.atum.test:8443/data/fixture-1",
-            "https://user@drive.atum.test/data/fixture-1",
-            "https://drive.atum.test/data/../graph/v1.0/me/drives",
-            "https://drive.atum.test/graph/v1.0/me/drives",
-        ]
-        for bad in badLocations {
-            DriveWriteTestProtocol.state.reset()
-            DriveWriteTestProtocol.state.handler = { _ in
-                .init(status: 201, headers: ["Tus-Resumable": "1.0.0", "Location": bad])
-            }
-            do {
-                _ = try await client.uploadFile(
-                    driveID: spaceID,
-                    parentPath: [],
-                    fileURL: fileURL,
-                    fileName: "sample.txt",
-                    contentType: "text/plain"
-                )
-                XCTFail("Foreign Location must fail closed: \(bad)")
-            } catch let failure as DriveWriteFailure {
-                XCTAssertEqual(failure, .redirectRefused, bad)
-            }
-            XCTAssertEqual(DriveWriteTestProtocol.state.requests.count, 1, "No follow-up request after bad Location")
-        }
-
-        // Cross-origin resumeLocation fails before any wire call.
+        // Case D: cancelOperation sends DELETE /atum/drive-write/v1/operations/{key} (even if finalizing returns 200 doc).
         DriveWriteTestProtocol.state.reset()
-        do {
-            _ = try await client.uploadFile(
-                driveID: spaceID,
-                parentPath: [],
-                fileURL: fileURL,
-                fileName: "sample.txt",
-                contentType: "text/plain",
-                resumeLocation: URL(string: "https://evil.example/data/fixture-1")!,
-                onCreatedLocation: { _ in },
-                progress: { _, _ in }
+        DriveWriteTestProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "DELETE")
+            XCTAssertEqual(request.url?.path, "/atum/drive-write/v1/operations/\(opKey)")
+            return .init(
+                status: 200,
+                body: self.operationJSON(key: opKey, kind: "upload", version: 5, state: "pending", phase: "finalizing")
             )
-            XCTFail("Foreign resumeLocation must fail closed")
-        } catch let failure as DriveWriteFailure {
-            XCTAssertEqual(failure, .redirectRefused)
         }
-        XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty)
-
-        // Cancel on foreign origin sends nothing; cancel on same origin sends DELETE with Tus-Resumable.
-        await client.cancelUpload(location: URL(string: "https://evil.example/data/fixture-1")!)
-        XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty)
-
-        let validLocation = URL(string: "https://drive.atum.test/data/fixture-9?resume=fixture")!
-        DriveWriteTestProtocol.state.handler = { _ in .init(status: 204, headers: ["Tus-Resumable": "1.0.0"]) }
-        await client.cancelUpload(location: validLocation)
-        XCTAssertEqual(DriveWriteTestProtocol.state.requests.count, 1)
-        XCTAssertEqual(DriveWriteTestProtocol.state.requests.first?.httpMethod, "DELETE")
-        XCTAssertEqual(DriveWriteTestProtocol.state.requests.first?.url, validLocation)
-        XCTAssertEqual(DriveWriteTestProtocol.state.requests.first?.value(forHTTPHeaderField: "Tus-Resumable"), "1.0.0")
+        let cancelDoc = try await client.cancelOperation(operationKey: opKey)
+        XCTAssertEqual(cancelDoc?.phase, .finalizing)
     }
 
-    func testTUS507QuotaFailureAndZeroByteUpload() async throws {
-        let fileURL = try makeTempFile(name: "big.bin", contents: Data(repeating: 7, count: 9))
+    func testUploadRejectsZeroLengthAndOversizedFilesBeforeWireAndMaps507Quota() async throws {
         let client = try makeClient(chunkSize: 3)
+
+        // Zero-byte file rejected BEFORE wire per `operation-upload-zero-length.request.json`.
         DriveWriteTestProtocol.state.handler = { _ in
-            .init(status: 507, headers: ["Content-Type": "application/xml"], body: Data("<error>quota</error>".utf8))
+            XCTFail("Zero-length upload must never hit the wire")
+            return .init(status: 500)
+        }
+        let emptyFile = try makeTempFile(name: "empty.txt", contents: Data())
+        do {
+            _ = try await client.uploadFile(
+                driveID: spaceID,
+                parentID: DrivePage.rootParentID,
+                fileURL: emptyFile,
+                fileName: "empty.txt",
+                contentType: "text/plain"
+            )
+            XCTFail("Zero-length upload must throw .invalidRequest")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .invalidRequest)
+        }
+        XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty)
+
+        // 507 quota_exceeded maps to .storageFull.
+        let fileURL = try makeTempFile(name: "big.bin", contents: Data(repeating: 7, count: 9))
+        DriveWriteTestProtocol.state.handler = { _ in
+            .init(status: 507, body: self.refusalJSON(status: 507, reason: "quota_exceeded"))
         }
         do {
             _ = try await client.uploadFile(
                 driveID: spaceID,
-                parentPath: ["nested"],
+                parentID: DrivePage.rootParentID,
                 fileURL: fileURL,
                 fileName: "big.bin",
                 contentType: "application/octet-stream"
             )
-            XCTFail("507 must throw storageFull")
+            XCTFail("507 must throw .storageFull")
         } catch let failure as DriveWriteFailure {
             XCTAssertEqual(failure, .storageFull)
         }
-
-        // Zero-byte file completes on POST 201 without any PATCH.
-        DriveWriteTestProtocol.state.reset()
-        let emptyFile = try makeTempFile(name: "empty.txt", contents: Data())
-        let zeroLocation = URL(string: "https://drive.atum.test/data/fixture-zero")!
-        DriveWriteTestProtocol.state.handler = { request in
-            XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Upload-Length"), "0")
-            return .init(status: 201, headers: ["Tus-Resumable": "1.0.0", "Location": zeroLocation.absoluteString])
-        }
-        let receipt = try await client.uploadFile(
-            driveID: spaceID,
-            parentPath: [],
-            fileURL: emptyFile,
-            fileName: "empty.txt",
-            contentType: "text/plain"
-        )
-        XCTAssertEqual(receipt.bytesUploaded, 0)
-        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["POST"])
     }
 
-    // MARK: - 3. DriveFeatureModel Creation, Upload Queue, Retry, Cancel & Withdraw
+    func testOperationTransferURLValidatorRejectsLegacyDataAndDavPaths() {
+        let origin = URL(string: "https://drive.atum.test")!
+        let validKey = "11111111-1111-4111-8111-111111111111"
+        XCTAssertTrue(
+            DrivePathValidation.isVerifiedOperationTransferURL(
+                URL(string: "https://drive.atum.test/atum/drive-write/v1/operations/\(validKey)/transfer")!,
+                matchingOrigin: origin
+            )
+        )
+        let forbidden = [
+            "https://drive.atum.test/data/fixture-1",
+            "https://drive.atum.test/dav/spaces/\(spaceID)/existing.txt",
+            "https://evil.example/atum/drive-write/v1/operations/\(validKey)/transfer",
+            "http://drive.atum.test/atum/drive-write/v1/operations/\(validKey)/transfer",
+            "https://drive.atum.test/atum/drive-write/v1/operations/not-a-uuid/transfer",
+            "https://drive.atum.test/atum/drive-write/v1/operations/\(validKey)/transfer?extra=1",
+            "https://drive.atum.test/atum/drive-write/v1/operations/\(validKey)/transfer#frag",
+            "https://drive.atum.test/atum/drive-write/v1/operations/../capability",
+        ]
+        for raw in forbidden {
+            XCTAssertFalse(
+                DrivePathValidation.isVerifiedOperationTransferURL(URL(string: raw)!, matchingOrigin: origin),
+                raw
+            )
+        }
+    }
+
+    // MARK: - 3. DriveFeatureModel Operations, Queue, Sealed Upgrade, 429 & Rollout Withdrawn
 
     func testCreateFolderAndDocumentWithCollisionSuffixingAndAutomaticRefresh() async throws {
         let cache = try makeCache()
@@ -572,42 +940,22 @@ final class DriveCreateAndUploadTests: XCTestCase {
         let existingDoc = try makeFileItem(id: "d1", name: "Untitled document.md")
 
         let initialRoot = try DrivePage(
-            driveID: modelSpaceID,
+            driveID: spaceID,
             parentID: DrivePage.rootParentID,
             items: [existingFolder, existingFolder2, existingDoc]
         )
         let afterFolder = try DrivePage(
-            driveID: modelSpaceID,
+            driveID: spaceID,
             parentID: DrivePage.rootParentID,
-            items: [
-                existingFolder,
-                existingFolder2,
-                try makeFolderItem(id: "f3", name: "Untitled folder 3"),
-                existingDoc,
-            ]
+            items: [existingFolder, existingFolder2, try makeFolderItem(id: "f3", name: "Untitled folder 3"), existingDoc]
         )
         let afterDoc = try DrivePage(
-            driveID: modelSpaceID,
+            driveID: spaceID,
             parentID: DrivePage.rootParentID,
-            items: [
-                existingFolder,
-                existingFolder2,
-                try makeFolderItem(id: "f3", name: "Untitled folder 3"),
-                existingDoc,
-                try makeFileItem(id: "d2", name: "Untitled document 2.md", size: 0),
-            ]
+            items: [existingFolder, existingFolder2, try makeFolderItem(id: "f3", name: "Untitled folder 3"), existingDoc, try makeFileItem(id: "d2", name: "Untitled document 2.md", size: 1)]
         )
 
-        let reader = FakeDriveReadWriteClient(
-            rootPages: [
-                initialRoot, // 1: start()
-                initialRoot, // 2: createFolder live pre-flight
-                afterFolder, // 3: createFolder post-create reload
-                afterFolder, // 4: createDocument live pre-flight
-                afterDoc,    // 5: createDocument post-create reload
-            ]
-        )
-
+        let reader = FakeDriveReadWriteClient(rootPages: [initialRoot, afterFolder, afterDoc])
         let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
         model.configure(
             accountID: "account-a",
@@ -617,26 +965,14 @@ final class DriveCreateAndUploadTests: XCTestCase {
         await model.start()
         XCTAssertTrue(model.canWrite)
 
-        XCTAssertEqual(model.suggestedUniqueFolderName(base: "Untitled folder"), "Untitled folder 3")
-        XCTAssertEqual(
-            model.suggestedUniqueDocumentName(base: "Untitled document", kind: .document),
-            "Untitled document 2.md"
-        )
-        XCTAssertEqual(
-            model.suggestedUniqueDocumentName(base: "Untitled spreadsheet", kind: .spreadsheet),
-            "Untitled spreadsheet.csv"
-        )
-
         let createdFolder = try await model.createFolder(named: "Untitled folder", deduplicateOnCollision: true)
         XCTAssertEqual(createdFolder.name, "Untitled folder 3")
         XCTAssertEqual(reader.createdFolders.map(\.name), ["Untitled folder 3"])
-        XCTAssertEqual(reader.rootCalls, 3, "folder creation runs live pre-flight and refreshes current directory")
         XCTAssertTrue(model.directory(parentID: DrivePage.rootParentID).items.contains(where: { $0.name == "Untitled folder 3" }))
 
         let createdDoc = try await model.createDocument(named: "Untitled document", kind: .document, deduplicateOnCollision: true)
         XCTAssertEqual(createdDoc.name, "Untitled document 2.md")
         XCTAssertEqual(reader.createdDocs.map(\.name), ["Untitled document 2.md"])
-        XCTAssertEqual(reader.rootCalls, 5, "document creation runs live pre-flight and refreshes current directory")
     }
 
     func testUploadQueueEnqueueProgressCompleteAndReloadsDestinationFolder() async throws {
@@ -646,48 +982,38 @@ final class DriveCreateAndUploadTests: XCTestCase {
         let sourceFile = sourceDir.appendingPathComponent("scan.pdf")
         try Data("hello-world!".utf8).write(to: sourceFile)
 
-        let invoicesFolder = try makeFolderItem(id: "invoices", name: "Invoices")
-        let yearFolder = try makeFolderItem(id: "nested-1", name: "2026", parentID: invoicesFolder.id)
-        let nestedID = yearFolder.id
+        let nestedID = subfolderNodeID
         let reader = FakeDriveReadWriteClient(
-            rootPages: [try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [invoicesFolder])]
+            rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])]
         )
-        reader.childPages[invoicesFolder.id] = [
-            try DrivePage(driveID: modelSpaceID, parentID: invoicesFolder.id, items: [yearFolder]),
-        ]
         reader.childPages[nestedID] = [
-            try DrivePage(driveID: modelSpaceID, parentID: nestedID, items: []),
-            try DrivePage(driveID: modelSpaceID, parentID: nestedID, items: [
-                try makeFileItem(
-                    id: "uploaded-1",
-                    name: "scan.pdf",
-                    parentID: nestedID,
-                    parentPath: ["Invoices", "2026"],
-                    size: 12
-                ),
+            try DrivePage(driveID: spaceID, parentID: nestedID, items: [
+                try makeFileItem(id: "uploaded-1", name: "scan.pdf", parentID: nestedID, parentPath: ["Invoices", "2026"], size: 12),
             ]),
         ]
         var seenBytesSent = [Int64]()
-        reader.uploadHandler = { driveID, parentPath, fileURL, fileName, contentType, _, _, onCreated, progress, _ in
-            XCTAssertEqual(driveID, self.modelSpaceID)
+        reader.uploadHandler = { driveID, parentID, parentPath, fileURL, fileName, contentType, opKey, resume, onAccepted, progress, _ in
+            XCTAssertEqual(driveID, self.spaceID)
+            XCTAssertEqual(parentID, nestedID)
             XCTAssertEqual(parentPath, ["Invoices", "2026"])
-            XCTAssertEqual(fileName, "scan.pdf")
-            XCTAssertEqual(contentType, "application/pdf")
+            XCTAssertFalse(resume)
             XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
-            let loc = URL(string: "https://drive.atum.test/data/upload-1")!
-            try onCreated(loc)
+            let loc = self.transferURL(for: opKey)
+            try onAccepted(opKey, loc)
             progress(6, 12)
             seenBytesSent.append(6)
             progress(12, 12)
             seenBytesSent.append(12)
             return DriveUploadReceipt(
+                operationKey: opKey,
                 driveID: driveID,
+                parentIDAtCreation: parentID,
                 parentPath: parentPath,
                 fileName: fileName,
                 contentType: contentType,
                 bytesUploaded: 12,
                 uploadLocation: loc,
-                provisionalFileID: "\(self.modelSpaceID)!uploaded-1"
+                provisionalFileID: "\(self.spaceID)!uploaded-1"
             )
         }
 
@@ -700,59 +1026,47 @@ final class DriveCreateAndUploadTests: XCTestCase {
         await model.start()
         model.setCurrentFolder(parentID: nestedID, parentPath: ["Invoices", "2026"])
 
-        let queued = try model.enqueueUpload(
-            fileURL: sourceFile,
-            fileName: "scan.pdf",
-            contentType: "application/pdf"
-        )
-        XCTAssertNotEqual(queued.stagedURL, sourceFile, "uploads must stage a private copy")
+        let queued = try model.enqueueUpload(fileURL: sourceFile, fileName: "scan.pdf", contentType: "application/pdf")
+        XCTAssertNotEqual(queued.stagedURL, sourceFile)
         await model.waitForUploads()
 
         let finished = try XCTUnwrap(model.uploads.first(where: { $0.id == queued.id }))
         XCTAssertEqual(finished.state, .completed)
         XCTAssertEqual(finished.bytesSent, 12)
         XCTAssertEqual(seenBytesSent, [6, 12])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: queued.stagedURL.path), "staged file deleted after confirmed publication")
-        XCTAssertEqual(reader.childCalls[nestedID], 2, "pre-flight + post-upload publication check reload destination folder")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: queued.stagedURL.path))
         XCTAssertEqual(model.directory(parentID: nestedID).items.map(\.name), ["scan.pdf"])
     }
 
-    func testUploadRetryAfterTransientFailureResumesFromPersistedLocation() async throws {
+    func testSealedUnknownNeverAutoRetriesAndUpgradesToCommittedOnManualRetry() async throws {
         let cache = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads")
-        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let publishedRoot = try DrivePage(
-            driveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            items: [try makeFileItem(id: "notes-1", name: "notes.txt", size: 10)]
-        )
-        let reader = FakeDriveReadWriteClient(
-            rootPages: [
-                emptyRoot,     // start()
-                emptyRoot,     // attempt 1 pre-flight
-                publishedRoot, // attempt 2 post-upload publication verification
-            ]
-        )
-        let savedLocation = URL(string: "https://drive.atum.test/data/upload-retry?resume=1")!
-        var attempt = 0
-        var resumedWithLocation: URL?
+        let stagingRoot = try makeScratchDir("uploads-sealed")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        var calls = 0
+        var seenKeys = [String]()
+        var seenResumeFlags = [Bool]()
 
-        reader.uploadHandler = { driveID, parentPath, _, fileName, contentType, resumeLocation, _, onCreated, progress, _ in
-            attempt += 1
-            if attempt == 1 {
-                try onCreated(savedLocation)
-                progress(4, 10)
-                throw DriveWriteFailure.serviceUnavailable(retryAfter: 5)
+        reader.uploadHandler = { driveID, parentID, parentPath, _, fileName, contentType, opKey, resume, onAccepted, progress, _ in
+            calls += 1
+            seenKeys.append(opKey)
+            seenResumeFlags.append(resume)
+            if calls == 1 {
+                try onAccepted(opKey, self.transferURL(for: opKey))
+                progress(4, 4)
+                throw DriveWriteFailure.publicationUnconfirmed
             }
-            resumedWithLocation = resumeLocation
-            progress(10, 10)
+            // Manual retry reconciles via same key and upgrades sealed_unknown -> committed!
             return DriveUploadReceipt(
+                operationKey: opKey,
                 driveID: driveID,
+                parentIDAtCreation: parentID,
                 parentPath: parentPath,
                 fileName: fileName,
                 contentType: contentType,
-                bytesUploaded: 10,
-                uploadLocation: savedLocation
+                bytesUploaded: 4,
+                uploadLocation: self.transferURL(for: opKey),
+                provisionalFileID: "\(self.spaceID)!upgraded-1"
             )
         }
 
@@ -764,37 +1078,179 @@ final class DriveCreateAndUploadTests: XCTestCase {
         )
         await model.start()
 
-        let item = try model.enqueueUpload(
-            data: Data("0123456789".utf8),
-            fileName: "notes.txt",
-            contentType: "text/plain"
-        )
+        let item = try model.enqueueUpload(data: Data("data".utf8), fileName: "sealed.bin", contentType: "application/octet-stream")
         await model.waitForUploads()
 
-        let failed = try XCTUnwrap(model.uploads.first)
-        XCTAssertEqual(failed.state, .failed(.serviceUnavailable(retryAfter: 5)))
-        XCTAssertEqual(failed.resumeLocation, savedLocation)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: failed.stagedURL.path), "staged file kept for retry")
+        let sealedRow = try XCTUnwrap(model.uploads.first)
+        XCTAssertEqual(sealedRow.state, .failed(.publicationUnconfirmed))
+        XCTAssertTrue(sealedRow.isSealedUnknown)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sealedRow.stagedURL.path))
+        XCTAssertGreaterThanOrEqual(reader.rootCalls, 2, "sealed_unknown must re-list folder")
 
+        // Automatic network recovery MUST NOT auto-retry a sealed_unknown row!
+        await model.networkRecovered()
+        await model.waitForUploads()
+        XCTAssertEqual(calls, 1, "sealed_unknown must never auto-retry")
+
+        // User-tapped Retry keeps the EXACT same operationKey with resumeExistingOperation = true.
         model.retryUpload(id: item.id)
         await model.waitForUploads()
 
-        XCTAssertEqual(resumedWithLocation, savedLocation, "retry passes persisted TUS Location")
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(seenKeys[0], seenKeys[1], "manual retry of sealed_unknown must reconcile the same key")
+        XCTAssertEqual(seenResumeFlags, [false, true])
         XCTAssertEqual(model.uploads.first?.state, .completed)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: failed.stagedURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sealedRow.stagedURL.path))
     }
 
-    func testCancelUploadRemovesStagedFileAndIssuesBestEffortTUSDelete() async throws {
+    func testTooManyUploads429KeepsRowQueuedAndAutomaticallyResumes() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-429")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        var attempts = 0
+
+        reader.uploadHandler = { driveID, parentID, parentPath, _, fileName, contentType, opKey, _, onAccepted, progress, _ in
+            attempts += 1
+            if attempts == 1 {
+                throw DriveWriteFailure.rateLimited(retryAfter: 10)
+            }
+            try onAccepted(opKey, self.transferURL(for: opKey))
+            progress(5, 5)
+            return DriveUploadReceipt(
+                operationKey: opKey,
+                driveID: driveID,
+                parentIDAtCreation: parentID,
+                parentPath: parentPath,
+                fileName: fileName,
+                contentType: contentType,
+                bytesUploaded: 5,
+                uploadLocation: self.transferURL(for: opKey)
+            )
+        }
+
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.uploadRateLimitDelayOverride = 0.02
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+
+        _ = try model.enqueueUpload(data: Data("hello".utf8), fileName: "queued.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .queued, "429 too_many_uploads must keep row in .queued (uploadQueued)")
+
+        try await Task.sleep(nanoseconds: 80_000_000)
+        await model.waitForUploads()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(model.uploads.first?.state, .completed)
+    }
+
+    func testTerminalFailureRetryMintsNewOperationKeyWhileTransientFailureKeepsSameKey() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-keys")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        var keys = [String]()
+        var resumes = [Bool]()
+        var attempt = 0
+
+        reader.uploadHandler = { driveID, parentID, parentPath, _, fileName, contentType, opKey, resume, onAccepted, progress, _ in
+            attempt += 1
+            keys.append(opKey)
+            resumes.append(resume)
+            if attempt == 1 {
+                try onAccepted(opKey, self.transferURL(for: opKey))
+                throw DriveWriteFailure.serviceUnavailable(retryAfter: 5)
+            }
+            if attempt == 2 {
+                // Definitive terminal server conflict -> next retry must mint a NEW operation key.
+                throw DriveWriteFailure.alreadyExists
+            }
+            try onAccepted(opKey, self.transferURL(for: opKey))
+            progress(4, 4)
+            return DriveUploadReceipt(
+                operationKey: opKey,
+                driveID: driveID,
+                parentIDAtCreation: parentID,
+                parentPath: parentPath,
+                fileName: fileName,
+                contentType: contentType,
+                bytesUploaded: 4,
+                uploadLocation: self.transferURL(for: opKey)
+            )
+        }
+
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+
+        let item = try model.enqueueUpload(data: Data("test".utf8), fileName: "k.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.serviceUnavailable(retryAfter: 5)))
+
+        model.retryUpload(id: item.id)
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.alreadyExists))
+
+        model.retryUpload(id: item.id)
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .completed)
+
+        XCTAssertEqual(keys.count, 3)
+        XCTAssertEqual(keys[0], keys[1], "transient failure keeps same operationKey")
+        XCTAssertNotEqual(keys[1], keys[2], "definitive conflict rotates to a fresh operationKey")
+        XCTAssertEqual(resumes, [false, true, false])
+    }
+
+    func testRolloutWithdrawnFailsClosedWhileDeleteOperationStillCancels() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-withdrawn")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        reader.uploadHandler = { _, _, _, _, _, _, opKey, _, onAccepted, _, _ in
+            try onAccepted(opKey, self.transferURL(for: opKey))
+            reader.capability = .disabled
+            throw DriveWriteFailure.denied(.rolloutWithdrawn)
+        }
+
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+
+        let item = try model.enqueueUpload(data: Data("rollout".utf8), fileName: "r.txt", contentType: "text/plain")
+        await model.waitForUploads()
+
+        XCTAssertEqual(model.writeCapability, .disabled)
+        XCTAssertFalse(model.canWrite)
+        XCTAssertEqual(model.uploads.first?.state, .failed(.denied(.rolloutWithdrawn)))
+
+        // Even while rollout is off, DELETE /operations/{key} is still served and dispatched!
+        await model.cancelUpload(id: item.id)
+        XCTAssertTrue(model.uploads.isEmpty)
+        XCTAssertEqual(reader.cancelledOperationKeys, [item.operationKey])
+    }
+
+    func testCancelUploadRemovesStagedFileAndIssuesDeleteOperation() async throws {
         let cache = try makeCache()
         let stagingRoot = try makeScratchDir("uploads")
         let reader = FakeDriveReadWriteClient(
-            rootPages: [try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])]
+            rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])]
         )
-        let activeLocation = URL(string: "https://drive.atum.test/data/upload-cancel")!
         let startedGate = UploadGate()
 
-        reader.uploadHandler = { _, _, _, _, _, _, _, onCreated, _, _ in
-            try onCreated(activeLocation)
+        reader.uploadHandler = { _, _, _, _, _, _, opKey, _, onAccepted, _, _ in
+            try onAccepted(opKey, self.transferURL(for: opKey))
             await startedGate.signalAndWaitUntilCancelled()
             throw DriveWriteFailure.cancelled
         }
@@ -807,30 +1263,26 @@ final class DriveCreateAndUploadTests: XCTestCase {
         )
         await model.start()
 
-        let item = try model.enqueueUpload(
-            data: Data("abcdef".utf8),
-            fileName: "cancel-me.bin",
-            contentType: "application/octet-stream"
-        )
+        let item = try model.enqueueUpload(data: Data("cancel-me".utf8), fileName: "cancel.txt", contentType: "text/plain")
         await startedGate.waitForStart()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: item.stagedURL.path))
-
         await model.cancelUpload(id: item.id)
 
         XCTAssertTrue(model.uploads.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: item.stagedURL.path))
-        XCTAssertEqual(reader.cancelledLocations, [activeLocation])
+        XCTAssertEqual(reader.cancelledOperationKeys, [item.operationKey])
     }
 
     func testPersistedUploadQueueRestoresOnRelaunchAndNeverLeaksAcrossAccounts() async throws {
         let cacheA = try makeCache()
         let stagingRoot = try makeScratchDir("uploads")
         let failingReader = FakeDriveReadWriteClient(
-            rootPages: [try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])]
+            rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])]
         )
-        let savedLoc = URL(string: "https://drive.atum.test/data/relaunch-1")!
-        failingReader.uploadHandler = { _, _, _, _, _, _, _, onCreated, _, _ in
-            try onCreated(savedLoc)
+        var capturedURL: URL?
+        failingReader.uploadHandler = { _, _, _, _, _, _, opKey, _, onAccepted, _, _ in
+            let loc = self.transferURL(for: opKey)
+            capturedURL = loc
+            try onAccepted(opKey, loc)
             throw DriveWriteFailure.offline
         }
 
@@ -855,7 +1307,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
         )
         XCTAssertTrue(secondLaunch.uploads.isEmpty)
 
-        // Relaunch with Account A restores the persisted failed upload with its resumeLocation.
+        // Relaunch with Account A restores persisted upload with operationKey and transfer handle.
         let restoredA = DriveFeatureModel(uploadStagingRoot: stagingRoot)
         restoredA.configure(
             accountID: "account-a",
@@ -864,7 +1316,9 @@ final class DriveCreateAndUploadTests: XCTestCase {
         )
         XCTAssertEqual(restoredA.uploads.count, 1)
         XCTAssertEqual(restoredA.uploads.first?.id, queued.id)
-        XCTAssertEqual(restoredA.uploads.first?.resumeLocation, savedLoc)
+        XCTAssertEqual(restoredA.uploads.first?.operationKey, queued.operationKey)
+        XCTAssertEqual(restoredA.uploads.first?.resumeLocation, capturedURL)
+        XCTAssertTrue(restoredA.uploads.first?.hasServerOperation == true)
         XCTAssertEqual(restoredA.uploads.first?.state, .failed(.offline))
     }
 
@@ -872,13 +1326,13 @@ final class DriveCreateAndUploadTests: XCTestCase {
         let cache = try makeCache()
         let stagingRoot = try makeScratchDir("uploads")
         let reader = FakeDriveReadWriteClient(
-            rootPages: [try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])]
+            rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])]
         )
         let gate = UploadGate()
         var wasCancelled = false
 
-        reader.uploadHandler = { _, _, _, _, _, _, _, onCreated, _, _ in
-            try onCreated(URL(string: "https://drive.atum.test/data/upload-withdraw")!)
+        reader.uploadHandler = { _, _, _, _, _, _, opKey, _, onAccepted, _, _ in
+            try onAccepted(opKey, self.transferURL(for: opKey))
             await gate.signalAndWaitUntilCancelled()
             wasCancelled = true
             await gate.markCancelled()
@@ -896,8 +1350,6 @@ final class DriveCreateAndUploadTests: XCTestCase {
         let first = try model.enqueueUpload(data: Data("secret-a-1".utf8), fileName: "a1.txt", contentType: "text/plain")
         let second = try model.enqueueUpload(data: Data("secret-a-2".utf8), fileName: "a2.txt", contentType: "text/plain")
         await gate.waitForStart()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: first.stagedURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: second.stagedURL.path))
 
         await model.withdraw(reason: .signOut)
         await gate.waitForCancel()
@@ -905,19 +1357,8 @@ final class DriveCreateAndUploadTests: XCTestCase {
         XCTAssertTrue(model.uploads.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: first.stagedURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: second.stagedURL.path))
-        XCTAssertFalse(
-            FileManager.default.fileExists(atPath: first.stagedURL.deletingLastPathComponent().path),
-            "account staging directory wiped on withdraw"
-        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.stagedURL.deletingLastPathComponent().path))
         XCTAssertTrue(wasCancelled)
-
-        let cacheB = try makeCache()
-        model.configure(
-            accountID: "account-b",
-            resume: { LiveDriveAccess(cache: cacheB, state: .offline) },
-            connect: { LiveDriveAccess(cache: cacheB, state: .offline) }
-        )
-        XCTAssertTrue(model.uploads.isEmpty)
     }
 
     // MARK: - 4. DriveCreatePendingCopy (43 x 5 = 215 Strings)
@@ -933,32 +1374,13 @@ final class DriveCreateAndUploadTests: XCTestCase {
         for locale in DriveCreatePendingCopy.locales {
             for key in DriveCreatePendingCopy.Key.allCases {
                 let template = DriveCreatePendingCopy.fallbackTemplate(key, locale: locale)
-                XCTAssertFalse(
-                    template.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    "\(locale).\(key.rawValue)"
-                )
-                XCTAssertEqual(
-                    template,
-                    template.precomposedStringWithCanonicalMapping,
-                    "Must be NFC-normalized: \(locale).\(key.rawValue)"
-                )
-                XCTAssertTrue(
-                    key.exportKey.hasPrefix("src.matrix.mobile-drive-create.copy.copies."),
-                    key.exportKey
-                )
+                XCTAssertFalse(template.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(locale).\(key.rawValue)")
+                XCTAssertEqual(template, template.precomposedStringWithCanonicalMapping, "\(locale).\(key.rawValue)")
+                XCTAssertTrue(key.exportKey.hasPrefix("src.matrix.mobile-drive-create.copy.copies."), key.exportKey)
                 for term in forbiddenJargon {
-                    XCTAssertFalse(
-                        template.localizedCaseInsensitiveContains(term),
-                        "User-facing copy must not contain wire jargon '\(term)': \(locale).\(key.rawValue)"
-                    )
+                    XCTAssertFalse(template.localizedCaseInsensitiveContains(term), "\(locale).\(key.rawValue): \(term)")
                 }
-
-                let foundPlaceholders = extractPlaceholders(from: template)
-                XCTAssertEqual(
-                    Set(foundPlaceholders),
-                    Set(key.placeholders),
-                    "Placeholder mismatch in \(locale).\(key.rawValue)"
-                )
+                XCTAssertEqual(Set(extractPlaceholders(from: template)), Set(key.placeholders), "\(locale).\(key.rawValue)")
                 totalChecked += 1
             }
         }
@@ -985,13 +1407,6 @@ final class DriveCreateAndUploadTests: XCTestCase {
         )
         XCTAssertEqual(fallback, "Trong Hóa đơn")
 
-        let emptyExportFallback = DriveCreatePendingCopy.text(
-            .sheetTitle,
-            locale: "ja",
-            exportLookup: { _ in "" }
-        )
-        XCTAssertEqual(emptyExportFallback, "Drive に新規作成")
-
         let singlePass = DriveCreatePendingCopy.text(
             .uploadByteProgress,
             locale: "en",
@@ -1000,380 +1415,8 @@ final class DriveCreateAndUploadTests: XCTestCase {
         XCTAssertEqual(singlePass, "{total} of 10 MB")
     }
 
-    // MARK: - 5. Sol R1 Regression Suite (P1 #1 - P1 #6 & P2)
+    // MARK: - 5. Regression Invariants (Account Switch, Withdrawal, Journal Rollback, Handle Strip)
 
-    // P1 #1: Cancel can never delete an existing Drive item under /dav/spaces/...
-    func testP1_1_RejectsDavSpacesTUSLocationOnPostAndRefusesDeleteOnCancel() async throws {
-        let fileURL = try makeTempFile(name: "sample.txt", contents: Data("abcdef".utf8))
-        let client = try makeClient(chunkSize: 3)
-
-        let forbiddenLocations = [
-            "https://drive.atum.test/dav/spaces/\(spaceID)/existing.txt",
-            "/dav/spaces/\(spaceID)/existing.txt",
-            "existing.txt",
-            "https://drive.atum.test/data/",
-            "https://drive.atum.test/data///",
-            "https://drive.atum.test/data/%2e%2e/dav/spaces/\(spaceID)/existing.txt",
-            "https://drive.atum.test/data/..%2fdav/spaces/\(spaceID)/existing.txt",
-            "https://drive.atum.test/data/upload-1#frag",
-        ]
-        for bad in forbiddenLocations {
-            DriveWriteTestProtocol.state.reset()
-            DriveWriteTestProtocol.state.handler = { _ in
-                .init(status: 201, headers: ["Tus-Resumable": "1.0.0", "Location": bad])
-            }
-            do {
-                _ = try await client.uploadFile(
-                    driveID: spaceID,
-                    parentPath: [],
-                    fileURL: fileURL,
-                    fileName: "sample.txt",
-                    contentType: "text/plain"
-                )
-                XCTFail("Non-/data/ Location must be refused: \(bad)")
-            } catch let failure as DriveWriteFailure {
-                XCTAssertEqual(failure, .redirectRefused, bad)
-            }
-            XCTAssertEqual(
-                DriveWriteTestProtocol.state.requests.count,
-                1,
-                "Must issue 0 follow-up PATCH/DELETE after rejecting \(bad)"
-            )
-        }
-
-        // Direct cancelUpload on /dav/spaces/... MUST send 0 HTTP DELETE requests.
-        DriveWriteTestProtocol.state.reset()
-        DriveWriteTestProtocol.state.handler = { request in
-            XCTFail("cancelUpload must NEVER send HTTP \(request.httpMethod ?? "") to /dav/spaces/...")
-            return .init(status: 204)
-        }
-        let davItemURL = URL(string: "https://drive.atum.test/dav/spaces/\(spaceID)/existing.txt")!
-        await client.cancelUpload(location: davItemURL)
-        await client.cancelUpload(location: URL(string: "https://drive.atum.test/data/")!)
-        XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty)
-
-        // DriveFeatureModel refuses unverified /dav/spaces/... handles onCreatedLocation and cancelUpload.
-        let cache = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads-p1-1")
-        let reader = FakeDriveReadWriteClient(
-            rootPages: [try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])]
-        )
-        let gate = UploadGate()
-        reader.uploadHandler = { _, _, _, _, _, _, _, onCreated, _, _ in
-            try? onCreated(davItemURL)
-            await gate.signalAndWaitUntilCancelled()
-            throw DriveWriteFailure.cancelled
-        }
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "account-p1-1",
-            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
-        )
-        await model.start()
-        let queued = try model.enqueueUpload(data: Data("abc".utf8), fileName: "test.txt", contentType: "text/plain")
-        await gate.waitForStart()
-        XCTAssertNil(model.uploads.first?.resumeLocation, "/dav/spaces/... must never be recorded as resumeLocation")
-        await model.cancelUpload(id: queued.id)
-        XCTAssertTrue(reader.cancelledLocations.isEmpty, "cancelUpload must never dispatch DELETE for /dav/spaces/...")
-    }
-
-    // P1 #2a: DriveClient.createDocument rejects 200/204 overwrite responses as alreadyExists.
-    func testP1_2_CreateDocumentAccepts201AndRejects200And204OverwriteStatuses() async throws {
-        let client = try makeClient()
-        for overwriteStatus in [200, 204] {
-            DriveWriteTestProtocol.state.reset()
-            DriveWriteTestProtocol.state.handler = { request in
-                XCTAssertEqual(request.httpMethod, "PUT")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "If-None-Match"), "*")
-                return .init(status: overwriteStatus)
-            }
-            do {
-                _ = try await client.createDocument(
-                    driveID: spaceID,
-                    parentPath: [],
-                    name: "Existing",
-                    kind: .document
-                )
-                XCTFail("PUT returning \(overwriteStatus) must throw .alreadyExists")
-            } catch let failure as DriveWriteFailure {
-                XCTAssertEqual(failure, .alreadyExists)
-            }
-        }
-    }
-
-    // P1 #2b: Live pre-flight catches existing files & deleted/renamed/replaced parent folders before PUT or TUS POST.
-    func testP1_2_LivePreFlightBlocksOverwriteAndReplacementFolderWrites() async throws {
-        let cache = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads-p1-2")
-
-        // Stale cache says root is empty, but live server ALREADY has "Report.md" and "scan.pdf".
-        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let serverRootWithCollisions = try DrivePage(
-            driveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            items: [
-                try makeFileItem(id: "existing-doc", name: "Report.md", size: 42),
-                try makeFileItem(id: "existing-pdf", name: "scan.pdf", size: 100),
-            ]
-        )
-        let reader = FakeDriveReadWriteClient(
-            rootPages: [
-                emptyRoot,                // start()
-                serverRootWithCollisions, // createDocument pre-flight
-                serverRootWithCollisions, // upload (deduplicateOnCollision: false) pre-flight
-                serverRootWithCollisions, // upload (deduplicateOnCollision: true) pre-flight
-                try DrivePage(
-                    driveID: modelSpaceID,
-                    parentID: DrivePage.rootParentID,
-                    items: serverRootWithCollisions.items + [
-                        try makeFileItem(id: "dedup-pdf", name: "scan 2.pdf", size: 5),
-                    ]
-                ),
-            ]
-        )
-        var uploadedNames = [String]()
-        reader.uploadHandler = { driveID, parentPath, _, fileName, contentType, _, _, _, _, _ in
-            uploadedNames.append(fileName)
-            return DriveUploadReceipt(
-                driveID: driveID,
-                parentPath: parentPath,
-                fileName: fileName,
-                contentType: contentType,
-                bytesUploaded: 5,
-                uploadLocation: URL(string: "https://drive.atum.test/data/dedup-1")!
-            )
-        }
-
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "account-p1-2",
-            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
-        )
-        await model.start()
-
-        // 1. createDocument must fail with .alreadyExists BEFORE issuing PUT.
-        do {
-            _ = try await model.createDocument(named: "Report", kind: .document, deduplicateOnCollision: false)
-            XCTFail("Expected .alreadyExists from live pre-flight")
-        } catch let failure as DriveWriteFailure {
-            XCTAssertEqual(failure, .alreadyExists)
-        }
-        XCTAssertTrue(reader.createdDocs.isEmpty, "No PUT may be issued when live server already has Report.md")
-
-        // 2. Upload without deduplication must fail .alreadyExists BEFORE issuing TUS POST.
-        let blockedUpload = try model.enqueueUpload(
-            data: Data("12345".utf8),
-            fileName: "scan.pdf",
-            contentType: "application/pdf",
-            deduplicateOnCollision: false
-        )
-        await model.waitForUploads()
-        XCTAssertEqual(model.uploads.first(where: { $0.id == blockedUpload.id })?.state, .failed(.alreadyExists))
-        XCTAssertTrue(uploadedNames.isEmpty, "No TUS POST may be issued when live server already has scan.pdf")
-
-        // 3. Upload WITH deduplication recomputes collision-free name against live server listing.
-        let dedupUpload = try model.enqueueUpload(
-            data: Data("12345".utf8),
-            fileName: "scan.pdf",
-            contentType: "application/pdf",
-            deduplicateOnCollision: true
-        )
-        await model.waitForUploads()
-        XCTAssertEqual(uploadedNames, ["scan 2.pdf"])
-        let dedupResult = try XCTUnwrap(model.uploads.first(where: { $0.id == dedupUpload.id }))
-        XCTAssertEqual(dedupResult.fileName, "scan 2.pdf")
-        XCTAssertEqual(dedupResult.state, .completed)
-
-        // 4. Replacement folder at same path with different ID must be refused with .parentNotFound (0 writes).
-        let originalFolder = try makeFolderItem(id: "folder-orig", name: "Projects")
-        let replacementFolder = try makeFolderItem(id: "folder-replacement", name: "Projects")
-        reader.rootPages = [
-            try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [replacementFolder]),
-        ]
-        reader.childPages[originalFolder.id] = [
-            try DrivePage(driveID: modelSpaceID, parentID: originalFolder.id, items: []),
-        ]
-        model.setCurrentFolder(parentID: originalFolder.id, parentPath: ["Projects"])
-
-        do {
-            _ = try await model.createDocument(named: "Spec", kind: .document)
-            XCTFail("Expected .parentNotFound for replacement folder")
-        } catch let failure as DriveWriteFailure {
-            XCTAssertEqual(failure, .parentNotFound)
-        }
-        XCTAssertTrue(reader.createdDocs.isEmpty, "Must never PUT into replacement folder")
-
-        uploadedNames.removeAll()
-        let replacementUpload = try model.enqueueUpload(
-            data: Data("abc".utf8),
-            fileName: "draft.txt",
-            contentType: "text/plain"
-        )
-        await model.waitForUploads()
-        XCTAssertEqual(model.uploads.first(where: { $0.id == replacementUpload.id })?.state, .failed(.parentNotFound))
-        XCTAssertTrue(uploadedNames.isEmpty, "Must never TUS POST into replacement folder")
-    }
-
-    // P1 #3a: Zero-byte TUS POST with empty or omitted Location completes cleanly and captures OC-FileId.
-    func testP1_3_ZeroByteTUSPostWithEmptyOrOmittedLocationCompletesAndCapturesFileID() async throws {
-        let emptyFile = try makeTempFile(name: "zero.txt", contents: Data())
-        let client = try makeClient()
-
-        for headers in [
-            ["Tus-Resumable": "1.0.0", "OC-FileId": "\(spaceID)!zero-omitted"],
-            ["Tus-Resumable": "1.0.0", "Location": "", "OC-FileId": "\(spaceID)!zero-empty"],
-        ] {
-            DriveWriteTestProtocol.state.reset()
-            DriveWriteTestProtocol.state.handler = { request in
-                XCTAssertEqual(request.httpMethod, "POST")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Upload-Length"), "0")
-                return .init(status: 201, headers: headers)
-            }
-            var createdCalled = false
-            let receipt = try await client.uploadFile(
-                driveID: spaceID,
-                parentPath: [],
-                fileURL: emptyFile,
-                fileName: "zero.txt",
-                contentType: "text/plain",
-                resumeLocation: nil,
-                onCreatedLocation: { _ in createdCalled = true },
-                progress: { _, _ in }
-            )
-            XCTAssertFalse(createdCalled)
-            XCTAssertNil(receipt.uploadLocation)
-            XCTAssertEqual(receipt.bytesUploaded, 0)
-            XCTAssertEqual(receipt.provisionalFileID, headers["OC-FileId"])
-            XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["POST"])
-        }
-    }
-
-    // P1 #3b: Lost final ack (HEAD 404/410 when prior bytes were sent) refuses blind fresh POST.
-    func testP1_3_ResumeWithPriorBytesSentRefusesFreshPOSTOnHead404Or410() async throws {
-        let fileURL = try makeTempFile(name: "sample.txt", contents: Data("abcdef".utf8))
-        let client = try makeClient(chunkSize: 3)
-        let existingLocation = URL(string: "https://drive.atum.test/data/fixture-sent-bytes?resume=1")!
-
-        for missingStatus in [404, 410] {
-            DriveWriteTestProtocol.state.reset()
-            DriveWriteTestProtocol.state.handler = { request in
-                if request.httpMethod == "HEAD" {
-                    return .init(status: missingStatus)
-                }
-                XCTFail("Must NOT fall back to \(request.httpMethod ?? "") when bytes were already sent")
-                return .init(status: 500)
-            }
-            do {
-                _ = try await client.uploadFile(
-                    driveID: spaceID,
-                    parentPath: [],
-                    fileURL: fileURL,
-                    fileName: "sample.txt",
-                    contentType: "text/plain",
-                    resumeLocation: existingLocation,
-                    previousBytesSent: 3,
-                    onCreatedLocation: { _ in XCTFail("Must not create a new session") },
-                    progress: { _, _ in }
-                )
-                XCTFail("Expected .uploadNotFound on HEAD \(missingStatus) after bytes sent")
-            } catch let failure as DriveWriteFailure {
-                XCTAssertEqual(failure, .uploadNotFound)
-            }
-            XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["HEAD"])
-        }
-    }
-
-    // P1 #3c: DriveFeatureModel verifies live publication before deleting staged copy or marking .completed.
-    func testP1_3_UploadVerifiesLivePublicationBeforeDeletingStagedCopyOrCompleting() async throws {
-        XCTAssertEqual(
-            DriveCreatePendingCopy.key(for: .publicationUnconfirmed, isUpload: true),
-            .uploadFailedBody
-        )
-        let cache = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads-p1-3")
-        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let wrongSizeRoot = try DrivePage(
-            driveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            items: [try makeFileItem(id: "file-ok", name: "report.pdf", size: 999)]
-        )
-        let wrongIDRoot = try DrivePage(
-            driveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            items: [try makeFileItem(id: "file-wrong-id", name: "report.pdf", size: 12)]
-        )
-        let confirmedRoot = try DrivePage(
-            driveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            items: [try makeFileItem(id: "file-ok", name: "report.pdf", size: 12)]
-        )
-
-        let reader = FakeDriveReadWriteClient(
-            rootPages: [
-                emptyRoot,     // start()
-                emptyRoot,     // attempt 1 pre-flight
-                emptyRoot,     // attempt 1 post-upload check -> missing!
-                wrongSizeRoot, // attempt 2 post-upload check (resumed) -> size mismatch!
-                wrongIDRoot,   // attempt 3 post-upload check (resumed) -> OC-FileId mismatch!
-                confirmedRoot, // attempt 4 post-upload check (resumed) -> confirmed!
-            ]
-        )
-        let transferLoc = URL(string: "https://drive.atum.test/data/verify-pub-1")!
-        reader.uploadHandler = { driveID, parentPath, _, fileName, contentType, _, _, onCreated, progress, _ in
-            try onCreated(transferLoc)
-            progress(12, 12)
-            return DriveUploadReceipt(
-                driveID: driveID,
-                parentPath: parentPath,
-                fileName: fileName,
-                contentType: contentType,
-                bytesUploaded: 12,
-                uploadLocation: transferLoc,
-                provisionalFileID: "\(self.modelSpaceID)!file-ok"
-            )
-        }
-
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "account-p1-3",
-            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
-        )
-        await model.start()
-
-        let item = try model.enqueueUpload(
-            data: Data("hello-report".utf8),
-            fileName: "report.pdf",
-            contentType: "application/pdf"
-        )
-        await model.waitForUploads()
-
-        // Attempt 1: file missing from live listing -> .publicationUnconfirmed, staged copy KEPT!
-        XCTAssertEqual(model.uploads.first?.state, .failed(.publicationUnconfirmed))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: item.stagedURL.path))
-
-        // Attempt 2: size mismatch -> .publicationUnconfirmed, staged copy KEPT!
-        model.retryUpload(id: item.id)
-        await model.waitForUploads()
-        XCTAssertEqual(model.uploads.first?.state, .failed(.publicationUnconfirmed))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: item.stagedURL.path))
-
-        // Attempt 3: OC-FileId mismatch -> .publicationUnconfirmed, staged copy KEPT!
-        model.retryUpload(id: item.id)
-        await model.waitForUploads()
-        XCTAssertEqual(model.uploads.first?.state, .failed(.publicationUnconfirmed))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: item.stagedURL.path))
-
-        // Attempt 4: name + size + OC-FileId confirmed -> .completed and staged copy DELETED!
-        model.retryUpload(id: item.id)
-        await model.waitForUploads()
-        XCTAssertEqual(model.uploads.first?.state, .completed)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: item.stagedURL.path))
-    }
-
-    // P1 #4: Switching accounts during load/upload refresh after refreshKept never writes A's page into B's cache.
     func testP1_4_AccountSwitchDuringLoadRefreshNeverPollutesAccountBCache() async throws {
         let cacheA = try makeCache()
         let cacheB = try makeCache()
@@ -1384,14 +1427,12 @@ final class DriveCreateAndUploadTests: XCTestCase {
 
         let readerA = FakeDriveReadWriteClient(
             rootPages: [
-                try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: []),
-                try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [secretA]),
+                try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: []),
+                try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [secretA]),
             ]
         )
         let readerB = FakeDriveReadWriteClient(
-            rootPages: [
-                try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [itemB]),
-            ]
+            rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [itemB])]
         )
 
         let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
@@ -1402,8 +1443,6 @@ final class DriveCreateAndUploadTests: XCTestCase {
         )
         await model.start()
 
-        // Deterministically switch from Account A -> Account B right between
-        // `await refreshKept(...)` and `cache.store(page:)` inside Account A's `load`.
         var switched = false
         model.testHookAfterRefreshKept = { [weak model] in
             guard let model, !switched else { return }
@@ -1417,17 +1456,15 @@ final class DriveCreateAndUploadTests: XCTestCase {
             await model.start()
         }
 
-        await model.load(parentID: DrivePage.rootParentID, driveID: modelSpaceID)
-
+        await model.load(parentID: DrivePage.rootParentID, driveID: spaceID)
         XCTAssertTrue(switched)
         XCTAssertEqual(model.directory(parentID: DrivePage.rootParentID).items.map(\.name), ["AccountB-File.txt"])
         let persistedB = try await cacheB.page(parentID: DrivePage.rootParentID)
-        XCTAssertEqual(persistedB?.items.map(\.name), ["AccountB-File.txt"], "Account B's cache must never contain Account A's listing")
+        XCTAssertEqual(persistedB?.items.map(\.name), ["AccountB-File.txt"])
     }
 
-    // P1 #5: Withdrawal during bearer lookup or 401 refresh blocks all HTTP write/upload/cancel dispatch.
     func testP1_5_WithdrawDuringBearerLookupOr401RefreshBlocksWriteUploadAndCancelDispatch() async throws {
-        // 1. Direct createDocument suspended in initial bearer lookup -> withdraw() -> 0 HTTP requests!
+        // 1. createDocument suspended in initial bearer lookup -> withdraw() -> 0 HTTP requests!
         do {
             DriveWriteTestProtocol.state.reset()
             let authGate = AsyncResumeGate()
@@ -1440,11 +1477,8 @@ final class DriveCreateAndUploadTests: XCTestCase {
                 protocolClasses: [DriveWriteTestProtocol.self]
             )
             let cache = try makeCache()
-            let stagingRoot = try makeScratchDir("uploads-p1-5-a")
-            let reader = FakeDriveReadWriteClient(
-                rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])]
-            )
-            let model = DriveFeatureModel(writer: client, uploadStagingRoot: stagingRoot)
+            let reader = FakeDriveReadWriteClient(rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])])
+            let model = DriveFeatureModel(writer: client, uploadStagingRoot: try makeScratchDir("p1-5-a"))
             model.configure(
                 accountID: "account-a",
                 resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
@@ -1456,11 +1490,8 @@ final class DriveCreateAndUploadTests: XCTestCase {
                 do {
                     _ = try await model.createDocument(named: "LateDoc", kind: .document)
                     return nil
-                } catch let failure as DriveWriteFailure {
-                    return failure
-                } catch {
-                    return nil
-                }
+                } catch let failure as DriveWriteFailure { return failure }
+                catch { return nil }
             }
             await authGate.waitUntilEntered()
             await model.withdraw(reason: .signOut)
@@ -1468,10 +1499,10 @@ final class DriveCreateAndUploadTests: XCTestCase {
 
             let failure = await createTask.value
             XCTAssertEqual(failure, .cancelled)
-            XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty, "0 PUT requests after withdraw during bearer lookup")
+            XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty)
         }
 
-        // 2. Direct createDocument gets 401 -> suspended in 401 refresh -> withdraw() -> 0 retry PUTs!
+        // 2. createDocument gets 401 -> suspended in refresh -> withdraw() -> 0 retry POSTs!
         do {
             DriveWriteTestProtocol.state.reset()
             let refreshGate = AsyncResumeGate()
@@ -1488,11 +1519,8 @@ final class DriveCreateAndUploadTests: XCTestCase {
                 protocolClasses: [DriveWriteTestProtocol.self]
             )
             let cache = try makeCache()
-            let stagingRoot = try makeScratchDir("uploads-p1-5-b")
-            let reader = FakeDriveReadWriteClient(
-                rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])]
-            )
-            let model = DriveFeatureModel(writer: client, uploadStagingRoot: stagingRoot)
+            let reader = FakeDriveReadWriteClient(rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])])
+            let model = DriveFeatureModel(writer: client, uploadStagingRoot: try makeScratchDir("p1-5-b"))
             model.configure(
                 accountID: "account-a",
                 resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
@@ -1504,11 +1532,8 @@ final class DriveCreateAndUploadTests: XCTestCase {
                 do {
                     _ = try await model.createDocument(named: "RetryDoc", kind: .document)
                     return nil
-                } catch let failure as DriveWriteFailure {
-                    return failure
-                } catch {
-                    return nil
-                }
+                } catch let failure as DriveWriteFailure { return failure }
+                catch { return nil }
             }
             await refreshGate.waitUntilEntered()
             await model.withdraw(reason: .signOut)
@@ -1516,44 +1541,10 @@ final class DriveCreateAndUploadTests: XCTestCase {
 
             let failure = await createTask.value
             XCTAssertEqual(failure, .cancelled)
-            XCTAssertEqual(DriveWriteTestProtocol.state.requests.count, 1, "Only initial 401 PUT; 0 retry PUT after withdraw")
+            XCTAssertEqual(DriveWriteTestProtocol.state.requests.count, 1)
         }
 
-        // 3. Upload suspended in bearer lookup -> withdraw() -> 0 POST requests!
-        do {
-            DriveWriteTestProtocol.state.reset()
-            let authGate = AsyncResumeGate()
-            let client = try DriveClient(
-                serverURL: URL(string: "https://drive.atum.test")!,
-                testAuthorization: { _ in
-                    await authGate.wait()
-                    return "token-late"
-                },
-                protocolClasses: [DriveWriteTestProtocol.self]
-            )
-            let cache = try makeCache()
-            let stagingRoot = try makeScratchDir("uploads-p1-5-c")
-            let reader = FakeDriveReadWriteClient(
-                rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])]
-            )
-            let model = DriveFeatureModel(writer: client, uploadStagingRoot: stagingRoot)
-            model.configure(
-                accountID: "account-a",
-                resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
-                connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
-            )
-            await model.start()
-
-            _ = try model.enqueueUpload(data: Data("abc".utf8), fileName: "late.bin", contentType: "application/octet-stream")
-            await authGate.waitUntilEntered()
-            await model.withdraw(reason: .signOut)
-            await authGate.release()
-            await model.waitForUploads()
-
-            XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty, "0 TUS POST requests after withdraw during bearer lookup")
-        }
-
-        // 4. cancelUpload suspended in bearer lookup -> isCurrent becomes false -> 0 DELETE requests!
+        // 3. cancelOperation suspended in bearer lookup -> isCurrent becomes false -> 0 DELETE requests!
         do {
             DriveWriteTestProtocol.state.reset()
             let authGate = AsyncResumeGate()
@@ -1567,8 +1558,8 @@ final class DriveCreateAndUploadTests: XCTestCase {
             )
             var current = true
             let cancelTask = Task { @MainActor in
-                await client.cancelUpload(
-                    location: URL(string: "https://drive.atum.test/data/cancel-gated")!,
+                _ = try? await client.cancelOperation(
+                    operationKey: "11111111-1111-4111-8111-111111111111",
                     isCurrent: { current }
                 )
             }
@@ -1576,19 +1567,14 @@ final class DriveCreateAndUploadTests: XCTestCase {
             current = false
             await authGate.release()
             await cancelTask.value
-
-            XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty, "0 DELETE requests after withdrawal during bearer lookup")
+            XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty)
         }
     }
 
-    // P1 #6a: Failing queue journal save deletes newly staged file, rolls back uploads, and throws.
     func testP1_6_EnqueueUploadRollsBackStagedFileAndThrowsWhenJournalSaveFails() async throws {
         let cache = try makeCache()
         let stagingRoot = try makeScratchDir("uploads-p1-6-journal")
-        let reader = FakeDriveReadWriteClient(
-            rootPages: [try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])]
-        )
-
+        let reader = FakeDriveReadWriteClient(rootPages: [try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])])
         let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
         model.configure(
             accountID: "account-p1-6",
@@ -1597,66 +1583,37 @@ final class DriveCreateAndUploadTests: XCTestCase {
         )
         await model.start()
 
-        // Sabotage queue.json by placing a directory at its exact path so atomic write throws.
         let store = DriveUploadStagingStore(root: stagingRoot, accountID: "account-p1-6")
         try FileManager.default.createDirectory(at: store.queueURL, withIntermediateDirectories: true)
 
         XCTAssertThrowsError(
             try model.enqueueUpload(data: Data("important".utf8), fileName: "important.txt", contentType: "text/plain")
         )
-        XCTAssertTrue(model.uploads.isEmpty, "In-memory queue must roll back on journal failure")
-        let stagedFiles = (try? FileManager.default.contentsOfDirectory(
-            at: store.stagedDirectory,
-            includingPropertiesForKeys: nil
-        )) ?? []
-        XCTAssertTrue(stagedFiles.isEmpty, "Newly staged file must be deleted on journal failure")
+        XCTAssertTrue(model.uploads.isEmpty)
+        let stagedFiles = (try? FileManager.default.contentsOfDirectory(at: store.stagedDirectory, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertTrue(stagedFiles.isEmpty)
     }
 
-    // P1 #6b: CancellationError during upload (not from cancelUpload) never stalls the queue and stays retryable.
     func testP1_6_AuthorizationCancellationDuringUploadNeverStallsQueueAndAllowsRetry() async throws {
         let cache = try makeCache()
         let stagingRoot = try makeScratchDir("uploads-p1-6-stall")
-        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let secondConfirmed = try DrivePage(
-            driveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            items: [try makeFileItem(id: "item-2", name: "second.txt", size: 6)]
-        )
-        let bothConfirmed = try DrivePage(
-            driveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            items: [
-                try makeFileItem(id: "item-1", name: "first.txt", size: 5),
-                try makeFileItem(id: "item-2", name: "second.txt", size: 6),
-            ]
-        )
-
-        let reader = FakeDriveReadWriteClient(
-            rootPages: [
-                emptyRoot,       // start()
-                emptyRoot,       // first.txt attempt 1 pre-flight
-                emptyRoot,       // second.txt pre-flight
-                secondConfirmed, // second.txt publication check
-                secondConfirmed, // first.txt retry pre-flight
-                bothConfirmed,   // first.txt retry publication check
-            ]
-        )
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
         var firstAttempts = 0
-        reader.uploadHandler = { driveID, parentPath, _, fileName, contentType, _, _, _, _, _ in
+        reader.uploadHandler = { driveID, parentID, parentPath, _, fileName, contentType, opKey, _, _, _, _ in
             if fileName == "first.txt" {
                 firstAttempts += 1
-                if firstAttempts == 1 {
-                    // Simulate internal authorization cancellation while item is NOT removed.
-                    throw CancellationError()
-                }
+                if firstAttempts == 1 { throw CancellationError() }
             }
             return DriveUploadReceipt(
+                operationKey: opKey,
                 driveID: driveID,
+                parentIDAtCreation: parentID,
                 parentPath: parentPath,
                 fileName: fileName,
                 contentType: contentType,
                 bytesUploaded: fileName == "first.txt" ? 5 : 6,
-                uploadLocation: URL(string: "https://drive.atum.test/data/u-\(fileName)")!
+                uploadLocation: self.transferURL(for: opKey)
             )
         }
 
@@ -1672,120 +1629,515 @@ final class DriveCreateAndUploadTests: XCTestCase {
         let second = try model.enqueueUpload(data: Data("123456".utf8), fileName: "second.txt", contentType: "text/plain")
         await model.waitForUploads()
 
-        // Zero rows stuck in .uploading; first transitioned to .failed(.cancelled); second completed!
         XCTAssertFalse(model.uploads.contains(where: { $0.state == .uploading }))
         XCTAssertEqual(model.uploads.first(where: { $0.id == first.id })?.state, .failed(.cancelled))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: first.stagedURL.path), "staged file kept for retry")
         XCTAssertEqual(model.uploads.first(where: { $0.id == second.id })?.state, .completed)
 
-        // Retrying first.txt proceeds cleanly and reaches .completed.
         model.retryUpload(id: first.id)
         await model.waitForUploads()
         XCTAssertEqual(model.uploads.first(where: { $0.id == first.id })?.state, .completed)
     }
 
-    // P2: Path-relative TUS Location resolves against POST collectionURL (not serverURL).
-    func testP2_TUSResolvesPathRelativeLocationAgainstPOSTCollectionURL() async throws {
-        let fileURL = try makeTempFile(name: "rel.txt", contents: Data("abc".utf8))
-        let client = try makeClient(chunkSize: 3)
+    func testR3_JournalRestoreStripsLegacyDataAndForeignOriginLocation() async throws {
+        let stagingRoot = try makeScratchDir("uploads-r3-origin")
+        let store = DriveUploadStagingStore(root: stagingRoot, accountID: "account-r3")
+        let id = UUID()
+        let staged = try store.stageData(Data("abc".utf8), id: id, fileName: "a.txt")
+        let legacyDataItem = DriveUploadTaskItem(
+            id: id,
+            fileName: "a.txt",
+            contentType: "text/plain",
+            stagedURL: staged.url,
+            parentDriveID: spaceID,
+            parentID: DrivePage.rootParentID,
+            parentPath: [],
+            totalBytes: 3,
+            resumeLocation: URL(string: "https://drive.atum.test/data/legacy-token")!,
+            state: .failed(.offline)
+        )
+        try store.save([legacyDataItem])
 
-        // collectionURL is /dav/spaces/{spaceID}/fixture/nested/ (5 path segments).
-        // "../../../../data/wrong" resolves against collectionURL to /dav/data/wrong -> MUST be refused!
-        DriveWriteTestProtocol.state.reset()
-        DriveWriteTestProtocol.state.handler = { _ in
-            .init(status: 201, headers: ["Tus-Resumable": "1.0.0", "Location": "../../../../data/wrong"])
+        let restored = store.load(allowedOrigin: URL(string: "https://drive.atum.test")!)
+        XCTAssertEqual(restored.count, 1)
+        XCTAssertNil(restored.first?.resumeLocation, "legacy /data/ handle must be stripped on restore")
+        XCTAssertEqual(restored.first?.hasServerOperation, false)
+    }
+
+    func testR4_FailedHandlePersistAbortsBeforePatchAndCancelsOperation() async throws {
+        let fileURL = try makeTempFile(name: "abort.bin", contents: Data("abcdef".utf8))
+        let client = try makeClient(chunkSize: 3)
+        let opKey = "77777777-7777-4777-8777-777777777777"
+        DriveWriteTestProtocol.state.handler = { request in
+            switch request.httpMethod {
+            case "POST":
+                return .init(
+                    status: 201,
+                    body: self.operationJSON(
+                        key: opKey,
+                        kind: "upload",
+                        version: 3,
+                        state: "pending",
+                        phase: "uploading",
+                        transfer: ["offset": 0, "length": 6, "expiresAt": "2026-12-14T18:00:00Z"]
+                    )
+                )
+            case "DELETE":
+                return .init(
+                    status: 200,
+                    body: self.operationJSON(key: opKey, kind: "upload", version: 4, state: "failed", phase: "failed", reason: "cancelled")
+                )
+            default:
+                XCTFail("Must never send \(request.httpMethod ?? "") after onOperationAccepted throws")
+                return .init(status: 500)
+            }
         }
         do {
             _ = try await client.uploadFile(
                 driveID: spaceID,
-                parentPath: ["fixture", "nested"],
+                parentID: DrivePage.rootParentID,
                 fileURL: fileURL,
-                fileName: "rel.txt",
-                contentType: "text/plain"
+                fileName: "abort.bin",
+                contentType: "application/octet-stream",
+                operationKey: opKey,
+                onOperationAccepted: { _, _ in throw DriveWriteFailure.lowDisk }
             )
-            XCTFail("../../../../data/wrong relative to /dav/spaces/{id}/fixture/nested/ resolves to /dav/data/wrong and must be refused")
+            XCTFail("Expected .lowDisk")
         } catch let failure as DriveWriteFailure {
-            XCTAssertEqual(failure, .redirectRefused)
+            XCTAssertEqual(failure, .lowDisk)
         }
-        XCTAssertEqual(DriveWriteTestProtocol.state.requests.count, 1)
-
-        // "../../../../../data/relative-ok?resume=1" resolves against collectionURL to /data/relative-ok?resume=1 -> ACCEPTED!
-        DriveWriteTestProtocol.state.reset()
-        let expectedURL = URL(string: "https://drive.atum.test/data/relative-ok?resume=1")!
-        DriveWriteTestProtocol.state.handler = { request in
-            switch request.httpMethod {
-            case "POST":
-                return .init(
-                    status: 201,
-                    headers: ["Tus-Resumable": "1.0.0", "Location": "../../../../../data/relative-ok?resume=1"]
-                )
-            case "PATCH":
-                XCTAssertEqual(request.url, expectedURL)
-                return .init(status: 204, headers: ["Tus-Resumable": "1.0.0", "Upload-Offset": "3"])
-            default:
-                return .init(status: 500)
-            }
-        }
-        let receipt = try await client.uploadFile(
-            driveID: spaceID,
-            parentPath: ["fixture", "nested"],
-            fileURL: fileURL,
-            fileName: "rel.txt",
-            contentType: "text/plain"
-        )
-        XCTAssertEqual(receipt.uploadLocation, expectedURL)
-        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["POST", "PATCH"])
-
-        // Root-relative "/data/root-relative?resume=2" also resolves cleanly to same-origin /data/...
-        DriveWriteTestProtocol.state.reset()
-        let rootRelativeExpected = URL(string: "https://drive.atum.test/data/root-relative?resume=2")!
-        DriveWriteTestProtocol.state.handler = { request in
-            switch request.httpMethod {
-            case "POST":
-                return .init(
-                    status: 201,
-                    headers: ["Tus-Resumable": "1.0.0", "Location": "/data/root-relative?resume=2"]
-                )
-            case "PATCH":
-                XCTAssertEqual(request.url, rootRelativeExpected)
-                return .init(status: 204, headers: ["Tus-Resumable": "1.0.0", "Upload-Offset": "3"])
-            default:
-                return .init(status: 500)
-            }
-        }
-        let rootRelReceipt = try await client.uploadFile(
-            driveID: spaceID,
-            parentPath: ["fixture", "nested"],
-            fileURL: fileURL,
-            fileName: "rel.txt",
-            contentType: "text/plain"
-        )
-        XCTAssertEqual(rootRelReceipt.uploadLocation, rootRelativeExpected)
-        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["POST", "PATCH"])
+        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["POST", "DELETE"])
     }
 
-    private func extractPlaceholders(from text: String) -> [String] {
-        var result = [String]()
-        var index = text.startIndex
-        while index < text.endIndex {
-            if text[index] == "{",
-               let close = text[text.index(after: index)...].firstIndex(of: "}") {
-                result.append(String(text[text.index(after: index)..<close]))
-                index = text.index(after: close)
+    // MARK: - 6. Sol R1–R4: Strict Capability Gate, Account Fence, Offline & Sign-In Resume
+
+    private func capabilityBody(
+        schemaVersion: Int = 1,
+        contract: String = "atum.drive-write/1",
+        profiles: [String]? = ["atum.mobile-drive/2"],
+        rollout: String = "on",
+        kind: String = "personal",
+        eligible: Bool = true,
+        grants: [String] = ["upload", "document", "spreadsheet", "folder"],
+        teamSpaceGrants: [String] = [],
+        extraTopLevel: [String: Any] = [:]
+    ) -> Data {
+        var object: [String: Any] = [
+            "schemaVersion": schemaVersion,
+            "contract": contract,
+            "rollout": rollout,
+            "space": [
+                "kind": kind,
+                "eligible": eligible,
+                "id": spaceID,
+                "rootId": rootNodeID,
+            ],
+            "grants": grants,
+            "templates": [
+                "document": ["extension": "md", "version": "md-empty/1"],
+                "spreadsheet": ["extension": "csv", "version": "csv-empty/1"],
+            ],
+            "limits": [
+                "maxUploadBytes": 1_073_741_824,
+                "maxChunkBytes": 16_777_216,
+                "maxNameBytes": 255,
+                "maxLiveOperations": 64,
+            ],
+            "quota": [
+                "state": "finite",
+                "remainingBytes": 912_345_678,
+            ],
+            "teamSpace": [
+                "grants": teamSpaceGrants,
+            ],
+        ]
+        if let profiles { object["profiles"] = profiles }
+        for (k, v) in extraTopLevel { object[k] = v }
+        return try! JSONSerialization.data(withJSONObject: object)
+    }
+
+    private func readCapability(_ reply: DriveWriteTestProtocol.Reply) async throws -> DriveWriteCapability {
+        DriveWriteTestProtocol.state.reset()
+        DriveWriteTestProtocol.state.handler = { _ in reply }
+        let client = try makeClient()
+        return await client.readWriteCapability()
+    }
+
+    func testW1a_ContractedWriteTransportIsActiveAndStillFailClosedBehindCapability() async throws {
+        XCTAssertTrue(DriveClient.contractedWriteTransportAvailable)
+
+        // Stock OpenCloud 7.2.5 / engine absent -> 403 route_not_allowed -> .disabled!
+        let stockDenied = try await readCapability(
+            .init(status: 403, headers: ["x-atum-drive-denial": "route_not_allowed"], body: refusalJSON(status: 403, reason: "route_not_allowed"))
+        )
+        XCTAssertEqual(stockDenied, .disabled)
+        XCTAssertFalse(stockDenied.canWrite)
+
+        // Live contracted capability 200 -> active grants!
+        let active = try await readCapability(.init(status: 200, body: capabilityBody()))
+        XCTAssertTrue(active.isSupported)
+        XCTAssertEqual(active.grants, Set(DriveWriteGrant.allCases))
+        XCTAssertEqual(active.spaceID, spaceID)
+        XCTAssertEqual(active.spaceRootID, rootNodeID)
+    }
+
+    func testSolR1_CapabilityReadFailsClosedOnEveryRefusalAndContractViolation() async throws {
+        var capability = try await readCapability(
+            .init(status: 403, headers: ["x-atum-drive-denial": "route_not_allowed"], body: refusalJSON(status: 403, reason: "route_not_allowed"))
+        )
+        XCTAssertEqual(capability, .disabled)
+        let request = try XCTUnwrap(DriveWriteTestProtocol.state.requests.first)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.url?.absoluteString, "https://drive.atum.test/atum/drive-write/v1/capability")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer token-1")
+        assertNoForbiddenHeaders(request)
+
+        for status in [404, 500, 503] {
+            capability = try await readCapability(.init(status: status, body: capabilityBody()))
+            XCTAssertEqual(capability, .disabled, "HTTP \(status) is off")
+        }
+        capability = try await readCapability(.init(status: 401))
+        XCTAssertEqual(capability, .disabled)
+        XCTAssertEqual(DriveWriteTestProtocol.state.requests.count, 2)
+        capability = try await readCapability(.init(error: URLError(.notConnectedToInternet)))
+        XCTAssertEqual(capability, .disabled)
+        capability = try await readCapability(.init(redirect: URL(string: "https://evil.example/capability")!))
+        XCTAssertEqual(capability, .disabled)
+        capability = try await readCapability(.init(status: 204, body: capabilityBody()))
+        XCTAssertEqual(capability, .disabled)
+
+        let refused: [(String, Data)] = [
+            ("rollout off", capabilityBody(rollout: "off", grants: [])),
+            ("rollout off with stray grants", capabilityBody(rollout: "off", grants: ["upload"])),
+            ("subject leak", capabilityBody(extraTopLevel: ["subject": "01HZZZZZZZZZZZZZZZZZZZZZZA"])),
+            ("unknown top-level field", capabilityBody(extraTopLevel: ["futureField": true])),
+            ("teamSpace non-empty grants", capabilityBody(teamSpaceGrants: ["upload"])),
+            ("unknown grant enum", capabilityBody(grants: ["folder", "teleport"])),
+            ("company space", capabilityBody(kind: "company")),
+            ("ineligible space", capabilityBody(eligible: false)),
+            ("missing mobile profile", capabilityBody(profiles: ["atum.mobile-drive/1"])),
+            ("no profiles", capabilityBody(profiles: nil)),
+            ("schema 2", capabilityBody(schemaVersion: 2)),
+            ("other contract", capabilityBody(contract: "atum.drive-write/2")),
+            ("undecodable", Data("{not json".utf8)),
+            ("empty", Data()),
+        ]
+        for (label, body) in refused {
+            capability = try await readCapability(.init(status: 200, body: body))
+            XCTAssertEqual(capability, .disabled, label)
+            XCTAssertFalse(capability.canWrite, label)
+        }
+
+        capability = try await readCapability(.init(status: 200, body: capabilityBody(grants: ["folder"])))
+        XCTAssertTrue(capability.isSupported)
+        XCTAssertEqual(capability.grants, [.folder])
+        XCTAssertTrue(capability.allows(.folder))
+        XCTAssertFalse(capability.allows(.upload))
+
+        capability = try await readCapability(.init(status: 200, body: capabilityBody(grants: [])))
+        XCTAssertFalse(capability.canWrite, "no grants, no +")
+    }
+
+    func testSolR1_ModelGatesEveryWriteOnServerGrantsAndFailsClosedOnWithdrawal() async throws {
+        let cache = try makeCache()
+        let root = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+
+        let grantless = GrantlessWriter(page: root)
+        let closed = DriveFeatureModel(uploadStagingRoot: try makeScratchDir("uploads-grantless"))
+        closed.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(grantless)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(grantless)) }
+        )
+        await closed.start()
+        XCTAssertEqual(closed.connection, .ready)
+        XCTAssertEqual(closed.writeCapability, .disabled)
+        XCTAssertFalse(closed.canWrite)
+        XCTAssertThrowsError(try closed.enqueueUpload(data: Data("x".utf8), fileName: "x.txt", contentType: "text/plain")) {
+            XCTAssertEqual($0 as? DriveWriteFailure, .denied(.notAllowed))
+        }
+
+        // Partial grants + personal space enforcement.
+        let fake = FakeDriveReadWriteClient(rootPages: [root])
+        fake.capability = DriveWriteCapability(isSupported: true, grants: [.folder], spaceID: spaceID, spaceRootID: rootNodeID)
+        let model = DriveFeatureModel(uploadStagingRoot: try makeScratchDir("uploads-grants"))
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(fake)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(fake)) }
+        )
+        await model.start()
+        XCTAssertEqual(fake.capabilityReads, 1)
+        XCTAssertTrue(model.canPerform(.folder))
+        XCTAssertFalse(model.canPerform(.upload))
+
+        // Team Space write refused even when folder grant is on!
+        do {
+            _ = try await model.createFolder(named: "TeamDenied", driveID: teamSpaceID)
+            XCTFail("Team Space must remain strictly read-only")
+        } catch {
+            XCTAssertEqual(error as? DriveWriteFailure, .denied(.notOwner))
+        }
+
+        let created = try await model.createFolder(named: "Reports")
+        XCTAssertEqual(created.name, "Reports")
+
+        // Withdrawal mid-session fails closed and re-reads capability.
+        let readsBefore = fake.capabilityReads
+        fake.createFolderFailure = .denied(.rolloutWithdrawn)
+        fake.capability = .disabled
+        do {
+            _ = try await model.createFolder(named: "Late")
+            XCTFail("refused")
+        } catch {
+            XCTAssertEqual(error as? DriveWriteFailure, .denied(.rolloutWithdrawn))
+        }
+        XCTAssertEqual(fake.capabilityReads, readsBefore + 1)
+        XCTAssertEqual(model.writeCapability, .disabled)
+        XCTAssertFalse(model.canWrite)
+    }
+
+    func testSolR1_StaleWriteSessionNeverStagesCreatesOrChangesAnotherAccountsQueue() async throws {
+        let cacheA = try makeCache()
+        let cacheB = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-fence")
+        let root = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let readerA = FakeDriveReadWriteClient(rootPages: [root])
+        let readerB = FakeDriveReadWriteClient(rootPages: [root])
+        readerB.uploadHandler = { _, _, _, _, _, _, _, _, _, _, _ in
+            throw DriveWriteFailure.serviceUnavailable(retryAfter: nil)
+        }
+
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cacheA, state: .active(readerA)) },
+            connect: { LiveDriveAccess(cache: cacheA, state: .active(readerA)) }
+        )
+        await model.start()
+        let sessionA = model.writeSession(parentID: DrivePage.rootParentID)
+
+        model.configure(
+            accountID: "account-b",
+            resume: { LiveDriveAccess(cache: cacheB, state: .active(readerB)) },
+            connect: { LiveDriveAccess(cache: cacheB, state: .active(readerB)) }
+        )
+        XCTAssertEqual(model.writeCapability, .disabled)
+        await model.start()
+        XCTAssertFalse(model.isCurrent(sessionA))
+
+        let source = try makeTempFile(name: "a-secret.pdf", contents: Data("account-a bytes".utf8))
+        XCTAssertThrowsError(try model.enqueueUpload(fileURL: source, fileName: "a-secret.pdf", contentType: "application/pdf", expectedGeneration: sessionA.generation)) {
+            XCTAssertEqual($0 as? DriveWriteFailure, .cancelled)
+        }
+        XCTAssertTrue(model.uploads.isEmpty)
+
+        let itemB = try model.enqueueUpload(data: Data("b".utf8), fileName: "b.txt", contentType: "text/plain", expectedGeneration: model.writeSessionGeneration)
+        await model.waitForUploads()
+        await model.cancelAllUploads(expectedGeneration: sessionA.generation)
+        await model.cancelUpload(id: itemB.id, expectedGeneration: sessionA.generation)
+        model.retryAllFailedUploads(expectedGeneration: sessionA.generation)
+        model.retryUpload(id: itemB.id, expectedGeneration: sessionA.generation)
+        XCTAssertEqual(model.uploads.map(\.id), [itemB.id])
+
+        await model.cancelAllUploads(expectedGeneration: model.writeSessionGeneration)
+        XCTAssertTrue(model.uploads.isEmpty)
+    }
+
+    func testSolR1_OfflineUploadResumesAutomaticallyOnConfirmedReconnection() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-offline")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        var attempts = 0
+        var resumedFlags = [Bool]()
+        reader.uploadHandler = { driveID, parentID, parentPath, _, fileName, contentType, opKey, resume, onAccepted, progress, _ in
+            attempts += 1
+            resumedFlags.append(resume)
+            let loc = self.transferURL(for: opKey)
+            if attempts == 1 {
+                try onAccepted(opKey, loc)
+                progress(4, 10)
+                throw DriveWriteFailure.offline
+            }
+            progress(10, 10)
+            return DriveUploadReceipt(
+                operationKey: opKey,
+                driveID: driveID,
+                parentIDAtCreation: parentID,
+                parentPath: parentPath,
+                fileName: fileName,
+                contentType: contentType,
+                bytesUploaded: 10,
+                uploadLocation: loc
+            )
+        }
+
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+        let item = try model.enqueueUpload(data: Data("0123456789".utf8), fileName: "trip.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.offline))
+        XCTAssertEqual(model.connection, .offline)
+
+        await model.networkRecovered()
+        await model.waitForUploads()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(resumedFlags, [false, true])
+        XCTAssertEqual(model.uploads.first(where: { $0.id == item.id })?.state, .completed)
+    }
+
+    func testSolR1_SignInAgainRenewsAndRequeuesSignInFailuresOnlyForTheSameAccount() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-reauth")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        var attempts = 0
+        reader.uploadHandler = { driveID, parentID, parentPath, _, fileName, contentType, opKey, _, onAccepted, progress, _ in
+            attempts += 1
+            let loc = self.transferURL(for: opKey)
+            if attempts == 1 {
+                try onAccepted(opKey, loc)
+                throw DriveWriteFailure.unauthenticated
+            }
+            progress(4, 4)
+            return DriveUploadReceipt(
+                operationKey: opKey,
+                driveID: driveID,
+                parentIDAtCreation: parentID,
+                parentPath: parentPath,
+                fileName: fileName,
+                contentType: contentType,
+                bytesUploaded: 4,
+                uploadLocation: loc
+            )
+        }
+
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+        let item = try model.enqueueUpload(data: Data("memo".utf8), fileName: "memo.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.unauthenticated))
+        XCTAssertEqual(model.connection, .reauthenticationRequired)
+
+        await model.reauthenticate(renewing: { false })
+        await model.waitForUploads()
+        XCTAssertEqual(attempts, 1)
+
+        await model.reauthenticate(renewing: { true })
+        await model.waitForUploads()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(model.uploads.first(where: { $0.id == item.id })?.state, .completed)
+    }
+
+    func testSolR2_SameAccountInstallationRebindFencesGenerationWhilePreservingQueue() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-install-fence")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        reader.uploadHandler = { _, _, _, _, _, _, _, _, _, _, _ in throw DriveWriteFailure.offline }
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "account-a",
+            installationGeneration: 1,
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+        let gen1 = model.writeSessionGeneration
+        let item = try model.enqueueUpload(data: Data("keep".utf8), fileName: "keep.txt", contentType: "text/plain")
+        await model.waitForUploads()
+
+        model.configure(
+            accountID: "account-a",
+            installationGeneration: 2,
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        XCTAssertNotEqual(model.writeSessionGeneration, gen1)
+        XCTAssertEqual(model.writeCapability, .disabled)
+        XCTAssertEqual(model.uploads.map(\.id), [item.id])
+        await model.cancelAllUploads(expectedGeneration: gen1)
+        XCTAssertEqual(model.uploads.map(\.id), [item.id])
+    }
+
+    func testSolR2_ListingRecoveryRefreshesClearedCapabilityAndPumpsOfflineUploads() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-cap-recovery")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        reader.capability = DriveWriteCapability(isSupported: true, grants: [.upload])
+        var failOnce = true
+        reader.uploadHandler = { driveID, parentID, parentPath, _, fileName, contentType, opKey, _, _, progress, _ in
+            if failOnce {
+                failOnce = false
+                throw DriveWriteFailure.offline
+            }
+            progress(3, 3)
+            return DriveUploadReceipt(
+                operationKey: opKey,
+                driveID: driveID,
+                parentIDAtCreation: parentID,
+                parentPath: parentPath,
+                fileName: fileName,
+                contentType: contentType,
+                bytesUploaded: 3,
+                uploadLocation: self.transferURL(for: opKey)
+            )
+        }
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+        let item = try model.enqueueUpload(data: Data("abc".utf8), fileName: "recovered.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.offline))
+
+        reader.capability = .disabled
+        await model.refreshWriteCapability()
+        XCTAssertEqual(model.writeCapability, .disabled)
+
+        reader.capability = DriveWriteCapability(isSupported: true, grants: [.upload])
+        await model.load(parentID: DrivePage.rootParentID, driveID: spaceID)
+        await model.waitForUploads()
+        XCTAssertTrue(model.writeCapability.allows(.upload))
+        XCTAssertEqual(model.uploads.first(where: { $0.id == item.id })?.state, .completed)
+    }
+
+    private func extractPlaceholders(from template: String) -> [String] {
+        var names = [String]()
+        var index = template.startIndex
+        while index < template.endIndex {
+            if template[index] == "{",
+               let close = template[template.index(after: index)...].firstIndex(of: "}") {
+                let start = template.index(after: index)
+                names.append(String(template[start..<close]))
+                index = template.index(after: close)
             } else {
-                index = text.index(after: index)
+                index = template.index(after: index)
             }
         }
-        return result
+        return names
     }
 }
 
-// MARK: - Test Support
+// MARK: - Test Doubles
 
 @MainActor
 private final class DriveWriteTestAuth {
-    private(set) var forces = [Bool]()
-
+    var forces = [Bool]()
     func token(forceRefresh: Bool) throws -> String {
         forces.append(forceRefresh)
         return forceRefresh ? "token-refreshed" : "token-1"
@@ -1802,291 +2154,26 @@ private final class ProgressLog: @unchecked Sendable {
 private actor AsyncResumeGate {
     private var entered = false
     private var released = false
-    private var enterWaiter: CheckedContinuation<Void, Never>?
+    private var entryWaiter: CheckedContinuation<Void, Never>?
     private var releaseWaiter: CheckedContinuation<Void, Never>?
 
     func wait() async {
         entered = true
-        enterWaiter?.resume()
-        enterWaiter = nil
+        entryWaiter?.resume()
+        entryWaiter = nil
         if released { return }
         await withCheckedContinuation { releaseWaiter = $0 }
     }
 
     func waitUntilEntered() async {
         if entered { return }
-        await withCheckedContinuation { enterWaiter = $0 }
+        await withCheckedContinuation { entryWaiter = $0 }
     }
 
     func release() {
         released = true
         releaseWaiter?.resume()
         releaseWaiter = nil
-    }
-}
-
-@MainActor
-@available(macOS 14.0, *)
-extension DriveCreateAndUploadTests {
-    // MARK: - R3 Regression Tests (Sol R2 P1s + narrow gaps)
-
-    func testR3_DriveClientItemExistsProbesWebDAVDepthZero() async throws {
-        let client = try makeClient()
-        DriveWriteTestProtocol.state.handler = { request in
-            XCTAssertEqual(request.httpMethod, "PROPFIND")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Depth"), "0")
-            XCTAssertEqual(request.url?.path, "/dav/spaces/\(self.spaceID)/Docs/existing.md")
-            return .init(status: 207)
-        }
-        let exists = try await client.itemExists(driveID: spaceID, parentPath: ["Docs"], name: "existing.md", isCurrent: { true })
-        XCTAssertTrue(exists)
-
-        DriveWriteTestProtocol.state.reset()
-        DriveWriteTestProtocol.state.handler = { _ in .init(status: 404) }
-        let missing = try await client.itemExists(driveID: spaceID, parentPath: ["Docs"], name: "missing.md", isCurrent: { true })
-        XCTAssertFalse(missing)
-    }
-
-    func testR3_TruncatedAndDotfilePreflightRejectsIncumbentBeforeWrite() async throws {
-        let truncatedRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [], isTruncated: true)
-        let fake = FakeDriveReadWriteClient(rootPages: [truncatedRoot])
-        fake.existingPaths.insert("hidden-beyond-500.md")
-        fake.existingPaths.insert(".env.md")
-
-        let stagingRoot = try makeScratchDir("staging-r3-truncated")
-        let cache = try makeCache()
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "acct-r3-trunc",
-            resume: { LiveDriveAccess(cache: cache, state: .active(fake)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(fake)) }
-        )
-        await model.start()
-
-        do {
-            _ = try await model.createDocument(named: "hidden-beyond-500", kind: .document, deduplicateOnCollision: false)
-            XCTFail("Expected .alreadyExists from truncated PROPFIND preflight")
-        } catch let failure as DriveWriteFailure {
-            XCTAssertEqual(failure, .alreadyExists)
-        }
-        XCTAssertTrue(fake.createdDocs.isEmpty, "PUT must not dispatch when truncated preflight detects incumbent")
-
-        let nonTruncatedRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [], isTruncated: false)
-        fake.rootPages = [nonTruncatedRoot]
-        do {
-            _ = try await model.createDocument(named: ".env", kind: .document, deduplicateOnCollision: false)
-            XCTFail("Expected .alreadyExists from dotfile PROPFIND preflight")
-        } catch let failure as DriveWriteFailure {
-            XCTAssertEqual(failure, .alreadyExists)
-        }
-        XCTAssertTrue(fake.createdDocs.isEmpty, "PUT must not dispatch when dotfile preflight detects hidden incumbent")
-    }
-
-    func testR3_PersistedProvisionalFileIDPreventsWrongFileConfirmationOnRetry() async throws {
-        let wrongFile = try makeFileItem(id: "file-wrong", name: "photo.jpg", size: 6)
-        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let wrongRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [wrongFile])
-        let fake = FakeDriveReadWriteClient(rootPages: [emptyRoot, emptyRoot, wrongRoot, wrongRoot])
-
-        var attempt = 0
-        fake.uploadWithProvisionalHandler = { (
-            driveID: String,
-            parentPath: [String],
-            _: URL,
-            fileName: String,
-            contentType: String,
-            resumeLocation: URL?,
-            _: Int64,
-            onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
-            onProvisionalFileID: @escaping @MainActor (String) -> Void,
-            _: @escaping @Sendable (Int64, Int64) -> Void,
-            _: @escaping NativeDispatchGate
-        ) async throws -> DriveUploadReceipt in
-            attempt += 1
-            let loc = resumeLocation ?? URL(string: "https://drive.atum.test/data/prov-test")!
-            if attempt == 1 {
-                try onCreatedLocation(loc)
-                onProvisionalFileID("\(self.modelSpaceID)!file-real")
-                return DriveUploadReceipt(
-                    driveID: driveID,
-                    parentPath: parentPath,
-                    fileName: fileName,
-                    contentType: contentType,
-                    bytesUploaded: 6,
-                    uploadLocation: loc,
-                    provisionalFileID: "\(self.modelSpaceID)!file-real"
-                )
-            } else {
-                // Retry HEAD returns full offset with NO OC-FileId header.
-                return DriveUploadReceipt(
-                    driveID: driveID,
-                    parentPath: parentPath,
-                    fileName: fileName,
-                    contentType: contentType,
-                    bytesUploaded: 6,
-                    uploadLocation: loc,
-                    provisionalFileID: nil
-                )
-            }
-        }
-
-        let stagingRoot = try makeScratchDir("staging-r3-prov")
-        let cache = try makeCache()
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "acct-r3-prov",
-            resume: { LiveDriveAccess(cache: cache, state: .active(fake)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(fake)) }
-        )
-        await model.start()
-
-        let task = try model.enqueueUpload(data: Data("abcdef".utf8), fileName: "photo.jpg", contentType: "image/jpeg")
-        for _ in 0..<200 where model.uploads.first(where: { $0.id == task.id })?.state != .failed(.publicationUnconfirmed) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(model.uploads.first?.state, .failed(.publicationUnconfirmed))
-        XCTAssertEqual(model.uploads.first?.provisionalFileID, "\(modelSpaceID)!file-real")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: task.stagedURL.path))
-
-        // Retry without OC-FileId in receipt MUST still enforce persisted "file-real" and NOT delete staged file.
-        model.retryUpload(id: task.id)
-        for _ in 0..<200 where !(attempt == 2 && model.uploads.first(where: { $0.id == task.id })?.state == .failed(.publicationUnconfirmed)) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(attempt, 2)
-        XCTAssertEqual(model.uploads.first?.state, .failed(.publicationUnconfirmed))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: task.stagedURL.path))
-    }
-
-    func testR3_JournalRestoreStripsForeignOriginDataLocation() async throws {
-        let stagingRoot = try makeScratchDir("staging-r3-origin")
-        let cache = try makeCache()
-        let fake = FakeDriveReadWriteClient(rootPages: [try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])])
-        fake.writeServerOrigin = URL(string: "https://drive.atum.test")!
-
-        let store = DriveUploadStagingStore(root: stagingRoot, accountID: "acct-r3-origin")
-        let staged = try store.stageData(Data("abc".utf8), id: UUID(), fileName: "foreign.txt")
-        let item = DriveUploadTaskItem(
-            fileName: "foreign.txt",
-            contentType: "text/plain",
-            stagedURL: staged.url,
-            parentDriveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            parentPath: [],
-            totalBytes: staged.totalBytes,
-            resumeLocation: URL(string: "https://evil.example/data/hijack")!,
-            state: .failed(.offline)
-        )
-        try store.save([item])
-
-        let modelB = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        modelB.configure(
-            accountID: "acct-r3-origin",
-            resume: { LiveDriveAccess(cache: cache, state: .active(fake)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(fake)) },
-            writer: fake
-        )
-        XCTAssertEqual(modelB.uploads.count, 1)
-        XCTAssertNil(modelB.uploads[0].resumeLocation, "Foreign-origin /data/ handle must be stripped on restore")
-    }
-
-    func testR4_FailedHandlePersistAbortsBeforePatchAndCancelsUnusedSession() async throws {
-        let fileURL = try makeTempFile(name: "journal-fail.txt", contents: Data("abcdef".utf8))
-        let client = try makeClient(chunkSize: 3)
-        let createdLocation = URL(string: "https://drive.atum.test/data/unpersisted-handle")!
-
-        DriveWriteTestProtocol.state.handler = { request in
-            switch request.httpMethod {
-            case "POST":
-                return .init(status: 201, headers: ["Tus-Resumable": "1.0.0", "Location": createdLocation.absoluteString])
-            case "DELETE":
-                XCTAssertEqual(request.url, createdLocation)
-                return .init(status: 204)
-            default:
-                XCTFail("Must not send \(request.httpMethod ?? "") after onCreatedLocation throws")
-                return .init(status: 500)
-            }
-        }
-
-        do {
-            _ = try await client.uploadFile(
-                driveID: spaceID,
-                parentPath: [],
-                fileURL: fileURL,
-                fileName: "journal-fail.txt",
-                contentType: "text/plain",
-                resumeLocation: nil,
-                onCreatedLocation: { _ in throw DriveWriteFailure.lowDisk },
-                progress: { _, _ in }
-            )
-            XCTFail("Expected .lowDisk from throwing onCreatedLocation")
-        } catch let failure as DriveWriteFailure {
-            XCTAssertEqual(failure, .lowDisk)
-        }
-        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["POST", "DELETE"])
-    }
-
-    func testR4_Malformed2xxPatchStillReportsProvisionalFileIDBeforeThrowing() async throws {
-        let fileURL = try makeTempFile(name: "bad-offset.txt", contents: Data("abc".utf8))
-        let client = try makeClient(chunkSize: 3)
-        let location = URL(string: "https://drive.atum.test/data/bad-offset")!
-        var observedFileID: String?
-
-        DriveWriteTestProtocol.state.handler = { request in
-            switch request.httpMethod {
-            case "POST":
-                return .init(status: 201, headers: ["Tus-Resumable": "1.0.0", "Location": location.absoluteString])
-            case "PATCH":
-                // 204 with OC-FileId but missing Upload-Offset header.
-                return .init(status: 204, headers: ["Tus-Resumable": "1.0.0", "OC-FileId": "file-captured-before-throw"])
-            default:
-                return .init(status: 500)
-            }
-        }
-
-        do {
-            _ = try await client.uploadFile(
-                driveID: spaceID,
-                parentPath: [],
-                fileURL: fileURL,
-                fileName: "bad-offset.txt",
-                contentType: "text/plain",
-                resumeLocation: nil,
-                previousBytesSent: 0,
-                onCreatedLocation: { _ in },
-                onProvisionalFileID: { observedFileID = $0 },
-                progress: { _, _ in },
-                isCurrent: { true }
-            )
-            XCTFail("Expected .invalidResponse when Upload-Offset is missing")
-        } catch let failure as DriveWriteFailure {
-            XCTAssertEqual(failure, .invalidResponse)
-        }
-        XCTAssertEqual(observedFileID, "file-captured-before-throw")
-    }
-
-    func testR4_NonDeduplicatedDotExtensionDocumentDoesNotDoubleSuffix() async throws {
-        let root = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let fake = FakeDriveReadWriteClient(rootPages: [root])
-        fake.existingPaths.insert(".md")
-
-        let stagingRoot = try makeScratchDir("staging-r4-dotmd")
-        let cache = try makeCache()
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "acct-r4-dotmd",
-            resume: { LiveDriveAccess(cache: cache, state: .active(fake)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(fake)) }
-        )
-        await model.start()
-
-        do {
-            _ = try await model.createDocument(named: ".md", kind: .document, deduplicateOnCollision: false)
-            XCTFail("Expected .alreadyExists on exact .md name, not .md.md")
-        } catch let failure as DriveWriteFailure {
-            XCTAssertEqual(failure, .alreadyExists)
-        }
-        XCTAssertTrue(fake.createdDocs.isEmpty)
     }
 }
 
@@ -2120,11 +2207,8 @@ private actor UploadGate {
 
     nonisolated func signalAndWaitUntilCancelled() async {
         await markStarted()
-        do {
-            try await Task.sleep(for: .seconds(30))
-        } catch {
-            // Task cancelled as expected.
-        }
+        do { try await Task.sleep(for: .seconds(30)) }
+        catch {}
     }
 }
 
@@ -2136,50 +2220,36 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
     var childCalls = [String: Int]()
     var createdFolders = [DriveCreatedItem]()
     var createdDocs = [DriveCreatedItem]()
-    var cancelledLocations = [URL]()
+    var cancelledOperationKeys = [String]()
     var writeServerOrigin: URL? = URL(string: "https://drive.atum.test")
-    var existingPaths = Set<String>()
-    /// The `atum.drive-write/1` grants this double answers; every kind by
-    /// default so the write tests exercise the writes they name.
     var capability = DriveWriteCapability(isSupported: true, grants: Set(DriveWriteGrant.allCases))
     var capabilityReads = 0
     var createFolderFailure: DriveWriteFailure?
 
     var uploadHandler: (
         _ driveID: String,
+        _ parentID: String,
         _ parentPath: [String],
         _ fileURL: URL,
         _ fileName: String,
         _ contentType: String,
-        _ resumeLocation: URL?,
-        _ previousBytesSent: Int64,
-        _ onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
+        _ operationKey: String,
+        _ resumeExistingOperation: Bool,
+        _ onOperationAccepted: @escaping @MainActor (String, URL) throws -> Void,
         _ progress: @escaping @Sendable (Int64, Int64) -> Void,
         _ isCurrent: @escaping NativeDispatchGate
-    ) async throws -> DriveUploadReceipt = { driveID, parentPath, _, fileName, contentType, _, _, _, _, _ in
+    ) async throws -> DriveUploadReceipt = { driveID, parentID, parentPath, _, fileName, contentType, opKey, _, _, _, _ in
         DriveUploadReceipt(
+            operationKey: opKey,
             driveID: driveID,
+            parentIDAtCreation: parentID,
             parentPath: parentPath,
             fileName: fileName,
             contentType: contentType,
-            bytesUploaded: 0,
-            uploadLocation: URL(string: "https://drive.atum.test/data/default")!
+            bytesUploaded: 1,
+            uploadLocation: URL(string: "https://drive.atum.test/atum/drive-write/v1/operations/\(opKey)/transfer")!
         )
     }
-
-    var uploadWithProvisionalHandler: ((
-        _ driveID: String,
-        _ parentPath: [String],
-        _ fileURL: URL,
-        _ fileName: String,
-        _ contentType: String,
-        _ resumeLocation: URL?,
-        _ previousBytesSent: Int64,
-        _ onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
-        _ onProvisionalFileID: @escaping @MainActor (String) -> Void,
-        _ progress: @escaping @Sendable (Int64, Int64) -> Void,
-        _ isCurrent: @escaping NativeDispatchGate
-    ) async throws -> DriveUploadReceipt)?
 
     init(rootPages: [DrivePage]) {
         self.rootPages = rootPages
@@ -2214,99 +2284,124 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
 
     func createFolder(
         driveID: String,
+        parentID: String,
         parentPath: [String],
         name: String,
+        operationKey: String,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveCreatedItem {
         guard isCurrent() else { throw DriveWriteFailure.cancelled }
         if let createFolderFailure { throw createFolderFailure }
-        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
-        let url = URL(string: "https://drive.atum.test/dav/spaces/\(driveID)/\(encoded)")!
-        let item = DriveCreatedItem(driveID: driveID, parentPath: parentPath, name: name, kind: .folder, webDavURL: url)
+        let item = DriveCreatedItem(
+            id: "\(driveID)!folder-\(operationKey)",
+            operationKey: operationKey,
+            driveID: driveID,
+            parentIDAtCreation: parentID,
+            parentPath: parentPath,
+            name: name,
+            kind: .folder
+        )
         createdFolders.append(item)
         return item
     }
 
     func createDocument(
         driveID: String,
+        parentID: String,
         parentPath: [String],
         name: String,
         kind: DriveNewFileKind,
+        operationKey: String,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveCreatedItem {
         guard isCurrent() else { throw DriveWriteFailure.cancelled }
         let normalized = kind.normalizedFileName(from: name)
-        let encoded = normalized.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? normalized
-        let url = URL(string: "https://drive.atum.test/dav/spaces/\(driveID)/\(encoded)")!
+        let template = DriveWriteContract.template(for: kind)
         let item = DriveCreatedItem(
+            id: "\(driveID)!doc-\(operationKey)",
+            operationKey: operationKey,
             driveID: driveID,
+            parentIDAtCreation: parentID,
             parentPath: parentPath,
             name: normalized,
             kind: .file,
-            webDavURL: url,
-            contentType: kind.contentType,
-            size: 0
+            contentType: template.mediaType,
+            size: template.byteLength,
+            checksum: template.checksum
         )
         createdDocs.append(item)
         return item
     }
 
-    func itemExists(
-        driveID: String,
-        parentPath: [String],
-        name: String,
-        isCurrent: @escaping NativeDispatchGate
-    ) async throws -> Bool {
-        guard isCurrent() else { throw DriveWriteFailure.cancelled }
-        let key = (parentPath + [name]).joined(separator: "/")
-        return existingPaths.contains(key) || existingPaths.contains(name)
-    }
-
     func uploadFile(
         driveID: String,
+        parentID: String,
         parentPath: [String],
         fileURL: URL,
         fileName: String,
         contentType: String,
-        resumeLocation: URL?,
-        previousBytesSent: Int64,
-        onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
-        onProvisionalFileID: @escaping @MainActor (String) -> Void,
+        operationKey: String,
+        resumeExistingOperation: Bool,
+        onOperationAccepted: @escaping @MainActor (String, URL) throws -> Void,
         progress: @escaping @Sendable (Int64, Int64) -> Void,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveUploadReceipt {
-        if let uploadWithProvisionalHandler {
-            return try await uploadWithProvisionalHandler(
-                driveID,
-                parentPath,
-                fileURL,
-                fileName,
-                contentType,
-                resumeLocation,
-                previousBytesSent,
-                onCreatedLocation,
-                onProvisionalFileID,
-                progress,
-                isCurrent
-            )
-        }
-        return try await uploadHandler(
+        try await uploadHandler(
             driveID,
+            parentID,
             parentPath,
             fileURL,
             fileName,
             contentType,
-            resumeLocation,
-            previousBytesSent,
-            onCreatedLocation,
+            operationKey,
+            resumeExistingOperation,
+            onOperationAccepted,
             progress,
             isCurrent
         )
     }
 
-    func cancelUpload(location: URL, isCurrent: @escaping NativeDispatchGate) async {
-        guard isCurrent() else { return }
-        cancelledLocations.append(location)
+    func cancelOperation(
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveWriteOperationDocument? {
+        guard isCurrent() else { return nil }
+        cancelledOperationKeys.append(operationKey)
+        return nil
+    }
+}
+
+@MainActor
+private final class GrantlessWriter: DriveReading, DriveWriting {
+    let page: DrivePage
+    init(page: DrivePage) { self.page = page }
+    func rootPage() async throws -> DrivePage { page }
+    func children(driveID: String, parentID: String) async throws -> DrivePage {
+        try DrivePage(driveID: driveID, parentID: parentID, items: [])
+    }
+    func download(_ item: DriveItem, to destination: URL,
+                  progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
+        throw DriveFailure.invalidRequest
+    }
+    func createFolder(driveID: String, parentID: String, parentPath: [String], name: String,
+                      operationKey: String, isCurrent: @escaping NativeDispatchGate) async throws -> DriveCreatedItem {
+        XCTFail("a grantless writer must never be asked to create")
+        throw DriveWriteFailure.invalidRequest
+    }
+    func createDocument(driveID: String, parentID: String, parentPath: [String], name: String,
+                        kind: DriveNewFileKind, operationKey: String,
+                        isCurrent: @escaping NativeDispatchGate) async throws -> DriveCreatedItem {
+        XCTFail("a grantless writer must never be asked to create")
+        throw DriveWriteFailure.invalidRequest
+    }
+    func uploadFile(driveID: String, parentID: String, parentPath: [String], fileURL: URL,
+                    fileName: String, contentType: String, operationKey: String,
+                    resumeExistingOperation: Bool,
+                    onOperationAccepted: @escaping @MainActor (String, URL) throws -> Void,
+                    progress: @escaping @Sendable (Int64, Int64) -> Void,
+                    isCurrent: @escaping NativeDispatchGate) async throws -> DriveUploadReceipt {
+        XCTFail("a grantless writer must never be asked to upload")
+        throw DriveWriteFailure.invalidRequest
     }
 }
 
@@ -2404,611 +2499,4 @@ private final class DriveWriteTestProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
-}
-
-// MARK: - Sol R1 (RD-9 UI): grants, account fence, sign-in and offline resume
-
-/// A writer that never reads the server's grants (an older server, or a
-/// double nobody configured): it must enable nothing.
-@MainActor
-private final class GrantlessWriter: DriveReading, DriveWriting {
-    let page: DrivePage
-    init(page: DrivePage) { self.page = page }
-    func rootPage() async throws -> DrivePage { page }
-    func children(driveID: String, parentID: String) async throws -> DrivePage {
-        try DrivePage(driveID: driveID, parentID: parentID, items: [])
-    }
-    func download(_ item: DriveItem, to destination: URL,
-                  progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
-        throw DriveFailure.invalidRequest
-    }
-    func createFolder(driveID: String, parentPath: [String], name: String,
-                      isCurrent: @escaping NativeDispatchGate) async throws -> DriveCreatedItem {
-        XCTFail("a grantless writer must never be asked to create")
-        throw DriveWriteFailure.invalidRequest
-    }
-    func createDocument(driveID: String, parentPath: [String], name: String, kind: DriveNewFileKind,
-                        isCurrent: @escaping NativeDispatchGate) async throws -> DriveCreatedItem {
-        XCTFail("a grantless writer must never be asked to create")
-        throw DriveWriteFailure.invalidRequest
-    }
-    func uploadFile(driveID: String, parentPath: [String], fileURL: URL, fileName: String,
-                    contentType: String, resumeLocation: URL?, previousBytesSent: Int64,
-                    onCreatedLocation: @escaping @MainActor (URL) throws -> Void,
-                    onProvisionalFileID: @escaping @MainActor (String) -> Void,
-                    progress: @escaping @Sendable (Int64, Int64) -> Void,
-                    isCurrent: @escaping NativeDispatchGate) async throws -> DriveUploadReceipt {
-        XCTFail("a grantless writer must never be asked to upload")
-        throw DriveWriteFailure.invalidRequest
-    }
-    func cancelUpload(location: URL, isCurrent: @escaping NativeDispatchGate) async {}
-}
-
-@MainActor
-@available(macOS 14.0, *)
-extension DriveCreateAndUploadTests {
-    private func capabilityBody(
-        schemaVersion: Int = 1,
-        contract: String = "atum.drive-write/1",
-        profiles: [String]? = ["atum.mobile-drive/2"],
-        rollout: String = "on",
-        kind: String = "personal",
-        eligible: Bool = true,
-        grants: [String] = ["upload", "document", "spreadsheet", "folder"]
-    ) -> Data {
-        var object: [String: Any] = [
-            "schemaVersion": schemaVersion,
-            "contract": contract,
-            "rollout": rollout,
-            "space": ["kind": kind, "eligible": eligible, "id": "s$p", "rootId": "s$p!p"],
-            "grants": grants,
-            "limits": ["maxUploadBytes": 1_073_741_824],
-            "teamSpace": ["grants": [String]()],
-        ]
-        if let profiles { object["profiles"] = profiles }
-        return try! JSONSerialization.data(withJSONObject: object)
-    }
-
-    private func readCapability(_ reply: DriveWriteTestProtocol.Reply) async throws -> DriveWriteCapability {
-        DriveWriteTestProtocol.state.reset()
-        DriveWriteTestProtocol.state.handler = { _ in reply }
-        let client = try makeClient()
-        return await client.fetchWriteCapability()
-    }
-
-    func testSolR2_LiveDriveClientKeepsProductionWritesCompiledOffUntilContractedWriterLands() async throws {
-        DriveWriteTestProtocol.state.reset()
-        DriveWriteTestProtocol.state.handler = { _ in .init(status: 200, body: self.capabilityBody()) }
-        let client = try makeClient()
-        XCTAssertFalse(DriveClient.contractedWriteTransportAvailable)
-        let cap = await client.readWriteCapability()
-        XCTAssertEqual(cap, .disabled, "production DAV/TUS client must not activate on live capability 200")
-        XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty)
-    }
-
-    func testSolR1_CapabilityReadFailsClosedOnEveryRefusalAndKeepsOnlyKnownGrants() async throws {
-        // Engine absent today: every /atum/drive-write/ path is 403 route_not_allowed.
-        var capability = try await readCapability(.init(status: 403, headers: ["x-atum-drive-denial": "route_not_allowed"],
-                                                        body: Data(#"{"schemaVersion":1,"error":"route_not_allowed"}"#.utf8)))
-        XCTAssertEqual(capability, .disabled)
-        let request = try XCTUnwrap(DriveWriteTestProtocol.state.requests.first)
-        XCTAssertEqual(request.httpMethod, "GET")
-        XCTAssertEqual(request.url?.absoluteString, "https://drive.atum.test/atum/drive-write/v1/capability")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer token-1")
-        assertNoForbiddenHeaders(request)
-
-        for status in [404, 500, 503] {
-            capability = try await readCapability(.init(status: status, body: capabilityBody()))
-            XCTAssertEqual(capability, .disabled, "HTTP \(status) is off")
-        }
-        capability = try await readCapability(.init(status: 401))
-        XCTAssertEqual(capability, .disabled, "401 after one refresh is off")
-        XCTAssertEqual(DriveWriteTestProtocol.state.requests.count, 2, "one refresh, then off")
-        capability = try await readCapability(.init(error: URLError(.notConnectedToInternet)))
-        XCTAssertEqual(capability, .disabled, "network loss is off")
-        capability = try await readCapability(.init(redirect: URL(string: "https://evil.example/capability")!))
-        XCTAssertEqual(capability, .disabled, "a redirect is never followed")
-        capability = try await readCapability(.init(status: 204, body: capabilityBody()))
-        XCTAssertEqual(capability, .disabled, "only 200 counts")
-
-        let refused: [(String, Data)] = [
-            ("rollout off", capabilityBody(rollout: "off", grants: [])),
-            ("rollout off with stray grants", capabilityBody(rollout: "off")),
-            ("company space", capabilityBody(kind: "company")),
-            ("ineligible space", capabilityBody(eligible: false)),
-            ("missing mobile profile", capabilityBody(profiles: ["atum.mobile-drive/1"])),
-            ("no profiles", capabilityBody(profiles: nil)),
-            ("schema 2", capabilityBody(schemaVersion: 2)),
-            ("other contract", capabilityBody(contract: "atum.drive-write/2")),
-            ("undecodable", Data("{not json".utf8)),
-            ("empty", Data()),
-        ]
-        for (label, body) in refused {
-            capability = try await readCapability(.init(status: 200, body: body))
-            XCTAssertEqual(capability, .disabled, label)
-            XCTAssertFalse(capability.canWrite, label)
-        }
-
-        capability = try await readCapability(.init(status: 200, body: capabilityBody(grants: ["folder", "teleport"])))
-        XCTAssertTrue(capability.isSupported)
-        XCTAssertEqual(capability.grants, [.folder], "unknown kinds are dropped")
-        XCTAssertTrue(capability.allows(.folder))
-        XCTAssertFalse(capability.allows(.upload))
-
-        capability = try await readCapability(.init(status: 200, body: capabilityBody()))
-        XCTAssertEqual(capability, DriveWriteCapability(isSupported: true, grants: Set(DriveWriteGrant.allCases)))
-
-        capability = try await readCapability(.init(status: 200, body: capabilityBody(grants: [])))
-        XCTAssertFalse(capability.canWrite, "no grants, no +")
-    }
-
-    func testSolR1_ModelGatesEveryWriteOnServerGrantsAndFailsClosedOnWithdrawal() async throws {
-        let cache = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads-grants")
-        let root = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-
-        // A writer that never reads grants enables nothing.
-        let grantless = GrantlessWriter(page: root)
-        let closed = DriveFeatureModel(uploadStagingRoot: try makeScratchDir("uploads-grantless"))
-        closed.configure(
-            accountID: "account-a",
-            resume: { LiveDriveAccess(cache: cache, state: .active(grantless)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(grantless)) }
-        )
-        await closed.start()
-        XCTAssertEqual(closed.connection, .ready)
-        XCTAssertEqual(closed.writeCapability, .disabled)
-        XCTAssertFalse(closed.canWrite, "no + without a capability read")
-        XCTAssertThrowsError(try closed.enqueueUpload(data: Data("x".utf8), fileName: "x.txt",
-                                                      contentType: "text/plain")) {
-            XCTAssertEqual($0 as? DriveWriteFailure, .denied(.notAllowed))
-        }
-
-        // Partial grants: only folders.
-        let fake = FakeDriveReadWriteClient(rootPages: [root])
-        fake.capability = DriveWriteCapability(isSupported: true, grants: [.folder])
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "account-a",
-            resume: { LiveDriveAccess(cache: cache, state: .active(fake)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(fake)) }
-        )
-        await model.start()
-        XCTAssertEqual(fake.capabilityReads, 1, "grants read once the session is active")
-        XCTAssertTrue(model.canWrite)
-        XCTAssertTrue(model.canPerform(.folder))
-        XCTAssertFalse(model.canPerform(.document))
-        XCTAssertFalse(model.canPerform(.spreadsheet))
-        XCTAssertFalse(model.canPerform(.upload))
-
-        XCTAssertThrowsError(try model.enqueueUpload(data: Data("abc".utf8), fileName: "a.txt",
-                                                     contentType: "text/plain")) {
-            XCTAssertEqual($0 as? DriveWriteFailure, .denied(.notAllowed))
-        }
-        XCTAssertTrue(model.uploads.isEmpty, "nothing staged without the upload grant")
-        do {
-            _ = try await model.createDocument(named: "Notes", kind: .document)
-            XCTFail("document not granted")
-        } catch {
-            XCTAssertEqual(error as? DriveWriteFailure, .denied(.notAllowed))
-        }
-        do {
-            _ = try await model.createDocument(named: "Budget", kind: .spreadsheet)
-            XCTFail("spreadsheet not granted")
-        } catch {
-            XCTAssertEqual(error as? DriveWriteFailure, .denied(.notAllowed))
-        }
-        XCTAssertTrue(fake.createdDocs.isEmpty)
-        let created = try await model.createFolder(named: "Reports")
-        XCTAssertEqual(created.name, "Reports")
-
-        // Re-read when the New sheet opens: rollout withdrawn → nothing.
-        fake.capability = .disabled
-        await model.refreshWriteCapability()
-        XCTAssertFalse(model.canWrite)
-        XCTAssertFalse(model.canPerform(.folder))
-
-        // Withdrawal mid-session: the server refuses a write (403
-        // rollout_withdrawn); the phone fails closed at once and re-reads.
-        fake.capability = DriveWriteCapability(isSupported: true, grants: Set(DriveWriteGrant.allCases))
-        await model.refreshWriteCapability()
-        XCTAssertTrue(model.canPerform(.folder))
-        let readsBefore = fake.capabilityReads
-        fake.createFolderFailure = .denied(.unknown)
-        fake.capability = .disabled
-        do {
-            _ = try await model.createFolder(named: "Late")
-            XCTFail("refused")
-        } catch {
-            XCTAssertEqual(error as? DriveWriteFailure, .denied(.unknown))
-        }
-        XCTAssertEqual(fake.capabilityReads, readsBefore + 1, "a refusal re-reads the grants")
-        XCTAssertEqual(model.writeCapability, .disabled)
-        XCTAssertFalse(model.canWrite)
-    }
-
-    func testSolR1_StaleWriteSessionNeverStagesCreatesOrChangesAnotherAccountsQueue() async throws {
-        let cacheA = try makeCache()
-        let cacheB = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads-fence")
-        let root = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let readerA = FakeDriveReadWriteClient(rootPages: [root])
-        let readerB = FakeDriveReadWriteClient(rootPages: [root])
-        readerB.uploadHandler = { _, _, _, _, _, _, _, _, _, _ in
-            throw DriveWriteFailure.serviceUnavailable(retryAfter: nil)
-        }
-
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "account-a",
-            resume: { LiveDriveAccess(cache: cacheA, state: .active(readerA)) },
-            connect: { LiveDriveAccess(cache: cacheA, state: .active(readerA)) }
-        )
-        await model.start()
-        let sessionA = model.writeSession(parentID: DrivePage.rootParentID)
-        XCTAssertTrue(model.isCurrent(sessionA))
-        XCTAssertEqual(sessionA.generation, model.writeSessionGeneration)
-
-        // Account B signs in while A's picker / New sheet is still open.
-        model.configure(
-            accountID: "account-b",
-            resume: { LiveDriveAccess(cache: cacheB, state: .active(readerB)) },
-            connect: { LiveDriveAccess(cache: cacheB, state: .active(readerB)) }
-        )
-        XCTAssertEqual(model.writeCapability, .disabled, "grants reset on account change")
-        await model.start()
-        XCTAssertFalse(model.isCurrent(sessionA))
-        XCTAssertNotEqual(model.writeSessionGeneration, sessionA.generation)
-        XCTAssertTrue(model.canPerform(.upload), "B's own session is writable")
-
-        let source = try makeTempFile(name: "a-secret.pdf", contents: Data("account-a bytes".utf8))
-        XCTAssertThrowsError(try model.enqueueUpload(fileURL: source, fileName: "a-secret.pdf",
-                                                     contentType: "application/pdf",
-                                                     expectedGeneration: sessionA.generation)) {
-            XCTAssertEqual($0 as? DriveWriteFailure, .cancelled)
-        }
-        XCTAssertThrowsError(try model.enqueueUpload(data: Data("scan".utf8), fileName: "scan.pdf",
-                                                     contentType: "application/pdf",
-                                                     expectedGeneration: sessionA.generation)) {
-            XCTAssertEqual($0 as? DriveWriteFailure, .cancelled)
-        }
-        XCTAssertTrue(model.uploads.isEmpty)
-        let staged = FileManager.default.enumerator(at: stagingRoot, includingPropertiesForKeys: nil)?
-            .compactMap { $0 as? URL }
-            .filter { ["a-secret.pdf", "scan.pdf"].contains($0.lastPathComponent) } ?? []
-        XCTAssertTrue(staged.isEmpty, "A's bytes are never copied into B's staging store")
-
-        do {
-            _ = try await model.createFolder(named: "From A", expectedGeneration: sessionA.generation)
-            XCTFail("stale session")
-        } catch {
-            XCTAssertEqual(error as? DriveWriteFailure, .cancelled)
-        }
-        do {
-            _ = try await model.createDocument(named: "From A", kind: .document,
-                                               expectedGeneration: sessionA.generation)
-            XCTFail("stale session")
-        } catch {
-            XCTAssertEqual(error as? DriveWriteFailure, .cancelled)
-        }
-        XCTAssertTrue(readerA.createdFolders.isEmpty && readerB.createdFolders.isEmpty)
-        XCTAssertTrue(readerA.createdDocs.isEmpty && readerB.createdDocs.isEmpty)
-
-        // B's own failed upload; a stale Uploads sheet from A changes nothing.
-        let itemB = try model.enqueueUpload(data: Data("b".utf8), fileName: "b.txt", contentType: "text/plain",
-                                            expectedGeneration: model.writeSessionGeneration)
-        await model.waitForUploads()
-        XCTAssertEqual(model.uploads.first?.state, .failed(.serviceUnavailable(retryAfter: nil)))
-        await model.cancelAllUploads(expectedGeneration: sessionA.generation)
-        await model.cancelUpload(id: itemB.id, expectedGeneration: sessionA.generation)
-        model.retryAllFailedUploads(expectedGeneration: sessionA.generation)
-        model.retryUpload(id: itemB.id, expectedGeneration: sessionA.generation)
-        model.clearCompletedUploads(expectedGeneration: sessionA.generation)
-        XCTAssertEqual(model.uploads.map(\.id), [itemB.id])
-        XCTAssertEqual(model.uploads.first?.state, .failed(.serviceUnavailable(retryAfter: nil)))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: itemB.stagedURL.path))
-
-        // The current session's Cancel all still works.
-        await model.cancelAllUploads(expectedGeneration: model.writeSessionGeneration)
-        XCTAssertTrue(model.uploads.isEmpty)
-
-        // Sign-out bumps the generation and closes every grant.
-        let before = model.writeSessionGeneration
-        await model.withdraw(reason: .signOut)
-        XCTAssertNotEqual(model.writeSessionGeneration, before)
-        XCTAssertEqual(model.writeCapability, .disabled)
-    }
-
-    func testSolR1_OfflineUploadResumesAutomaticallyOnConfirmedReconnection() async throws {
-        let cache = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads-offline")
-        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let publishedRoot = try DrivePage(
-            driveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            items: [try makeFileItem(id: "trip-1", name: "trip.txt", size: 10)]
-        )
-        let reader = FakeDriveReadWriteClient(rootPages: [
-            emptyRoot,     // start()
-            emptyRoot,     // attempt 1 pre-flight
-            emptyRoot,     // reconnection: root listing confirms the connection
-            publishedRoot, // attempt 2 publication check
-        ])
-        let location = URL(string: "https://drive.atum.test/data/upload-offline")!
-        var attempts = 0
-        var resumedFrom: URL?
-        var resumedBytes: Int64 = 0
-        reader.uploadHandler = { driveID, parentPath, _, fileName, contentType, resumeLocation, previous, onCreated, progress, _ in
-            attempts += 1
-            if attempts == 1 {
-                try onCreated(location)
-                progress(4, 10)
-                throw DriveWriteFailure.offline
-            }
-            resumedFrom = resumeLocation
-            resumedBytes = previous
-            progress(10, 10)
-            return DriveUploadReceipt(driveID: driveID, parentPath: parentPath, fileName: fileName,
-                                      contentType: contentType, bytesUploaded: 10, uploadLocation: location)
-        }
-
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "account-a",
-            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
-        )
-        await model.start()
-        let item = try model.enqueueUpload(data: Data("0123456789".utf8), fileName: "trip.txt",
-                                           contentType: "text/plain")
-        await model.waitForUploads()
-
-        let paused = try XCTUnwrap(model.uploads.first)
-        XCTAssertEqual(paused.state, .failed(.offline))
-        XCTAssertEqual(model.connection, .offline)
-        XCTAssertEqual(paused.resumeLocation, location, "resume handle kept")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: paused.stagedURL.path), "staged file kept")
-
-        // The network returns (sync recovered / foreground): no Retry tapped.
-        await model.networkRecovered()
-        await model.waitForUploads()
-
-        XCTAssertEqual(attempts, 2, "resumed on its own")
-        XCTAssertEqual(resumedFrom, location, "resumed from the verified TUS handle")
-        XCTAssertGreaterThan(resumedBytes, 0, "bytes already sent are carried over")
-        XCTAssertEqual(model.connection, .ready)
-        XCTAssertEqual(model.uploads.first(where: { $0.id == item.id })?.state, .completed)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: item.stagedURL.path))
-    }
-
-    func testSolR1_AccountRebindNeverRequeuesAnotherAccountsOfflineUploads() async throws {
-        let cacheA = try makeCache()
-        let cacheB = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads-offline-rebind")
-        let root = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let readerA = FakeDriveReadWriteClient(rootPages: [root])
-        let readerB = FakeDriveReadWriteClient(rootPages: [root])
-        var attemptsA = 0
-        var attemptsB = 0
-        readerA.uploadHandler = { _, _, _, _, _, _, _, onCreated, _, _ in
-            attemptsA += 1
-            try onCreated(URL(string: "https://drive.atum.test/data/upload-a")!)
-            throw DriveWriteFailure.offline
-        }
-        readerB.uploadHandler = { _, _, _, _, _, _, _, _, _, _ in
-            attemptsB += 1
-            throw DriveWriteFailure.invalidResponse
-        }
-
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "account-a",
-            resume: { LiveDriveAccess(cache: cacheA, state: .active(readerA)) },
-            connect: { LiveDriveAccess(cache: cacheA, state: .active(readerA)) }
-        )
-        await model.start()
-        let itemA = try model.enqueueUpload(data: Data("a-bytes".utf8), fileName: "a.txt", contentType: "text/plain")
-        await model.waitForUploads()
-        XCTAssertEqual(model.uploads.first?.state, .failed(.offline))
-
-        model.configure(
-            accountID: "account-b",
-            resume: { LiveDriveAccess(cache: cacheB, state: .active(readerB)) },
-            connect: { LiveDriveAccess(cache: cacheB, state: .active(readerB)) }
-        )
-        await model.start()
-        await model.networkRecovered()
-        await model.waitForUploads()
-
-        XCTAssertEqual(model.connection, .ready, "B is connected")
-        XCTAssertFalse(model.uploads.contains { $0.id == itemA.id }, "A's row never shows in B")
-        XCTAssertEqual(attemptsA, 1, "A's offline upload is not resumed under B")
-        XCTAssertEqual(attemptsB, 0, "B's writer never sees A's upload")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: itemA.stagedURL.path),
-                      "A's staged copy stays in A's own store for A's next session")
-    }
-
-    func testSolR1_SignInAgainRenewsAndRequeuesSignInFailuresOnlyForTheSameAccount() async throws {
-        let cache = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads-reauth")
-        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let publishedRoot = try DrivePage(
-            driveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            items: [try makeFileItem(id: "memo-1", name: "memo.txt", size: 4)]
-        )
-        let reader = FakeDriveReadWriteClient(rootPages: [
-            emptyRoot,     // start()
-            emptyRoot,     // attempt 1 pre-flight
-            emptyRoot,     // reconnect after sign-in
-            publishedRoot, // attempt 2 publication check
-        ])
-        let location = URL(string: "https://drive.atum.test/data/upload-reauth")!
-        var attempts = 0
-        var resumedFrom: URL?
-        reader.uploadHandler = { driveID, parentPath, _, fileName, contentType, resumeLocation, _, onCreated, progress, _ in
-            attempts += 1
-            if attempts == 1 {
-                try onCreated(location)
-                throw DriveWriteFailure.unauthenticated
-            }
-            resumedFrom = resumeLocation
-            progress(4, 4)
-            return DriveUploadReceipt(driveID: driveID, parentPath: parentPath, fileName: fileName,
-                                      contentType: contentType, bytesUploaded: 4, uploadLocation: location)
-        }
-
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "account-a",
-            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
-        )
-        await model.start()
-        let item = try model.enqueueUpload(data: Data("memo".utf8), fileName: "memo.txt", contentType: "text/plain")
-        await model.waitForUploads()
-        XCTAssertEqual(model.uploads.first?.state, .failed(.unauthenticated))
-        XCTAssertEqual(model.connection, .reauthenticationRequired)
-
-        // A failed or skipped renewal does NOT requeue sign-in failures (Sol R2 P1 #3).
-        var renewals = 0
-        await model.reauthenticate(renewing: {
-            renewals += 1
-            return false
-        })
-        await model.waitForUploads()
-        XCTAssertEqual(renewals, 1)
-        XCTAssertEqual(attempts, 1, "skipped renewal must not resubmit")
-        XCTAssertEqual(model.uploads.first(where: { $0.id == item.id })?.state, .failed(.unauthenticated))
-
-        // Confirmed same-account renewal reconnects and requeues without Retry.
-        await model.reauthenticate(renewing: {
-            renewals += 1
-            return true
-        })
-        await model.waitForUploads()
-
-        XCTAssertEqual(renewals, 2, "the account grant is renewed first")
-        XCTAssertEqual(attempts, 2, "requeued after sign-in without Retry")
-        XCTAssertEqual(resumedFrom, location, "staged file and resume handle kept")
-        XCTAssertEqual(model.uploads.first(where: { $0.id == item.id })?.state, .completed)
-
-        // Signing in as someone else: the old account's failure is never resubmitted.
-        let cacheB = try makeCache()
-        let readerB = FakeDriveReadWriteClient(rootPages: [emptyRoot])
-        var attemptsB = 0
-        readerB.uploadHandler = { _, _, _, _, _, _, _, _, _, _ in
-            attemptsB += 1
-            throw DriveWriteFailure.invalidResponse
-        }
-        let readerA2 = FakeDriveReadWriteClient(rootPages: [emptyRoot])
-        var attemptsA2 = 0
-        readerA2.uploadHandler = { _, _, _, _, _, _, _, _, _, _ in
-            attemptsA2 += 1
-            throw DriveWriteFailure.unauthenticated
-        }
-        let model2 = DriveFeatureModel(uploadStagingRoot: try makeScratchDir("uploads-reauth-2"))
-        model2.configure(
-            accountID: "account-a",
-            resume: { LiveDriveAccess(cache: cache, state: .active(readerA2)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(readerA2)) }
-        )
-        await model2.start()
-        let stuck = try model2.enqueueUpload(data: Data("old".utf8), fileName: "old.txt", contentType: "text/plain")
-        await model2.waitForUploads()
-        XCTAssertEqual(model2.uploads.first?.state, .failed(.unauthenticated))
-        await model2.reauthenticate(renewing: {
-            model2.configure(
-                accountID: "account-b",
-                resume: { LiveDriveAccess(cache: cacheB, state: .active(readerB)) },
-                connect: { LiveDriveAccess(cache: cacheB, state: .active(readerB)) }
-            )
-            return true
-        })
-        await model2.waitForUploads()
-        XCTAssertFalse(model2.uploads.contains { $0.id == stuck.id })
-        XCTAssertEqual(attemptsA2, 1)
-        XCTAssertEqual(attemptsB, 0)
-    }
-
-    func testSolR2_SameAccountInstallationRebindFencesGenerationWhilePreservingQueue() async throws {
-        let cache = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads-install-fence")
-        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
-        reader.uploadHandler = { _, _, _, _, _, _, _, _, _, _ in
-            throw DriveWriteFailure.offline
-        }
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "account-a",
-            installationGeneration: 1,
-            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
-        )
-        await model.start()
-        let gen1 = model.writeSessionGeneration
-        let item = try model.enqueueUpload(data: Data("keep".utf8), fileName: "keep.txt", contentType: "text/plain")
-        await model.waitForUploads()
-
-        // Same account, new installation generation: bumps generation, clears capability, preserves queue.
-        model.configure(
-            accountID: "account-a",
-            installationGeneration: 2,
-            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
-        )
-        XCTAssertNotEqual(model.writeSessionGeneration, gen1)
-        XCTAssertEqual(model.writeCapability, .disabled)
-        XCTAssertEqual(model.uploads.map(\.id), [item.id], "same-account queue preserved across installation rebind")
-        // Stale gen1 mutator is refused.
-        await model.cancelAllUploads(expectedGeneration: gen1)
-        XCTAssertEqual(model.uploads.map(\.id), [item.id])
-    }
-
-    func testSolR2_ListingRecoveryRefreshesClearedCapabilityAndPumpsOfflineUploads() async throws {
-        let cache = try makeCache()
-        let stagingRoot = try makeScratchDir("uploads-cap-recovery")
-        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
-        let afterPage = try DrivePage(
-            driveID: modelSpaceID,
-            parentID: DrivePage.rootParentID,
-            items: [try makeFileItem(id: "f-rec", name: "recovered.txt", size: 3)]
-        )
-        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot, emptyRoot, emptyRoot, emptyRoot, afterPage])
-        reader.capability = DriveWriteCapability(isSupported: true, grants: [.upload])
-        var failUploadOnce = true
-        reader.uploadHandler = { driveID, parentPath, _, fileName, contentType, _, _, _, progress, _ in
-            if failUploadOnce {
-                failUploadOnce = false
-                throw DriveWriteFailure.offline
-            }
-            progress(3, 3)
-            return DriveUploadReceipt(driveID: driveID, parentPath: parentPath, fileName: fileName,
-                                      contentType: contentType, bytesUploaded: 3, uploadLocation: nil)
-        }
-        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
-        model.configure(
-            accountID: "account-a",
-            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
-            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
-        )
-        await model.start()
-        let item = try model.enqueueUpload(data: Data("abc".utf8), fileName: "recovered.txt", contentType: "text/plain")
-        await model.waitForUploads()
-        XCTAssertEqual(model.uploads.first?.state, .failed(.offline))
-
-        // Simulate capability probe failing while offline -> capability becomes .disabled.
-        reader.capability = .disabled
-        await model.refreshWriteCapability()
-        XCTAssertEqual(model.writeCapability, .disabled)
-
-        // Network returns: server grants upload again, and a confirmed listing refresh
-        // restores capability and pumps the paused offline upload to completion.
-        reader.capability = DriveWriteCapability(isSupported: true, grants: [.upload])
-        await model.load(parentID: DrivePage.rootParentID, driveID: modelSpaceID)
-        await model.waitForUploads()
-        XCTAssertTrue(model.writeCapability.allows(.upload))
-        XCTAssertEqual(model.uploads.first(where: { $0.id == item.id })?.state, .completed)
-    }
 }

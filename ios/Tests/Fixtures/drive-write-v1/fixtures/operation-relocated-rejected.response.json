@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "operationKey": "66666666-6666-4666-8666-666666666666",
+  "kind": "upload",
+  "version": 7,
+  "state": "relocated",
+  "phase": "committed",
+  "sealed": false,
+  "transfer": null,
+  "receipt": null,
+  "current": null,
+  "reason": null,
+  "retryAfterSeconds": null,
+  "resume": null
+}

@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "error": "drive_write_429",
+  "reason": "too_many_uploads"
+}

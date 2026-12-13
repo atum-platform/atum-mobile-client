@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {
+      "from": "opened",
+      "to": "reserved",
+      "event": "claim"
+    },
+    {
+      "from": "reserved",
+      "to": "uploading",
+      "event": "bind_upload"
+    },
+    {
+      "from": "uploading",
+      "to": "finalizing",
+      "event": "advance_finalize"
+    },
+    {
+      "from": "finalizing",
+      "to": "unknown_sealed",
+      "event": "finalize_deadline_no_proof"
+    },
+    {
+      "from": "unknown_sealed",
+      "to": "committed",
+      "event": "late_positive_proof"
+    }
+  ]
+}

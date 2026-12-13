@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "contract": "atum.drive-write/1",
+  "profiles": [
+    "atum.mobile-drive/2"
+  ],
+  "rollout": "on",
+  "space": {
+    "kind": "personal",
+    "eligible": true,
+    "id": "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a",
+    "rootId": "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a!aaaaaaaa-0000-4000-8000-00000000000a"
+  },
+  "grants": [
+    "upload"
+  ],
+  "teamSpace": {
+    "grants": [
+      "folder"
+    ]
+  }
+}

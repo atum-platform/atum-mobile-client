@@ -1,0 +1,295 @@
+{
+  "contract_id": "atum.mobile-drive",
+  "version": 2,
+  "status": "frozen",
+  "pack_files": [
+    "README.md",
+    "contract.json",
+    "fixtures/capability-profile-off.json",
+    "fixtures/capability-profile-on.json",
+    "fixtures/capability-profile-team-write-rejected.json",
+    "fixtures/capability-profile-wrong-profile.json",
+    "fixtures/gate-active-personal.json",
+    "fixtures/gate-inactive-rollout-off.json",
+    "fixtures/gate-team-space-rejected.json"
+  ],
+  "dependencies": [
+    {
+      "contract": "atum.mobile-drive/1",
+      "path": "../v1",
+      "sha256": "935d5ae29c3ff1df425c2b785805cf7a66704c84f60a34984c671f4f969e2533"
+    },
+    {
+      "contract": "atum.drive-write/1",
+      "path": "../../drive-write/v1",
+      "sha256": "177b45eae86ad7e2e2d85901d14635d111028d763adcd86b1638900caad063a2"
+    }
+  ],
+  "types": {
+    "write_kind": {
+      "enum": [
+        "upload",
+        "document",
+        "spreadsheet",
+        "folder"
+      ]
+    },
+    "space_id": {
+      "type": "string",
+      "min": 3,
+      "max": 512,
+      "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[$][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    },
+    "node_id": {
+      "type": "string",
+      "min": 5,
+      "max": 1024,
+      "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[$][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    }
+  },
+  "directions": {
+    "ingress_to_mobile": {
+      "forbidden_fields": [
+        "subject",
+        "principal",
+        "owner",
+        "opencloudUserId",
+        "personalSpaceId",
+        "transferUrl",
+        "providerSessionId",
+        "accessToken",
+        "refreshToken",
+        "clientSecret",
+        "relocated"
+      ]
+    },
+    "mobile_evaluation": {
+      "forbidden_fields": [
+        "subject",
+        "principal",
+        "accessToken",
+        "refreshToken",
+        "transferUrl"
+      ]
+    }
+  },
+  "messages": {
+    "mobile_drive_v2.capability_profile": {
+      "direction": "ingress_to_mobile",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "contract": {
+            "const": "atum.drive-write/1"
+          },
+          "profiles": {
+            "type": "array",
+            "min": 1,
+            "max": 1,
+            "unique": true,
+            "items": {
+              "const": "atum.mobile-drive/2"
+            }
+          },
+          "rollout": {
+            "enum": [
+              "on",
+              "off"
+            ]
+          },
+          "space": {
+            "type": "object",
+            "required": {
+              "kind": {
+                "const": "personal"
+              },
+              "eligible": {
+                "type": "boolean"
+              },
+              "id": {
+                "ref": "space_id"
+              },
+              "rootId": {
+                "ref": "node_id"
+              }
+            }
+          },
+          "grants": {
+            "type": "array",
+            "min": 0,
+            "max": 4,
+            "unique": true,
+            "items": {
+              "ref": "write_kind"
+            }
+          },
+          "teamSpace": {
+            "type": "object",
+            "required": {
+              "grants": {
+                "type": "array",
+                "min": 0,
+                "max": 0,
+                "items": {
+                  "ref": "write_kind"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "mobile_drive_v2.activation_gate": {
+      "direction": "mobile_evaluation",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "readProfile": {
+                "const": "atum.mobile-drive/1"
+              },
+              "writeContract": {
+                "const": "atum.drive-write/1"
+              },
+              "clientCompiled": {
+                "const": true
+              },
+              "negotiatedProfile": {
+                "const": "atum.mobile-drive/2"
+              },
+              "spaceKind": {
+                "const": "personal"
+              },
+              "spaceEligible": {
+                "const": true
+              },
+              "rollout": {
+                "const": "on"
+              },
+              "activeGrants": {
+                "type": "array",
+                "min": 1,
+                "max": 4,
+                "unique": true,
+                "items": {
+                  "ref": "write_kind"
+                }
+              },
+              "plusEnabled": {
+                "const": true
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": {
+              "readProfile": {
+                "const": "atum.mobile-drive/1"
+              },
+              "writeContract": {
+                "const": "atum.drive-write/1"
+              },
+              "clientCompiled": {
+                "type": "boolean"
+              },
+              "negotiatedProfile": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "const": "atum.mobile-drive/2"
+                  }
+                ]
+              },
+              "spaceKind": {
+                "enum": [
+                  "personal",
+                  "team"
+                ]
+              },
+              "spaceEligible": {
+                "type": "boolean"
+              },
+              "rollout": {
+                "enum": [
+                  "on",
+                  "off"
+                ]
+              },
+              "activeGrants": {
+                "type": "array",
+                "min": 0,
+                "max": 0,
+                "items": {
+                  "ref": "write_kind"
+                }
+              },
+              "plusEnabled": {
+                "const": false
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "invariants": [
+    {
+      "id": "profile_rollout_off_empty_grants",
+      "message": "mobile_drive_v2.capability_profile",
+      "when": {
+        "path": "rollout",
+        "equals": "off"
+      },
+      "op": "array_length",
+      "left": "grants",
+      "exact": 0
+    }
+  ],
+  "state_machines": {},
+  "fixtures": [
+    {
+      "file": "fixtures/capability-profile-off.json",
+      "message": "mobile_drive_v2.capability_profile",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/capability-profile-on.json",
+      "message": "mobile_drive_v2.capability_profile",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/capability-profile-team-write-rejected.json",
+      "message": "mobile_drive_v2.capability_profile",
+      "expect": "reject",
+      "violation": "bound"
+    },
+    {
+      "file": "fixtures/capability-profile-wrong-profile.json",
+      "message": "mobile_drive_v2.capability_profile",
+      "expect": "reject",
+      "violation": "const"
+    },
+    {
+      "file": "fixtures/gate-active-personal.json",
+      "message": "mobile_drive_v2.activation_gate",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/gate-inactive-rollout-off.json",
+      "message": "mobile_drive_v2.activation_gate",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/gate-team-space-rejected.json",
+      "message": "mobile_drive_v2.activation_gate",
+      "expect": "reject",
+      "violation": "variant"
+    }
+  ]
+}

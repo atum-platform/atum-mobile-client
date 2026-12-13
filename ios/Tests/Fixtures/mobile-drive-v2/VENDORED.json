@@ -1,0 +1,8 @@
+{
+  "source": "atum-platform/spec/mobile-drive/v2",
+  "sourceRevision": "5e9df6f0208b93066d03c65abbb80ff7a0dec8fc",
+  "contract": "atum.mobile-drive/2",
+  "digest": "4217c2912a0d263ef48a515efea9ebada698ad72f503ea92e0418ff1bc470465",
+  "sha256": "4217c2912a0d263ef48a515efea9ebada698ad72f503ea92e0418ff1bc470465",
+  "publicationStatus": "sanitised public pack; historical acceptance not applicable"
+}

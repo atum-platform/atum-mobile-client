@@ -1,0 +1,9 @@
+{
+  "kind": "upload",
+  "parentId": "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a!aaaaaaaa-0000-4000-8000-00000000000a",
+  "name": "IMG_0142.jpg",
+  "byteLength": 3482113,
+  "mediaType": "image/jpeg",
+  "onConflict": "keep_both",
+  "checksum": "sha1 2fd4e1c67a2d28fced849ee1bb76e7391b93eb12"
+}

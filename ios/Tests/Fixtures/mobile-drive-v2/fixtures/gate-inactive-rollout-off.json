@@ -1,0 +1,11 @@
+{
+  "readProfile": "atum.mobile-drive/1",
+  "writeContract": "atum.drive-write/1",
+  "clientCompiled": true,
+  "negotiatedProfile": "atum.mobile-drive/2",
+  "spaceKind": "personal",
+  "spaceEligible": true,
+  "rollout": "off",
+  "activeGrants": [],
+  "plusEnabled": false
+}

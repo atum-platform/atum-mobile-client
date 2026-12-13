@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "operationKey": "33333333-3333-4333-8333-333333333333",
+  "kind": "folder",
+  "version": 4,
+  "state": "committed",
+  "phase": "committed",
+  "sealed": false,
+  "transfer": null,
+  "receipt": {
+    "id": "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a!44444444-4444-4444-8444-444444444444",
+    "parentIdAtCreation": "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a!aaaaaaaa-0000-4000-8000-00000000000a",
+    "createdAt": "2026-12-13T18:05:15Z"
+  },
+  "current": {
+    "present": true,
+    "inTrash": false,
+    "name": "Inbox",
+    "parentId": "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a!aaaaaaaa-0000-4000-8000-00000000000a",
+    "etag": "\"folder-etag-1\"",
+    "size": 0,
+    "sameContentAsReceipt": null
+  },
+  "reason": null,
+  "retryAfterSeconds": null,
+  "resume": null
+}

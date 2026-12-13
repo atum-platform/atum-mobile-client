@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "operationKey": "55555555-5555-4555-8555-555555555555",
+  "kind": "upload",
+  "version": 6,
+  "state": "unknown",
+  "phase": "unknown",
+  "sealed": true,
+  "transfer": null,
+  "receipt": null,
+  "current": null,
+  "reason": "deadline_elapsed",
+  "retryAfterSeconds": null,
+  "resume": null
+}
