@@ -2299,7 +2299,8 @@ private struct LiveChatHost: View {
                 // reaches it.
                 aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext)
                     ? { model.setAIProviderConsent(.allowed) } : nil,
-                macPairingPresence: model.macPairingPresence
+                macPairingPresence: model.macPairingPresence,
+                chatMemory: model.chatMemoryContext(roomID: roomID)
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))

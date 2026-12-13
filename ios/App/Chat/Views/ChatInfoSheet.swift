@@ -257,6 +257,17 @@ struct ChatInfoActions {
     /// W4-AH2: the chat's background picker (desktop conversation menu's
     /// "Background"); nil hides the row.
     var look: ChatLookContext?
+    /// REQ-AGENT-INCOGNITO-01: personal assistant room memory controls when
+    /// `atum.chat-memory/1` is enforced; nil hides the section.
+    var chatMemory: ChatMemoryScreenContext? = nil
+}
+
+/// REQ-AGENT-INCOGNITO-01: account- and room-bound controller shared across
+/// `ChatScreen`, the memory settings sheet, and `ChatInfoSheet`.
+@MainActor
+struct ChatMemoryScreenContext {
+    let controller: ChatMemoryRoomController
+    let signInAgain: @MainActor () -> Void
 }
 
 /// S3 notification modes (`docs/ports/chat-parity-notifications.md`, UI contract).
@@ -1166,9 +1177,36 @@ struct ChatInfoHome: View {
                 close()
                 actions.onAssistantRetired?()
             },
-            chatOptions: actions.look == nil ? nil
-                : AnyView(Section { ChatLookOptionsRow(design: design) }.listRowBackground(rowBackground))
+            chatOptions: hasAssistantChatOptions ? AnyView(assistantChatOptions) : nil
         )
+    }
+
+    private var showsAssistantChatMemory: Bool {
+        guard info.company == nil, let memory = actions.chatMemory, memory.controller.isBound else {
+            return false
+        }
+        return ChatMemoryShellPolicy.presentsControls(for: memory.controller.input)
+    }
+
+    private var hasAssistantChatOptions: Bool {
+        showsAssistantChatMemory || actions.look != nil
+    }
+
+    @ViewBuilder private var assistantChatOptions: some View {
+        if showsAssistantChatMemory, let memory = actions.chatMemory {
+            Section {
+                ChatMemoryDetailsSection(design: design, controller: memory.controller,
+                                         signInAgain: memory.signInAgain)
+                    .buttonStyle(.borderless)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+            }
+        }
+        if actions.look != nil {
+            Section { ChatLookOptionsRow(design: design) }
+                .listRowBackground(rowBackground)
+        }
     }
 
 

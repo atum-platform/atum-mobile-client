@@ -579,6 +579,10 @@
 		FF4A3F894DB7CB26795D5390 /* AgentScreenUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BC90126B61ED7B1D9D95402 /* AgentScreenUITests.swift */; };
 		FF4A7FB1D7B91C6B385B3586 /* StoreCommerceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CFFC0417081A9085D996D97 /* StoreCommerceUITests.swift */; };
 		FF65D2708406471350AB9981 /* ShareSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB821F4EFDE27F918F36BAD3 /* ShareSuggestions.swift */; };
+		64639E9AEF29BA6BA90FD1C8 /* ChatMemoryBadgeAndBannerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11B6B9470ED910DA86A74569 /* ChatMemoryBadgeAndBannerViews.swift */; };
+		80F8570F67FFDBB6D315670C /* ChatMemoryCopyResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FDDCCAF53AE25DF07D8E09A /* ChatMemoryCopyResolver.swift */; };
+		8C67EE7721BA70199FAD88E3 /* ChatMemorySendGuardViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2C3EED9AE575A4ECC46B55C /* ChatMemorySendGuardViews.swift */; };
+		C603A9F2C3A740B734E3ECD0 /* ChatMemorySettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EE09D42D5D2E9BE4D92C730 /* ChatMemorySettingsSheet.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1145,6 +1149,10 @@
 		FF24603753D3B4F72078B922 /* AttachSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachSheet.swift; sourceTree = "<group>"; };
 		FFAAC357B5A8394814F318E4 /* SessionLifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionLifecycle.swift; sourceTree = "<group>"; };
 		FFC664004AF714C51541782F /* ChatPanelUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPanelUITests.swift; sourceTree = "<group>"; };
+		11B6B9470ED910DA86A74569 /* ChatMemoryBadgeAndBannerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMemoryBadgeAndBannerViews.swift; sourceTree = "<group>"; };
+		3FDDCCAF53AE25DF07D8E09A /* ChatMemoryCopyResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMemoryCopyResolver.swift; sourceTree = "<group>"; };
+		C2C3EED9AE575A4ECC46B55C /* ChatMemorySendGuardViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMemorySendGuardViews.swift; sourceTree = "<group>"; };
+		3EE09D42D5D2E9BE4D92C730 /* ChatMemorySettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMemorySettingsSheet.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1670,6 +1678,7 @@
 				C761B109D9D208CC4A445FB7 /* Auth */,
 				3AFC528062DD21961A180274 /* Capture */,
 				1CB83672AB6615D835276CFE /* Chat */,
+				5C801C0EA00363703C7B4148 /* ChatMemory */,
 				BB2E81865AC473182271AD5A /* Company */,
 				9BF1386E9E57D0E6524246E3 /* Debug */,
 				196444A7339AA2130B711755 /* DesignSystem */,
@@ -1688,6 +1697,17 @@
 				6DA42015E63A0AA3BAA80C6F /* Widgets */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		5C801C0EA00363703C7B4148 /* ChatMemory */ = {
+			isa = PBXGroup;
+			children = (
+				11B6B9470ED910DA86A74569 /* ChatMemoryBadgeAndBannerViews.swift */,
+				3FDDCCAF53AE25DF07D8E09A /* ChatMemoryCopyResolver.swift */,
+				C2C3EED9AE575A4ECC46B55C /* ChatMemorySendGuardViews.swift */,
+				3EE09D42D5D2E9BE4D92C730 /* ChatMemorySettingsSheet.swift */,
+			);
+			path = ChatMemory;
 			sourceTree = "<group>";
 		};
 		6D4B6DCF77FFBDC9F748D8BC /* AppTests */ = {
@@ -2972,6 +2992,10 @@
 				4A11BB352195A06733166F6A /* ChatLookViews.swift in Sources */,
 				512004AF2A207F6AD879422F /* ChatMediaComposerState.swift in Sources */,
 				1AA6D05769CB4EED3259B8A2 /* ChatMediaPresentation.swift in Sources */,
+				64639E9AEF29BA6BA90FD1C8 /* ChatMemoryBadgeAndBannerViews.swift in Sources */,
+				80F8570F67FFDBB6D315670C /* ChatMemoryCopyResolver.swift in Sources */,
+				8C67EE7721BA70199FAD88E3 /* ChatMemorySendGuardViews.swift in Sources */,
+				C603A9F2C3A740B734E3ECD0 /* ChatMemorySettingsSheet.swift in Sources */,
 				02927E05A7B82D005884500F /* ChatMenuModel.swift in Sources */,
 				5668844A25E271C81675DC61 /* ChatPanelHost.swift in Sources */,
 				7772C4CB8C6E889A8F7AD67D /* ChatRenameAlert.swift in Sources */,

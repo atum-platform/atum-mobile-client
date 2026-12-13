@@ -49,6 +49,10 @@ struct ChatComposer: View {
     /// R17 VN2: the room's voice-note engine (live chats only); nil draws no
     /// voice-note control.
     var voiceNotes: ChatVoiceNotes? = nil
+    /// REQ-AGENT-INCOGNITO-01: optional pre-send gate for personal assistant rooms.
+    /// Returns `true` when the gate intercepts the tap (leaving the draft intact
+    /// until authorized) or `false` to dispatch synchronously as an ordinary send.
+    var interceptSend: (@MainActor () -> Bool)? = nil
 
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
@@ -76,7 +80,8 @@ struct ChatComposer: View {
          modelPickerPresented: Binding<Bool>,
          turnStopActions: AssistantTurnStopActions? = nil,
          placeholder: String? = nil,
-         voiceNotes: ChatVoiceNotes? = nil) {
+         voiceNotes: ChatVoiceNotes? = nil,
+         interceptSend: (@MainActor () -> Bool)? = nil) {
         self.store = store
         self.design = design
         self.haptics = haptics
@@ -87,6 +92,7 @@ struct ChatComposer: View {
         self.turnStopActions = turnStopActions
         self.placeholder = placeholder
         self.voiceNotes = voiceNotes
+        self.interceptSend = interceptSend
         self._dictation = State(initialValue: ComposerDictation(
             engine: SpeechDictationEngine(localeIdentifier: design.locale)
         ))
@@ -568,6 +574,7 @@ struct ChatComposer: View {
         guard canSend else { return }
         // Words still being recognised must not land in the next draft.
         dictation.cancel()
+        if interceptSend?() == true { return }
         store.send()
         haptics.sent()
     }

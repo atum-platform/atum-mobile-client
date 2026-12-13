@@ -398,6 +398,7 @@ final class LiveAppModel {
             }
             if accountChanged || oldValue?.installation != context?.installation {
                 betaFeatureState.endAccountScope()
+                syncChatMemoryScope(clientReplaced: oldValue?.installation != context?.installation)
             }
         }
     }
@@ -625,6 +626,7 @@ final class LiveAppModel {
             configureHandleDirectory()
             rebindPhoneApprovals()
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
+            syncChatMemoryScope(clientReplaced: true)
             assistantTurnStopUnavailable.removeAll()
             modelOffers.removeAll()
             modelDestinations.removeAll()
@@ -642,6 +644,84 @@ final class LiveAppModel {
     @ObservationIgnored private var modelDestinations = [NativeID: ManagedModelPickerState<ManagedModelDestinationSnapshot>]()
     @ObservationIgnored private let workModelPickers = NSHashTable<PhoneModelPickerWorkSelection>.weakObjects()
     private let modelBootstrapStore = LiveModelBootstrapStore()
+    /// REQ-AGENT-INCOGNITO-01: account-scoped "Pause memory for this chat" store
+    /// backed by the active `NativeDomainClient`. Cleared on every sign-out,
+    /// teardown, and account switch so cross-account state can never bleed.
+    @ObservationIgnored private let chatMemoryBridge = ChatMemoryDomainBridge()
+    @ObservationIgnored private(set) lazy var chatMemoryStore = ChatMemoryStore(client: chatMemoryBridge)
+    @ObservationIgnored private var chatMemoryControllers = [ChatMemoryRoomKey: ChatMemoryRoomController]()
+
+    private func syncChatMemoryScope(clientReplaced: Bool = false) {
+        guard !signOutInProgress,
+              let client = domainClient,
+              let accountID = context?.runtime.ticket.session.userID,
+              !accountID.isEmpty else {
+            clearChatMemoryAccountScope()
+            return
+        }
+        if clientReplaced || chatMemoryStore.activeAccountID != accountID {
+            if chatMemoryStore.activeAccountID == accountID {
+                chatMemoryStore.clearAccountScope()
+            }
+            chatMemoryControllers.removeAll()
+            chatMemoryBridge.bind(domainClient: client)
+            chatMemoryStore.beginAccountScope(accountID)
+        } else if !chatMemoryBridge.isBound {
+            chatMemoryBridge.bind(domainClient: client)
+        }
+    }
+
+    private func clearChatMemoryAccountScope() {
+        chatMemoryBridge.bind(domainClient: nil)
+        chatMemoryStore.clearAccountScope()
+        chatMemoryControllers.removeAll()
+    }
+
+    private func refreshChatMemoryIfBound() async {
+        guard chatMemoryStore.activeAccountID != nil, chatMemoryBridge.isBound else { return }
+        _ = await chatMemoryStore.refreshAll()
+    }
+
+    func reauthenticateChatMemory() {
+        Task {
+            if stage == .recoveryRequired {
+                await signInAgain()
+            } else {
+                await reauthenticateDomain()
+            }
+        }
+    }
+
+    /// REQ-AGENT-INCOGNITO-01: personal assistant room controller bound strictly
+    /// to `(accountID, canonicalRoomID)`. Returns `nil` for human DMs, groups,
+    /// app bots, company channels/conversations, Chief of Staff, and Notes rooms.
+    func chatMemoryContext(roomID: String) -> ChatMemoryScreenContext? {
+        guard !signOutInProgress,
+              domainClient != nil,
+              let accountID = context?.runtime.ticket.session.userID,
+              !accountID.isEmpty,
+              chatMemoryStore.activeAccountID == accountID,
+              ChatMemoryContract.isCanonicalRoomID(roomID),
+              admitsWorkConsent(roomID: roomID),
+              let store = conversation,
+              store.roomID == roomID,
+              store.kind == .assistant,
+              store.admitsWorkConsent else {
+            return nil
+        }
+        let key = ChatMemoryRoomKey(accountID: accountID, roomID: roomID)
+        let controller: ChatMemoryRoomController
+        if let existing = chatMemoryControllers[key] {
+            controller = existing
+        } else {
+            let created = ChatMemoryRoomController(store: chatMemoryStore, accountID: accountID, roomID: roomID)
+            chatMemoryControllers[key] = created
+            controller = created
+        }
+        return ChatMemoryScreenContext(controller: controller) { [weak self] in
+            self?.reauthenticateChatMemory()
+        }
+    }
     /// REQ-NF4B-COMPANION-BRIDGES-01: whether this account has a Mac linked,
     /// from the shared, account-scoped bootstrap store (`.unknown` until a
     /// complete, verified read or while offline; `.unknown` again after
@@ -1311,10 +1391,12 @@ final class LiveAppModel {
         }
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
+        clearChatMemoryAccountScope()
         defer {
             if let domainClient, let accountID = context?.runtime.ticket.session.userID {
                 applePurchases.bind(accountID: accountID, api: domainClient)
             }
+            syncChatMemoryScope()
         }
         retireDisplayScopes(clear: false, clearNative: true)
         if usesLiveAccountCleanup { await withdrawDrive(current, reason: .signOut) }
@@ -1537,6 +1619,7 @@ final class LiveAppModel {
             ownerTimeZone.end(clearStoredValue: true)
             clearAssistantLifecycle()
             clearCompanyAccountScope()
+            clearChatMemoryAccountScope()
             launchFailureOutcome = nil
             holdsRecoveryKey = false
             recoveryKeySavedOnThisPhone = false
@@ -4498,6 +4581,24 @@ final class LiveAppModel {
                     case let .allowed(value): provider = value
                     }
                     verifiedEncrypted = try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: userID)
+                    if let accountID = self.context?.runtime.ticket.session.userID,
+                       self.chatMemoryStore.activeAccountID == accountID,
+                       (self.chatMemoryStore.isComposerHeld(roomID: store.roomID)
+                        || self.chatMemoryStore.requiresProtectedSendAuthorization(roomID: store.roomID)) {
+                        guard !self.chatMemoryStore.isComposerHeld(roomID: store.roomID),
+                              self.chatMemoryStore.pendingReplay(for: store.roomID)?.excluded != true,
+                              let intended = self.chatMemoryStore.displayedProtectedGeneration(for: store.roomID)
+                                ?? (self.chatMemoryStore.roomSnapshot(for: store.roomID)?.state == .excluded
+                                    ? self.chatMemoryStore.roomSnapshot(for: store.roomID)?.generation : nil),
+                              intended >= 1 else {
+                            throw VoiceNoteMatrixError.unavailable
+                        }
+                        let decision = await self.chatMemoryStore.authorizeProtectedSend(
+                            roomID: store.roomID, intendedGeneration: intended)
+                        guard case .allow = decision else {
+                            throw VoiceNoteMatrixError.unavailable
+                        }
+                    }
                 }
                 guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
                 try await store.sendVoiceNote(note, provider: provider, verifiedEncrypted: verifiedEncrypted,
@@ -7859,6 +7960,7 @@ final class LiveAppModel {
         context = nil
         domainClient = nil
         clearCompanyAccountScope()
+        clearChatMemoryAccountScope()
         ownerTimeZone.end(clearStoredValue: false)
         routineSnapshots.removeAll()
         sdkMatrixRetryRequiresSignIn = combined
@@ -8937,6 +9039,7 @@ final class LiveAppModel {
         openRoomLook = .default
         roomLookWrites.removeAll()
         lookAssets.endAccountScope()
+        clearChatMemoryAccountScope()
         appCatalogRefresh.begin()
         appWorkspaceReads.reset()
         appShortcuts.removeAll()
@@ -10452,6 +10555,7 @@ final class LiveAppModel {
         } ?? false
         async let rosterRefresh = refreshAgentRoster(using: domainClient)
         async let modelBootstrapWarm: Void = modelBootstrapStore.warmAccount()
+        async let chatMemoryRefresh: Void = refreshChatMemoryIfBound()
         async let appsResponse = readApps(using: domainClient)
         async let officialAccountsResponse = readOfficialAccounts(if: readOfficial,
                                                                   using: domainClient)
@@ -10460,10 +10564,10 @@ final class LiveAppModel {
         async let walletResponse = readWallet(using: domainClient)
         let lifecycleGeneration = assistantLifecycleGeneration
         async let lifecycleCapability = readAssistantLifecycleCapability(using: domainClient)
-        let (_, _, appsResult, officialAccountsResult, storeCatalogResult,
+        let (_, _, _, appsResult, officialAccountsResult, storeCatalogResult,
              walletResult, lifecycleResult) = await (
-            rosterRefresh, modelBootstrapWarm, appsResponse, officialAccountsResponse, storeCatalogResponse,
-            walletResponse, lifecycleCapability
+            rosterRefresh, modelBootstrapWarm, chatMemoryRefresh, appsResponse, officialAccountsResponse,
+            storeCatalogResponse, walletResponse, lifecycleCapability
         )
         guard self.domainClient === domainClient, context?.runtime === current.runtime,
               nativeDisplay.generation == displayGeneration, !Task.isCancelled, !signOutInProgress else {
@@ -12316,6 +12420,7 @@ final class LiveAppModel {
         ModelNameMemory.clear(accountID: accountID)
         bindWidgetPublisher(nil)
         modelBootstrapStore.reset(clearDurableCache: true, accountID: accountID)
+        clearChatMemoryAccountScope()
         WorkStartupReads.shared.reset()
         await shareIntake.clearAccount()
         await AvatarDiskCache().removeAll()
