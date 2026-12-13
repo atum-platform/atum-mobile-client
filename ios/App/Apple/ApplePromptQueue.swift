@@ -137,6 +137,13 @@ final class ApplePromptQueue {
     @ObservationIgnored private var waiters: [UUID: CheckedContinuation<ApplePromptOutcome, Never>] = [:]
     @ObservationIgnored private var timers: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var cancelledOwnerEvents: [String] = []
+    /// The assistant room each waiting prompt belongs to (S4u Sol R1 P1 #3):
+    /// only that room's chat shows or answers it.
+    @ObservationIgnored private var rooms: [UUID: String] = [:]
+    /// How the most recent prompts ended (bounded), so the chat says "timed
+    /// out" only for a prompt that did (S4u Sol R1 P2).
+    @ObservationIgnored private var outcomes: [(id: UUID, outcome: ApplePromptOutcome)] = []
+    static let outcomeCapacity = 16
     @ObservationIgnored private let deadline: Duration
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
 
@@ -151,8 +158,9 @@ final class ApplePromptQueue {
     /// Shows `prompt` (now, or after those ahead of it) and returns the
     /// person's answer, `.timedOut` after the deadline, or `.cancelled`.
     /// A prompt for a stopped turn, or a cancelled caller task, returns
-    /// `.cancelled` at once.
-    func enqueue(_ prompt: ApplePrompt) async -> ApplePromptOutcome {
+    /// `.cancelled` at once. `roomID` is the assistant room of the request:
+    /// only that chat shows the prompt (a prompt without one shows nowhere).
+    func enqueue(_ prompt: ApplePrompt, roomID: String? = nil) async -> ApplePromptOutcome {
         guard !isOwnerEventCancelled(prompt.ownerEventID), waiters[prompt.id] == nil, !Task.isCancelled else {
             return .cancelled
         }
@@ -160,6 +168,7 @@ final class ApplePromptQueue {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<ApplePromptOutcome, Never>) in
                 waiters[id] = continuation
+                if let roomID { rooms[id] = roomID }
                 if active == nil { active = prompt } else { queued.append(prompt) }
                 timers[id] = Task { @MainActor [weak self, sleep, deadline] in
                     do { try await sleep(deadline) } catch { return }
@@ -169,6 +178,22 @@ final class ApplePromptQueue {
         } onCancel: {
             Task { @MainActor [weak self] in self?.finish(id, .cancelled) }
         }
+    }
+
+    /// The active prompt when it belongs to `roomID`'s chat, else nil.
+    func active(inRoom roomID: String) -> ApplePrompt? {
+        guard let active, !roomID.isEmpty, rooms[active.id] == roomID else { return nil }
+        return active
+    }
+
+    /// The room of a prompt still waiting, nil once it ended.
+    func roomID(of id: UUID) -> String? {
+        rooms[id]
+    }
+
+    /// How a recently ended prompt ended.
+    func outcome(of id: UUID) -> ApplePromptOutcome? {
+        outcomes.last { $0.id == id }?.outcome
     }
 
     /// The UI's answer for the prompt with this ID.
@@ -211,6 +236,9 @@ final class ApplePromptQueue {
     private func finish(_ id: UUID, _ outcome: ApplePromptOutcome) {
         guard let waiter = waiters.removeValue(forKey: id) else { return }
         timers.removeValue(forKey: id)?.cancel()
+        rooms.removeValue(forKey: id)
+        outcomes.append((id, outcome))
+        if outcomes.count > Self.outcomeCapacity { outcomes.removeFirst() }
         if active?.id == id {
             active = queued.isEmpty ? nil : queued.removeFirst()
         } else {
