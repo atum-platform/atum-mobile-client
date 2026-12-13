@@ -109,9 +109,24 @@ final class LiveAppModel {
     @ObservationIgnored private let captureNotificationStop = CaptureNotificationStop()
     private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
     private(set) var selectedCaptureAssistantUserID: String?
-    /// RD-5 / Decision A10: active shell space scope. Defaults to `.personal`;
-    /// reset to `.personal` on account changes and sign-out.
-    var activeSpaceScope: SpaceScope = .personal
+    /// RD-4 (A7): live active upload attempt and byte measurement mirrored from
+    /// `CaptureDelivery`, cleared immediately on completion, error, cancel, or reset.
+    private(set) var liveCaptureUploadAttempt: CaptureUploadAttempt?
+    private(set) var liveCaptureUploadMeasurement: CaptureUploadMeasurement?
+    /// Authoritative shell space scope provider registered when `RootShell`
+    /// binds its `Router` (defaults to `widgetRouter.spaceScope`).
+    @ObservationIgnored private var spaceScopeProvider: (@MainActor () -> SpaceScope)?
+
+    /// Registers the shell router's live `spaceScope` reader so `RootShell`
+    /// and `LiveAppModel` share one authoritative space scope (A10, RD-5).
+    func bindSpaceScopeProvider(_ provider: @escaping @MainActor () -> SpaceScope) {
+        spaceScopeProvider = provider
+    }
+
+    /// RD-5 / Decision A10: authoritative live shell space scope.
+    var activeSpaceScope: SpaceScope {
+        spaceScopeProvider?() ?? widgetRouter.spaceScope
+    }
     private(set) var aiConsentPromptRequested = false
     private var captureAccessFenced = false
     private var captureStateRevision: UInt64 = 0
@@ -385,7 +400,9 @@ final class LiveAppModel {
             let nextAccountID = context?.runtime.ticket.session.userID
             let accountChanged = previousAccountID != nextAccountID
             if accountChanged {
-                activeSpaceScope = .personal
+                if widgetRouter.spaceScope.isCompany {
+                    widgetRouter.selectSpace(.personal)
+                }
                 productRoomsMemo.reset()
                 if let previousAccountID, let nextAccountID, previousAccountID != nextAccountID {
                     ModelNameMemory.clear(accountID: previousAccountID)
@@ -10948,9 +10965,39 @@ final class LiveAppModel {
     }
 
     /// Decision A10: evaluates voice capture eligibility for `entryPoint`
-    /// under the current `activeSpaceScope`.
-    func capturePolicyDecision(for entryPoint: SpaceCapturePolicy.EntryPoint) -> SpaceCapturePolicy.Decision {
-        SpaceCapturePolicy.evaluate(scope: activeSpaceScope, entryPoint: entryPoint)
+    /// under `scope` (defaulting to the live shared `activeSpaceScope`).
+    func capturePolicyDecision(
+        for entryPoint: SpaceCapturePolicy.EntryPoint,
+        in scope: SpaceScope? = nil
+    ) -> SpaceCapturePolicy.Decision {
+        SpaceCapturePolicy.evaluate(scope: scope ?? activeSpaceScope, entryPoint: entryPoint)
+    }
+
+    private var hasActiveSystemCapture: Bool {
+        captureController?.activeCapture != nil && captureController?.lastCaptureSource != .inApp
+    }
+
+    /// Space-scoped capture destinations for the capture overlay (Decision A10).
+    /// Inside `.company(_)`, refuses immediately BEFORE consulting
+    /// `captureDestinations` or its cached personal fallback (unless an active
+    /// system-initiated personal capture is currently running).
+    func captureDestinations(in scope: SpaceScope) -> [CaptureDestination] {
+        guard hasActiveSystemCapture
+                || SpaceCapturePolicy.evaluate(scope: scope, entryPoint: .inApp).isAllowed else {
+            return []
+        }
+        return captureDestinations
+    }
+
+    /// Space-scoped selected destination for the capture overlay (Decision A10).
+    /// Returns `nil` in `.company(_)` without consulting personal destinations
+    /// (unless an active system-initiated personal capture is currently running).
+    func selectedCaptureDestination(in scope: SpaceScope) -> CaptureDestination? {
+        guard hasActiveSystemCapture
+                || SpaceCapturePolicy.evaluate(scope: scope, entryPoint: .inApp).isAllowed else {
+            return nil
+        }
+        return selectedCaptureDestination
     }
 
     /// In-app capture destinations for the active space (Decision A10).
@@ -10968,9 +11015,10 @@ final class LiveAppModel {
         return selectedCaptureDestination
     }
 
-    func selectCaptureDestination(_ assistantUserID: String) {
-        if captureController?.activeCapture == nil,
-           !capturePolicyDecision(for: .inApp).isAllowed {
+    func selectCaptureDestination(_ assistantUserID: String, in scope: SpaceScope? = nil) {
+        let effectiveScope = scope ?? activeSpaceScope
+        guard hasActiveSystemCapture
+                || SpaceCapturePolicy.evaluate(scope: effectiveScope, entryPoint: .inApp).isAllowed else {
             return
         }
         guard let destination = captureDestinations.first(where: { $0.assistantUserID == assistantUserID }) else {
@@ -11132,30 +11180,36 @@ final class LiveAppModel {
     }
 
     func startVoiceCaptureFromHero() async {
-        _ = await startInAppVoiceCapture()
+        _ = await startVoiceCaptureFromApp()
     }
 
-    /// Decision A10: enforces `SpaceCapturePolicy` before in-app voice capture
-    /// starts, consults `captureDestinations`, or reaches `CaptureController`.
+    /// Decision A10: enforces `SpaceCapturePolicy` before any in-app voice
+    /// capture start, retry, or attention "Record now" consults
+    /// `captureDestinations` or reaches `CaptureController`.
     @discardableResult
-    func startInAppVoiceCapture() async -> SpaceCapturePolicy.Decision {
-        let decision = capturePolicyDecision(for: .inApp)
+    func startVoiceCaptureFromApp(in scope: SpaceScope? = nil) async -> SpaceCapturePolicy.Decision {
+        let decision = capturePolicyDecision(for: .inApp, in: scope)
         guard decision.isAllowed else { return decision }
         await captureController?.startOrRevealFromApp()
         return decision
     }
 
+    /// Decision A10 alias for in-app voice capture entry points.
+    @discardableResult
+    func startInAppVoiceCapture() async -> SpaceCapturePolicy.Decision {
+        await startVoiceCaptureFromApp()
+    }
+
     func allowCaptureMicrophoneInPlace(attentionID: UUID) async {
         guard let controller = captureController, controller.attention?.id == attentionID else { return }
-        if controller.attention?.source == .inApp, !capturePolicyDecision(for: .inApp).isAllowed {
-            return
-        }
+        guard capturePolicyDecision(for: .inApp).isAllowed else { return }
         if let settings = voiceCaptureSettings {
             await settings.allowMicrophone()
         } else {
             _ = await AVAudioApplication.requestRecordPermission()
         }
-        guard controller.attention?.id == attentionID else { return }
+        guard controller.attention?.id == attentionID,
+              capturePolicyDecision(for: .inApp).isAllowed else { return }
         await controller.resumeAfterSetup(attentionID: attentionID)
     }
 
@@ -11173,11 +11227,10 @@ final class LiveAppModel {
               controller.attention?.id == attentionID, let settings = voiceCaptureSettings else {
             return false
         }
-        if controller.attention?.source == .inApp, !capturePolicyDecision(for: .inApp).isAllowed {
-            return false
-        }
+        guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
         syncPrimaryCaptureDestinationCache()
         if captureRosterSettledWithoutCloudAssistant {
+            guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
             await controller.resumeAfterSetup(attentionID: attentionID)
             return true
         }
@@ -11188,6 +11241,7 @@ final class LiveAppModel {
         }
         await settings.allowRouting()
         guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
+        guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
         if settings.lastActionFailed { return false }
         await controller.resumeAfterSetup(attentionID: attentionID)
         return true
@@ -11387,6 +11441,18 @@ final class LiveAppModel {
             },
             isCurrent: isCurrent
         )
+        delivery.onUploadProgressChanged = { [weak self] attempt, measurement in
+            guard let self, isCurrent() else { return }
+            let attemptChanged = self.liveCaptureUploadAttempt != attempt
+            self.liveCaptureUploadAttempt = attempt
+            self.liveCaptureUploadMeasurement = measurement
+            if attemptChanged {
+                Task { @MainActor [weak self] in
+                    guard let self, isCurrent() else { return }
+                    await self.voiceCaptureSettings?.refresh()
+                }
+            }
+        }
         captureSession = LiveCaptureSession(owner: owner, matrix: matrix, intake: intake, room: room,
                                             delivery: delivery, isCurrent: isCurrent)
         let shouldClearCapture = CaptureSessionContinuity.shouldClearActiveCapture(
@@ -11427,7 +11493,10 @@ final class LiveAppModel {
         captureWork = nil
         captureWorkRequested = false
         cancelRetiredCaptureProbes(clearInFlight: true)
+        captureSession?.delivery.resetLiveUploadProgress()
         captureSession = nil
+        liveCaptureUploadAttempt = nil
+        liveCaptureUploadMeasurement = nil
         captureChatRequest = nil
         if currentCaptureOwner == nil {
             selectedCaptureAssistantUserID = nil
@@ -11641,7 +11710,8 @@ final class LiveAppModel {
             evidence: (try? delivery?.deliveryEvidence()) ?? [],
             unconfirmed: (try? delivery?.unconfirmedSends()) ?? [],
             jobs: (try? delivery?.jobs()) ?? [],
-            primaryAssistantUserID: captureDestinations.first?.assistantUserID
+            primaryAssistantUserID: captureDestinations.first?.assistantUserID,
+            liveUploadingID: delivery?.liveUploadAttempt?.recordingID
         )
         let microphone: VoiceCaptureSettingsState.Microphone = switch AVAudioApplication.shared.recordPermission {
         case .granted: .allowed

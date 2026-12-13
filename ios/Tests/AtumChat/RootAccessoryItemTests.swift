@@ -113,4 +113,89 @@ final class RootAccessoryItemTests: XCTestCase {
         XCTAssertNil(progress.fraction(forActiveRecordingID: nil, activeAttemptID: attemptID))
         XCTAssertNil(progress.fraction(forActiveRecordingID: recordingID, activeAttemptID: nil))
     }
+
+    /// Sol R1 P1 #5: live progress tracker binds updates strictly to the active
+    /// `(recordingID, attemptID)`, rejects stale/mismatched/late updates, and
+    /// clears cleanly on finish or reset.
+    func testUploadTransferTrackerBindsLiveAttemptAndRejectsStaleOrLateUpdates() {
+        var tracker = UploadTransferTracker()
+        let recordingA = UUID()
+        let recordingB = UUID()
+
+        // No active attempt -> updates ignored.
+        XCTAssertFalse(tracker.record(UploadTransferProgress(
+            recordingID: recordingA, attemptID: UUID(), bytesSent: 100, totalBytes: 1_000
+        )))
+        XCTAssertNil(tracker.fraction)
+
+        // Start attempt 1 for recording A.
+        let attempt1 = tracker.begin(recordingID: recordingA, attemptNumber: 1)
+        XCTAssertEqual(tracker.activeRecordingID, recordingA)
+        XCTAssertEqual(tracker.activeAttemptID, attempt1)
+        XCTAssertEqual(tracker.activeAttemptNumber, 1)
+        XCTAssertNil(tracker.fraction)
+
+        // Valid live tick updates fraction.
+        XCTAssertTrue(tracker.record(UploadTransferProgress(
+            recordingID: recordingA, attemptID: attempt1, bytesSent: 400, totalBytes: 1_000
+        )))
+        XCTAssertEqual(tracker.fraction, 0.4)
+
+        // Wrong recording, wrong attempt, finished progress, or invalid total are rejected.
+        XCTAssertFalse(tracker.record(UploadTransferProgress(
+            recordingID: recordingB, attemptID: attempt1, bytesSent: 900, totalBytes: 1_000
+        )))
+        XCTAssertFalse(tracker.record(UploadTransferProgress(
+            recordingID: recordingA, attemptID: UUID(), bytesSent: 900, totalBytes: 1_000
+        )))
+        XCTAssertFalse(tracker.record(UploadTransferProgress(
+            recordingID: recordingA, attemptID: attempt1, bytesSent: 900, totalBytes: 1_000, isFinished: true
+        )))
+        XCTAssertFalse(tracker.record(UploadTransferProgress(
+            recordingID: recordingA, attemptID: attempt1, bytesSent: 900, totalBytes: 0
+        )))
+        XCTAssertEqual(tracker.fraction, 0.4, "rejected ticks must not overwrite the live measurement")
+
+        // Retry attempt 2 supersedes attempt 1 and clears prior measurement.
+        let attempt2 = tracker.begin(recordingID: recordingA, attemptNumber: 2)
+        XCTAssertEqual(tracker.activeAttemptNumber, 2)
+        XCTAssertNil(tracker.fraction)
+        // Stale tick from attempt 1 is ignored.
+        XCTAssertFalse(tracker.record(UploadTransferProgress(
+            recordingID: recordingA, attemptID: attempt1, bytesSent: 800, totalBytes: 1_000
+        )))
+        XCTAssertNil(tracker.fraction)
+        // Finishing attempt 1 does NOT clear active attempt 2.
+        tracker.finish(attemptID: attempt1)
+        XCTAssertEqual(tracker.activeAttemptID, attempt2)
+
+        // Attempt 2 progress succeeds and finishing attempt 2 clears everything.
+        XCTAssertTrue(tracker.record(UploadTransferProgress(
+            recordingID: recordingA, attemptID: attempt2, bytesSent: 750, totalBytes: 1_000
+        )))
+        XCTAssertEqual(tracker.fraction, 0.75)
+
+        tracker.finish(attemptID: attempt2)
+        XCTAssertNil(tracker.activeRecordingID)
+        XCTAssertNil(tracker.activeAttemptID)
+        XCTAssertNil(tracker.activeAttemptNumber)
+        XCTAssertNil(tracker.latestProgress)
+        XCTAssertNil(tracker.fraction)
+
+        // Late callback after finish is ignored.
+        XCTAssertFalse(tracker.record(UploadTransferProgress(
+            recordingID: recordingA, attemptID: attempt2, bytesSent: 1_000, totalBytes: 1_000
+        )))
+        XCTAssertNil(tracker.fraction)
+
+        // Reset clears an in-flight upload immediately.
+        let attempt3 = tracker.begin(recordingID: recordingB, attemptNumber: 1)
+        XCTAssertTrue(tracker.record(UploadTransferProgress(
+            recordingID: recordingB, attemptID: attempt3, bytesSent: 200, totalBytes: 1_000
+        )))
+        tracker.reset()
+        XCTAssertNil(tracker.activeRecordingID)
+        XCTAssertNil(tracker.activeAttemptID)
+        XCTAssertNil(tracker.fraction)
+    }
 }

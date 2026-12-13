@@ -257,7 +257,8 @@ extension VoiceCaptureSettingsState {
                                   evidence: [CaptureDeliveryEvidence],
                                   unconfirmed: Set<UUID> = [],
                                   jobs: [CaptureJob] = [],
-                                  primaryAssistantUserID: String? = nil) -> [Recording] {
+                                  primaryAssistantUserID: String? = nil,
+                                  liveUploadingID: UUID? = nil) -> [Recording] {
         var acknowledged: [UUID: CaptureDeliveryEvidence] = [:]
         for record in evidence where acknowledged[record.captureID] == nil { acknowledged[record.captureID] = record }
         var latestJob: [UUID: CaptureJob] = [:]
@@ -279,6 +280,7 @@ extension VoiceCaptureSettingsState {
                 case .queued, .uploading, .sent:
                     if let record { delivery = .delivered(at: record.acknowledgedAt) }
                     else if unconfirmed.contains(item.id) { delivery = .checking }
+                    else if liveUploadingID == item.id { delivery = .sending }
                     else if item.attempts > 0 { delivery = .retrying }
                     else if item.state == .uploading { delivery = .sending }
                     else { delivery = .onPhone }

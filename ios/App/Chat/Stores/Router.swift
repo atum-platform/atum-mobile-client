@@ -176,8 +176,45 @@ final class Router: RouterOpening {
     /// Whether the dedicated `.teamSpace` bottom tab should be shown.
     var showsTeamSpaceTab: Bool { spaceRouting.teamSpaceTabShown }
 
-    private var isViewingCompanyChats: Bool {
+    var isViewingCompanyChats: Bool {
         spaceSwitchEnabled ? (selectedTab == .home && spaceScope.isCompany) : (selectedTab == .teamSpace)
+    }
+
+    /// Expected tab for a personal vs company route under the current mode.
+    func expectedTab(isTeamSpace: Bool) -> Tab {
+        if isTeamSpace {
+            return spaceSwitchEnabled ? .home : .teamSpace
+        }
+        return .home
+    }
+
+    /// Whether the router's selected tab and active `spaceScope` match a
+    /// personal or company destination.
+    func matchesRoute(isTeamSpace: Bool, companyID: String?) -> Bool {
+        spaceRouting.matchesRoute(
+            isTeamSpace: isTeamSpace,
+            companyID: companyID,
+            selectedTabIsHome: selectedTab == .home,
+            selectedTabIsTeamSpace: selectedTab == .teamSpace,
+            currentScope: spaceScope
+        )
+    }
+
+    /// The currently open room ID for a company route, scoped to `companyID`
+    /// when `spaceSwitchEnabled` is true so a retained room from another
+    /// company is never treated as staged for `companyID`.
+    func companyRoomID(for companyID: String?) -> String? {
+        if spaceSwitchEnabled {
+            guard let companyID, retainedCompanyID == companyID else { return nil }
+            return teamSpaceRoomID
+        }
+        return teamSpaceRoomID
+    }
+
+    private var activeScopedCompanyRoomID: String? {
+        guard let activeCompanyID = spaceScope.companyID,
+              retainedCompanyID == activeCompanyID else { return nil }
+        return teamSpaceRoomID
     }
 
     /// Account is no longer a tab. Home's top-left avatar asks the shell to
@@ -317,6 +354,10 @@ final class Router: RouterOpening {
     private(set) var homeRoomID: String?
     /// Company channels belong exclusively to Workplace's stack.
     private(set) var teamSpaceRoomID: String?
+    /// The owning company ID for the retained `teamSpacePath` / `teamSpaceRoomID`,
+    /// so switching to another company or losing membership while in `.personal`
+    /// never allows a room to cross company scopes.
+    private(set) var retainedCompanyID: String?
 
     /// Presentation state is owned by the feature that presents it.  Opening
     /// a room only asks that owner to dismiss, keeping Router free of sheets,
@@ -358,12 +399,16 @@ final class Router: RouterOpening {
     }
 
     func openTeamSpace(roomId: String) {
-        openTeamSpace(roomId: roomId, companyID: nil)
+        openTeamSpace(roomId: roomId, companyID: nil, confirmedCompanyIDs: nil)
     }
 
-    func openTeamSpace(roomId: String, companyID: String?) {
+    func openTeamSpace(roomId: String, companyID: String?, confirmedCompanyIDs: Set<String>? = nil) {
         guard !roomId.isEmpty else { return }
-        switch spaceRouting.companyDestination(companyID: companyID, currentScope: spaceScope) {
+        switch spaceRouting.companyDestination(
+            companyID: companyID,
+            currentScope: spaceScope,
+            confirmedCompanyIDs: confirmedCompanyIDs
+        ) {
         case .denied:
             return
         case .teamSpaceTab:
@@ -371,17 +416,21 @@ final class Router: RouterOpening {
             dismissPresentation()
             hasActivePresentation = false
             selectedTab = .teamSpace
-            if teamSpaceRoomID == roomId {
+            let effectiveCompanyID = companyID.flatMap { SpaceScope.isValidCompanyID($0) ? $0 : nil }
+            if teamSpaceRoomID == roomId
+                && (effectiveCompanyID == nil || retainedCompanyID == effectiveCompanyID) {
                 onOpenCurrentRoom(roomId)
                 return
             }
             teamSpacePath = NavigationPath([roomId])
             teamSpaceRoomID = roomId
+            retainedCompanyID = effectiveCompanyID
         case let .scopedChats(targetScope):
             claimNavigation()
             dismissPresentation()
             hasActivePresentation = false
-            let sameScope = spaceScope == targetScope
+            let targetID = targetScope.companyID
+            let sameScope = spaceScope == targetScope && retainedCompanyID == targetID
             spaceScope = targetScope
             selectedTab = .home
             if sameScope, teamSpaceRoomID == roomId {
@@ -390,6 +439,7 @@ final class Router: RouterOpening {
             }
             teamSpacePath = NavigationPath([roomId])
             teamSpaceRoomID = roomId
+            retainedCompanyID = targetID
         }
     }
 
@@ -418,11 +468,15 @@ final class Router: RouterOpening {
     }
 
     func showTeamSpaceRoot() {
-        showTeamSpaceRoot(companyID: nil)
+        showTeamSpaceRoot(companyID: nil, confirmedCompanyIDs: nil)
     }
 
-    func showTeamSpaceRoot(companyID: String?) {
-        switch spaceRouting.companyDestination(companyID: companyID, currentScope: spaceScope) {
+    func showTeamSpaceRoot(companyID: String?, confirmedCompanyIDs: Set<String>? = nil) {
+        switch spaceRouting.companyDestination(
+            companyID: companyID,
+            currentScope: spaceScope,
+            confirmedCompanyIDs: confirmedCompanyIDs
+        ) {
         case .denied:
             return
         case .teamSpaceTab:
@@ -432,6 +486,7 @@ final class Router: RouterOpening {
             selectedTab = .teamSpace
             teamSpacePath = NavigationPath()
             teamSpaceRoomID = nil
+            retainedCompanyID = nil
         case let .scopedChats(targetScope):
             claimNavigation()
             dismissPresentation()
@@ -440,6 +495,7 @@ final class Router: RouterOpening {
             selectedTab = .home
             teamSpacePath = NavigationPath()
             teamSpaceRoomID = nil
+            retainedCompanyID = nil
         }
     }
 
@@ -462,18 +518,36 @@ final class Router: RouterOpening {
     /// Decision A9 warm switch into a company room: uses `.teamSpace` when the
     /// legacy tab is active, or switches `spaceScope` to `.company(id:)` on the
     /// scoped Chats stack when `spaceSwitchEnabled` is true.
-    func beginCompanyRoomSwitch(companyID: String) {
-        switch spaceRouting.companyDestination(companyID: companyID, currentScope: spaceScope) {
+    @discardableResult
+    func beginCompanyRoomSwitch(companyID: String, confirmedCompanyIDs: Set<String>? = nil) -> Bool {
+        switch spaceRouting.companyDestination(
+            companyID: companyID,
+            currentScope: spaceScope,
+            confirmedCompanyIDs: confirmedCompanyIDs
+        ) {
         case .denied:
-            return
+            return false
         case .teamSpaceTab:
             beginRoomSwitch(to: .teamSpace)
+            return true
         case let .scopedChats(targetScope):
             claimNavigation()
             dismissPresentation()
             hasActivePresentation = false
+            if SpaceScopedRouting.shouldClearRetainedCompanyNavigation(
+                whenSelecting: targetScope,
+                hasRetainedCompanyNavigation: teamSpaceRoomID != nil || !teamSpacePath.isEmpty || retainedCompanyID != nil,
+                retainedCompanyID: retainedCompanyID
+            ) {
+                teamSpacePath = NavigationPath()
+                teamSpaceRoomID = nil
+                retainedCompanyID = nil
+                pendingTeamSpaceSettings = nil
+                teamSpaceSettingsRequest = nil
+            }
             spaceScope = targetScope
             selectedTab = .home
+            return true
         }
     }
 
@@ -495,7 +569,7 @@ final class Router: RouterOpening {
         switch selectedTab {
         case .home:
             if spaceSwitchEnabled, spaceScope.isCompany {
-                return teamSpaceRoomID.map { .chat(roomID: $0) } ?? .other
+                return activeScopedCompanyRoomID.map { .chat(roomID: $0) } ?? .other
             }
             return homeRoomID.map { .chat(roomID: $0) } ?? .homeRoot
         case .teamSpace:
@@ -512,7 +586,7 @@ final class Router: RouterOpening {
     var activeRoomID: String? {
         switch selectedTab {
         case .home:
-            if spaceSwitchEnabled, spaceScope.isCompany { return teamSpaceRoomID }
+            if spaceSwitchEnabled, spaceScope.isCompany { return activeScopedCompanyRoomID }
             return homeRoomID
         case .teamSpace: teamSpaceRoomID
         case .drive, .store: nil
@@ -604,6 +678,7 @@ final class Router: RouterOpening {
         teamSpacePath = NavigationPath()
         homeRoomID = nil
         teamSpaceRoomID = nil
+        retainedCompanyID = nil
         isAccountPresented = false
         accountBlocksPushDismissal = false
         settingsRoute = .index
@@ -631,15 +706,22 @@ final class Router: RouterOpening {
         }
     }
 
-    func stageColdTeamSpaceRoom(roomID: String) {
-        stageColdTeamSpaceRoom(roomID: roomID, companyID: nil)
+    @discardableResult
+    func stageColdTeamSpaceRoom(roomID: String) -> Bool {
+        stageColdTeamSpaceRoom(roomID: roomID, companyID: nil, confirmedCompanyIDs: nil)
     }
 
-    func stageColdTeamSpaceRoom(roomID: String, companyID: String?) {
-        guard !roomID.isEmpty else { return }
-        switch spaceRouting.companyDestination(companyID: companyID, currentScope: spaceScope) {
+    @discardableResult
+    func stageColdTeamSpaceRoom(roomID: String, companyID: String?,
+                                confirmedCompanyIDs: Set<String>? = nil) -> Bool {
+        guard !roomID.isEmpty else { return false }
+        switch spaceRouting.companyDestination(
+            companyID: companyID,
+            currentScope: spaceScope,
+            confirmedCompanyIDs: confirmedCompanyIDs
+        ) {
         case .denied:
-            return
+            return false
         case .teamSpaceTab:
             claimNavigation()
             var transaction = Transaction(animation: nil)
@@ -649,7 +731,9 @@ final class Router: RouterOpening {
                 selectedTab = .teamSpace
                 teamSpacePath = NavigationPath([roomID])
                 teamSpaceRoomID = roomID
+                retainedCompanyID = companyID.flatMap { SpaceScope.isValidCompanyID($0) ? $0 : nil }
             }
+            return true
         case let .scopedChats(targetScope):
             claimNavigation()
             var transaction = Transaction(animation: nil)
@@ -660,7 +744,9 @@ final class Router: RouterOpening {
                 selectedTab = .home
                 teamSpacePath = NavigationPath([roomID])
                 teamSpaceRoomID = roomID
+                retainedCompanyID = targetScope.companyID
             }
+            return true
         }
     }
 
@@ -707,9 +793,10 @@ final class Router: RouterOpening {
         switch tab {
         case .home:
             if spaceSwitchEnabled, spaceScope.isCompany {
-                if teamSpaceRoomID != nil || !teamSpacePath.isEmpty {
+                if teamSpaceRoomID != nil || !teamSpacePath.isEmpty || retainedCompanyID != nil {
                     teamSpacePath = NavigationPath()
                     teamSpaceRoomID = nil
+                    retainedCompanyID = nil
                 }
             } else if homeRoomID != nil || !homePath.isEmpty {
                 homePath = NavigationPath()
@@ -724,9 +811,10 @@ final class Router: RouterOpening {
             guard !storePath.isEmpty else { return }
             storePath = NavigationPath()
         case .teamSpace:
-            if teamSpaceRoomID != nil || !teamSpacePath.isEmpty {
+            if teamSpaceRoomID != nil || !teamSpacePath.isEmpty || retainedCompanyID != nil {
                 teamSpacePath = NavigationPath()
                 teamSpaceRoomID = nil
+                retainedCompanyID = nil
             }
         }
     }
@@ -739,7 +827,7 @@ final class Router: RouterOpening {
     func retainedRoomID(for tab: Tab) -> String? {
         switch tab {
         case .home:
-            if spaceSwitchEnabled, spaceScope.isCompany { return teamSpaceRoomID }
+            if spaceSwitchEnabled, spaceScope.isCompany { return activeScopedCompanyRoomID }
             return homeRoomID
         case .teamSpace: teamSpaceRoomID
         case .drive, .store: nil
@@ -858,13 +946,15 @@ final class Router: RouterOpening {
     /// RD-5: switches `spaceScope` when space switching is enabled and the
     /// target company (if any) is entitled and confirmed. Falls back to
     /// `.personal` if the target company is unconfirmed or entitlement is off.
+    /// Entering a different company (directly or after visiting `.personal`)
+    /// clears the prior company's retained room/path so it never crosses scopes.
     func selectSpace(_ scope: SpaceScope, confirmedCompanyIDs: Set<String>? = nil) {
         let resolved: SpaceScope
         switch scope {
         case .personal:
             resolved = .personal
         case let .company(id):
-            guard spaceSwitchEnabled, hasCompanyEntitlement, !id.isEmpty else {
+            guard spaceSwitchEnabled, hasCompanyEntitlement, SpaceScope.isValidCompanyID(id) else {
                 resolved = .personal
                 break
             }
@@ -873,6 +963,19 @@ final class Router: RouterOpening {
             } else {
                 resolved = scope
             }
+        }
+        let hasRetainedCompanyNav = teamSpaceRoomID != nil || !teamSpacePath.isEmpty || retainedCompanyID != nil
+        let clearsRetainedCompany = SpaceScopedRouting.shouldClearRetainedCompanyNavigation(
+            whenSelecting: resolved,
+            hasRetainedCompanyNavigation: hasRetainedCompanyNav,
+            retainedCompanyID: retainedCompanyID
+        )
+        if clearsRetainedCompany {
+            pendingTeamSpaceSettings = nil
+            teamSpaceSettingsRequest = nil
+            teamSpacePath = NavigationPath()
+            teamSpaceRoomID = nil
+            retainedCompanyID = nil
         }
         guard spaceScope != resolved else { return }
         claimNavigation()
@@ -884,20 +987,35 @@ final class Router: RouterOpening {
         }
     }
 
-    /// RD-5: reconciles the active `spaceScope` against confirmed company
-    /// memberships. If membership is revoked, clears company navigation and
-    /// returns to `.personal`.
+    /// RD-5: reconciles the active `spaceScope` AND any retained company
+    /// navigation against confirmed company memberships. If membership is
+    /// revoked (even while currently in `.personal`), clears company
+    /// navigation and falls back to `fallbackScope`.
     func reconcileSpaceScope(confirmedCompanyIDs: Set<String>) {
         let hasCompanyNav = teamSpaceRoomID != nil || !teamSpacePath.isEmpty
+            || retainedCompanyID != nil
             || pendingTeamSpaceSettings != nil || teamSpaceSettingsRequest != nil
             || selectedTab == .teamSpace
         switch spaceRouting.reconcile(currentScope: spaceScope,
                                       hasCompanyNavigation: hasCompanyNav,
-                                      confirmedCompanyIDs: confirmedCompanyIDs) {
+                                      confirmedCompanyIDs: confirmedCompanyIDs,
+                                      retainedCompanyID: retainedCompanyID) {
         case .keep:
             return
-        case .clearCompanyNavigation:
-            clearCompanyNavigationAndReturnToPersonal()
+        case let .clearCompanyNavigation(fallbackScope):
+            let wasInCompany = selectedTab == .teamSpace || spaceScope.isCompany
+            pendingTeamSpaceSettings = nil
+            teamSpaceSettingsRequest = nil
+            teamSpacePath = NavigationPath()
+            teamSpaceRoomID = nil
+            retainedCompanyID = nil
+            if spaceScope != fallbackScope {
+                spaceScope = fallbackScope
+            }
+            if wasInCompany && !fallbackScope.isCompany {
+                claimNavigation()
+                selectedTab = .home
+            }
         }
     }
 
@@ -907,6 +1025,7 @@ final class Router: RouterOpening {
         teamSpaceSettingsRequest = nil
         teamSpacePath = NavigationPath()
         teamSpaceRoomID = nil
+        retainedCompanyID = nil
         spaceScope = .personal
         if wasInCompany {
             claimNavigation()
@@ -919,6 +1038,7 @@ final class Router: RouterOpening {
         hasActivePresentation = false
         teamSpacePath = NavigationPath()
         teamSpaceRoomID = nil
+        retainedCompanyID = nil
     }
 
     func removeUnavailableRoom(_ roomID: String) {
@@ -936,6 +1056,7 @@ final class Router: RouterOpening {
             } else {
                 teamSpacePath = NavigationPath()
                 teamSpaceRoomID = nil
+                retainedCompanyID = nil
             }
         }
     }
@@ -953,5 +1074,6 @@ final class Router: RouterOpening {
     func didPopTeamSpaceRoom() {
         if isViewingCompanyChats { hasActivePresentation = false }
         teamSpaceRoomID = nil
+        retainedCompanyID = nil
     }
 }

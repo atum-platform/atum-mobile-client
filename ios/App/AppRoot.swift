@@ -191,6 +191,9 @@ private struct RootShell {
         self.router = router
         self.design = design
         self.assistantActivity = assistantActivity
+        model.bindSpaceScopeProvider { [weak router] in
+            router?.spaceScope ?? .personal
+        }
         // The model does not hold the shell, so these closures close no cycle.
         home = ObservedMemo {
             Self.homeRead(model: model, design: design, assistantActivity: assistantActivity)
@@ -384,7 +387,8 @@ private struct RootShell {
     }
 
     func openTeamSpaceChannel(_ roomID: String, companyID: String) async -> RoomOpenResult {
-        guard router.selectedTab == .teamSpace, model.companyWorkspace.activeCompanyID == companyID else {
+        guard router.matchesRoute(isTeamSpace: true, companyID: companyID),
+              model.companyWorkspace.activeCompanyID == companyID else {
             return .superseded
         }
         return await routeRoom(roomID, requiringCompany: companyID)
@@ -394,7 +398,8 @@ private struct RootShell {
         guard let matrix = model.liveMatrix else { return .failed }
         let generation = router.claimNavigation()
         let confirmed = await model.openHomeSearchResult(result)
-        guard !Task.isCancelled, generation == router.navigationGeneration, router.selectedTab == .teamSpace,
+        guard !Task.isCancelled, generation == router.navigationGeneration,
+              router.matchesRoute(isTeamSpace: true, companyID: result.companyID),
               model.companyWorkspace.activeCompanyID == result.companyID else { return .superseded }
         guard confirmed else { return .failed }
         return await routeRoom(result.roomID, requiringCompany: result.companyID,
@@ -462,11 +467,17 @@ private struct RootShell {
         }
         if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
         groupThreads.clearPendingSearchReply()
+        let requestedCompanyID = requestedDestination == .teamSpace
+            ? model.companyWorkspace.companyID(owning: roomID)
+            : nil
         if requestedDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: roomID) }
-        prepareRoot(requestedDestination, roomID: roomID, stagedCold: stagedCold)
+        guard prepareRoot(requestedDestination, roomID: roomID, companyID: requestedCompanyID, stagedCold: stagedCold) else {
+            return .failed
+        }
         let request = router.navigationGeneration
         func ownsRoute() -> Bool {
-            request == router.navigationGeneration && router.selectedTab == requestedDestination.tab
+            request == router.navigationGeneration
+                && router.matchesRoute(isTeamSpace: requestedDestination == .teamSpace, companyID: requestedCompanyID)
         }
         func stillCurrent() -> Bool {
             !Task.isCancelled && ownsRoute() && fenceHolds()
@@ -492,16 +503,24 @@ private struct RootShell {
             popRoot(requestedDestination)
             return .failed
         }
+        let authoritativeCompanyID = authoritativeDestination == .teamSpace
+            ? model.companyWorkspace.companyID(owning: openedRoomID)
+            : nil
         // The gate may have closed during the open (another account's scope, a /me answer).
         if teamSpaceGate.landing(routesToTeamSpace: authoritativeDestination == .teamSpace) == .hidden {
             if model.conversation?.roomID == openedRoomID { model.closeConversation() }
             if stagedCold, requestedDestination != .teamSpace { popRoot(requestedDestination) }
             return landOnHiddenTeamSpace()
         }
-        if router.selectedTab != authoritativeDestination.tab {
+        if !router.matchesRoute(isTeamSpace: authoritativeDestination == .teamSpace,
+                                companyID: authoritativeCompanyID) {
             // The requested tab kept its stack for the switch; it holds nothing now.
             if !stagedCold { popRoot(requestedDestination) }
-            prepareRoot(authoritativeDestination, roomID: openedRoomID, stagedCold: false)
+            guard prepareRoot(authoritativeDestination, roomID: openedRoomID,
+                              companyID: authoritativeCompanyID, stagedCold: false) else {
+                if model.conversation?.roomID == openedRoomID { model.closeConversation() }
+                return .failed
+            }
         }
         if authoritativeDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: openedRoomID) }
         if let message, message.roomID == openedRoomID {
@@ -516,14 +535,16 @@ private struct RootShell {
                 model.conversation?.searchTargetEventID = message.eventID
             }
         }
-        let alreadyStaged = openRoomID(for: authoritativeDestination) == openedRoomID
+        let alreadyStaged = openRoomID(for: authoritativeDestination, companyID: authoritativeCompanyID) == openedRoomID
         if model.conversation?.roomID == openedRoomID { model.conversation?.openTrace?.markNavigation() }
         // The opened room replaces the shown chat in one path write. A warm
         // switch to the room its tab already shows only selects that tab (no
         // re-push, no jump to latest); a cold-staged room completes through
         // `open`, whose same-room path clears its notifications.
         let keepsShownRoom = alreadyStaged && !stagedCold
-        if !keepsShownRoom { open(openedRoomID, in: authoritativeDestination) }
+        if !keepsShownRoom {
+            open(openedRoomID, in: authoritativeDestination, companyID: authoritativeCompanyID)
+        }
         if clearsNotifications, !alreadyStaged || keepsShownRoom {
             await LivePushRouting.removeDeliveredNotifications(for: openedRoomID)
         }
@@ -565,28 +586,63 @@ private struct RootShell {
         )
     }
 
+    @discardableResult
     func prepareRoot(_ destination: RoomRootDestination,
-                             roomID: String,
-                             stagedCold: Bool) {
+                     roomID: String,
+                     companyID: String? = nil,
+                     stagedCold: Bool) -> Bool {
         switch (destination, stagedCold) {
-        case (.personal, false): router.beginRoomSwitch(to: .home)
-        case (.personal, true): router.stageColdRoom(roomID: roomID)
-        case (.teamSpace, false): router.beginRoomSwitch(to: .teamSpace)
-        case (.teamSpace, true): router.stageColdTeamSpaceRoom(roomID: roomID)
+        case (.personal, false):
+            router.beginRoomSwitch(to: .home)
+            return true
+        case (.personal, true):
+            router.stageColdRoom(roomID: roomID)
+            return true
+        case (.teamSpace, false):
+            if router.spaceSwitchEnabled {
+                guard let companyID else { return false }
+                return router.beginCompanyRoomSwitch(
+                    companyID: companyID,
+                    confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs
+                )
+            }
+            guard router.spaceRouting.allowsTeamSpaceTabSelection else { return false }
+            router.beginRoomSwitch(to: .teamSpace)
+            return true
+        case (.teamSpace, true):
+            if router.spaceSwitchEnabled {
+                guard let companyID else { return false }
+                return router.stageColdTeamSpaceRoom(
+                    roomID: roomID,
+                    companyID: companyID,
+                    confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs
+                )
+            }
+            return router.stageColdTeamSpaceRoom(roomID: roomID, companyID: companyID)
         }
     }
 
-    func open(_ roomID: String, in destination: RoomRootDestination) {
+    func open(_ roomID: String, in destination: RoomRootDestination, companyID: String? = nil) {
         switch destination {
-        case .personal: router.open(roomId: roomID)
-        case .teamSpace: router.openTeamSpace(roomId: roomID)
+        case .personal:
+            router.open(roomId: roomID)
+        case .teamSpace:
+            if router.spaceSwitchEnabled {
+                router.openTeamSpace(
+                    roomId: roomID,
+                    companyID: companyID,
+                    confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs
+                )
+            } else {
+                router.openTeamSpace(roomId: roomID, companyID: companyID)
+            }
         }
     }
 
-    func openRoomID(for destination: RoomRootDestination) -> String? {
+    func openRoomID(for destination: RoomRootDestination, companyID: String? = nil) -> String? {
         switch destination {
         case .personal: router.homeRoomID
-        case .teamSpace: router.teamSpaceRoomID
+        case .teamSpace: router.companyRoomID(for: companyID)
         }
     }
 
@@ -977,7 +1033,7 @@ struct AppRoot: View {
                 if case .signedOut = stage { router.cancelWidgetAction(reason: .signedOut) }
             }
             .background {
-                CaptureOverlayHost(model: model, design: design)
+                CaptureOverlayHost(model: model, router: router, design: design)
             }
             .background { DiagnosticScreenReader(router: router, model: model) }
     }
@@ -1324,6 +1380,7 @@ struct AppRoot: View {
 /// `AppRoot.body`.
 private struct CaptureOverlayHost: View {
     let model: LiveAppModel
+    let router: Router
     let design: LiveDesign
 
     var body: some View {
@@ -1338,16 +1395,22 @@ private struct CaptureOverlayHost: View {
         default:
             break
         }
+        let scope = router.spaceScope
         return .init(
             state: controller.state,
             attention: controller.attention,
             revealToken: controller.revealToken,
             controller: controller,
             design: design,
-            destinations: model.captureDestinations,
-            selectedDestination: model.selectedCaptureDestination,
-            onSelectDestination: { [weak model] assistantUserID in
-                model?.selectCaptureDestination(assistantUserID)
+            destinations: model.captureDestinations(in: scope),
+            selectedDestination: model.selectedCaptureDestination(in: scope),
+            onSelectDestination: { [weak model, weak router] assistantUserID in
+                guard let model, let router else { return }
+                model.selectCaptureDestination(assistantUserID, in: router.spaceScope)
+            },
+            onStartOrRevealFromApp: { [weak model, weak router] in
+                guard let model, let router else { return }
+                _ = await model.startVoiceCaptureFromApp(in: router.spaceScope)
             },
             onAllowMicrophone: { [weak model] attentionID in
                 await model?.allowCaptureMicrophoneInPlace(attentionID: attentionID)
@@ -1425,7 +1488,7 @@ private struct SignedInShell: View {
             // Only the popped room's conversation or joining app-bot closes: a
             // nil published while another room was being opened never closes it.
             .onChange(of: router.homeRoomID) { poppedRoomID, roomID in
-                if roomID == nil, router.selectedTab == .home,
+                if roomID == nil, router.matchesRoute(isTeamSpace: false, companyID: nil),
                    let poppedRoomID,
                    model.conversation?.roomID == poppedRoomID
                        || model.appBotRoomOpening?.roomID == poppedRoomID {
@@ -1433,7 +1496,7 @@ private struct SignedInShell: View {
                 }
             }
             .onChange(of: router.teamSpaceRoomID) { poppedRoomID, roomID in
-                if roomID == nil, router.selectedTab == .teamSpace {
+                if roomID == nil, router.isViewingCompanyChats {
                     if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
                     if let poppedRoomID,
                        model.conversation?.roomID == poppedRoomID
@@ -2439,6 +2502,7 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
         let destinations: [CaptureDestination]
         let selectedDestination: CaptureDestination?
         let onSelectDestination: @MainActor (String) -> Void
+        let onStartOrRevealFromApp: @MainActor () async -> Void
         let onAllowMicrophone: @MainActor (UUID) async -> Void
         let onCompleteSetup: @MainActor (UUID) async -> Bool
         let onOpenVoiceCaptureSettings: @MainActor () -> Void
@@ -2595,7 +2659,7 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                             onFinished()
                         },
                         onRetry: {
-                            Task { await request.controller.startOrRevealFromApp() }
+                            Task { await request.onStartOrRevealFromApp() }
                         },
                         onOpenVoiceCaptureSettings: {
                             request.controller.dismissCompleted()
@@ -2615,7 +2679,7 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                                 await request.onCompleteSetup(attention.id)
                             },
                             recordNow: {
-                                await request.controller.startOrRevealFromApp()
+                                await request.onStartOrRevealFromApp()
                             },
                             openSystemSettings: {
                                 request.onOpenSystemSettings()

@@ -138,3 +138,49 @@ public struct UploadTransferProgress: Equatable, Sendable {
                                bytesSent: bytesSent, totalBytes: totalBytes, isFinished: true)
     }
 }
+
+/// Tracks the single live upload attempt and its latest validated progress
+/// (redesign plan A7, RD-4). Rejects updates for any stale, finished, or
+/// mismatched `(recordingID, attemptID)` and clears cleanly on finish/reset.
+public struct UploadTransferTracker: Equatable, Sendable {
+    public private(set) var activeRecordingID: UUID?
+    public private(set) var activeAttemptID: UUID?
+    public private(set) var activeAttemptNumber: Int?
+    public private(set) var latestProgress: UploadTransferProgress?
+
+    public init() {}
+
+    @discardableResult
+    public mutating func begin(recordingID: UUID, attemptNumber: Int, attemptID: UUID = UUID()) -> UUID {
+        activeRecordingID = recordingID
+        activeAttemptID = attemptID
+        activeAttemptNumber = attemptNumber
+        latestProgress = nil
+        return attemptID
+    }
+
+    @discardableResult
+    public mutating func record(_ progress: UploadTransferProgress) -> Bool {
+        guard progress.fraction(forActiveRecordingID: activeRecordingID, activeAttemptID: activeAttemptID) != nil else {
+            return false
+        }
+        latestProgress = progress
+        return true
+    }
+
+    public mutating func finish(attemptID: UUID) {
+        guard activeAttemptID == attemptID else { return }
+        reset()
+    }
+
+    public mutating func reset() {
+        activeRecordingID = nil
+        activeAttemptID = nil
+        activeAttemptNumber = nil
+        latestProgress = nil
+    }
+
+    public var fraction: Double? {
+        latestProgress?.fraction(forActiveRecordingID: activeRecordingID, activeAttemptID: activeAttemptID)
+    }
+}

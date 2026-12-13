@@ -28,6 +28,12 @@ final class SpaceScopeTests: XCTestCase {
             #"{"kind":"unknown"}"#,
             #"{"kind":"company"}"#,
             #"{"kind":"company","id":""}"#,
+            #"{"kind":"company","id":"   "}"#,
+            #"{"kind":"company","id":"\t\n"}"#,
+            #"{"kind":"company","id":" acme"}"#,
+            #"{"kind":"company","id":"acme "}"#,
+            #"{"kind":"company","id":"acme\n"}"#,
+            #"{"kind":"company","id":"acme\u0000"}"#,
             #"{"kind":"personal","id":"cmp_1"}"#,
             #"{}"#,
         ]
@@ -39,14 +45,24 @@ final class SpaceScopeTests: XCTestCase {
     func testStorageValueRoundTripAndMalformedRejection() {
         XCTAssertEqual(SpaceScope.personal.storageValue, "personal")
         XCTAssertEqual(SpaceScope(storageValue: "personal"), .personal)
+        XCTAssertEqual(SpaceScope.decodeOrPersonal(storageValue: "personal"), .personal)
 
         let company = SpaceScope.company(id: "cmp:123")
         XCTAssertEqual(company.storageValue, "company:cmp:123")
         XCTAssertEqual(SpaceScope(storageValue: company.storageValue), company)
+        XCTAssertEqual(SpaceScope.decodeOrPersonal(storageValue: company.storageValue), company)
 
-        for malformed in ["", "company:", "workspace:abc", "Personal"] {
+        let malformedValues = [
+            "", "company:", "company: ", "company:   ", "company:\t\n",
+            "company: acme", "company:acme ", "company:acme\n",
+            "company:acme\u{0000}", "company:ac\u{0007}me",
+            "workspace:abc", "Personal", " personal", "personal ",
+        ]
+        for malformed in malformedValues {
             XCTAssertNil(SpaceScope(storageValue: malformed), malformed)
+            XCTAssertEqual(SpaceScope.decodeOrPersonal(storageValue: malformed), .personal, malformed)
         }
+        XCTAssertEqual(SpaceScope.decodeOrPersonal(storageValue: nil), .personal)
     }
 
     func testRedesignSpaceProjectionAndAccessors() {
@@ -71,6 +87,8 @@ final class SpaceScopeTests: XCTestCase {
         XCTAssertEqual(acme.reconciled(confirmedCompanyIDs: ["beta"]), .personal)
         XCTAssertEqual(acme.reconciled(confirmedCompanyIDs: []), .personal)
         XCTAssertEqual(SpaceScope.company(id: "").reconciled(confirmedCompanyIDs: [""]), .personal)
+        XCTAssertEqual(SpaceScope.company(id: "   ").reconciled(confirmedCompanyIDs: ["   "]), .personal)
+        XCTAssertEqual(SpaceScope.company(id: " acme").reconciled(confirmedCompanyIDs: [" acme"]), .personal)
     }
 
     // MARK: SpaceCapturePolicy (A10)
@@ -166,5 +184,162 @@ final class SpaceScopeTests: XCTestCase {
         XCTAssertEqual(entitled.reconcile(currentScope: .company(id: "acme"), hasCompanyNavigation: false,
                                           confirmedCompanyIDs: []),
                        .clearCompanyNavigation(fallbackScope: .personal))
+    }
+
+    /// Sol R1 P1 #3: Company A -> Personal -> Company B must clear Company A's
+    /// retained room/path, and losing membership in A while currently in
+    /// Personal must clear A's retained room/path immediately.
+    func testRetainedCompanyNavigationCannotCrossCompanyScopesOrSurviveRevocationInPersonal() {
+        // Visiting Personal keeps A's retained room while A remains confirmed.
+        XCTAssertFalse(SpaceScopedRouting.shouldClearRetainedCompanyNavigation(
+            whenSelecting: .personal,
+            hasRetainedCompanyNavigation: true,
+            retainedCompanyID: "cmp_a"
+        ))
+        // Returning from Personal to the SAME company keeps A's retained room.
+        XCTAssertFalse(SpaceScopedRouting.shouldClearRetainedCompanyNavigation(
+            whenSelecting: .company(id: "cmp_a"),
+            hasRetainedCompanyNavigation: true,
+            retainedCompanyID: "cmp_a"
+        ))
+        // Switching from Personal (or A directly) into Company B MUST clear A's retained room.
+        XCTAssertTrue(SpaceScopedRouting.shouldClearRetainedCompanyNavigation(
+            whenSelecting: .company(id: "cmp_b"),
+            hasRetainedCompanyNavigation: true,
+            retainedCompanyID: "cmp_a"
+        ))
+        // Retained company navigation with unknown/nil owner fails closed when entering any company.
+        XCTAssertTrue(SpaceScopedRouting.shouldClearRetainedCompanyNavigation(
+            whenSelecting: .company(id: "cmp_b"),
+            hasRetainedCompanyNavigation: true,
+            retainedCompanyID: nil
+        ))
+        // Nothing retained -> nothing to clear.
+        XCTAssertFalse(SpaceScopedRouting.shouldClearRetainedCompanyNavigation(
+            whenSelecting: .company(id: "cmp_b"),
+            hasRetainedCompanyNavigation: false,
+            retainedCompanyID: "cmp_a"
+        ))
+
+        let routing = SpaceScopedRouting(hasCompanyEntitlement: true, spaceSwitchEnabled: true)
+        // Currently in Personal, retained company A still confirmed -> keep.
+        XCTAssertEqual(
+            routing.reconcile(
+                currentScope: .personal,
+                hasCompanyNavigation: true,
+                confirmedCompanyIDs: ["cmp_a", "cmp_b"],
+                retainedCompanyID: "cmp_a"
+            ),
+            .keep
+        )
+        // Currently in Personal, membership in retained company A lost -> clear immediately!
+        XCTAssertEqual(
+            routing.reconcile(
+                currentScope: .personal,
+                hasCompanyNavigation: true,
+                confirmedCompanyIDs: ["cmp_b"],
+                retainedCompanyID: "cmp_a"
+            ),
+            .clearCompanyNavigation(fallbackScope: .personal)
+        )
+        // Active in B while retained path belongs to A -> clear stale A path, stay in B.
+        XCTAssertEqual(
+            routing.reconcile(
+                currentScope: .company(id: "cmp_b"),
+                hasCompanyNavigation: true,
+                confirmedCompanyIDs: ["cmp_a", "cmp_b"],
+                retainedCompanyID: "cmp_a"
+            ),
+            .clearCompanyNavigation(fallbackScope: .company(id: "cmp_b"))
+        )
+    }
+
+    /// Sol R1 P1 #2: Warm and cold company routes from Personal in space-switch
+    /// mode land on `.home` with `spaceScope == .company(id:)` and pass route
+    /// ownership checks without expecting `.teamSpace` tab selection.
+    func testWarmAndColdCompanyRouteOwnershipInLegacyVsSpaceSwitchMode() {
+        let switched = SpaceScopedRouting(hasCompanyEntitlement: true, spaceSwitchEnabled: true)
+        // Company room routed from Personal resolves to scoped Chats under that company.
+        XCTAssertEqual(
+            switched.companyDestination(companyID: "cmp_a", currentScope: .personal, confirmedCompanyIDs: ["cmp_a"]),
+            .scopedChats(.company(id: "cmp_a"))
+        )
+        // Whitespace-only or unconfirmed company IDs are denied.
+        XCTAssertEqual(
+            switched.companyDestination(companyID: "   ", currentScope: .personal, confirmedCompanyIDs: ["cmp_a"]),
+            .denied
+        )
+        XCTAssertEqual(
+            switched.companyDestination(companyID: "cmp_a", currentScope: .personal, confirmedCompanyIDs: []),
+            .denied
+        )
+
+        // Route ownership in scoped mode: company route lives on Home tab + `.company(id:)`.
+        XCTAssertTrue(switched.matchesRoute(
+            isTeamSpace: true, companyID: "cmp_a",
+            selectedTabIsHome: true, selectedTabIsTeamSpace: false,
+            currentScope: .company(id: "cmp_a")
+        ))
+        // Wrong company scope or Personal scope does NOT own a company A route.
+        XCTAssertFalse(switched.matchesRoute(
+            isTeamSpace: true, companyID: "cmp_a",
+            selectedTabIsHome: true, selectedTabIsTeamSpace: false,
+            currentScope: .personal
+        ))
+        XCTAssertFalse(switched.matchesRoute(
+            isTeamSpace: true, companyID: "cmp_a",
+            selectedTabIsHome: true, selectedTabIsTeamSpace: false,
+            currentScope: .company(id: "cmp_b")
+        ))
+        // Personal route in scoped mode requires Home tab + `.personal` scope.
+        XCTAssertTrue(switched.matchesRoute(
+            isTeamSpace: false, companyID: nil,
+            selectedTabIsHome: true, selectedTabIsTeamSpace: false,
+            currentScope: .personal
+        ))
+        XCTAssertFalse(switched.matchesRoute(
+            isTeamSpace: false, companyID: nil,
+            selectedTabIsHome: true, selectedTabIsTeamSpace: false,
+            currentScope: .company(id: "cmp_a")
+        ))
+
+        // Legacy mode: company routes require `.teamSpace` tab; personal routes require `.home` tab.
+        let legacy = SpaceScopedRouting(hasCompanyEntitlement: true, spaceSwitchEnabled: false)
+        XCTAssertTrue(legacy.matchesRoute(
+            isTeamSpace: true, companyID: "cmp_a",
+            selectedTabIsHome: false, selectedTabIsTeamSpace: true,
+            currentScope: .personal
+        ))
+        XCTAssertFalse(legacy.matchesRoute(
+            isTeamSpace: true, companyID: "cmp_a",
+            selectedTabIsHome: true, selectedTabIsTeamSpace: false,
+            currentScope: .personal
+        ))
+        XCTAssertTrue(legacy.matchesRoute(
+            isTeamSpace: false, companyID: nil,
+            selectedTabIsHome: true, selectedTabIsTeamSpace: false,
+            currentScope: .personal
+        ))
+    }
+
+    /// Sol R1 P1 #1: Switching into a company space mid-flow (e.g., while
+    /// awaiting microphone permission or setup completion) fails closed on the
+    /// post-await recheck.
+    func testInAppCaptureRecheckFailsClosedWhenScopeChangesToCompany() {
+        var liveScope: SpaceScope = .personal
+        XCTAssertTrue(SpaceCapturePolicy.evaluate(scope: liveScope, entryPoint: .inApp).isAllowed)
+
+        // Scope transitions to company while an async permission/setup step is awaiting.
+        liveScope = .company(id: "cmp_a")
+        XCTAssertEqual(
+            SpaceCapturePolicy.evaluate(scope: liveScope, entryPoint: .inApp),
+            .refused(.companySpaceRecordingDisabled)
+        )
+        XCTAssertFalse(SpaceCapturePolicy.evaluate(scope: liveScope, entryPoint: .inApp).isAllowed)
+        // System entry points remain personal-only even in company scope.
+        XCTAssertEqual(
+            SpaceCapturePolicy.evaluate(scope: liveScope, entryPoint: .systemActionButton),
+            .allowedPersonalOnly
+        )
     }
 }
