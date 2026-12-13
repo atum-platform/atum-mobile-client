@@ -28,9 +28,6 @@ public enum ComposerRules {
     /// close attachments for its own reason (company DMs, read-only rooms).
     public static func addMenuOffersFiles(kind _: RoomKind) -> Bool { true }
 
-    /// The mic sits in the controls row of every chat except while editing.
-    public static func showsMicButton(isEditing: Bool) -> Bool { !isEditing }
-
     /// The `@` member picker is for chats with another human to mention: a
     /// people chat and a group (a company channel is a group). Assistant and
     /// app-bot rooms have no one to pick.

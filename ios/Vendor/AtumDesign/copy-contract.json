@@ -320,6 +320,18 @@
       "key": "shared.matrix-team-space-copy.copy.inviteLinkExpires.days=1",
       "value": 1
     },
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.disclosureVersion": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.disclosureVersion.version=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.disclosureVersion.version=1",
+      "value": 1
+    },
     "src.matrix.assistant-card.copy.assistantCardCopies.nameLeft": {
       "alternatives": [
         {
@@ -3678,14 +3690,266 @@
     ],
     "src.matrix.agent-place-copy.COPY.macs": [],
     "src.matrix.agent-place-copy.COPY.macsOff": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.about.developer": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.about.opensInBrowser": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.about.privacy": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.about.row": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.about.support": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.about.terms": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.about.title": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.about.website": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.checkAgain": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.action": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.botApiStillKnown": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.cleanupConfirmed": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.cleanupPending": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.confirmAction": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.confirmBody": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.confirmTitle": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.done": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.guestAlsoWithdraws": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.keepsAppAccount": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.notDone": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.unknown": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.explainAppOwnSignIn": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.explainAtumConnection": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.manageInApp": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.retry": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.row": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.staleNotice": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.cantCheck": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.cleanupPending": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.cleanupUnconfirmed": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.connected": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.disconnected": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.finishing": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.guest": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.loading": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.needsAttention": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.notConnected": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.notConnectedBotApi": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.state.notConnectedBotApiNote": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.account.title": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.routeNeedsConnection": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.rowUnavailable": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.rowValue": [
+      {
+        "kind": "string",
+        "nullable": false
+      },
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.sectionAbout": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.sectionAccount": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.sectionConversation": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.sectionSettings": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.appSettings": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.disclosureVersion": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.disclosureVersion.version=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.disclosureVersion.version=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.effect.chat": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.effect.guest": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.effect.pages": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.effect.pagesMessagesStillSent": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.label": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.state.allowed": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.state.cantCheck": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.state.notGiven": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.state.withdrawn": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.withdraw.action": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.withdraw.cleanupPending": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.withdraw.confirmAction": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.withdraw.confirmBodyChat": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.withdraw.confirmBodyPages": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.withdraw.confirmTitle": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.withdraw.done": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.withdraw.doneV2": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.withdraw.notDone": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.consent.withdraw.unknown": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.permissions": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.settings.permissionsTitle": [],
+    "src.matrix.app-bots.panel-copy.manageCopy.unconfirmedValue": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.back": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.close": [],
     "src.matrix.app-bots.panel-copy.panelCopy.failed": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.focus": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.forward": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.linkLabel": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.linkMessage": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.app-bots.panel-copy.panelCopy.more": [],
     "src.matrix.app-bots.panel-copy.panelCopy.noScreens": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.offline": [],
     "src.matrix.app-bots.panel-copy.panelCopy.openIn": [
       {
         "kind": "string",
         "nullable": false
       }
     ],
+    "src.matrix.app-bots.panel-copy.panelCopy.openInBrowser": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.openedInBrowser": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.pages": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.reload": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.retry": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.slow": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.unfocus": [],
     "src.matrix.app-copy.matrixAppCopy.addShortcut": [],
     "src.matrix.app-copy.matrixAppCopy.addToGroup": [
       {
@@ -4610,6 +4874,173 @@
     "src.matrix.check-ins-copy.matrixCheckInsCopy.sources.memory": [],
     "src.matrix.check-ins-copy.matrixCheckInsCopy.title": [],
     "src.matrix.check-ins-copy.matrixCheckInsCopy.turnOn": [],
+    "src.matrix.company-people-roles.copy.copies.cancelAction": [],
+    "src.matrix.company-people-roles.copy.copies.channelLeadBadge": [],
+    "src.matrix.company-people-roles.copy.copies.clearFieldAction": [],
+    "src.matrix.company-people-roles.copy.copies.conflictKeepMyChangesAction": [],
+    "src.matrix.company-people-roles.copy.copies.conflictUseLatestAction": [],
+    "src.matrix.company-people-roles.copy.copies.count": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.company-people-roles.copy.copies.countOne": [],
+    "src.matrix.company-people-roles.copy.copies.deniedBody": [],
+    "src.matrix.company-people-roles.copy.copies.deniedTitle": [],
+    "src.matrix.company-people-roles.copy.copies.descriptiveOnlyHint": [],
+    "src.matrix.company-people-roles.copy.copies.editAction": [],
+    "src.matrix.company-people-roles.copy.copies.editRoleDetailsAction": [],
+    "src.matrix.company-people-roles.copy.copies.editorTitle": [],
+    "src.matrix.company-people-roles.copy.copies.emptyBody": [],
+    "src.matrix.company-people-roles.copy.copies.emptyTitle": [],
+    "src.matrix.company-people-roles.copy.copies.errorConflictUpdated": [],
+    "src.matrix.company-people-roles.copy.copies.errorDenied": [],
+    "src.matrix.company-people-roles.copy.copies.errorInvalidCharacters": [],
+    "src.matrix.company-people-roles.copy.copies.errorInvalidManager": [],
+    "src.matrix.company-people-roles.copy.copies.errorMemberNotFound": [],
+    "src.matrix.company-people-roles.copy.copies.errorNoChanges": [],
+    "src.matrix.company-people-roles.copy.copies.errorRateLimited": [],
+    "src.matrix.company-people-roles.copy.copies.errorReauth": [],
+    "src.matrix.company-people-roles.copy.copies.errorSaveFailed": [],
+    "src.matrix.company-people-roles.copy.copies.errorSelfReporting": [],
+    "src.matrix.company-people-roles.copy.copies.errorTitleTooLong": [],
+    "src.matrix.company-people-roles.copy.copies.errorUnavailable": [],
+    "src.matrix.company-people-roles.copy.copies.featureUnavailableBody": [],
+    "src.matrix.company-people-roles.copy.copies.featureUnavailableTitle": [],
+    "src.matrix.company-people-roles.copy.copies.filterAdmins": [],
+    "src.matrix.company-people-roles.copy.copies.filterAll": [],
+    "src.matrix.company-people-roles.copy.copies.filterChannelLeads": [],
+    "src.matrix.company-people-roles.copy.copies.filterEmptyBody": [],
+    "src.matrix.company-people-roles.copy.copies.filterEmptyTitle": [],
+    "src.matrix.company-people-roles.copy.copies.filteredCount": [
+      {
+        "kind": "number",
+        "nullable": false
+      },
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.company-people-roles.copy.copies.leadsChannel": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.company-people-roles.copy.copies.leadsChannelsCount": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.company-people-roles.copy.copies.leadsChannelsCountOne": [],
+    "src.matrix.company-people-roles.copy.copies.loadFailedBody": [],
+    "src.matrix.company-people-roles.copy.copies.loadFailedTitle": [],
+    "src.matrix.company-people-roles.copy.copies.loading": [],
+    "src.matrix.company-people-roles.copy.copies.membershipRoleLabel": [],
+    "src.matrix.company-people-roles.copy.copies.membershipRoleReadOnlyNote": [],
+    "src.matrix.company-people-roles.copy.copies.noManagerSet": [],
+    "src.matrix.company-people-roles.copy.copies.noTitleSet": [],
+    "src.matrix.company-people-roles.copy.copies.readOnlyHint": [],
+    "src.matrix.company-people-roles.copy.copies.refreshAction": [],
+    "src.matrix.company-people-roles.copy.copies.removeManagerAction": [],
+    "src.matrix.company-people-roles.copy.copies.reportsToChangeAction": [],
+    "src.matrix.company-people-roles.copy.copies.reportsToHelper": [],
+    "src.matrix.company-people-roles.copy.copies.reportsToLabel": [],
+    "src.matrix.company-people-roles.copy.copies.reportsToLine": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.company-people-roles.copy.copies.reportsToNoneOption": [],
+    "src.matrix.company-people-roles.copy.copies.reportsToPickerSearchPlaceholder": [],
+    "src.matrix.company-people-roles.copy.copies.reportsToPickerTitle": [],
+    "src.matrix.company-people-roles.copy.copies.reportsToSelectAction": [],
+    "src.matrix.company-people-roles.copy.copies.retryAction": [],
+    "src.matrix.company-people-roles.copy.copies.roleAdmin": [],
+    "src.matrix.company-people-roles.copy.copies.roleMember": [],
+    "src.matrix.company-people-roles.copy.copies.roleOwner": [],
+    "src.matrix.company-people-roles.copy.copies.saveAction": [],
+    "src.matrix.company-people-roles.copy.copies.savingAction": [],
+    "src.matrix.company-people-roles.copy.copies.searchEmptyBody": [],
+    "src.matrix.company-people-roles.copy.copies.searchEmptyTitle": [],
+    "src.matrix.company-people-roles.copy.copies.searchPlaceholder": [],
+    "src.matrix.company-people-roles.copy.copies.staleBanner": [],
+    "src.matrix.company-people-roles.copy.copies.subtitle": [],
+    "src.matrix.company-people-roles.copy.copies.title": [],
+    "src.matrix.company-people-roles.copy.copies.titleHelper": [],
+    "src.matrix.company-people-roles.copy.copies.titleLabel": [],
+    "src.matrix.company-people-roles.copy.copies.titlePlaceholder": [],
+    "src.matrix.company-people-roles.copy.copies.youBadge": [],
+    "src.matrix.contacts.copy.copies.addAction": [],
+    "src.matrix.contacts.copy.copies.aliasLabel": [],
+    "src.matrix.contacts.copy.copies.aliasPlaceholder": [],
+    "src.matrix.contacts.copy.copies.alreadySavedNotice": [],
+    "src.matrix.contacts.copy.copies.cancelAction": [],
+    "src.matrix.contacts.copy.copies.chatInfoEditPrompt": [],
+    "src.matrix.contacts.copy.copies.chatInfoSavePrompt": [],
+    "src.matrix.contacts.copy.copies.chatInfoSectionTitle": [],
+    "src.matrix.contacts.copy.copies.clearFieldAction": [],
+    "src.matrix.contacts.copy.copies.count": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.contacts.copy.copies.countOne": [],
+    "src.matrix.contacts.copy.copies.doneAction": [],
+    "src.matrix.contacts.copy.copies.editAction": [],
+    "src.matrix.contacts.copy.copies.emptyBody": [],
+    "src.matrix.contacts.copy.copies.emptyTitle": [],
+    "src.matrix.contacts.copy.copies.errorAliasTooLong": [],
+    "src.matrix.contacts.copy.copies.errorConflictRemoved": [],
+    "src.matrix.contacts.copy.copies.errorConflictUpdated": [],
+    "src.matrix.contacts.copy.copies.errorInvalidCharacters": [],
+    "src.matrix.contacts.copy.copies.errorLimitReached": [],
+    "src.matrix.contacts.copy.copies.errorNoChanges": [],
+    "src.matrix.contacts.copy.copies.errorNoteTooLong": [],
+    "src.matrix.contacts.copy.copies.errorRateLimited": [],
+    "src.matrix.contacts.copy.copies.errorReauth": [],
+    "src.matrix.contacts.copy.copies.errorRelationshipTooLong": [],
+    "src.matrix.contacts.copy.copies.errorSubjectUnavailable": [],
+    "src.matrix.contacts.copy.copies.errorUnavailable": [],
+    "src.matrix.contacts.copy.copies.findPersonHint": [],
+    "src.matrix.contacts.copy.copies.findPersonPlaceholder": [],
+    "src.matrix.contacts.copy.copies.findPersonTitle": [],
+    "src.matrix.contacts.copy.copies.loadFailedBody": [],
+    "src.matrix.contacts.copy.copies.loadFailedTitle": [],
+    "src.matrix.contacts.copy.copies.loading": [],
+    "src.matrix.contacts.copy.copies.messageAction": [],
+    "src.matrix.contacts.copy.copies.noteLabel": [],
+    "src.matrix.contacts.copy.copies.notePlaceholder": [],
+    "src.matrix.contacts.copy.copies.openCardAction": [],
+    "src.matrix.contacts.copy.copies.privateHint": [],
+    "src.matrix.contacts.copy.copies.refreshAction": [],
+    "src.matrix.contacts.copy.copies.relationshipHelper": [],
+    "src.matrix.contacts.copy.copies.relationshipLabel": [],
+    "src.matrix.contacts.copy.copies.relationshipPlaceholder": [],
+    "src.matrix.contacts.copy.copies.relationshipPreset.advisor": [],
+    "src.matrix.contacts.copy.copies.relationshipPreset.client": [],
+    "src.matrix.contacts.copy.copies.relationshipPreset.colleague": [],
+    "src.matrix.contacts.copy.copies.relationshipPreset.family": [],
+    "src.matrix.contacts.copy.copies.relationshipPreset.friend": [],
+    "src.matrix.contacts.copy.copies.relationshipPreset.partner": [],
+    "src.matrix.contacts.copy.copies.removeAction": [],
+    "src.matrix.contacts.copy.copies.removeConfirmBody": [],
+    "src.matrix.contacts.copy.copies.removeConfirmTitle": [],
+    "src.matrix.contacts.copy.copies.retryAction": [],
+    "src.matrix.contacts.copy.copies.saveAction": [],
+    "src.matrix.contacts.copy.copies.savedBadge": [],
+    "src.matrix.contacts.copy.copies.searchEmptyBody": [],
+    "src.matrix.contacts.copy.copies.searchEmptyTitle": [],
+    "src.matrix.contacts.copy.copies.searchPlaceholder": [],
+    "src.matrix.contacts.copy.copies.staleBanner": [],
+    "src.matrix.contacts.copy.copies.subjectUnavailableBadge": [],
+    "src.matrix.contacts.copy.copies.subjectUnavailableDetail": [],
+    "src.matrix.contacts.copy.copies.title": [],
     "src.matrix.conversation-copy.copies.accept": [],
     "src.matrix.conversation-copy.copies.cancel": [],
     "src.matrix.conversation-copy.copies.cannotSend": [],
@@ -7256,6 +7687,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -7272,6 +7704,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -7288,6 +7721,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -7304,6 +7738,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -7320,6 +7755,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -7336,6 +7772,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -7352,6 +7789,24 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
+          "deepinfra",
+          "nous"
+        ]
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=openrouter": [
+      {
+        "kind": "choice",
+        "nullable": false,
+        "values": [
+          "local",
+          "openai",
+          "groq",
+          "mistral",
+          "elevenlabs",
+          "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -7368,6 +7823,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
