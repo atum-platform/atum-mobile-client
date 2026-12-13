@@ -213,7 +213,14 @@ final class ScriptedCaptureWorld {
         .init(
             refresh: { [unowned self] in self.state },
             allowMicrophone: { [unowned self] in self.state.microphone = .allowed },
-            allowRouting: { [unowned self] in self.state.routingConsent = true },
+            // Two steps, as live: the check names the provider, the
+            // confirmation of that provider grants (REQ-CAPTURE-DELIVERY-01).
+            allowRouting: { [unowned self] confirming in
+                let shown = CaptureTranscriptionConsentRequest(assistantUserID: Self.raymond, provider: .openrouter)
+                guard confirming == shown else { return shown }
+                self.state.routingConsent = true
+                return nil
+            },
             createRoom: { [unowned self] in self.state.room = .ready },
             cancel: { [unowned self] id in try await self.cancel(id) },
             decide: { [unowned self] id, decision in
@@ -222,7 +229,12 @@ final class ScriptedCaptureWorld {
             },
             setAliases: { [unowned self] userID, aliases in try self.setAliases(userID, aliases) },
             retryNow: { [unowned self] in self.state.waiting = 0 },
-            allowHeldTranscription: { [unowned self] id in self.state.held.removeAll { $0.id == id } },
+            allowHeldTranscription: { [unowned self] id, confirming in
+                let shown = CaptureTranscriptionConsentRequest(assistantUserID: Self.raymond, provider: .openrouter)
+                guard confirming == shown else { return shown }
+                self.state.held.removeAll { $0.id == id }
+                return nil
+            },
             checkHeldRecovery: { id in
                 guard id == Self.roomChangedID else { return .blocked(.notHeld) }
                 let destination = CaptureDestination(assistantUserID: Self.raymond, roomID: "!recovery:atum.test",

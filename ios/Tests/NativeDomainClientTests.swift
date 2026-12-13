@@ -2550,6 +2550,81 @@ import AtumChat
         XCTAssertEqual(Set(bodies[3].keys), ["app_version_id", "route_id"])
     }
 
+    // MARK: App Account and Settings (account-settings plan slice 1)
+
+    /// `disconnectApp` sends `POST /apps/{slug}/disconnect` with exactly `{}`
+    /// and a JSON content type, and decodes the committed state and drain.
+    /// Bodies are hand-built from `matrix-app-links.ts` and
+    /// `matrix-authority.ts` until the real-bytes fixtures land
+    /// (`spec/mobile-native-api/v1.5/fixtures/wire/`).
+    func testDisconnectAppPostsAnEmptyObjectAndDecodesTheAnswer() async throws {
+        NativeDomainProtocol.state.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/matrix/v1/apps/fixture-app/disconnect")
+            return .json(Data(#"{"state":"unlinked","proxyCleanup":"pending"}"#.utf8))
+        }
+        let answer = try await client(TestAuthorization(first: "phone-domain-token")).disconnectApp(slug: "fixture-app")
+        XCTAssertEqual(answer, AppDisconnectAnswer(state: .unlinked, proxyCleanup: .pending))
+        let request = try XCTUnwrap(NativeDomainProtocol.state.requests.first)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertEqual(body(of: request), Data("{}".utf8))
+    }
+
+    /// `revokeAppBotConsent` sends `DELETE /apps/{slug}/bot/consent` with a
+    /// zero-byte body and returns the status the platform reads back; a
+    /// still-accepted answer is returned for the caller to classify.
+    func testRevokeAppBotConsentSendsAnEmptyDelete() async throws {
+        NativeDomainProtocol.state.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/matrix/v1/apps/fixture-app/bot/consent")
+            return .json(Data("""
+            {"profile":"atum.app-bot-status/1","bot":null,
+             "consent":{"state":"revoked","disclosure_version":3,"locale":null,"accepted_at":null},
+             "link":{"state":"linked","ready":true,"available":true},"room_id":null}
+            """.utf8))
+        }
+        let status = try await client(TestAuthorization(first: "phone-domain-token"))
+            .revokeAppBotConsent(slug: "fixture-app")
+        XCTAssertEqual(status.consent.state, .revoked)
+        let request = try XCTUnwrap(NativeDomainProtocol.state.requests.first)
+        XCTAssertEqual(request.httpMethod, "DELETE")
+        XCTAssertEqual(body(of: request) ?? Data(), Data())
+    }
+
+    /// The dialog's binding is checked at dispatch: a gate that says no sends nothing.
+    func testAppManageWritesSendNothingWhenTheDispatchGateRefuses() async throws {
+        NativeDomainProtocol.state.handler = { _ in .json(Data(#"{"state":"unlinked"}"#.utf8)) }
+        let api = client(TestAuthorization(first: "phone-domain-token"))
+        do {
+            _ = try await api.disconnectApp(slug: "fixture-app", dispatchGate: { false })
+            XCTFail("a refused gate must not send")
+        } catch is NativeDispatchBlocked {}
+        do {
+            _ = try await api.revokeAppBotConsent(slug: "fixture-app", dispatchGate: { false })
+            XCTFail("a refused gate must not send")
+        } catch is NativeDispatchBlocked {}
+        XCTAssertTrue(NativeDomainProtocol.state.requests.isEmpty)
+    }
+
+    /// A wrong method on either path is refused client-side, before anything is sent.
+    func testAppManageRoutesRefuseTheWrongMethod() {
+        let empty = Data()
+        let object = NativeDomainClient.disconnectBody
+        let admits = NativeDomainClient.admitsAppManageMethod
+        XCTAssertTrue(admits("disconnect", "POST", object))
+        for (method, body) in [("GET", nil), ("DELETE", empty), ("PUT", object), ("POST", empty),
+                               ("POST", Data(#"{"owner":"x"}"#.utf8))] as [(String, Data?)] {
+            XCTAssertFalse(admits("disconnect", method, body), "\(method) \(String(describing: body))")
+        }
+        XCTAssertTrue(admits("bot/consent", "DELETE", empty))
+        XCTAssertTrue(admits("bot/consent", "POST", Data(#"{"disclosure_version":3,"locale":"vi"}"#.utf8)))
+        for (method, body) in [("GET", nil), ("PUT", object), ("POST", empty), ("DELETE", object)] as [(String, Data?)] {
+            XCTAssertFalse(admits("bot/consent", method, body), "\(method)")
+        }
+        XCTAssertTrue(admits("connection", "GET", nil))
+        XCTAssertFalse(admits("connection", "POST", object))
+        XCTAssertTrue(admits("manifest", "GET", nil), "other routes keep their own rules")
+    }
+
     // MARK: App workspace manifest (AS-11: the side panel's pages)
 
     /// The platform serves the workspace at `/apps/{slug}/manifest` and adds

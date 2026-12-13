@@ -13,8 +13,11 @@ import UniformTypeIdentifiers
 // and the reply or edit chip inside the pill. Who is typing shows as the
 // transcript's typing footer (`TypingRow`), never above the pill. Every
 // chat has one controls row under the field: `+` at the leading edge, then
-// (assistant chats) the provider-backed model chip, the dictation mic, and
-// the send circle when there is something to send. While
+// (assistant chats) the provider-backed model chip, the one microphone (a
+// voice note, only where the room has a voice-note transport), and the send
+// circle. The keyboard's own dictation is the system's, untouched; the
+// separate in-app dictation control is retired (owner, 2026-12-12: "one
+// microphone"). While
 // my assistant works on a turn (review C1) the composer knows it
 // (`AssistantTurnStop`): VoiceOver reads the pill as working, and in a host
 // that can reach the platform's stop route (`AssistantTurnStopActions`) the
@@ -62,7 +65,6 @@ struct ChatComposer: View {
     @Environment(\.appBotPresenter) private var appBotPresenter
     @Environment(\.appBotChatChips) private var appBotChatChips
     @State private var photoSelection = [PhotosPickerItem]()
-    @State private var dictation: ComposerDictation
     /// R17 VN2: the voice-note engine's phase (`VoiceNotePhaseReader`).
     @State private var voicePhase = VoiceNotePresentation.Phase.idle
     /// §3.4's 36 pt circle, grown with Dynamic Type (polish P3, audit issue 9)
@@ -87,23 +89,12 @@ struct ChatComposer: View {
         self.turnStopActions = turnStopActions
         self.placeholder = placeholder
         self.voiceNotes = voiceNotes
-        self._dictation = State(initialValue: ComposerDictation(
-            engine: SpeechDictationEngine(localeIdentifier: design.locale)
-        ))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let refusal = store.mediaComposer.refusal {
                 refusalLine(refusal)
-            } else if let line = dictationRefusalLine {
-                Text(line)
-                    .font(.footnote)
-                    .foregroundStyle(design.color("danger", scheme: scheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 16)
-                    .accessibilityIdentifier(AccessibilityID.composerDictationRefusal)
-                    .transition(.opacity)
             } else if let line = turnLine {
                 // An honest stop state: only what the platform answered.
                 turnNotice(line)
@@ -145,26 +136,15 @@ struct ChatComposer: View {
             focusForWidget()
         }
         .onChange(of: store.editTarget) { _, target in
-            if target != nil {
-                dictation.cancel()
-                focused = true
-            }
+            if target != nil { focused = true }
         }
-        .onDisappear { dictation.cancel() }
         // Slice 2: the chat's drop target takes no media while the ledge is up.
         .onChange(of: voiceNoteLedgeShown, initial: true) { _, shown in
             mediaPresenter?.voiceNoteLedgeShown = shown
         }
         .onDisappear { mediaPresenter?.voiceNoteLedgeShown = false }
-        // The microphone is for the foreground only (Control Center, a call
-        // banner and the app switcher all leave `.active`).
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { dictation.cancel() }
-            else { focusForWidget() }
-        }
-        .onChange(of: dictation.refusal) { _, refusal in
-            guard let refusal else { return }
-            AccessibilityNotification.Announcement(ComposerDictationCopy.refusal(design, refusal)).post()
+            if phase == .active { focusForWidget() }
         }
         .background {
             // The phase reader must survive the switch from the pill to the ledge.
@@ -223,7 +203,6 @@ struct ChatComposer: View {
                                          isEditing: store.editTarget != nil,
                                          isReplying: store.replyTarget != nil,
                                          showsTurnStop: showsStopButton,
-                                         dictationActive: dictation.isActive,
                                          sending: store.hasSendInFlight)
     }
 
@@ -236,10 +215,9 @@ struct ChatComposer: View {
         return AppBotChatChipsPolicy.StripFacts(
             verifiedOneToOneAppBot: store.chatChipsBotUserID == chips.botUserID,
             roomIsEncrypted: store.roomIsEncrypted,
-            composerReady: store.mediaComposer.refusal == nil && dictationRefusalLine == nil
-                && !(mediaPresenter?.covers ?? false),
+            composerReady: store.mediaComposer.refusal == nil && !(mediaPresenter?.covers ?? false),
             replyOrEditActive: store.replyTarget != nil || store.editTarget != nil,
-            voiceActive: dictation.isActive || voiceNoteLedgeShown,
+            voiceActive: voiceNoteLedgeShown,
             draftIsEmpty: store.draftIsEmpty,
             hasAttachments: !store.mediaComposer.items.isEmpty,
             cachedRoomEligible: AppBotChatChipsPolicy.rendersCached(
@@ -306,10 +284,11 @@ struct ChatComposer: View {
                         presented: $modelPickerPresented
                     )
                 }
-                if showsMicButton { micButton }
                 // Desktop #190: the round ink button is always Send,
                 // disabled with nothing to send; Stop takes its place
-                // during a live turn. The mic is the quiet icon beside it.
+                // during a live turn. The one mic (a voice note) is the
+                // quiet icon beside it, only where a voice-note transport
+                // exists: no mic is drawn that could not send.
                 if showsStopButton {
                     stopButton
                 } else {
@@ -330,8 +309,8 @@ struct ChatComposer: View {
         .padding(.horizontal, design.kit.space(.s1))
         .padding(.vertical, design.kit.space(.s1))
         .modifier(LiveGlass(design: design, radius: pillRadius))
-        // Polish P3 (audit issue 2): send, Stop, "Stopping…", the mic's
-        // listening state, the reply and edit chips and the field shrinking
+        // Polish P3 (audit issue 2): send, Stop, "Stopping…", the voice-note
+        // mic coming and going, the reply and edit chips and the field shrinking
         // back to one line after a send all move with `Motion.quick` instead
         // of swapping between frames. Outside the glass (fix round 2), so the
         // glass shape resizes in the same animation as what it holds and
@@ -355,21 +334,19 @@ struct ChatComposer: View {
         var editing: Bool
         var send: Bool
         var stop: AssistantTurnStop.Control
-        var recording: Bool
         var attachments: Int
         var voiceNote: Bool
     }
 
     private func pillState(voiceStart: Bool) -> PillState {
         PillState(reply: store.replyTarget, editing: store.editTarget != nil, send: canSend,
-                  stop: stopControl, recording: dictation.isRecording,
+                  stop: stopControl,
                   attachments: store.mediaComposer.items.count, voiceNote: voiceStart)
     }
 
     /// What the lines above the pill show; a change animates (`Motion.quick`).
     private struct LineState: Equatable {
         var refusal: MediaAttachmentRefusal?
-        var dictation: String?
         var turn: String?
         var mentions: Bool
     }
@@ -378,7 +355,7 @@ struct ChatComposer: View {
     /// `mentionQuery`, never the draft, so typing outside an `@word` does not
     /// re-render the composer; with no query nothing is computed.
     private var lineState: LineState {
-        LineState(refusal: store.mediaComposer.refusal, dictation: dictationRefusalLine, turn: turnLine,
+        LineState(refusal: store.mediaComposer.refusal, turn: turnLine,
                   mentions: store.mentionQuery != nil
                       && (!store.mentionSuggestions.isEmpty || store.offersRoomMention))
     }
@@ -566,8 +543,6 @@ struct ChatComposer: View {
     /// nothing is disabled and the field keeps focus, so the keyboard stays.
     private func send() {
         guard canSend else { return }
-        // Words still being recognised must not land in the next draft.
-        dictation.cancel()
         store.send()
         haptics.sent()
     }
@@ -575,13 +550,6 @@ struct ChatComposer: View {
     private var showsAddButton: Bool {
         ComposerRules.showsAddButton(isEditing: store.editTarget != nil)
     }
-
-    private var showsMicButton: Bool { ComposerRules.showsMicButton(isEditing: store.editTarget != nil) }
-
-    private var dictationRefusalLine: String? {
-        dictation.refusal.map { ComposerDictationCopy.refusal(design, $0) }
-    }
-
 
     /// Reads the store's `draftHasText` (`ComposerRules.canSend` of the
     /// draft), so only an empty ↔ text flip re-renders the pill.
@@ -656,35 +624,6 @@ struct ChatComposer: View {
             }
         }
         return [setup] + routes
-    }
-
-    /// Dictation: tap to listen, tap again to stop. The recognised words are
-    /// appended to the draft; nothing is sent.
-    private var micButton: some View {
-        let recording = dictation.isRecording
-        return Button {
-            VoiceNotePlaybackCoordinator.shared.stopAll()
-            dictation.clearRefusal()
-            dictation.toggle(draft: { store.draft }, setDraft: { store.draft = $0 })
-        } label: {
-            Image(design.symbol("Mic"))
-                // title3 (20 pt at the default size) stands in for the old 19.
-                .font(.title3.weight(.light))
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                // A quiet secondary icon at rest (desktop's ghost dictation
-                // button beside Send); ink-filled while listening.
-                .foregroundStyle(recording ? design.color("ground", scheme: scheme)
-                                           : design.color("soft", scheme: scheme))
-                .frame(width: circle, height: circle)
-                .background(Circle().fill(recording ? design.color("ink", scheme: scheme) : .clear))
-                .contentShape(Rectangle().inset(by: -(target - circle) / 2))
-        }
-        .buttonStyle(.plain)
-        .disabled(dictation.state == .requesting || dictation.state == .finishing)
-        .accessibilityLabel(ComposerDictationCopy.micLabel(design, recording: recording))
-        .accessibilityValue(ComposerDictationCopy.micValue(design, recording: recording))
-        .accessibilityAddTraits(recording ? .isSelected : [])
-        .accessibilityIdentifier(AccessibilityID.composerMic)
     }
 
     private func refusalLine(_ refusal: MediaAttachmentRefusal) -> some View {
@@ -892,6 +831,9 @@ private struct ComposerModelChoiceButton: View {
         // small chevron, in a 44 pt control with a 12 pt corner.
         let summary = held ? nil : PhoneModelPickerCatalog.chipSummary(
             PhoneModelPickerProjection.chipEffort(shown, offer: effectiveOffer))
+        // T3's short name beside the mark ("Sonnet 5.5"); the full name stays
+        // the label VoiceOver reads.
+        let visibleName = shown.map { PhoneModelPickerCatalog.chipName($0, marked: warning == nil) }
         HStack(spacing: design.kit.space(.s2)) {
             if let warning { warningGlyph(warning) }
             Button {
@@ -913,8 +855,8 @@ private struct ComposerModelChoiceButton: View {
                     }
                     if held {
                         startupBar
-                    } else if let shown {
-                        Text(verbatim: shown.name)
+                    } else if let visibleName {
+                        Text(verbatim: visibleName)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(atum.color(.ink, scheme: scheme))
                             .lineLimit(1)
@@ -964,6 +906,9 @@ private struct ComposerModelChoiceButton: View {
         }
         .onChange(of: label, initial: true) { _, now in
             UITestProbe.append("chip.label \(now)", to: "model-chip.txt")
+        }
+        .onChange(of: visibleName, initial: true) { _, now in
+            if let now { UITestProbe.append("chip.name \(now)", to: "model-chip.txt") }
         }
         #endif
         .task(id: workHoldKey) {

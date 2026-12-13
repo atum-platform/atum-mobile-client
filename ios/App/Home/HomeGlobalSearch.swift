@@ -47,6 +47,10 @@ enum HomeSearchRoute {
         guard !Task.isCancelled, navigation == router.navigationGeneration, isCurrent(),
               await confirm(),
               !Task.isCancelled, navigation == router.navigationGeneration, isCurrent(),
+              // RD-5 (Sol R1 P1 #3): with space switching the route moves the
+              // scope to the result's company, which must be a confirmed
+              // membership; an unconfirmed one activates nothing.
+              !router.spaceSwitchEnabled || workspace.confirmedCompanyIDs.contains(result.companyID),
               workspace.activateCompany(result.companyID, owning: result.roomID) else { return false }
         return await route(result.roomID, result.companyID)
     }

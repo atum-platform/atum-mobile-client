@@ -90,3 +90,97 @@ public struct RootAccessoryItem: Identifiable, Equatable, Sendable {
 public protocol RootAccessoryProvider {
     func accessoryItem(now: Date) -> RootAccessoryItem?
 }
+
+/// Measured byte progress for a single upload attempt of a recording
+/// (redesign plan A7, RD-4).
+///
+/// Keyed by `(recordingID, attemptID)` so a fraction from a stale, finished,
+/// or mismatched attempt can never be shown for another transfer.
+public struct UploadTransferProgress: Equatable, Sendable {
+    public let recordingID: UUID
+    public let attemptID: UUID
+    public let bytesSent: Int64
+    public let totalBytes: Int64
+    public let isFinished: Bool
+
+    public init(recordingID: UUID, attemptID: UUID, bytesSent: Int64, totalBytes: Int64,
+                isFinished: Bool = false) {
+        self.recordingID = recordingID
+        self.attemptID = attemptID
+        self.bytesSent = bytesSent
+        self.totalBytes = totalBytes
+        self.isFinished = isFinished
+    }
+
+    /// Validated progress fraction clamped to `0...1` for a live attempt with
+    /// a known positive byte total; `nil` when `totalBytes <= 0`, `bytesSent < 0`,
+    /// or the attempt is finished.
+    public var fraction: Double? {
+        guard !isFinished, totalBytes > 0, bytesSent >= 0 else { return nil }
+        let raw = Double(bytesSent) / Double(totalBytes)
+        guard raw.isFinite else { return nil }
+        return min(max(raw, 0), 1)
+    }
+
+    /// Validated fraction only when this progress matches the currently live
+    /// `(recordingID, attemptID)` pair; `nil` for any stale, finished, or
+    /// mismatched attempt (Decision A7).
+    public func fraction(forActiveRecordingID activeRecordingID: UUID?,
+                         activeAttemptID: UUID?) -> Double? {
+        guard let activeRecordingID, let activeAttemptID,
+              recordingID == activeRecordingID, attemptID == activeAttemptID else { return nil }
+        return fraction
+    }
+
+    /// Returns a finished copy whose `fraction` is `nil`.
+    public func finished() -> UploadTransferProgress {
+        UploadTransferProgress(recordingID: recordingID, attemptID: attemptID,
+                               bytesSent: bytesSent, totalBytes: totalBytes, isFinished: true)
+    }
+}
+
+/// Tracks the single live upload attempt and its latest validated progress
+/// (redesign plan A7, RD-4). Rejects updates for any stale, finished, or
+/// mismatched `(recordingID, attemptID)` and clears cleanly on finish/reset.
+public struct UploadTransferTracker: Equatable, Sendable {
+    public private(set) var activeRecordingID: UUID?
+    public private(set) var activeAttemptID: UUID?
+    public private(set) var activeAttemptNumber: Int?
+    public private(set) var latestProgress: UploadTransferProgress?
+
+    public init() {}
+
+    @discardableResult
+    public mutating func begin(recordingID: UUID, attemptNumber: Int, attemptID: UUID = UUID()) -> UUID {
+        activeRecordingID = recordingID
+        activeAttemptID = attemptID
+        activeAttemptNumber = attemptNumber
+        latestProgress = nil
+        return attemptID
+    }
+
+    @discardableResult
+    public mutating func record(_ progress: UploadTransferProgress) -> Bool {
+        guard progress.fraction(forActiveRecordingID: activeRecordingID, activeAttemptID: activeAttemptID) != nil else {
+            return false
+        }
+        latestProgress = progress
+        return true
+    }
+
+    public mutating func finish(attemptID: UUID) {
+        guard activeAttemptID == attemptID else { return }
+        reset()
+    }
+
+    public mutating func reset() {
+        activeRecordingID = nil
+        activeAttemptID = nil
+        activeAttemptNumber = nil
+        latestProgress = nil
+    }
+
+    public var fraction: Double? {
+        latestProgress?.fraction(forActiveRecordingID: activeRecordingID, activeAttemptID: activeAttemptID)
+    }
+}

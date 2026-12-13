@@ -170,6 +170,56 @@ final class VoiceNoteEngineTests: XCTestCase {
         XCTAssertEqual(attempts, [nil, nil, .groq, .openai])
     }
 
+    /// REQ-CAPTURE-DELIVERY-01: the composer's voice note to an assistant
+    /// advertising `openrouter`, over the real consent decision. The older
+    /// local grant does not cover it; only "OK" on OpenRouter writes its grant;
+    /// an unfamiliar provider stays unavailable with the draft kept.
+    func testComposerVoiceNoteAsksForOpenRouterAndNeverReusesAnotherProvidersGrant() async throws {
+        let assistant = "@raymond:test"
+        var providerRaw: String? = "openrouter"
+        var grants = [try VoiceNoteTranscription.accountDataType(assistantID: assistant, provider: .local):
+                        VoiceNoteTranscription.grantJSON]
+        var writes: [String] = []
+        var sent = 0
+        let recorder = TestRecorder()
+        recorder.file = try makeCapture()
+        let engine = VoiceNoteEngine(recorder: recorder) { _, confirmed in
+            let decision = try await VoiceNoteTranscription.decide(
+                assistantID: assistant, currentProvider: providerRaw.flatMap(VoiceNoteProvider.init(rawValue:)),
+                confirmed: confirmed, read: { grants[$0] },
+                writeGrant: { writes.append($0); grants[$0] = VoiceNoteTranscription.grantJSON })
+            switch decision {
+            case .allowed:
+                sent += 1
+                return .sent
+            case let .required(provider): return .transcriptionRequired(provider)
+            case .unavailable: return .transcriptionUnavailable
+            }
+        }
+        await engine.start()
+        await engine.stop()
+        await engine.send()
+        guard case .review(_, consent: .openrouter) = engine.state else { return XCTFail("\(engine.state)") }
+        XCTAssertEqual(writes, [])
+        await engine.send(confirming: .local)
+        guard case .review(_, consent: .openrouter) = engine.state else { return XCTFail("\(engine.state)") }
+        XCTAssertEqual(writes, [])
+        XCTAssertEqual(sent, 0)
+        await engine.send(confirming: .openrouter)
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(writes, [try VoiceNoteTranscription.accountDataType(assistantID: assistant, provider: .openrouter)])
+
+        // A later note to an unfamiliar provider keeps its draft and grants nothing.
+        providerRaw = "future-asr"
+        recorder.file = try makeCapture()
+        await engine.start()
+        await engine.stop()
+        await engine.send()
+        guard case .error(.transcriptionUnavailable, draft: _?) = engine.state else { return XCTFail("\(engine.state)") }
+        XCTAssertEqual(writes.count, 1)
+        XCTAssertEqual(sent, 1)
+    }
+
     func testConcurrentSendAttemptsAndCancelCannotDuplicateTheActiveSend() async throws {
         let recorder = TestRecorder()
         recorder.file = try makeCapture()

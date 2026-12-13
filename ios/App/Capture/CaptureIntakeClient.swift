@@ -251,13 +251,16 @@ final class CaptureIntakeClient {
         !value.isEmpty && value.utf8.count <= 16_384 && value.utf8.allSatisfy { (33...126).contains($0) }
     }
 
-    static func perform(_ request: URLRequest, resourceTimeout: TimeInterval = 15) async throws -> (Data, Int) {
+    static func perform(_ request: URLRequest,
+                        resourceTimeout: TimeInterval = 15,
+                        onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> (Data, Int) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.timeoutIntervalForResource = resourceTimeout
-        let session = URLSession(configuration: configuration, delegate: CaptureNoRedirect(), delegateQueue: nil)
+        let delegate = CaptureNoRedirect(onProgress: onProgress)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw NativeDomainClientFailure.invalidResponse }
@@ -273,9 +276,20 @@ final class CaptureIntakeClient {
     }
 }
 
-final class CaptureNoRedirect: NSObject, URLSessionTaskDelegate {
+final class CaptureNoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let onProgress: (@Sendable (Int64, Int64) -> Void)?
+
+    init(onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) {
+        self.onProgress = onProgress
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        onProgress?(totalBytesSent, totalBytesExpectedToSend)
     }
 }

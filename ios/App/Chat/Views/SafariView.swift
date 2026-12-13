@@ -152,6 +152,10 @@ struct AppContentLaunch: Sendable {
     /// visible container only while this is unchanged; it is re-read when
     /// each mint completes.
     var authority: @MainActor () -> AppContentContainerAuthority? = { nil }
+    /// Account-settings slice 1 (review R1 P1-5): the app's pages were closed
+    /// on this phone by a Disconnect or Withdraw. The sheet then closes itself
+    /// rather than showing a Retry that can only fail.
+    var withdrawn: @MainActor () -> Bool = { false }
     /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: a Bot API route button's `start_param`,
     /// carried as `#atum_start_param=…` on `routeID`'s launches (first and
     /// Retry) only, never onto a `⋯` switch (`AppContentStartParamScope`).
@@ -996,7 +1000,16 @@ struct AppContentBrowser: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-        .task { session.start() }
+        .task {
+            // Pages closed before the sheet could start: nothing mints.
+            if session.launch?.withdrawn() == true { dismissSheet() } else { session.start() }
+        }
+        // Account-settings slice 1 (review R1 P1-5): a Disconnect or Withdraw
+        // closed the app's pages. The mint and container are torn down and
+        // the sheet closes through its own closure; no Retry is offered.
+        .onChange(of: session.launch?.withdrawn() ?? false) { _, withdrawn in
+            if withdrawn { dismissSheet() }
+        }
         // A4-S2I: account hand-off, sign-out, generation, app or binding
         // change hides and destroys the container at once.
         .onChange(of: session.launch?.authority()) { _, authority in

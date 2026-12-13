@@ -142,31 +142,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atum uses the microphone to turn your speech into text and to record voice notes."
+            "value": "Atum uses your microphone to record voice notes and capture voice audio."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atum は、音声をテキストに変換したり、ボイスメッセージを録音したりするためにマイクを使用します。"
+            "value": "Atumは、ボイスメモの録音と音声の収録にマイクを使用します。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atum dùng micrô để chuyển giọng nói của bạn thành chữ và để ghi âm tin nhắn thoại."
+            "value": "Atum sử dụng micro của bạn để ghi lại ghi chú thoại và thu âm giọng nói."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atum 会使用麦克风将你的语音转换为文字，并录制语音消息。"
+            "value": "Atum 使用您的麦克风录制语音笔记和收录语音音频。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atum 會使用麥克風將你的語音轉換為文字，並錄製語音訊息。"
+            "value": "Atum 使用您的麥克風錄製語音筆記與收錄語音音訊。"
           }
         }
       }
@@ -235,40 +235,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "僅當你在這台 iPhone 上提問時，Atum 才允許助理查看、新增和完成提醒事項。"
-          }
-        }
-      }
-    },
-    "NSSpeechRecognitionUsageDescription": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atum uses speech recognition to turn what you say into text in the message box."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atum は、話した内容をメッセージ欄のテキストに変換するために音声認識を使用します。"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atum dùng nhận dạng giọng nói để chuyển lời bạn nói thành chữ trong khung soạn tin."
-          }
-        },
-        "zh": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atum 会使用语音识别将你说的话转换为消息框中的文字。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atum 會使用語音辨識將你說的話轉換為訊息框中的文字。"
           }
         }
       }

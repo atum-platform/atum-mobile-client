@@ -151,6 +151,8 @@ private struct DriveDirectoryView: View {
     let reauthenticate: (@MainActor () async -> Bool)?
 
     @Environment(\.atum) private var atum
+    /// RD-5: the person's face leads the root header while space switching is on.
+    @Environment(\.spaceSwitch) private var spaceSwitch
     private var kit: AtumKit { design.kit }
     private var visual: AtumVisualSystem { AtumVisualSystem(design: design) }
     @Environment(\.colorScheme) private var scheme
@@ -412,6 +414,10 @@ private struct DriveDirectoryView: View {
     private var header: some View {
         PhoneRootHeader(design: design, query: $query, prompt: copy.search, label: copy.search,
                         identifier: "drive.search") {
+            if let spaceSwitch {
+                SpaceSwitchPersonFace(design: design, context: spaceSwitch, identifier: "drive.account")
+            }
+        } trailing: {
             headerMenu(inBar: false)
             newButton(inBar: false)
         }
@@ -460,7 +466,9 @@ private struct DriveDirectoryView: View {
             Section {
                 Button { router.presentSettings(entrance: .drive) } label: {
                     Label {
-                        Text(design.text("desktop.atum.settings.title"))
+                        // RD-1b: the screen's Preferences (locked copy), the
+                        // gear's "Settings" staying global.
+                        Text(RedesignCopy.text(.screenPreferences, design: design))
                     } icon: {
                         // RD-1 (owner, 12 Dec 2026): a screen's own settings
                         // wear the sliders; the gear is global Settings only.

@@ -23,12 +23,13 @@ class InfoPlistLocalizationTests(unittest.TestCase):
             {"en", "vi", "ja", "zh", "zh-Hant"},
         )
 
-    def test_dictation_permission_strings_are_projected_once_exported(self):
+    def test_retired_speech_permission_is_ignored_even_in_older_exports(self):
         source = {
             "sourceLanguage": "vi",
             "strings": {
                 MODULE.COPY_KEY: {"localizations": {}},
-                MODULE.PENDING_COPY_KEYS["NSMicrophoneUsageDescription"]: {"localizations": {"vi": {}}},
+                "src.matrix.mobile-copy.mobilePhoneCopy.speechRecognitionUsage": {"localizations": {}},
+                MODULE.MICROPHONE_COPY_KEY: {"localizations": {"vi": {}}},
             },
         }
         projected = MODULE.projected_catalog(source)
@@ -41,11 +42,9 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         )
 
     def test_microphone_prompt_covers_voice_notes_in_every_locale(self):
-        # Wave 4r (desktop c0db677f): the one mic prompt names dictation and
-        # voice notes; the plist's base (vi) text is the export's vi value.
         generated = json.loads(MODULE.OUTPUT.read_text())
         source = json.loads(MODULE.SOURCE.read_text())
-        key = MODULE.PENDING_COPY_KEYS["NSMicrophoneUsageDescription"]
+        key = MODULE.MICROPHONE_COPY_KEY
         self.assertEqual(generated["strings"]["NSMicrophoneUsageDescription"], source["strings"][key])
         values = {locale: unit["stringUnit"]["value"]
                   for locale, unit in generated["strings"]["NSMicrophoneUsageDescription"]["localizations"].items()}
@@ -54,6 +53,13 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         plist = (ROOT / "ios/App/Info.plist").read_text()
         self.assertIn(f"<key>NSMicrophoneUsageDescription</key>\n\t<string>{values['vi']}</string>", plist)
         self.assertIn(f"NSMicrophoneUsageDescription: {values['vi']}", (ROOT / "ios/project.yml").read_text())
+
+    def test_recording_only_permissions(self):
+        for path in ("ios/App/Info.plist", "ios/project.yml"):
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                self.assertIn("NSMicrophoneUsageDescription", text)
+                self.assertNotIn("NSSpeechRecognitionUsageDescription", text)
 
     def test_apple_sources_purpose_strings_are_the_locked_c0_copy(self):
         # REQ-APPLE-INTEGRATIONS-01 Wave 3: Neon's C0 section A, five locales,
@@ -66,7 +72,7 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         self.assertEqual(set(MODULE.APPLE_PENDING), {"NSCalendarsFullAccessUsageDescription",
                                                      "NSRemindersFullAccessUsageDescription",
                                                      "NSContactsUsageDescription"})
-        self.assertEqual(len(generated["strings"]), 8)
+        self.assertEqual(len(generated["strings"]), 7)
         for plist_key, (copy_key, pending) in MODULE.APPLE_PENDING.items():
             self.assertTrue(copy_key.startswith("src.matrix.mobile-copy.mobilePhoneCopy."))
             values = {locale: unit["stringUnit"]["value"]
@@ -77,11 +83,6 @@ class InfoPlistLocalizationTests(unittest.TestCase):
             self.assertIn(f"{plist_key}: {values['vi']}", project)
             for value in values.values():
                 self.assertIn(f'"{value}"', swift)
-
-    def test_info_plist_declares_dictation_permissions(self):
-        plist = (ROOT / "ios/App/Info.plist").read_text()
-        for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"):
-            self.assertIn(f"<key>{key}</key>", plist)
 
     def test_camera_prompt_is_the_locked_drive_scan_copy_in_every_locale(self):
         # RD-9: Scan document needs the camera. Five locales in the catalog,
@@ -101,7 +102,6 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         plist = (ROOT / "ios/App/Info.plist").read_text()
         self.assertIn(f"<key>NSCameraUsageDescription</key>\n\t<string>{values['vi']}</string>", plist)
         self.assertIn(f"NSCameraUsageDescription: {values['vi']}", (ROOT / "ios/project.yml").read_text())
-
 
 if __name__ == "__main__":
     unittest.main()

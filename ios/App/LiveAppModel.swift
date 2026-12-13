@@ -105,10 +105,29 @@ final class LiveAppModel {
     @ObservationIgnored private var cachedPrimaryCaptureDestination: (owner: CaptureQueue.Owner, destination: CaptureDestination)?
     @ObservationIgnored private var captureWork: Task<Bool, Never>?
     @ObservationIgnored private var captureWorkRequested = false
+    /// Pairs each owner "Try now" with the one pass that served it.
     @ObservationIgnored private var captureWake: Task<Void, Never>?
     @ObservationIgnored private let captureNotificationStop = CaptureNotificationStop()
     private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
     private(set) var selectedCaptureAssistantUserID: String?
+    /// RD-4 (A7): live active upload attempt and byte measurement mirrored from
+    /// `CaptureDelivery`, cleared immediately on completion, error, cancel, or reset.
+    private(set) var liveCaptureUploadAttempt: CaptureUploadAttempt?
+    private(set) var liveCaptureUploadMeasurement: CaptureUploadMeasurement?
+    /// Authoritative shell space scope provider registered when `RootShell`
+    /// binds its `Router` (defaults to `widgetRouter.spaceScope`).
+    @ObservationIgnored private var spaceScopeProvider: (@MainActor () -> SpaceScope)?
+
+    /// Registers the shell router's live `spaceScope` reader so `RootShell`
+    /// and `LiveAppModel` share one authoritative space scope (A10, RD-5).
+    func bindSpaceScopeProvider(_ provider: @escaping @MainActor () -> SpaceScope) {
+        spaceScopeProvider = provider
+    }
+
+    /// RD-5 / Decision A10: authoritative live shell space scope.
+    var activeSpaceScope: SpaceScope {
+        spaceScopeProvider?() ?? widgetRouter.spaceScope
+    }
     private(set) var aiConsentPromptRequested = false
     private var captureAccessFenced = false
     private var captureStateRevision: UInt64 = 0
@@ -297,6 +316,12 @@ final class LiveAppModel {
     @ObservationIgnored private var roomLookWrites = [String: UUID]()
     @ObservationIgnored private let lookAssets = LookAssetStore()
     @ObservationIgnored private var appCatalogRefresh = AppCatalogRefresh()
+    /// Bumped each time a catalog read is published, so an app panel's
+    /// post-mutation refresh knows a catalog begun after its action landed.
+    @ObservationIgnored private var appCatalogPublishSerial: UInt64 = 0
+    /// Account-settings slice 1: the account's Disconnect/Withdraw facts and
+    /// the per-app page closure (observable: `appContentAuthority` reads it).
+    @ObservationIgnored private let appManageMemory = AppManageMemory()
     private struct AppOnboardingAttempt {
         let id: UUID
         let app: AppDescriptor
@@ -382,6 +407,9 @@ final class LiveAppModel {
             let nextAccountID = context?.runtime.ticket.session.userID
             let accountChanged = previousAccountID != nextAccountID
             if accountChanged {
+                if widgetRouter.spaceScope.isCompany {
+                    widgetRouter.selectSpace(.personal)
+                }
                 productRoomsMemo.reset()
                 if let previousAccountID, let nextAccountID, previousAccountID != nextAccountID {
                     ModelNameMemory.clear(accountID: previousAccountID)
@@ -5248,9 +5276,10 @@ final class LiveAppModel {
                       let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else {
                     return .unavailable(retry: false)
                 }
-                return AppPanelPagesPolicy.state(app: app,
-                                                 workspace: self.appWorkspaceReads.workspace(for: app),
-                                                 readFailed: failed)
+                let state = AppPanelPagesPolicy.state(app: app,
+                                                      workspace: self.appWorkspaceReads.workspace(for: app),
+                                                      readFailed: failed)
+                return self.appManagePending(app) ? AppManagePolicy.closingPages(state) : state
             },
             refresh: { [weak self] in await self?.refreshAppWorkspace(slug: slug) ?? false },
             launch: { [weak self] routeID in
@@ -5259,13 +5288,19 @@ final class LiveAppModel {
             },
             defaultPage: { [weak self] failed in
                 guard let self,
-                      let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else { return nil }
+                      let app = self.appsRead.value?.apps.first(where: { $0.app == slug }),
+                      !self.appManagePending(app) else { return nil }
                 return AppPanelPagesPolicy.defaultPage(app: app,
                                                        workspace: self.appWorkspaceReads.workspace(for: app),
                                                        readFailed: failed)
             },
             authority: { [weak self] in
                 self?.appContentAuthority(slug: slug)
+            },
+            withdrawn: { [weak self] in
+                guard let self,
+                      let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else { return false }
+                return self.appManagePending(app)
             }
         )
     }
@@ -5281,12 +5316,86 @@ final class LiveAppModel {
               let app = appsRead.value?.apps.first(where: { $0.app == slug }),
               AppPanelPagesPolicy.isReady(app),
               app.bot?.consent == .accepted,
-              app.link.state == .linked else { return nil }
+              app.link.state == .linked,
+              !appManagePending(app) else { return nil }
         return AppContentContainerAuthority(
             accountKey: accountKey,
             accountGeneration: appAccountGeneration,
             appID: app.appID.rawValue,
             bindingKey: app.appVersionID.rawValue + "|" + app.link.state.rawValue + "|" + app.availability.rawValue
+        )
+    }
+
+    /// Account-settings slice 1: the app's pages stay closed on this phone
+    /// while a Disconnect or Withdraw may have reached the platform and no
+    /// fresh catalog and status read has settled it.
+    private func appManagePending(_ app: AppDescriptor) -> Bool {
+        guard let accountKey = appAccountInstallationID?.uuidString else { return false }
+        return appManageMemory.isWithdrawalPending(
+            AppManageBinding(accountGeneration: appAccountGeneration, accountKey: accountKey,
+                             appID: app.appID.rawValue, appVersionID: app.appVersionID.rawValue, roomID: nil))
+    }
+
+    /// The standard Account and Settings sections of an app chat's panel
+    /// (account-settings plan slice 1): live reads of the Atum connection and
+    /// the chat permission, Disconnect and Withdraw. Nothing here names an app;
+    /// the binding is the account generation and installation, the app, its
+    /// version and this room.
+    func appManageActions(roomID: String) -> AppManagePort? {
+        guard let descriptor = appDescriptor(roomID: roomID) else { return nil }
+        let slug = descriptor.app
+        let appID = descriptor.appID
+        let live: @MainActor () -> AppDescriptor? = { [weak self] in
+            guard let self, let app = self.appsRead.value?.apps.first(where: { $0.app == slug }),
+                  app.appID == appID else { return nil }
+            return app
+        }
+        return AppManagePort(
+            facts: { live().map(AppManageFacts.init(app:)) },
+            binding: { [weak self] in
+                guard let self, case .signedIn = self.stage, self.domainClient != nil,
+                      let accountKey = self.appAccountInstallationID?.uuidString,
+                      let app = live(), self.appDescriptor(roomID: roomID)?.appID == appID else { return nil }
+                return AppManageBinding(accountGeneration: self.appAccountGeneration, accountKey: accountKey,
+                                        appID: appID.rawValue, appVersionID: app.appVersionID.rawValue,
+                                        roomID: roomID)
+            },
+            // The chat open now: a confirmation from a room the person left is
+            // dropped even while that room still maps to the app (review R1 P1-2).
+            activeRoomID: { [weak self] in self?.conversation?.roomID },
+            readConnection: { [weak self] in
+                guard let client = self?.domainClient else { return nil }
+                return try? await client.appConnection(slug: slug).connection
+            },
+            readStatus: { [weak self] in
+                guard let client = self?.domainClient else { return nil }
+                return try? await client.appBotStatus(slug: slug)
+            },
+            disconnect: { [weak self] gate in
+                guard let client = self?.domainClient else { return .failed }
+                do { return .answered(try await client.disconnectApp(slug: slug, dispatchGate: gate)) }
+                catch { return .failed }
+            },
+            withdraw: { [weak self] gate in
+                guard let client = self?.domainClient else { return .failed }
+                do { return .answered(try await client.revokeAppBotConsent(slug: slug, dispatchGate: gate)) }
+                catch { return .failed }
+            },
+            closeLocalAuthority: { [weak self] _ in
+                // The page closure itself is the memory's mark (read by
+                // `appContentAuthority`); a Connect attempt for this app stops.
+                guard let self, self.appOnboardingAttempt?.slug == slug else { return }
+                self.cancelAppOnboarding()
+            },
+            refreshCatalog: { [weak self] in
+                guard let self else { return false }
+                let serial = self.appCatalogPublishSerial
+                let generation = self.appAccountGeneration
+                // A new catalog revision: a read begun before the action can no longer publish.
+                await self.refreshDomainReads()
+                return self.appAccountGeneration == generation && self.appCatalogPublishSerial != serial
+            },
+            memory: appManageMemory
         )
     }
 
@@ -5341,6 +5450,7 @@ final class LiveAppModel {
               let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
               descriptor.appID == appID,
               AppPanelPagesPolicy.isReady(descriptor),
+              !appManagePending(descriptor),
               let workspace = appWorkspaceReads.workspace(for: descriptor),
               let route = workspace.routes.first(where: { $0.id == routeID }),
               !menuOnly || route.placements.contains(.menu),
@@ -5368,6 +5478,9 @@ final class LiveAppModel {
                   let liveRoute = liveWorkspace.routes.first(where: { $0.id == routeID }),
                   !menuOnly || liveRoute.placements.contains(.menu),
                   AppPanelPagesPolicy.opens(liveRoute, workspace: liveWorkspace, app: liveDescriptor),
+                  // A launch still minting when Disconnect or Withdraw left
+                  // the phone never opens (account-settings plan §4.2 step 2).
+                  !appManagePending(liveDescriptor),
                   appContentAuthority(slug: slug) == requestedAuthority else { return nil }
             return response.launchURL
         } catch {
@@ -8953,6 +9066,7 @@ final class LiveAppModel {
         appContentPage = nil
         appOnboardingReadyRoomID = nil
         appAccountGeneration &+= 1
+        appManageMemory.reset()
         appBotChatChips.beginAccount(appAccountGeneration, accountKey: nextInstallationID?.uuidString)
         appAccountInstallationID = nextInstallationID
         lookGalleryTask?.cancel()
@@ -10520,6 +10634,7 @@ final class LiveAppModel {
             switch appsResult {
             case .success(let catalog):
                 appsRead.receive(catalog)
+                appCatalogPublishSerial &+= 1
                 appWorkspaceReads.updateCatalog(catalog)
                 try? providerRoomStarts.reconcile(account: current.installation.id, catalog: catalog)
                 refreshFulfilledProviderNotices(catalog: catalog, client: domainClient, catalogRevision: catalogRevision)
@@ -10987,7 +11102,63 @@ final class LiveAppModel {
         return destinations.first
     }
 
-    func selectCaptureDestination(_ assistantUserID: String) {
+    /// Decision A10: evaluates voice capture eligibility for `entryPoint`
+    /// under `scope` (defaulting to the live shared `activeSpaceScope`).
+    func capturePolicyDecision(
+        for entryPoint: SpaceCapturePolicy.EntryPoint,
+        in scope: SpaceScope? = nil
+    ) -> SpaceCapturePolicy.Decision {
+        SpaceCapturePolicy.evaluate(scope: scope ?? activeSpaceScope, entryPoint: entryPoint)
+    }
+
+    private var hasActiveSystemCapture: Bool {
+        captureController?.activeCapture != nil && captureController?.lastCaptureSource != .inApp
+    }
+
+    /// Space-scoped capture destinations for the capture overlay (Decision A10).
+    /// Inside `.company(_)`, refuses immediately BEFORE consulting
+    /// `captureDestinations` or its cached personal fallback (unless an active
+    /// system-initiated personal capture is currently running).
+    func captureDestinations(in scope: SpaceScope) -> [CaptureDestination] {
+        guard hasActiveSystemCapture
+                || SpaceCapturePolicy.evaluate(scope: scope, entryPoint: .inApp).isAllowed else {
+            return []
+        }
+        return captureDestinations
+    }
+
+    /// Space-scoped selected destination for the capture overlay (Decision A10).
+    /// Returns `nil` in `.company(_)` without consulting personal destinations
+    /// (unless an active system-initiated personal capture is currently running).
+    func selectedCaptureDestination(in scope: SpaceScope) -> CaptureDestination? {
+        guard hasActiveSystemCapture
+                || SpaceCapturePolicy.evaluate(scope: scope, entryPoint: .inApp).isAllowed else {
+            return nil
+        }
+        return selectedCaptureDestination
+    }
+
+    /// In-app capture destinations for the active space (Decision A10).
+    /// Inside `.company(_)`, refuses immediately BEFORE consulting
+    /// `captureDestinations` or its cached personal fallback.
+    var inAppCaptureDestinations: [CaptureDestination] {
+        guard capturePolicyDecision(for: .inApp).isAllowed else { return [] }
+        return captureDestinations
+    }
+
+    /// Selected destination for in-app capture UI (Decision A10).
+    /// Returns `nil` in `.company(_)` without consulting personal destinations.
+    var selectedInAppCaptureDestination: CaptureDestination? {
+        guard capturePolicyDecision(for: .inApp).isAllowed else { return nil }
+        return selectedCaptureDestination
+    }
+
+    func selectCaptureDestination(_ assistantUserID: String, in scope: SpaceScope? = nil) {
+        let effectiveScope = scope ?? activeSpaceScope
+        guard hasActiveSystemCapture
+                || SpaceCapturePolicy.evaluate(scope: effectiveScope, entryPoint: .inApp).isAllowed else {
+            return
+        }
         guard let destination = captureDestinations.first(where: { $0.assistantUserID == assistantUserID }) else {
             return
         }
@@ -11147,17 +11318,36 @@ final class LiveAppModel {
     }
 
     func startVoiceCaptureFromHero() async {
+        _ = await startVoiceCaptureFromApp()
+    }
+
+    /// Decision A10: enforces `SpaceCapturePolicy` before any in-app voice
+    /// capture start, retry, or attention "Record now" consults
+    /// `captureDestinations` or reaches `CaptureController`.
+    @discardableResult
+    func startVoiceCaptureFromApp(in scope: SpaceScope? = nil) async -> SpaceCapturePolicy.Decision {
+        let decision = capturePolicyDecision(for: .inApp, in: scope)
+        guard decision.isAllowed else { return decision }
         await captureController?.startOrRevealFromApp()
+        return decision
+    }
+
+    /// Decision A10 alias for in-app voice capture entry points.
+    @discardableResult
+    func startInAppVoiceCapture() async -> SpaceCapturePolicy.Decision {
+        await startVoiceCaptureFromApp()
     }
 
     func allowCaptureMicrophoneInPlace(attentionID: UUID) async {
         guard let controller = captureController, controller.attention?.id == attentionID else { return }
+        guard capturePolicyDecision(for: .inApp).isAllowed else { return }
         if let settings = voiceCaptureSettings {
             await settings.allowMicrophone()
         } else {
             _ = await AVAudioApplication.requestRecordPermission()
         }
-        guard controller.attention?.id == attentionID else { return }
+        guard controller.attention?.id == attentionID,
+              capturePolicyDecision(for: .inApp).isAllowed else { return }
         await controller.resumeAfterSetup(attentionID: attentionID)
     }
 
@@ -11175,8 +11365,10 @@ final class LiveAppModel {
               controller.attention?.id == attentionID, let settings = voiceCaptureSettings else {
             return false
         }
+        guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
         syncPrimaryCaptureDestinationCache()
         if captureRosterSettledWithoutCloudAssistant {
+            guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
             await controller.resumeAfterSetup(attentionID: attentionID)
             return true
         }
@@ -11187,13 +11379,28 @@ final class LiveAppModel {
         }
         await settings.allowRouting()
         guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
+        guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
         if settings.lastActionFailed { return false }
+        // The owner has not agreed to this provider yet: never grant from the
+        // overlay. Voice capture settings names the provider and asks.
+        if settings.routingDisclosure != nil {
+            controller.dismissAttention()
+            openVoiceCaptureSettings()
+            return true
+        }
         await controller.resumeAfterSetup(attentionID: attentionID)
         return true
     }
 
-    private func grantCaptureTranscriptionConsent(for destination: CaptureDestination,
-                                                  owner: CaptureQueue.Owner) async throws {
+    /// Capture's transcription consent in two deliberate steps
+    /// (REQ-CAPTURE-DELIVERY-01); see `captureTranscriptionConsentStep`.
+    /// Returns nil when the account allows `destination`'s current provider,
+    /// else the (assistant, provider) the owner must be shown and confirm.
+    private func captureTranscriptionConsent(
+        for destination: CaptureDestination,
+        owner: CaptureQueue.Owner,
+        confirming: CaptureTranscriptionConsentRequest?
+    ) async throws -> CaptureTranscriptionConsentRequest? {
         guard currentCaptureOwner == owner,
               let session = captureSession,
               session.owner == owner,
@@ -11205,42 +11412,100 @@ final class LiveAppModel {
             throw VoiceNoteMatrixError.unavailable
         }
         let room = try session.matrix.room(id: destination.roomID)
-        let decision = try await session.matrix.voiceNoteConsent(
-            room: room,
-            assistantID: destination.assistantUserID,
-            confirmed: nil,
-            isCurrent: session.isCurrent
-        )
+        let step: CaptureTranscriptionConsentStep
+        do {
+            step = try await Self.captureTranscriptionConsentStep(
+                for: destination,
+                confirming: confirming,
+                userID: owner.account.userID,
+                queue: captureQueue,
+                primaryAssistantUserID: primaryCaptureDestination?.assistantUserID,
+                isCurrent: { session.isCurrent() },
+                decide: { confirmed in
+                    try await session.matrix.voiceNoteConsent(
+                        room: room,
+                        assistantID: destination.assistantUserID,
+                        confirmed: confirmed,
+                        isCurrent: session.isCurrent
+                    )
+                }
+            )
+        } catch {
+            // The readiness cache may have dropped a stale mark.
+            captureStateRevision &+= 1
+            throw error
+        }
+        captureStateRevision &+= 1
+        switch step {
+        case .allowed:
+            session.checkedTranscriptionConsent = true
+            session.checkedAssistantUserID = destination.assistantUserID
+            wakeCaptureWork()
+            return nil
+        case let .confirm(request):
+            return request
+        }
+    }
+
+    /// One step of capture transcription consent (REQ-CAPTURE-DELIVERY-01),
+    /// on the composer's own decision (`VoiceNoteTranscription.decide`, which
+    /// reads the assistant's live advertised provider).
+    ///
+    /// - `confirming == nil` only reads: `.allowed` when the account already
+    ///   allows the assistant's current provider (its consent holds are
+    ///   released), else `.confirm` with the request to show.
+    /// - A confirmation grants only when it was shown for this exact
+    ///   assistant and the assistant still advertises that exact provider.
+    ///   A confirmation shown for another assistant (the primary switched
+    ///   between the taps) is a read-only check of this one: no grant is
+    ///   written, no recording is released, and a `.required` answer comes
+    ///   back as a new request for a fresh tap. A provider switch on the same
+    ///   assistant is the same: `decide` writes nothing and names the new one.
+    /// - `.unavailable` (unfamiliar or missing provider) writes nothing,
+    ///   keeps every recording, drops a stale readiness mark, and throws.
+    ///
+    /// Every answer updates the local readiness cache to follow the server.
+    static func captureTranscriptionConsentStep(
+        for destination: CaptureDestination,
+        confirming: CaptureTranscriptionConsentRequest?,
+        userID: String,
+        queue: CaptureQueue?,
+        primaryAssistantUserID: String?,
+        defaults: UserDefaults = .standard,
+        isCurrent: @MainActor () -> Bool,
+        decide: @MainActor (VoiceNoteProvider?) async throws -> VoiceNoteTranscription.Decision
+    ) async throws -> CaptureTranscriptionConsentStep {
+        let bound = confirming.flatMap { $0.assistantUserID == destination.assistantUserID ? $0.provider : nil }
+        let shownForAnotherAssistant = confirming != nil && bound == nil
+        let decision = try await decide(bound)
+        guard isCurrent() else { throw CancellationError() }
+        VoiceCaptureTranscriptionConsentCache.record(decision, userID: userID,
+                                                     assistantUserID: destination.assistantUserID,
+                                                     defaults: defaults)
         switch decision {
         case .allowed:
-            break
+            // Nothing is released on a tap that was shown for someone else;
+            // this assistant's own "Allow transcription" check releases them.
+            guard !shownForAnotherAssistant else { return .allowed(releasedHolds: false) }
+            if let queue {
+                releaseTranscriptionConsentHolds(in: queue, userID: userID, for: destination,
+                                                 primaryAssistantUserID: primaryAssistantUserID)
+            }
+            return .allowed(releasedHolds: true)
         case let .required(provider):
-            let granted = try await session.matrix.voiceNoteConsent(
-                room: room,
-                assistantID: destination.assistantUserID,
-                confirmed: provider,
-                isCurrent: session.isCurrent
-            )
-            guard case .allowed = granted else { throw VoiceNoteMatrixError.unavailable }
+            return .confirm(.init(assistantUserID: destination.assistantUserID, provider: provider))
         case .unavailable:
             throw VoiceNoteMatrixError.unavailable
         }
-        guard session.isCurrent() else { throw CancellationError() }
-        VoiceCaptureTranscriptionConsentCache.grant(
-            userID: owner.account.userID,
-            assistantUserID: destination.assistantUserID
-        )
-        session.checkedTranscriptionConsent = true
-        captureStateRevision &+= 1
-        releaseTranscriptionConsentHolds(for: destination, owner: owner)
-        wakeCaptureWork()
     }
 
-    private func releaseTranscriptionConsentHolds(for destination: CaptureDestination,
-                                                  owner: CaptureQueue.Owner) {
-        guard let queue = captureQueue,
-              let items = try? queue.items(accountUserID: owner.account.userID) else { return }
-        let primaryID = primaryCaptureDestination?.assistantUserID
+    /// Releases only `transcriptionConsentRequired` holds made for
+    /// `destination`'s assistant, after the server allowed it. Every other
+    /// hold (`roomChanged`, `mediaTooLarge`, other assistants) is untouched.
+    static func releaseTranscriptionConsentHolds(in queue: CaptureQueue, userID: String,
+                                                 for destination: CaptureDestination,
+                                                 primaryAssistantUserID primaryID: String?) {
+        guard let items = try? queue.items(accountUserID: userID) else { return }
         for item in items where item.lastError == "transcriptionConsentRequired" && item.state.isDeliveryState {
             let matchesTarget = item.targetAssistantUserID == destination.assistantUserID
                 || (item.targetAssistantUserID == nil
@@ -11376,16 +11641,26 @@ final class LiveAppModel {
                 guard let self else { return 0 }
                 return self.aiConsentRevision
             },
-            onTranscriptionConsentAllowed: { [weak self] destination in
+            onTranscriptionConsentDecision: { [weak self] destination, decision in
                 guard let self, isCurrent() else { return }
-                VoiceCaptureTranscriptionConsentCache.grant(
-                    userID: owner.account.userID,
-                    assistantUserID: destination.assistantUserID
-                )
+                VoiceCaptureTranscriptionConsentCache.record(decision, userID: owner.account.userID,
+                                                             assistantUserID: destination.assistantUserID)
                 self.captureStateRevision &+= 1
             },
             isCurrent: isCurrent
         )
+        delivery.onUploadProgressChanged = { [weak self] attempt, measurement in
+            guard let self, isCurrent() else { return }
+            let attemptChanged = self.liveCaptureUploadAttempt != attempt
+            self.liveCaptureUploadAttempt = attempt
+            self.liveCaptureUploadMeasurement = measurement
+            if attemptChanged {
+                Task { @MainActor [weak self] in
+                    guard let self, isCurrent() else { return }
+                    await self.voiceCaptureSettings?.refresh()
+                }
+            }
+        }
         captureSession = LiveCaptureSession(owner: owner, matrix: matrix, intake: intake, room: room,
                                             delivery: delivery, isCurrent: isCurrent)
         let shouldClearCapture = CaptureSessionContinuity.shouldClearActiveCapture(
@@ -11425,8 +11700,14 @@ final class LiveAppModel {
         captureWork?.cancel()
         captureWork = nil
         captureWorkRequested = false
+        // A tap still waiting on this session fails now; the retired worker
+        // only ever touches this session's own ledger.
+        captureSession?.manualPasses.finish()
         cancelRetiredCaptureProbes(clearInFlight: true)
+        captureSession?.delivery.resetLiveUploadProgress()
         captureSession = nil
+        liveCaptureUploadAttempt = nil
+        liveCaptureUploadMeasurement = nil
         captureChatRequest = nil
         if currentCaptureOwner == nil {
             selectedCaptureAssistantUserID = nil
@@ -11440,13 +11721,13 @@ final class LiveAppModel {
         return VoiceCaptureSettingsModel(state: captureSettingsState(owner: owner), operations: .init(
             refresh: { [weak self] in self?.captureSettingsState(owner: owner) ?? .init(signedIn: false) },
             allowMicrophone: { _ = await AVAudioApplication.requestRecordPermission() },
-            allowRouting: { [weak self] in
+            allowRouting: { [weak self] confirming in
                 guard let self, self.currentCaptureOwner == owner else { throw CancellationError() }
                 self.syncPrimaryCaptureDestinationCache()
                 guard let primary = self.primaryCaptureDestination else {
                     throw VoiceNoteMatrixError.unavailable
                 }
-                try await self.grantCaptureTranscriptionConsent(for: primary, owner: owner)
+                return try await self.captureTranscriptionConsent(for: primary, owner: owner, confirming: confirming)
             },
             createRoom: { [weak self] in
                 guard let self, self.currentCaptureOwner == owner else { throw CancellationError() }
@@ -11457,14 +11738,30 @@ final class LiveAppModel {
             decide: { _, _ in throw CancellationError() },
             setAliases: { _, _ in throw CancellationError() },
             retryNow: { [weak self] in
-                guard let self, self.currentCaptureOwner == owner else { return }
+                guard let self, self.currentCaptureOwner == owner,
+                      let session = self.captureSession, session.isCurrent() else { throw CancellationError() }
                 self.syncPrimaryCaptureDestinationCache()
-                if let session = self.captureSession, session.isCurrent() {
-                    session.checkedTranscriptionConsent = false
+                session.checkedTranscriptionConsent = false
+                // The owner asked: run now, past the retry deadline
+                // (REQ-CAPTURE-DELIVERY-01). Every other delivery gate holds.
+                // The ticket binds this tap to the manual pass that serves
+                // it, even when an automatic pass is running or follows.
+                let passes = session.manualPasses
+                let ticket = passes.request()
+                guard let work = self.wakeCaptureWork() else {
+                    passes.finish()
+                    throw CancellationError()
                 }
-                _ = await self.wakeCaptureWork()?.value
+                _ = await work.value
+                // That pass's own result: a failed item or a failed pass says
+                // so; a hold it reached (e.g. consent) shows on its own row.
+                guard session.isCurrent(),
+                      let outcome = passes.outcome(for: ticket) else {
+                    throw CancellationError()
+                }
+                try outcome.check()
             },
-            allowHeldTranscription: { [weak self] id in
+            allowHeldTranscription: { [weak self] id, confirming in
                 guard let self, self.currentCaptureOwner == owner, let queue = self.captureQueue,
                       let item = try queue.items(accountUserID: userID).first(where: { $0.id == id }) else {
                     throw CaptureQueue.Failure.accountChanged
@@ -11476,7 +11773,7 @@ final class LiveAppModel {
                     self.primaryCaptureDestination
                 }
                 guard let target else { throw CaptureDelivery.Failure.roomChanged }
-                try await self.grantCaptureTranscriptionConsent(for: target, owner: owner)
+                return try await self.captureTranscriptionConsent(for: target, owner: owner, confirming: confirming)
             },
             checkHeldRecovery: { [weak self] id in
                 guard let self, self.currentCaptureOwner == owner else { throw CaptureQueue.Failure.accountChanged }
@@ -11640,7 +11937,8 @@ final class LiveAppModel {
             evidence: (try? delivery?.deliveryEvidence()) ?? [],
             unconfirmed: (try? delivery?.unconfirmedSends()) ?? [],
             jobs: (try? delivery?.jobs()) ?? [],
-            primaryAssistantUserID: captureDestinations.first?.assistantUserID
+            primaryAssistantUserID: captureDestinations.first?.assistantUserID,
+            liveUploadingID: delivery?.liveUploadAttempt?.recordingID
         )
         let microphone: VoiceCaptureSettingsState.Microphone = switch AVAudioApplication.shared.recordPermission {
         case .granted: .allowed
@@ -11832,8 +12130,10 @@ final class LiveAppModel {
             return
         }
         let userID = session.owner.account.userID
-        if VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
-                                                           assistantUserID: primary.assistantUserID) {
+        // A mark from before providers were recorded is checked once online
+        // (read-only) so a provider switch since then cannot stay "ready".
+        if VoiceCaptureTranscriptionConsentCache.grantedProvider(userID: userID,
+                                                                 assistantUserID: primary.assistantUserID) != nil {
             session.checkedTranscriptionConsent = true
             session.checkedAssistantUserID = primary.assistantUserID
             return
@@ -11847,16 +12147,11 @@ final class LiveAppModel {
                 isCurrent: session.isCurrent
             )
             guard session.isCurrent() else { return }
+            VoiceCaptureTranscriptionConsentCache.record(decision, userID: userID,
+                                                         assistantUserID: primary.assistantUserID)
+            captureStateRevision &+= 1
             switch decision {
-            case .allowed:
-                VoiceCaptureTranscriptionConsentCache.grant(
-                    userID: userID,
-                    assistantUserID: primary.assistantUserID
-                )
-                session.checkedTranscriptionConsent = true
-                session.checkedAssistantUserID = primary.assistantUserID
-                captureStateRevision &+= 1
-            case .required:
+            case .allowed, .required:
                 session.checkedTranscriptionConsent = true
                 session.checkedAssistantUserID = primary.assistantUserID
             case .unavailable:
@@ -11874,6 +12169,10 @@ final class LiveAppModel {
         wakeCaptureWork()
     }
 
+    /// A pass skips the journal's retry deadline only when the owner's
+    /// explicit "Try now" registered with the session's `manualPasses` before
+    /// it started. Automatic wakes keep it. When the worker stops for any
+    /// reason, a tap it did not serve fails instead of lingering.
     @discardableResult
     func wakeCaptureWork() -> Task<Bool, Never>? {
         guard let session = captureSession, session.isCurrent() else { return nil }
@@ -11883,13 +12182,22 @@ final class LiveAppModel {
             captureWorkRequested = true
             return captureWork
         }
+        let passes = session.manualPasses
         let task = Task { [weak self] in
-            guard let self else { return false }
             var success = false
-            repeat {
+            // Cancelled, expired or retired: a queued tap this worker never
+            // served is answered as failed, not consumed by a later wake.
+            await passes.serve({ ignoreBackoff in
+                guard let self else { return .passFailed }
                 self.captureWorkRequested = false
-                success = await self.runCaptureWork(session)
-            } while self.captureSession === session && !Task.isCancelled && self.captureWorkRequested
+                let pass = await self.runCaptureWork(session, ignoreBackoff: ignoreBackoff)
+                success = pass.success
+                return pass.outcome
+            }, again: {
+                guard let self else { return false }
+                return self.captureSession === session && self.captureWorkRequested
+            })
+            guard let self else { return false }
             if self.captureSession === session {
                 self.captureWork = nil
                 self.scheduleCaptureWake(session)
@@ -11900,24 +12208,29 @@ final class LiveAppModel {
         return task
     }
 
-    private func runCaptureWork(_ session: LiveCaptureSession) async -> Bool {
+    /// `success` keeps its meaning for background delivery; `outcome` is the
+    /// pass's own result, reported to a "Try now" it served.
+    private func runCaptureWork(_ session: LiveCaptureSession, ignoreBackoff: Bool = false) async
+        -> (success: Bool, outcome: CaptureManualPasses.Outcome) {
         await recoverCaptureAtLaunch()
-        guard !Task.isCancelled, session.isCurrent() else { return false }
+        guard !Task.isCancelled, session.isCurrent() else { return (false, .passFailed) }
         await restoreCaptureAssistantReady(session)
-        guard !Task.isCancelled, session.isCurrent() else { return false }
+        guard !Task.isCancelled, session.isCurrent() else { return (false, .passFailed) }
 
         // An authenticated catch-up read of the primary assistant room supplies
         // a fresh checkpoint when the room list had no new publication.
         if primaryCaptureDestination != nil { await captureCatchUpCheckpoint(session, force: false) }
         let observedAt = session.syncObservedAt
         var success = true
+        var failures: [UUID: String]?
         do {
-            try await session.delivery.deliverToAssistant(syncObservedAt: observedAt)
+            failures = try await session.delivery.deliverToAssistant(syncObservedAt: observedAt,
+                                                                     ignoreBackoff: ignoreBackoff)
         } catch { success = false }
         // Settle completion UI even when another capture in the pass failed.
         if session.isCurrent() { await captureController?.refreshDeliveryFeedback(owner: session.owner) }
         if session.isCurrent() { await voiceCaptureSettings?.refresh() }
-        return success
+        return (success, CaptureManualPasses.Outcome(passSucceeded: success && session.isCurrent(), failures: failures))
     }
 
     private func scheduleCaptureWake(_ session: LiveCaptureSession) {
@@ -13364,6 +13677,8 @@ private final class LiveCaptureSession {
     var checkedTranscriptionConsent = false
     var checkedAssistantUserID: String?
     var syncObservedAt: Date?
+    /// This session's "Try now" taps (REQ-CAPTURE-DELIVERY-01).
+    let manualPasses = CaptureManualPasses()
 
     init(owner: CaptureQueue.Owner, matrix: LiveMatrixSession, intake: CaptureIntakeClient,
          room: CaptureRoom, delivery: CaptureDelivery, isCurrent: @escaping NativeDispatchGate) {

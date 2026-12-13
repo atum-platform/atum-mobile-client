@@ -467,6 +467,7 @@ struct ScriptedChatHost: View {
                                     ? Self.scriptedTurnStop : nil,
                                 sharedCollections: ScriptedSharedCollectionsScope.opener(),
                                 appPanel: ScriptedAppPanel.actions(isAppChat: script.context.kind == .appBot),
+                                appManage: ScriptedAppPanel.manageActions(isAppChat: script.context.kind == .appBot),
                                 agentDesk: ScriptedAgentDesk.actions(scenario: script.name),
                                 // HC-7: Rename names a group for everyone (the
                                 // scripted admin may), a person chat privately.
@@ -967,8 +968,12 @@ struct ScriptedChatHost: View {
         if hadSelection { UITestProbe.append("work cleared \(revision)", to: "model-choice.txt") }
     }
 
+    /// `-AtumScriptedPickerReads work-efforts` (picker parity, 2026-12-12):
+    /// the Work read advertises low, medium and high, as the platform's
+    /// `efforts` does, so a staged Work model's Reasoning can be checked.
     private static func workSnapshot(revision: Int, selection: Any) -> WorkModelSelectionSnapshot {
-        let value: [String: Any] = ["revision": revision, "selection": selection]
+        var value: [String: Any] = ["revision": revision, "selection": selection]
+        if pickerReads.contains("work-efforts") { value["efforts"] = ["low", "medium", "high"] }
         return try! NativeAPI.decode(WorkModelSelectionSnapshot.self,
                                      from: JSONSerialization.data(withJSONObject: value))
     }
@@ -989,9 +994,13 @@ struct ScriptedChatHost: View {
             write: { _, selection, revision, isCurrent in
                 guard isCurrent(), Self.workDemo != nil else { throw ScriptedReadFailure() }
                 guard revision == ScriptedChatHost.scriptedWork.revision else { return .conflict }
-                ScriptedChatHost.scriptedWork = ScriptedChatHost.workSnapshot(revision: Int(revision) + 1, selection: [
-                    "provider": "atum-work", "plan": selection.plan.rawValue, "model": selection.model])
-                UITestProbe.append("work \(selection.plan.rawValue) \(selection.model) \(ScriptedChatHost.scriptedWork.revision)",
+                var saved: [String: Any] = ["provider": "atum-work", "plan": selection.plan.rawValue,
+                                            "model": selection.model]
+                if let effort = selection.effort { saved["effort"] = effort.rawValue }
+                ScriptedChatHost.scriptedWork = ScriptedChatHost.workSnapshot(revision: Int(revision) + 1,
+                                                                              selection: saved)
+                UITestProbe.append("work \(selection.plan.rawValue) \(selection.model) \(ScriptedChatHost.scriptedWork.revision)"
+                                   + (selection.effort.map { " effort \($0.rawValue)" } ?? ""),
                                    to: "model-choice.txt")
                 return .saved(ScriptedChatHost.scriptedWork)
             },

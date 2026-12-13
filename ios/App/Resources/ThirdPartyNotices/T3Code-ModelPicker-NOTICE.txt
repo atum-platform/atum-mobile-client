@@ -14,6 +14,16 @@ packages/client-runtime/src/modelTraits.ts,
 apps/server/src/provider/CodexProvider.ts). Rule-by-rule sources:
 docs/ports/r17-t3-model-picker.md.
 
+The picker-parity pass (2026-12-12) adds, re-expressed in Swift the same way:
+the model short name beside the provider mark (modelShortName and
+resolveModelShortName), the older-models fold behind "Show more", and the
+reasoning options following the staged model, from T3 Code at commit
+ed478ae0aec490af4c534626da8bae829f3bc966
+(packages/provider-core/src/modelShortName.ts,
+packages/client-runtime/src/providerClients.ts,
+apps/mobile-nitro/src/features/modelPicker/ModelPicker.tsx and
+modelOptions.ts). Audit: docs/session-log/2026-12-12-picker-parity-audit.md.
+
 T3 Code (MIT):
 
   MIT License

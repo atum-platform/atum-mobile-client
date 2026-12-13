@@ -148,12 +148,78 @@ final class Router: RouterOpening {
     private(set) var selectedTab: Tab = .home
     /// REL-B1: Team Space is not a destination for an account without beta
     /// features (`TeamSpaceBetaGate.hidden`). The shells set it from the gate;
-    /// while it is set nothing selects the Team Space tab.
+    /// while it is set company access is unavailable.
     private(set) var hidesTeamSpace = false
+    /// RD-5 (Decision A8/A9): active space scope for the shell. Defaults to
+    /// `.personal` and stays `.personal` whenever `spaceSwitchEnabled == false`.
+    private(set) var spaceScope: SpaceScope = .personal {
+        // A10: the voice mark's destination chooser belongs to the space it
+        // was opened in; any space change takes it away.
+        didSet { if spaceScope != oldValue { isVoiceMarkChooserPresented = false } }
+    }
+    /// RD-5 (Decision A9): when true, company navigation lives on the scoped
+    /// Chats stack under `SpaceScope.company(id:)` rather than a `.teamSpace`
+    /// bottom tab. Defaults to `false` so existing behavior is unchanged until
+    /// RD-5 UI is mounted.
+    private(set) var spaceSwitchEnabled = false
     var homePath = NavigationPath()
     var drivePath = NavigationPath()
     var storePath = NavigationPath()
     var teamSpacePath = NavigationPath()
+
+    /// Decision A9: whether the signed-in account has company access, independent
+    /// of whether the `.teamSpace` bottom tab is shown.
+    var hasCompanyEntitlement: Bool { !hidesTeamSpace }
+
+    /// Decision A9 routing policy combining entitlement and RD-5 tab placement.
+    var spaceRouting: SpaceScopedRouting {
+        SpaceScopedRouting(hasCompanyEntitlement: hasCompanyEntitlement,
+                           spaceSwitchEnabled: spaceSwitchEnabled)
+    }
+
+    /// Whether the dedicated `.teamSpace` bottom tab should be shown.
+    var showsTeamSpaceTab: Bool { spaceRouting.teamSpaceTabShown }
+
+    var isViewingCompanyChats: Bool {
+        spaceSwitchEnabled ? (selectedTab == .home && spaceScope.isCompany) : (selectedTab == .teamSpace)
+    }
+
+    /// Expected tab for a personal vs company route under the current mode.
+    func expectedTab(isTeamSpace: Bool) -> Tab {
+        if isTeamSpace {
+            return spaceSwitchEnabled ? .home : .teamSpace
+        }
+        return .home
+    }
+
+    /// Whether the router's selected tab and active `spaceScope` match a
+    /// personal or company destination.
+    func matchesRoute(isTeamSpace: Bool, companyID: String?) -> Bool {
+        spaceRouting.matchesRoute(
+            isTeamSpace: isTeamSpace,
+            companyID: companyID,
+            selectedTabIsHome: selectedTab == .home,
+            selectedTabIsTeamSpace: selectedTab == .teamSpace,
+            currentScope: spaceScope
+        )
+    }
+
+    /// The currently open room ID for a company route, scoped to `companyID`
+    /// when `spaceSwitchEnabled` is true so a retained room from another
+    /// company is never treated as staged for `companyID`.
+    func companyRoomID(for companyID: String?) -> String? {
+        if spaceSwitchEnabled {
+            guard let companyID, retainedCompanyID == companyID else { return nil }
+            return teamSpaceRoomID
+        }
+        return teamSpaceRoomID
+    }
+
+    private var activeScopedCompanyRoomID: String? {
+        guard let activeCompanyID = spaceScope.companyID,
+              retainedCompanyID == activeCompanyID else { return nil }
+        return teamSpaceRoomID
+    }
 
     /// Account is no longer a tab. Home's top-left avatar asks the shell to
     /// present the one Settings sheet; a screen's entrance asks for its own
@@ -194,7 +260,61 @@ final class Router: RouterOpening {
         pendingTeamSpaceSettings = nil
         settingsRoute = route
         settingsRouteGeneration &+= 1
+        isVoiceMarkChooserPresented = false
+        // RD-5: both sheets present from the shell root, so Settings waits
+        // for the space switcher's `onDismiss` instead of colliding with it.
+        // A second request while it is still animating out only updates the
+        // waiting hand-off (Sol R1 P1 #5).
+        if spaceSwitcherSheet.queue(.settings) { return }
         isAccountPresented = true
+    }
+
+    /// RD-5: the avatar's space switcher sheet, presented from the shell root
+    /// beside Settings. Only while avatar space switching is on, and never
+    /// over Settings. Its dismissal is tracked (`SpaceSwitcherSheetState`) so
+    /// a Settings hand-off waits for its `onDismiss`, and an account reset
+    /// makes a late `onDismiss` inert.
+    private(set) var spaceSwitcherSheet = SpaceSwitcherSheetState()
+
+    /// The switcher sheet's binding.
+    var isSpaceSwitcherPresented: Bool { spaceSwitcherSheet.isPresented }
+
+    func presentSpaceSwitcher() {
+        guard spaceSwitchEnabled, !isAccountPresented else { return }
+        isVoiceMarkChooserPresented = false
+        spaceSwitcherSheet.present()
+    }
+
+    /// Closes the switcher; a Settings hand-off already asked for is dropped.
+    func dismissSpaceSwitcher() {
+        spaceSwitcherSheet.dismiss()
+    }
+
+    /// The switcher sheet finished dismissing: a Settings request made while
+    /// it was up presents now, so the two sheets never overlap. A callback
+    /// from an earlier sheet or account (`observedGeneration`) opens nothing.
+    func spaceSwitcherDismissed(observedGeneration: UInt64? = nil) {
+        switch spaceSwitcherSheet.didDismiss(observedGeneration: observedGeneration) {
+        case .settings?: isAccountPresented = true
+        case nil: break
+        }
+    }
+
+    /// RD-3: the voice mark's destination chooser (its hold, or VoiceOver's
+    /// "Choose destination"). Personal space only (A10); never over Settings
+    /// or the space switcher. A space change or account reset takes it away.
+    private(set) var isVoiceMarkChooserPresented = false
+
+    @discardableResult
+    func presentVoiceMarkChooser() -> Bool {
+        guard spaceScope == .personal, !isAccountPresented, !spaceSwitcherSheet.isActive else { return false }
+        settleSpaceRestore()
+        isVoiceMarkChooserPresented = true
+        return true
+    }
+
+    func dismissVoiceMarkChooser() {
+        isVoiceMarkChooserPresented = false
     }
 
     func presentSettings(entrance: AccountSettingsRoute.Entrance) {
@@ -221,11 +341,21 @@ final class Router: RouterOpening {
     /// and never the user tab callback: that callback reopens Team Space's
     /// retained channel, which would land the person on that channel instead
     /// of the root (review r1).
-    func openTeamSpaceSettings(_ tab: CompanySettingsSection?, companyID: String?) {
-        guard !hidesTeamSpace else { return }
+    ///
+    /// RD-5 (Sol R1 P1 #3): with space switching the company must be a
+    /// confirmed membership; the scope then moves to it in the same turn the
+    /// workspace shows it. An unconfirmed (or missing) company fails closed:
+    /// Settings stays up and nothing moves.
+    func openTeamSpaceSettings(_ tab: CompanySettingsSection?, companyID: String?,
+                               confirmedCompanyIDs: Set<String>? = nil) {
+        guard hasCompanyEntitlement else { return }
+        if case .denied = spaceRouting.companyDestination(companyID: companyID, currentScope: spaceScope,
+                                                          confirmedCompanyIDs: confirmedCompanyIDs) {
+            return
+        }
         isAccountPresented = false
         teamSpaceSettingsRequest = nil
-        showTeamSpaceRoot()
+        showTeamSpaceRoot(companyID: companyID, confirmedCompanyIDs: confirmedCompanyIDs)
         guard let tab, let companyID, !companyID.isEmpty else {
             pendingTeamSpaceSettings = nil
             return
@@ -238,13 +368,13 @@ final class Router: RouterOpening {
 
     /// The Settings sheet finished dismissing (its `onDismiss`). A pending
     /// Team Space hand-off is armed only while it is still current: the same
-    /// account, no navigation since, and Team Space still the selected tab.
+    /// account, no navigation since, and Team Space still the selected surface.
     func accountSheetDismissed() {
         guard let intent = pendingTeamSpaceSettings else { return }
         pendingTeamSpaceSettings = nil
         guard intent.accountGeneration == accountScopeGeneration,
               intent.navigationGeneration == navigationGeneration,
-              selectedTab == .teamSpace else { return }
+              isViewingCompanyChats else { return }
         teamSpaceSettingsRequest = intent
     }
 
@@ -260,6 +390,7 @@ final class Router: RouterOpening {
     func openStorePurchasedFromSettings() {
         claimNavigation()
         isAccountPresented = false
+        if spaceSwitchEnabled, spaceScope.isCompany { spaceScope = .personal }
         storePath = NavigationPath()
         if selectedTab != .store {
             selectedTab = .store
@@ -291,6 +422,10 @@ final class Router: RouterOpening {
     private(set) var homeRoomID: String?
     /// Company channels belong exclusively to Workplace's stack.
     private(set) var teamSpaceRoomID: String?
+    /// The owning company ID for the retained `teamSpacePath` / `teamSpaceRoomID`,
+    /// so switching to another company or losing membership while in `.personal`
+    /// never allows a room to cross company scopes.
+    private(set) var retainedCompanyID: String?
 
     /// Presentation state is owned by the feature that presents it.  Opening
     /// a room only asks that owner to dismiss, keeping Router free of sheets,
@@ -317,6 +452,7 @@ final class Router: RouterOpening {
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
+        if spaceSwitchEnabled, spaceScope.isCompany { spaceScope = .personal }
         selectedTab = .home
 
         if homeRoomID == roomId {
@@ -331,19 +467,48 @@ final class Router: RouterOpening {
     }
 
     func openTeamSpace(roomId: String) {
-        guard !roomId.isEmpty, !hidesTeamSpace else { return }
-        claimNavigation()
-        dismissPresentation()
-        hasActivePresentation = false
-        selectedTab = .teamSpace
+        openTeamSpace(roomId: roomId, companyID: nil, confirmedCompanyIDs: nil)
+    }
 
-        if teamSpaceRoomID == roomId {
-            onOpenCurrentRoom(roomId)
+    func openTeamSpace(roomId: String, companyID: String?, confirmedCompanyIDs: Set<String>? = nil) {
+        guard !roomId.isEmpty else { return }
+        switch spaceRouting.companyDestination(
+            companyID: companyID,
+            currentScope: spaceScope,
+            confirmedCompanyIDs: confirmedCompanyIDs
+        ) {
+        case .denied:
             return
+        case .teamSpaceTab:
+            claimNavigation()
+            dismissPresentation()
+            hasActivePresentation = false
+            selectedTab = .teamSpace
+            let effectiveCompanyID = companyID.flatMap { SpaceScope.isValidCompanyID($0) ? $0 : nil }
+            if teamSpaceRoomID == roomId
+                && (effectiveCompanyID == nil || retainedCompanyID == effectiveCompanyID) {
+                onOpenCurrentRoom(roomId)
+                return
+            }
+            teamSpacePath = NavigationPath([roomId])
+            teamSpaceRoomID = roomId
+            retainedCompanyID = effectiveCompanyID
+        case let .scopedChats(targetScope):
+            claimNavigation()
+            dismissPresentation()
+            hasActivePresentation = false
+            let targetID = targetScope.companyID
+            let sameScope = spaceScope == targetScope && retainedCompanyID == targetID
+            spaceScope = targetScope
+            selectedTab = .home
+            if sameScope, teamSpaceRoomID == roomId {
+                onOpenCurrentRoom(roomId)
+                return
+            }
+            teamSpacePath = NavigationPath([roomId])
+            teamSpaceRoomID = roomId
+            retainedCompanyID = targetID
         }
-
-        teamSpacePath = NavigationPath([roomId])
-        teamSpaceRoomID = roomId
     }
 
     func open(app: String) {
@@ -351,6 +516,14 @@ final class Router: RouterOpening {
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
+        if spaceSwitchEnabled, spaceScope.isCompany {
+            // Sol R1 P1 #4: the personal chat retained under the company
+            // space is no longer loaded; the app's chat (or its onboarding)
+            // replaces it, so Chats is shown from its root, never blank.
+            spaceScope = .personal
+            homePath = NavigationPath()
+            homeRoomID = nil
+        }
         selectedTab = .home
         onOpenApp(app)
     }
@@ -363,19 +536,46 @@ final class Router: RouterOpening {
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
+        if spaceSwitchEnabled, spaceScope.isCompany { spaceScope = .personal }
         selectedTab = .home
         homePath = NavigationPath()
         homeRoomID = nil
     }
 
     func showTeamSpaceRoot() {
-        guard !hidesTeamSpace else { return }
-        claimNavigation()
-        dismissPresentation()
-        hasActivePresentation = false
-        selectedTab = .teamSpace
-        teamSpacePath = NavigationPath()
-        teamSpaceRoomID = nil
+        showTeamSpaceRoot(companyID: nil, confirmedCompanyIDs: nil)
+    }
+
+    /// True when Team Space (or the company space) is now shown at its root.
+    @discardableResult
+    func showTeamSpaceRoot(companyID: String?, confirmedCompanyIDs: Set<String>? = nil) -> Bool {
+        switch spaceRouting.companyDestination(
+            companyID: companyID,
+            currentScope: spaceScope,
+            confirmedCompanyIDs: confirmedCompanyIDs
+        ) {
+        case .denied:
+            return false
+        case .teamSpaceTab:
+            claimNavigation()
+            dismissPresentation()
+            hasActivePresentation = false
+            selectedTab = .teamSpace
+            teamSpacePath = NavigationPath()
+            teamSpaceRoomID = nil
+            retainedCompanyID = nil
+            return true
+        case let .scopedChats(targetScope):
+            claimNavigation()
+            dismissPresentation()
+            hasActivePresentation = false
+            spaceScope = targetScope
+            selectedTab = .home
+            teamSpacePath = NavigationPath()
+            teamSpaceRoomID = nil
+            retainedCompanyID = nil
+            return true
+        }
     }
 
     /// A warm switch to another room claims the route and selects `tab`
@@ -384,11 +584,50 @@ final class Router: RouterOpening {
     /// Popping first would race that write against the pop transition and
     /// publish a nil room that closes the newly opened conversation.
     func beginRoomSwitch(to tab: Tab) {
-        guard tab != .teamSpace || !hidesTeamSpace else { return }
+        guard tab != .teamSpace || spaceRouting.allowsTeamSpaceTabSelection else { return }
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
+        if tab == .home, spaceSwitchEnabled, spaceScope.isCompany {
+            spaceScope = .personal
+        }
         selectedTab = tab
+    }
+
+    /// Decision A9 warm switch into a company room: uses `.teamSpace` when the
+    /// legacy tab is active, or switches `spaceScope` to `.company(id:)` on the
+    /// scoped Chats stack when `spaceSwitchEnabled` is true.
+    @discardableResult
+    func beginCompanyRoomSwitch(companyID: String, confirmedCompanyIDs: Set<String>? = nil) -> Bool {
+        switch spaceRouting.companyDestination(
+            companyID: companyID,
+            currentScope: spaceScope,
+            confirmedCompanyIDs: confirmedCompanyIDs
+        ) {
+        case .denied:
+            return false
+        case .teamSpaceTab:
+            beginRoomSwitch(to: .teamSpace)
+            return true
+        case let .scopedChats(targetScope):
+            claimNavigation()
+            dismissPresentation()
+            hasActivePresentation = false
+            if SpaceScopedRouting.shouldClearRetainedCompanyNavigation(
+                whenSelecting: targetScope,
+                hasRetainedCompanyNavigation: teamSpaceRoomID != nil || !teamSpacePath.isEmpty || retainedCompanyID != nil,
+                retainedCompanyID: retainedCompanyID
+            ) {
+                teamSpacePath = NavigationPath()
+                teamSpaceRoomID = nil
+                retainedCompanyID = nil
+                pendingTeamSpaceSettings = nil
+                teamSpaceSettingsRequest = nil
+            }
+            spaceScope = targetScope
+            selectedTab = .home
+            return true
+        }
     }
 
     func receivePushIntent(roomID: String) {
@@ -408,6 +647,9 @@ final class Router: RouterOpening {
         if hasActivePresentation { return .other }
         switch selectedTab {
         case .home:
+            if spaceSwitchEnabled, spaceScope.isCompany {
+                return activeScopedCompanyRoomID.map { .chat(roomID: $0) } ?? .other
+            }
             return homeRoomID.map { .chat(roomID: $0) } ?? .homeRoot
         case .teamSpace:
             return teamSpaceRoomID.map { .chat(roomID: $0) } ?? .other
@@ -422,9 +664,11 @@ final class Router: RouterOpening {
     /// with the push).
     var activeRoomID: String? {
         switch selectedTab {
-        case .home: homeRoomID
-        case .teamSpace: teamSpaceRoomID
-        case .drive, .store: nil
+        case .home:
+            if spaceSwitchEnabled, spaceScope.isCompany { return activeScopedCompanyRoomID }
+            return homeRoomID
+        case .teamSpace: return teamSpaceRoomID
+        case .drive, .store: return nil
         }
     }
 
@@ -493,6 +737,11 @@ final class Router: RouterOpening {
     /// unless a notification already owns the route.
     func applyAccountScope(replacesAccount: Bool) {
         if replacesAccount { resetAccountScope() } else { claimNavigation(preservingWidget: true) }
+        // RD-5 (Sol R1 P1 #6): the account's saved space may be restored
+        // once, and only while nothing has navigated since this point.
+        spaceRestoreEpoch &+= 1
+        spaceRestoreBaseline = (pendingDeepLinkRoomID == nil && latestPushIntentRoomID == nil
+                                && widgetArrival == nil) ? navigationGeneration : nil
         // A full reset clears the received intent, so one still recorded here
         // arrived while no account was scoped.
         guard pendingDeepLinkRoomID == nil, latestPushIntentRoomID == nil, widgetArrival == nil,
@@ -500,18 +749,64 @@ final class Router: RouterOpening {
         beginChatRestore(.launch)
     }
 
+    // MARK: Saved space (RD-5, Sol R1 P1 #6)
+
+    /// Bumped by every applied account scope; the shell keys its one restore
+    /// attempt on it.
+    private(set) var spaceRestoreEpoch: UInt64 = 0
+    /// The navigation generation the account scope started on; nil once the
+    /// restore is settled (applied, refused or overtaken by a choice).
+    private var spaceRestoreBaseline: UInt64?
+
+    /// True until this account scope's saved space is settled.
+    var spaceRestorePending: Bool { spaceRestoreBaseline != nil }
+
+    /// The person chose a space (or there is nothing to restore): a later
+    /// restore for this account scope never applies.
+    func settleSpaceRestore() {
+        spaceRestoreBaseline = nil
+    }
+
+    /// Restores the account's saved company space, once. It applies only when
+    /// nothing has claimed navigation since the account scope began (a cold
+    /// notification, a widget, a tap, Settings: each claims it), Chats is
+    /// shown in Personal and nothing is presented. A launch chat restore does
+    /// not count as navigation. The company must be confirmed; the scope and
+    /// the workspace then move together (the shell's scope observer).
+    @discardableResult
+    func restoreSpace(_ scope: SpaceScope, confirmedCompanyIDs: Set<String>) -> Bool {
+        guard let baseline = spaceRestoreBaseline else { return false }
+        spaceRestoreBaseline = nil
+        guard scope.isCompany, spaceSwitchEnabled, hasCompanyEntitlement,
+              baseline == navigationGeneration,
+              pendingDeepLinkRoomID == nil, widgetArrival == nil, pendingWidgetAction == nil,
+              selectedTab == .home, spaceScope == .personal,
+              !isAccountPresented, !spaceSwitcherSheet.isActive, !hasActivePresentation,
+              scope.reconciled(confirmedCompanyIDs: confirmedCompanyIDs) == scope else { return false }
+        selectSpace(scope, confirmedCompanyIDs: confirmedCompanyIDs)
+        return spaceScope == scope
+    }
+
     func resetAccountScope() {
         cancelWidgetAction(reason: .signedOut)
+        // Sol R1 P1 #5: a switcher animating out (or its Settings hand-off)
+        // belongs to the account that is ending; its late `onDismiss` opens
+        // nothing for the next one. The voice mark's chooser goes too.
+        spaceSwitcherSheet.reset()
+        isVoiceMarkChooserPresented = false
+        spaceRestoreBaseline = nil
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
         selectedTab = .home
+        spaceScope = .personal
         homePath = NavigationPath()
         drivePath = NavigationPath()
         storePath = NavigationPath()
         teamSpacePath = NavigationPath()
         homeRoomID = nil
         teamSpaceRoomID = nil
+        retainedCompanyID = nil
         isAccountPresented = false
         accountBlocksPushDismissal = false
         settingsRoute = .index
@@ -532,22 +827,54 @@ final class Router: RouterOpening {
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             hasActivePresentation = false
+            if spaceSwitchEnabled, spaceScope.isCompany { spaceScope = .personal }
             selectedTab = .home
             homePath = NavigationPath([roomID])
             homeRoomID = roomID
         }
     }
 
-    func stageColdTeamSpaceRoom(roomID: String) {
-        guard !roomID.isEmpty, !hidesTeamSpace else { return }
-        claimNavigation()
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            hasActivePresentation = false
-            selectedTab = .teamSpace
-            teamSpacePath = NavigationPath([roomID])
-            teamSpaceRoomID = roomID
+    @discardableResult
+    func stageColdTeamSpaceRoom(roomID: String) -> Bool {
+        stageColdTeamSpaceRoom(roomID: roomID, companyID: nil, confirmedCompanyIDs: nil)
+    }
+
+    @discardableResult
+    func stageColdTeamSpaceRoom(roomID: String, companyID: String?,
+                                confirmedCompanyIDs: Set<String>? = nil) -> Bool {
+        guard !roomID.isEmpty else { return false }
+        switch spaceRouting.companyDestination(
+            companyID: companyID,
+            currentScope: spaceScope,
+            confirmedCompanyIDs: confirmedCompanyIDs
+        ) {
+        case .denied:
+            return false
+        case .teamSpaceTab:
+            claimNavigation()
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                hasActivePresentation = false
+                selectedTab = .teamSpace
+                teamSpacePath = NavigationPath([roomID])
+                teamSpaceRoomID = roomID
+                retainedCompanyID = companyID.flatMap { SpaceScope.isValidCompanyID($0) ? $0 : nil }
+            }
+            return true
+        case let .scopedChats(targetScope):
+            claimNavigation()
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                hasActivePresentation = false
+                spaceScope = targetScope
+                selectedTab = .home
+                teamSpacePath = NavigationPath([roomID])
+                teamSpaceRoomID = roomID
+                retainedCompanyID = targetScope.companyID
+            }
+            return true
         }
     }
 
@@ -559,6 +886,7 @@ final class Router: RouterOpening {
     /// Shows the Store at its root, scrolled to `shelf`.
     func openStore(shelf: StoreSectionKind) {
         claimNavigation()
+        if spaceSwitchEnabled, spaceScope.isCompany { spaceScope = .personal }
         // Resetting the path also leaves Purchased (#101).
         storePath = NavigationPath()
         storeShelfRequest = shelf
@@ -582,7 +910,7 @@ final class Router: RouterOpening {
     /// re-tap.  A re-tap pops that tab only; Home at root is the roster's
     /// scroll-to-top affordance.
     func select(tab: Tab) {
-        guard tab != .teamSpace || !hidesTeamSpace else { return }
+        guard tab != .teamSpace || spaceRouting.allowsTeamSpaceTabSelection else { return }
         claimNavigation()
         guard selectedTab == tab else {
             selectedTab = tab
@@ -592,7 +920,13 @@ final class Router: RouterOpening {
 
         switch tab {
         case .home:
-            if homeRoomID != nil || !homePath.isEmpty {
+            if spaceSwitchEnabled, spaceScope.isCompany {
+                if teamSpaceRoomID != nil || !teamSpacePath.isEmpty || retainedCompanyID != nil {
+                    teamSpacePath = NavigationPath()
+                    teamSpaceRoomID = nil
+                    retainedCompanyID = nil
+                }
+            } else if homeRoomID != nil || !homePath.isEmpty {
                 homePath = NavigationPath()
                 homeRoomID = nil
             } else {
@@ -605,9 +939,10 @@ final class Router: RouterOpening {
             guard !storePath.isEmpty else { return }
             storePath = NavigationPath()
         case .teamSpace:
-            if teamSpaceRoomID != nil || !teamSpacePath.isEmpty {
+            if teamSpaceRoomID != nil || !teamSpacePath.isEmpty || retainedCompanyID != nil {
                 teamSpacePath = NavigationPath()
                 teamSpaceRoomID = nil
+                retainedCompanyID = nil
             }
         }
     }
@@ -619,9 +954,11 @@ final class Router: RouterOpening {
     /// 28 Nov 2026). Only `applyAccountScope` starts one (`.launch`).
     func retainedRoomID(for tab: Tab) -> String? {
         switch tab {
-        case .home: homeRoomID
-        case .teamSpace: teamSpaceRoomID
-        case .drive, .store: nil
+        case .home:
+            if spaceSwitchEnabled, spaceScope.isCompany { return activeScopedCompanyRoomID }
+            return homeRoomID
+        case .teamSpace: return teamSpaceRoomID
+        case .drive, .store: return nil
         }
     }
 
@@ -651,7 +988,7 @@ final class Router: RouterOpening {
     /// selected at its root, and nothing is presented over it.
     func chatRestoreIsCurrent(_ intent: ChatRestoreIntent) -> Bool {
         chatRestoreIntent == intent && navigationGeneration == intent.generation
-            && selectedTab == .home && homePath.isEmpty && homeRoomID == nil
+            && selectedTab == .home && !spaceScope.isCompany && homePath.isEmpty && homeRoomID == nil
             && !hasActivePresentation && !isAccountPresented && pendingDeepLinkRoomID == nil
     }
 
@@ -676,7 +1013,11 @@ final class Router: RouterOpening {
         }
         guard let roomID = restore(intent.entry, intent.id, hasExplicitRoute || extraExplicitRoute, stillCurrent),
               !roomID.isEmpty, chatRestoreIsCurrent(intent) else { return nil }
+        // The launch restore is not the person navigating: a saved space
+        // still pending may apply over it (the chat stays on Chats' stack).
+        let keepsSpaceRestore = spaceRestoreBaseline == navigationGeneration
         claimNavigation()
+        if keepsSpaceRestore { spaceRestoreBaseline = navigationGeneration }
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -704,18 +1045,124 @@ final class Router: RouterOpening {
         homeRoomID = nil
     }
 
-    /// REL-B1: hides or shows Team Space for the signed-in account. Hiding it
-    /// while it is on screen (beta features turned off, another account)
-    /// lands on Chats and drops Team Space's stack and any Settings hand-off.
+    /// REL-B1 / Decision A9: updates company entitlement for the signed-in account.
+    /// Revoking entitlement while Team Space or a company scope is active lands
+    /// on Personal Chats, drops the company stack and Settings hand-offs, and
+    /// resets `spaceScope` to `.personal`.
     func setTeamSpaceHidden(_ hidden: Bool) {
         guard hidesTeamSpace != hidden else { return }
         hidesTeamSpace = hidden
         guard hidden else { return }
+        clearCompanyNavigationAndReturnToPersonal()
+    }
+
+    /// Decision A9 explicit entitlement setter (mirrors `setTeamSpaceHidden`).
+    func setCompanyEntitlement(_ entitled: Bool) {
+        setTeamSpaceHidden(!entitled)
+    }
+
+    /// RD-5 (Decision A9): enables or disables avatar space switching,
+    /// decoupling `.teamSpace` tab placement from company entitlement.
+    func setSpaceSwitchEnabled(_ enabled: Bool) {
+        guard spaceSwitchEnabled != enabled else { return }
+        spaceSwitchEnabled = enabled
+        if enabled {
+            if selectedTab == .teamSpace {
+                selectedTab = .home
+            }
+        } else {
+            dismissSpaceSwitcher()
+            if spaceScope.isCompany {
+                spaceScope = .personal
+            }
+        }
+    }
+
+    /// RD-5: switches `spaceScope` when space switching is enabled and the
+    /// target company (if any) is entitled and confirmed. Falls back to
+    /// `.personal` if the target company is unconfirmed or entitlement is off.
+    /// Entering a different company (directly or after visiting `.personal`)
+    /// clears the prior company's retained room/path so it never crosses scopes.
+    func selectSpace(_ scope: SpaceScope, confirmedCompanyIDs: Set<String>? = nil) {
+        let resolved: SpaceScope
+        switch scope {
+        case .personal:
+            resolved = .personal
+        case let .company(id):
+            guard spaceSwitchEnabled, hasCompanyEntitlement, SpaceScope.isValidCompanyID(id) else {
+                resolved = .personal
+                break
+            }
+            if let confirmedCompanyIDs {
+                resolved = scope.reconciled(confirmedCompanyIDs: confirmedCompanyIDs)
+            } else {
+                resolved = scope
+            }
+        }
+        let hasRetainedCompanyNav = teamSpaceRoomID != nil || !teamSpacePath.isEmpty || retainedCompanyID != nil
+        let clearsRetainedCompany = SpaceScopedRouting.shouldClearRetainedCompanyNavigation(
+            whenSelecting: resolved,
+            hasRetainedCompanyNavigation: hasRetainedCompanyNav,
+            retainedCompanyID: retainedCompanyID
+        )
+        if clearsRetainedCompany {
+            pendingTeamSpaceSettings = nil
+            teamSpaceSettingsRequest = nil
+            teamSpacePath = NavigationPath()
+            teamSpaceRoomID = nil
+            retainedCompanyID = nil
+        }
+        guard spaceScope != resolved else { return }
+        claimNavigation()
+        dismissPresentation()
+        hasActivePresentation = false
+        spaceScope = resolved
+        if resolved.isCompany {
+            selectedTab = .home
+        }
+    }
+
+    /// RD-5: reconciles the active `spaceScope` AND any retained company
+    /// navigation against confirmed company memberships. If membership is
+    /// revoked (even while currently in `.personal`), clears company
+    /// navigation and falls back to `fallbackScope`.
+    func reconcileSpaceScope(confirmedCompanyIDs: Set<String>) {
+        let hasCompanyNav = teamSpaceRoomID != nil || !teamSpacePath.isEmpty
+            || retainedCompanyID != nil
+            || pendingTeamSpaceSettings != nil || teamSpaceSettingsRequest != nil
+            || selectedTab == .teamSpace
+        switch spaceRouting.reconcile(currentScope: spaceScope,
+                                      hasCompanyNavigation: hasCompanyNav,
+                                      confirmedCompanyIDs: confirmedCompanyIDs,
+                                      retainedCompanyID: retainedCompanyID) {
+        case .keep:
+            return
+        case let .clearCompanyNavigation(fallbackScope):
+            let wasInCompany = selectedTab == .teamSpace || spaceScope.isCompany
+            pendingTeamSpaceSettings = nil
+            teamSpaceSettingsRequest = nil
+            teamSpacePath = NavigationPath()
+            teamSpaceRoomID = nil
+            retainedCompanyID = nil
+            if spaceScope != fallbackScope {
+                spaceScope = fallbackScope
+            }
+            if wasInCompany && !fallbackScope.isCompany {
+                claimNavigation()
+                selectedTab = .home
+            }
+        }
+    }
+
+    private func clearCompanyNavigationAndReturnToPersonal() {
+        let wasInCompany = selectedTab == .teamSpace || spaceScope.isCompany
         pendingTeamSpaceSettings = nil
         teamSpaceSettingsRequest = nil
         teamSpacePath = NavigationPath()
         teamSpaceRoomID = nil
-        if selectedTab == .teamSpace {
+        retainedCompanyID = nil
+        spaceScope = .personal
+        if wasInCompany {
             claimNavigation()
             selectedTab = .home
         }
@@ -726,21 +1173,25 @@ final class Router: RouterOpening {
         hasActivePresentation = false
         teamSpacePath = NavigationPath()
         teamSpaceRoomID = nil
+        retainedCompanyID = nil
     }
 
     func removeUnavailableRoom(_ roomID: String) {
         if homeRoomID == roomID {
-            if selectedTab == .home { popHomeToRoot() }
-            else {
+            if selectedTab == .home && !(spaceSwitchEnabled && spaceScope.isCompany) {
+                popHomeToRoot()
+            } else {
                 homePath = NavigationPath()
                 homeRoomID = nil
             }
         }
         if teamSpaceRoomID == roomID {
-            if selectedTab == .teamSpace { popTeamSpaceToRoot() }
-            else {
+            if isViewingCompanyChats {
+                popTeamSpaceToRoot()
+            } else {
                 teamSpacePath = NavigationPath()
                 teamSpaceRoomID = nil
+                retainedCompanyID = nil
             }
         }
     }
@@ -749,12 +1200,15 @@ final class Router: RouterOpening {
     /// own actions.  It keeps the typed mirror accurate without inspecting a
     /// type-erased `NavigationPath`.
     func didPopHomeRoom() {
-        if selectedTab == .home { hasActivePresentation = false }
+        if selectedTab == .home && !(spaceSwitchEnabled && spaceScope.isCompany) {
+            hasActivePresentation = false
+        }
         homeRoomID = nil
     }
 
     func didPopTeamSpaceRoom() {
-        if selectedTab == .teamSpace { hasActivePresentation = false }
+        if isViewingCompanyChats { hasActivePresentation = false }
         teamSpaceRoomID = nil
+        retainedCompanyID = nil
     }
 }

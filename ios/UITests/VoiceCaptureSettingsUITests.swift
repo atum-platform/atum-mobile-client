@@ -144,6 +144,14 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(reveal(consent, in: app))
         consent.tap()
         XCTAssertTrue(waitForAbsence(consent))
+        // REQ-CAPTURE-DELIVERY-01: the exact provider is named before any grant.
+        let provider = element(app, "capture.setup.consent.disclosure.provider")
+        XCTAssertTrue(provider.waitForExistence(timeout: 3))
+        XCTAssertEqual(provider.label, "Transcribe with OpenRouter?")
+        let confirm = element(app, "capture.setup.consent.disclosure.confirm")
+        XCTAssertTrue(reveal(confirm, in: app))
+        confirm.tap()
+        XCTAssertTrue(waitForAbsence(confirm))
         XCTAssertFalse(element(app, "capture.setup.room.create").exists, "Hermes-native setup creates no separate capture room")
         keepScreenshot("c3-fresh-done", of: app)
 

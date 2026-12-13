@@ -645,7 +645,7 @@ struct PhoneConversationModelPicker: View {
     /// nothing else. The cloud choice is left as it is.
     private func chooseWork(_ choice: WorkModelSelection) {
         guard let work, savingRowID == nil, savingEffort == nil, workSaving == nil,
-              let row = work.rows.first(where: { $0.id == choice }), row.selectable,
+              let row = work.rows.first(where: { $0.id.matchesModel(choice) }), row.selectable,
               !row.selected else { return }
         let selection = lifetime.beginSelection()
         let scopeCurrent = destinations?.isCurrent
