@@ -105,6 +105,7 @@ final class LiveAppModel {
     @ObservationIgnored private var cachedPrimaryCaptureDestination: (owner: CaptureQueue.Owner, destination: CaptureDestination)?
     @ObservationIgnored private var captureWork: Task<Bool, Never>?
     @ObservationIgnored private var captureWorkRequested = false
+    /// Pairs each owner "Try now" with the one pass that served it.
     @ObservationIgnored private var captureWake: Task<Void, Never>?
     @ObservationIgnored private let captureNotificationStop = CaptureNotificationStop()
     private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
@@ -11243,12 +11244,26 @@ final class LiveAppModel {
         guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
         guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
         if settings.lastActionFailed { return false }
+        // The owner has not agreed to this provider yet: never grant from the
+        // overlay. Voice capture settings names the provider and asks.
+        if settings.routingDisclosure != nil {
+            controller.dismissAttention()
+            openVoiceCaptureSettings()
+            return true
+        }
         await controller.resumeAfterSetup(attentionID: attentionID)
         return true
     }
 
-    private func grantCaptureTranscriptionConsent(for destination: CaptureDestination,
-                                                  owner: CaptureQueue.Owner) async throws {
+    /// Capture's transcription consent in two deliberate steps
+    /// (REQ-CAPTURE-DELIVERY-01); see `captureTranscriptionConsentStep`.
+    /// Returns nil when the account allows `destination`'s current provider,
+    /// else the (assistant, provider) the owner must be shown and confirm.
+    private func captureTranscriptionConsent(
+        for destination: CaptureDestination,
+        owner: CaptureQueue.Owner,
+        confirming: CaptureTranscriptionConsentRequest?
+    ) async throws -> CaptureTranscriptionConsentRequest? {
         guard currentCaptureOwner == owner,
               let session = captureSession,
               session.owner == owner,
@@ -11260,42 +11275,100 @@ final class LiveAppModel {
             throw VoiceNoteMatrixError.unavailable
         }
         let room = try session.matrix.room(id: destination.roomID)
-        let decision = try await session.matrix.voiceNoteConsent(
-            room: room,
-            assistantID: destination.assistantUserID,
-            confirmed: nil,
-            isCurrent: session.isCurrent
-        )
+        let step: CaptureTranscriptionConsentStep
+        do {
+            step = try await Self.captureTranscriptionConsentStep(
+                for: destination,
+                confirming: confirming,
+                userID: owner.account.userID,
+                queue: captureQueue,
+                primaryAssistantUserID: primaryCaptureDestination?.assistantUserID,
+                isCurrent: { session.isCurrent() },
+                decide: { confirmed in
+                    try await session.matrix.voiceNoteConsent(
+                        room: room,
+                        assistantID: destination.assistantUserID,
+                        confirmed: confirmed,
+                        isCurrent: session.isCurrent
+                    )
+                }
+            )
+        } catch {
+            // The readiness cache may have dropped a stale mark.
+            captureStateRevision &+= 1
+            throw error
+        }
+        captureStateRevision &+= 1
+        switch step {
+        case .allowed:
+            session.checkedTranscriptionConsent = true
+            session.checkedAssistantUserID = destination.assistantUserID
+            wakeCaptureWork()
+            return nil
+        case let .confirm(request):
+            return request
+        }
+    }
+
+    /// One step of capture transcription consent (REQ-CAPTURE-DELIVERY-01),
+    /// on the composer's own decision (`VoiceNoteTranscription.decide`, which
+    /// reads the assistant's live advertised provider).
+    ///
+    /// - `confirming == nil` only reads: `.allowed` when the account already
+    ///   allows the assistant's current provider (its consent holds are
+    ///   released), else `.confirm` with the request to show.
+    /// - A confirmation grants only when it was shown for this exact
+    ///   assistant and the assistant still advertises that exact provider.
+    ///   A confirmation shown for another assistant (the primary switched
+    ///   between the taps) is a read-only check of this one: no grant is
+    ///   written, no recording is released, and a `.required` answer comes
+    ///   back as a new request for a fresh tap. A provider switch on the same
+    ///   assistant is the same: `decide` writes nothing and names the new one.
+    /// - `.unavailable` (unfamiliar or missing provider) writes nothing,
+    ///   keeps every recording, drops a stale readiness mark, and throws.
+    ///
+    /// Every answer updates the local readiness cache to follow the server.
+    static func captureTranscriptionConsentStep(
+        for destination: CaptureDestination,
+        confirming: CaptureTranscriptionConsentRequest?,
+        userID: String,
+        queue: CaptureQueue?,
+        primaryAssistantUserID: String?,
+        defaults: UserDefaults = .standard,
+        isCurrent: @MainActor () -> Bool,
+        decide: @MainActor (VoiceNoteProvider?) async throws -> VoiceNoteTranscription.Decision
+    ) async throws -> CaptureTranscriptionConsentStep {
+        let bound = confirming.flatMap { $0.assistantUserID == destination.assistantUserID ? $0.provider : nil }
+        let shownForAnotherAssistant = confirming != nil && bound == nil
+        let decision = try await decide(bound)
+        guard isCurrent() else { throw CancellationError() }
+        VoiceCaptureTranscriptionConsentCache.record(decision, userID: userID,
+                                                     assistantUserID: destination.assistantUserID,
+                                                     defaults: defaults)
         switch decision {
         case .allowed:
-            break
+            // Nothing is released on a tap that was shown for someone else;
+            // this assistant's own "Allow transcription" check releases them.
+            guard !shownForAnotherAssistant else { return .allowed(releasedHolds: false) }
+            if let queue {
+                releaseTranscriptionConsentHolds(in: queue, userID: userID, for: destination,
+                                                 primaryAssistantUserID: primaryAssistantUserID)
+            }
+            return .allowed(releasedHolds: true)
         case let .required(provider):
-            let granted = try await session.matrix.voiceNoteConsent(
-                room: room,
-                assistantID: destination.assistantUserID,
-                confirmed: provider,
-                isCurrent: session.isCurrent
-            )
-            guard case .allowed = granted else { throw VoiceNoteMatrixError.unavailable }
+            return .confirm(.init(assistantUserID: destination.assistantUserID, provider: provider))
         case .unavailable:
             throw VoiceNoteMatrixError.unavailable
         }
-        guard session.isCurrent() else { throw CancellationError() }
-        VoiceCaptureTranscriptionConsentCache.grant(
-            userID: owner.account.userID,
-            assistantUserID: destination.assistantUserID
-        )
-        session.checkedTranscriptionConsent = true
-        captureStateRevision &+= 1
-        releaseTranscriptionConsentHolds(for: destination, owner: owner)
-        wakeCaptureWork()
     }
 
-    private func releaseTranscriptionConsentHolds(for destination: CaptureDestination,
-                                                  owner: CaptureQueue.Owner) {
-        guard let queue = captureQueue,
-              let items = try? queue.items(accountUserID: owner.account.userID) else { return }
-        let primaryID = primaryCaptureDestination?.assistantUserID
+    /// Releases only `transcriptionConsentRequired` holds made for
+    /// `destination`'s assistant, after the server allowed it. Every other
+    /// hold (`roomChanged`, `mediaTooLarge`, other assistants) is untouched.
+    static func releaseTranscriptionConsentHolds(in queue: CaptureQueue, userID: String,
+                                                 for destination: CaptureDestination,
+                                                 primaryAssistantUserID primaryID: String?) {
+        guard let items = try? queue.items(accountUserID: userID) else { return }
         for item in items where item.lastError == "transcriptionConsentRequired" && item.state.isDeliveryState {
             let matchesTarget = item.targetAssistantUserID == destination.assistantUserID
                 || (item.targetAssistantUserID == nil
@@ -11431,12 +11504,10 @@ final class LiveAppModel {
                 guard let self else { return 0 }
                 return self.aiConsentRevision
             },
-            onTranscriptionConsentAllowed: { [weak self] destination in
+            onTranscriptionConsentDecision: { [weak self] destination, decision in
                 guard let self, isCurrent() else { return }
-                VoiceCaptureTranscriptionConsentCache.grant(
-                    userID: owner.account.userID,
-                    assistantUserID: destination.assistantUserID
-                )
+                VoiceCaptureTranscriptionConsentCache.record(decision, userID: owner.account.userID,
+                                                             assistantUserID: destination.assistantUserID)
                 self.captureStateRevision &+= 1
             },
             isCurrent: isCurrent
@@ -11492,6 +11563,9 @@ final class LiveAppModel {
         captureWork?.cancel()
         captureWork = nil
         captureWorkRequested = false
+        // A tap still waiting on this session fails now; the retired worker
+        // only ever touches this session's own ledger.
+        captureSession?.manualPasses.finish()
         cancelRetiredCaptureProbes(clearInFlight: true)
         captureSession?.delivery.resetLiveUploadProgress()
         captureSession = nil
@@ -11510,13 +11584,13 @@ final class LiveAppModel {
         return VoiceCaptureSettingsModel(state: captureSettingsState(owner: owner), operations: .init(
             refresh: { [weak self] in self?.captureSettingsState(owner: owner) ?? .init(signedIn: false) },
             allowMicrophone: { _ = await AVAudioApplication.requestRecordPermission() },
-            allowRouting: { [weak self] in
+            allowRouting: { [weak self] confirming in
                 guard let self, self.currentCaptureOwner == owner else { throw CancellationError() }
                 self.syncPrimaryCaptureDestinationCache()
                 guard let primary = self.primaryCaptureDestination else {
                     throw VoiceNoteMatrixError.unavailable
                 }
-                try await self.grantCaptureTranscriptionConsent(for: primary, owner: owner)
+                return try await self.captureTranscriptionConsent(for: primary, owner: owner, confirming: confirming)
             },
             createRoom: { [weak self] in
                 guard let self, self.currentCaptureOwner == owner else { throw CancellationError() }
@@ -11527,14 +11601,30 @@ final class LiveAppModel {
             decide: { _, _ in throw CancellationError() },
             setAliases: { _, _ in throw CancellationError() },
             retryNow: { [weak self] in
-                guard let self, self.currentCaptureOwner == owner else { return }
+                guard let self, self.currentCaptureOwner == owner,
+                      let session = self.captureSession, session.isCurrent() else { throw CancellationError() }
                 self.syncPrimaryCaptureDestinationCache()
-                if let session = self.captureSession, session.isCurrent() {
-                    session.checkedTranscriptionConsent = false
+                session.checkedTranscriptionConsent = false
+                // The owner asked: run now, past the retry deadline
+                // (REQ-CAPTURE-DELIVERY-01). Every other delivery gate holds.
+                // The ticket binds this tap to the manual pass that serves
+                // it, even when an automatic pass is running or follows.
+                let passes = session.manualPasses
+                let ticket = passes.request()
+                guard let work = self.wakeCaptureWork() else {
+                    passes.finish()
+                    throw CancellationError()
                 }
-                _ = await self.wakeCaptureWork()?.value
+                _ = await work.value
+                // That pass's own result: a failed item or a failed pass says
+                // so; a hold it reached (e.g. consent) shows on its own row.
+                guard session.isCurrent(),
+                      let outcome = passes.outcome(for: ticket) else {
+                    throw CancellationError()
+                }
+                try outcome.check()
             },
-            allowHeldTranscription: { [weak self] id in
+            allowHeldTranscription: { [weak self] id, confirming in
                 guard let self, self.currentCaptureOwner == owner, let queue = self.captureQueue,
                       let item = try queue.items(accountUserID: userID).first(where: { $0.id == id }) else {
                     throw CaptureQueue.Failure.accountChanged
@@ -11546,7 +11636,7 @@ final class LiveAppModel {
                     self.primaryCaptureDestination
                 }
                 guard let target else { throw CaptureDelivery.Failure.roomChanged }
-                try await self.grantCaptureTranscriptionConsent(for: target, owner: owner)
+                return try await self.captureTranscriptionConsent(for: target, owner: owner, confirming: confirming)
             },
             checkHeldRecovery: { [weak self] id in
                 guard let self, self.currentCaptureOwner == owner else { throw CaptureQueue.Failure.accountChanged }
@@ -11903,8 +11993,10 @@ final class LiveAppModel {
             return
         }
         let userID = session.owner.account.userID
-        if VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
-                                                           assistantUserID: primary.assistantUserID) {
+        // A mark from before providers were recorded is checked once online
+        // (read-only) so a provider switch since then cannot stay "ready".
+        if VoiceCaptureTranscriptionConsentCache.grantedProvider(userID: userID,
+                                                                 assistantUserID: primary.assistantUserID) != nil {
             session.checkedTranscriptionConsent = true
             session.checkedAssistantUserID = primary.assistantUserID
             return
@@ -11918,16 +12010,11 @@ final class LiveAppModel {
                 isCurrent: session.isCurrent
             )
             guard session.isCurrent() else { return }
+            VoiceCaptureTranscriptionConsentCache.record(decision, userID: userID,
+                                                         assistantUserID: primary.assistantUserID)
+            captureStateRevision &+= 1
             switch decision {
-            case .allowed:
-                VoiceCaptureTranscriptionConsentCache.grant(
-                    userID: userID,
-                    assistantUserID: primary.assistantUserID
-                )
-                session.checkedTranscriptionConsent = true
-                session.checkedAssistantUserID = primary.assistantUserID
-                captureStateRevision &+= 1
-            case .required:
+            case .allowed, .required:
                 session.checkedTranscriptionConsent = true
                 session.checkedAssistantUserID = primary.assistantUserID
             case .unavailable:
@@ -11945,6 +12032,10 @@ final class LiveAppModel {
         wakeCaptureWork()
     }
 
+    /// A pass skips the journal's retry deadline only when the owner's
+    /// explicit "Try now" registered with the session's `manualPasses` before
+    /// it started. Automatic wakes keep it. When the worker stops for any
+    /// reason, a tap it did not serve fails instead of lingering.
     @discardableResult
     func wakeCaptureWork() -> Task<Bool, Never>? {
         guard let session = captureSession, session.isCurrent() else { return nil }
@@ -11954,13 +12045,22 @@ final class LiveAppModel {
             captureWorkRequested = true
             return captureWork
         }
+        let passes = session.manualPasses
         let task = Task { [weak self] in
-            guard let self else { return false }
             var success = false
-            repeat {
+            // Cancelled, expired or retired: a queued tap this worker never
+            // served is answered as failed, not consumed by a later wake.
+            await passes.serve({ ignoreBackoff in
+                guard let self else { return .passFailed }
                 self.captureWorkRequested = false
-                success = await self.runCaptureWork(session)
-            } while self.captureSession === session && !Task.isCancelled && self.captureWorkRequested
+                let pass = await self.runCaptureWork(session, ignoreBackoff: ignoreBackoff)
+                success = pass.success
+                return pass.outcome
+            }, again: {
+                guard let self else { return false }
+                return self.captureSession === session && self.captureWorkRequested
+            })
+            guard let self else { return false }
             if self.captureSession === session {
                 self.captureWork = nil
                 self.scheduleCaptureWake(session)
@@ -11971,24 +12071,29 @@ final class LiveAppModel {
         return task
     }
 
-    private func runCaptureWork(_ session: LiveCaptureSession) async -> Bool {
+    /// `success` keeps its meaning for background delivery; `outcome` is the
+    /// pass's own result, reported to a "Try now" it served.
+    private func runCaptureWork(_ session: LiveCaptureSession, ignoreBackoff: Bool = false) async
+        -> (success: Bool, outcome: CaptureManualPasses.Outcome) {
         await recoverCaptureAtLaunch()
-        guard !Task.isCancelled, session.isCurrent() else { return false }
+        guard !Task.isCancelled, session.isCurrent() else { return (false, .passFailed) }
         await restoreCaptureAssistantReady(session)
-        guard !Task.isCancelled, session.isCurrent() else { return false }
+        guard !Task.isCancelled, session.isCurrent() else { return (false, .passFailed) }
 
         // An authenticated catch-up read of the primary assistant room supplies
         // a fresh checkpoint when the room list had no new publication.
         if primaryCaptureDestination != nil { await captureCatchUpCheckpoint(session, force: false) }
         let observedAt = session.syncObservedAt
         var success = true
+        var failures: [UUID: String]?
         do {
-            try await session.delivery.deliverToAssistant(syncObservedAt: observedAt)
+            failures = try await session.delivery.deliverToAssistant(syncObservedAt: observedAt,
+                                                                     ignoreBackoff: ignoreBackoff)
         } catch { success = false }
         // Settle completion UI even when another capture in the pass failed.
         if session.isCurrent() { await captureController?.refreshDeliveryFeedback(owner: session.owner) }
         if session.isCurrent() { await voiceCaptureSettings?.refresh() }
-        return success
+        return (success, CaptureManualPasses.Outcome(passSucceeded: success && session.isCurrent(), failures: failures))
     }
 
     private func scheduleCaptureWake(_ session: LiveCaptureSession) {
@@ -13435,6 +13540,8 @@ private final class LiveCaptureSession {
     var checkedTranscriptionConsent = false
     var checkedAssistantUserID: String?
     var syncObservedAt: Date?
+    /// This session's "Try now" taps (REQ-CAPTURE-DELIVERY-01).
+    let manualPasses = CaptureManualPasses()
 
     init(owner: CaptureQueue.Owner, matrix: LiveMatrixSession, intake: CaptureIntakeClient,
          room: CaptureRoom, delivery: CaptureDelivery, isCurrent: @escaping NativeDispatchGate) {

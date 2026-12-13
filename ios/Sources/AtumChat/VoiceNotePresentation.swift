@@ -199,4 +199,18 @@ public extension VoiceNoteProvider {
     var displayNameKey: String {
         VoiceNotePresentation.Copy.prefix + "transcriptionProvider.provider=" + rawValue
     }
+
+    /// The name drawn while the pinned export does not carry this provider's
+    /// choice key yet (REQ-CAPTURE-DELIVERY-01): `openrouter` is queued on
+    /// desktop as `transcriptionProvider.provider=openrouter` = "OpenRouter"
+    /// in every locale for the next reviewed export. The app asks the pin
+    /// first, so the exported string wins as soon as it lands. Nothing here is
+    /// hand-edited into `ios/Vendor/AtumDesign`; nil for a provider the pin
+    /// already names.
+    var pendingDisplayName: String? {
+        switch self {
+        case .openrouter: "OpenRouter"
+        default: nil
+        }
+    }
 }

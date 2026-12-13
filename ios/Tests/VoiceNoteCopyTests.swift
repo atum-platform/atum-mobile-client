@@ -27,16 +27,31 @@ final class VoiceNoteCopyTests: XCTestCase {
         let copy = try AtumCopy()
         let names: [VoiceNoteProvider: String] = [
             .deepinfra: "DeepInfra", .elevenlabs: "ElevenLabs", .groq: "Groq", .local: "Local speech model",
-            .mistral: "Mistral", .nous: "External speech provider", .openai: "OpenAI", .xai: "xAI",
+            .mistral: "Mistral", .nous: "External speech provider", .openai: "OpenAI", .openrouter: "OpenRouter",
+            .xai: "xAI",
         ]
         XCTAssertEqual(Set(names.keys), Set(VoiceNoteProvider.allCases))
         for locale in copy.locales {
             XCTAssertEqual(try copy.text(VoiceNotePresentation.Copy.notNow.key, locale: locale), "Not now", locale)
             for (provider, name) in names {
+                // REQ-CAPTURE-DELIVERY-01: a provider the pin does not carry
+                // yet draws its pending name; once the export carries the key,
+                // the exported name must agree with it.
+                guard copy.contains(provider.displayNameKey) else {
+                    XCTAssertEqual(provider.pendingDisplayName, name, "\(locale) \(provider) has no name to draw")
+                    continue
+                }
                 XCTAssertEqual(try copy.text(provider.displayNameKey, locale: locale,
                                              arguments: [.text(provider.rawValue)]), name, "\(locale) \(provider)")
             }
         }
+        // Every provider the pin already names keeps drawing the export's word.
+        for provider in VoiceNoteProvider.allCases where provider.pendingDisplayName == nil {
+            XCTAssertTrue(copy.contains(provider.displayNameKey), "\(provider)")
+        }
+        XCTAssertEqual(try copy.text(VoiceNotePresentation.Copy.transcribeWith.key, locale: "en",
+                                     arguments: [.text(try XCTUnwrap(VoiceNoteProvider.openrouter.pendingDisplayName))]),
+                       "Transcribe with OpenRouter?")
         // The choice argument must be the one the key was exported for.
         XCTAssertThrowsError(try copy.text(VoiceNoteProvider.groq.displayNameKey, locale: "en",
                                            arguments: [.text("openai")]))
