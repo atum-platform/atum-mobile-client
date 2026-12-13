@@ -86,6 +86,7 @@ public final class ChatMemoryStore {
         var room: ChatMemoryRoom?
         var displayOverride: ChatMemoryDisplayState?
         var lastAppliedSequence: UInt64 = 0
+        var snapshotListRevision: Int64?
         var inFlightToggle: ChatMemoryPendingToggle?
         var unresolvedReplay: ChatMemoryPendingToggle?
     }
@@ -188,11 +189,12 @@ public final class ChatMemoryStore {
     }
 
     /// True when a send from `roomID` must pass through `authorizeProtectedSend`.
-    /// Covers rooms currently showing as protected and messages queued behind "turn on".
+    /// Losing the badge (e.g. a runtime replacement) must not bypass the gate
+    /// while the room remains excluded or an ON outcome is still unknown.
     public func requiresProtectedSendAuthorization(roomID: String) -> Bool {
-        if showsProtectedBadge(for: roomID) { return true }
-        if let inFlight = inFlightToggle(for: roomID), inFlight.excluded { return true }
-        return displayState(for: roomID) == .turningOn
+        guard let key = activeRoomKey(for: roomID), let entry = entries[key] else { return false }
+        return entry.room?.state == .excluded || entry.inFlightToggle?.excluded == true
+            || entry.unresolvedReplay?.excluded == true
     }
 
     /// Generation shown by the display cache when the room currently displays the protected badge.
@@ -226,7 +228,8 @@ public final class ChatMemoryStore {
             } else {
                 lastListRevision = response.revision
                 for room in response.rooms {
-                    applyRoomSnapshot(room, sequence: seq, accountID: accountID, allowSameGenerationUpdate: true)
+                    applyRoomSnapshot(room, sequence: seq, accountID: accountID, allowSameGenerationUpdate: true,
+                                      listRevision: response.revision)
                 }
             }
             return .success(response)
@@ -327,8 +330,8 @@ public final class ChatMemoryStore {
                                               excluded: excluded,
                                               expectedGeneration: resolvedGeneration,
                                               requestId: resolvedRequestID)
+        let isReplay = entry.unresolvedReplay == pending
         entry.inFlightToggle = pending
-        entry.displayOverride = nil
         entries[key] = entry
 
         let capturedEpoch = accountEpoch
@@ -344,7 +347,9 @@ public final class ChatMemoryStore {
             updated.inFlightToggle = nil
             updated.unresolvedReplay = nil
             entries[key] = updated
-            applyRoomSnapshot(room, sequence: seq, accountID: accountID, allowSameGenerationUpdate: true)
+            // The stored outcome proves which generation our PUT produced. A
+            // later GET may already have observed capability loss at that generation.
+            applyRoomSnapshot(room, sequence: seq, accountID: accountID, allowSameGenerationUpdate: !isReplay)
             return .applied(room: room)
         } catch let failure as ChatMemoryFailure {
             guard isAccountEpochCurrent(accountID: accountID, epoch: capturedEpoch) else {
@@ -431,7 +436,7 @@ public final class ChatMemoryStore {
         }
 
         let key = ChatMemoryRoomKey(accountID: accountID, roomID: roomID)
-        let previouslyKnownGeneration = entries[key]?.room?.generation
+        let previous = entries[key]
 
         // Always reconcile display cache from the fresh server snapshot when not regressive.
         applyRoomSnapshot(freshRoom, sequence: seq, accountID: accountID, allowSameGenerationUpdate: true)
@@ -442,7 +447,7 @@ public final class ChatMemoryStore {
         }
 
         // Fail closed if the store already observed a strictly newer server generation.
-        if let previouslyKnownGeneration, freshRoom.generation < previouslyKnownGeneration {
+        if let previouslyKnownGeneration = previous?.room?.generation, freshRoom.generation < previouslyKnownGeneration {
             return .hold(.generationChanged(expected: intendedGeneration, actual: previouslyKnownGeneration))
         }
 
@@ -469,6 +474,14 @@ public final class ChatMemoryStore {
         guard freshRoom.authorizesProtectedSend(expectedRoomId: roomID, expectedGeneration: intendedGeneration) else {
             return .hold(.unknown)
         }
+        // A delayed GET can predate a failed OFF or a newer read that lost
+        // eligibility/capability without a generation bump. Such evidence can
+        // veto a send, never grant one.
+        if let previous, previous.lastAppliedSequence > seq,
+           previous.displayOverride != nil || previous.room?.showsProtectedBadge != true {
+            return .hold(.unknown)
+        }
+        guard !Task.isCancelled else { return .hold(.unknown) }
         return .allow(room: freshRoom)
     }
 
@@ -499,7 +512,8 @@ public final class ChatMemoryStore {
     private func applyRoomSnapshot(_ incoming: ChatMemoryRoom,
                                    sequence: UInt64,
                                    accountID: String,
-                                   allowSameGenerationUpdate: Bool) {
+                                   allowSameGenerationUpdate: Bool,
+                                   listRevision: Int64? = nil) {
         let key = ChatMemoryRoomKey(accountID: accountID, roomID: incoming.roomId)
         var entry = entries[key] ?? RoomEntry()
 
@@ -509,7 +523,12 @@ public final class ChatMemoryStore {
                 return
             }
             if incoming.generation == existing.generation {
-                guard allowSameGenerationUpdate, sequence >= entry.lastAppliedSequence else {
+                // Between two list snapshots the server's revision outranks
+                // local request order. Single-room reads have no such revision.
+                let newerList = entry.displayOverride == nil && listRevision.map { revision in
+                    entry.snapshotListRevision.map { revision > $0 } ?? false
+                } == true
+                guard allowSameGenerationUpdate, newerList || sequence >= entry.lastAppliedSequence else {
                     return
                 }
             }
@@ -518,11 +537,11 @@ public final class ChatMemoryStore {
         }
 
         entry.room = incoming
+        entry.snapshotListRevision = listRevision
         entry.displayOverride = nil
         entry.lastAppliedSequence = max(entry.lastAppliedSequence, sequence)
-        if let replay = entry.unresolvedReplay, incoming.generation > replay.expectedGeneration {
-            entry.unresolvedReplay = nil
-        }
+        // Reads cannot identify which device advanced the generation. Retain
+        // our request ID until the PUT is resolved or explicitly superseded.
         entries[key] = entry
     }
 

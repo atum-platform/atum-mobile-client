@@ -867,6 +867,84 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
         XCTAssertEqual(store.displayState(for: Self.primaryRoom), .unknown)
     }
 
+    func testLateSendReadCannotOverrideCapabilityLossOrUnknownOff() async throws {
+        let mock = MockChatMemoryClient()
+        let store = ChatMemoryStore(client: mock)
+        store.beginAccountScope(Self.accountA)
+        let protected = try makeRoom(roomId: Self.primaryRoom, state: .excluded, generation: 1,
+                                     enforcement: .confirmed, knowledgeBase: .purged)
+        let lost = try makeRoom(roomId: Self.primaryRoom, capabilityEnforced: false, state: .excluded,
+                                generation: 1, enforcement: .confirmed, knowledgeBase: .purged)
+        mock.nextFetchRoom = { _ in protected }
+        await store.refreshRoom(roomID: Self.primaryRoom)
+
+        // The newer read completes while the older send GET is suspended.
+        mock.nextFetchRoom = { _ in lost }
+        mock.nextFetchRoomWithGate = { roomID, _ in
+            await store.refreshRoom(roomID: roomID)
+            return protected
+        }
+        let stale = await store.authorizeProtectedSend(roomID: Self.primaryRoom, intendedGeneration: 1)
+        guard case .hold = stale else { return XCTFail("Superseded GET released a protected send") }
+        XCTAssertTrue(store.requiresProtectedSendAuthorization(roomID: Self.primaryRoom))
+        XCTAssertFalse(store.showsProtectedBadge(for: Self.primaryRoom))
+
+        mock.nextFetchRoom = { _ in protected }
+        await store.refreshRoom(roomID: Self.primaryRoom)
+        mock.nextSetRoomMemory = { _ in throw ChatMemoryFailure.unavailable }
+        mock.nextFetchRoomWithGate = { roomID, _ in
+            await store.setMemoryExcluded(roomID: roomID, excluded: false)
+            return protected
+        }
+        let delayed = await store.authorizeProtectedSend(roomID: Self.primaryRoom, intendedGeneration: 1)
+        guard case .hold = delayed else { return XCTFail("GET predating an ambiguous OFF released a send") }
+        XCTAssertEqual(store.displayState(for: Self.primaryRoom), .unknown)
+        XCTAssertTrue(store.requiresProtectedSendAuthorization(roomID: Self.primaryRoom))
+    }
+
+    func testRefreshCannotConsumeLostOnReplayOrRestoreStaleCapability() async throws {
+        let mock = MockChatMemoryClient()
+        let store = ChatMemoryStore(client: mock)
+        store.beginAccountScope(Self.accountA)
+        mock.nextSetRoomMemory = { _ in throw ChatMemoryFailure.unknown }
+        let result = await store.setMemoryExcluded(roomID: Self.primaryRoom, excluded: true, expectedGeneration: 0)
+        guard case let .unknown(pending) = result else { return XCTFail("Missing replay") }
+        XCTAssertTrue(store.requiresProtectedSendAuthorization(roomID: Self.primaryRoom))
+
+        let lost = try makeRoom(roomId: Self.primaryRoom, capabilityEnforced: false, state: .excluded,
+                                generation: 1, enforcement: .confirmed, knowledgeBase: .purged)
+        mock.nextFetchRoom = { _ in lost }
+        await store.refreshRoom(roomID: Self.primaryRoom)
+        XCTAssertEqual(store.pendingReplay(for: Self.primaryRoom), pending)
+        let original = try makeRoom(roomId: Self.primaryRoom, state: .excluded, generation: 1,
+                                    enforcement: .confirmed, knowledgeBase: .purged)
+        mock.nextSetRoomMemory = { _ in original }
+        let replay = await store.replayPendingToggle(roomID: Self.primaryRoom)
+        XCTAssertEqual(replay, .applied(room: original))
+        XCTAssertEqual(mock.setRoomMemoryCalls, [mock.setRoomMemoryCalls[0], mock.setRoomMemoryCalls[0]])
+        XCTAssertEqual(store.roomSnapshot(for: Self.primaryRoom), lost)
+        XCTAssertFalse(store.showsProtectedBadge(for: Self.primaryRoom))
+    }
+
+    func testHigherListRevisionWinsSameGenerationEvenWhenRequestedFirst() async throws {
+        let mock = MockChatMemoryClient()
+        let store = ChatMemoryStore(client: mock)
+        store.beginAccountScope(Self.accountA)
+        let protected = try makeRoom(roomId: Self.primaryRoom, state: .excluded, generation: 1,
+                                     enforcement: .confirmed, knowledgeBase: .purged)
+        let lost = try makeRoom(roomId: Self.primaryRoom, capabilityEnforced: false, state: .excluded,
+                                generation: 1, enforcement: .confirmed, knowledgeBase: .purged)
+        mock.nextListRooms = {
+            mock.nextListRooms = { try ChatMemoryListResponse(revision: 1, rooms: [protected]) }
+            await store.refreshAll()
+            return try ChatMemoryListResponse(revision: 2, rooms: [lost])
+        }
+        await store.refreshAll()
+        XCTAssertEqual(store.lastListRevision, 2)
+        XCTAssertEqual(store.roomSnapshot(for: Self.primaryRoom), lost)
+        XCTAssertFalse(store.showsProtectedBadge(for: Self.primaryRoom))
+    }
+
     func testT6_13ReplayedPutResponseNeverAuthorizesSend() async throws {
         let mock = MockChatMemoryClient()
         let store = ChatMemoryStore(client: mock)
