@@ -315,8 +315,11 @@ final class AppSidePanelUITests: TranscriptUITestCase {
         reveal(page, in: app)
         page.tap()
         let browser = element(app, "app-content.close")
-        XCTAssertTrue(browser.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertTrue(browser.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertFalse(manageLines().contains("withdraw"), "the request left before the page sheet was seen")
         // The request leaves: the sheet closes by itself.
+        try FileManager.default.createDirectory(at: probeFolder, withIntermediateDirectories: true)
+        try Data().write(to: probeFolder.appendingPathComponent("release-withdraw"), options: .atomic)
         XCTAssertTrue(waitFor(12) { !browser.exists }, "the page sheet stayed open: \(boundedHierarchy(app))")
         XCTAssertFalse(element(app, "info.app.page.retry").exists, "no Retry is left in front of the chat")
         XCTAssertFalse(element(app, "info.app.page.failed").exists)

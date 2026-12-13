@@ -67,3 +67,11 @@ The Mac mini run on `9dc82d9c` passed:
 - 10 of the 11 AppSidePanelUITests
 
 It failed `testAppManageWithdrawClosesAPageSheetOpenedBeforeItLeft` at `:318`: the page sheet was never observed. Diagnosis: test timing, not product behaviour. In scripted `heldGate` mode, the Withdraw waits for the page's launch to begin and then passes its dispatch gate within about 100 ms. The gate marks the withdrawal pending, and the sheet's `withdrawn` signal then dismisses it before its presentation completes, so XCUITest never sees `app-content.close`. That is the P1-5 behaviour working. The scripted Withdraw now holds for 2 seconds after the launch begins, so the test can observe the sheet first and then see it close. The fix touches only the debug-only `ScriptedAppPanel.swift`.
+
+## UI-test handshake replaces the 2-second hold (December 13)
+
+The diagnosis above stands: in `heldGate` mode the Withdraw passed its gate about 100 ms after the launch began, and the sheet's `withdrawn` signal closed it before XCUITest saw `app-content.close`. A fixed 2-second hold only narrows that race; on a busy Mac mini simulator, `page.tap()` and its idle wait can take longer than that.
+
+The scripted Withdraw now uses the probe-folder release handshake the suite already uses for B13 (`release-moon-answer`) and R16 (`release-room-info`). It waits until the launch has begun and the test has written `release-withdraw`. The wait is bounded at 30 s, so it never hangs. The test writes that file only after it has seen the sheet, and it now also asserts that no `withdraw` was logged before then. The launch hold is raised to 40 s, so it always outlasts the Withdraw's wait. All the earlier assertions remain: the sheet closes by itself, with no Retry or failed notice, and `launch began` comes before `close pages`. The changes are confined to the debug-only `ScriptedAppPanel.swift` and the UI test.
+
+Verified on the Air: `swiftc -parse` on both files, and `swift test` (1430 XCTest, 0 failures). The coordinator re-runs AppSidePanelUITests on the Mac mini.

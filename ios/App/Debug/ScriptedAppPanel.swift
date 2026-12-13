@@ -56,7 +56,9 @@ enum ScriptedAppPanel {
                 // The mint is held until the Withdraw has left the phone, then released.
                 heldGate.launchBegan = true
                 UITestProbe.append("launch began", to: "app-manage.txt")
-                for _ in 0..<100 where !closed() { try? await Task.sleep(for: .milliseconds(100)) }
+                // Bounded past the Withdraw's own wait, so the mint never
+                // outlasts a request that has not yet left.
+                for _ in 0..<400 where !closed() { try? await Task.sleep(for: .milliseconds(100)) }
                 try? await Task.sleep(for: .milliseconds(300))
                 UITestProbe.append("mint released", to: "app-manage.txt")
                 return nil
@@ -103,8 +105,9 @@ enum ScriptedAppPanel {
         /// A Bot API app never linked through Atum; Withdraw is not offered.
         case botapi
         /// As `linked`, but a Withdraw waits at its dispatch check (authorization
-        /// suspended) until a page launch has begun, and that launch's mint is
-        /// held until the request has left (review R1 P1-5).
+        /// suspended) until a page launch has begun and XCTest has seen the page
+        /// sheet (`release-withdraw` in the probe folder), and that launch's mint
+        /// is held until the request has left (review R1 P1-5).
         case heldGate
     }
 
@@ -129,6 +132,13 @@ enum ScriptedAppPanel {
     @MainActor
     private final class HeldGate {
         var launchBegan = false
+        /// XCTest writes this once it has seen the page sheet, as B13 releases
+        /// Moon's answer. Without a probe folder only the launch is awaited.
+        let release = UITestProbe.folder?.appendingPathComponent("release-withdraw")
+
+        var released: Bool {
+            launchBegan && release.map { FileManager.default.fileExists(atPath: $0.path) } != false
+        }
     }
 
     private static let heldGate = HeldGate()
@@ -182,10 +192,9 @@ enum ScriptedAppPanel {
             },
             withdraw: { gate in
                 if mode == .heldGate {
-                    for _ in 0..<100 where !heldGate.launchBegan { try? await Task.sleep(for: .milliseconds(100)) }
-                    // Leave the page sheet on screen long enough for UI tests to
-                    // observe it before the request leaves and closes it.
-                    try? await Task.sleep(for: .seconds(2))
+                    // Leaving closes the page sheet at once, so the request waits
+                    // until XCTest has seen it (bounded: it never hangs).
+                    for _ in 0..<300 where !heldGate.released { try? await Task.sleep(for: .milliseconds(100)) }
                 }
                 guard gate() else { return .failed }
                 log("withdraw")
