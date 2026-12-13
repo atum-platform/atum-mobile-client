@@ -98,3 +98,24 @@ until Platform turns rollout on for the account (that is the contract's intended
 
 - No simulator or device run (camera scan of 10+ pages for memory, Sign in again end to end,
   airplane-mode resume). The live capability route needs Platform's W1 engine to answer `200`.
+
+## W1a operation recovery and cancellation review
+
+Reviewed `0fb84d39..32de6893` and fixed the upload queue in one local change.
+The journal now records a possible server operation before dispatch. After a lost
+POST response, Retry checks the original key. An absent operation or an explicit
+server repost instruction permits POST with that same key.
+
+Cancel and Cancel All share one task per row. The journal keeps cancellation
+intent across restarts and failed requests. The existing queue timer schedules
+GET status checks even when the upload grant is off. These checks cannot send
+file bytes or recreate the operation. A sealed unknown remains available for
+manual status checks. A committed result requires a matching parent, size and
+SHA-1 before cleanup and folder refresh. Session changes invalidate old tasks.
+
+Six regression tests cover the request sequence, restart with grants withdrawn,
+missing staged bytes, lost POST responses, cancellation before acceptance and
+concurrent cancellation. All 45 create-and-upload tests passed locally with
+strict concurrency enabled. The final checks use the full Drive SwiftPM
+filter, app Swift parsing, design lint, public guard and whitespace checks.
+Device and live-service verification remain outside this local review.

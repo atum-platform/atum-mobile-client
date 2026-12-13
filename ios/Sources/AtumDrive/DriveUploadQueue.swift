@@ -39,7 +39,10 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
     public var provisionalFileID: String?
     public var deduplicateOnCollision: Bool
     public var hasSentBytes: Bool
+    /// A POST may have reached the server, even if no response arrived.
     public var hasServerOperation: Bool
+    /// After Cancel, every retry (including a relaunch) is status-only.
+    public var isPendingCancellation: Bool
     public var isSealedUnknown: Bool
     public var retryNotBefore: Date?
     public var state: DriveUploadState
@@ -61,6 +64,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
         deduplicateOnCollision: Bool = false,
         hasSentBytes: Bool = false,
         hasServerOperation: Bool = false,
+        isPendingCancellation: Bool = false,
         isSealedUnknown: Bool = false,
         retryNotBefore: Date? = nil,
         state: DriveUploadState = .queued,
@@ -82,6 +86,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
         self.deduplicateOnCollision = deduplicateOnCollision
         self.hasSentBytes = hasSentBytes || bytesSent > 0
         self.hasServerOperation = hasServerOperation || resumeLocation != nil
+        self.isPendingCancellation = isPendingCancellation
         self.isSealedUnknown = isSealedUnknown
         self.retryNotBefore = retryNotBefore
         self.state = state
@@ -91,7 +96,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, operationKey, fileName, contentType, stagedURL, parentDriveID, parentID, parentPath
         case totalBytes, bytesSent, resumeLocation, provisionalFileID, deduplicateOnCollision, hasSentBytes
-        case hasServerOperation, isSealedUnknown, retryNotBefore
+        case hasServerOperation, isPendingCancellation, isSealedUnknown, retryNotBefore
         case state, createdAt
     }
 
@@ -118,6 +123,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
             deduplicateOnCollision: try c.decodeIfPresent(Bool.self, forKey: .deduplicateOnCollision) ?? false,
             hasSentBytes: try c.decodeIfPresent(Bool.self, forKey: .hasSentBytes) ?? (bytesSent > 0),
             hasServerOperation: hasServerOperation,
+            isPendingCancellation: try c.decodeIfPresent(Bool.self, forKey: .isPendingCancellation) ?? false,
             isSealedUnknown: try c.decodeIfPresent(Bool.self, forKey: .isSealedUnknown) ?? false,
             retryNotBefore: try c.decodeIfPresent(Date.self, forKey: .retryNotBefore),
             state: try c.decode(DriveUploadState.self, forKey: .state),
@@ -269,7 +275,7 @@ final class DriveUploadStagingStore {
             }
             if fm.fileExists(atPath: item.stagedURL.path) {
                 keptFileNames.insert(item.stagedURL.lastPathComponent)
-            } else {
+            } else if !item.isPendingCancellation {
                 item.state = .failed(.fileUnreadable)
             }
             restored.append(item)

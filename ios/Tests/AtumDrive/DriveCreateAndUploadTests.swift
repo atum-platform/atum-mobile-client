@@ -2503,6 +2503,232 @@ final class DriveCreateAndUploadTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: pendingItem.stagedURL.path))
     }
 
+    private func makeOperationQueue(
+        reader: FakeDriveReadWriteClient, writer: (any DriveWriting)? = nil, root: URL
+    ) async throws -> DriveFeatureModel {
+        let cache = try makeCache()
+        let model = DriveFeatureModel(writer: writer, uploadStagingRoot: root)
+        model.uploadRateLimitDelayOverride = 0
+        model.configure(
+            accountID: "queue-test",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+        return model
+    }
+
+    func testPendingCancelOnlyReadsEvenWhenServerOffersMoreBytesOrRepost() async throws {
+        let reader = FakeDriveReadWriteClient(rootPages: [
+            try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        ])
+        let root = try makeScratchDir("cancel-poll")
+        let model = try await makeOperationQueue(reader: reader, writer: makeClient(), root: root)
+        DriveWriteTestProtocol.state.handler = { _ in .init(error: URLError(.timedOut)) }
+        let item = try model.enqueueUpload(data: Data("abc".utf8), fileName: "a.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.timedOut))
+
+        let key = item.operationKey
+        let replies = [
+            operationJSON(key: key, kind: "upload", state: "pending", phase: "cancelling"),
+            operationJSON(key: key, kind: "upload", state: "pending", phase: "uploading",
+                          transfer: ["offset": 1, "length": 3, "expiresAt": "2026-12-14T18:00:00Z"]),
+            operationJSON(key: key, kind: "upload", state: "pending", phase: "opened", resume: "repost"),
+            operationJSON(key: key, kind: "upload", state: "unknown", phase: "unknown"),
+            operationJSON(key: key, kind: "upload", state: "failed", phase: "failed", reason: "cancelled")
+        ]
+        let count = LockedInt()
+        DriveWriteTestProtocol.state.handler = { request in
+            let index = count.increment() - 1
+            XCTAssertEqual(request.url?.lastPathComponent, key)
+            XCTAssertEqual(request.httpMethod, index == 0 ? "DELETE" : "GET")
+            guard replies.indices.contains(index) else { return .init(status: 500) }
+            return .init(body: replies[index])
+        }
+        await model.cancelUpload(id: item.id)
+        await model.waitForUploads()
+        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["POST", "DELETE", "GET", "GET", "GET", "GET"])
+        XCTAssertTrue(model.uploads.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item.stagedURL.path))
+    }
+
+    func testRestoredCancelPollsWithoutGrantAndSealedRetryOnlyChecksProof() async throws {
+        let reader = FakeDriveReadWriteClient(rootPages: [
+            try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        ])
+        let root = try makeScratchDir("cancel-restore")
+        let client = try makeClient()
+        let model = try await makeOperationQueue(reader: reader, writer: client, root: root)
+        let payload = Data("abc".utf8)
+        DriveWriteTestProtocol.state.handler = { _ in .init(error: URLError(.timedOut)) }
+        let item = try model.enqueueUpload(data: payload, fileName: "a.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        let key = item.operationKey
+        let pending = operationJSON(key: key, kind: "upload", state: "unknown", phase: "unknown")
+        DriveWriteTestProtocol.state.handler = { _ in .init(body: pending) }
+        model.uploadRateLimitDelayOverride = 60
+        await model.cancelUpload(id: item.id)
+        XCTAssertTrue(model.uploads.first?.isPendingCancellation == true)
+        // Retire the timer and restart from the journal with the poll due.
+        model.configure(accountID: "other", resume: { throw DriveFailure.offline }, connect: { throw DriveFailure.offline })
+        let store = DriveUploadStagingStore(root: root, accountID: "queue-test")
+        var row = try XCTUnwrap(store.load().first)
+        XCTAssertTrue(row.isPendingCancellation)
+        row.retryNotBefore = nil
+        try store.save([row])
+        reader.capability = .disabled
+        let sealed = operationJSON(key: key, kind: "upload", state: "unknown", phase: "unknown",
+                                   sealed: true, reason: "deadline_elapsed")
+        DriveWriteTestProtocol.state.handler = { _ in .init(body: sealed) }
+        let restored = try await makeOperationQueue(reader: reader, writer: client, root: root)
+        await restored.waitForUploads()
+        XCTAssertEqual(restored.uploads.first?.state, .failed(.publicationUnconfirmed))
+        XCTAssertTrue(restored.uploads.first?.isSealedUnknown == true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item.stagedURL.path))
+        let before = reader.rootCalls
+        let committed = operationJSON(key: key, kind: "upload", state: "committed", phase: "committed",
+                                      receipt: fileReceipt(size: 3, checksum: DriveWriteContract.sha1Checksum(of: payload)))
+        DriveWriteTestProtocol.state.handler = { _ in .init(body: committed) }
+        restored.retryUpload(id: item.id)
+        await restored.waitForUploads()
+        XCTAssertEqual(restored.uploads.first?.state, .completed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item.stagedURL.path))
+        XCTAssertGreaterThan(reader.rootCalls, before)
+        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["POST", "DELETE", "GET", "GET"])
+    }
+
+    func testCancelPollWithoutStagedBytesNeverAssumesProofOrRepostsOn404() async throws {
+        let reader = FakeDriveReadWriteClient(rootPages: [
+            try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        ])
+        let root = try makeScratchDir("cancel-no-staged-file")
+        let store = DriveUploadStagingStore(root: root, accountID: "queue-test")
+        let item = DriveUploadTaskItem(
+            fileName: "missing.txt", contentType: "text/plain",
+            stagedURL: store.stagedDirectory.appendingPathComponent("missing.txt"),
+            parentDriveID: spaceID, parentID: DrivePage.rootParentID, parentPath: [],
+            totalBytes: 3, hasServerOperation: true, isPendingCancellation: true
+        )
+        try store.save([item])
+        let committed = operationJSON(
+            key: item.operationKey, kind: "upload", state: "committed", phase: "committed",
+            receipt: fileReceipt(size: 3, checksum: DriveWriteContract.sha1Checksum(of: Data("abc".utf8)))
+        )
+        DriveWriteTestProtocol.state.handler = { _ in .init(body: committed) }
+        let model = try await makeOperationQueue(reader: reader, writer: makeClient(), root: root)
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.fileUnreadable))
+        let missing = refusalJSON(status: 404, reason: "operation_not_found")
+        DriveWriteTestProtocol.state.handler = { _ in .init(status: 404, body: missing) }
+        model.retryAllFailedUploads()
+        await model.waitForUploads()
+        XCTAssertTrue(model.uploads.isEmpty)
+        XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["GET", "GET"])
+    }
+
+    func testLostPostRetryGetsOriginalKeyAndRepostsOnlyOnNotFound() async throws {
+        let reader = FakeDriveReadWriteClient(rootPages: [
+            try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        ])
+        let root = try makeScratchDir("lost-post")
+        let model = try await makeOperationQueue(reader: reader, writer: makeClient(), root: root)
+        let payload = Data("abc".utf8)
+        for missing in [false, true] {
+            DriveWriteTestProtocol.state.reset()
+            DriveWriteTestProtocol.state.handler = { _ in .init(error: URLError(.timedOut)) }
+            let item = try model.enqueueUpload(data: payload, fileName: "lost.txt", contentType: "text/plain")
+            await model.waitForUploads()
+            let key = item.operationKey
+            XCTAssertEqual(model.uploads.first?.state, .failed(.timedOut))
+            XCTAssertNil(model.uploads.first?.resumeLocation)
+            let missingBody = refusalJSON(status: 404, reason: "operation_not_found")
+            let committed = operationJSON(key: key, kind: "upload", state: "committed", phase: "committed",
+                                          receipt: fileReceipt(size: 3, checksum: DriveWriteContract.sha1Checksum(of: payload)))
+            DriveWriteTestProtocol.state.handler = { request in
+                if request.httpMethod == "GET" {
+                    XCTAssertEqual(request.url?.lastPathComponent, key)
+                    if missing { return .init(status: 404, body: missingBody) }
+                }
+                return .init(body: committed)
+            }
+            model.retryUpload(id: item.id)
+            await model.waitForUploads()
+            let requests = DriveWriteTestProtocol.state.requests
+            XCTAssertEqual(requests.map(\.httpMethod), missing ? ["POST", "GET", "POST"] : ["POST", "GET"])
+            for request in requests where request.httpMethod == "POST" {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Operation-Key"), key)
+            }
+            XCTAssertEqual(model.uploads.first?.state, .completed)
+            model.clearCompletedUploads()
+        }
+    }
+
+    func testCancelBeforePostReturnsUsesJournaledKeyAndDeletesMissingOperation() async throws {
+        let reader = FakeDriveReadWriteClient(rootPages: [
+            try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        ])
+        let root = try makeScratchDir("cancel-lost-post")
+        let model = try await makeOperationQueue(reader: reader, root: root)
+        let gate = UploadGate()
+        reader.uploadHandler = { _, _, _, _, _, _, _, _, _, _, _ in
+            await gate.signalAndWaitUntilCancelled()
+            throw CancellationError()
+        }
+        let item = try model.enqueueUpload(data: Data("abc".utf8), fileName: "a.txt", contentType: "text/plain")
+        await gate.waitForStart()
+        let store = DriveUploadStagingStore(root: root, accountID: "queue-test")
+        let journal = try JSONDecoder().decode([DriveUploadTaskItem].self, from: Data(contentsOf: store.queueURL))
+        XCTAssertEqual(journal.first?.operationKey, item.operationKey)
+        XCTAssertTrue(journal.first?.hasServerOperation == true)
+        XCTAssertNil(journal.first?.resumeLocation)
+        await model.cancelUpload(id: item.id)
+        XCTAssertEqual(reader.cancelledOperationKeys, [item.operationKey])
+        XCTAssertTrue(model.uploads.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item.stagedURL.path))
+    }
+
+    func testOverlappingCancelAndCancelAllShareOneDeleteAndKeepCompletion() async throws {
+        let reader = FakeDriveReadWriteClient(rootPages: [
+            try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        ])
+        let root = try makeScratchDir("cancel-overlap")
+        let model = try await makeOperationQueue(reader: reader, root: root)
+        let payload = Data("abc".utf8)
+        reader.uploadHandler = { _, _, _, _, _, _, key, _, accepted, _, _ in
+            try accepted(key, self.transferURL(for: key))
+            throw DriveWriteFailure.timedOut
+        }
+        let item = try model.enqueueUpload(data: payload, fileName: "a.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        let gate = AsyncResumeGate()
+        let deleteCount = LockedInt()
+        reader.cancelHandler = { key in
+            if deleteCount.increment() > 1 {
+                XCTFail("Overlapping cancellations issued two DELETEs")
+                return try DriveWriteOperationDocument.decode(
+                    self.operationJSON(key: key, kind: "upload", state: "pending", phase: "finalizing")
+                )
+            }
+            await gate.wait()
+            return try DriveWriteOperationDocument.decode(self.operationJSON(
+                key: key, kind: "upload", state: "committed", phase: "committed",
+                receipt: self.fileReceipt(size: 3, checksum: DriveWriteContract.sha1Checksum(of: payload))
+            ))
+        }
+        let first = Task { await model.cancelUpload(id: item.id) }
+        await gate.waitUntilEntered()
+        let release = Task { await gate.release() }
+        await model.cancelAllUploads()
+        XCTAssertEqual(model.uploads.first?.state, .completed, "Cancel All must await the shared outcome")
+        await release.value
+        await first.value
+        await model.waitForUploads()
+        XCTAssertEqual(reader.cancelledOperationKeys, [item.operationKey])
+        XCTAssertEqual(model.uploads.first?.state, .completed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item.stagedURL.path))
+    }
+
     func testSolR1W1aP4_RateLimit429RetryAfterCannotBeBypassedByNewEnqueueOrListingRefresh() async throws {
         let cache = try makeCache()
         let stagingRoot = try makeScratchDir("uploads-sol-r1-p4")

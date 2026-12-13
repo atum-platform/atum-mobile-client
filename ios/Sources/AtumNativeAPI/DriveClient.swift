@@ -799,21 +799,23 @@ public extension DriveWriting {
         }
 
         let transferURL = try operationTransferURL(key: validatedKey)
-        var currentDoc: DriveWriteOperationDocument
-
+        var existing: DriveWriteOperationDocument?
         if resumeExistingOperation {
-            currentDoc = try await readOperation(operationKey: validatedKey, isCurrent: isCurrent)
-            guard currentDoc.operationKey == validatedKey, currentDoc.kind == .upload else {
-                throw DriveWriteFailure.invalidResponse
+            do {
+                let doc = try await readOperation(operationKey: validatedKey, isCurrent: isCurrent)
+                guard doc.operationKey == validatedKey, doc.kind == .upload else {
+                    throw DriveWriteFailure.invalidResponse
+                }
+                if doc.state != .pending || doc.resume != "repost" {
+                    existing = doc
+                }
+            } catch DriveWriteFailure.uploadNotFound {
+                // The journal precedes POST. If it never arrived, create with the same key.
             }
-            if currentDoc.state == .pending && currentDoc.resume == "repost" {
-                currentDoc = try await postOperation(
-                    operationKey: validatedKey,
-                    body: requestBody,
-                    expectedKind: .upload,
-                    isCurrent: isCurrent
-                )
-            }
+        }
+        let currentDoc: DriveWriteOperationDocument
+        if let existing {
+            currentDoc = existing
         } else {
             currentDoc = try await postOperation(
                 operationKey: validatedKey,
@@ -846,8 +848,8 @@ public extension DriveWriting {
         }
 
         var offset: Int64
-        if currentDoc.state == .unknown {
-            // Unsealed `unknown`: server is still reconciling publication; proceed straight to status polling.
+        if currentDoc.state == .unknown || currentDoc.phase == .finalizing || currentDoc.phase == .cancelling {
+            // A stale transfer offset cannot authorize more bytes during settlement.
             offset = totalBytes
         } else if let transfer = currentDoc.transfer {
             guard transfer.length == totalBytes, (0...totalBytes).contains(transfer.offset) else {
@@ -855,8 +857,6 @@ public extension DriveWriting {
             }
             offset = transfer.offset
             progress(offset, totalBytes)
-        } else if currentDoc.phase == .finalizing || currentDoc.phase == .cancelling {
-            offset = totalBytes
         } else {
             throw DriveWriteFailure.invalidResponse
         }
