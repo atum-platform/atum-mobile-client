@@ -2131,6 +2131,433 @@ final class DriveCreateAndUploadTests: XCTestCase {
         }
         return names
     }
+
+    func testSolR1W1aP1_Patch409InvalidRequestReconcilesViaGetAndKeyRotationFollowsAuthoritativeOutcome() async throws {
+        // Part A: PATCH returning 409 invalid_request (finalize deadline elapsed) reconciles via GET /operations/{key}.
+        let opKey = "eeeeeeee-1111-4111-8111-111111111111"
+        let payload = Data("finalize-deadline-reconcile".utf8)
+        let checksum = DriveWriteContract.sha1Checksum(of: payload)
+        let fileURL = try makeTempFile(name: "deadline.txt", contents: payload)
+        let client = try makeClient(chunkSize: 64, pollAttempts: 3)
+        let postBody = operationJSON(
+            key: opKey,
+            kind: "upload",
+            state: "pending",
+            phase: "uploading",
+            transfer: ["offset": 0, "length": payload.count, "expiresAt": "2026-12-14T18:00:00Z"]
+        )
+        let refusal409 = refusalJSON(status: 409, reason: "invalid_request")
+        let committedBody = operationJSON(
+            key: opKey,
+            kind: "upload",
+            version: 3,
+            state: "committed",
+            phase: "committed",
+            receipt: fileReceipt(parentID: rootNodeID, size: payload.count, checksum: checksum),
+            current: currentObservation(name: "deadline.txt", parentID: rootNodeID, size: payload.count)
+        )
+
+        let getCounter = LockedInt()
+        DriveWriteTestProtocol.state.handler = { request in
+            if request.httpMethod == "POST" {
+                return .init(status: 201, body: postBody)
+            }
+            if request.httpMethod == "PATCH" {
+                return .init(status: 409, body: refusal409)
+            }
+            if request.httpMethod == "GET",
+               request.url?.path == "/atum/drive-write/v1/operations/\(opKey)" {
+                getCounter.increment()
+                return .init(status: 200, body: committedBody)
+            }
+            return .init(status: 500)
+        }
+
+        let receipt = try await client.uploadFile(
+            driveID: spaceID,
+            parentID: DrivePage.rootParentID,
+            parentPath: [],
+            fileURL: fileURL,
+            fileName: "deadline.txt",
+            contentType: "text/plain",
+            operationKey: opKey,
+            resumeExistingOperation: false,
+            onOperationAccepted: { _, _ in },
+            progress: { _, _ in }
+        )
+        XCTAssertEqual(getCounter.value, 1, "409 invalid_request on PATCH must reconcile via same-key GET")
+        XCTAssertEqual(receipt.operationKey, opKey)
+        XCTAssertEqual(receipt.checksum, checksum)
+
+        // Part B: Definitive `failed: provider_unqualified` maps to `.operationFailed` (rotates key on Retry),
+        // whereas `.cancelled` / `.invalidRequest` on an already-accepted server operation MUST keep the same key.
+        let failedOpKey = "eeeeeeee-2222-4222-8222-222222222222"
+        let failedBody = operationJSON(
+            key: failedOpKey,
+            kind: "upload",
+            version: 2,
+            state: "failed",
+            phase: "failed",
+            reason: "provider_unqualified"
+        )
+        DriveWriteTestProtocol.state.reset()
+        DriveWriteTestProtocol.state.handler = { request in
+            if request.httpMethod == "GET",
+               request.url?.path == "/atum/drive-write/v1/operations/\(failedOpKey)" {
+                return .init(status: 200, body: failedBody)
+            }
+            return .init(status: 500)
+        }
+        do {
+            _ = try await client.uploadFile(
+                driveID: spaceID,
+                parentID: DrivePage.rootParentID,
+                parentPath: [],
+                fileURL: fileURL,
+                fileName: "deadline.txt",
+                contentType: "text/plain",
+                operationKey: failedOpKey,
+                resumeExistingOperation: true,
+                onOperationAccepted: { _, _ in },
+                progress: { _, _ in }
+            )
+            XCTFail("Expected authoritative .operationFailed")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .operationFailed(reason: "provider_unqualified"))
+        }
+
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-sol-r1-p1")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        var seenKeys = [String]()
+        var seenResumes = [Bool]()
+        var attempt = 0
+        reader.uploadHandler = { driveID, parentID, parentPath, _, fileName, contentType, key, resume, onAccepted, progress, _ in
+            attempt += 1
+            seenKeys.append(key)
+            seenResumes.append(resume)
+            if attempt == 1 {
+                try onAccepted(key, self.transferURL(for: key))
+                // Grant lost between final PATCH and settlement GET -> .cancelled must NOT rotate key!
+                throw DriveWriteFailure.cancelled
+            }
+            if attempt == 2 {
+                // Non-authoritative .invalidRequest after server operation accepted -> must NOT rotate key!
+                throw DriveWriteFailure.invalidRequest
+            }
+            if attempt == 3 {
+                // Authoritative server `failed: provider_unqualified` -> MUST rotate key on next Retry!
+                throw DriveWriteFailure.operationFailed(reason: "provider_unqualified")
+            }
+            try onAccepted(key, self.transferURL(for: key))
+            progress(4, 4)
+            return DriveUploadReceipt(
+                operationKey: key,
+                driveID: driveID,
+                parentIDAtCreation: parentID,
+                parentPath: parentPath,
+                fileName: fileName,
+                contentType: contentType,
+                bytesUploaded: 4,
+                uploadLocation: self.transferURL(for: key)
+            )
+        }
+
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+
+        let item = try model.enqueueUpload(data: Data("data".utf8), fileName: "k2.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.cancelled))
+
+        model.retryUpload(id: item.id)
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.invalidRequest))
+
+        model.retryUpload(id: item.id)
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.operationFailed(reason: "provider_unqualified")))
+
+        model.retryUpload(id: item.id)
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .completed)
+
+        XCTAssertEqual(seenKeys.count, 4)
+        XCTAssertEqual(seenKeys[0], seenKeys[1], ".cancelled after server accept must keep same key")
+        XCTAssertEqual(seenKeys[1], seenKeys[2], ".invalidRequest after server accept must keep same key")
+        XCTAssertNotEqual(seenKeys[2], seenKeys[3], "authoritative provider_unqualified failure must rotate to fresh key")
+        XCTAssertEqual(seenResumes, [false, true, true, false])
+    }
+
+    func testSolR1W1aP2_NormalFinalizationAndUnsealedUnknownStayInProgressWithoutSealing() async throws {
+        // Part A: DriveClient throws .settlementPending (NEVER .publicationUnconfirmed) when pending/finalizing
+        // or unsealed unknown exceeds the inline poll budget.
+        let opKey = "eeeeeeee-3333-4333-8333-333333333333"
+        let payload = Data("slow-finalize".utf8)
+        let fileURL = try makeTempFile(name: "slow.txt", contents: payload)
+        let client = try makeClient(chunkSize: 64, pollAttempts: 2)
+        let finalizingBody = operationJSON(
+            key: opKey,
+            kind: "upload",
+            version: 2,
+            state: "pending",
+            phase: "finalizing"
+        )
+        let unsealedUnknownBody = operationJSON(
+            key: opKey,
+            kind: "upload",
+            version: 3,
+            state: "unknown",
+            phase: "unknown",
+            sealed: false,
+            retryAfterSeconds: 3
+        )
+
+        let getCounter = LockedInt()
+        DriveWriteTestProtocol.state.handler = { request in
+            if request.httpMethod == "GET",
+               request.url?.path == "/atum/drive-write/v1/operations/\(opKey)" {
+                let n = getCounter.increment()
+                return .init(status: 200, body: n == 1 ? finalizingBody : unsealedUnknownBody)
+            }
+            return .init(status: 500)
+        }
+
+        do {
+            _ = try await client.uploadFile(
+                driveID: spaceID,
+                parentID: DrivePage.rootParentID,
+                parentPath: [],
+                fileURL: fileURL,
+                fileName: "slow.txt",
+                contentType: "text/plain",
+                operationKey: opKey,
+                resumeExistingOperation: true,
+                onOperationAccepted: { _, _ in },
+                progress: { _, _ in }
+            )
+            XCTFail("Expected .settlementPending, not committed or .publicationUnconfirmed")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .settlementPending(retryAfter: 3))
+        }
+
+        // Part B: DriveFeatureModel keeps .settlementPending in progress (.queued, isSealedUnknown == false)
+        // and continues same-key polling until committed.
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-sol-r1-p2")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        var attempts = 0
+        var seenKeys = [String]()
+        var seenResumes = [Bool]()
+        reader.uploadHandler = { driveID, parentID, parentPath, _, fileName, contentType, key, resume, onAccepted, progress, _ in
+            attempts += 1
+            seenKeys.append(key)
+            seenResumes.append(resume)
+            if attempts == 1 {
+                try onAccepted(key, self.transferURL(for: key))
+                progress(13, 13)
+                throw DriveWriteFailure.settlementPending(retryAfter: 2)
+            }
+            progress(13, 13)
+            return DriveUploadReceipt(
+                operationKey: key,
+                driveID: driveID,
+                parentIDAtCreation: parentID,
+                parentPath: parentPath,
+                fileName: fileName,
+                contentType: contentType,
+                bytesUploaded: 13,
+                uploadLocation: self.transferURL(for: key)
+            )
+        }
+
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.uploadRateLimitDelayOverride = 0.03
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+
+        _ = try model.enqueueUpload(data: payload, fileName: "slow.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        let inProgress = try XCTUnwrap(model.uploads.first)
+        XCTAssertEqual(inProgress.state, .queued, "normal finalization / unsealed unknown must stay in progress")
+        XCTAssertFalse(inProgress.isSealedUnknown, "must NEVER persist isSealedUnknown unless server sealed it")
+        XCTAssertTrue(inProgress.hasServerOperation)
+
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await model.waitForUploads()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(seenKeys[0], seenKeys[1])
+        XCTAssertEqual(seenResumes, [false, true])
+        XCTAssertEqual(model.uploads.first?.state, .completed)
+    }
+
+    func testSolR1W1aP3_CancelPreservesStateWhenServerFinalizationWinsOrDeleteFails() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-sol-r1-p3")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        let payload = Data("already-published".utf8)
+        let checksum = DriveWriteContract.sha1Checksum(of: payload)
+
+        // Case 1: DELETE returns 200 committed (finalization beat cancel) -> row completes & refreshes folder!
+        reader.uploadHandler = { _, _, _, _, _, _, key, _, onAccepted, _, _ in
+            try onAccepted(key, self.transferURL(for: key))
+            throw DriveWriteFailure.offline
+        }
+        reader.cancelHandler = { key in
+            let data = self.operationJSON(
+                key: key,
+                kind: "upload",
+                version: 3,
+                state: "committed",
+                phase: "committed",
+                receipt: self.fileReceipt(parentID: self.rootNodeID, size: payload.count, checksum: checksum),
+                current: self.currentObservation(name: "won.txt", parentID: self.rootNodeID, size: payload.count)
+            )
+            return try DriveWriteOperationDocument.decode(data)
+        }
+
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.uploadRateLimitDelayOverride = 0.3
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+        let rootsBefore = reader.rootCalls
+
+        let wonItem = try model.enqueueUpload(data: payload, fileName: "won.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        await model.cancelUpload(id: wonItem.id)
+        XCTAssertEqual(model.uploads.first?.state, .completed, "DELETE returning 200 committed must surface completion, not vanish")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: wonItem.stagedURL.path))
+        XCTAssertGreaterThan(reader.rootCalls, rootsBefore, "Committed cancel outcome must refresh destination folder")
+
+        // Case 2: DELETE returns 200 pending(finalizing) -> row and staged file MUST be preserved!
+        model.clearCompletedUploads()
+        reader.cancelHandler = { key in
+            let data = self.operationJSON(
+                key: key,
+                kind: "upload",
+                version: 2,
+                state: "pending",
+                phase: "finalizing"
+            )
+            return try DriveWriteOperationDocument.decode(data)
+        }
+        let pendingItem = try model.enqueueUpload(data: payload, fileName: "finalizing.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        await model.cancelUpload(id: pendingItem.id)
+        let preserved = try XCTUnwrap(model.uploads.first(where: { $0.id == pendingItem.id }))
+        XCTAssertEqual(preserved.state, .queued, "DELETE returning pending/finalizing must preserve row for settlement tracking")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pendingItem.stagedURL.path), "Staged file must survive unresolved cancel")
+        XCTAssertEqual(preserved.operationKey, pendingItem.operationKey)
+
+        // Case 3: DELETE fails with transient transport error -> row and staged file MUST be preserved!
+        reader.cancelHandler = { _ in throw DriveWriteFailure.offline }
+        await model.cancelUpload(id: pendingItem.id)
+        let failedCancel = try XCTUnwrap(model.uploads.first(where: { $0.id == pendingItem.id }))
+        XCTAssertEqual(failedCancel.state, .failed(.offline))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pendingItem.stagedURL.path))
+
+        // Case 4: cancelAllUploads removes a confirmed cancelled item while preserving a pending/finalizing item!
+        reader.cancelHandler = { key in
+            if key == pendingItem.operationKey {
+                let data = self.operationJSON(
+                    key: key,
+                    kind: "upload",
+                    version: 2,
+                    state: "pending",
+                    phase: "finalizing"
+                )
+                return try DriveWriteOperationDocument.decode(data)
+            }
+            let data = self.operationJSON(
+                key: key,
+                kind: "upload",
+                version: 2,
+                state: "failed",
+                phase: "failed",
+                reason: "cancelled"
+            )
+            return try DriveWriteOperationDocument.decode(data)
+        }
+        let cancelledItem = try model.enqueueUpload(data: Data("drop".utf8), fileName: "drop.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        await model.cancelAllUploads()
+        XCTAssertNil(model.uploads.first(where: { $0.id == cancelledItem.id }))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cancelledItem.stagedURL.path))
+        XCTAssertNotNil(model.uploads.first(where: { $0.id == pendingItem.id }))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pendingItem.stagedURL.path))
+    }
+
+    func testSolR1W1aP4_RateLimit429RetryAfterCannotBeBypassedByNewEnqueueOrListingRefresh() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-sol-r1-p4")
+        let emptyRoot = try DrivePage(driveID: spaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        var attempts = 0
+        var startedNames = [String]()
+
+        reader.uploadHandler = { driveID, parentID, parentPath, _, fileName, contentType, opKey, _, onAccepted, progress, _ in
+            attempts += 1
+            startedNames.append(fileName)
+            if attempts == 1 {
+                throw DriveWriteFailure.rateLimited(retryAfter: 30)
+            }
+            try onAccepted(opKey, self.transferURL(for: opKey))
+            progress(4, 4)
+            return DriveUploadReceipt(
+                operationKey: opKey,
+                driveID: driveID,
+                parentIDAtCreation: parentID,
+                parentPath: parentPath,
+                fileName: fileName,
+                contentType: contentType,
+                bytesUploaded: 4,
+                uploadLocation: self.transferURL(for: opKey)
+            )
+        }
+
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.uploadRateLimitDelayOverride = 0.2
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+
+        _ = try model.enqueueUpload(data: Data("one!".utf8), fileName: "first.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(model.uploads.first?.state, .queued)
+
+        // Immediately enqueue a second file AND refresh a listing BEFORE Retry-After elapses.
+        _ = try model.enqueueUpload(data: Data("two!".utf8), fileName: "second.txt", contentType: "text/plain")
+        await model.load(parentID: DrivePage.rootParentID, driveID: spaceID)
+        await model.waitForUploads()
+        XCTAssertEqual(attempts, 1, "New enqueue and listing refresh must NOT bypass Retry-After deadline")
+
+        // After Retry-After elapses, the timer resumes and drains both queued uploads cleanly.
+        try await Task.sleep(nanoseconds: 280_000_000)
+        await model.waitForUploads()
+        XCTAssertEqual(attempts, 3)
+        XCTAssertEqual(startedNames, ["first.txt", "first.txt", "second.txt"])
+        XCTAssertTrue(model.uploads.allSatisfy { $0.state == .completed })
+    }
 }
 
 // MARK: - Test Doubles
@@ -2141,6 +2568,18 @@ private final class DriveWriteTestAuth {
     func token(forceRefresh: Bool) throws -> String {
         forces.append(forceRefresh)
         return forceRefresh ? "token-refreshed" : "token-1"
+    }
+}
+
+private final class LockedInt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = 0
+    var value: Int { lock.withLock { storage } }
+    @discardableResult func increment() -> Int {
+        lock.withLock {
+            storage += 1
+            return storage
+        }
     }
 }
 
@@ -2221,6 +2660,7 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
     var createdFolders = [DriveCreatedItem]()
     var createdDocs = [DriveCreatedItem]()
     var cancelledOperationKeys = [String]()
+    var cancelHandler: ((_ operationKey: String) async throws -> DriveWriteOperationDocument?)?
     var writeServerOrigin: URL? = URL(string: "https://drive.atum.test")
     var capability = DriveWriteCapability(isSupported: true, grants: Set(DriveWriteGrant.allCases))
     var capabilityReads = 0
@@ -2367,6 +2807,9 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
     ) async throws -> DriveWriteOperationDocument? {
         guard isCurrent() else { return nil }
         cancelledOperationKeys.append(operationKey)
+        if let cancelHandler {
+            return try await cancelHandler(operationKey)
+        }
         return nil
     }
 }

@@ -345,13 +345,18 @@ public enum DriveCreatePendingCopy {
             return limitBytes != nil ? .errorFileTooLargeWithLimit : .errorFileTooLarge
         case .denied:
             return .errorWriteDenied
+        case let .operationFailed(reason):
+            if ["rollout_withdrawn", "grant_disabled", "write_denied", "not_owner"].contains(reason ?? "") {
+                return .errorWriteDenied
+            }
+            return isUpload ? .uploadFailedBody : .errorCreateFailed
         case .unauthenticated:
             return .errorSessionExpired
         case .fileUnreadable:
             return .errorFileUnreadable
         case .offline:
             return isUpload ? .uploadPausedOfflineDetail : .errorCreateFailed
-        case .parentNotFound, .uploadNotFound, .publicationUnconfirmed,
+        case .parentNotFound, .uploadNotFound, .publicationUnconfirmed, .settlementPending,
              .rateLimited, .timedOut, .secureConnectionFailed, .redirectRefused,
              .serviceUnavailable, .lowDisk, .cancelled, .invalidRequest, .invalidResponse:
             return isUpload ? .uploadFailedBody : .errorCreateFailed

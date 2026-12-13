@@ -205,6 +205,9 @@ public final class DriveFeatureModel {
     @ObservationIgnored private var uploadStore: DriveUploadStagingStore?
     @ObservationIgnored private var uploadTasks = [UUID: Task<Void, Never>]()
     @ObservationIgnored private var uploadRateLimitTask: Task<Void, Never>?
+    @ObservationIgnored private var uploadRetryTimerDeadline: Date?
+    @ObservationIgnored private var uploadThrottleNotBefore: Date?
+    @ObservationIgnored private var cancellingUploadIDs = Set<UUID>()
     @ObservationIgnored private var verifiedTransferHandles = [UUID: URL]()
     @ObservationIgnored public var uploadRateLimitDelayOverride: TimeInterval?
     @ObservationIgnored var testHookAfterRefreshKept: (@MainActor () async -> Void)?
@@ -257,6 +260,9 @@ public final class DriveFeatureModel {
             transferTasks = [:]
             uploadTasks = [:]
             uploadRateLimitTask = nil
+            uploadRetryTimerDeadline = nil
+            uploadThrottleNotBefore = nil
+            cancellingUploadIDs = []
             verifiedTransferHandles = [:]
             started = false
             lastExitReason = nil
@@ -383,6 +389,9 @@ public final class DriveFeatureModel {
         retryTasks = [:]
         uploadRateLimitTask?.cancel()
         uploadRateLimitTask = nil
+        uploadRetryTimerDeadline = nil
+        uploadThrottleNotBefore = nil
+        cancellingUploadIDs = []
         client = nil
         capabilityRequestSerial &+= 1
         writeCapability = .disabled
@@ -805,7 +814,7 @@ public final class DriveFeatureModel {
         } catch {
             let writeFailure = Self.mapWriteError(error)
             if token == generation { applyWriteConnectionImpact(writeFailure) }
-            if case .denied = writeFailure { await failClosedAfterRefusal(token: token) }
+            if writeFailure.isDenial { await failClosedAfterRefusal(token: token) }
             if token == generation,
                writeFailure == .parentNotFound || writeFailure == .publicationUnconfirmed {
                 await load(parentID: targetParentID, driveID: targetDriveID)
@@ -878,7 +887,7 @@ public final class DriveFeatureModel {
         } catch {
             let writeFailure = Self.mapWriteError(error)
             if token == generation { applyWriteConnectionImpact(writeFailure) }
-            if case .denied = writeFailure { await failClosedAfterRefusal(token: token) }
+            if writeFailure.isDenial { await failClosedAfterRefusal(token: token) }
             if token == generation,
                writeFailure == .parentNotFound || writeFailure == .publicationUnconfirmed {
                 await load(parentID: targetParentID, driveID: targetDriveID)
@@ -1080,36 +1089,67 @@ public final class DriveFeatureModel {
         }
     }
 
-    /// Cancels an upload, removes its staged file from disk, and issues
-    /// `DELETE /atum/drive-write/v1/operations/{operationKey}` when an operation
-    /// reached the server (served even while rollout is `off`).
+    /// Cancels an upload. For operations that reached the server, preserves the
+    /// queue row and staged file until `DELETE /atum/drive-write/v1/operations/{key}`
+    /// returns an authoritative outcome (served even while rollout is `off`).
+    /// If finalization already won on the server, marks the row completed or keeps
+    /// tracking settlement instead of silently dropping it.
     public func cancelUpload(id: UUID, expectedGeneration: UInt64? = nil) async {
         guard isCurrentGeneration(expectedGeneration) else { return }
         let token = generation
         let targetStore = uploadStore
         let writer = activeWriter
-        uploadTasks.removeValue(forKey: id)?.cancel()
-        uploadRateLimitTask?.cancel()
-        uploadRateLimitTask = nil
-        guard let index = uploads.firstIndex(where: { $0.id == id }) else { return }
-        let removed = uploads.remove(at: index)
-        let hadVerifiedHandle = verifiedTransferHandles.removeValue(forKey: id) != nil
-        try? targetStore?.save(uploads)
-        targetStore?.removeStagedFile(at: removed.stagedURL)
-        try? FileManager.default.removeItem(at: removed.stagedURL)
-        if (removed.hasServerOperation || hadVerifiedHandle),
-           DriveWriteContract.isUUID(removed.operationKey),
-           let writer {
-            _ = try? await writer.cancelOperation(
-                operationKey: removed.operationKey,
-                isCurrent: { [weak self] in self?.generation == token }
-            )
+        guard uploads.contains(where: { $0.id == id && $0.state != .completed }) else { return }
+
+        cancellingUploadIDs.insert(id)
+        defer {
+            if token == generation {
+                cancellingUploadIDs.remove(id)
+            }
         }
+
+        if let runningTask = uploadTasks.removeValue(forKey: id) {
+            runningTask.cancel()
+            await runningTask.value
+            guard token == generation else { return }
+        }
+
+        guard let index = uploads.firstIndex(where: { $0.id == id }),
+              uploads[index].state != .completed else {
+            pumpUploads()
+            return
+        }
+        let item = uploads[index]
+        let hadVerifiedHandle = verifiedTransferHandles[id] != nil
+        let needsServerDelete = (item.hasServerOperation || hadVerifiedHandle)
+            && DriveWriteContract.isUUID(item.operationKey)
+
+        if !needsServerDelete {
+            uploads.remove(at: index)
+            verifiedTransferHandles.removeValue(forKey: id)
+            try? targetStore?.save(uploads)
+            targetStore?.removeStagedFile(at: item.stagedURL)
+            try? FileManager.default.removeItem(at: item.stagedURL)
+            pumpUploads()
+            return
+        }
+
+        await reconcileServerCancellation(
+            id: id,
+            item: item,
+            writer: writer,
+            targetStore: targetStore,
+            token: token
+        )
         guard token == generation else { return }
+        cancellingUploadIDs.remove(id)
         pumpUploads()
     }
 
-    /// Cancels all queued, uploading, and failed uploads and deletes their staged files.
+    /// Cancels all queued, uploading, and failed uploads. Local-only rows are
+    /// removed immediately; server-accepted operations preserve their row and
+    /// staged file until `DELETE /atum/drive-write/v1/operations/{key}` confirms
+    /// cancellation or reports that finalization won.
     public func cancelAllUploads(expectedGeneration: UInt64? = nil) async {
         guard isCurrentGeneration(expectedGeneration) else { return }
         let token = generation
@@ -1117,27 +1157,185 @@ public final class DriveFeatureModel {
         let writer = activeWriter
         uploadRateLimitTask?.cancel()
         uploadRateLimitTask = nil
-        let targets = uploads.filter { $0.state != .completed }
-        var operationKeysToCancel = [String]()
-        for item in targets {
-            uploadTasks.removeValue(forKey: item.id)?.cancel()
-            targetStore?.removeStagedFile(at: item.stagedURL)
-            try? FileManager.default.removeItem(at: item.stagedURL)
-            let hadVerifiedHandle = verifiedTransferHandles.removeValue(forKey: item.id) != nil
-            if (item.hasServerOperation || hadVerifiedHandle),
-               DriveWriteContract.isUUID(item.operationKey) {
-                operationKeysToCancel.append(item.operationKey)
+        uploadRetryTimerDeadline = nil
+
+        let targetIDs = uploads.filter { $0.state != .completed }.map(\.id)
+        guard !targetIDs.isEmpty else { return }
+        for id in targetIDs {
+            cancellingUploadIDs.insert(id)
+        }
+        defer {
+            if token == generation {
+                for id in targetIDs {
+                    cancellingUploadIDs.remove(id)
+                }
             }
         }
-        uploads.removeAll { $0.state != .completed }
-        try? targetStore?.save(uploads)
-        if let writer {
-            for key in operationKeysToCancel {
-                guard token == generation else { return }
-                _ = try? await writer.cancelOperation(
-                    operationKey: key,
-                    isCurrent: { [weak self] in self?.generation == token }
+
+        var runningTasks = [Task<Void, Never>]()
+        for id in targetIDs {
+            if let running = uploadTasks.removeValue(forKey: id) {
+                running.cancel()
+                runningTasks.append(running)
+            }
+        }
+        for task in runningTasks {
+            await task.value
+            guard token == generation else { return }
+        }
+
+        var serverTargets = [DriveUploadTaskItem]()
+        var removedLocal = false
+        for id in targetIDs {
+            guard let index = uploads.firstIndex(where: { $0.id == id }),
+                  uploads[index].state != .completed else { continue }
+            let item = uploads[index]
+            let hadVerifiedHandle = verifiedTransferHandles[id] != nil
+            let needsServerDelete = (item.hasServerOperation || hadVerifiedHandle)
+                && DriveWriteContract.isUUID(item.operationKey)
+            if needsServerDelete {
+                serverTargets.append(item)
+            } else {
+                uploads.remove(at: index)
+                verifiedTransferHandles.removeValue(forKey: id)
+                targetStore?.removeStagedFile(at: item.stagedURL)
+                try? FileManager.default.removeItem(at: item.stagedURL)
+                removedLocal = true
+            }
+        }
+        if removedLocal {
+            try? targetStore?.save(uploads)
+        }
+
+        for item in serverTargets {
+            guard token == generation else { return }
+            await reconcileServerCancellation(
+                id: item.id,
+                item: item,
+                writer: writer,
+                targetStore: targetStore,
+                token: token
+            )
+        }
+        guard token == generation else { return }
+        for id in targetIDs {
+            cancellingUploadIDs.remove(id)
+        }
+        pumpUploads()
+    }
+
+    private func reconcileServerCancellation(
+        id: UUID,
+        item: DriveUploadTaskItem,
+        writer: (any DriveWriting)?,
+        targetStore: DriveUploadStagingStore?,
+        token: UInt64
+    ) async {
+        guard let writer else {
+            if let idx = uploads.firstIndex(where: { $0.id == id }) {
+                uploads[idx].retryNotBefore = nil
+                uploads[idx].state = .failed(unavailableWriteFailure())
+                try? targetStore?.save(uploads)
+            }
+            return
+        }
+        do {
+            let doc = try await writer.cancelOperation(
+                operationKey: item.operationKey,
+                isCurrent: { [weak self] in self?.generation == token }
+            )
+            guard token == generation else { return }
+            guard let idx = uploads.firstIndex(where: { $0.id == id }) else { return }
+            guard let doc else {
+                // 404 operation_not_found: operation no longer exists on server -> safe to remove.
+                let removed = uploads.remove(at: idx)
+                verifiedTransferHandles.removeValue(forKey: id)
+                try? targetStore?.save(uploads)
+                targetStore?.removeStagedFile(at: removed.stagedURL)
+                try? FileManager.default.removeItem(at: removed.stagedURL)
+                return
+            }
+
+            switch doc.state {
+            case .failed, .conflict:
+                // Authoritative terminal non-publication (`cancelled`, `failed`, `conflict`).
+                let removed = uploads.remove(at: idx)
+                verifiedTransferHandles.removeValue(forKey: id)
+                try? targetStore?.save(uploads)
+                targetStore?.removeStagedFile(at: removed.stagedURL)
+                try? FileManager.default.removeItem(at: removed.stagedURL)
+            case .committed:
+                // Finalization beat DELETE: confirm publication proof (parent, size, checksum),
+                // mark completed, clean up staged file, and refresh folder.
+                let expectedParentID: String? = item.parentID == DrivePage.rootParentID
+                    ? (writeCapability.spaceRootID ?? DriveWriteContract.personalRootID(from: item.parentDriveID))
+                    : item.parentID
+                let expectedChecksum = try? await DriveWriteContract.computeSHA1Checksum(ofFileAt: item.stagedURL)
+                guard token == generation,
+                      let currentIdx = uploads.firstIndex(where: { $0.id == id }) else { return }
+                guard case let .file(receipt) = doc.receipt,
+                      receipt.size == item.totalBytes,
+                      (expectedParentID == nil || receipt.parentIDAtCreation == expectedParentID),
+                      (expectedChecksum == nil || receipt.checksum == expectedChecksum) else {
+                    uploads[currentIdx].retryNotBefore = nil
+                    uploads[currentIdx].state = .failed(.invalidResponse)
+                    try? targetStore?.save(uploads)
+                    return
+                }
+                let finished = uploads[currentIdx]
+                verifiedTransferHandles.removeValue(forKey: id)
+                targetStore?.removeStagedFile(at: finished.stagedURL)
+                try? FileManager.default.removeItem(at: finished.stagedURL)
+                uploads[currentIdx].provisionalFileID = receipt.id
+                if let name = doc.current?.name, !name.isEmpty {
+                    uploads[currentIdx].fileName = name
+                }
+                uploads[currentIdx].bytesSent = finished.totalBytes
+                uploads[currentIdx].hasSentBytes = true
+                uploads[currentIdx].isSealedUnknown = false
+                uploads[currentIdx].retryNotBefore = nil
+                uploads[currentIdx].resumeLocation = nil
+                uploads[currentIdx].state = .completed
+                try? targetStore?.save(uploads)
+                await load(parentID: item.parentID, driveID: item.parentDriveID)
+            case .pending:
+                // Still finalizing / cancelling / dispatched: keep row + staged file and keep tracking settlement.
+                uploads[idx].hasServerOperation = true
+                uploads[idx].isSealedUnknown = false
+                uploads[idx].retryNotBefore = now().addingTimeInterval(
+                    effectiveUploadDelay(for: doc.retryAfterSeconds ?? 2)
                 )
+                uploads[idx].state = .queued
+                try? targetStore?.save(uploads)
+            case .unknown:
+                if doc.sealed {
+                    uploads[idx].hasServerOperation = true
+                    uploads[idx].isSealedUnknown = true
+                    uploads[idx].retryNotBefore = nil
+                    uploads[idx].state = .failed(.publicationUnconfirmed)
+                    try? targetStore?.save(uploads)
+                    await load(parentID: item.parentID, driveID: item.parentDriveID)
+                } else {
+                    uploads[idx].hasServerOperation = true
+                    uploads[idx].isSealedUnknown = false
+                    uploads[idx].retryNotBefore = now().addingTimeInterval(
+                        effectiveUploadDelay(for: doc.retryAfterSeconds ?? 2)
+                    )
+                    uploads[idx].state = .queued
+                    try? targetStore?.save(uploads)
+                }
+            }
+        } catch {
+            guard token == generation else { return }
+            let failure = Self.mapWriteError(error)
+            if let idx = uploads.firstIndex(where: { $0.id == id }) {
+                uploads[idx].retryNotBefore = nil
+                uploads[idx].state = .failed(failure)
+                try? targetStore?.save(uploads)
+            }
+            applyWriteConnectionImpact(failure)
+            if failure.isDenial {
+                await failClosedAfterRefusal(token: token)
             }
         }
     }
@@ -1169,7 +1367,11 @@ public final class DriveFeatureModel {
     }
 
     private func prepareForManualRetry(at index: Int, previousFailure: DriveWriteFailure) {
-        if !uploads[index].isSealedUnknown && Self.isTerminalForOperationKey(previousFailure) {
+        uploads[index].retryNotBefore = nil
+        let canSafelyRotateKey = !uploads[index].isSealedUnknown
+            && (!uploads[index].hasServerOperation
+                || Self.isAuthoritativeTerminalForOperationKey(previousFailure))
+        if canSafelyRotateKey {
             uploads[index].operationKey = UUID().uuidString.lowercased()
             uploads[index].hasServerOperation = false
             uploads[index].resumeLocation = nil
@@ -1181,10 +1383,16 @@ public final class DriveFeatureModel {
         uploads[index].state = .queued
     }
 
-    private static func isTerminalForOperationKey(_ failure: DriveWriteFailure) -> Bool {
+    /// Returns `true` ONLY when the server has authoritatively terminated this
+    /// `operationKey` without publishing (`failed`, `conflict`, `404 operation_not_found`,
+    /// or pre-creation terminal rejection). Unclear local/transport/grant cancellations
+    /// (`.cancelled`, `.invalidRequest`, `.denied`, `.publicationUnconfirmed`,
+    /// `.settlementPending`, `.serviceUnavailable`, etc.) MUST keep the existing key
+    /// so same-key `GET /operations/{key}` reconciles without risking duplicate copies.
+    private static func isAuthoritativeTerminalForOperationKey(_ failure: DriveWriteFailure) -> Bool {
         switch failure {
         case .alreadyExists, .uploadNotFound, .storageFull, .parentNotFound,
-             .cancelled, .invalidRequest, .invalidName, .fileTooLarge:
+             .invalidName, .fileTooLarge, .operationFailed:
             true
         default:
             false
@@ -1201,6 +1409,7 @@ public final class DriveFeatureModel {
             guard !uploads[index].isSealedUnknown,
                   case let .failed(failure) = uploads[index].state,
                   reason(failure) else { continue }
+            uploads[index].retryNotBefore = nil
             if FileManager.default.fileExists(atPath: uploads[index].stagedURL.path) {
                 uploads[index].state = .queued
             } else {
@@ -1255,6 +1464,9 @@ public final class DriveFeatureModel {
         transferTasks = [:]
         uploadTasks = [:]
         uploadRateLimitTask = nil
+        uploadRetryTimerDeadline = nil
+        uploadThrottleNotBefore = nil
+        cancellingUploadIDs = []
         verifiedTransferHandles = [:]
         started = false
         let outgoing = cache
@@ -1615,11 +1827,36 @@ public final class DriveFeatureModel {
               accountID != nil,
               writeCapability.allows(.upload),
               uploadTasks.isEmpty,
-              !uploads.contains(where: { $0.state == .uploading }),
-              let nextIndex = uploads.firstIndex(where: { $0.state == .queued }) else {
+              !uploads.contains(where: { $0.state == .uploading }) else {
+            return
+        }
+        let currentTime = now()
+        if let throttleDeadline = uploadThrottleNotBefore {
+            if throttleDeadline > currentTime {
+                if uploads.contains(where: { $0.state == .queued && !cancellingUploadIDs.contains($0.id) }) {
+                    scheduleUploadRetryTimer(until: throttleDeadline, token: generation)
+                }
+                return
+            }
+            uploadThrottleNotBefore = nil
+        }
+
+        guard let nextIndex = uploads.firstIndex(where: { item in
+            item.state == .queued
+                && !cancellingUploadIDs.contains(item.id)
+                && (item.retryNotBefore.map { $0 <= currentTime } ?? true)
+        }) else {
+            if let earliestDeadline = uploads
+                .filter({ $0.state == .queued && !cancellingUploadIDs.contains($0.id) })
+                .compactMap(\.retryNotBefore)
+                .filter({ $0 > currentTime })
+                .min() {
+                scheduleUploadRetryTimer(until: earliestDeadline, token: generation)
+            }
             return
         }
         let itemID = uploads[nextIndex].id
+        uploads[nextIndex].retryNotBefore = nil
         uploads[nextIndex].state = .uploading
         try? uploadStore?.save(uploads)
         let token = generation
@@ -1738,6 +1975,7 @@ public final class DriveFeatureModel {
                 uploads[idx].bytesSent = finished.totalBytes
                 uploads[idx].hasSentBytes = true
                 uploads[idx].isSealedUnknown = false
+                uploads[idx].retryNotBefore = nil
                 uploads[idx].resumeLocation = nil
                 uploads[idx].state = .completed
                 try? targetStore?.save(uploads)
@@ -1752,22 +1990,55 @@ public final class DriveFeatureModel {
             let effectiveFailure: DriveWriteFailure = (rawFailure == .cancelled || Task.isCancelled)
                 ? .cancelled : rawFailure
 
+            // When cancelUpload / cancelAllUploads is actively reconciling DELETE for
+            // this item, let cancellation own its final state transition.
+            if cancellingUploadIDs.contains(id) && effectiveFailure == .cancelled {
+                uploadTasks[id] = nil
+                return
+            }
+
             // Plan §4.8: `429 too_many_uploads` / `too_many_operations` keeps
-            // the row in `.queued` (`uploadQueued`) and retries after Retry-After.
+            // the row in `.queued` (`uploadQueued`) and enforces `Retry-After`
+            // at `pumpUploads()` dispatch so new files or refreshes cannot bypass it.
             if case let .rateLimited(retryAfter) = effectiveFailure {
+                let deadline = now().addingTimeInterval(effectiveUploadDelay(for: retryAfter ?? 5))
+                if let existing = uploadThrottleNotBefore {
+                    uploadThrottleNotBefore = max(existing, deadline)
+                } else {
+                    uploadThrottleNotBefore = deadline
+                }
                 if let idx = uploads.firstIndex(where: { $0.id == id }) {
+                    uploads[idx].retryNotBefore = deadline
                     uploads[idx].state = .queued
                     try? targetStore?.save(uploads)
                 }
                 uploadTasks[id] = nil
-                scheduleUploadRateLimitRetry(after: retryAfter ?? 5, token: token)
+                scheduleUploadRetryTimer(until: uploadThrottleNotBefore ?? deadline, token: token)
+                return
+            }
+
+            // Plan §4.8: normal finalization (`pending`/`finalizing`) and online
+            // unsealed `unknown` stay in progress with same-key status polling;
+            // NEVER mark failed or persist `isSealedUnknown` unless the server seals it.
+            if case let .settlementPending(retryAfter) = effectiveFailure {
+                let deadline = now().addingTimeInterval(effectiveUploadDelay(for: retryAfter ?? 2))
+                if let idx = uploads.firstIndex(where: { $0.id == id }) {
+                    uploads[idx].hasServerOperation = true
+                    uploads[idx].isSealedUnknown = false
+                    uploads[idx].retryNotBefore = deadline
+                    uploads[idx].state = .queued
+                    try? targetStore?.save(uploads)
+                }
+                uploadTasks[id] = nil
+                pumpUploads()
                 return
             }
 
             if let idx = uploads.firstIndex(where: { $0.id == id }) {
+                uploads[idx].retryNotBefore = nil
                 if effectiveFailure == .publicationUnconfirmed {
                     uploads[idx].isSealedUnknown = true
-                } else if Self.isTerminalForOperationKey(effectiveFailure) {
+                } else if Self.isAuthoritativeTerminalForOperationKey(effectiveFailure) {
                     uploads[idx].isSealedUnknown = false
                 }
                 uploads[idx].state = .failed(effectiveFailure)
@@ -1780,7 +2051,7 @@ public final class DriveFeatureModel {
                 await load(parentID: snapshot.parentID, driveID: snapshot.parentDriveID)
                 guard token == generation else { return }
             }
-            if case .denied = effectiveFailure {
+            if effectiveFailure.isDenial {
                 await failClosedAfterRefusal(token: token)
                 guard token == generation else { return }
             }
@@ -1793,18 +2064,27 @@ public final class DriveFeatureModel {
         }
     }
 
-    private func scheduleUploadRateLimitRetry(after seconds: Int, token: UInt64) {
-        uploadRateLimitTask?.cancel()
+    private func effectiveUploadDelay(for seconds: Int) -> TimeInterval {
         let clamped = max(1, min(seconds, 300))
-        let delay = uploadRateLimitDelayOverride ?? TimeInterval(clamped)
+        return uploadRateLimitDelayOverride ?? TimeInterval(clamped)
+    }
+
+    private func scheduleUploadRetryTimer(until deadline: Date, token: UInt64) {
+        if let existing = uploadRetryTimerDeadline, existing <= deadline, uploadRateLimitTask != nil {
+            return
+        }
+        uploadRateLimitTask?.cancel()
+        uploadRetryTimerDeadline = deadline
+        let remaining = max(0, deadline.timeIntervalSince(now()))
         uploadRateLimitTask = Task { @MainActor [weak self] in
-            if delay > 0 {
-                let nanos = UInt64(delay * 1_000_000_000)
+            if remaining > 0 {
+                let nanos = UInt64(remaining * 1_000_000_000)
                 do { try await Task.sleep(nanoseconds: nanos) }
                 catch { return }
             }
             guard let self, token == self.generation else { return }
             self.uploadRateLimitTask = nil
+            self.uploadRetryTimerDeadline = nil
             self.pumpUploads()
         }
     }

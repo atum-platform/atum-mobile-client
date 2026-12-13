@@ -141,6 +141,40 @@ public enum DriveWriteContract {
         return "sha1 \(hex)"
     }
 
+    /// Streams SHA-1 digest of a local file off the caller's actor in 64 KiB chunks,
+    /// checking task cancellation between reads so large files never stall `@MainActor`.
+    public static func computeSHA1Checksum(ofFileAt url: URL) async throws -> String {
+        do {
+            return try await Task.detached(priority: .utility) {
+                guard url.isFileURL else { throw DriveWriteFailure.fileUnreadable }
+                let handle: FileHandle
+                do {
+                    handle = try FileHandle(forReadingFrom: url)
+                } catch {
+                    throw DriveWriteFailure.fileUnreadable
+                }
+                defer { try? handle.close() }
+                var hasher = Insecure.SHA1()
+                while true {
+                    try Task.checkCancellation()
+                    let chunk: Data?
+                    do {
+                        chunk = try handle.read(upToCount: 65_536)
+                    } catch {
+                        throw DriveWriteFailure.fileUnreadable
+                    }
+                    guard let chunk, !chunk.isEmpty else { break }
+                    hasher.update(data: chunk)
+                }
+                try Task.checkCancellation()
+                let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+                return "sha1 \(hex)"
+            }.value
+        } catch is CancellationError {
+            throw DriveWriteFailure.cancelled
+        }
+    }
+
     public static func sha1Checksum(of data: Data) -> String {
         let hex = Insecure.SHA1.hash(data: data).map { String(format: "%02x", $0) }.joined()
         return "sha1 \(hex)"

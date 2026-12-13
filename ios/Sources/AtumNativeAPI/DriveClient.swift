@@ -781,7 +781,7 @@ public extension DriveWriting {
         if totalBytes > maxBytes {
             throw DriveWriteFailure.fileTooLarge(limitBytes: maxBytes)
         }
-        let checksum = try DriveWriteContract.sha1Checksum(ofFileAt: fileURL)
+        let checksum = try await DriveWriteContract.computeSHA1Checksum(ofFileAt: fileURL)
         guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
 
         let requestModel = DriveWriteOperationRequest.upload(
@@ -846,16 +846,17 @@ public extension DriveWriting {
         }
 
         var offset: Int64
-        if let transfer = currentDoc.transfer {
+        if currentDoc.state == .unknown {
+            // Unsealed `unknown`: server is still reconciling publication; proceed straight to status polling.
+            offset = totalBytes
+        } else if let transfer = currentDoc.transfer {
             guard transfer.length == totalBytes, (0...totalBytes).contains(transfer.offset) else {
                 throw DriveWriteFailure.invalidResponse
             }
             offset = transfer.offset
             progress(offset, totalBytes)
-        } else if currentDoc.phase == .finalizing {
+        } else if currentDoc.phase == .finalizing || currentDoc.phase == .cancelling {
             offset = totalBytes
-        } else if currentDoc.phase == .cancelling {
-            throw DriveWriteFailure.cancelled
         } else {
             throw DriveWriteFailure.invalidResponse
         }
@@ -941,22 +942,31 @@ public extension DriveWriting {
                             progress(totalBytes, totalBytes)
                             return committed
                         }
-                        if doc.phase == .cancelling {
-                            throw DriveWriteFailure.cancelled
-                        }
-                        if doc.phase == .finalizing {
+                        if doc.state == .unknown || doc.phase == .finalizing || doc.phase == .cancelling {
                             break
+                        }
+                        if let transfer = doc.transfer,
+                           transfer.length == totalBytes,
+                           (0...totalBytes).contains(transfer.offset) {
+                            offset = transfer.offset
+                            progress(offset, totalBytes)
+                            if offset == totalBytes {
+                                break
+                            }
+                            if conflictRetries < 2 {
+                                conflictRetries += 1
+                                continue
+                            }
                         }
                         throw DriveWriteFailure.invalidResponse
                     }
 
-                    // Case 2: Refusal envelope (`name_taken` vs `invalid_chunk` offset mismatch).
+                    // Case 2: Refusal envelope (`name_taken` vs `invalid_chunk` / `invalid_request` reconciliation).
                     if let refusal = try? DriveWriteRefusalDocument.decode(response.body) {
                         if refusal.reason == .nameTaken {
                             throw DriveWriteFailure.alreadyExists
                         }
-                        if refusal.reason == .invalidChunk, conflictRetries < 2 {
-                            conflictRetries += 1
+                        if refusal.reason == .invalidChunk || refusal.reason == .invalidRequest {
                             let reconciled = try await readOperation(operationKey: validatedKey, isCurrent: isCurrent)
                             guard reconciled.operationKey == validatedKey, reconciled.kind == .upload else {
                                 throw DriveWriteFailure.invalidResponse
@@ -975,6 +985,11 @@ public extension DriveWriting {
                                 progress(totalBytes, totalBytes)
                                 return committed
                             }
+                            if reconciled.state == .unknown
+                                || reconciled.phase == .finalizing
+                                || reconciled.phase == .cancelling {
+                                break
+                            }
                             if let transfer = reconciled.transfer {
                                 guard transfer.length == totalBytes,
                                       (0...totalBytes).contains(transfer.offset) else {
@@ -982,12 +997,14 @@ public extension DriveWriting {
                                 }
                                 offset = transfer.offset
                                 progress(offset, totalBytes)
-                                continue
+                                if offset == totalBytes {
+                                    break
+                                }
+                                if refusal.reason == .invalidChunk, conflictRetries < 2 {
+                                    conflictRetries += 1
+                                    continue
+                                }
                             }
-                            if reconciled.phase == .finalizing {
-                                break
-                            }
-                            throw DriveWriteFailure.invalidResponse
                         }
                         throw mapRefusal(refusal, headers: response.headers)
                     }
@@ -1121,13 +1138,18 @@ public extension DriveWriting {
                 if doc.sealed {
                     throw DriveWriteFailure.publicationUnconfirmed
                 }
-                throw DriveWriteFailure.serviceUnavailable(retryAfter: doc.retryAfterSeconds)
-            case .pending:
-                if doc.phase == .cancelling {
-                    throw DriveWriteFailure.cancelled
-                }
                 if attempt + 1 >= settlementPollAttempts {
-                    throw DriveWriteFailure.publicationUnconfirmed
+                    throw DriveWriteFailure.settlementPending(retryAfter: doc.retryAfterSeconds)
+                }
+                if settlementPollDelayNanoseconds > 0 {
+                    try await Task.sleep(nanoseconds: settlementPollDelayNanoseconds)
+                }
+                guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+                doc = try await readOperation(operationKey: operationKey, isCurrent: isCurrent)
+                guard doc.kind == expectedKind else { throw DriveWriteFailure.invalidResponse }
+            case .pending:
+                if attempt + 1 >= settlementPollAttempts {
+                    throw DriveWriteFailure.settlementPending(retryAfter: doc.retryAfterSeconds)
                 }
                 if doc.resume == "repost", !reposted {
                     reposted = true
@@ -1147,7 +1169,7 @@ public extension DriveWriting {
                 }
             }
         }
-        throw DriveWriteFailure.publicationUnconfirmed
+        throw DriveWriteFailure.settlementPending(retryAfter: doc.retryAfterSeconds)
     }
 
     private func settleUploadOperation(
@@ -1162,6 +1184,7 @@ public extension DriveWriting {
         transferURL: URL,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveUploadReceipt {
+        var lastRetryAfter: Int?
         for attempt in 0..<settlementPollAttempts {
             guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
             let doc = try await readOperation(operationKey: operationKey, isCurrent: isCurrent)
@@ -1181,17 +1204,15 @@ public extension DriveWriting {
             ) {
                 return committed
             }
-            if doc.phase == .cancelling {
-                throw DriveWriteFailure.cancelled
-            }
+            lastRetryAfter = doc.retryAfterSeconds
             if attempt + 1 >= settlementPollAttempts {
-                throw DriveWriteFailure.publicationUnconfirmed
+                throw DriveWriteFailure.settlementPending(retryAfter: lastRetryAfter)
             }
             if settlementPollDelayNanoseconds > 0 {
                 try await Task.sleep(nanoseconds: settlementPollDelayNanoseconds)
             }
         }
-        throw DriveWriteFailure.publicationUnconfirmed
+        throw DriveWriteFailure.settlementPending(retryAfter: lastRetryAfter)
     }
 
     private func verifyOrThrowTerminalUpload(
@@ -1235,7 +1256,8 @@ public extension DriveWriting {
             if doc.sealed {
                 throw DriveWriteFailure.publicationUnconfirmed
             }
-            throw DriveWriteFailure.serviceUnavailable(retryAfter: doc.retryAfterSeconds)
+            // Plan §4.8: online unsealed `unknown` remains in progress for same-key status polling.
+            return nil
         case .pending:
             return nil
         }
@@ -1476,22 +1498,13 @@ public extension DriveWriting {
             return .storageFull
         case "upload_lost", "expired", "abandoned":
             return .uploadNotFound
-        case "cancelled":
-            return .cancelled
-        case "checksum_mismatch", "invalid_name", "invalid_request":
-            return reason == "invalid_name" ? .invalidName : .invalidRequest
-        case "provider_unqualified", "provider_unavailable":
-            return .serviceUnavailable(retryAfter: nil)
-        case "rollout_withdrawn":
-            return .denied(.rolloutWithdrawn)
-        case "grant_disabled":
-            return .denied(.grantDisabled)
-        case "write_denied":
-            return .denied(.writeDenied)
-        case "not_owner":
-            return .denied(.notOwner)
+        case "invalid_name":
+            return .invalidName
         default:
-            return .serviceUnavailable(retryAfter: nil)
+            // Any other authoritative `state == "failed"` document permanently closes this
+            // operationKey on the server (`provider_unqualified`, `provider_unavailable`,
+            // `cancelled`, `checksum_mismatch`, `invalid_request`, denial reasons, etc.).
+            return .operationFailed(reason: reason)
         }
     }
 

@@ -599,6 +599,8 @@ public enum DriveWriteFailure: Error, Codable, Equatable, Sendable {
     case parentNotFound
     case uploadNotFound
     case publicationUnconfirmed
+    case settlementPending(retryAfter: Int?)
+    case operationFailed(reason: String?)
     case rateLimited(retryAfter: Int?)
     case offline
     case timedOut
@@ -612,8 +614,19 @@ public enum DriveWriteFailure: Error, Codable, Equatable, Sendable {
 
     public var isRetryable: Bool {
         switch self {
-        case .offline, .timedOut, .serviceUnavailable, .rateLimited:
+        case .offline, .timedOut, .serviceUnavailable, .rateLimited, .settlementPending:
             true
+        default:
+            false
+        }
+    }
+
+    public var isDenial: Bool {
+        switch self {
+        case .denied:
+            true
+        case let .operationFailed(reason):
+            ["rollout_withdrawn", "grant_disabled", "write_denied", "not_owner"].contains(reason ?? "")
         default:
             false
         }

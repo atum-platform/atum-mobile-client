@@ -41,6 +41,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
     public var hasSentBytes: Bool
     public var hasServerOperation: Bool
     public var isSealedUnknown: Bool
+    public var retryNotBefore: Date?
     public var state: DriveUploadState
     public let createdAt: Date
 
@@ -61,6 +62,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
         hasSentBytes: Bool = false,
         hasServerOperation: Bool = false,
         isSealedUnknown: Bool = false,
+        retryNotBefore: Date? = nil,
         state: DriveUploadState = .queued,
         createdAt: Date = Date()
     ) {
@@ -81,6 +83,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
         self.hasSentBytes = hasSentBytes || bytesSent > 0
         self.hasServerOperation = hasServerOperation || resumeLocation != nil
         self.isSealedUnknown = isSealedUnknown
+        self.retryNotBefore = retryNotBefore
         self.state = state
         self.createdAt = createdAt
     }
@@ -88,7 +91,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, operationKey, fileName, contentType, stagedURL, parentDriveID, parentID, parentPath
         case totalBytes, bytesSent, resumeLocation, provisionalFileID, deduplicateOnCollision, hasSentBytes
-        case hasServerOperation, isSealedUnknown
+        case hasServerOperation, isSealedUnknown, retryNotBefore
         case state, createdAt
     }
 
@@ -116,6 +119,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
             hasSentBytes: try c.decodeIfPresent(Bool.self, forKey: .hasSentBytes) ?? (bytesSent > 0),
             hasServerOperation: hasServerOperation,
             isSealedUnknown: try c.decodeIfPresent(Bool.self, forKey: .isSealedUnknown) ?? false,
+            retryNotBefore: try c.decodeIfPresent(Date.self, forKey: .retryNotBefore),
             state: try c.decode(DriveUploadState.self, forKey: .state),
             createdAt: try c.decode(Date.self, forKey: .createdAt)
         )
