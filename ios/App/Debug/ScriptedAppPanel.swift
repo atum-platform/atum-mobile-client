@@ -183,6 +183,9 @@ enum ScriptedAppPanel {
             withdraw: { gate in
                 if mode == .heldGate {
                     for _ in 0..<100 where !heldGate.launchBegan { try? await Task.sleep(for: .milliseconds(100)) }
+                    // Leave the page sheet on screen long enough for UI tests to
+                    // observe it before the request leaves and closes it.
+                    try? await Task.sleep(for: .seconds(2))
                 }
                 guard gate() else { return .failed }
                 log("withdraw")

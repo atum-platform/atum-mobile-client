@@ -58,3 +58,12 @@
 ## Coordinator compile fix (December 13)
 
 The Mac mini build of `b28ad6c1` (Xcode 27, iOS 27 simulator) failed in `AppManageSections.swift:41` and `:60`: "'switch' may only be used as expression in return, throw, or as the source of an assignment". The state-to-key switch was passed as a function argument. The account value now uses a private `accountKey(_:)` helper, and the permission value switches with a `text(...)` call per case. No behaviour change. `swiftc -parse` passes; the coordinator re-runs build-for-testing, AtumMobileTests and AppSidePanelUITests on the Mac mini on the new head.
+
+## Coordinator UI-test fix (December 13)
+
+The Mac mini run on `9dc82d9c` passed:
+- build-for-testing
+- AtumMobileTests (1159 tests, 1 skipped)
+- 10 of the 11 AppSidePanelUITests
+
+It failed `testAppManageWithdrawClosesAPageSheetOpenedBeforeItLeft` at `:318`: the page sheet was never observed. Diagnosis: test timing, not product behaviour. In scripted `heldGate` mode, the Withdraw waits for the page's launch to begin and then passes its dispatch gate within about 100 ms. The gate marks the withdrawal pending, and the sheet's `withdrawn` signal then dismisses it before its presentation completes, so XCUITest never sees `app-content.close`. That is the P1-5 behaviour working. The scripted Withdraw now holds for 2 seconds after the launch begins, so the test can observe the sheet first and then see it close. The fix touches only the debug-only `ScriptedAppPanel.swift`.
