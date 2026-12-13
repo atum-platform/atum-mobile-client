@@ -37,8 +37,14 @@ import XCTest
                                                   from: try NativeHandle("lan_nguyen"), requestId: id)
         let renamed = try JSONSerialization.jsonObject(with: JSONEncoder().encode(rename)) as! [String: String]
         XCTAssertEqual(renamed, ["handle": "lan_ng", "from": "lan_nguyen", "requestId": id.rawValue])
-        // The same body encodes the same bytes, so a resend is a replay.
-        XCTAssertEqual(try JSONEncoder().encode(rename), try JSONEncoder().encode(rename))
+        // The client's sorted-key encoding gives the same bytes every time, so a
+        // resend is a replay. (A default JSONEncoder does not fix key order.)
+        let sorted = JSONEncoder()
+        sorted.outputFormatting = [.sortedKeys]
+        let bytes = try sorted.encode(rename)
+        XCTAssertEqual(String(decoding: bytes, as: UTF8.self),
+                       #"{"from":"lan_nguyen","handle":"lan_ng","requestId":"\#(id.rawValue)"}"#)
+        XCTAssertEqual(bytes, try sorted.encode(rename))
     }
 
     func testARenameToTheSameHandleIsRefusedBeforeSending() throws {
