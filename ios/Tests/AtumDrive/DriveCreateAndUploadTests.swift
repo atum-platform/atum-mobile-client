@@ -425,46 +425,37 @@ final class DriveCreateAndUploadTests: XCTestCase {
         XCTAssertEqual(resumedReceipt.uploadLocation, existingLocation)
         XCTAssertEqual(patchedChunks, [Data("def".utf8)])
 
-        // Case B: HEAD returns 404 or 410 -> falls back to fresh POST at root /dav/spaces/{spaceID}.
+        // Case B: HEAD returns 404 or 410 on an existing transfer handle -> fail closed
+        // with `.uploadNotFound` and NEVER issue a blind fresh POST (even when
+        // `previousBytesSent == 0`, e.g., crash after final PATCH before progress persisted).
         for expiredStatus in [404, 410] {
             DriveWriteTestProtocol.state.reset()
-            let freshLocation = URL(string: "https://drive.atum.test/data/fixture-fresh-\(expiredStatus)?resume=1")!
-            var freshBytes = Data()
-            var announcedFreshLocation: URL?
-
             DriveWriteTestProtocol.state.handler = { request in
                 switch request.httpMethod {
                 case "HEAD":
                     return .init(status: expiredStatus, headers: ["X-Atum-Drive-Denial": "upload_not_found"])
-                case "POST":
-                    XCTAssertEqual(request.url?.path, "/dav/spaces/\(self.spaceID)")
-                    return .init(status: 201, headers: ["Tus-Resumable": "1.0.0", "Location": freshLocation.absoluteString])
-                case "PATCH":
-                    let chunk = DriveWriteTestProtocol.body(of: request)
-                    freshBytes.append(chunk)
-                    return .init(status: 204, headers: ["Tus-Resumable": "1.0.0", "Upload-Offset": String(freshBytes.count)])
                 default:
+                    XCTFail("Must not issue \(request.httpMethod ?? "") after HEAD \(expiredStatus) on persisted handle")
                     return .init(status: 500)
                 }
             }
 
-            let fallbackReceipt = try await client.uploadFile(
-                driveID: spaceID,
-                parentPath: [],
-                fileURL: fileURL,
-                fileName: "sample.txt",
-                contentType: "text/plain",
-                resumeLocation: existingLocation,
-                onCreatedLocation: { announcedFreshLocation = $0 },
-                progress: { _, _ in }
-            )
-            XCTAssertEqual(announcedFreshLocation, freshLocation)
-            XCTAssertEqual(fallbackReceipt.uploadLocation, freshLocation)
-            XCTAssertEqual(freshBytes, Data("abcdef".utf8))
-            XCTAssertEqual(
-                DriveWriteTestProtocol.state.requests.map(\.httpMethod),
-                ["HEAD", "POST", "PATCH", "PATCH"]
-            )
+            do {
+                _ = try await client.uploadFile(
+                    driveID: spaceID,
+                    parentPath: [],
+                    fileURL: fileURL,
+                    fileName: "sample.txt",
+                    contentType: "text/plain",
+                    resumeLocation: existingLocation,
+                    onCreatedLocation: { _ in XCTFail("Must not create fresh session") },
+                    progress: { _, _ in }
+                )
+                XCTFail("Expected .uploadNotFound on HEAD \(expiredStatus)")
+            } catch let failure as DriveWriteFailure {
+                XCTAssertEqual(failure, .uploadNotFound)
+            }
+            XCTAssertEqual(DriveWriteTestProtocol.state.requests.map(\.httpMethod), ["HEAD"])
         }
     }
 
@@ -1834,6 +1825,172 @@ private actor AsyncResumeGate {
     }
 }
 
+@MainActor
+@available(macOS 14.0, *)
+extension DriveCreateAndUploadTests {
+    // MARK: - R3 Regression Tests (Sol R2 P1s + narrow gaps)
+
+    func testR3_DriveClientItemExistsProbesWebDAVDepthZero() async throws {
+        let client = try makeClient()
+        DriveWriteTestProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "PROPFIND")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Depth"), "0")
+            XCTAssertEqual(request.url?.path, "/dav/spaces/\(self.spaceID)/Docs/existing.md")
+            return .init(status: 207)
+        }
+        let exists = try await client.itemExists(driveID: spaceID, parentPath: ["Docs"], name: "existing.md", isCurrent: { true })
+        XCTAssertTrue(exists)
+
+        DriveWriteTestProtocol.state.reset()
+        DriveWriteTestProtocol.state.handler = { _ in .init(status: 404) }
+        let missing = try await client.itemExists(driveID: spaceID, parentPath: ["Docs"], name: "missing.md", isCurrent: { true })
+        XCTAssertFalse(missing)
+    }
+
+    func testR3_TruncatedAndDotfilePreflightRejectsIncumbentBeforeWrite() async throws {
+        let truncatedRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [], isTruncated: true)
+        let fake = FakeDriveReadWriteClient(rootPages: [truncatedRoot])
+        fake.existingPaths.insert("hidden-beyond-500.md")
+        fake.existingPaths.insert(".env.md")
+
+        let stagingRoot = try makeScratchDir("staging-r3-truncated")
+        let cache = try makeCache()
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "acct-r3-trunc",
+            resume: { LiveDriveAccess(cache: cache, state: .active(fake)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(fake)) }
+        )
+        await model.start()
+
+        do {
+            _ = try await model.createDocument(named: "hidden-beyond-500", kind: .document, deduplicateOnCollision: false)
+            XCTFail("Expected .alreadyExists from truncated PROPFIND preflight")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .alreadyExists)
+        }
+        XCTAssertTrue(fake.createdDocs.isEmpty, "PUT must not dispatch when truncated preflight detects incumbent")
+
+        let nonTruncatedRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [], isTruncated: false)
+        fake.rootPages = [nonTruncatedRoot]
+        do {
+            _ = try await model.createDocument(named: ".env", kind: .document, deduplicateOnCollision: false)
+            XCTFail("Expected .alreadyExists from dotfile PROPFIND preflight")
+        } catch let failure as DriveWriteFailure {
+            XCTAssertEqual(failure, .alreadyExists)
+        }
+        XCTAssertTrue(fake.createdDocs.isEmpty, "PUT must not dispatch when dotfile preflight detects hidden incumbent")
+    }
+
+    func testR3_PersistedProvisionalFileIDPreventsWrongFileConfirmationOnRetry() async throws {
+        let wrongFile = try makeFileItem(id: "file-wrong", name: "photo.jpg", size: 6)
+        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
+        let wrongRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [wrongFile])
+        let fake = FakeDriveReadWriteClient(rootPages: [emptyRoot, emptyRoot, wrongRoot, wrongRoot])
+
+        var attempt = 0
+        fake.uploadWithProvisionalHandler = { (
+            driveID: String,
+            parentPath: [String],
+            _: URL,
+            fileName: String,
+            contentType: String,
+            resumeLocation: URL?,
+            _: Int64,
+            onCreatedLocation: @escaping @MainActor (URL) -> Void,
+            onProvisionalFileID: @escaping @MainActor (String) -> Void,
+            _: @escaping @Sendable (Int64, Int64) -> Void,
+            _: @escaping NativeDispatchGate
+        ) async throws -> DriveUploadReceipt in
+            attempt += 1
+            let loc = resumeLocation ?? URL(string: "https://drive.atum.test/data/prov-test")!
+            if attempt == 1 {
+                onCreatedLocation(loc)
+                onProvisionalFileID("\(self.modelSpaceID)!file-real")
+                return DriveUploadReceipt(
+                    driveID: driveID,
+                    parentPath: parentPath,
+                    fileName: fileName,
+                    contentType: contentType,
+                    bytesUploaded: 6,
+                    uploadLocation: loc,
+                    provisionalFileID: "\(self.modelSpaceID)!file-real"
+                )
+            } else {
+                // Retry HEAD returns full offset with NO OC-FileId header.
+                return DriveUploadReceipt(
+                    driveID: driveID,
+                    parentPath: parentPath,
+                    fileName: fileName,
+                    contentType: contentType,
+                    bytesUploaded: 6,
+                    uploadLocation: loc,
+                    provisionalFileID: nil
+                )
+            }
+        }
+
+        let stagingRoot = try makeScratchDir("staging-r3-prov")
+        let cache = try makeCache()
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "acct-r3-prov",
+            resume: { LiveDriveAccess(cache: cache, state: .active(fake)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(fake)) }
+        )
+        await model.start()
+
+        let task = try model.enqueueUpload(data: Data("abcdef".utf8), fileName: "photo.jpg", contentType: "image/jpeg")
+        for _ in 0..<200 where model.uploads.first(where: { $0.id == task.id })?.state != .failed(.publicationUnconfirmed) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.uploads.first?.state, .failed(.publicationUnconfirmed))
+        XCTAssertEqual(model.uploads.first?.provisionalFileID, "\(modelSpaceID)!file-real")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: task.stagedURL.path))
+
+        // Retry without OC-FileId in receipt MUST still enforce persisted "file-real" and NOT delete staged file.
+        model.retryUpload(id: task.id)
+        for _ in 0..<200 where !(attempt == 2 && model.uploads.first(where: { $0.id == task.id })?.state == .failed(.publicationUnconfirmed)) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(attempt, 2)
+        XCTAssertEqual(model.uploads.first?.state, .failed(.publicationUnconfirmed))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: task.stagedURL.path))
+    }
+
+    func testR3_JournalRestoreStripsForeignOriginDataLocation() async throws {
+        let stagingRoot = try makeScratchDir("staging-r3-origin")
+        let cache = try makeCache()
+        let fake = FakeDriveReadWriteClient(rootPages: [try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])])
+        fake.writeServerOrigin = URL(string: "https://drive.atum.test")!
+
+        let store = DriveUploadStagingStore(root: stagingRoot, accountID: "acct-r3-origin")
+        let staged = try store.stageData(Data("abc".utf8), id: UUID(), fileName: "foreign.txt")
+        let item = DriveUploadTaskItem(
+            fileName: "foreign.txt",
+            contentType: "text/plain",
+            stagedURL: staged.url,
+            parentDriveID: modelSpaceID,
+            parentID: DrivePage.rootParentID,
+            parentPath: [],
+            totalBytes: staged.totalBytes,
+            resumeLocation: URL(string: "https://evil.example/data/hijack")!,
+            state: .failed(.offline)
+        )
+        try store.save([item])
+
+        let modelB = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        modelB.configure(
+            accountID: "acct-r3-origin",
+            resume: { LiveDriveAccess(cache: cache, state: .active(fake)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(fake)) },
+            writer: fake
+        )
+        XCTAssertEqual(modelB.uploads.count, 1)
+        XCTAssertNil(modelB.uploads[0].resumeLocation, "Foreign-origin /data/ handle must be stripped on restore")
+    }
+}
+
 private actor UploadGate {
     private var started = false
     private var cancelled = false
@@ -1881,6 +2038,8 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
     var createdFolders = [DriveCreatedItem]()
     var createdDocs = [DriveCreatedItem]()
     var cancelledLocations = [URL]()
+    var writeServerOrigin: URL? = URL(string: "https://drive.atum.test")
+    var existingPaths = Set<String>()
 
     var uploadHandler: (
         _ driveID: String,
@@ -1903,6 +2062,20 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
             uploadLocation: URL(string: "https://drive.atum.test/data/default")!
         )
     }
+
+    var uploadWithProvisionalHandler: ((
+        _ driveID: String,
+        _ parentPath: [String],
+        _ fileURL: URL,
+        _ fileName: String,
+        _ contentType: String,
+        _ resumeLocation: URL?,
+        _ previousBytesSent: Int64,
+        _ onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        _ onProvisionalFileID: @escaping @MainActor (String) -> Void,
+        _ progress: @escaping @Sendable (Int64, Int64) -> Void,
+        _ isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveUploadReceipt)?
 
     init(rootPages: [DrivePage]) {
         self.rootPages = rootPages
@@ -1968,6 +2141,17 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
         return item
     }
 
+    func itemExists(
+        driveID: String,
+        parentPath: [String],
+        name: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> Bool {
+        guard isCurrent() else { throw DriveWriteFailure.cancelled }
+        let key = (parentPath + [name]).joined(separator: "/")
+        return existingPaths.contains(key) || existingPaths.contains(name)
+    }
+
     func uploadFile(
         driveID: String,
         parentPath: [String],
@@ -1977,10 +2161,26 @@ private final class FakeDriveReadWriteClient: DriveReading, DriveWriting {
         resumeLocation: URL?,
         previousBytesSent: Int64,
         onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        onProvisionalFileID: @escaping @MainActor (String) -> Void,
         progress: @escaping @Sendable (Int64, Int64) -> Void,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveUploadReceipt {
-        try await uploadHandler(
+        if let uploadWithProvisionalHandler {
+            return try await uploadWithProvisionalHandler(
+                driveID,
+                parentPath,
+                fileURL,
+                fileName,
+                contentType,
+                resumeLocation,
+                previousBytesSent,
+                onCreatedLocation,
+                onProvisionalFileID,
+                progress,
+                isCurrent
+            )
+        }
+        return try await uploadHandler(
             driveID,
             parentPath,
             fileURL,

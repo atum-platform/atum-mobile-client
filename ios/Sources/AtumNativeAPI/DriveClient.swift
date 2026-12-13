@@ -16,6 +16,13 @@ public extension DriveReading {
 /// Live WebDAV (`MKCOL`, `PUT`) and nested TUS 1.0.0 upload writer for
 /// `drive.atumplatform.com`.
 @MainActor public protocol DriveWriting: AnyObject {
+    var writeServerOrigin: URL? { get }
+    func itemExists(
+        driveID: String,
+        parentPath: [String],
+        name: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> Bool
     func createFolder(
         driveID: String,
         parentPath: [String],
@@ -38,6 +45,7 @@ public extension DriveReading {
         resumeLocation: URL?,
         previousBytesSent: Int64,
         onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        onProvisionalFileID: @escaping @MainActor (String) -> Void,
         progress: @escaping @Sendable (Int64, Int64) -> Void,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveUploadReceipt
@@ -45,6 +53,17 @@ public extension DriveReading {
 }
 
 public extension DriveWriting {
+    var writeServerOrigin: URL? { nil }
+
+    func itemExists(
+        driveID: String,
+        parentPath: [String],
+        name: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> Bool {
+        false
+    }
+
     func createFolder(
         driveID: String,
         parentPath: [String],
@@ -89,6 +108,7 @@ public extension DriveWriting {
             resumeLocation: nil,
             previousBytesSent: 0,
             onCreatedLocation: { _ in },
+            onProvisionalFileID: { _ in },
             progress: { _, _ in },
             isCurrent: { true }
         )
@@ -113,6 +133,7 @@ public extension DriveWriting {
             resumeLocation: resumeLocation,
             previousBytesSent: 0,
             onCreatedLocation: onCreatedLocation,
+            onProvisionalFileID: { _ in },
             progress: progress,
             isCurrent: { true }
         )
@@ -138,8 +159,36 @@ public extension DriveWriting {
             resumeLocation: resumeLocation,
             previousBytesSent: previousBytesSent,
             onCreatedLocation: onCreatedLocation,
+            onProvisionalFileID: { _ in },
             progress: progress,
             isCurrent: { true }
+        )
+    }
+
+    func uploadFile(
+        driveID: String,
+        parentPath: [String],
+        fileURL: URL,
+        fileName: String,
+        contentType: String,
+        resumeLocation: URL?,
+        previousBytesSent: Int64,
+        onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        progress: @escaping @Sendable (Int64, Int64) -> Void,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveUploadReceipt {
+        try await uploadFile(
+            driveID: driveID,
+            parentPath: parentPath,
+            fileURL: fileURL,
+            fileName: fileName,
+            contentType: contentType,
+            resumeLocation: resumeLocation,
+            previousBytesSent: previousBytesSent,
+            onCreatedLocation: onCreatedLocation,
+            onProvisionalFileID: { _ in },
+            progress: progress,
+            isCurrent: isCurrent
         )
     }
 
@@ -637,6 +686,29 @@ public extension DriveWriting {
         )
     }
 
+    public var writeServerOrigin: URL? { serverURL }
+
+    public func itemExists(
+        driveID: String,
+        parentPath: [String],
+        name: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> Bool {
+        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+        let validatedDriveID = try validateWriteDriveID(driveID)
+        let validatedPath = try DrivePathValidation.validatePath(parentPath)
+        let validatedName = try DrivePathValidation.validateSegment(name)
+        let url = try webDAVItemURL(driveID: validatedDriveID, parentPath: validatedPath, name: validatedName)
+        let response = try await sendWrite(isCurrent: isCurrent) { token in
+            var request = try makeWriteRequest(url: url, method: "PROPFIND", token: token)
+            request.setValue("0", forHTTPHeaderField: "Depth")
+            return request
+        }
+        if response.status == 404 { return false }
+        if (200...299).contains(response.status) { return true }
+        throw writeFailure(response, context: .webDAVWrite)
+    }
+
     public func uploadFile(
         driveID: String,
         parentPath: [String],
@@ -646,6 +718,7 @@ public extension DriveWriting {
         resumeLocation: URL?,
         previousBytesSent: Int64,
         onCreatedLocation: @escaping @MainActor (URL) -> Void,
+        onProvisionalFileID: @escaping @MainActor (String) -> Void,
         progress: @escaping @Sendable (Int64, Int64) -> Void,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveUploadReceipt {
@@ -678,29 +751,18 @@ public extension DriveWriting {
                 uploadURL = resumeLocation
                 offset = existing.offset
                 finalETag = existing.etag
-                provisionalFileID = existing.provisionalFileID
+                if let fileID = existing.provisionalFileID {
+                    provisionalFileID = fileID
+                    onProvisionalFileID(fileID)
+                }
                 progress(offset, totalBytes)
             } else {
-                // If bytes were already sent on this transfer handle, a 404/410
-                // on HEAD may mean the final PATCH was accepted and published
-                // while the ack was lost. Never blindly start a fresh POST that
-                // could overwrite or duplicate the file.
-                guard previousBytesSent <= 0 else {
-                    throw DriveWriteFailure.uploadNotFound
-                }
-                let created = try await createUploadSession(
-                    driveID: validatedDriveID,
-                    parentPath: validatedPath,
-                    fileName: validatedName,
-                    totalBytes: totalBytes,
-                    onCreatedLocation: onCreatedLocation,
-                    isCurrent: isCurrent
-                )
-                uploadURL = created.location
-                offset = created.offset
-                finalETag = created.etag
-                provisionalFileID = created.provisionalFileID
-                progress(offset, totalBytes)
+                // Once a transfer handle was created and persisted, a 404/410 on
+                // HEAD can mean the final PATCH was already accepted/published
+                // before the app exited or before progress persisted. Never
+                // blindly start a fresh POST that could duplicate or overwrite.
+                _ = previousBytesSent
+                throw DriveWriteFailure.uploadNotFound
             }
         } else {
             let created = try await createUploadSession(
@@ -714,7 +776,10 @@ public extension DriveWriting {
             uploadURL = created.location
             offset = created.offset
             finalETag = created.etag
-            provisionalFileID = created.provisionalFileID
+            if let fileID = created.provisionalFileID {
+                provisionalFileID = fileID
+                onProvisionalFileID(fileID)
+            }
             progress(offset, totalBytes)
         }
 
@@ -785,6 +850,7 @@ public extension DriveWriting {
                 }
                 if let fileID = Self.nonEmptyHeader("oc-fileid", in: response.headers) {
                     provisionalFileID = fileID
+                    onProvisionalFileID(fileID)
                 }
                 progress(offset, totalBytes)
             } else if response.status == 409, conflictRetries < 2 {
@@ -799,7 +865,10 @@ public extension DriveWriting {
                 }
                 offset = authoritative.offset
                 if let etag = authoritative.etag { finalETag = etag }
-                if let fileID = authoritative.provisionalFileID { provisionalFileID = fileID }
+                if let fileID = authoritative.provisionalFileID {
+                    provisionalFileID = fileID
+                    onProvisionalFileID(fileID)
+                }
                 progress(offset, totalBytes)
             } else {
                 throw writeFailure(response, context: .tusTransfer)

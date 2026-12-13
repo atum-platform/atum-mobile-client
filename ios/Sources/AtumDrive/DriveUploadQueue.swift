@@ -35,6 +35,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
     public var totalBytes: Int64
     public var bytesSent: Int64
     public var resumeLocation: URL?
+    public var provisionalFileID: String?
     public var deduplicateOnCollision: Bool
     public var hasSentBytes: Bool
     public var state: DriveUploadState
@@ -51,6 +52,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
         totalBytes: Int64,
         bytesSent: Int64 = 0,
         resumeLocation: URL? = nil,
+        provisionalFileID: String? = nil,
         deduplicateOnCollision: Bool = false,
         hasSentBytes: Bool = false,
         state: DriveUploadState = .queued,
@@ -66,6 +68,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
         self.totalBytes = totalBytes
         self.bytesSent = bytesSent
         self.resumeLocation = resumeLocation
+        self.provisionalFileID = provisionalFileID
         self.deduplicateOnCollision = deduplicateOnCollision
         self.hasSentBytes = hasSentBytes || bytesSent > 0
         self.state = state
@@ -74,7 +77,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, fileName, contentType, stagedURL, parentDriveID, parentID, parentPath
-        case totalBytes, bytesSent, resumeLocation, deduplicateOnCollision, hasSentBytes
+        case totalBytes, bytesSent, resumeLocation, provisionalFileID, deduplicateOnCollision, hasSentBytes
         case state, createdAt
     }
 
@@ -92,6 +95,7 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
             totalBytes: try c.decode(Int64.self, forKey: .totalBytes),
             bytesSent: bytesSent,
             resumeLocation: try c.decodeIfPresent(URL.self, forKey: .resumeLocation),
+            provisionalFileID: try c.decodeIfPresent(String.self, forKey: .provisionalFileID),
             deduplicateOnCollision: try c.decodeIfPresent(Bool.self, forKey: .deduplicateOnCollision) ?? false,
             hasSentBytes: try c.decodeIfPresent(Bool.self, forKey: .hasSentBytes) ?? (bytesSent > 0),
             state: try c.decode(DriveUploadState.self, forKey: .state),
@@ -171,17 +175,36 @@ final class DriveUploadStagingStore {
     }
 
     func save(_ items: [DriveUploadTaskItem]) throws {
+        let fm = FileManager.default
         do {
             if items.isEmpty {
-                if FileManager.default.fileExists(atPath: queueURL.path) {
-                    try FileManager.default.removeItem(at: queueURL)
+                if fm.fileExists(atPath: queueURL.path) {
+                    try fm.removeItem(at: queueURL)
                 }
                 return
             }
             try prepareDirectories()
             let data = try JSONEncoder().encode(items)
-            try data.write(to: queueURL, options: [.atomic])
-            try protect(queueURL)
+            let tempURL = queueURL.appendingPathExtension("tmp.\(UUID().uuidString)")
+            do {
+                try data.write(to: tempURL, options: [.atomic])
+                // Protect the temp file BEFORE replacing `queueURL`, so a
+                // protection failure never leaves a partially rolled-back row
+                // persisted in `queue.json`.
+                try protect(tempURL)
+                var isDirectory: ObjCBool = false
+                if fm.fileExists(atPath: queueURL.path, isDirectory: &isDirectory) {
+                    guard !isDirectory.boolValue else {
+                        throw DriveWriteFailure.fileUnreadable
+                    }
+                    _ = try fm.replaceItemAt(queueURL, withItemAt: tempURL)
+                } else {
+                    try fm.moveItem(at: tempURL, to: queueURL)
+                }
+            } catch {
+                try? fm.removeItem(at: tempURL)
+                throw error
+            }
         } catch let failure as DriveWriteFailure {
             throw failure
         } catch {
@@ -189,7 +212,7 @@ final class DriveUploadStagingStore {
         }
     }
 
-    func load() -> [DriveUploadTaskItem] {
+    func load(allowedOrigin: URL? = nil) -> [DriveUploadTaskItem] {
         let fm = FileManager.default
         guard fm.fileExists(atPath: queueURL.path) else {
             sweepOrphans(keeping: [])
@@ -211,7 +234,7 @@ final class DriveUploadStagingStore {
             guard item.state != .completed else { continue }
             guard isInsideStagedDirectory(item.stagedURL) else { continue }
             if let location = item.resumeLocation,
-               !DrivePathValidation.isVerifiedTUSTransferURL(location) {
+               !DrivePathValidation.isVerifiedTUSTransferURL(location, matchingOrigin: allowedOrigin) {
                 item.resumeLocation = nil
             }
             if item.state == .uploading {

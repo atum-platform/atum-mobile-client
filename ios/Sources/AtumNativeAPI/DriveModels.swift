@@ -597,12 +597,21 @@ public enum DrivePathValidation {
     /// Strict URL validation for TUS 1.0.0 transfer handles.
     /// Only accepts HTTPS URLs whose path is strictly under `/data/<non-empty>`,
     /// with no credentials, fragment, or dot segments. Never accepts `/dav/spaces/...`.
-    public static func isVerifiedTUSTransferURL(_ url: URL) -> Bool {
+    /// When `origin` is provided, also requires matching scheme, host, and effective port.
+    public static func isVerifiedTUSTransferURL(_ url: URL, matchingOrigin origin: URL? = nil) -> Bool {
         guard url.scheme == "https",
               let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil,
               url.fragment == nil else {
             return false
+        }
+        if let origin {
+            guard let originHost = origin.host, !originHost.isEmpty,
+                  url.scheme?.lowercased() == origin.scheme?.lowercased(),
+                  host.lowercased() == originHost.lowercased(),
+                  effectivePort(of: url) == effectivePort(of: origin) else {
+                return false
+            }
         }
         let decodedPath = url.path
         let encodedPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? decodedPath
@@ -619,6 +628,15 @@ public enum DrivePathValidation {
             && !remainder.allSatisfy({ $0 == "/" })
             && !standardizedRemainder.isEmpty
             && !standardizedRemainder.allSatisfy({ $0 == "/" })
+    }
+
+    private static func effectivePort(of url: URL) -> Int {
+        if let port = url.port { return port }
+        switch url.scheme?.lowercased() {
+        case "https": return 443
+        case "http": return 80
+        default: return -1
+        }
     }
 
     public static func hasDotSegment(in path: String) -> Bool {

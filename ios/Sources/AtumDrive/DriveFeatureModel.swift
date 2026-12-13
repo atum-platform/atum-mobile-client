@@ -230,10 +230,11 @@ public final class DriveFeatureModel {
             accountID: accountID
         )
         uploadStore = store
-        uploads = store.load()
+        let origin = activeWriter?.writeServerOrigin
+        uploads = store.load(allowedOrigin: origin)
         for item in uploads {
             if let loc = item.resumeLocation,
-               DrivePathValidation.isVerifiedTUSTransferURL(loc) {
+               DrivePathValidation.isVerifiedTUSTransferURL(loc, matchingOrigin: origin) {
                 verifiedTransferHandles[item.id] = loc
             }
         }
@@ -651,21 +652,17 @@ public final class DriveFeatureModel {
                 token: token
             )
             let serverNames = Set(livePage.items.map(\.name))
-            let candidateName: String
-            if deduplicateOnCollision {
-                candidateName = DrivePathValidation.uniqueFileName(
-                    base: validatedBase,
-                    fileExtension: kind.fileExtension,
-                    existingNames: serverNames
-                )
-            } else {
-                candidateName = kind.normalizedFileName(from: validatedBase)
-                let occupied = Self.canonicalNameSet(serverNames)
-                if occupied.contains(Self.canonicalName(candidateName)) {
-                    throw DriveWriteFailure.alreadyExists
-                }
-            }
-            let finalName = try DrivePathValidation.validateSegment(candidateName)
+            let finalName = try await resolveCreateOnlyName(
+                base: validatedBase,
+                fileExtension: kind.fileExtension,
+                existingNames: serverNames,
+                pageIsTruncated: livePage.isTruncated,
+                deduplicateOnCollision: deduplicateOnCollision,
+                driveID: targetDriveID,
+                parentPath: targetParentPath,
+                writer: writer,
+                token: token
+            )
             guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
             let created = try await writer.createDocument(
                 driveID: targetDriveID,
@@ -1017,6 +1014,20 @@ public final class DriveFeatureModel {
             provisioningTask = nil
             provisioningAttempts = 0
             self.client = client
+            if let origin = activeWriter?.writeServerOrigin {
+                var changed = false
+                for idx in uploads.indices {
+                    if let loc = uploads[idx].resumeLocation,
+                       !DrivePathValidation.isVerifiedTUSTransferURL(loc, matchingOrigin: origin) {
+                        uploads[idx].resumeLocation = nil
+                        verifiedTransferHandles.removeValue(forKey: uploads[idx].id)
+                        changed = true
+                    }
+                }
+                if changed {
+                    try? uploadStore?.save(uploads)
+                }
+            }
             connection = .ready
             if refreshRoot {
                 await load(parentID: DrivePage.rootParentID, driveID: rootDriveID)
@@ -1283,8 +1294,9 @@ public final class DriveFeatureModel {
         let hadPriorBytes = snapshot.bytesSent > 0 || snapshot.hasSentBytes
         var activeFileName = snapshot.fileName
         var activeResumeLocation: URL?
+        let allowedOrigin = writer.writeServerOrigin
         if let loc = snapshot.resumeLocation,
-           DrivePathValidation.isVerifiedTUSTransferURL(loc) {
+           DrivePathValidation.isVerifiedTUSTransferURL(loc, matchingOrigin: allowedOrigin) {
             activeResumeLocation = loc
         }
 
@@ -1293,9 +1305,10 @@ public final class DriveFeatureModel {
                 throw unavailableWriteFailure()
             }
 
-            // Fresh server-side parent & name pre-flight before any new TUS POST.
-            let mayCreateFreshSession = activeResumeLocation == nil || !hadPriorBytes
-            if mayCreateFreshSession {
+            // Fresh server-side parent & name pre-flight before any brand-new TUS POST.
+            // Once a transfer handle (`activeResumeLocation`) exists, never silently
+            // replace it with a fresh POST — resume or fail closed on 404/410.
+            if activeResumeLocation == nil {
                 let preflightPage = try await verifyParentAndFetchLivePage(
                     driveID: snapshot.parentDriveID,
                     parentID: snapshot.parentID,
@@ -1304,23 +1317,23 @@ public final class DriveFeatureModel {
                     token: token
                 )
                 let serverNames = Set(preflightPage.items.map(\.name))
-                let normalizedServerNames = Self.canonicalNameSet(serverNames)
-                if normalizedServerNames.contains(Self.canonicalName(activeFileName)) {
-                    if snapshot.deduplicateOnCollision {
-                        let combined = serverNames.union(pendingUploadNames(in: snapshot.parentID, excluding: id))
-                        let resolved = try DrivePathValidation.validateSegment(
-                            DrivePathValidation.uniqueFileName(base: activeFileName, existingNames: combined)
-                        )
-                        activeFileName = resolved
-                        activeResumeLocation = nil
-                        verifiedTransferHandles.removeValue(forKey: id)
-                        if let idx = uploads.firstIndex(where: { $0.id == id }) {
-                            uploads[idx].fileName = resolved
-                            uploads[idx].resumeLocation = nil
-                            try? targetStore?.save(uploads)
-                        }
-                    } else {
-                        throw DriveWriteFailure.alreadyExists
+                let combined = serverNames.union(pendingUploadNames(in: snapshot.parentID, excluding: id))
+                let resolved = try await resolveCreateOnlyName(
+                    base: activeFileName,
+                    fileExtension: nil,
+                    existingNames: combined,
+                    pageIsTruncated: preflightPage.isTruncated,
+                    deduplicateOnCollision: snapshot.deduplicateOnCollision,
+                    driveID: snapshot.parentDriveID,
+                    parentPath: snapshot.parentPath,
+                    writer: writer,
+                    token: token
+                )
+                if resolved != activeFileName {
+                    activeFileName = resolved
+                    if let idx = uploads.firstIndex(where: { $0.id == id }) {
+                        uploads[idx].fileName = resolved
+                        try? targetStore?.save(uploads)
                     }
                 }
             }
@@ -1338,11 +1351,19 @@ public final class DriveFeatureModel {
                 previousBytesSent: hadPriorBytes ? max(snapshot.bytesSent, 1) : 0,
                 onCreatedLocation: { [weak self] location in
                     guard let self, token == self.generation,
-                          DrivePathValidation.isVerifiedTUSTransferURL(location),
+                          DrivePathValidation.isVerifiedTUSTransferURL(location, matchingOrigin: allowedOrigin),
                           let idx = self.uploads.firstIndex(where: { $0.id == id }) else { return }
                     self.verifiedTransferHandles[id] = location
                     self.uploads[idx].resumeLocation = location
                     try? targetStore?.save(self.uploads)
+                },
+                onProvisionalFileID: { [weak self] fileID in
+                    guard let self, token == self.generation, !fileID.isEmpty,
+                          let idx = self.uploads.firstIndex(where: { $0.id == id }) else { return }
+                    if self.uploads[idx].provisionalFileID == nil {
+                        self.uploads[idx].provisionalFileID = fileID
+                        try? targetStore?.save(self.uploads)
+                    }
                 },
                 progress: { [weak self] sent, _ in
                     Task { @MainActor [weak self] in
@@ -1350,9 +1371,13 @@ public final class DriveFeatureModel {
                               let idx = self.uploads.firstIndex(where: { $0.id == id }),
                               self.uploads[idx].state == .uploading else { return }
                         let clamped = min(self.uploads[idx].totalBytes, max(0, sent))
+                        let transitionedToSent = clamped > 0 && !self.uploads[idx].hasSentBytes
                         self.uploads[idx].bytesSent = clamped
                         if clamped > 0 {
                             self.uploads[idx].hasSentBytes = true
+                        }
+                        if transitionedToSent {
+                            try? targetStore?.save(self.uploads)
                         }
                     }
                 },
@@ -1406,10 +1431,22 @@ public final class DriveFeatureModel {
             retryCounts[snapshot.parentID] = nil
             connection = .ready
 
+            let persistedProvisionalID = uploads.first(where: { $0.id == id })?.provisionalFileID ?? snapshot.provisionalFileID
+            if let known = persistedProvisionalID, let observed = receipt.provisionalFileID, known != observed {
+                throw DriveWriteFailure.publicationUnconfirmed
+            }
+            let effectiveProvisionalID = receipt.provisionalFileID ?? persistedProvisionalID
+            if let effectiveProvisionalID,
+               let idx = uploads.firstIndex(where: { $0.id == id }),
+               uploads[idx].provisionalFileID == nil {
+                uploads[idx].provisionalFileID = effectiveProvisionalID
+                try? targetStore?.save(uploads)
+            }
+
             guard Self.confirmUploadPublication(
                 fileName: activeFileName,
                 totalBytes: snapshot.totalBytes,
-                provisionalFileID: receipt.provisionalFileID,
+                provisionalFileID: effectiveProvisionalID,
                 in: verifiedPage
             ) else {
                 throw DriveWriteFailure.publicationUnconfirmed
@@ -1649,6 +1686,76 @@ public final class DriveFeatureModel {
         case .denied: .denied(.notAllowed)
         default: .serviceUnavailable(retryAfter: nil)
         }
+    }
+
+    private func resolveCreateOnlyName(
+        base: String,
+        fileExtension: String?,
+        existingNames: Set<String>,
+        pageIsTruncated: Bool,
+        deduplicateOnCollision: Bool,
+        driveID: String,
+        parentPath: [String],
+        writer: any DriveWriting,
+        token: UInt64
+    ) async throws -> String {
+        var occupiedNames = existingNames
+        var candidate: String
+        if deduplicateOnCollision {
+            candidate = try DrivePathValidation.validateSegment(
+                DrivePathValidation.uniqueFileName(
+                    base: base,
+                    fileExtension: fileExtension,
+                    existingNames: occupiedNames
+                )
+            )
+        } else {
+            let normalized = DrivePathValidation.uniqueFileName(
+                base: base,
+                fileExtension: fileExtension,
+                existingNames: []
+            )
+            candidate = try DrivePathValidation.validateSegment(normalized)
+            if Self.canonicalNameSet(occupiedNames).contains(Self.canonicalName(candidate)) {
+                throw DriveWriteFailure.alreadyExists
+            }
+        }
+
+        // `DrivePage` caps listings at 500 items (`isTruncated`) and omits
+        // dot-prefixed entries. Probe the exact WebDAV path via `PROPFIND Depth: 0`
+        // whenever the listing may not contain `candidate` so we never dispatch
+        // a PUT/POST overwrite against an unseen incumbent.
+        let maxProbeAttempts = 32
+        var probeAttempt = 0
+        while pageIsTruncated || candidate.hasPrefix(".") {
+            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+            let exists = try await writer.itemExists(
+                driveID: driveID,
+                parentPath: parentPath,
+                name: candidate,
+                isCurrent: { [weak self] in self?.generation == token }
+            )
+            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+            if !exists {
+                break
+            }
+            guard deduplicateOnCollision else {
+                throw DriveWriteFailure.alreadyExists
+            }
+            probeAttempt += 1
+            guard probeAttempt < maxProbeAttempts else {
+                throw DriveWriteFailure.alreadyExists
+            }
+            occupiedNames.insert(candidate)
+            candidate = try DrivePathValidation.validateSegment(
+                DrivePathValidation.uniqueFileName(
+                    base: base,
+                    fileExtension: fileExtension,
+                    existingNames: occupiedNames
+                )
+            )
+        }
+        return candidate
     }
 
     private func applyWriteConnectionImpact(_ failure: DriveWriteFailure) {
