@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "expectedBookRevision": 0,
+  "subject": {
+    "matrixUser": "@binh:chat.example"
+  },
+  "alias": "Bình",
+  "relationship": "friend",
+  "note": "Met at the Hanoi meetup"
+}

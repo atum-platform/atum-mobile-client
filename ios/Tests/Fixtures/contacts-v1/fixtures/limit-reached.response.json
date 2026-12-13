@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "error": "limit_reached",
+  "limit": 500,
+  "bookRevision": 500
+}

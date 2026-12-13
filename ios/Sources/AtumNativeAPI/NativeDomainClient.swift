@@ -82,6 +82,8 @@ public struct AgentsRead: Sendable {
     private static let driveAccountURL = DriveContract.accountURL
     /// REL-DEL: atum.account-deletion/1 native routes (GET status, POST request).
     private static let accountDeletionURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/account/deletion")!
+    /// REQ-CONTACT-MANAGEMENT-01: atum.contacts/1 personal contacts routes.
+    private static let personalContactsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/contacts")!
     /// The Shell's host routes for an agent's desk (W4-E3, desktop #51).
     private static let hostDeskURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.deskPath)!
     private static let hostControlURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.controlPath)!
@@ -2470,7 +2472,10 @@ public struct AgentsRead: Sendable {
                          canSend: DeskSendCheck? = nil,
                          dispatchGate: NativeDispatchGate? = nil,
                          isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
-        guard isApprovedURL(url), isBearerToken(token), ["DELETE", "GET", "POST", "PUT"].contains(method),
+        guard isApprovedURL(url), isBearerToken(token), ["DELETE", "GET", "PATCH", "POST", "PUT"].contains(method),
+              method != "PATCH" || isPersonalContactItemPath(url.path),
+              url.path != Self.personalContactsURL.path || ["GET", "POST"].contains(method),
+              !isPersonalContactItemPath(url.path) || ["GET", "PATCH", "DELETE"].contains(method),
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
               appPathSuffix(url.path) != "bot/chips" || (method == "GET" && body == nil),
               appPathSuffix(url.path) != "bot/chips/dismiss" || method == "POST",
@@ -2583,6 +2588,45 @@ public struct AgentsRead: Sendable {
         }
     }
 
+    /// Internal (not private) so `NativeDomainClient+PersonalContacts.swift` reuses
+    /// the exact bearer custody, 401 refresh, and fixed-route transport.
+    func personalContactsHTTP(contactId: NativeID?, method: String, body: Data?,
+                              isCurrent: NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        let url: URL
+        if let contactId {
+            guard let itemURL = URL(string: Self.personalContactsURL.absoluteString + "/" + contactId.rawValue),
+                  isPersonalContactItemPath(itemURL.path) else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            url = itemURL
+        } else {
+            url = Self.personalContactsURL
+        }
+        try requireActiveTask()
+        let token = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(url: url, token: token, method: method, body: body,
+                                       maximumRequestBodyBytes: PersonalContactsContract.maximumRequestBodyBytes,
+                                       maximumResponseBodyBytes: PersonalContactsContract.maximumResponseBodyBytes,
+                                       isCurrent: isCurrent)
+        try requireActiveTask()
+        if result.status == 401 {
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                                isCurrent: isCurrent)
+            try requireActiveTask()
+            result = try await perform(url: url, token: refreshed, method: method, body: body,
+                                       maximumRequestBodyBytes: PersonalContactsContract.maximumRequestBodyBytes,
+                                       maximumResponseBodyBytes: PersonalContactsContract.maximumResponseBodyBytes,
+                                       isCurrent: isCurrent)
+            try requireActiveTask()
+            if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
+    }
+
     func companyURL(_ companyID: NativeID, suffix: String? = nil) throws -> URL {
         var value = Self.companiesURL.absoluteString + "/" + companyID.rawValue
         if let suffix { value += "/" + suffix }
@@ -2677,7 +2721,7 @@ public struct AgentsRead: Sendable {
                             Self.inviteLinkPreviewURL.path, Self.inviteLinkRedeemURL.path,
                             Self.driveAccountURL.path, Self.privateCosCapabilityURL.path,
                             Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path,
-                            Self.accountDeletionURL.path]
+                            Self.accountDeletionURL.path, Self.personalContactsURL.path]
         let storeRoot = Self.baseURL.path + "/store/"
         let storeTail = String(url.path.dropFirst(storeRoot.count))
         let storeParts = storeTail.split(separator: "/", omittingEmptySubsequences: false)
@@ -2688,7 +2732,8 @@ public struct AgentsRead: Sendable {
         let dynamicAgentPath = isAgentPath(url.path)
         let dynamicCompanyPath = isCompanyPath(url.path)
         let dynamicAppPath = isAppPath(url.path)
-        guard allowedPaths.contains(url.path) || Self.applePaths.contains(url.path) || dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || nativeStorePath
+        let dynamicPersonalContactPath = isPersonalContactItemPath(url.path)
+        guard allowedPaths.contains(url.path) || Self.applePaths.contains(url.path) || dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicPersonalContactPath || nativeStorePath
         else { return false }
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let query = components.queryItems ?? []
@@ -2697,7 +2742,7 @@ public struct AgentsRead: Sendable {
             guard query.count == 1, query[0].name == "room_id", let roomID = query[0].value else { return false }
             return AppBotChatChipsContract.isRoomID(roomID)
         }
-        if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath { return url.query == nil }
+        if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicPersonalContactPath { return url.query == nil }
         // `/agents` takes exactly one fixed query: the open catalog (0535).
         if url.path == Self.agentsURL.path, url.query != nil { return url.query == "catalog=open" }
         if url.path == Self.agentModelBootstrapURL.path {
@@ -2761,6 +2806,13 @@ public struct AgentsRead: Sendable {
             }
         }
         return true
+    }
+
+    private func isPersonalContactItemPath(_ path: String) -> Bool {
+        let prefix = Self.personalContactsURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let tail = String(path.dropFirst(prefix.count))
+        return !tail.contains("/") && (try? NativeID(tail)) != nil
     }
 
     private func isCompanyPath(_ path: String) -> Bool {
