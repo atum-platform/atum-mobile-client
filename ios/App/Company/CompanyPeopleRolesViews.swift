@@ -764,7 +764,8 @@ struct CompanyMemberDescriptionEditorSheet: View {
         let canEdit = directory?.viewerCanEditDescriptions ?? false
         NavigationStack {
             Form {
-                if let notice = session.notice, notice.field == nil, !session.isInConflict {
+                if let notice = session.notice, notice.field == nil,
+                   (!session.isInConflict || notice != .conflictUpdated) {
                     noticeSection(notice)
                 } else if !canEdit {
                     // Demoted, removed or refused while editing: the draft
@@ -1006,9 +1007,6 @@ struct CompanyMemberDescriptionEditorSheet: View {
         guard isLive else { return close() }
         guard !saving else { return }
         titleFocused = false
-        // Save while the latest values are shown keeps the person's changes
-        // over them (only the fields they changed are sent).
-        if session.isInConflict { session.resolveConflict(.keepMyChanges) }
         saving = true
         Task { @MainActor in
             var working = session
@@ -1021,7 +1019,8 @@ struct CompanyMemberDescriptionEditorSheet: View {
                 close()
             case .kept:
                 // Refused or cut off in the same scope (a client swap, a
-                // `403`, offline): the draft and its line stay for a retry.
+                // `403`, offline): the draft, any conflict comparison, and its
+                // notice stay for a retry.
                 session = working
             }
         }

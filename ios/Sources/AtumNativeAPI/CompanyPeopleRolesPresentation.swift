@@ -57,11 +57,16 @@ public struct CompanyPeopleRolesStoreSnapshot: Equatable, Sendable {
     public var people: [CompanyPersonRoleEntry]
     /// A save was refused with `403` since the last complete snapshot.
     public var writePermissionRevoked: Bool
+    /// A full GET returned `403 denied` for this company and no newer `200`
+    /// has restored membership yet (stays true through retry `.loading` and
+    /// transient errors).
+    public var membershipDenied: Bool
 
     public init(state: CompanyPeopleRolesStore.State, activeCompanyID: NativeID?,
                 hasConfirmedAvailability: Bool, hasCompleteSnapshot: Bool, isStale: Bool,
                 lastError: CompanyPeopleRolesFailure?, viewer: CompanyPeopleRolesViewer?,
-                people: [CompanyPersonRoleEntry], writePermissionRevoked: Bool = false) {
+                people: [CompanyPersonRoleEntry], writePermissionRevoked: Bool = false,
+                membershipDenied: Bool = false) {
         self.state = state
         self.activeCompanyID = activeCompanyID
         self.hasConfirmedAvailability = hasConfirmedAvailability
@@ -71,6 +76,7 @@ public struct CompanyPeopleRolesStoreSnapshot: Equatable, Sendable {
         self.viewer = viewer
         self.people = people
         self.writePermissionRevoked = writePermissionRevoked
+        self.membershipDenied = membershipDenied
     }
 
     @MainActor
@@ -79,7 +85,8 @@ public struct CompanyPeopleRolesStoreSnapshot: Equatable, Sendable {
                   hasConfirmedAvailability: store.hasConfirmedAvailability,
                   hasCompleteSnapshot: store.hasCompleteSnapshot, isStale: store.isStale,
                   lastError: store.lastError, viewer: store.viewer, people: store.people,
-                  writePermissionRevoked: store.writePermissionRevoked)
+                  writePermissionRevoked: store.writePermissionRevoked,
+                  membershipDenied: store.membershipDenied)
     }
 
     /// True iff a complete snapshot is loaded, the viewer is an owner or admin,
@@ -247,7 +254,7 @@ public enum CompanyPeopleRolesProjection {
                                locale: Locale = .current) -> CompanyPeopleRolesSurface {
         guard let companyID, store.activeCompanyID == companyID else { return .fallbackToLegacy }
         if store.state == .unavailable || !store.hasConfirmedAvailability { return .fallbackToLegacy }
-        if store.state == .failed(.denied) { return .denied }
+        if store.membershipDenied || store.state == .failed(.denied) { return .denied }
         if store.hasCompleteSnapshot, let viewer = store.viewer {
             let rows = self.rows(people: store.people, viewer: viewer, roster: roster,
                                  channelNames: channelNames, unnamed: unnamed, locale: locale)
@@ -345,9 +352,10 @@ public enum CompanyPeopleRolesProjection {
     }
 
     /// The viewer's membership in `companyID` was refused (`403`): the
-    /// existing roster's faces and count are not shown for it either.
+    /// existing roster's faces and count stay hidden across retries until a
+    /// fresh authoritative `200` succeeds or the scope clears.
     public static func isMembershipDenied(store: CompanyPeopleRolesStoreSnapshot, companyID: String) -> Bool {
-        store.activeCompanyID?.rawValue == companyID && store.state == .failed(.denied)
+        store.activeCompanyID?.rawValue == companyID && (store.membershipDenied || store.state == .failed(.denied))
     }
 
     static func fold(_ text: String, locale: Locale) -> String {

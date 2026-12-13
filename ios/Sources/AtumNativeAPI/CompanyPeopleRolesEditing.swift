@@ -328,8 +328,13 @@ public enum CompanyPeopleRolesEditing {
                             isCurrent: @MainActor () -> Bool) async -> CompanyMemberDescriptionSaveOutcome {
         guard isCurrent(), store.activeCompanyID == session.companyID else { return .retired }
         guard !session.isSaving else { return .kept }
+        // Rebase on a working copy when saving from a conflict so a same-scope
+        // cancellation or transient failure never loses the server comparison
+        // or the "Use latest" action.
+        var attempt = session
+        if attempt.isInConflict { attempt.keepMyChangesRebasingOnConflict() }
         let plan: CompanyMemberDescriptionPlan
-        switch session.plan() {
+        switch attempt.plan() {
         case let .success(value): plan = value
         case let .failure(notice):
             session.notice = notice
@@ -339,19 +344,26 @@ public enum CompanyPeopleRolesEditing {
         session.isSaving = true
         session.notice = nil
         do {
-            let saved = try await store.updateDescription(memberRef: session.memberRef,
+            let saved = try await store.updateDescription(memberRef: attempt.memberRef,
                                                           expectedRevision: plan.expectedRevision,
                                                           title: plan.title, reportsTo: plan.reportsTo)
             guard isCurrent(), store.activeCompanyID == session.companyID else { return .retired }
-            session.isSaving = false
+            attempt.isSaving = false
+            session = attempt
             return .saved(saved)
         } catch {
             // Only a real account or company change retires the editor. A
             // client swap or sign-in renewal in the same scope cancels the
-            // request (`cancelled`, `unbound`): keep the draft and say so.
+            // request (`cancelled`, `unbound`): keep the draft, any conflict
+            // comparison, and say so.
             guard isCurrent(), store.activeCompanyID == session.companyID else { return .retired }
             let failure = error as? CompanyPeopleRolesFailure ?? .transportUnavailable
-            session.apply(failure: failure, setManager: setManager)
+            if case let .conflict(answer) = failure, answer.current.memberRef == attempt.memberRef {
+                attempt.apply(failure: failure, setManager: setManager)
+                session = attempt
+            } else {
+                session.apply(failure: failure, setManager: setManager)
+            }
             return .kept
         }
     }

@@ -753,6 +753,156 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
         XCTAssertFalse(session.canSave(viewerCanEditDescriptions: false, isSaving: false))
     }
 
+    // MARK: - Sol R2 regression tests (R1 #1 retry, R1 #3 in-flight GET, R1 #4 conflict keep-mine cancel)
+
+    func testRetryAfterGet403KeepsRosterGateClosedThroughLoadingAndTransientFailure() async throws {
+        let (store, api) = try await Self.loadedStore(viewerRole: .admin)
+        api.onRead = { _ in throw CompanyPeopleRolesWireError.denied }
+        await store.refresh()
+        XCTAssertTrue(store.membershipDenied)
+        XCTAssertTrue(CompanyPeopleRolesProjection.isMembershipDenied(
+            store: CompanyPeopleRolesStoreSnapshot(store: store), companyID: Self.companyID.rawValue))
+        XCTAssertEqual(surface(CompanyPeopleRolesStoreSnapshot(store: store), roster: Self.roster()), .denied)
+
+        // Overview reopening triggers a refresh: during `.loading` AND after a transient `503`,
+        // the roster gate and surface MUST stay denied (never revealing cached faces or legacy roster).
+        var releaseRetry: CheckedContinuation<CompanyPeopleRolesResponse, any Error>?
+        api.onRead = { _ in
+            try await withCheckedThrowingContinuation { releaseRetry = $0 }
+        }
+        let retryTask = Task { await store.refresh() }
+        await Self.waitUntil { releaseRetry != nil }
+        XCTAssertEqual(store.state, .loading)
+        XCTAssertTrue(store.membershipDenied)
+        XCTAssertTrue(CompanyPeopleRolesProjection.isMembershipDenied(
+            store: CompanyPeopleRolesStoreSnapshot(store: store), companyID: Self.companyID.rawValue))
+        XCTAssertEqual(surface(CompanyPeopleRolesStoreSnapshot(store: store), roster: Self.roster()), .denied)
+
+        releaseRetry?.resume(throwing: CompanyPeopleRolesWireError.unavailable)
+        await retryTask.value
+        XCTAssertEqual(store.state, .failed(.unavailable))
+        XCTAssertTrue(store.membershipDenied)
+        XCTAssertTrue(CompanyPeopleRolesProjection.isMembershipDenied(
+            store: CompanyPeopleRolesStoreSnapshot(store: store), companyID: Self.companyID.rawValue))
+        XCTAssertEqual(surface(CompanyPeopleRolesStoreSnapshot(store: store), roster: Self.roster()), .denied)
+
+        // Only a fresh authoritative `200` clears membershipDenied and restores the directory.
+        let restored = try Self.response(companyID: Self.companyID, viewerRole: .member)
+        api.onRead = { _ in restored }
+        await store.refresh()
+        XCTAssertFalse(store.membershipDenied)
+        XCTAssertFalse(CompanyPeopleRolesProjection.isMembershipDenied(
+            store: CompanyPeopleRolesStoreSnapshot(store: store), companyID: Self.companyID.rawValue))
+        guard case .directory = surface(CompanyPeopleRolesStoreSnapshot(store: store), roster: Self.roster()) else {
+            return XCTFail("Expected directory after fresh 200")
+        }
+    }
+
+    func testInFlightPreDemotionGetCannotRestoreEditingAfterPatch403() async throws {
+        let (store, api) = try await Self.loadedStore(viewerRole: .admin)
+        XCTAssertTrue(store.viewerCanEditDescriptions)
+
+        // Start a pre-demotion GET that is still in flight when PATCH 403 arrives.
+        var readCount = 0
+        var releaseStaleAdminRead: CheckedContinuation<CompanyPeopleRolesResponse, any Error>?
+        var releasePostDenialRead: CheckedContinuation<CompanyPeopleRolesResponse, any Error>?
+        api.onRead = { _ in
+            readCount += 1
+            if readCount == 1 {
+                return try await withCheckedThrowingContinuation { releaseStaleAdminRead = $0 }
+            }
+            return try await withCheckedThrowingContinuation { releasePostDenialRead = $0 }
+        }
+        let staleReadTask = Task { await store.refresh() }
+        await Self.waitUntil { releaseStaleAdminRead != nil }
+        XCTAssertEqual(readCount, 1)
+
+        // PATCH 403 arrives: must revoke editing immediately, cancel/fence the stale GET,
+        // and launch a brand-new post-denial role GET (readCount == 2).
+        api.onPatch = { _, _, _ in throw CompanyPeopleRolesWireError.denied }
+        var session = try XCTUnwrap(CompanyMemberDescriptionEditSession(store: store, memberRef: Self.refB))
+        session.draftTitle = "Demoted Edit"
+        let outcome = await CompanyPeopleRolesEditing.save(&session, store: store, isCurrent: { true })
+        XCTAssertEqual(outcome, .kept)
+        XCTAssertFalse(store.viewerCanEditDescriptions)
+        XCTAssertTrue(store.writePermissionRevoked)
+
+        await Self.waitUntil { releasePostDenialRead != nil }
+        XCTAssertEqual(readCount, 2, "PATCH 403 must dispatch a fresh post-denial GET rather than joining the stale GET")
+
+        // Even if the stale pre-demotion GET returns an `.admin` snapshot, it MUST be discarded.
+        let staleAdminSnapshot = try Self.response(companyID: Self.companyID, viewerRole: .admin)
+        releaseStaleAdminRead?.resume(returning: staleAdminSnapshot)
+        await staleReadTask.value
+        XCTAssertTrue(store.writePermissionRevoked)
+        XCTAssertFalse(store.viewerCanEditDescriptions)
+
+        // Now the fresh post-denial GET lands with `.member`: viewer stays read-only.
+        let demotedSnapshot = try Self.response(companyID: Self.companyID, viewerRole: .member)
+        releasePostDenialRead?.resume(returning: demotedSnapshot)
+        await Self.waitUntil { store.viewer?.role == .member }
+        XCTAssertEqual(store.viewer?.role, .member)
+        XCTAssertFalse(store.viewerCanEditDescriptions)
+        XCTAssertEqual(session.draftTitle, "Demoted Edit")
+    }
+
+    func testConflictKeepMyChangesInterruptedByClientSwapPreservesConflictAndUseLatest() async throws {
+        let (store, api) = try await Self.loadedStore(viewerRole: .owner)
+        let replacement = PresentationMockPeopleRolesAPI()
+        var session = try XCTUnwrap(CompanyMemberDescriptionEditSession(store: store, memberRef: Self.refB))
+        session.draftTitle = "My Title"
+
+        // First save hits 409 conflict with server's newer title & manager.
+        let latest = try CompanyMemberDescription(memberRef: Self.refB, title: "Server Title",
+                                                  reportsTo: nil, descriptionRevision: 8)
+        api.onPatch = { _, _, _ in throw CompanyPeopleRolesWireError.conflict(.init(current: latest)) }
+        let conflictOutcome = await CompanyPeopleRolesEditing.save(&session, store: store, isCurrent: { true })
+        XCTAssertEqual(conflictOutcome, .kept)
+        XCTAssertEqual(session.conflict, latest)
+
+        // User taps "Keep my changes" (save() while in conflict), but a same-scope client swap cancels the PATCH.
+        var sentRevision: Int?
+        var sentTitle: CompanyMemberTitlePatch?
+        var sentReportsTo: CompanyMemberReportsToPatch?
+        api.onPatch = { companyID, memberRef, request in
+            sentRevision = request.expectedRevision
+            sentTitle = request.title
+            sentReportsTo = request.reportsTo
+            store.setAPI(replacement)
+            return CompanyMemberDescriptionPatchResponse(
+                companyId: companyID,
+                description: try CompanyMemberDescription(memberRef: memberRef, title: "My Title",
+                                                          reportsTo: nil, descriptionRevision: 9))
+        }
+        let cancelledOutcome = await CompanyPeopleRolesEditing.save(&session, store: store, isCurrent: { true })
+        XCTAssertEqual(cancelledOutcome, .kept)
+        XCTAssertEqual(sentRevision, 8)
+        XCTAssertEqual(sentTitle, .set("My Title"))
+        XCTAssertEqual(sentReportsTo, .unchanged, "Untouched manager field must not overwrite server's latest value")
+        XCTAssertEqual(session.notice, .unavailable)
+        XCTAssertEqual(session.draftTitle, "My Title")
+        XCTAssertEqual(session.conflict, latest, "Conflict comparison & Use latest must survive same-scope cancel")
+
+        // User can still choose "Use latest" OR retry "Keep my changes" cleanly.
+        var useLatestCopy = session
+        useLatestCopy.resolveConflict(.useLatest)
+        XCTAssertEqual(useLatestCopy.draftTitle, "Server Title")
+        XCTAssertNil(useLatestCopy.draftReportsTo)
+        XCTAssertNil(useLatestCopy.conflict)
+
+        replacement.onPatch = { companyID, memberRef, request in
+            XCTAssertEqual(request.expectedRevision, 8)
+            XCTAssertEqual(request.title, .set("My Title"))
+            XCTAssertEqual(request.reportsTo, .unchanged)
+            return CompanyMemberDescriptionPatchResponse(
+                companyId: companyID,
+                description: try CompanyMemberDescription(memberRef: memberRef, title: "My Title",
+                                                          reportsTo: nil, descriptionRevision: 9))
+        }
+        let retryOutcome = await CompanyPeopleRolesEditing.save(&session, store: store, isCurrent: { true })
+        guard case .saved = retryOutcome else { return XCTFail("Expected retry to save cleanly, got \(retryOutcome)") }
+    }
+
     // MARK: - Helpers
 
     private func surface(_ snapshot: CompanyPeopleRolesStoreSnapshot,

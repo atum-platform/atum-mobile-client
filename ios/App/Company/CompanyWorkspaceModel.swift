@@ -987,6 +987,7 @@ final class CompanyWorkspaceModel {
                 companyID: invitation.companyId, requestID: request,
                 invitationID: invitation.id)
             guard self.client() === client else { return nil }
+            departedCompanies.remove(invitation.companyId.rawValue)
             snapshotsByCompany[invitation.companyId.rawValue] = snapshot
             await refresh()
             selectCompany(invitation.companyId.rawValue)

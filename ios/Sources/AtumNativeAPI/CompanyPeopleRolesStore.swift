@@ -110,9 +110,15 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
     /// demoted or removed): editing stops at once, before the re-read of the
     /// viewer's role lands. Cleared by a complete snapshot or a wipe.
     @Published public private(set) var writePermissionRevoked: Bool = false
+    /// A full GET for the active company returned `403 denied` (the viewer is
+    /// no longer an active member). Stays true across subsequent retries
+    /// (`.loading` or transient failures) so cached legacy roster UI stays
+    /// closed until a fresh authoritative `200` succeeds or the scope wipes.
+    @Published public private(set) var membershipDenied: Bool = false
 
     private var api: (any CompanyPeopleRolesAPI)?
     private var generation: UInt64 = 0
+    private var refreshNonce: UInt64 = 0
     private var peopleByMemberRef: [String: CompanyPersonRoleEntry] = [:]
     private var descriptionRevisionFence: [String: Int] = [:]
     private var refreshTask: Task<Void, Never>?
@@ -150,6 +156,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
     public func bind(owner: String?) {
         guard self.owner != owner else { return }
         generation &+= 1
+        refreshNonce &+= 1
         refreshTask?.cancel()
         refreshTask = nil
         api = nil
@@ -172,6 +179,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
     /// Retires any in-flight refresh while preserving the current company's cache.
     public func setAPI(_ api: (any CompanyPeopleRolesAPI)?) {
         generation &+= 1
+        refreshNonce &+= 1
         refreshTask?.cancel()
         refreshTask = nil
         self.api = owner == nil ? nil : api
@@ -188,6 +196,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
         let resolved: NativeID? = owner == nil ? nil : companyID
         guard activeCompanyID != resolved else { return }
         generation &+= 1
+        refreshNonce &+= 1
         refreshTask?.cancel()
         refreshTask = nil
         activeCompanyID = resolved
@@ -217,15 +226,17 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
             return
         }
         let epoch = generation
+        let readNonce = refreshNonce
         let scopeGate: NativeDispatchGate = { [weak self] in
             guard let self else { return false }
             return self.isCurrentScope(owner: expectedOwner, companyID: expectedCompanyID, epoch: epoch)
+                && self.refreshNonce == readNonce
         }
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.generation == epoch {
+                if self.generation == epoch, self.refreshNonce == readNonce {
                     self.refreshTask = nil
                     // Fenced off by the app's scope check mid-read: never stay loading.
                     if self.state == .loading { self.setState(.idle) }
@@ -272,8 +283,9 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
                 } else if failure == .denied {
                     // Definitive membership denial: clear previously authorized roster,
                     // viewer role, and edit permission while retaining confirmation that
-                    // the service answered.
-                    self.clearSnapshot(nextState: .failed(.denied), error: .denied)
+                    // the service answered and keeping membershipDenied latched across
+                    // any subsequent retry until a fresh 200 succeeds or scope clears.
+                    self.clearSnapshot(nextState: .failed(.denied), error: .denied, membershipDenied: true)
                 } else if self.hasCompleteSnapshot,
                           let existingViewer = self.viewer,
                           let existingDigest = self.snapshotDigest {
@@ -284,8 +296,8 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
                                           snapshotDigest: existingDigest,
                                           people: self.people))
                 } else {
-                    // Preserve any partial per-member revision fence on first-load failure
-                    // and exit `.loading` cleanly.
+                    // Preserve any partial per-member revision fence (and any latched
+                    // membershipDenied state) on first-load failure and exit `.loading`.
                     self.people = []
                     self.peopleByMemberRef = [:]
                     self.viewer = nil
@@ -384,9 +396,13 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
             }
             lastError = failure
             if failure == .denied {
-                // Demoted or removed: no more edits from this snapshot, and
-                // re-read the viewer's role (a `403` read then denies the roster).
+                // Demoted or removed: no more edits from this snapshot, cancel and
+                // fence any pre-denial GET already in flight so it cannot restore
+                // stale admin permissions, and start a fresh post-denial role read.
                 writePermissionRevoked = true
+                refreshNonce &+= 1
+                refreshTask?.cancel()
+                refreshTask = nil
                 rereadAfterWriteDenial(epoch: epoch)
             }
             throw failure
@@ -435,6 +451,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
         descriptionRevisionFence = nextFence
         hasCompleteSnapshot = true
         writePermissionRevoked = false
+        membershipDenied = false
         isStale = false
         lastError = nil
         setState(.loaded(companyId: response.companyId,
@@ -496,10 +513,10 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
 
     private func clearCache(nextState: State, error: CompanyPeopleRolesFailure?) {
         hasConfirmedAvailability = false
-        clearSnapshot(nextState: nextState, error: error)
+        clearSnapshot(nextState: nextState, error: error, membershipDenied: false)
     }
 
-    private func clearSnapshot(nextState: State, error: CompanyPeopleRolesFailure?) {
+    private func clearSnapshot(nextState: State, error: CompanyPeopleRolesFailure?, membershipDenied: Bool = false) {
         viewer = nil
         snapshotDigest = nil
         people = []
@@ -507,6 +524,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
         descriptionRevisionFence = [:]
         hasCompleteSnapshot = false
         writePermissionRevoked = false
+        self.membershipDenied = membershipDenied
         isStale = false
         lastError = error
         setState(nextState)
