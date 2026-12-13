@@ -22,7 +22,7 @@ struct DriveScreen: View {
     @Bindable var model: DriveFeatureModel
     /// "Sign in again": the app's account re-authentication (the domain
     /// grant behind Drive's bearer). Without it, sign-in only reconnects.
-    var reauthenticate: (@MainActor () async -> Void)? = nil
+    var reauthenticate: (@MainActor () async -> Bool)? = nil
     /// RD-9: the `+` flow, shared by the root and every pushed folder.
     @State private var createFlow = DriveCreateFlow()
     private var kit: AtumKit { design.kit }
@@ -148,7 +148,7 @@ private struct DriveDirectoryView: View {
     @Bindable var model: DriveFeatureModel
     let flow: DriveCreateFlow
     let route: DriveFolderRoute?
-    let reauthenticate: (@MainActor () async -> Void)?
+    let reauthenticate: (@MainActor () async -> Bool)?
 
     @Environment(\.atum) private var atum
     private var kit: AtumKit { design.kit }
@@ -907,7 +907,7 @@ private struct DriveDirectoryView: View {
             // Sign in again: repair the account, reconnect, and requeue the
             // uploads that stopped for sign-in (same account only).
             let renew = reauthenticate
-            await model.reauthenticate(renewing: { await renew?() })
+            await model.reauthenticate(renewing: { await renew?() ?? false })
         } else if model.connection == .ready {
             await model.load(parentID: parentID,
                              driveID: route?.driveID ?? model.rootDriveID)

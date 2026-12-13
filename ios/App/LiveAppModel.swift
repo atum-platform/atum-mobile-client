@@ -8340,12 +8340,19 @@ final class LiveAppModel {
 
     /// Drive's "Sign in again" (Drive's state line and a failed upload row):
     /// Drive's bearer is the account/domain grant, so when that grant is
-    /// what needs signing in again it is repaired here first. The Drive
-    /// model then reconnects and, for the same account only, requeues the
-    /// uploads that stopped for sign-in (`DriveFeatureModel.reauthenticate`).
-    func renewDriveAccountGrant() async {
-        guard domainRecoveryState == .reauthenticationRequired else { return }
+    /// what needs signing in again it is repaired here first. Returns `true`
+    /// only when OIDC domain reauthentication actually succeeded and issued a
+    /// fresh domain client for this same installation; otherwise the Drive
+    /// model does not requeue `.failed(.unauthenticated)` rows.
+    func renewDriveAccountGrant() async -> Bool {
+        guard domainRecoveryState == .reauthenticationRequired,
+              let beforeInstallation = context?.installation else { return false }
+        let beforeClient = domainClient
         await reauthenticateDomain()
+        return context?.installation == beforeInstallation
+            && domainRecoveryState == .available
+            && domainClient != nil
+            && domainClient !== beforeClient
     }
 
     /// Repairs only the independent account/domain grant while the Matrix
@@ -9362,6 +9369,7 @@ final class LiveAppModel {
         }
         drive.configure(
             accountID: current.runtime.ticket.session.userID,
+            installationGeneration: current.installation.generation,
             resume: { [weak self] in
                 guard let self else { throw DriveFailure.offline }
                 return try await self.driveAccess()

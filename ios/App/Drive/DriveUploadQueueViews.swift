@@ -158,7 +158,7 @@ struct DriveUploadQueueSheet: View {
     let generation: UInt64
     /// "Sign in again": the app's account re-authentication, then the model
     /// reconnects and requeues uploads that stopped for sign-in.
-    let reauthenticate: (@MainActor () async -> Void)?
+    let reauthenticate: (@MainActor () async -> Bool)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -211,11 +211,11 @@ struct DriveUploadQueueSheet: View {
                 }
                 if summary.failedCount > 0 || summary.activeCount > 0 {
                     ToolbarItemGroup(placement: .bottomBar) {
-                        if summary.failedCount > 0 {
+                        if summary.failedCount > 0, model.canPerform(.upload) {
                             Button(copy.create(.retryAllUploads)) {
                                 model.retryAllFailedUploads(expectedGeneration: generation)
                             }
-                                .accessibilityIdentifier("drive.uploads.retryAll")
+                            .accessibilityIdentifier("drive.uploads.retryAll")
                         }
                         Spacer()
                         Button(copy.create(.cancelAllUploads), role: .destructive) {
@@ -257,7 +257,7 @@ private struct DriveUploadRow: View {
     @Bindable var model: DriveFeatureModel
     let item: DriveUploadTaskItem
     let generation: UInt64
-    let reauthenticate: (@MainActor () async -> Void)?
+    let reauthenticate: (@MainActor () async -> Bool)?
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -341,7 +341,7 @@ private struct DriveUploadRow: View {
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
                     .accessibilityIdentifier("drive.upload.signIn")
-            } else {
+            } else if model.canPerform(.upload) {
                 Button(copy.retryShort) { model.retryUpload(id: item.id, expectedGeneration: generation) }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
@@ -368,6 +368,6 @@ private struct DriveUploadRow: View {
     private func signInAgain() {
         guard model.writeSessionGeneration == generation else { return }
         let renew = reauthenticate
-        Task { await model.reauthenticate(renewing: { await renew?() }) }
+        Task { await model.reauthenticate(renewing: { await renew?() ?? false }) }
     }
 }

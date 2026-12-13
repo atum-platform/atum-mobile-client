@@ -2358,8 +2358,7 @@ public struct AgentsRead: Sendable {
     }
 
     func reportDriveRejection(_ token: String) {
-        combinedRejectionObserver?(.reuseSuccessor(MatrixBearerRejection(accessToken: token)),
-                                   NativeDomainClientFailure.authenticationRefused)
+        reportTerminalRejection(token)
     }
 
     private func reportTerminalRejection(_ token: String,

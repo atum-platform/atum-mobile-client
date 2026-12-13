@@ -56,18 +56,46 @@ enum DriveCreateAsset {
     static let scan = "ph.scan"
 }
 
+/// Structured background work carried by `DriveCreateFlow` and executed by
+/// SwiftUI `.task(id:)` on `DriveCreatePresentations`, so tearing down Drive
+/// or clearing the request cancels the work cleanly (Sol R2 P1 #1 & #5).
+struct DrivePendingCameraCheck: Identifiable {
+    let id = UUID()
+    let destination: DriveCreateDestination
+}
+
+struct DrivePendingPhotoImport: Identifiable {
+    let id = UUID()
+    let items: [PhotosPickerItem]
+    let destination: DriveCreateDestination
+}
+
+struct DrivePendingScan: Identifiable {
+    let id = UUID()
+    let pages: DriveScannedPages
+    let destination: DriveCreateDestination
+}
+
 /// The `+` flow's presentation state, owned once by `DriveScreen` and shared
 /// by the root and every pushed folder.
 ///
-/// Fenced to one account session: everything it opens or queues carries the
-/// `DriveWriteSession` captured when `+` (or the Uploads sheet) opened, is
-/// re-checked against the model before staging, creating or changing the
-/// queue, and is torn down (`invalidate`) when the account changes or the
-/// server withdraws the grants.
+/// Fenced to one immutable account session per presentation: each sheet,
+/// picker, scanner and background job holds its own `DriveCreateDestination`
+/// captured when that flow began, so a late callback after a newer flow opens
+/// can never adopt the newer folder or session (Sol R2 P1 #1). Background scan
+/// and photo work runs in SwiftUI `.task(id:)` so removing Drive cancels it
+/// before the next page and cleans up scratch files (Sol R2 P1 #5).
 @MainActor
 @Observable
 final class DriveCreateFlow {
-    var destination: DriveCreateDestination?
+    /// Immutable destination bound to the currently presented New sheet.
+    var newSheetDestination: DriveCreateDestination?
+    /// Immutable destination bound to the currently presented file importer.
+    var fileImporterDestination: DriveCreateDestination?
+    /// Immutable destination bound to the currently presented photo picker.
+    var photoPickerDestination: DriveCreateDestination?
+    /// Immutable destination bound to the currently presented document scanner.
+    var scannerDestination: DriveCreateDestination?
     var showsNewSheet = false
     var showsFileImporter = false
     var showsPhotoPicker = false
@@ -80,19 +108,20 @@ final class DriveCreateFlow {
     var uploadsGeneration: UInt64?
     /// A picker or scan that could not be queued, in plain words.
     var failureMessage: String?
+    /// Structured `.task(id:)` work cancelled automatically on teardown or invalidation.
+    var pendingCameraCheck: DrivePendingCameraCheck?
+    var pendingPhotoImport: DrivePendingPhotoImport?
+    var pendingScan: DrivePendingScan?
     @ObservationIgnored var handoff: DriveCreateHandoff?
-    @ObservationIgnored private var importTask: Task<Void, Never>?
-    @ObservationIgnored private var scanTask: Task<Void, Never>?
-    @ObservationIgnored private var cameraTask: Task<Void, Never>?
 
     /// `+`: aims the model at the open folder, captures this account
-    /// session, and shows the New sheet.
+    /// session for the New sheet, and shows it.
     func begin(parentID: String, parentPath: [String], driveID: String?, folderName: String?,
                model: DriveFeatureModel) {
         guard model.canWrite else { return }
-        destination = DriveCreateDestination(session: model.writeSession(parentID: parentID),
-                                             parentPath: parentPath, driveID: driveID,
-                                             folderName: folderName)
+        newSheetDestination = DriveCreateDestination(session: model.writeSession(parentID: parentID),
+                                                     parentPath: parentPath, driveID: driveID,
+                                                     folderName: folderName)
         model.setCurrentFolder(parentID: parentID, parentPath: parentPath, driveID: driveID)
         handoff = nil
         showsNewSheet = true
@@ -105,26 +134,27 @@ final class DriveCreateFlow {
     }
 
     /// The account changed (or was withdrawn): stop every import and scan,
-    /// close every `+` presentation and the Uploads sheet, forget the
-    /// captured folder. Nothing opened for the old account survives.
+    /// close every `+` presentation and the Uploads sheet, forget every
+    /// captured destination and stale alert.
     func invalidate() {
         withdrawWrites()
         showsUploads = false
         uploadsGeneration = nil
+        failureMessage = nil
     }
 
     /// Writing is off (grants withdrawn, or the Drive is not ready): stop
     /// imports and scans and close the New sheet, the pickers and the
     /// scanner. The Uploads sheet stays, so paused rows remain visible.
     func withdrawWrites() {
-        importTask?.cancel()
-        importTask = nil
-        scanTask?.cancel()
-        scanTask = nil
-        cameraTask?.cancel()
-        cameraTask = nil
+        pendingCameraCheck = nil
+        pendingPhotoImport = nil
+        pendingScan = nil
         handoff = nil
-        destination = nil
+        newSheetDestination = nil
+        fileImporterDestination = nil
+        photoPickerDestination = nil
+        scannerDestination = nil
         photoSelection = []
         showsNewSheet = false
         showsFileImporter = false
@@ -135,10 +165,12 @@ final class DriveCreateFlow {
 
     /// Uploads alone were withdrawn: stop imports and scans in flight.
     func withdrawUploads() {
-        importTask?.cancel()
-        importTask = nil
-        scanTask?.cancel()
-        scanTask = nil
+        pendingCameraCheck = nil
+        pendingPhotoImport = nil
+        pendingScan = nil
+        fileImporterDestination = nil
+        photoPickerDestination = nil
+        scannerDestination = nil
         photoSelection = []
         showsFileImporter = false
         showsPhotoPicker = false
@@ -153,53 +185,67 @@ final class DriveCreateFlow {
     }
 
     func newSheetDismissed(model: DriveFeatureModel) {
+        let captured = newSheetDestination
+        newSheetDestination = nil
         guard let next = handoff else { return }
         handoff = nil
         // The account or the grant may have gone while the sheet closed.
-        guard let destination, model.isCurrent(destination.session),
+        guard let destination = captured, model.isCurrent(destination.session),
               model.canPerform(.upload) else { return }
         switch next {
-        case .uploadFiles: showsFileImporter = true
-        case .photos: showsPhotoPicker = true
+        case .uploadFiles:
+            fileImporterDestination = destination
+            showsFileImporter = true
+        case .photos:
+            photoPickerDestination = destination
+            showsPhotoPicker = true
         case .scan:
-            cameraTask?.cancel()
-            cameraTask = Task { [weak self] in await self?.beginScan(model: model) }
+            pendingCameraCheck = DrivePendingCameraCheck(destination: destination)
         }
     }
 
     /// The scanner only after camera access: asked once, and if it is off the
     /// calm camera-off alert with Open Settings, never a dead camera.
-    private func beginScan(model: DriveFeatureModel) async {
+    func runCameraCheck(_ check: DrivePendingCameraCheck, model: DriveFeatureModel) async {
+        defer {
+            if pendingCameraCheck?.id == check.id { pendingCameraCheck = nil }
+        }
         guard DriveDocumentScanner.isSupported else { return }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             break
         case .notDetermined:
             guard await AVCaptureDevice.requestAccess(for: .video) else {
-                if !Task.isCancelled { showsCameraDenied = true }
+                if !Task.isCancelled, model.isCurrent(check.destination.session) { showsCameraDenied = true }
                 return
             }
         default:
-            showsCameraDenied = true
+            if model.isCurrent(check.destination.session) { showsCameraDenied = true }
             return
         }
-        guard !Task.isCancelled, let destination, model.isCurrent(destination.session),
+        guard !Task.isCancelled, model.isCurrent(check.destination.session),
               model.canPerform(.upload) else { return }
+        scannerDestination = check.destination
         showsScanner = true
     }
 
     // MARK: Queueing picked files
 
     /// Upload files: each chosen file is read under its security scope and
-    /// staged by the model before the scope closes.
+    /// staged by the model before the scope closes, strictly into the
+    /// immutable destination captured for this importer presentation.
     func importFiles(_ result: Result<[URL], any Error>, model: DriveFeatureModel, copy: DriveCopy) {
+        let destination = fileImporterDestination
+        fileImporterDestination = nil
         let urls: [URL]
         switch result {
         case let .success(picked):
             urls = picked
         case let .failure(error):
             if (error as? CocoaError)?.code == .userCancelled { return }
-            failureMessage = copy.writeFailure(.fileUnreadable, isUpload: true)
+            if let destination, model.isCurrent(destination.session) {
+                failureMessage = copy.writeFailure(.fileUnreadable, isUpload: true)
+            }
             return
         }
         guard let destination else { return }
@@ -219,71 +265,82 @@ final class DriveCreateFlow {
         report(firstFailure, copy: copy)
     }
 
-    /// Photos and videos: each item arrives as a file (never all in memory),
-    /// keeps its own name and type, and is staged by the model. Runs as one
-    /// cancellable task that `invalidate` / `withdrawUploads` stop.
-    func importPhotos(model: DriveFeatureModel, copy: DriveCopy) {
+    /// Captures the photo picker's immutable destination and selected items
+    /// into a structured `.task(id:)` request.
+    func startPhotoImport(model: DriveFeatureModel) {
         let items = photoSelection
         guard !items.isEmpty else { return }
         photoSelection = []
+        let destination = photoPickerDestination
+        photoPickerDestination = nil
         guard let destination, canQueue(into: destination, model: model) else { return }
-        importTask?.cancel()
-        importTask = Task { [weak self] in
-            var firstFailure: DriveWriteFailure?
-            for item in items {
-                guard let self, !Task.isCancelled,
-                      self.canQueue(into: destination, model: model) else { return }
-                do {
-                    guard let picked = try await item.loadTransferable(type: DrivePickedFile.self) else {
-                        throw DriveWriteFailure.fileUnreadable
-                    }
-                    defer { picked.discard() }
-                    // The load may have outlived the account or the grant.
-                    guard !Task.isCancelled, self.canQueue(into: destination, model: model) else { return }
-                    let type = DriveUploadContentType.photoType(of: picked.url,
-                                                                supported: item.supportedContentTypes)
-                    let name = DriveUploadNaming.photoFileName(picked.url.lastPathComponent,
-                                                               fileExtension: type?.preferredFilenameExtension,
-                                                               date: Date())
-                    try self.enqueue(fileURL: picked.url, fileName: name,
-                                     contentType: type?.preferredMIMEType ?? DriveUploadContentType.fallbackMIME,
-                                     into: destination, model: model)
-                } catch {
-                    if Task.isCancelled { return }
-                    firstFailure = firstFailure ?? Self.writeFailure(error)
-                }
-            }
-            guard let self, !Task.isCancelled else { return }
-            self.report(firstFailure, copy: copy)
-        }
+        pendingPhotoImport = DrivePendingPhotoImport(items: items, destination: destination)
     }
 
-    /// Scan document: the pages written to a temporary PDF one at a time off
-    /// the main actor, staged by the model as "Scanned document
-    /// 2026-12-13.pdf" (numbered if taken), then the temporary file removed.
-    /// One cancellable task: closing the flow or an account change stops the
-    /// writer before its next page and deletes what it wrote.
-    func queueScan(_ pages: DriveScannedPages, model: DriveFeatureModel, copy: DriveCopy) {
+    /// Photos and videos: each item arrives as a file (never all in memory),
+    /// keeps its own name and type, and is staged by the model. Executed inside
+    /// SwiftUI `.task(id:)` so teardown or invalidation cancels cleanly.
+    func runPhotoImport(_ request: DrivePendingPhotoImport, model: DriveFeatureModel, copy: DriveCopy) async {
+        defer {
+            if pendingPhotoImport?.id == request.id { pendingPhotoImport = nil }
+        }
+        var firstFailure: DriveWriteFailure?
+        for item in request.items {
+            guard !Task.isCancelled, canQueue(into: request.destination, model: model) else { return }
+            do {
+                guard let picked = try await item.loadTransferable(type: DrivePickedFile.self) else {
+                    throw DriveWriteFailure.fileUnreadable
+                }
+                defer { picked.discard() }
+                // The load may have outlived the account or the grant.
+                guard !Task.isCancelled, canQueue(into: request.destination, model: model) else { return }
+                let type = DriveUploadContentType.photoType(of: picked.url,
+                                                            supported: item.supportedContentTypes)
+                let name = DriveUploadNaming.photoFileName(picked.url.lastPathComponent,
+                                                           fileExtension: type?.preferredFilenameExtension,
+                                                           date: Date())
+                try enqueue(fileURL: picked.url, fileName: name,
+                            contentType: type?.preferredMIMEType ?? DriveUploadContentType.fallbackMIME,
+                            into: request.destination, model: model)
+            } catch {
+                if Task.isCancelled { return }
+                firstFailure = firstFailure ?? Self.writeFailure(error)
+            }
+        }
+        guard !Task.isCancelled, model.isCurrent(request.destination.session) else { return }
+        report(firstFailure, copy: copy)
+    }
+
+    /// Captures the scanner's immutable destination and scanned pages into a
+    /// structured `.task(id:)` request so leaving Drive cancels rendering
+    /// before the next page and cleans up the partial PDF (Sol R2 P1 #5).
+    func queueScan(_ pages: DriveScannedPages, into destination: DriveCreateDestination?,
+                   model: DriveFeatureModel) {
         guard let destination, canQueue(into: destination, model: model) else { return }
+        pendingScan = DrivePendingScan(pages: pages, destination: destination)
+    }
+
+    func runScan(_ request: DrivePendingScan, model: DriveFeatureModel, copy: DriveCopy) async {
+        defer {
+            if pendingScan?.id == request.id { pendingScan = nil }
+        }
         let name = DriveUploadNaming.scanFileName(base: copy.create(.scannedDocument), date: Date())
-        scanTask?.cancel()
-        scanTask = Task { [weak self] in
-            let pdf: URL
-            do {
-                pdf = try await DriveScanPDF.write(pages)
-            } catch {
-                guard let self, !Task.isCancelled, !(error is CancellationError) else { return }
-                self.failureMessage = copy.create(.scanFailed)
-                return
-            }
-            defer { DriveScanPDF.discard(pdf) }
-            guard let self, !Task.isCancelled, self.canQueue(into: destination, model: model) else { return }
-            do {
-                try self.enqueue(fileURL: pdf, fileName: name, contentType: "application/pdf",
-                                 into: destination, model: model)
-            } catch {
-                self.report(Self.writeFailure(error), copy: copy)
-            }
+        let pdf: URL
+        do {
+            pdf = try await DriveScanPDF.write(request.pages)
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError),
+                  model.isCurrent(request.destination.session) else { return }
+            failureMessage = copy.create(.scanFailed)
+            return
+        }
+        defer { DriveScanPDF.discard(pdf) }
+        guard !Task.isCancelled, canQueue(into: request.destination, model: model) else { return }
+        do {
+            try enqueue(fileURL: pdf, fileName: name, contentType: "application/pdf",
+                        into: request.destination, model: model)
+        } catch {
+            report(Self.writeFailure(error), copy: copy)
         }
     }
 
@@ -359,7 +416,7 @@ struct DriveCreatePresentations: ViewModifier {
     @Bindable var model: DriveFeatureModel
     @Bindable var flow: DriveCreateFlow
     /// "Sign in again" on an upload row: the app's account re-authentication.
-    let reauthenticate: (@MainActor () async -> Void)?
+    let reauthenticate: (@MainActor () async -> Bool)?
 
     private var copy: DriveCopy { DriveCopy(design: design) }
 
@@ -375,9 +432,26 @@ struct DriveCreatePresentations: ViewModifier {
             .onChange(of: model.canPerform(.upload)) { _, allowed in
                 if !allowed { flow.withdrawUploads() }
             }
+            // Structured `.task(id:)` lifecycle: leaving Drive or clearing the
+            // request cancels camera permission, photo import, or PDF rendering
+            // immediately and removes any partial PDF (Sol R2 P1 #5).
+            .task(id: flow.pendingCameraCheck?.id) {
+                guard let check = flow.pendingCameraCheck else { return }
+                await flow.runCameraCheck(check, model: model)
+            }
+            .task(id: flow.pendingPhotoImport?.id) {
+                guard let request = flow.pendingPhotoImport else { return }
+                await flow.runPhotoImport(request, model: model, copy: copy)
+            }
+            .task(id: flow.pendingScan?.id) {
+                guard let request = flow.pendingScan else { return }
+                await flow.runScan(request, model: model, copy: copy)
+            }
             .atumSheet(isPresented: $flow.showsNewSheet, onDismiss: { flow.newSheetDismissed(model: model) }) {
-                DriveNewSheet(design: design, model: model, flow: flow)
-                    .atumDesign(design)
+                if let destination = flow.newSheetDestination {
+                    DriveNewSheet(design: design, model: model, flow: flow, destination: destination)
+                        .atumDesign(design)
+                }
             }
             .fileImporter(isPresented: $flow.showsFileImporter, allowedContentTypes: [.item],
                           allowsMultipleSelection: true) { result in
@@ -388,24 +462,38 @@ struct DriveCreatePresentations: ViewModifier {
                           matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
             .onChange(of: flow.photoSelection) { _, items in
                 guard !items.isEmpty else { return }
-                flow.importPhotos(model: model, copy: copy)
+                flow.startPhotoImport(model: model)
             }
-            .atumFullScreenCover(isPresented: $flow.showsScanner) {
+            .onChange(of: flow.showsPhotoPicker) { _, shown in
+                if !shown, flow.photoSelection.isEmpty {
+                    flow.photoPickerDestination = nil
+                }
+            }
+            .atumFullScreenCover(isPresented: $flow.showsScanner, onDismiss: { flow.scannerDestination = nil }) {
+                let capturedDestination = flow.scannerDestination
                 DriveDocumentScanner { outcome in
                     flow.showsScanner = false
+                    flow.scannerDestination = nil
                     switch outcome {
-                    case let .scanned(pages): flow.queueScan(pages, model: model, copy: copy)
-                    case .failed: flow.failureMessage = copy.create(.scanFailed)
-                    case .cancelled: break
+                    case let .scanned(pages):
+                        flow.queueScan(pages, into: capturedDestination, model: model)
+                    case .failed:
+                        if let capturedDestination, model.isCurrent(capturedDestination.session) {
+                            flow.failureMessage = copy.create(.scanFailed)
+                        }
+                    case .cancelled:
+                        break
                     }
                 }
                 .ignoresSafeArea()
             }
             .atumSheet(isPresented: $flow.showsUploads, onDismiss: { flow.uploadsGeneration = nil }) {
-                DriveUploadQueueSheet(design: design, model: model,
-                                      generation: flow.uploadsGeneration ?? model.writeSessionGeneration,
-                                      reauthenticate: reauthenticate)
-                    .atumDesign(design)
+                if let generation = flow.uploadsGeneration {
+                    DriveUploadQueueSheet(design: design, model: model,
+                                          generation: generation,
+                                          reauthenticate: reauthenticate)
+                        .atumDesign(design)
+                }
             }
             .alert(copy.create(.cameraDeniedTitle), isPresented: $flow.showsCameraDenied) {
                 Button(copy.create(.openSettingsAction)) {
@@ -440,6 +528,7 @@ struct DriveNewSheet: View {
     let design: LiveDesign
     @Bindable var model: DriveFeatureModel
     @Bindable var flow: DriveCreateFlow
+    let destination: DriveCreateDestination
 
     @Environment(\.colorScheme) private var scheme
     @State private var path = [DriveNewItemKind]()
@@ -507,7 +596,7 @@ struct DriveNewSheet: View {
                 }
             }
             .navigationDestination(for: DriveNewItemKind.self) { kind in
-                DriveNamePrompt(design: design, model: model, flow: flow, kind: kind)
+                DriveNamePrompt(design: design, model: model, flow: flow, destination: destination, kind: kind)
             }
         }
         .presentationDetents([.medium])
@@ -521,7 +610,7 @@ struct DriveNewSheet: View {
     /// "In Reports" in a folder; nothing at the root (the sheet's title
     /// already says Drive).
     @ViewBuilder private var destinationHeader: some View {
-        if let folder = flow.destination?.folderName {
+        if let folder = destination.folderName {
             Text(copy.create(.destinationInFolder, ["folder": folder]))
                 .font(.footnote)
                 .foregroundStyle(visual.color(.soft, scheme: scheme))
@@ -560,6 +649,7 @@ struct DriveNamePrompt: View {
     let design: LiveDesign
     @Bindable var model: DriveFeatureModel
     @Bindable var flow: DriveCreateFlow
+    let destination: DriveCreateDestination
     let kind: DriveNewItemKind
 
     @Environment(\.colorScheme) private var scheme
@@ -644,7 +734,7 @@ struct DriveNamePrompt: View {
     /// the extension selected so typing replaces just that.
     private func prefill() {
         guard name.isEmpty else { return }
-        let parentID = flow.destination?.parentID
+        let parentID = destination.parentID
         switch kind {
         case .folder:
             name = model.suggestedUniqueFolderName(base: copy.create(.untitledFolder), parentID: parentID)
@@ -663,7 +753,7 @@ struct DriveNamePrompt: View {
     }
 
     private func submit() {
-        guard !creating, let destination = flow.destination else { return }
+        guard !creating else { return }
         // Same account session and the kind still granted, checked again here.
         guard model.isCurrent(destination.session), model.canPerform(kind.grant) else {
             flow.showsNewSheet = false

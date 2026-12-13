@@ -2473,7 +2473,17 @@ extension DriveCreateAndUploadTests {
         DriveWriteTestProtocol.state.reset()
         DriveWriteTestProtocol.state.handler = { _ in reply }
         let client = try makeClient()
-        return await client.readWriteCapability()
+        return await client.fetchWriteCapability()
+    }
+
+    func testSolR2_LiveDriveClientKeepsProductionWritesCompiledOffUntilContractedWriterLands() async throws {
+        DriveWriteTestProtocol.state.reset()
+        DriveWriteTestProtocol.state.handler = { _ in .init(status: 200, body: self.capabilityBody()) }
+        let client = try makeClient()
+        XCTAssertFalse(DriveClient.contractedWriteTransportAvailable)
+        let cap = await client.readWriteCapability()
+        XCTAssertEqual(cap, .disabled, "production DAV/TUS client must not activate on live capability 200")
+        XCTAssertTrue(DriveWriteTestProtocol.state.requests.isEmpty)
     }
 
     func testSolR1_CapabilityReadFailsClosedOnEveryRefusalAndKeepsOnlyKnownGrants() async throws {
@@ -2860,12 +2870,25 @@ extension DriveCreateAndUploadTests {
         XCTAssertEqual(model.uploads.first?.state, .failed(.unauthenticated))
         XCTAssertEqual(model.connection, .reauthenticationRequired)
 
-        // A plain reconnect does not resubmit a sign-in failure.
+        // A failed or skipped renewal does NOT requeue sign-in failures (Sol R2 P1 #3).
         var renewals = 0
-        await model.reauthenticate(renewing: { renewals += 1 })
+        await model.reauthenticate(renewing: {
+            renewals += 1
+            return false
+        })
+        await model.waitForUploads()
+        XCTAssertEqual(renewals, 1)
+        XCTAssertEqual(attempts, 1, "skipped renewal must not resubmit")
+        XCTAssertEqual(model.uploads.first(where: { $0.id == item.id })?.state, .failed(.unauthenticated))
+
+        // Confirmed same-account renewal reconnects and requeues without Retry.
+        await model.reauthenticate(renewing: {
+            renewals += 1
+            return true
+        })
         await model.waitForUploads()
 
-        XCTAssertEqual(renewals, 1, "the account grant is renewed first")
+        XCTAssertEqual(renewals, 2, "the account grant is renewed first")
         XCTAssertEqual(attempts, 2, "requeued after sign-in without Retry")
         XCTAssertEqual(resumedFrom, location, "staged file and resume handle kept")
         XCTAssertEqual(model.uploads.first(where: { $0.id == item.id })?.state, .completed)
@@ -2900,10 +2923,92 @@ extension DriveCreateAndUploadTests {
                 resume: { LiveDriveAccess(cache: cacheB, state: .active(readerB)) },
                 connect: { LiveDriveAccess(cache: cacheB, state: .active(readerB)) }
             )
+            return true
         })
         await model2.waitForUploads()
         XCTAssertFalse(model2.uploads.contains { $0.id == stuck.id })
         XCTAssertEqual(attemptsA2, 1)
         XCTAssertEqual(attemptsB, 0)
+    }
+
+    func testSolR2_SameAccountInstallationRebindFencesGenerationWhilePreservingQueue() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-install-fence")
+        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
+        reader.uploadHandler = { _, _, _, _, _, _, _, _, _, _ in
+            throw DriveWriteFailure.offline
+        }
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "account-a",
+            installationGeneration: 1,
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+        let gen1 = model.writeSessionGeneration
+        let item = try model.enqueueUpload(data: Data("keep".utf8), fileName: "keep.txt", contentType: "text/plain")
+        await model.waitForUploads()
+
+        // Same account, new installation generation: bumps generation, clears capability, preserves queue.
+        model.configure(
+            accountID: "account-a",
+            installationGeneration: 2,
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        XCTAssertNotEqual(model.writeSessionGeneration, gen1)
+        XCTAssertEqual(model.writeCapability, .disabled)
+        XCTAssertEqual(model.uploads.map(\.id), [item.id], "same-account queue preserved across installation rebind")
+        // Stale gen1 mutator is refused.
+        await model.cancelAllUploads(expectedGeneration: gen1)
+        XCTAssertEqual(model.uploads.map(\.id), [item.id])
+    }
+
+    func testSolR2_ListingRecoveryRefreshesClearedCapabilityAndPumpsOfflineUploads() async throws {
+        let cache = try makeCache()
+        let stagingRoot = try makeScratchDir("uploads-cap-recovery")
+        let emptyRoot = try DrivePage(driveID: modelSpaceID, parentID: DrivePage.rootParentID, items: [])
+        let afterPage = try DrivePage(
+            driveID: modelSpaceID,
+            parentID: DrivePage.rootParentID,
+            items: [try makeFileItem(id: "f-rec", name: "recovered.txt", size: 3)]
+        )
+        let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot, emptyRoot, emptyRoot, emptyRoot, afterPage])
+        reader.capability = DriveWriteCapability(isSupported: true, grants: [.upload])
+        var failUploadOnce = true
+        reader.uploadHandler = { driveID, parentPath, _, fileName, contentType, _, _, _, progress, _ in
+            if failUploadOnce {
+                failUploadOnce = false
+                throw DriveWriteFailure.offline
+            }
+            progress(3, 3)
+            return DriveUploadReceipt(driveID: driveID, parentPath: parentPath, fileName: fileName,
+                                      contentType: contentType, bytesUploaded: 3, uploadLocation: nil)
+        }
+        let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        model.configure(
+            accountID: "account-a",
+            resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
+            connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
+        )
+        await model.start()
+        let item = try model.enqueueUpload(data: Data("abc".utf8), fileName: "recovered.txt", contentType: "text/plain")
+        await model.waitForUploads()
+        XCTAssertEqual(model.uploads.first?.state, .failed(.offline))
+
+        // Simulate capability probe failing while offline -> capability becomes .disabled.
+        reader.capability = .disabled
+        await model.refreshWriteCapability()
+        XCTAssertEqual(model.writeCapability, .disabled)
+
+        // Network returns: server grants upload again, and a confirmed listing refresh
+        // restores capability and pumps the paused offline upload to completion.
+        reader.capability = DriveWriteCapability(isSupported: true, grants: [.upload])
+        await model.load(parentID: DrivePage.rootParentID, driveID: modelSpaceID)
+        await model.waitForUploads()
+        XCTAssertTrue(model.writeCapability.allows(.upload))
+        XCTAssertEqual(model.uploads.first(where: { $0.id == item.id })?.state, .completed)
     }
 }

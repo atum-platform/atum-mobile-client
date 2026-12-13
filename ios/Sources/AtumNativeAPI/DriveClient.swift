@@ -697,12 +697,24 @@ public extension DriveWriting {
 
     public var writeServerOrigin: URL? { serverURL }
 
+    /// Sol R2 P1 #2: `DriveClient` does not yet implement the contracted
+    /// `atum.drive-write/1` `/operations` transport (Platform `OD-5` / `W1a`).
+    /// Keep production RD-9 writes compiled OFF so a live capability `200` can
+    /// never activate ordinary WebDAV or `/data/` writes outside the contracted
+    /// operation routes.
+    public static let contractedWriteTransportAvailable = false
+
+    public func readWriteCapability() async -> DriveWriteCapability {
+        guard Self.contractedWriteTransportAvailable else { return .disabled }
+        return await fetchWriteCapability()
+    }
+
     /// `GET /atum/drive-write/v1/capability` with the Drive bearer (one
     /// refresh on `401`) over the no-redirect transport. Only a `200` whose
     /// body passes `DriveWriteCapability.decode` enables anything; `403
     /// route_not_allowed` (engine absent), `404`, `401`, `5xx`, a transport
     /// error or a redirect are all `.disabled`.
-    public func readWriteCapability() async -> DriveWriteCapability {
+    public func fetchWriteCapability() async -> DriveWriteCapability {
         do {
             let url = try endpoint(path: Self.writeCapabilityPath)
             let token = try await bearer()

@@ -193,6 +193,8 @@ public final class DriveFeatureModel {
     }
 
     @ObservationIgnored private var accountID: String?
+    @ObservationIgnored private var installationGeneration: UInt64?
+    @ObservationIgnored private var capabilityRequestSerial: UInt64 = 0
     @ObservationIgnored private var resumeAccess: Access?
     @ObservationIgnored private var connectAccess: Access?
     @ObservationIgnored private var cache: DriveCache?
@@ -222,13 +224,55 @@ public final class DriveFeatureModel {
         self.uploadStagingRoot = uploadStagingRoot
     }
 
-    public func configure(accountID: String, resume: @escaping Access,
+    public func configure(accountID: String,
+                          installationGeneration: UInt64? = nil,
+                          resume: @escaping Access,
                           connect: @escaping Access,
                           writer: (any DriveWriting)? = nil) {
-        guard self.accountID != accountID else {
+        if self.accountID == accountID {
+            if self.installationGeneration == installationGeneration {
+                resumeAccess = resume
+                connectAccess = connect
+                if let writer { configuredWriter = writer }
+                return
+            }
+            // Sol R2 P1 #1: same account under a new installation generation
+            // (`LiveAppModel` retired the installation's Drive session). Fence
+            // active presentations/writes by bumping generation and tearing
+            // down the retired client, while preserving the same-account queue.
+            bumpGeneration()
+            startTask?.cancel()
+            provisioningTask?.cancel()
+            retryTasks.values.forEach { $0.cancel() }
+            transferTasks.values.forEach { $0.cancel() }
+            uploadTasks.values.forEach { $0.cancel() }
+            startTask = nil
+            provisioningTask = nil
+            retryTasks = [:]
+            retryCounts = [:]
+            provisioningAttempts = 0
+            transferTasks = [:]
+            uploadTasks = [:]
+            verifiedTransferHandles = [:]
+            started = false
+            lastExitReason = nil
+            self.installationGeneration = installationGeneration
             resumeAccess = resume
             connectAccess = connect
             if let writer { configuredWriter = writer }
+            cache = nil
+            client = nil
+            connection = .idle
+            rootDriveID = nil
+            isCreatingItem = false
+            var requeuedInFlight = false
+            for idx in uploads.indices where uploads[idx].state == .uploading {
+                uploads[idx].state = .queued
+                requeuedInFlight = true
+            }
+            if requeuedInFlight {
+                try? uploadStore?.save(uploads)
+            }
             return
         }
         bumpGeneration()
@@ -248,6 +292,7 @@ public final class DriveFeatureModel {
         started = false
         lastExitReason = nil
         self.accountID = accountID
+        self.installationGeneration = installationGeneration
         resumeAccess = resume
         connectAccess = connect
         configuredWriter = writer
@@ -284,6 +329,7 @@ public final class DriveFeatureModel {
     /// the grants are re-read before anything may be written again.
     private func bumpGeneration() {
         generation &+= 1
+        capabilityRequestSerial &+= 1
         writeSessionGeneration = generation
         writeCapability = .disabled
     }
@@ -295,53 +341,68 @@ public final class DriveFeatureModel {
     }
 
     private func refreshWriteCapability(token: UInt64) async {
+        guard token == generation else { return }
+        capabilityRequestSerial &+= 1
+        let serial = capabilityRequestSerial
         // The grants belong to the active session's server: read them from
         // the session's client when it writes, else from the injected writer.
         guard client != nil,
               let source = (client as? any DriveWriting) ?? activeWriter else {
-            if token == generation { writeCapability = .disabled }
+            writeCapability = .disabled
             return
         }
         let read = await source.readWriteCapability()
-        guard token == generation else { return }
+        guard token == generation, serial == capabilityRequestSerial else { return }
         writeCapability = read
     }
 
     /// A refusal (`403`, including `rollout_withdrawn`): nothing more is
-    /// offered until the server says so again.
+    /// offered until the server says so again. Supersedes any in-flight
+    /// capability read from before the refusal (Sol R2 P1 #2).
     private func failClosedAfterRefusal(token: UInt64) async {
         guard token == generation else { return }
+        capabilityRequestSerial &+= 1
         writeCapability = .disabled
         await refreshWriteCapability(token: token)
     }
 
     /// "Sign in again" for Drive: `renew` repairs the account grant (the
-    /// app's domain re-authentication); then Drive reconnects and, only if
-    /// it is still the same account, uploads that stopped for sign-in go
-    /// back in the queue with their staged files and resume handles. A
-    /// different account resets the queue as any account switch does.
-    public func reauthenticate(renewing renew: @MainActor () async -> Void) async {
+    /// app's domain re-authentication) and returns `true` only when renewal
+    /// actually succeeded for this same account/installation. Only then does
+    /// Drive reconnect and requeue uploads that stopped for sign-in, keeping
+    /// their staged files and resume handles (Sol R2 P1 #3).
+    public func reauthenticate(renewing renew: @MainActor () async -> Bool) async {
         guard accountID != nil else { return }
         let token = generation
-        await renew()
-        guard token == generation else { return }
+        let renewed = await renew()
+        guard renewed, token == generation else { return }
         await connect()
         guard token == generation, connection == .ready else { return }
-        if requeueFailedUploads(where: { $0 == .unauthenticated }) { pumpUploads() }
+        if !writeCapability.allows(.upload) {
+            await refreshWriteCapability(token: token)
+            guard token == generation, connection == .ready else { return }
+        }
+        if requeueFailedUploads(where: { $0 == .unauthenticated })
+            || uploads.contains(where: { $0.state == .queued }) {
+            pumpUploads()
+        }
     }
 
     /// The network came back (sync recovered, or the app returned to the
     /// foreground). Uploads paused offline resume once Drive confirms the
-    /// connection for this same account; nothing else is retried here.
+    /// connection and upload grant for this same account (Sol R2 P1 #4).
     public func networkRecovered() async {
         guard accountID != nil else { return }
+        let token = generation
         if connection == .ready {
-            resumeOfflineUploads()
+            await resumeOfflineUploads(token: token)
             return
         }
-        let pausedOffline = uploads.contains { $0.state == .failed(.offline) }
-        guard connection == .offline || pausedOffline else { return }
+        let hasPending = uploads.contains { $0.state == .failed(.offline) || $0.state == .queued }
+        guard connection == .offline || hasPending else { return }
         await connect()
+        guard token == generation, connection == .ready else { return }
+        await resumeOfflineUploads(token: token)
     }
 
     public func start() async {
@@ -446,8 +507,9 @@ public final class DriveFeatureModel {
             retryCounts[parentID] = nil
             connection = .ready
             // A listing answered for this account: the connection is
-            // confirmed, so uploads paused offline resume on their own.
-            resumeOfflineUploads()
+            // confirmed, so refresh capability if needed and resume uploads
+            // paused offline or waiting in the queue (Sol R2 P1 #4).
+            await resumeOfflineUploads(token: token)
         } catch {
             guard token == generation else { return }
             publishFailure(error, parentID: parentID, driveID: listingDriveID)
@@ -709,12 +771,14 @@ public final class DriveFeatureModel {
                 }
                 finalName = validatedName
             }
-            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+            guard !Task.isCancelled, token == generation, writeCapability.allows(.folder) else {
+                throw token == generation && !Task.isCancelled ? DriveWriteFailure.denied(.notAllowed) : DriveWriteFailure.cancelled
+            }
             let created = try await writer.createFolder(
                 driveID: targetDriveID,
                 parentPath: targetParentPath,
                 name: finalName,
-                isCurrent: { [weak self] in self?.generation == token }
+                isCurrent: { [weak self] in self?.generation == token && self?.writeCapability.allows(.folder) == true }
             )
             guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
             await load(parentID: targetParentID, driveID: targetDriveID)
@@ -765,6 +829,7 @@ public final class DriveFeatureModel {
                 token: token
             )
             let serverNames = Set(livePage.items.map(\.name))
+            let docGrant: DriveWriteGrant = kind == .spreadsheet ? .spreadsheet : .document
             let finalName = try await resolveCreateOnlyName(
                 base: validatedBase,
                 nonDeduplicatedName: kind.normalizedFileName(from: validatedBase),
@@ -775,15 +840,18 @@ public final class DriveFeatureModel {
                 driveID: targetDriveID,
                 parentPath: targetParentPath,
                 writer: writer,
+                grant: docGrant,
                 token: token
             )
-            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+            guard !Task.isCancelled, token == generation, writeCapability.allows(docGrant) else {
+                throw token == generation && !Task.isCancelled ? DriveWriteFailure.denied(.notAllowed) : DriveWriteFailure.cancelled
+            }
             let created = try await writer.createDocument(
                 driveID: targetDriveID,
                 parentPath: targetParentPath,
                 name: finalName,
                 kind: kind,
-                isCurrent: { [weak self] in self?.generation == token }
+                isCurrent: { [weak self] in self?.generation == token && self?.writeCapability.allows(docGrant) == true }
             )
             guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
             await load(parentID: targetParentID, driveID: targetDriveID)
@@ -921,6 +989,7 @@ public final class DriveFeatureModel {
     /// (or starts a fresh TUS session if the server handle expired).
     public func retryUpload(id: UUID, expectedGeneration: UInt64? = nil) {
         guard isCurrentGeneration(expectedGeneration),
+              writeCapability.allows(.upload),
               let index = uploads.firstIndex(where: { $0.id == id }),
               case .failed = uploads[index].state else { return }
         if !FileManager.default.fileExists(atPath: uploads[index].stagedURL.path) {
@@ -935,7 +1004,8 @@ public final class DriveFeatureModel {
 
     /// Re-queues every failed upload whose staged file is still present on disk.
     public func retryAllFailedUploads(expectedGeneration: UInt64? = nil) {
-        guard isCurrentGeneration(expectedGeneration) else { return }
+        guard isCurrentGeneration(expectedGeneration),
+              writeCapability.allows(.upload) else { return }
         var changed = false
         for index in uploads.indices {
             guard case .failed = uploads[index].state else { continue }
@@ -1049,10 +1119,18 @@ public final class DriveFeatureModel {
     }
 
     /// Confirmed reconnection for this account: uploads paused offline go
-    /// back in the queue and the queue runs.
-    private func resumeOfflineUploads() {
-        guard connection == .ready else { return }
-        if requeueFailedUploads(where: { $0 == .offline }) { pumpUploads() }
+    /// back in the queue, capability is refreshed if it had been cleared while
+    /// offline, and the queue runs once `.upload` is granted (Sol R2 P1 #4).
+    private func resumeOfflineUploads(token: UInt64) async {
+        guard token == generation, connection == .ready else { return }
+        let requeued = requeueFailedUploads(where: { $0 == .offline })
+        let hasQueued = requeued || uploads.contains(where: { $0.state == .queued })
+        guard hasQueued else { return }
+        if !writeCapability.allows(.upload) {
+            await refreshWriteCapability(token: token)
+            guard token == generation, connection == .ready else { return }
+        }
+        pumpUploads()
     }
 
     /// Awaits all currently running upload tasks until the upload pump becomes idle.
@@ -1202,7 +1280,8 @@ public final class DriveFeatureModel {
                 await load(parentID: DrivePage.rootParentID, driveID: rootDriveID)
                 guard token == generation else { return }
             }
-            resumeOfflineUploads()
+            await resumeOfflineUploads(token: token)
+            guard token == generation else { return }
             pumpUploads()
         }
     }
@@ -1499,6 +1578,7 @@ public final class DriveFeatureModel {
                     driveID: snapshot.parentDriveID,
                     parentPath: snapshot.parentPath,
                     writer: writer,
+                    grant: .upload,
                     token: token
                 )
                 if resolved != activeFileName {
@@ -1512,6 +1592,7 @@ public final class DriveFeatureModel {
 
             guard token == generation else { return }
             if Task.isCancelled { throw DriveWriteFailure.cancelled }
+            guard writeCapability.allows(.upload) else { throw DriveWriteFailure.denied(.notAllowed) }
 
             let receipt = try await writer.uploadFile(
                 driveID: snapshot.parentDriveID,
@@ -1567,7 +1648,7 @@ public final class DriveFeatureModel {
                         }
                     }
                 },
-                isCurrent: { [weak self] in self?.generation == token }
+                isCurrent: { [weak self] in self?.generation == token && self?.writeCapability.allows(.upload) == true }
             )
             guard token == generation else { return }
             if Task.isCancelled { throw DriveWriteFailure.cancelled }
@@ -1888,6 +1969,7 @@ public final class DriveFeatureModel {
         driveID: String,
         parentPath: [String],
         writer: any DriveWriting,
+        grant: DriveWriteGrant,
         token: UInt64
     ) async throws -> String {
         var occupiedNames = existingNames
@@ -1915,11 +1997,12 @@ public final class DriveFeatureModel {
         var probeAttempt = 0
         while pageIsTruncated || candidate.hasPrefix(".") {
             guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+            guard writeCapability.allows(grant) else { throw DriveWriteFailure.denied(.notAllowed) }
             let exists = try await writer.itemExists(
                 driveID: driveID,
                 parentPath: parentPath,
                 name: candidate,
-                isCurrent: { [weak self] in self?.generation == token }
+                isCurrent: { [weak self] in self?.generation == token && self?.writeCapability.allows(grant) == true }
             )
             guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
             if !exists {
