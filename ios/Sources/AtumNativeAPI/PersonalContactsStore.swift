@@ -224,7 +224,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
             } catch {
                 guard self.generation == epoch, !Task.isCancelled else { return }
                 let failure = PersonalContactsFailure(error)
-                self.noteAnswer(failure)
+                self.noteAnswer(from: error, failure: failure)
                 if failure == .notFound {
                     self.clearCache(nextState: .unavailable, error: nil)
                 } else if self.hasCompleteSnapshot, let existingRevision = self.bookRevision {
@@ -258,7 +258,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
             let failure = PersonalContactsFailure(error)
-            noteAnswer(failure)
+            noteAnswer(from: error, failure: failure)
             if failure == .notFound, bookRevision != nil {
                 isStale = true
             }
@@ -299,7 +299,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
             let failure = PersonalContactsFailure(error)
-            noteAnswer(failure)
+            noteAnswer(from: error, failure: failure)
             switch failure {
             case let .conflict(conflict):
                 applyConflict(conflict, subjectMatrixUser: subjectMatrixUser.rawValue, contactId: nil)
@@ -347,7 +347,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
             let failure = PersonalContactsFailure(error)
-            noteAnswer(failure)
+            noteAnswer(from: error, failure: failure)
             switch failure {
             case let .conflict(conflict):
                 applyConflict(conflict, subjectMatrixUser: nil, contactId: contactId)
@@ -386,7 +386,7 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         } catch {
             guard generation == epoch, !Task.isCancelled else { throw PersonalContactsFailure.cancelled }
             let failure = PersonalContactsFailure(error)
-            noteAnswer(failure)
+            noteAnswer(from: error, failure: failure)
             switch failure {
             case let .conflict(conflict):
                 applyConflict(conflict, subjectMatrixUser: nil, contactId: contactId)
@@ -578,9 +578,12 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         setState(nextState)
     }
 
-    /// Records that a failed request still came from the Contacts service.
-    private func noteAnswer(_ failure: PersonalContactsFailure) {
-        if failure.provesAvailability { hasConfirmedAvailability = true }
+    /// Records that a failed request still came from the Contacts service itself.
+    /// Transport-level failures (such as `NativeDomainClientFailure.authenticationRefused`
+    /// from a rejected URLSession challenge) never prove availability.
+    private func noteAnswer(from error: any Error, failure: PersonalContactsFailure) {
+        guard !(error is NativeDomainClientFailure), failure.provesAvailability else { return }
+        hasConfirmedAvailability = true
     }
 
     private func setState(_ nextState: State) {

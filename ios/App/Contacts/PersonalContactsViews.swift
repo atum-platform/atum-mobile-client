@@ -181,7 +181,7 @@ struct PersonalContactsListView: View {
                 case .saved, .removed: path = []
                 case let .messaged(roomID):
                     close()
-                    actions.openRoom?(roomID)
+                    if actions.isCurrent() { actions.openRoom?(roomID) }
                 case .closed, .unavailable: break
                 }
             }
@@ -241,7 +241,10 @@ struct PersonalContactsListView: View {
         .accessibilityHint(Text(verbatim: copy(.openCardAction)))
         .accessibilityIdentifier("contacts.row.\(entry.id)")
         .requestingHandles([entry.subject], from: actions.handles)
-        .task(id: entry.subject) { await profiles.load(entry.subject, using: actions.profile) }
+        .task(id: entry.subject) {
+            guard actions.isCurrent() else { return }
+            await profiles.load(entry.subject, using: actions.profile)
+        }
     }
 
     private var staleSection: some View {
@@ -254,7 +257,12 @@ struct PersonalContactsListView: View {
                     Image(atum.symbol(.alertCircle))
                         .foregroundStyle(atum.kitColor(.warn, scheme: scheme))
                 }
-                Button(copy(.refreshAction)) { Task { await store.refresh() } }
+                Button(copy(.refreshAction)) {
+                    Task { @MainActor in
+                        guard actions.isCurrent() else { return close() }
+                        await store.refresh()
+                    }
+                }
                     .accessibilityIdentifier("contacts.stale.refresh")
             }
             .frame(minHeight: 44, alignment: .leading)
@@ -279,7 +287,12 @@ struct PersonalContactsListView: View {
             } description: {
                 Text(verbatim: copy(.loadFailedBody))
             } actions: {
-                Button(copy(.retryAction)) { Task { await store.refresh() } }
+                Button(copy(.retryAction)) {
+                    Task { @MainActor in
+                        guard actions.isCurrent() else { return close() }
+                        await store.refresh()
+                    }
+                }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("contacts.retry")
             }
@@ -502,9 +515,10 @@ struct PersonalContactAddView: View {
             let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !term.isEmpty else { return }
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard actions.isCurrent() else { return }
             searching = true
             let found = await actions.search(term)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, actions.isCurrent() else { return }
             searching = false
             matches = (found ?? []).filter { $0.kind == .person && PersonalContactsContract.isValidMatrixUser($0.id) }
             failed = found == nil
@@ -891,6 +905,7 @@ struct PersonalContactDetailSheet: View {
     }
 
     private func create(_ subject: NativeMatrixUser, alias: String?, relationship: String?, note: String?) async {
+        guard actions.isCurrent() else { return finish(.closed) }
         if store.bookRevision == nil {
             await store.refresh()
             guard actions.isCurrent() else { return finish(.closed) }
@@ -950,6 +965,7 @@ struct PersonalContactDetailSheet: View {
         session.notice = nil
         Task { @MainActor in
             defer { busy = false }
+            guard actions.isCurrent() else { return finish(.closed) }
             do {
                 _ = try await store.remove(contactId: removal.contactId, expectedRevision: removal.expectedRevision)
                 guard actions.isCurrent() else { return finish(.closed) }
@@ -983,6 +999,7 @@ struct PersonalContactDetailSheet: View {
         messageFailed = false
         Task { @MainActor in
             defer { busy = false }
+            guard actions.isCurrent() else { return finish(.closed) }
             let result = await send(request.subject)
             guard actions.isCurrent() else { return finish(.closed) }
             if case let .openRoom(roomID) = result {

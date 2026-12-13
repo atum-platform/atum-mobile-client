@@ -354,18 +354,34 @@ private struct RootShell {
         let shell = self
         let generation = model.accountScopeGeneration
         let owner = model.personalContacts.owner
+        let isCurrent: @MainActor () -> Bool = {
+            shell.model.accountScopeGeneration == generation && shell.model.personalContacts.owner == owner
+        }
         return PersonalContactsActions(
             store: model.personalContacts,
-            search: { await shell.model.searchPeople($0) },
-            profile: { await shell.model.personalContactProfile($0) },
-            message: { await shell.model.openPerson($0) },
-            openRoom: { shell.requestRoomOpen($0) },
-            loadMatrixThumbnail: { await shell.model.avatarThumbnail(uri: $0, pixelSide: $1) },
+            search: {
+                guard isCurrent() else { return nil }
+                return await shell.model.searchPeople($0)
+            },
+            profile: {
+                guard isCurrent() else { return nil }
+                return await shell.model.personalContactProfile($0)
+            },
+            message: {
+                guard isCurrent() else { return .startFailed }
+                return await shell.model.openPerson($0)
+            },
+            openRoom: {
+                guard isCurrent() else { return }
+                shell.requestRoomOpen($0)
+            },
+            loadMatrixThumbnail: {
+                guard isCurrent() else { return nil }
+                return await shell.model.avatarThumbnail(uri: $0, pixelSide: $1)
+            },
             handles: personHandles,
             accountGeneration: generation,
-            isCurrent: {
-                shell.model.accountScopeGeneration == generation && shell.model.personalContacts.owner == owner
-            })
+            isCurrent: isCurrent)
     }
 
     /// ML5 trust UI: one live runtime's verification, recovery key and

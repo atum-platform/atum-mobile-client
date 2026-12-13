@@ -1064,6 +1064,18 @@ final class PersonalContactsTests: XCTestCase {
         api.onList = { throw NativeDomainClientFailure.cancelled }
         await store.refresh()
         XCTAssertFalse(store.hasConfirmedAvailability)
+
+        // A transport-level authentication challenge refusal never proves Contacts is enabled.
+        api.onList = { throw NativeDomainClientFailure.authenticationRefused }
+        await store.refresh()
+        XCTAssertEqual(store.state, .failed(.unauthenticated))
+        XCTAssertFalse(store.hasConfirmedAvailability)
+
+        // A decoded Contacts 401 envelope DOES prove the Contacts service answered.
+        api.onList = { throw PersonalContactsWireError.unauthenticated }
+        await store.refresh()
+        XCTAssertEqual(store.state, .failed(.unauthenticated))
+        XCTAssertTrue(store.hasConfirmedAvailability)
     }
 
     @MainActor
