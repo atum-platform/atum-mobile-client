@@ -8,10 +8,10 @@ final class VoiceMarkPlacementTests: XCTestCase {
     private let facts: [RedesignFact] = [.yes, .no, .unknown, .stale]
     private let spaces: [RedesignSpace?] = [.personal, .company, nil]
 
-    /// No live activation: the release list leaves the mark out, so no
-    /// account, entitlement, space or contract turns it on.
-    func testFloatingMarkIsOffInThisBuildForEveryInput() {
-        XCTAssertFalse(RedesignGate.releaseFeatures.contains(.floatingMark))
+    /// T2: the release list carries the mark, so a signed-in beta account
+    /// gets it in personal space only (A10); every other input stays off.
+    func testFloatingMarkIsLiveForBetaAccountsInPersonalSpaceOnly() {
+        XCTAssertTrue(RedesignGate.releaseFeatures.contains(.floatingMark))
         XCTAssertEqual(RedesignFeature.floatingMark.contract, .clientOnly)
         for entitlement in facts {
             for account in facts {
@@ -19,12 +19,18 @@ final class VoiceMarkPlacementTests: XCTestCase {
                     for contract in [nil, 0, 1, 99] as [Int?] {
                         let gate = RedesignGate(entitlement: entitlement, account: account,
                                                 negotiatedContract: contract)
-                        XCTAssertEqual(gate.availability(.floatingMark, space: space), .off(.notInThisBuild))
+                        let expected: RedesignAvailability =
+                            account != .yes ? .off(.account)
+                            : space != .personal ? .off(.space)
+                            : entitlement != .yes ? .off(.entitlement)
+                            : .available
+                        XCTAssertEqual(gate.availability(.floatingMark, space: space), expected)
                     }
                 }
             }
         }
-        XCTAssertFalse(RedesignGate(signedIn: true, betaFeatures: true).isAvailable(.floatingMark, space: .personal))
+        XCTAssertTrue(RedesignGate(signedIn: true, betaFeatures: true).isAvailable(.floatingMark, space: .personal))
+        XCTAssertFalse(RedesignGate(signedIn: true, betaFeatures: true).isAvailable(.floatingMark, space: .company))
     }
 
     /// Compiled in (the scripted host's synthetic opt-in), the mark follows
@@ -51,7 +57,8 @@ final class VoiceMarkPlacementTests: XCTestCase {
         // labelled bar, nor the other way round.
         let markOnly = RedesignGate(entitlement: .yes, account: .yes, compiledIn: compiled)
         XCTAssertEqual(markOnly.availability(.labelledBar, space: .personal), .off(.notInThisBuild))
-        XCTAssertEqual(RedesignGate(entitlement: .yes, account: .yes).availability(.floatingMark, space: .personal),
+        XCTAssertEqual(RedesignGate(entitlement: .yes, account: .yes, compiledIn: [.labelledBar])
+                           .availability(.floatingMark, space: .personal),
                        .off(.notInThisBuild))
     }
 

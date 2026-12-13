@@ -31,6 +31,16 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// running OS draws that role (`VoiceMarkRole`). False, or an OS without
     /// it, keeps today's hero. Tap, refusal, label and artwork are the hero's.
     let floatingMark: Bool
+    /// RD-3/RD-4 (D7): the mark's waiting count and needs-action dot, and its
+    /// ring only for the upload attempt being measured. Never processing.
+    let markBadge: CaptureMarkBadge
+    /// RD-3: the personal destinations the mark's hold offers; nil (or one
+    /// destination) adds no hold.
+    let voiceMarkDestinations: VoiceMarkDestinations?
+    /// RD-4 (`RedesignGate`, `.statusAccessory`): the bar's bottom accessory,
+    /// drawn only while a provider has something to say.
+    let accessoryProviders: [any RootAccessoryProvider]
+    let openAccessory: (RootAccessoryItem.Route) -> Void
     private let home: () -> HomeContent
     private let drive: () -> DriveContent
     private let store: () -> StoreContent
@@ -41,6 +51,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     @State private var voiceHeroTap = VoiceHeroTap()
     /// The shell's measured width; nil until laid out (icon-only).
     @State private var barWidth: Double?
+    /// VoiceOver's "Choose destination" on the mark opens the list as a sheet.
+    @State private var showsDestinationSheet = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -53,6 +65,10 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
          onVoiceCapture: (() -> Void)? = nil,
          labelledBar: Bool = false,
          floatingMark: Bool = false,
+         markBadge: CaptureMarkBadge = .none,
+         voiceMarkDestinations: VoiceMarkDestinations? = nil,
+         accessoryProviders: [any RootAccessoryProvider] = [],
+         openAccessory: @escaping (RootAccessoryItem.Route) -> Void = { _ in },
          @ViewBuilder home: @escaping () -> HomeContent,
          @ViewBuilder drive: @escaping () -> DriveContent,
          @ViewBuilder store: @escaping () -> StoreContent,
@@ -66,6 +82,10 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         self.onVoiceCapture = onVoiceCapture
         self.labelledBar = labelledBar
         self.floatingMark = floatingMark
+        self.markBadge = markBadge
+        self.voiceMarkDestinations = voiceMarkDestinations
+        self.accessoryProviders = accessoryProviders
+        self.openAccessory = openAccessory
         self.home = home
         self.drive = drive
         self.store = store
@@ -91,17 +111,23 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         // system draws it as the detached trailing circle.
         TabView(selection: selection) {
             tab(.home) {
-                if router.spaceSwitchEnabled, router.spaceScope.isCompany {
+                if companyScope {
                     NavigationStack(path: $router.teamSpacePath) { teamSpace() }
                 } else {
                     NavigationStack(path: $router.homePath) { home() }
                 }
             }
-            tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
+            // RD-5 (A1): a company space has no Drive or Discover of its own
+            // on the phone yet, so the personal ones are not drawn there.
+            if !companyScope {
+                tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
+            }
             if showsTeamSpaceTab, onVoiceCapture != nil, markRole == nil {
                 voiceHeroTab()
             }
-            tab(.store) { NavigationStack(path: $router.storePath) { store() } }
+            if !companyScope {
+                tab(.store) { NavigationStack(path: $router.storePath) { store() } }
+            }
             if showsTeamSpaceTab {
                 tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
             } else if onVoiceCapture != nil, markRole == nil {
@@ -116,7 +142,14 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         // unchanged.
         .tabBarMinimizeBehavior(labelledBar || markRole != nil ? .never : .automatic)
         .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { barWidth = $0 }
+        .modifier(RootAccessoryMount(design: design, providers: accessoryProviders, open: openAccessory))
         .atumDesign(design)
+        .atumSheet(isPresented: $showsDestinationSheet) {
+            if let voiceMarkDestinations {
+                VoiceMarkDestinationSheet(design: design, model: voiceMarkDestinations)
+                    .atumDesign(design)
+            }
+        }
         // Settings › Team Space hands the company sheet off only once this
         // sheet has finished dismissing (both present from this root).
         .atumSheet(isPresented: accountPresentation, onDismiss: { router.accountSheetDismissed() }) {
@@ -170,11 +203,16 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         !teamSpaceGate.isHidden && !router.spaceSwitchEnabled
     }
 
+    /// RD-5: the shell shows a company space (Chats re-scoped to it).
+    private var companyScope: Bool {
+        router.spaceSwitchEnabled && router.spaceScope.isCompany
+    }
+
     /// Ordered bar slots: the destinations, plus the hero when the shell has
     /// a capture action.
     private var slots: [RootTabSlot] {
         RootTabSlot.slotOrder(showingTeamSpace: showsTeamSpaceTab, showingVoiceHero: onVoiceCapture != nil,
-                              placement: markPlacement)
+                              placement: markPlacement, showingPersonalTabs: !companyScope)
     }
 
     /// RD-3: where the hero sits. Trailing only when the gate is on and the
@@ -209,8 +247,11 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
             inputs: .init(identifiers: slots.map { "phone.tab." + $0.identifier },
                           voiceHeroIndex: slots.firstIndex(of: .voiceCapture),
                           hidesTabBar: activeTabHidesBar,
-                          selectedTab: router.selectedTab),
-            onVoiceHero: fireVoiceCapture)
+                          selectedTab: router.selectedTab,
+                          voiceHeroChoiceName: voiceMarkDestinations?.offersChoice == true
+                              ? RedesignCopy.text(.voiceMarkChooseDestinationAction, design: design) : nil),
+            onVoiceHero: fireVoiceCapture,
+            onVoiceHeroChoice: { showsDestinationSheet = true })
     }
 
     /// The hero (plan Part 2): a plain system tab, so the bar stays wholly
@@ -224,7 +265,11 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         } label: {
             voiceHeroIcon()
         }
+        .badge(markBadgeText)
+        .contextMenu { voiceMarkMenu }
         .accessibilityLabel(Text(verbatim: CaptureCopy(design: design).title))
+        .accessibilityValue(Text(verbatim: markSpokenValue))
+        .accessibilityHint(Text(verbatim: markSpokenHint))
         .accessibilityIdentifier("phone.tab." + RootTabSlot.voiceCapture.identifier)
     }
 
@@ -241,8 +286,39 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         } label: {
             voiceHeroIcon()
         }
+        .badge(markBadgeText)
+        .contextMenu { voiceMarkMenu }
         .accessibilityLabel(Text(verbatim: CaptureCopy(design: design).title))
+        .accessibilityValue(Text(verbatim: markSpokenValue))
+        .accessibilityHint(Text(verbatim: markSpokenHint))
         .accessibilityIdentifier("phone.tab." + RootTabSlot.voiceCapture.identifier)
+    }
+
+    /// RD-3: the hold's list; empty (no menu at all) with one destination.
+    @ViewBuilder private var voiceMarkMenu: some View {
+        if let voiceMarkDestinations {
+            VoiceMarkDestinationMenu(design: design, model: voiceMarkDestinations)
+        }
+    }
+
+    /// D7: the system badge carries the waiting count only; held recordings
+    /// are a dot in the artwork, never counted as waiting.
+    private var markBadgeText: Text? {
+        markBadge.waiting > 0 ? Text(verbatim: Badge.pillText(markBadge.waiting)) : nil
+    }
+
+    /// The mark's spoken value: what waits and what needs the person.
+    private var markSpokenValue: String {
+        let copy = CaptureCopy(design: design)
+        var parts: [String] = []
+        if markBadge.waiting > 0 { parts.append(copy.statusWaiting(markBadge.waiting)) }
+        if markBadge.needsAction > 0 { parts.append(copy.statusNeedsAction(markBadge.needsAction)) }
+        return parts.joined(separator: ", ")
+    }
+
+    private var markSpokenHint: String {
+        RedesignCopy.text(voiceMarkDestinations?.offersChoice == true ? .voiceMarkHint : .voiceMarkHintSingle,
+                          design: design)
     }
 
     /// The hero's content is never shown (the selection is refused); it only
@@ -268,7 +344,13 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         if let medallion = AtumBrandTile.cachedHeroMedallion(
             side: side, dark: scheme == .dark,
             solid: reduceTransparency || contrast == .increased, scale: displayScale) {
-            return Image(uiImage: medallion).renderingMode(.original)
+            let atum = AtumVisualSystem(design: design)
+            let art = VoiceMarkArtwork.image(base: medallion, fraction: markBadge.uploadFraction,
+                                             needsAction: markBadge.needsAction > 0,
+                                             ring: UIColor(atum.kitColor(.ink, scheme: scheme)),
+                                             dot: UIColor(atum.kitColor(.danger, scheme: scheme)),
+                                             ground: UIColor(atum.kitColor(.ground, scheme: scheme)))
+            return Image(uiImage: art).renderingMode(.original)
         }
         return tabIcon(design.symbol("Mic")).renderingMode(.template)
     }
@@ -491,10 +573,14 @@ struct TabBarItemIdentifiers: UIViewControllerRepresentable {
         /// A tab switch swaps the bar's glyphs and hands the visibility sync
         /// to the bridge inside the newly selected tab.
         var selectedTab: Router.Tab = .home
+        /// RD-3: the spoken name of the mark's "choose destination" custom
+        /// action; nil offers none (one destination, or no hold).
+        var voiceHeroChoiceName: String?
     }
 
     let inputs: Inputs
     var onVoiceHero: @MainActor () -> Void = {}
+    var onVoiceHeroChoice: @MainActor () -> Void = {}
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
 
@@ -502,6 +588,7 @@ struct TabBarItemIdentifiers: UIViewControllerRepresentable {
         // The action is this pass's closure, so it is always handed on; that
         // costs two stores and no bar work.
         controller.onVoiceHero = onVoiceHero
+        controller.onVoiceHeroChoice = onVoiceHeroChoice
         controller.refreshVoiceHeroAction()
         let changed = controller.receive(inputs)
         guard changed || controller.needsApply else { return }
@@ -512,6 +599,7 @@ struct TabBarItemIdentifiers: UIViewControllerRepresentable {
     final class Controller: UIViewController {
         private(set) var inputs: Inputs?
         var onVoiceHero: @MainActor () -> Void = {}
+        var onVoiceHeroChoice: @MainActor () -> Void = {}
         private var applied: Signature?
 
         /// The bar's own state that `apply()` settles. New items, another
@@ -582,6 +670,17 @@ struct TabBarItemIdentifiers: UIViewControllerRepresentable {
                     let desired = item.accessibilityTraits.union(.button).subtracting(.selected)
                     if item.accessibilityTraits != desired {
                         item.accessibilityTraits = desired
+                    }
+                    // RD-3: VoiceOver's way to the hold's destination list.
+                    let names = item.accessibilityCustomActions?.map(\.name) ?? []
+                    let wanted = inputs.voiceHeroChoiceName.map { [$0] } ?? []
+                    if names != wanted {
+                        item.accessibilityCustomActions = inputs.voiceHeroChoiceName.map { name in
+                            [UIAccessibilityCustomAction(name: name) { [weak self] _ in
+                                MainActor.assumeIsolated { self?.onVoiceHeroChoice() }
+                                return true
+                            }]
+                        }
                     }
                 }
             }
@@ -737,8 +836,10 @@ enum RootTabSlot: Hashable, Sendable {
     /// RD-3's trailing mark is always last, after every destination
     /// (`VoiceMarkPlacement.index`).
     static func slotOrder(showingTeamSpace: Bool, showingVoiceHero: Bool,
-                          placement: VoiceMarkPlacement = .hero) -> [RootTabSlot] {
-        let destinations = Router.Tab.barOrder(showingTeamSpace: showingTeamSpace)
+                          placement: VoiceMarkPlacement = .hero,
+                          showingPersonalTabs: Bool = true) -> [RootTabSlot] {
+        let destinations = Router.Tab.barOrder(showingTeamSpace: showingTeamSpace,
+                                               showingPersonalTabs: showingPersonalTabs)
         var slots = destinations.map(RootTabSlot.destination)
         guard showingVoiceHero else { return slots }
         slots.insert(.voiceCapture, at: placement.index(destinationCount: destinations.count))
@@ -786,8 +887,11 @@ extension Router.Tab {
     /// The bar's destination order, as declared in `RootTabs.body`. Without
     /// beta features Team Space is not in the bar (REL-B1). The drawn order,
     /// with the voice hero, is `RootTabSlot.slotOrder`.
-    static func barOrder(showingTeamSpace: Bool) -> [Router.Tab] {
-        showingTeamSpace ? [.home, .drive, .store, .teamSpace] : [.home, .drive, .store]
+    static func barOrder(showingTeamSpace: Bool, showingPersonalTabs: Bool = true) -> [Router.Tab] {
+        // RD-5: a company space draws its Chats alone (no company Drive or
+        // Discover on the phone yet).
+        guard showingPersonalTabs else { return [.home] }
+        return showingTeamSpace ? [.home, .drive, .store, .teamSpace] : [.home, .drive, .store]
     }
 
     fileprivate var identifier: String {
@@ -1039,6 +1143,31 @@ struct PhoneRootHeaderGlyph: View {
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .frame(width: 44, height: 44)
             .contentShape(Circle())
+    }
+}
+
+/// RD-1/RD-1b: a root's Preferences, the sliders glyph on the 44 pt glass
+/// circle after the search field, opening that screen's own Settings
+/// section (`AccountSettingsRoute.Entrance`). The gear stays global Settings.
+/// Spoken "Preferences" with the section it opens as the value.
+struct PhoneRootHeaderPreferences: View {
+    let design: LiveDesign
+    let section: AccountSettingsSectionID
+    let identifier: String
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: action) {
+            PhoneRootHeaderGlyph(design: design, glyph: .slidersHorizontal)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(AtumVisualSystem(design: design).color(.ink, scheme: scheme))
+        .modifier(LiveGlass(design: design, radius: 22))
+        .accessibilityLabel(RedesignCopy.text(.screenPreferences, design: design))
+        .accessibilityValue(AccountSettingsCopy.sectionTitle(section, design: design))
+        .accessibilityIdentifier(identifier)
     }
 }
 

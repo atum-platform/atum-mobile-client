@@ -131,6 +131,8 @@ struct TeamSpaceActions {
     /// Team Space wave 1 (channel admission on): Browse channels and the create
     /// with public/private, purpose, header and people. Nil keeps the TS-13 create.
     var channelAdmission: TeamSpaceChannelListHooks?
+    /// RD-1b: the header's Preferences, Settings › Team Space; nil draws none.
+    var openPreferences: (() -> Void)?
 }
 
 /// Workplace is a separate mode from Personal Home. It reuses the existing
@@ -190,6 +192,9 @@ struct TeamSpaceScreen: View {
     @State private var savedPointers: [CompanySavedMessagePointer] = []
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
+    /// RD-5: in a company space the header leads with the company's tile,
+    /// which opens the space switcher (Personal is one tap away).
+    @Environment(\.spaceSwitch) private var spaceSwitch
     /// The channel row's "#" column grows with its text style.
     @ScaledMetric(relativeTo: .title3) private var hashColumn: CGFloat = 28
 
@@ -838,7 +843,9 @@ struct TeamSpaceScreen: View {
 
     /// The header row has something to hold: a company or an invitation.
     private var showsHeader: Bool {
-        presentation.workspace != nil || !presentation.invitations.isEmpty
+        // RD-5: the way back to Personal is in this header, so it is drawn
+        // even while the company is still loading.
+        presentation.workspace != nil || !presentation.invitations.isEmpty || spaceSwitch != nil
     }
 
     /// The field filters the channel list, so it is in the row wherever that
@@ -891,13 +898,26 @@ struct TeamSpaceScreen: View {
     }
 
     @ViewBuilder private var headerLeading: some View {
-        if let workspace = presentation.workspace { switcherMenu(workspace) }
+        if let spaceSwitch {
+            SpaceSwitchCompanyFace(
+                design: design, context: spaceSwitch,
+                companyName: presentation.workspace?.title
+                    ?? design.text("src.matrix.mobile-device-copy.mobileDeviceCopy.teamSpaceTitle"),
+                logoURI: presentation.workspace.flatMap { presentation.logos[$0.id] })
+        } else if let workspace = presentation.workspace {
+            switcherMenu(workspace)
+        }
     }
 
     /// The company's "…", the row's one trailing control (UI-TEAMSPACE-REVAMP:
     /// the page menu became `surfaceTabs` and Activity the Chat page's first row,
     /// so the row no longer stacks four glass circles beside the field).
     @ViewBuilder private var headerTrailing: some View {
+        // RD-1b: Preferences after Search; the company's "…" stays rightmost.
+        if let openPreferences = actions.openPreferences {
+            PhoneRootHeaderPreferences(design: design, section: .teamSpace, identifier: "company.preferences",
+                                       action: openPreferences)
+        }
         if let workspace = presentation.workspace,
            presentation.menu.inCompany || presentation.menu.exits {
             companyMenu(workspace)

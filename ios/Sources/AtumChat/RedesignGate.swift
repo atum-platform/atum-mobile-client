@@ -8,16 +8,16 @@ public enum RedesignFeature: String, CaseIterable, Sendable {
     /// icon-only below `RootBarLayout.compactWidth`.
     case labelledBar
     /// RD-3: the voice capture mark alone on the bar's trailing edge, as the
-    /// system's prominent tab (`VoiceMarkPlacement.trailing`). Not switched
-    /// live in this build: it waits for the hold flow and a device sign-off,
-    /// so today's hero stays.
+    /// system's prominent tab (`VoiceMarkPlacement.trailing`) where the OS
+    /// draws that role, with its hold-to-pick destination list and its
+    /// waiting / upload badge. Elsewhere today's hero carries the same hold
+    /// and badge.
     case floatingMark
-    /// RD-4: the root bar's bottom status accessory showing transfer and task
-    /// state. Not switched live in this core commit; waits for mounted UI.
+    /// RD-4: the root bar's bottom status accessory showing voice capture
+    /// transfer state, personal space only.
     case statusAccessory
     /// RD-5: the avatar space switch that re-scopes the root bar between
-    /// personal and confirmed company spaces. Not switched live in this core
-    /// commit; waits for mounted UI.
+    /// personal and confirmed company spaces.
     case spaceSwitch
     /// RD-7: the Work destination. Not implemented in this build, so never
     /// available (A3: it is drawn only once Team space has left the bar).
@@ -97,8 +97,11 @@ public enum RedesignAvailability: Equatable, Sendable {
 /// missing, stale or undecodable is off. The gate is presentation only; the
 /// platform still authorizes every server action.
 public struct RedesignGate: Equatable, Sendable {
-    /// The features implemented and switched live in this release build (T1).
-    public static let releaseFeatures: Set<RedesignFeature> = [.labelledBar]
+    /// The features implemented and switched live in this release build (T2).
+    /// Work (RD-7) stays out until its Platform contracts ship; its contract
+    /// also lists no supported version, so it is off twice over.
+    public static let releaseFeatures: Set<RedesignFeature> = [.labelledBar, .floatingMark, .statusAccessory,
+                                                                .spaceSwitch]
 
     public var entitlement: RedesignFact
     public var account: RedesignFact

@@ -256,6 +256,42 @@ final class Router: RouterOpening {
         pendingTeamSpaceSettings = nil
         settingsRoute = route
         settingsRouteGeneration &+= 1
+        // RD-5: both sheets present from the shell root, so Settings waits
+        // for the space switcher's `onDismiss` instead of colliding with it.
+        if isSpaceSwitcherPresented {
+            settingsAfterSpaceSwitcher = true
+            isSpaceSwitcherPresented = false
+            return
+        }
+        isAccountPresented = true
+    }
+
+    /// RD-5: the avatar's space switcher sheet, presented from the shell root
+    /// beside Settings. Only while avatar space switching is on, and never
+    /// over Settings.
+    private(set) var isSpaceSwitcherPresented = false
+    /// Settings asked for while the switcher was up; it opens from the
+    /// switcher's `onDismiss` (`spaceSwitcherDismissed`).
+    private var settingsAfterSpaceSwitcher = false
+
+    func presentSpaceSwitcher() {
+        guard spaceSwitchEnabled, !isAccountPresented else { return }
+        settingsAfterSpaceSwitcher = false
+        isSpaceSwitcherPresented = true
+    }
+
+    /// Closes the switcher; a Settings hand-off already asked for is dropped.
+    func dismissSpaceSwitcher() {
+        settingsAfterSpaceSwitcher = false
+        isSpaceSwitcherPresented = false
+    }
+
+    /// The switcher sheet finished dismissing: a Settings request made while
+    /// it was up presents now, so the two sheets never overlap.
+    func spaceSwitcherDismissed() {
+        isSpaceSwitcherPresented = false
+        guard settingsAfterSpaceSwitcher else { return }
+        settingsAfterSpaceSwitcher = false
         isAccountPresented = true
     }
 
@@ -588,8 +624,8 @@ final class Router: RouterOpening {
         case .home:
             if spaceSwitchEnabled, spaceScope.isCompany { return activeScopedCompanyRoomID }
             return homeRoomID
-        case .teamSpace: teamSpaceRoomID
-        case .drive, .store: nil
+        case .teamSpace: return teamSpaceRoomID
+        case .drive, .store: return nil
         }
     }
 
@@ -829,8 +865,8 @@ final class Router: RouterOpening {
         case .home:
             if spaceSwitchEnabled, spaceScope.isCompany { return activeScopedCompanyRoomID }
             return homeRoomID
-        case .teamSpace: teamSpaceRoomID
-        case .drive, .store: nil
+        case .teamSpace: return teamSpaceRoomID
+        case .drive, .store: return nil
         }
     }
 
@@ -938,8 +974,11 @@ final class Router: RouterOpening {
             if selectedTab == .teamSpace {
                 selectedTab = .home
             }
-        } else if spaceScope.isCompany {
-            spaceScope = .personal
+        } else {
+            dismissSpaceSwitcher()
+            if spaceScope.isCompany {
+                spaceScope = .personal
+            }
         }
     }
 
