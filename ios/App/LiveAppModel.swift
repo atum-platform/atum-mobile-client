@@ -9506,18 +9506,30 @@ final class LiveAppModel {
             case .cancelled:
                 return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
             case .authenticationRefused:
-                return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
+                return LiveDriveAccess(
+                    cache: session.cache,
+                    state: domainRecoveryState == .reauthenticationRequired ? .reauthenticationRequired : .serviceUnavailable
+                )
             case let .http(http) where http.response.error == .unauthenticated:
-                return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
+                return LiveDriveAccess(
+                    cache: session.cache,
+                    state: domainRecoveryState == .reauthenticationRequired ? .reauthenticationRequired : .serviceUnavailable
+                )
             case let .http(http) where http.response.error == .denied:
                 return LiveDriveAccess(cache: session.cache, state: .denied)
             case let .http(http) where http.response.error == .rateLimited:
                 return LiveDriveAccess(cache: session.cache, state: .rateLimited)
             default:
-                return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
+                return LiveDriveAccess(
+                    cache: session.cache,
+                    state: domainRecoveryState == .reauthenticationRequired ? .reauthenticationRequired : .serviceUnavailable
+                )
             }
         } catch {
-            return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
+            return LiveDriveAccess(
+                cache: session.cache,
+                state: domainRecoveryState == .reauthenticationRequired ? .reauthenticationRequired : .serviceUnavailable
+            )
         }
         guard driveSession === session,
               context?.installation == current.installation else {

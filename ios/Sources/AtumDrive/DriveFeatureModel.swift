@@ -1252,8 +1252,12 @@ public final class DriveFeatureModel {
             setRootCondition(.offline)
         case .serviceUnavailable:
             client = nil
-            connection = .serviceUnavailable
-            setRootCondition(.failed)
+            if connection == .reauthenticationRequired {
+                setRootCondition(.needsConnection)
+            } else {
+                connection = .serviceUnavailable
+                setRootCondition(.failed)
+            }
         case .timedOut:
             client = nil
             connection = .timedOut
@@ -1483,6 +1487,7 @@ public final class DriveFeatureModel {
 
     /// What a failed download says, and the connection it reveals.
     private func transferNotice(for error: any Error) -> DriveNotice? {
+        let preservingReauth = connection == .reauthenticationRequired && client == nil
         switch error as? DriveFailure {
         case .lowDisk: return .lowDisk
         case .serverQuota: return .serverQuota
@@ -1492,16 +1497,16 @@ public final class DriveFeatureModel {
             connection = .reauthenticationRequired
             return nil
         case .offline:
-            connection = .offline
+            if !preservingReauth { connection = .offline }
             return .needsConnection
         case .timedOut:
-            connection = .timedOut
+            if !preservingReauth { connection = .timedOut }
             return .downloadFailed
         case .secureConnectionFailed:
-            connection = .secureConnectionFailed
+            if !preservingReauth { connection = .secureConnectionFailed }
             return .downloadFailed
         case .serviceUnavailable, .rateLimited, .providerUnavailable:
-            connection = .serviceUnavailable
+            if !preservingReauth { connection = .serviceUnavailable }
             return .downloadFailed
         case .storageUnavailable: return .storageUnavailable
         case .cancelled: return nil
