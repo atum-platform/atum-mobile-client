@@ -547,6 +547,76 @@ final class CompanyWorkspacePolicyTests: XCTestCase {
         XCTAssertFalse(cache.isStale(companyID: company))
     }
 
+    /// Sol R1 P1 #4: leaving and stale memberships must never count as
+    /// confirmed active memberships; healthy fresh `.active` snapshots do.
+    func testConfirmedActiveCompanyIDsExcludesLeavingStaleAndNonActiveMemberships() throws {
+        let companyB = "00000000-0000-4000-8000-48f58564068b"
+        let companyC = "00000000-0000-4000-8000-48f58564068c"
+        let snapA = try makeSnapshot(companyID: company, generation: 1)
+        let snapB = try makeSnapshot(companyID: companyB, generation: 1)
+        let revokingBody = Data("""
+        {
+            "schemaVersion": 2,
+            "company": {
+                "id": "\(companyC)",
+                "displayName": "Leaving Co",
+                "role": "member",
+                "authorityGeneration": 1
+            },
+            "members": [
+                {
+                    "memberRef": "\(String(repeating: "e", count: 43))",
+                    "role": "member",
+                    "state": "revoking",
+                    "self": true,
+                    "handle": "owner",
+                    "displayName": "Owner"
+                }
+            ],
+            "projects": [],
+            "defaultChannelId": null
+        }
+        """.utf8)
+        let snapCRevoking = try XCTUnwrap(CompanyWorkspaceWire.decodeSnapshot(revokingBody).value)
+
+        var cache = CompanySnapshotCache()
+        cache.apply(snapA, companyID: company)
+        cache.apply(snapB, companyID: companyB)
+        cache.apply(snapCRevoking, companyID: companyC)
+
+        // Healthy fresh active snapshots count; self-revoking snapshot does not.
+        XCTAssertEqual(
+            cache.confirmedActiveCompanyIDs(listedCompanyIDs: [company, companyB, companyC], leavingCompanyIDs: []),
+            [company, companyB]
+        )
+
+        // A company with a pending leave is excluded immediately even while its cached snapshot is active.
+        XCTAssertEqual(
+            cache.confirmedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: [company]),
+            [companyB]
+        )
+
+        // A company whose snapshot refresh failed (marked stale) is excluded immediately.
+        cache.markRefreshFailed(companyID: companyB)
+        XCTAssertEqual(
+            cache.confirmedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: []),
+            [company]
+        )
+
+        // A list-level refresh failure marks all retained snapshots stale -> none remain confirmed.
+        cache.markAllRefreshFailed()
+        XCTAssertTrue(
+            cache.confirmedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: []).isEmpty
+        )
+
+        // Once a fresh snapshot succeeds again (and company is not leaving), confirmation returns.
+        cache.apply(snapA, companyID: company)
+        XCTAssertEqual(
+            cache.confirmedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: []),
+            [company]
+        )
+    }
+
     func testPersonalGroupCandidatesExcludeAssistantTypedAndCaptureRoomsEvenWithoutPrivateCosBindings() {
         let own = "@owner:atum.example"
         let cosAgent = "@company-cos:atum.example"

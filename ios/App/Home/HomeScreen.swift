@@ -1038,6 +1038,7 @@ struct HomeScreen: View {
     private var rosterQuery: String { scope == .plain ? query : "" }
 
     private func beginSearch() {
+        router.settleSpaceRestore()
         searchTab = .chats
         searchExpanded = []
         searchQuickFilter = nil
@@ -1114,21 +1115,12 @@ struct HomeScreen: View {
     /// global Settings. It opens the Chat entrance, Settings › Chat
     /// (`AccountSettingsRoute.Entrance.chat`, `AccountSettingsDetail.chatContent`),
     /// with Back to the index, as Drive's "…" opens Settings › Drive.
-    /// Spoken "Settings, Chat": no exported "Preferences" words exist in all
-    /// five locales yet (a needed copy key, see
-    /// docs/session-log/2026-12-12-header-preferences.md), so the label is the
-    /// exported Settings title Drive's entrance already speaks, and the value
-    /// is the title of the section it opens.
+    /// Spoken "Preferences, Chat" (`RedesignCopy.screenPreferences`, locked
+    /// 13 Dec 2026), the value the title of the section it opens.
     private var preferencesButton: some View {
-        Button { router.presentSettings(entrance: .chat) } label: {
-            PhoneRootHeaderGlyph(design: design, glyph: .slidersHorizontal)
+        PhoneRootHeaderPreferences(design: design, section: .chat, identifier: "home.preferences") {
+            router.presentSettings(entrance: .chat)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(atum.color(.ink, scheme: scheme))
-        .modifier(LiveGlass(design: design, radius: 22))
-        .accessibilityLabel(design.text("desktop.atum.settings.title"))
-        .accessibilityValue(AccountSettingsCopy.sectionTitle(.chat, design: design))
-        .accessibilityIdentifier("home.preferences")
     }
 
     /// Desktop #48: New chat is the Kit's plus icon button to the right of
