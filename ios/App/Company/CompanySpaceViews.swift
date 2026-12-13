@@ -206,7 +206,7 @@ struct CompanyOverviewSheet: View {
     private var team: TeamSpaceCopy { TeamSpaceCopy(design: design) }
 
     private var activeMembers: Int {
-        workspace.members.filter { $0.state == nil }.count
+        workspace.members.filter { CompanyMemberRosterPolicy.isActive($0.memberState) }.count
     }
 
     /// People, Workspace, AI and Billing, one at a time (desktop #114). The phone draws

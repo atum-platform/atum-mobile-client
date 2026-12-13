@@ -1634,32 +1634,36 @@ final class LiveAppModel {
 
     var groupCandidates: [HomeGroupCandidate] {
         guard let matrix = liveMatrix, let ownUserID = context?.runtime.ticket.session.userID else { return [] }
-        let excluded = Set(
-            [ownUserID]
-                + (agentsRead.value?.agents.compactMap { $0.matrixUser?.rawValue } ?? [])
-                + (appsRead.value?.apps.compactMap { $0.bot?.userID.rawValue } ?? [])
-        )
-        var newest = [String: (candidate: HomeGroupCandidate, timestamp: UInt64)]()
-        for room in matrix.rooms where room.isDirect && room.memberCount <= 2 {
-            for userID in room.memberUserIDs where !excluded.contains(userID) {
-                let timestamp = room.latestTimestamp ?? 0
-                if newest[userID]?.timestamp ?? 0 > timestamp { continue }
-                let profile = room.memberProfiles.first { $0.userID == userID }
-                newest[userID] = (
-                    HomeGroupCandidate(id: userID, name: profile?.displayName ?? room.displayName,
-                                       kind: .person, avatarURL: profile?.avatarURL),
-                    timestamp
-                )
-            }
+        let rooms = matrix.rooms.map { room in
+            PersonalGroupCandidatesPolicy.DirectRoom(
+                roomID: room.roomID,
+                displayName: room.displayName,
+                isDirect: room.isDirect,
+                memberCount: room.memberCount,
+                roomType: room.roomType,
+                hasCreateState: room.hasCreateState,
+                isCaptureRoom: room.isCaptureRoom,
+                latestTimestamp: room.latestTimestamp,
+                memberUserIDs: room.memberUserIDs,
+                memberProfiles: room.memberProfiles.map {
+                    PersonalGroupCandidatesPolicy.MemberProfile(
+                        userID: $0.userID, displayName: $0.displayName, avatarURL: $0.avatarURL
+                    )
+                }
+            )
         }
-        let locale = Locale(identifier: appLanguage)
-        return newest.values.map { value in
-            var candidate = value.candidate
-            candidate.handle = handle(for: candidate.id)
-            return candidate
-        }.sorted {
-            $0.name.compare($1.name, options: [.caseInsensitive, .diacriticInsensitive],
-                            range: nil, locale: locale) == .orderedAscending
+        return PersonalGroupCandidatesPolicy.candidates(
+            rooms: rooms,
+            ownUserID: ownUserID,
+            agentUserIDs: agentsRead.value?.agents.compactMap { $0.matrixUser?.rawValue } ?? [],
+            appBotUserIDs: appsRead.value?.apps.compactMap { $0.bot?.userID.rawValue } ?? [],
+            privateCosAgentUserIDs: companyWorkspace.privateCosBindings.agentUserIDs,
+            isPersonalRoom: { companyWorkspace.personalChatRestoreClassification($0) == .personal },
+            handle: { handle(for: $0) },
+            locale: Locale(identifier: appLanguage)
+        ).map {
+            HomeGroupCandidate(id: $0.id, name: $0.name, kind: .person,
+                               avatarURL: $0.avatarURL, handle: $0.handle)
         }
     }
 

@@ -295,7 +295,9 @@ struct TeamSpaceCreateChannelView: View {
     private var people: [CompanyMemberRow] {
         let needle = peopleQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return hooks.roster(companyID).filter { person in
-            !person.isSelf && person.state == nil
+            CompanyMemberRosterPolicy.canAddToChannel(
+                memberID: person.id, memberState: person.memberState, isSelf: person.isSelf
+            )
                 && (needle.isEmpty || person.name.localizedCaseInsensitiveContains(needle)
                     || (person.handle?.localizedCaseInsensitiveContains(needle) ?? false))
         }
@@ -591,7 +593,9 @@ struct TeamSpaceChannelMembersView: View {
         let person = roster.first(where: { $0.id == admission.memberRef })
             ?? CompanyMemberRow(id: admission.memberRef,
                                 name: TeamSpaceChannelText.name(admission.memberRef, roster: roster, copy: copy),
-                                handle: nil, role: "", state: nil, isSelf: admission.memberRef == viewerRef)
+                                handle: nil, role: "", state: nil,
+                                memberState: Self.fallbackMemberState(for: admission.state),
+                                isSelf: admission.memberRef == viewerRef)
         var tags = [String]()
         if admission.memberRef == viewerRef { tags.append(team.you) }
         if admission.memberRef == snapshot?.channel.ownerMemberRef { tags.append(team.channelOwnerTag) }
@@ -628,6 +632,15 @@ struct TeamSpaceChannelMembersView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("company.channel.members.row." + admission.memberRef)
+    }
+
+    private static func fallbackMemberState(for state: CompanyChannelAdmissionState) -> CompanyMemberState {
+        switch state {
+        case .active: .active
+        case .invited: .invited
+        case .revoking: .revoking
+        case .left, .removed: .removed
+        }
     }
 
     private func load() async {
@@ -677,7 +690,10 @@ struct TeamSpaceAddChannelPeopleView: View {
     private var candidates: [CompanyMemberRow] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return hooks.roster().filter { person in
-            !person.isSelf && person.state == nil && !admitted.contains(person.id)
+            CompanyMemberRosterPolicy.canAddToChannel(
+                memberID: person.id, memberState: person.memberState,
+                isSelf: person.isSelf, admitted: admitted
+            )
                 && (needle.isEmpty || person.name.localizedCaseInsensitiveContains(needle)
                     || (person.handle?.localizedCaseInsensitiveContains(needle) ?? false))
         }
