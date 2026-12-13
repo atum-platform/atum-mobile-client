@@ -847,6 +847,29 @@ final class CompanyWorkspaceModel {
         return !list.companies.isEmpty || !visibleInvitations(list).isEmpty || list.canCreate
     }
 
+    /// Listed companies where the loaded member snapshot confirms the viewer's
+    /// own member state is `.active` (redesign plan RD-5). Empty for
+    /// invitation-only, create-only, or unconfirmed accounts.
+    var confirmedCompanyIDs: Set<String> {
+        guard phase == .ready, let list else { return [] }
+        var ids = Set<String>()
+        for company in list.companies {
+            let companyID = company.id.rawValue
+            if let me = snapshotsByCompany[companyID]?.members.first(where: \.isSelf),
+               me.state == .active {
+                ids.insert(companyID)
+            }
+        }
+        return ids
+    }
+
+    /// True only when this account holds a confirmed active membership in at
+    /// least one listed company (redesign plan RD-5). Unlike `isVisible`, this
+    /// is false for invitation-only or create-only accounts.
+    var hasConfirmedMembership: Bool {
+        !confirmedCompanyIDs.isEmpty
+    }
+
     /// Whether to offer "Create company". The platform decides who may create
     /// (`canCreate` is its advisory answer); a refused create still lands as
     /// `.closed`, so hiding the button is a courtesy, not the enforcement.

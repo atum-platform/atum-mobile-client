@@ -58,4 +58,59 @@ final class RootAccessoryItemTests: XCTestCase {
         XCTAssertNotEqual(RootAccessoryItem.Route(rawValue: "tasks"), .recordings)
         XCTAssertEqual(RootAccessoryItem.Route.recordings.rawValue, "recordings")
     }
+
+    // MARK: UploadTransferProgress (A7)
+
+    func testUploadTransferProgressValidatesLiveAttemptAndClamps() {
+        let recordingID = UUID()
+        let attemptID = UUID()
+
+        let quarter = UploadTransferProgress(recordingID: recordingID, attemptID: attemptID,
+                                             bytesSent: 250, totalBytes: 1_000)
+        XCTAssertEqual(quarter.fraction, 0.25)
+        XCTAssertEqual(quarter.fraction(forActiveRecordingID: recordingID, activeAttemptID: attemptID), 0.25)
+
+        let zero = UploadTransferProgress(recordingID: recordingID, attemptID: attemptID,
+                                          bytesSent: 0, totalBytes: 1_000)
+        XCTAssertEqual(zero.fraction, 0)
+
+        let over = UploadTransferProgress(recordingID: recordingID, attemptID: attemptID,
+                                          bytesSent: 1_200, totalBytes: 1_000)
+        XCTAssertEqual(over.fraction, 1)
+        XCTAssertEqual(over.fraction(forActiveRecordingID: recordingID, activeAttemptID: attemptID), 1)
+
+        // Passes cleanly into RootAccessoryItem.
+        let accessory = item("upload", .active,
+                             fraction: quarter.fraction(forActiveRecordingID: recordingID, activeAttemptID: attemptID))
+        XCTAssertEqual(accessory.fraction, 0.25)
+    }
+
+    func testUploadTransferProgressDropsInvalidTotalOrNegativeSent() {
+        let recordingID = UUID()
+        let attemptID = UUID()
+
+        XCTAssertNil(UploadTransferProgress(recordingID: recordingID, attemptID: attemptID,
+                                            bytesSent: 10, totalBytes: 0).fraction)
+        XCTAssertNil(UploadTransferProgress(recordingID: recordingID, attemptID: attemptID,
+                                            bytesSent: 10, totalBytes: -1).fraction)
+        XCTAssertNil(UploadTransferProgress(recordingID: recordingID, attemptID: attemptID,
+                                            bytesSent: -1, totalBytes: 100).fraction)
+    }
+
+    func testUploadTransferProgressIgnoresFinishedOrMismatchedAttempts() {
+        let recordingID = UUID()
+        let attemptID = UUID()
+        let progress = UploadTransferProgress(recordingID: recordingID, attemptID: attemptID,
+                                              bytesSent: 500, totalBytes: 1_000)
+
+        XCTAssertNil(progress.finished().fraction)
+        XCTAssertNil(progress.finished().fraction(forActiveRecordingID: recordingID, activeAttemptID: attemptID))
+        XCTAssertNil(UploadTransferProgress(recordingID: recordingID, attemptID: attemptID,
+                                            bytesSent: 500, totalBytes: 1_000, isFinished: true).fraction)
+
+        XCTAssertNil(progress.fraction(forActiveRecordingID: recordingID, activeAttemptID: UUID()))
+        XCTAssertNil(progress.fraction(forActiveRecordingID: UUID(), activeAttemptID: attemptID))
+        XCTAssertNil(progress.fraction(forActiveRecordingID: nil, activeAttemptID: attemptID))
+        XCTAssertNil(progress.fraction(forActiveRecordingID: recordingID, activeAttemptID: nil))
+    }
 }

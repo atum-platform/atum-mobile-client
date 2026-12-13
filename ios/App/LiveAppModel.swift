@@ -109,6 +109,9 @@ final class LiveAppModel {
     @ObservationIgnored private let captureNotificationStop = CaptureNotificationStop()
     private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
     private(set) var selectedCaptureAssistantUserID: String?
+    /// RD-5 / Decision A10: active shell space scope. Defaults to `.personal`;
+    /// reset to `.personal` on account changes and sign-out.
+    var activeSpaceScope: SpaceScope = .personal
     private(set) var aiConsentPromptRequested = false
     private var captureAccessFenced = false
     private var captureStateRevision: UInt64 = 0
@@ -382,6 +385,7 @@ final class LiveAppModel {
             let nextAccountID = context?.runtime.ticket.session.userID
             let accountChanged = previousAccountID != nextAccountID
             if accountChanged {
+                activeSpaceScope = .personal
                 productRoomsMemo.reset()
                 if let previousAccountID, let nextAccountID, previousAccountID != nextAccountID {
                     ModelNameMemory.clear(accountID: previousAccountID)
@@ -10943,7 +10947,32 @@ final class LiveAppModel {
         return destinations.first
     }
 
+    /// Decision A10: evaluates voice capture eligibility for `entryPoint`
+    /// under the current `activeSpaceScope`.
+    func capturePolicyDecision(for entryPoint: SpaceCapturePolicy.EntryPoint) -> SpaceCapturePolicy.Decision {
+        SpaceCapturePolicy.evaluate(scope: activeSpaceScope, entryPoint: entryPoint)
+    }
+
+    /// In-app capture destinations for the active space (Decision A10).
+    /// Inside `.company(_)`, refuses immediately BEFORE consulting
+    /// `captureDestinations` or its cached personal fallback.
+    var inAppCaptureDestinations: [CaptureDestination] {
+        guard capturePolicyDecision(for: .inApp).isAllowed else { return [] }
+        return captureDestinations
+    }
+
+    /// Selected destination for in-app capture UI (Decision A10).
+    /// Returns `nil` in `.company(_)` without consulting personal destinations.
+    var selectedInAppCaptureDestination: CaptureDestination? {
+        guard capturePolicyDecision(for: .inApp).isAllowed else { return nil }
+        return selectedCaptureDestination
+    }
+
     func selectCaptureDestination(_ assistantUserID: String) {
+        if captureController?.activeCapture == nil,
+           !capturePolicyDecision(for: .inApp).isAllowed {
+            return
+        }
         guard let destination = captureDestinations.first(where: { $0.assistantUserID == assistantUserID }) else {
             return
         }
@@ -11103,11 +11132,24 @@ final class LiveAppModel {
     }
 
     func startVoiceCaptureFromHero() async {
+        _ = await startInAppVoiceCapture()
+    }
+
+    /// Decision A10: enforces `SpaceCapturePolicy` before in-app voice capture
+    /// starts, consults `captureDestinations`, or reaches `CaptureController`.
+    @discardableResult
+    func startInAppVoiceCapture() async -> SpaceCapturePolicy.Decision {
+        let decision = capturePolicyDecision(for: .inApp)
+        guard decision.isAllowed else { return decision }
         await captureController?.startOrRevealFromApp()
+        return decision
     }
 
     func allowCaptureMicrophoneInPlace(attentionID: UUID) async {
         guard let controller = captureController, controller.attention?.id == attentionID else { return }
+        if controller.attention?.source == .inApp, !capturePolicyDecision(for: .inApp).isAllowed {
+            return
+        }
         if let settings = voiceCaptureSettings {
             await settings.allowMicrophone()
         } else {
@@ -11129,6 +11171,9 @@ final class LiveAppModel {
     func completeCaptureSetupInPlace(attentionID: UUID) async -> Bool {
         guard let owner = currentCaptureOwner, let controller = captureController,
               controller.attention?.id == attentionID, let settings = voiceCaptureSettings else {
+            return false
+        }
+        if controller.attention?.source == .inApp, !capturePolicyDecision(for: .inApp).isAllowed {
             return false
         }
         syncPrimaryCaptureDestinationCache()

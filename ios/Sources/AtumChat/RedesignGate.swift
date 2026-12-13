@@ -12,6 +12,13 @@ public enum RedesignFeature: String, CaseIterable, Sendable {
     /// live in this build: it waits for the hold flow and a device sign-off,
     /// so today's hero stays.
     case floatingMark
+    /// RD-4: the root bar's bottom status accessory showing transfer and task
+    /// state. Not switched live in this core commit; waits for mounted UI.
+    case statusAccessory
+    /// RD-5: the avatar space switch that re-scopes the root bar between
+    /// personal and confirmed company spaces. Not switched live in this core
+    /// commit; waits for mounted UI.
+    case spaceSwitch
     /// RD-7: the Work destination. Not implemented in this build, so never
     /// available (A3: it is drawn only once Team space has left the bar).
     case work
@@ -19,7 +26,7 @@ public enum RedesignFeature: String, CaseIterable, Sendable {
     /// Which server contract the feature needs before it can turn on.
     public var contract: RedesignContract {
         switch self {
-        case .labelledBar, .floatingMark: .clientOnly
+        case .labelledBar, .floatingMark, .statusAccessory, .spaceSwitch: .clientOnly
         // P-0/P-1: this client supports no Work contract version yet.
         case .work: .server(supported: [])
         }
@@ -29,9 +36,10 @@ public enum RedesignFeature: String, CaseIterable, Sendable {
     /// P-4 and RD-5.
     public var spaces: Set<RedesignSpace> {
         switch self {
-        case .labelledBar: [.personal, .company]
-        // A10: a company space offers no way to record until OC-1 settles.
-        case .floatingMark, .work: [.personal]
+        case .labelledBar, .spaceSwitch: [.personal, .company]
+        // A10: a company space offers no way to record until OC-1 settles,
+        // and RD-4 personal capture status stays scoped to personal space.
+        case .floatingMark, .statusAccessory, .work: [.personal]
         }
     }
 }
