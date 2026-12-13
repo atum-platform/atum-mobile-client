@@ -30,7 +30,8 @@
 | Syntax | `xcrun swiftc -parse` on each changed file under `ios/App` and `ios/UITests` | pass (6 files) |
 | Project file | `python3 -m unittest tests/test_ios_project_sources.py`; `plutil -lint` | 10 pass; OK (no new app files) |
 | Copy keys / design lint | `python3 -m unittest tests.test_copy_keys_in_pin`; `scripts/design_lint.py`; `tests.test_design_lint` | 9 pass; OK (pre-existing baseline note on two unrelated files); pass |
-| Whitespace | `git diff --check` | clean |
+| Whitespace | `git diff --check`; `git diff --cached --check` | clean |
+| Public guard | `bash scripts/pre-push-public "$(git rev-parse origin/main)" "$(git rev-parse HEAD)"` | PASS on b535434e (gitleaks: no leaks): raw paths/modes, ancestry, identifiers, secrets and metadata |
 
   **Not run here:** the app target build, `AtumMobileTests` and `AppSidePanelUITests` (five new
   cases, one rewritten for the flip). The Air has about 2.5 GiB free and the app needs the
