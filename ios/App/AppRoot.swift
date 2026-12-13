@@ -102,6 +102,14 @@ enum RoomPushDecision {
     }
 }
 
+/// Triggers retained-company reconciliation and pending push validation
+/// whenever the company workspace readiness or confirmed memberships change.
+private struct CompanyMembershipReconciliationKey: Equatable {
+    let phase: CompanyWorkspaceModel.Phase
+    let confirmedCompanyIDs: Set<String>
+    let membersLoading: Set<String>
+}
+
 /// A held notification's roster hold restarts for a new room or readiness.
 private struct PushRosterHoldKey: Equatable {
     let roomID: String?
@@ -816,10 +824,25 @@ private struct RootShell {
     }
 
     func pendingRoomDecision(_ roomID: String, rosterSettled: Bool) -> Router.PendingRoomDecision {
-        RoomPushDecision.decide(
+        let destination = roomDestination(for: roomID)
+        let awaitsCompanyMembership: Bool
+        if router.spaceSwitchEnabled, destination == .teamSpace {
+            let phase = model.companyWorkspace.phase
+            let workspaceStillLoading = phase != .ready && phase != .hidden
+            if let companyID = model.companyWorkspace.companyID(owning: roomID) {
+                let confirmed = model.companyWorkspace.confirmedCompanyIDs.contains(companyID)
+                let snapshotLoading = model.companyWorkspace.membersLoading.contains(companyID)
+                awaitsCompanyMembership = !confirmed && (workspaceStillLoading || snapshotLoading)
+            } else {
+                awaitsCompanyMembership = workspaceStillLoading
+            }
+        } else {
+            awaitsCompanyMembership = false
+        }
+        return RoomPushDecision.decide(
             canOpen: model.canOpenPushedRoom(roomID),
-            destination: roomDestination(for: roomID),
-            awaitsDirectory: model.companyWorkspace.awaitsConversationDirectory(roomID),
+            destination: destination,
+            awaitsDirectory: model.companyWorkspace.awaitsConversationDirectory(roomID) || awaitsCompanyMembership,
             rosterSettled: rosterSettled
         )
     }
@@ -1098,6 +1121,24 @@ struct AppRoot: View {
             .onChange(of: model.companyWorkspace.classificationRevision) { _, _ in
                 shell.validatePendingPush()
                 routePendingWidget()
+            }
+            .onChange(of: CompanyMembershipReconciliationKey(
+                phase: model.companyWorkspace.phase,
+                confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs,
+                membersLoading: model.companyWorkspace.membersLoading
+            )) { _, key in
+                if key.phase == .ready || key.phase == .hidden {
+                    let openCompanyRoom = router.teamSpaceRoomID
+                    router.reconcileSpaceScope(confirmedCompanyIDs: key.confirmedCompanyIDs)
+                    if router.teamSpaceRoomID == nil, let openCompanyRoom,
+                       model.conversation?.roomID == openCompanyRoom
+                           || model.appBotRoomOpening?.roomID == openCompanyRoom {
+                        model.closeConversation()
+                    }
+                }
+                if router.pendingDeepLinkRoomID != nil {
+                    shell.validatePendingPush()
+                }
             }
     }
 

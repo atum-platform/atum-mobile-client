@@ -90,13 +90,19 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         // RD-3: with a mark role the hero is declared last instead, so the
         // system draws it as the detached trailing circle.
         TabView(selection: selection) {
-            tab(.home) { NavigationStack(path: $router.homePath) { home() } }
+            tab(.home) {
+                if router.isViewingCompanyChats {
+                    NavigationStack(path: $router.teamSpacePath) { teamSpace() }
+                } else {
+                    NavigationStack(path: $router.homePath) { home() }
+                }
+            }
             tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
-            if !teamSpaceGate.isHidden, onVoiceCapture != nil, markRole == nil {
+            if showsTeamSpaceTab, onVoiceCapture != nil, markRole == nil {
                 voiceHeroTab()
             }
             tab(.store) { NavigationStack(path: $router.storePath) { store() } }
-            if !teamSpaceGate.isHidden {
+            if showsTeamSpaceTab {
                 tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
             } else if onVoiceCapture != nil, markRole == nil {
                 voiceHeroTab()
@@ -157,10 +163,17 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
                 set: { RootTabSelection.select($0, router: router, voiceCapture: fireVoiceCapture) })
     }
 
+    /// Whether the legacy separate Team Space tab is mounted in the bar.
+    /// When RD-5 space switching is enabled, company chats mount inside the
+    /// `.home` tab under `router.spaceScope == .company(id:)`.
+    private var showsTeamSpaceTab: Bool {
+        !teamSpaceGate.isHidden && !router.spaceSwitchEnabled
+    }
+
     /// Ordered bar slots: the destinations, plus the hero when the shell has
     /// a capture action.
     private var slots: [RootTabSlot] {
-        RootTabSlot.slotOrder(showingTeamSpace: !teamSpaceGate.isHidden, showingVoiceHero: onVoiceCapture != nil,
+        RootTabSlot.slotOrder(showingTeamSpace: showsTeamSpaceTab, showingVoiceHero: onVoiceCapture != nil,
                               placement: markPlacement)
     }
 
@@ -183,7 +196,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// hide the root tab bar (and voice hero).
     private var activeTabHidesBar: Bool {
         switch router.selectedTab {
-        case .home: !router.homePath.isEmpty
+        case .home: router.isViewingCompanyChats ? !router.teamSpacePath.isEmpty : !router.homePath.isEmpty
         case .teamSpace: !router.teamSpacePath.isEmpty
         case .drive, .store: false
         }

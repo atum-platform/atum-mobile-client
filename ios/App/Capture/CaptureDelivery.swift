@@ -188,7 +188,7 @@ final class CaptureDelivery {
     }
 
     struct Operations {
-        typealias UploadProgressHandler = @MainActor (UploadTransferProgress) -> Void
+        typealias UploadProgressHandler = @MainActor @Sendable (UploadTransferProgress) -> Void
 
         let ensureRoom: @MainActor () async throws -> String
         let upload: @MainActor (Data, String, UUID, UUID, UploadProgressHandler?) async throws -> String
@@ -246,7 +246,7 @@ final class CaptureDelivery {
     /// Hermes-native direct `m.audio` + MSC4133 transcription delivery into the
     /// owner's chosen cloud assistant Matrix room (no custom intake router).
     struct AssistantDeliveryOperations {
-        typealias UploadProgressHandler = @MainActor (UploadTransferProgress) -> Void
+        typealias UploadProgressHandler = @MainActor @Sendable (UploadTransferProgress) -> Void
 
         let resolveTarget: @MainActor (CaptureQueue.Item) async throws -> TargetResolution
         let admitsAIConsent: @MainActor (String) async -> Bool
@@ -1504,9 +1504,27 @@ final class CaptureDelivery {
     static func uploadMedia(
         _ bytes: Data,
         request: URLRequest,
-        recordingID: UUID = UUID(),
-        attemptID: UUID = UUID(),
-        onProgress: (@MainActor (UploadTransferProgress) -> Void)? = nil,
+        transport: @MainActor (URLRequest) async throws -> (Data, Int) = {
+            try await CaptureIntakeClient.perform($0, resourceTimeout: 300)
+        }
+    ) async throws -> String {
+        struct Uploaded: Decodable { let content_uri: String }
+        var request = request
+        request.httpMethod = "POST"
+        request.httpBody = bytes
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let (data, status) = try await transport(request)
+        if status == 413 { throw Failure.mediaTooLarge }
+        guard status == 200 else { throw Failure.invalidUpload }
+        return try JSONDecoder().decode(Uploaded.self, from: data).content_uri
+    }
+
+    static func uploadMedia(
+        _ bytes: Data,
+        request: URLRequest,
+        recordingID: UUID,
+        attemptID: UUID,
+        onProgress: (@MainActor @Sendable (UploadTransferProgress) -> Void)?,
         transport: (@MainActor (URLRequest) async throws -> (Data, Int))? = nil
     ) async throws -> String {
         struct Uploaded: Decodable { let content_uri: String }
@@ -1515,8 +1533,9 @@ final class CaptureDelivery {
         request.httpBody = bytes
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let totalExpected = Int64(bytes.count)
-        let rawProgress: (@Sendable (Int64, Int64) -> Void)? = onProgress.map { callback in
-            { sent, expected in
+        let rawProgress: (@Sendable (Int64, Int64) -> Void)?
+        if let onProgress {
+            rawProgress = { @Sendable sent, expected in
                 let total = expected > 0 ? expected : totalExpected
                 let progress = UploadTransferProgress(
                     recordingID: recordingID,
@@ -1525,9 +1544,11 @@ final class CaptureDelivery {
                     totalBytes: total
                 )
                 Task { @MainActor in
-                    callback(progress)
+                    onProgress(progress)
                 }
             }
+        } else {
+            rawProgress = nil
         }
         let (data, status): (Data, Int)
         if let transport {
