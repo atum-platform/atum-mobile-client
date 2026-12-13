@@ -91,7 +91,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         // system draws it as the detached trailing circle.
         TabView(selection: selection) {
             tab(.home) {
-                if router.isViewingCompanyChats {
+                if router.spaceSwitchEnabled, router.spaceScope.isCompany {
                     NavigationStack(path: $router.teamSpacePath) { teamSpace() }
                 } else {
                     NavigationStack(path: $router.homePath) { home() }
@@ -196,7 +196,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// hide the root tab bar (and voice hero).
     private var activeTabHidesBar: Bool {
         switch router.selectedTab {
-        case .home: router.isViewingCompanyChats ? !router.teamSpacePath.isEmpty : !router.homePath.isEmpty
+        case .home: (router.spaceSwitchEnabled && router.spaceScope.isCompany) ? !router.teamSpacePath.isEmpty : !router.homePath.isEmpty
         case .teamSpace: !router.teamSpacePath.isEmpty
         case .drive, .store: false
         }
