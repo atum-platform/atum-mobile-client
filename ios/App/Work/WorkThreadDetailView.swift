@@ -55,7 +55,14 @@ struct WorkThreadDetailView: View {
                        detail: WorkProjection.detail(store.detail.state))
     }
 
-    private var replyPhase: P.ReplyPhase { WorkProjection.reply(store.replyOutcome) }
+    private var routeTarget: MobileWorkThreadTarget {
+        MobileWorkThreadTarget(hostID: route.hostID, threadID: route.threadID)
+    }
+
+    private var replyPhase: P.ReplyPhase {
+        guard store.replyOutcomeTarget == routeTarget else { return .idle }
+        return WorkProjection.reply(store.replyOutcome)
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -125,11 +132,17 @@ struct WorkThreadDetailView: View {
             if P.mustClearDrafts(from: old, to: new) { clearDrafts() }
         }
         .onChange(of: store.replyOutcome) { old, new in
+            guard store.replyOutcomeTarget == routeTarget || new == .idle else { return }
             switch new {
             case let .failed(_, preservedText):
-                replyText = preservedText
+                if store.replyOutcomeTarget == routeTarget,
+                   detail != nil, phase == .live, !store.isOffline, scenePhase == .active {
+                    replyText = preservedText
+                }
             case .started, .queued:
-                replyText = ""
+                if store.replyOutcomeTarget == routeTarget {
+                    replyText = ""
+                }
             case .idle:
                 if P.replyWipeClearsDraft(previous: WorkProjection.reply(old), current: .idle) { replyText = "" }
             default:
@@ -138,7 +151,10 @@ struct WorkThreadDetailView: View {
         }
         .atumSheet(item: $allowTarget) { target in
             if let item = request(target.requestID) {
-                WorkApprovalConfirmSheet(design: design, item: item, onConfirm: {
+                let approvalPhase = WorkProjection.approval(for: item, outcome: store.approvalOutcomes[item.id])
+                let canConfirm = store.doorGranted.decide && !store.isOffline && approvalPhase.allowsRetry
+                    && item.status == .pending
+                WorkApprovalConfirmSheet(design: design, item: item, canConfirm: canConfirm, onConfirm: {
                     allowTarget = nil
                     decide(item, .allowOnce)
                 }, onCancel: { allowTarget = nil })
@@ -319,7 +335,7 @@ struct WorkThreadDetailView: View {
 
     private func submit(_ item: MobileWorkRequestItem, _ answers: [String: P.ValidAnswer]) {
         let values = answers.mapValues(WorkProjection.answerValue)
-        let order = item.questions?.map(\.id)
+        let order = item.questions?.map(\.id).filter { values[$0] != nil }
         Task {
             await store.submitAnswer(hostID: route.hostID, threadID: route.threadID, requestItem: item,
                                      answers: values, keyOrder: order)

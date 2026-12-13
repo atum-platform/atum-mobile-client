@@ -2041,6 +2041,49 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         XCTAssertTrue(store.questionOutcomes.isEmpty)
     }
 
+    func testFailedReplyInThreadANeverLeaksIntoThreadBComposer() async throws {
+        let platform = ScriptedWorkPlatform()
+        let door = ScriptedWorkDoor()
+        let keys = SoftwareWorkKeyStore()
+        platform.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+
+        let store = MobileWorkStore(wallNow: { Date(timeIntervalSince1970: 1_797_140_020) })
+        store.rebind(accountID: "acct-1", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: door, keys: keys)
+        await store.refreshHosts()
+
+        let rowA = makeRow(id: "thr_A", state: .running)
+        let rowB = makeRow(id: "thr_B", state: .running)
+        door.detailResult = .success(MobileWorkThreadDetailResponse(
+            view: "v1:detail-A", thread: rowA, items: [], history: nil, events: sampleCursor, partial: false
+        ))
+        await store.openThread(hostID: hostID, threadID: "thr_A")
+
+        var replyCont: CheckedContinuation<MobileWorkReplyResponse, Error>?
+        door.replyHandler = { _, _ in
+            try await withCheckedThrowingContinuation { cont in replyCont = cont }
+        }
+        let sendTask = Task {
+            await store.sendReply(hostID: hostID, threadID: "thr_A", text: "Private draft for A")
+        }
+        for _ in 0..<20 where replyCont == nil { await Task.yield() }
+        XCTAssertEqual(store.replyOutcomeTarget, MobileWorkThreadTarget(hostID: hostID, threadID: "thr_A"))
+
+        // Navigate to thread B BEFORE thread A's send fails!
+        door.detailResult = .success(MobileWorkThreadDetailResponse(
+            view: "v1:detail-B", thread: rowB, items: [], history: nil, events: sampleCursor, partial: false
+        ))
+        await store.openThread(hostID: hostID, threadID: "thr_B")
+        XCTAssertEqual(store.replyOutcome, .idle)
+        XCTAssertNil(store.replyOutcomeTarget)
+
+        // Thread A's in-flight reply now fails -> MUST NOT repopulate store.replyOutcome on thread B!
+        replyCont?.resume(throwing: MobileWorkClientFailure.transportUnavailable)
+        await sendTask.value
+        XCTAssertEqual(store.replyOutcome, .idle)
+        XCTAssertNil(store.replyOutcomeTarget)
+    }
+
     private func makeRow(id: String, state: MobileWorkRowState) -> MobileWorkThreadRow {
         MobileWorkThreadRow(
             id: id, title: "Fix parser", project: "personal-app", branch: "main",

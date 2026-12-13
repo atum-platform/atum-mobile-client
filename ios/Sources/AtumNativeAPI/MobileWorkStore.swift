@@ -164,6 +164,16 @@ public enum MobileWorkQuestionOutcome: Equatable, Sendable {
     }
 }
 
+public struct MobileWorkThreadTarget: Equatable, Hashable, Sendable {
+    public let hostID: NativeID
+    public let threadID: String
+
+    public init(hostID: NativeID, threadID: String) {
+        self.hostID = hostID
+        self.threadID = threadID
+    }
+}
+
 public enum MobileWorkReplyOutcome: Equatable, Sendable {
     case idle
     case sending
@@ -313,6 +323,7 @@ public final class MobileWorkStore {
     public private(set) var approvalOutcomes: [String: MobileWorkApprovalOutcome] = [:]
     public private(set) var questionOutcomes: [String: MobileWorkQuestionOutcome] = [:]
     public private(set) var replyOutcome: MobileWorkReplyOutcome = .idle
+    public private(set) var replyOutcomeTarget: MobileWorkThreadTarget?
 
     @ObservationIgnored private var platform: (any MobileWorkPlatformAPI)?
     @ObservationIgnored private var door: (any MobileWorkDoorAPI)?
@@ -345,6 +356,7 @@ public final class MobileWorkStore {
     @ObservationIgnored private var actionTokenCounter: UInt64 = 0
     @ObservationIgnored private var inFlightApprovalTokens: [String: UInt64] = [:]
     @ObservationIgnored private var inFlightQuestionTokens: [String: UInt64] = [:]
+    @ObservationIgnored private var inFlightReplyToken: UInt64 = 0
     @ObservationIgnored private var activeApprovalPrompts: [String: (token: UInt64, hostID: NativeID, handle: PhoneApprovalCancellationHandle)] = [:]
 
     @ObservationIgnored private let monotonicNow: @Sendable () -> TimeInterval
@@ -588,6 +600,9 @@ public final class MobileWorkStore {
         cancelEventPolling()
         detailRevision &+= 1
         detail = MobileWorkDetailSnapshot()
+        inFlightReplyToken = nextActionToken()
+        replyOutcome = .idle
+        replyOutcomeTarget = nil
     }
 
     // MARK: - Host Presentation & Capabilities
@@ -894,6 +909,12 @@ public final class MobileWorkStore {
         cancelEventPolling()
         detailRevision &+= 1
         let rev = detailRevision
+        let openingTarget = MobileWorkThreadTarget(hostID: hostID, threadID: threadID)
+        if replyOutcomeTarget != openingTarget {
+            inFlightReplyToken = nextActionToken()
+            replyOutcome = .idle
+            replyOutcomeTarget = nil
+        }
 
         if isOffline {
             invalidateAllHostsContent(listState: .offline, detailState: .offline, clearAssertions: true)
@@ -1584,26 +1605,32 @@ public final class MobileWorkStore {
         guard !isCurrentOwnerKeyWipePending, !isOffline, let door, let keys, let ownerPrincipal else {
             return
         }
+        let target = MobileWorkThreadTarget(hostID: hostID, threadID: threadID)
         guard !text.isEmpty, text.utf8.count <= MobileWorkContract.replyTextMaxUTF8Bytes else {
             activeOutcomesHostID = hostID
+            replyOutcomeTarget = target
             replyOutcome = .failed(.door(.simple(.bodyTooLarge)), preservedText: text)
             return
         }
         beginHostOperation(hostID)
         defer { endHostOperation(hostID) }
         let fence = captureFence(hostID: hostID)
+        let replyToken = nextActionToken()
+        inFlightReplyToken = replyToken
         let phaseBox = MainActorPhaseBox()
-        let mutationGate = makeHostGate(fence) {
-            guard !Task.isCancelled else { return false }
+        let mutationGate = makeHostGate(fence) { [weak self] in
+            guard let self else { return false }
+            guard self.inFlightReplyToken == replyToken, !Task.isCancelled else { return false }
             phaseBox.phase = .mutationDispatched
             return true
         }
         activeOutcomesHostID = hostID
+        replyOutcomeTarget = target
         replyOutcome = .sending
         do {
             let msgID = try messageID ?? NativeID(UUID().uuidString.lowercased())
             let session = try await assertionSession(hostID: hostID, purpose: .reply, fence: fence)
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence), inFlightReplyToken == replyToken else { return }
             let nowSec = Int64(wallNow().timeIntervalSince1970)
             let request = try MobileWorkCrypto.signReply(
                 owner: ownerPrincipal,
@@ -1616,16 +1643,17 @@ public final class MobileWorkStore {
                 iat: nowSec,
                 keys: keys
             )
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence), inFlightReplyToken == replyToken else { return }
             if Task.isCancelled {
-                if case .sending = replyOutcome { replyOutcome = .idle }
+                if case .sending = replyOutcome { replyOutcome = .idle; replyOutcomeTarget = nil }
                 return
             }
             let response = try await door.sendReply(
                 endpoint: session.endpoint, assertion: session.assertion,
                 threadID: threadID, request: request, dispatchGate: mutationGate
             )
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence), inFlightReplyToken == replyToken else { return }
+            replyOutcomeTarget = target
             switch response {
             case let .recorded(state, recordedID, at):
                 replyOutcome = state == .started
@@ -1635,10 +1663,16 @@ public final class MobileWorkStore {
                 replyOutcome = .actionOutcomeUnknown
             }
         } catch let failure as MobileWorkClientFailure {
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence), inFlightReplyToken == replyToken else { return }
             if failure == .cancelled {
                 if case .sending = replyOutcome {
-                    replyOutcome = (phaseBox.phase == .beforeMutationDispatch) ? .idle : .actionOutcomeUnknown
+                    if phaseBox.phase == .beforeMutationDispatch {
+                        replyOutcome = .idle
+                        replyOutcomeTarget = nil
+                    } else {
+                        replyOutcomeTarget = target
+                        replyOutcome = .actionOutcomeUnknown
+                    }
                 }
                 return
             }
@@ -1646,21 +1680,27 @@ public final class MobileWorkStore {
                 applyHostWideRefusal(refusal, hostID: hostID)
                 return
             }
+            replyOutcomeTarget = target
             if case .door(.simple(.purposeDenied)) = failure {
                 replyOutcome = .notGranted
             } else {
                 replyOutcome = .failed(failure, preservedText: text)
             }
         } catch {
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence), inFlightReplyToken == replyToken else { return }
             if isCancellationOrBlocked(error) {
                 if case .sending = replyOutcome {
-                    replyOutcome = (phaseBox.phase == .beforeMutationDispatch || error is NativeDispatchBlocked)
-                        ? .idle
-                        : .actionOutcomeUnknown
+                    if phaseBox.phase == .beforeMutationDispatch || error is NativeDispatchBlocked {
+                        replyOutcome = .idle
+                        replyOutcomeTarget = nil
+                    } else {
+                        replyOutcomeTarget = target
+                        replyOutcome = .actionOutcomeUnknown
+                    }
                 }
                 return
             }
+            replyOutcomeTarget = target
             replyOutcome = .failed(.transportUnavailable, preservedText: text)
         }
     }
@@ -2238,7 +2278,9 @@ public final class MobileWorkStore {
     private func clearAllOutcomes() {
         approvalOutcomes.removeAll()
         questionOutcomes.removeAll()
+        inFlightReplyToken = nextActionToken()
         replyOutcome = .idle
+        replyOutcomeTarget = nil
         inFlightApprovalTokens.removeAll()
         inFlightQuestionTokens.removeAll()
     }

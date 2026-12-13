@@ -182,6 +182,7 @@ struct WorkApprovalConfirmSheet: View {
 
     let design: LiveDesign
     let item: MobileWorkRequestItem
+    let canConfirm: Bool
     let onConfirm: () -> Void
     let onCancel: () -> Void
 
@@ -213,7 +214,7 @@ struct WorkApprovalConfirmSheet: View {
                 VStack(spacing: kit.space(.s2)) {
                     Button(copy.pending(.approvalAllowOnceAction), action: onConfirm)
                         .buttonStyle(AtumKitButtonStyle(kind: .primary))
-                        .disabled(evidence == nil || item.status != .pending)
+                        .disabled(evidence == nil || item.status != .pending || !canConfirm)
                         .accessibilityIdentifier(P.AccessibilityID.approvalSheet + ".confirm")
                     Button(copy.pinned(.cancel), action: onCancel)
                         .buttonStyle(AtumKitButtonStyle(kind: .plain))
@@ -333,7 +334,9 @@ struct WorkQuestionCard: View {
                               var next = drafts[question.id] ?? P.AnswerDraft()
                               next.custom = value
                               next.skipped = false
-                              if !value.isEmpty && !question.multiSelect { next.selected = [] }
+                              if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                  next.selected = []
+                              }
                               drafts[question.id] = next
                           }), axis: .vertical)
                     .lineLimit(1...4)
@@ -342,7 +345,7 @@ struct WorkQuestionCard: View {
                     .disabled(!editable)
                     .accessibilityIdentifier(P.AccessibilityID.question(item.id) + "." + question.id + ".custom")
             }
-            if interactive && !question.required {
+            if interactive && spec.allowsSkip {
                 Button(copy.pinned(.skip)) {
                     drafts[question.id] = P.AnswerDraft(skipped: true)
                 }

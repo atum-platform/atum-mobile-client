@@ -822,6 +822,12 @@ public enum MobileWorkPresentation {
         public var hint: Text {
             .pending(multiSelect ? .questionMultiSelectHint : .questionSingleSelectHint)
         }
+
+        /// Pinned contract (`work-phone/v1` §1.6): `skipped: true` is permitted ONLY
+        /// when `required == false` and `options` is empty.
+        public var allowsSkip: Bool {
+            !required && optionIndices.isEmpty
+        }
     }
 
     /// The answer being drafted for one question.
@@ -844,7 +850,7 @@ public enum MobileWorkPresentation {
         case skipped
     }
 
-    /// Toggles an option, honouring single versus multi select.
+    /// Toggles an option, honouring single versus multi select and preserving exact tap order.
     public static func toggle(_ index: Int, in draft: AnswerDraft, spec: QuestionSpec) -> AnswerDraft {
         var next = draft
         next.skipped = false
@@ -853,8 +859,8 @@ public enum MobileWorkPresentation {
                 next.selected.remove(at: position)
             } else {
                 next.selected.append(index)
-                next.selected.sort()
             }
+            if !next.selected.isEmpty { next.custom = "" }
         } else {
             next.selected = next.selected == [index] ? [] : [index]
             if !next.selected.isEmpty { next.custom = "" }
@@ -862,29 +868,46 @@ public enum MobileWorkPresentation {
         return next
     }
 
-    /// Validates one question's draft; nil when it can't be sent yet.
+    /// Validates one question's draft; nil when it cannot be sent as an explicit entry.
+    /// Per `work-phone/v1` §1.6:
+    /// - Unique option indices stay in exact tap order.
+    /// - Mixed `{ selected, custom }` is rejected (`nil`).
+    /// - `.skipped` is emitted ONLY when `spec.allowsSkip` (`!required && options.isEmpty`).
     public static func validate(_ draft: AnswerDraft, spec: QuestionSpec) -> ValidAnswer? {
         let custom = draft.custom.trimmingCharacters(in: .whitespacesAndNewlines)
-        if draft.skipped { return spec.required ? nil : .skipped }
-        if spec.allowCustom, !custom.isEmpty, draft.selected.isEmpty { return .custom(custom) }
+        if draft.skipped { return spec.allowsSkip ? .skipped : nil }
+        if !custom.isEmpty && !draft.selected.isEmpty { return nil }
+        if spec.allowCustom, !custom.isEmpty { return .custom(custom) }
         let known = Set(spec.optionIndices)
-        let selected = draft.selected.filter { known.contains($0) }
+        var seen: Set<Int> = []
+        let selected = draft.selected.filter { known.contains($0) && seen.insert($0).inserted }
         if !selected.isEmpty, selected.count == draft.selected.count {
             if !spec.multiSelect, selected.count != 1 { return nil }
             return .selected(selected)
         }
-        if draft.selected.isEmpty, custom.isEmpty, !spec.required { return .skipped }
+        if draft.selected.isEmpty, custom.isEmpty, spec.allowsSkip { return .skipped }
         return nil
     }
 
-    /// Every question's validated answer, or nil if any is not ready.
+    /// Every answered question's validated entry, or nil if any required question is
+    /// incomplete, any draft is invalid, or no answer is present (`work-phone/v1` requires >= 1).
+    /// Optional questions with options left blank are omitted rather than sent as `.skipped`.
     public static func validateAll(_ drafts: [String: AnswerDraft], specs: [QuestionSpec]) -> [String: ValidAnswer]? {
         var answers: [String: ValidAnswer] = [:]
         for spec in specs {
-            guard let answer = validate(drafts[spec.id] ?? AnswerDraft(), spec: spec) else { return nil }
-            answers[spec.id] = answer
+            let draft = drafts[spec.id] ?? AnswerDraft()
+            if let answer = validate(draft, spec: spec) {
+                answers[spec.id] = answer
+            } else if !spec.required, !spec.allowsSkip,
+                      draft.selected.isEmpty,
+                      draft.custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      !draft.skipped {
+                continue
+            } else {
+                return nil
+            }
         }
-        return answers
+        return answers.isEmpty ? nil : answers
     }
 
     /// The store's reply outcome, mirrored.
@@ -953,17 +976,20 @@ public enum MobileWorkPresentation {
     }
 
     /// Whether drafts must be wiped now (Plan D-3): offline, background, another
-    /// thread or Mac, or a detail state that dropped the content.
+    /// thread or Mac, leaving a verified `.live` detail (including 90s expiry to `.refreshing`),
+    /// or any detail state that dropped the content.
     public static func mustClearDrafts(from previous: DraftContext, to current: DraftContext) -> Bool {
         if current.isOffline || current.inBackground { return true }
         if previous.hostID != current.hostID || previous.threadID != current.threadID { return true }
+        if previous.detail == .live && current.detail != .live { return true }
         return wipesDrafts(current.detail)
     }
 
-    /// Detail states that drop thread content, and with it any draft.
+    /// Detail states that drop thread content (including 90-second expiry `.refreshing`),
+    /// and with it any draft or open confirmation sheet.
     public static func wipesDrafts(_ phase: DetailPhase) -> Bool {
         switch phase {
-        case .offline, .denied, .withdrawn, .replaced, .unavailable: return true
+        case .refreshing, .offline, .denied, .withdrawn, .replaced, .unavailable: return true
         default: return false
         }
     }

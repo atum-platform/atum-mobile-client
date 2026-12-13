@@ -450,18 +450,32 @@ final class MobileWorkPresentationTests: XCTestCase {
         let spec = P.QuestionSpec(id: "q", multiSelect: true, required: false, allowCustom: false,
                                   optionIndices: [0, 1, 2])
         XCTAssertEqual(spec.hint, .pending(.questionMultiSelectHint))
+        XCTAssertFalse(spec.allowsSkip, "Optional question with choices must not offer Skip")
         var draft = P.toggle(2, in: P.AnswerDraft(), spec: spec)
         draft = P.toggle(0, in: draft, spec: spec)
-        XCTAssertEqual(P.validate(draft, spec: spec), .selected([0, 2]))
-        XCTAssertEqual(P.validate(P.AnswerDraft(), spec: spec), .skipped)
-        XCTAssertEqual(P.validate(P.AnswerDraft(skipped: true), spec: spec), .skipped)
+        // Pinned contract (`work-phone/v1` §1.6): preserve tap order (2 then 0, never sorted!).
+        XCTAssertEqual(P.validate(draft, spec: spec), .selected([2, 0]))
+        XCTAssertNil(P.validate(P.AnswerDraft(), spec: spec))
+        XCTAssertNil(P.validate(P.AnswerDraft(skipped: true), spec: spec))
         XCTAssertNil(P.validate(P.AnswerDraft(custom: "free text"), spec: spec))
+        XCTAssertNil(P.validate(P.AnswerDraft(selected: [0], custom: "mixed"), spec: spec))
+
+        // Optional question with NO options DOES allow Skip.
+        let freeOptional = P.QuestionSpec(id: "opt_free", multiSelect: false, required: false, allowCustom: true,
+                                          optionIndices: [])
+        XCTAssertTrue(freeOptional.allowsSkip)
+        XCTAssertEqual(P.validate(P.AnswerDraft(), spec: freeOptional), .skipped)
+        XCTAssertEqual(P.validate(P.AnswerDraft(skipped: true), spec: freeOptional), .skipped)
+        XCTAssertEqual(P.validate(P.AnswerDraft(custom: "note"), spec: freeOptional), .custom("note"))
 
         let required = P.QuestionSpec(id: "r", multiSelect: false, required: true, allowCustom: false,
                                       optionIndices: [0])
         XCTAssertNil(P.validateAll(["q": draft], specs: [spec, required]))
+        // Optional question with choices left unanswered is omitted (NOT sent as `.skipped`).
+        XCTAssertEqual(P.validateAll(["r": P.AnswerDraft(selected: [0])], specs: [spec, required]),
+                       ["r": .selected([0])])
         XCTAssertEqual(P.validateAll(["q": draft, "r": P.AnswerDraft(selected: [0])], specs: [spec, required]),
-                       ["q": .selected([0, 2]), "r": .selected([0])])
+                       ["q": .selected([2, 0]), "r": .selected([0])])
     }
 
     // MARK: - Replies
@@ -510,18 +524,20 @@ final class MobileWorkPresentationTests: XCTestCase {
                            detail: detail)
         }
         XCTAssertFalse(P.mustClearDrafts(from: base, to: base))
-        XCTAssertFalse(P.mustClearDrafts(from: base, to: ctx(detail: .refreshing)))
-        XCTAssertFalse(P.mustClearDrafts(from: base, to: ctx(detail: .loading)))
+        // 90-second expiry (`.refreshing`) and any loss of verified `.live` detail MUST wipe drafts!
+        XCTAssertTrue(P.mustClearDrafts(from: base, to: ctx(detail: .refreshing)))
+        XCTAssertTrue(P.mustClearDrafts(from: base, to: ctx(detail: .loading)))
+        XCTAssertTrue(P.mustClearDrafts(from: base, to: ctx(detail: .idle)))
         XCTAssertTrue(P.mustClearDrafts(from: base, to: ctx(offline: true)))
         XCTAssertTrue(P.mustClearDrafts(from: base, to: ctx(background: true)))
         XCTAssertTrue(P.mustClearDrafts(from: base, to: ctx(host: "h2")))
         XCTAssertTrue(P.mustClearDrafts(from: base, to: ctx(thread: "t2")))
         XCTAssertTrue(P.mustClearDrafts(from: base, to: ctx(host: nil, thread: nil)))
-        for phase: P.DetailPhase in [.offline, .denied, .withdrawn, .replaced, .unavailable] {
+        for phase: P.DetailPhase in [.refreshing, .offline, .denied, .withdrawn, .replaced, .unavailable] {
             XCTAssertTrue(P.mustClearDrafts(from: base, to: ctx(detail: phase)), "\(phase)")
             XCTAssertTrue(P.wipesDrafts(phase))
         }
-        for phase: P.DetailPhase in [.idle, .loading, .live, .refreshing] {
+        for phase: P.DetailPhase in [.idle, .loading, .live] {
             XCTAssertFalse(P.wipesDrafts(phase), "\(phase)")
         }
     }

@@ -127,14 +127,18 @@ struct WorkTabRootView: View {
         .accessibilityIdentifier(P.AccessibilityID.root)
         .task { await bootstrap() }
         .onChange(of: group) { _, _ in
-            if snapshot.state == .idle { Task { await refreshList() } }
+            if (snapshot.state == .idle || snapshot.state == .refreshing), !store.isOffline {
+                Task { await refreshList() }
+            }
         }
         .onChange(of: store.selectedHostID) { _, _ in
             Task { await refreshList() }
         }
         .onChange(of: snapshot.state) { _, newState in
-            // A list that expired (90 s) or was reset comes back while the tab is in view.
-            if newState == .idle, scenePhase == .active { Task { await refreshList() } }
+            // A list that expired (90 s -> .refreshing) or was reset (.idle) comes back while the tab is in view.
+            if (newState == .idle || newState == .refreshing), scenePhase == .active, !store.isOffline {
+                Task { await refreshList() }
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
