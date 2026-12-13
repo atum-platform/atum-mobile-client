@@ -197,6 +197,9 @@ struct CompanyOverviewSheet: View {
     var marketplaceAvailable = false
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
     let leave: () -> Void
+    /// Team Space People & roles (REQ-CONTACT-MANAGEMENT-01 Slice 3B). Nil, or
+    /// the service off or not yet answered, keeps the existing People list.
+    var peopleRoles: CompanyPeopleRolesActions? = nil
 
     @State private var chosenSection: CompanySettingsSection?
     @Environment(\.dismiss) private var dismiss
@@ -276,13 +279,12 @@ struct CompanyOverviewSheet: View {
                 if section == .people, menu.members {
                     Section {
                         NavigationLink {
-                            CompanyMembersView(design: design, members: workspace.members,
-                                               isLoading: workspace.membersLoading,
-                                               loadMatrixThumbnail: loadMatrixThumbnail)
+                            CompanyPeopleDestination(design: design, workspace: workspace, actions: peopleRoles,
+                                                     loadMatrixThumbnail: loadMatrixThumbnail)
                         } label: {
                             HStack(spacing: 12) {
                                 Image(atum.symbol(.users)).accessibilityHidden(true)
-                                Text(verbatim: copy.membersTitle)
+                                CompanyPeopleEntryTitle(design: design, workspace: workspace, actions: peopleRoles)
                                 Spacer()
                                 MemberFacesStack(members: Array(workspace.members.prefix(3)),
                                                  loadMatrixThumbnail: loadMatrixThumbnail)
@@ -355,6 +357,13 @@ struct CompanyOverviewSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("company.overview")
+        // People & roles answers before People is opened, so the row and the
+        // list are right on first tap; off or unanswered keeps the old list.
+        .task(id: workspace.id) {
+            guard menu.members, let peopleRoles, let scope = peopleRoles.prepare(workspace.id),
+                  peopleRoles.isCurrent(scope) else { return }
+            await peopleRoles.store.refresh()
+        }
     }
 }
 

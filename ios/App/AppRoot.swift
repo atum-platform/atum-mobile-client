@@ -1816,7 +1816,10 @@ private struct TeamSpaceTabHost: View {
             ),
             actions: TeamSpaceActions(
                 refresh: { await model.refreshCompanyWorkspace() },
-                selectCompany: { model.companyWorkspace.selectCompany($0) },
+                selectCompany: {
+                    model.companyWorkspace.selectCompany($0)
+                    model.syncCompanyPeopleRoles()
+                },
                 openRoom: { roomID in
                     if case let .privateCos(companyID) = model.companyWorkspace.roomClassification(roomID) {
                         guard model.companyWorkspace.activeCompanyID == companyID else { return }
@@ -1832,7 +1835,10 @@ private struct TeamSpaceTabHost: View {
                     return await shell.openRoomAndRoute(roomID)
                 },
                 declineInvitation: { model.companyWorkspace.declineInvitation($0) },
-                leave: { await model.companyWorkspace.leave(companyID: $0) },
+                leave: {
+                    await model.companyWorkspace.leave(companyID: $0)
+                    model.syncCompanyPeopleRoles()
+                },
                 setMuted: { model.setRoomMuted($0, isMuted: $1) },
                 createCompany: { await shell.createCompany(named: $0) },
                 createNameEdited: { model.companyWorkspace.abandonPendingCreate() },
@@ -1870,7 +1876,12 @@ private struct TeamSpaceTabHost: View {
                     }),
                 openChannel: { roomID, companyID in await shell.openTeamSpaceChannel(roomID, companyID: companyID) },
                 settingsRequestShown: { router.teamSpaceSettingsShown($0) },
-                channelAdmission: model.companyWorkspace.channelListHooks
+                channelAdmission: model.companyWorkspace.channelListHooks,
+                peopleRoles: CompanyPeopleRolesActions(
+                    store: model.companyPeopleRoles,
+                    sync: { model.syncCompanyPeopleRoles() },
+                    prepare: { model.companyPeopleRolesScope(companyID: $0) },
+                    isCurrent: { model.isCompanyPeopleRolesScopeCurrent($0) })
             )
         )
         .navigationDestination(for: String.self) { roomID in
