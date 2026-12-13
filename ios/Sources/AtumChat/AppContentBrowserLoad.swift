@@ -532,6 +532,43 @@ public enum AppContentRecovery: Equatable, Sendable {
 
 // MARK: - REQ-APP-PAGE-UNIFIED-LAUNCH-01: a route button's start_param
 
+/// Presentation-local route history above WebKit's per-route history floor.
+/// Record only committed destinations, never signed URLs or launch parameters.
+public struct AppContentRouteHistory: Sendable {
+    public enum Back: Equatable, Sendable {
+        case web
+        case relaunch(String)
+    }
+
+    private var authority: AppContentContainerAuthority?
+    private var routes: [String] = []
+
+    public init() {}
+
+    public mutating func committed(_ route: String, authority: AppContentContainerAuthority) {
+        if self.authority != authority {
+            routes.removeAll()
+            self.authority = authority
+        }
+        guard routes.last != route else { return }
+        routes.append(route)
+    }
+
+    public func back(webCanGoBack: Bool, current: String?,
+                     authority: AppContentContainerAuthority?) -> Back? {
+        if webCanGoBack { return .web }
+        guard let authority, authority == self.authority, routes.last == current,
+              routes.count > 1 else { return nil }
+        return .relaunch(routes[routes.count - 2])
+    }
+
+    /// Consume the departure only for a native Back. The fresh commit then
+    /// matches the new top. Forward switches and retries never pop history.
+    public mutating func leaveCurrentRoute() {
+        if routes.count > 1 { routes.removeLast() }
+    }
+}
+
 /// A Bot API route button's `start_param` belongs to the one route the sheet
 /// was opened for: its first launch and every Retry of it carry
 /// `#atum_start_param=…` (`BotAPIRichMessage.launchURL`), and the first `⋯`
@@ -694,16 +731,21 @@ public struct AppContentContainerState: Equatable, Sendable {
     /// Whether a route switch may reuse the live container. Requires a mounted
     /// signed container whose authority still matches, a live view, no hold,
     /// no dismissal in progress, and a healthy phase (loading/ready, or a
-    /// previous reuse switch still minting).
+    /// previous reuse switch still minting). A signed route-level Back
+    /// (`isRouteReturn`) never reuses the container so returning to a
+    /// previously visited route starts a clean WebKit history stack with no
+    /// stale duplicate URL below the history floor.
     public static func canReuse(
         identity: AppContentContainerIdentity?,
         authority: AppContentContainerAuthority?,
         phase: AppContentLoadState.Phase,
         isHeld: Bool,
         isDismissing: Bool,
-        hasLiveView: Bool
+        hasLiveView: Bool,
+        isRouteReturn: Bool = false
     ) -> Bool {
-        guard let identity,
+        guard !isRouteReturn,
+              let identity,
               let mountedAuthority = identity.authority,
               let authority,
               mountedAuthority == authority,

@@ -27,15 +27,14 @@ public enum MatrixHTML {
         public var maxUTF16: Int?
         public var maxElements: Int
         public var maxDepth: Int
-        /// People's HTML keeps a newline in text as a line break (the phone's
-        /// own mention HTML is the escaped typed text); the Bot API keeps
-        /// today's HTML collapsing.
+        /// Both mention HTML and Bot API HTML use literal newlines for
+        /// message layout. App messages can carry bullets without list tags.
         public var preservesNewlines: Bool
 
         public static let people = Limits(maxUTF8Bytes: 65_536, maxUTF16: nil, maxElements: 4_096, maxDepth: 48,
                                           preservesNewlines: true)
         public static let botAPI = Limits(maxUTF8Bytes: nil, maxUTF16: 16_384, maxElements: 4_096, maxDepth: 48,
-                                          preservesNewlines: false)
+                                          preservesNewlines: true)
     }
 
     /// Deeper lists draw at this depth (0-based: four levels of indent).
@@ -366,7 +365,7 @@ private final class Builder {
         return last == " " || last == "\n"
     }
 
-    /// HTML text: collapsed whitespace outside `pre` (people keep newlines).
+    /// Collapse horizontal whitespace outside `pre` without flattening message lines.
     private func appendText(_ raw: String, _ style: Style) {
         if preDepth > 0 {
             appendRun(raw, style)

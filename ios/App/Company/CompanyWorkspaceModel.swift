@@ -61,6 +61,7 @@ struct CompanyMemberRow: Identifiable, Equatable {
     let handle: String?
     let role: String
     let state: String?
+    let memberState: CompanyMemberState
     let isSelf: Bool
     /// The member's photo (`mxc://`), from the platform snapshot.
     var avatarURI: String? = nil
@@ -124,6 +125,8 @@ struct CompanyWorkspacePresentation: Identifiable, Equatable {
     let leavePending: Bool
     let notice: String?
     let error: String?
+    /// True when the last member-snapshot refresh failed while retaining a cached snapshot.
+    var membersStale = false
     /// Company DMs and group DMs; nil unless the server, the feature and the tenant all say yes.
     var conversations: ConversationSectionPresentation?
     /// The whole Direct messages section, which is always there for a loaded company.
@@ -170,7 +173,10 @@ final class CompanyWorkspaceModel {
     private(set) var phase = Phase.idle
     private(set) var list: CompanyList?
     private(set) var channelsByCompany = [String: CompanyChannelDirectory]()
-    private(set) var snapshotsByCompany = [String: CompanySnapshot]()
+    private var snapshotCache = CompanySnapshotCache()
+    var snapshotsByCompany: [String: CompanySnapshot] { snapshotCache.snapshots }
+    var staleSnapshotCompanyIDs: Set<String> { snapshotCache.staleCompanyIDs }
+    func isSnapshotStale(companyID: String) -> Bool { snapshotCache.isStale(companyID: companyID) }
     private(set) var channelsLoading = Set<String>()
     private(set) var membersLoading = Set<String>()
     private(set) var leavePending = Set<String>()
@@ -324,8 +330,9 @@ final class CompanyWorkspaceModel {
             guard scope == generation, self.client() === client else { return }
             if CompanyWireDegrade.shouldDegrade(error) {
                 hideForDowngrade()
-            } else if list == nil {
-                phase = .unavailable
+            } else {
+                if list == nil { phase = .unavailable }
+                snapshotCache.markAllRefreshFailed()
             }
             // A stale list stays; the next foreground retries.
         }
@@ -391,7 +398,7 @@ final class CompanyWorkspaceModel {
         channelAdmission.retain(companies: companies)
         if !removedRooms.isEmpty { onLeft(removedRooms) }
         channelsByCompany = channelsByCompany.filter { companies.contains($0.key) }
-        snapshotsByCompany = snapshotsByCompany.filter { companies.contains($0.key) }
+        snapshotCache.retain(companies: companies)
         leavePending.formIntersection(companies)
         noticeCompanies.formIntersection(companies)
 
@@ -656,12 +663,16 @@ final class CompanyWorkspaceModel {
                 hideForDowngrade()
                 return nil
             case let .v1_1(value):
-                snapshotsByCompany[companyID] = value
+                snapshotCache.apply(value, companyID: companyID)
                 return value
             }
         } catch {
             guard scope == generation, self.client() === client else { return nil }
-            if CompanyWireDegrade.shouldDegrade(error) { hideForDowngrade() }
+            if CompanyWireDegrade.shouldDegrade(error) {
+                hideForDowngrade()
+            } else {
+                snapshotCache.markRefreshFailed(companyID: companyID)
+            }
             return nil
         }
     }
@@ -674,7 +685,7 @@ final class CompanyWorkspaceModel {
         clearPrivateCosStates()
         list = nil
         channelsByCompany.removeAll()
-        snapshotsByCompany.removeAll()
+        snapshotCache.clear()
         classificationComplete = false
         classificationBase &+= 1
         // A downgrade ends every conversation's authority: their open chats close.
@@ -733,7 +744,7 @@ final class CompanyWorkspaceModel {
         phase = .idle
         list = nil
         channelsByCompany.removeAll()
-        snapshotsByCompany.removeAll()
+        snapshotCache.clear()
         roomDirectory.clear()
         privateCosBindings = CompanyPrivateCosBindings()
         clearPrivateCosStates()
@@ -973,7 +984,7 @@ final class CompanyWorkspaceModel {
                 companyID: invitation.companyId, requestID: request,
                 invitationID: invitation.id)
             guard self.client() === client else { return nil }
-            snapshotsByCompany[invitation.companyId.rawValue] = snapshot
+            snapshotCache.apply(snapshot, companyID: invitation.companyId.rawValue)
             await refresh()
             selectCompany(invitation.companyId.rawValue)
             return await converge(companyID: invitation.companyId.rawValue,
@@ -1066,7 +1077,7 @@ final class CompanyWorkspaceModel {
             createTracker.succeeded()
             persistPendingCreate()
             let companyID = snapshot.company.id.rawValue
-            snapshotsByCompany[companyID] = snapshot
+            snapshotCache.apply(snapshot, companyID: companyID)
             await refresh()
             guard epoch == accountEpoch else { return .failed(.unavailable) }
             selectCompany(companyID)
@@ -1190,7 +1201,7 @@ final class CompanyWorkspaceModel {
         roomDirectory.remove(companyID: companyID)
         conversations.remove(companyID: companyID)
         channelsByCompany.removeValue(forKey: companyID)
-        snapshotsByCompany.removeValue(forKey: companyID)
+        snapshotCache.remove(companyID: companyID)
         if !rooms.isEmpty { onLeft(rooms) }
         Task { await refresh() }
     }
@@ -1411,6 +1422,7 @@ final class CompanyWorkspaceModel {
             error: actionErrorCompany == companyID
                 ? actionError.map { companyErrorText($0, copy: copy) }
                 : nil,
+            membersStale: isSnapshotStale(companyID: companyID),
             conversations: conversations,
             directMessages: directMessages(companyID: companyID, signals: signals, members: members,
                                            conversations: conversations))
@@ -1583,6 +1595,7 @@ final class CompanyWorkspaceModel {
                     handle: member.handle,
                     role: copy.role(member.role),
                     state: copy.memberState(member.state),
+                    memberState: member.state,
                     isSelf: member.isSelf,
                     avatarURI: member.avatarUri,
                     isAdmin: member.role == .admin)

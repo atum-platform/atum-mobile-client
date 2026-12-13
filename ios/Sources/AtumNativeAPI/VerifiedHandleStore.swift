@@ -31,9 +31,11 @@ import Foundation
     /// background read could land on either side of it, so none publishes.
     private var ownWrites = 0
     private var ownTask: Task<Void, Never>?
+    private var ownTaskID: UInt64 = 0
     private var contactsTask: Task<Void, Never>?
     private var queued: [String] = []
     private var inFlight: Set<String> = []
+    private var invalidatedInFlight: Set<String> = []
     private var misses: [String: Date] = [:]
     private var revision: Int64?
     private var legacy = false
@@ -80,9 +82,10 @@ import Foundation
 
     private func stopRequests() {
         generation &+= 1
+        ownTaskID &+= 1
         ownTask?.cancel(); ownTask = nil
         contactsTask?.cancel(); contactsTask = nil
-        queued = []; inFlight = []; misses = [:]; revision = nil
+        queued = []; inFlight = []; invalidatedInFlight = []; misses = [:]; revision = nil
         legacy = false; sentAt = []; failures = 0; waitUntil = .distantPast
     }
 
@@ -93,9 +96,11 @@ import Foundation
         if let ownTask { await ownTask.value; return }
         let epoch = generation
         let revision = ownRevision
+        ownTaskID &+= 1
+        let taskID = ownTaskID
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { if self.generation == epoch { self.ownTask = nil } }
+            defer { if self.ownTaskID == taskID { self.ownTask = nil } }
             do {
                 let result = try await current()
                 guard self.generation == epoch, self.ownRevision == revision, self.ownWrites == 0,
@@ -151,6 +156,36 @@ import Foundation
         remember(userID: userID, handle: handle, exact: true)
     }
 
+    /// Explicitly evicts cached directory evidence (including `exact` entries)
+    /// and any cached miss for `userID`, so a confirmed rename, revocation or
+    /// manual refresh can drop stale state and re-query immediately.
+    public func invalidate(userID: String) {
+        invalidate(userIDs: CollectionOfOne(userID))
+    }
+
+    /// Explicitly evicts cached directory evidence and misses for every user in `userIDs`.
+    public func invalidate(userIDs: some Sequence<String>) {
+        var removedEntry = false
+        for userID in userIDs {
+            if entries.removeValue(forKey: userID) != nil {
+                removedEntry = true
+            }
+            misses.removeValue(forKey: userID)
+            if inFlight.contains(userID) {
+                invalidatedInFlight.insert(userID)
+            }
+            if let owner, userID == owner {
+                ownAnswered.remove(owner)
+                ownRevision &+= 1
+                ownTaskID &+= 1
+                ownTask?.cancel(); ownTask = nil
+            }
+        }
+        if removedEntry {
+            publish()
+        }
+    }
+
     private func remember(userID: String, handle: String, exact: Bool) {
         guard owner != nil, (try? NativeMatrixUser(userID)) != nil,
               (try? NativeHandle(handle)) != nil else { return }
@@ -180,7 +215,7 @@ import Foundation
         for user in userIDs {
             guard user != owner, AliasContactsRequest.accepts(user),
                   user.split(separator: ":", maxSplits: 1).last == server,
-                  !queued.contains(user), !inFlight.contains(user),
+                  !queued.contains(user), (!inFlight.contains(user) || invalidatedInFlight.contains(user)),
                   entries[user].map({ date.timeIntervalSince($0.at) >= Self.refreshInterval }) ?? true,
                   misses[user].map({ date.timeIntervalSince($0) >= Self.nullMemory }) ?? true else { continue }
             queued.append(user)
@@ -236,6 +271,7 @@ import Foundation
             if revision != (result.revision ?? 0) { revision = result.revision ?? 0; misses = [:] }
             for contact in result.contacts {
                 let user = contact.matrixUser.rawValue
+                guard !invalidatedInFlight.contains(user) else { continue }
                 if let handle = contact.handle {
                     remember(userID: user, handle: handle.rawValue, exact: false)
                 } else {
@@ -246,7 +282,8 @@ import Foundation
         } catch {
             guard generation == epoch, !Task.isCancelled else { return }
             // Errors are never negative evidence; preserve the cache and retry later.
-            queued = batch + queued
+            let retry = batch.filter { !queued.contains($0) }
+            queued = retry + queued
             failures += 1
             let wait: TimeInterval
             switch AgentAliasRefusal.from(error) {
@@ -258,6 +295,7 @@ import Foundation
         }
         guard generation == epoch else { return }
         inFlight = []
+        invalidatedInFlight = []
         schedule(after: 0.25)
     }
 }

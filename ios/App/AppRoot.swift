@@ -535,6 +535,14 @@ private struct RootShell {
         TeamSpaceBetaGate(betaFeatures: model.betaFeatures)
     }
 
+    /// The redesign's availability check (plan A1). T1: the signed-in
+    /// account's beta features are the rollout entitlement (false when
+    /// unknown), and the root bar is the personal one until RD-5.
+    var redesignGate: RedesignGate {
+        let signedIn: Bool = if case .signedIn = model.stage { true } else { false }
+        return RedesignGate(signedIn: signedIn, betaFeatures: model.betaFeatures)
+    }
+
     /// A route into a company room without beta features (REL-B1): a
     /// notification, a room link or a selected company room opens nothing,
     /// since Team Space is hidden; no transcript or composer. It falls back
@@ -1542,7 +1550,11 @@ private struct RootTabsHost: View {
             ),
             badges: shell.tabBadges.value,
             teamSpaceGate: shell.teamSpaceGate,
-            onVoiceCapture: { Task { await model.startVoiceCaptureFromHero() } }
+            onVoiceCapture: { Task { await model.startVoiceCaptureFromHero() } },
+            labelledBar: shell.redesignGate.isAvailable(.labelledBar, space: .personal),
+            // RD-3: off in this build (`RedesignGate.releaseFeatures`), so
+            // today's hero stays until the hold flow and a device sign-off.
+            floatingMark: shell.redesignGate.isAvailable(.floatingMark, space: .personal)
         ) {
             HomeTabHost(shell: shell, account: account)
         } drive: {
