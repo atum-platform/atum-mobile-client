@@ -145,8 +145,6 @@ public final class ChatMemoryComposerSendGuard {
     public private(set) var heldKey: ChatMemoryRoomKey?
     public private(set) var heldDraft: ChatMemoryDraftFingerprint?
 
-    @ObservationIgnored private var heldIntendedGeneration: Int64 = 0
-    @ObservationIgnored private var heldReason: ChatMemorySendHoldReason?
     @ObservationIgnored private var checkingKey: ChatMemoryRoomKey?
     @ObservationIgnored private var checkingDraft: ChatMemoryDraftFingerprint?
     @ObservationIgnored private var checkToken: UInt64 = 0
@@ -218,53 +216,28 @@ public final class ChatMemoryComposerSendGuard {
             || store.requiresProtectedSendAuthorization(roomID: key.roomID)
     }
 
-    /// Evaluates a composer Send tap for a personal assistant room.
-    /// Keeps the draft intact on any hold, toggle-in-flight, or failure.
-    public func evaluateProtectedSend(
+    /// Reserve the check synchronously at the tap, before Swift can run another
+    /// task (including a list refresh, a toggle or a second tap).
+    public func prepareProtectedSend(
         store: ChatMemoryStore,
         key: ChatMemoryRoomKey,
         draft: ChatMemoryDraftFingerprint,
         currentKey: @escaping @MainActor () -> ChatMemoryRoomKey?,
         currentDraft: @escaping @MainActor () -> ChatMemoryDraftFingerprint
-    ) async -> Action {
-        if isCheckingStatus {
-            return .none
-        }
-        guard store.activeAccountID == key.accountID,
-              ChatMemoryContract.isCanonicalRoomID(key.roomID) else {
-            clearHeldSend()
-            return .none
-        }
-        // Never dispatch while a toggle PUT is in flight on this device (§9.2).
-        if store.isComposerHeld(roomID: key.roomID) {
-            return .none
-        }
-        // If this exact draft already has an active hold decision, keep it visible
-        // until the owner picks an explicit action rather than silently bypassing.
-        if heldSend != nil, heldKey == key, heldDraft == draft {
-            return .none
-        }
-        // Fail-open ONLY when the room does not require protected send authorization
-        // (ordinary unpaused / unenforced room: zero extra network calls).
+    ) -> @MainActor () async -> Action {
+        guard !isCheckingStatus, store.activeAccountID == key.accountID,
+              ChatMemoryContract.isCanonicalRoomID(key.roomID),
+              currentKey() == key, currentDraft() == draft,
+              !store.isComposerHeld(roomID: key.roomID) else { return { .none } }
+        if heldSend != nil, heldKey == key, heldDraft == draft { return { .none } }
         guard store.requiresProtectedSendAuthorization(roomID: key.roomID) else {
             clearHeldSend()
-            return .dispatchOrdinarySend
+            return { .none }
         }
-        // If an ON toggle's reply was lost, we do not know what generation applied;
-        // hold fail-closed without guessing a generation.
-        if store.pendingReplay(for: key.roomID)?.excluded == true {
+        guard store.pendingReplay(for: key.roomID) == nil,
+              let intendedGeneration = store.roomSnapshot(for: key.roomID)?.generation else {
             retainHold(store: store, key: key, draft: draft, intendedGeneration: 0, reason: .unknown)
-            return .none
-        }
-
-        let intendedGeneration: Int64
-        if let displayed = store.displayedProtectedGeneration(for: key.roomID) {
-            intendedGeneration = displayed
-        } else if let snapshot = store.roomSnapshot(for: key.roomID),
-                  snapshot.state == .excluded, snapshot.generation >= 1 {
-            intendedGeneration = snapshot.generation
-        } else {
-            intendedGeneration = 0
+            return { .none }
         }
 
         clearHeldSend()
@@ -274,30 +247,38 @@ public final class ChatMemoryComposerSendGuard {
         checkToken &+= 1
         let token = checkToken
 
-        let decision = await store.authorizeProtectedSend(roomID: key.roomID,
-                                                          intendedGeneration: intendedGeneration)
+        let epoch = store.accountEpoch
+        return { [self] in
+            guard checkToken == token, isCheckingStatus else { return .none }
+            guard store.accountEpoch == epoch, currentKey() == key, currentDraft() == draft else {
+                reset()
+                return .none
+            }
+            let decision = await store.authorizeProtectedSend(roomID: key.roomID,
+                                                              intendedGeneration: intendedGeneration)
 
-        guard checkToken == token else {
-            return .none
-        }
-        isCheckingStatus = false
-        checkingKey = nil
-        checkingDraft = nil
+            guard checkToken == token else {
+                return .none
+            }
+            isCheckingStatus = false
+            checkingKey = nil
+            checkingDraft = nil
 
-        guard currentKey() == key,
-              currentDraft() == draft,
-              store.activeAccountID == key.accountID else {
-            return .none
-        }
+            guard currentKey() == key,
+                  currentDraft() == draft,
+                  store.accountEpoch == epoch, store.activeAccountID == key.accountID else {
+                return .none
+            }
 
-        switch decision {
-        case .allow:
-            clearHeldSend()
-            return .dispatchProtectedSend
-        case let .hold(reason):
-            retainHold(store: store, key: key, draft: draft,
-                       intendedGeneration: intendedGeneration, reason: reason)
-            return .none
+            switch decision {
+            case .allow:
+                clearHeldSend()
+                return .dispatchProtectedSend
+            case let .hold(reason):
+                retainHold(store: store, key: key, draft: draft,
+                           intendedGeneration: intendedGeneration, reason: reason)
+                return .none
+            }
         }
     }
 
@@ -308,7 +289,9 @@ public final class ChatMemoryComposerSendGuard {
                                  resolution: ChatMemoryHeldSend.Resolution,
                                  currentKey: ChatMemoryRoomKey?,
                                  currentDraft: ChatMemoryDraftFingerprint) -> Action {
-        guard let retainedKey = heldKey,
+        guard let heldSend, heldSend.isCurrent,
+              store.activeAccountID == callbackKey.accountID,
+              let retainedKey = heldKey,
               let retainedDraft = heldDraft,
               retainedKey == callbackKey,
               currentKey == callbackKey,
@@ -318,28 +301,30 @@ public final class ChatMemoryComposerSendGuard {
         }
 
         switch resolution {
-        case .checked(.allow):
-            guard store.activeAccountID == callbackKey.accountID else {
-                clearHeldSend()
+        case let .checked(.allow(room)):
+            guard room.roomId == callbackKey.roomID,
+                  room.generation == heldSend.intendedGeneration,
+                  store.displayedProtectedGeneration(for: callbackKey.roomID) == room.generation,
+                  store.pendingReplay(for: callbackKey.roomID) == nil else {
+                retainHold(store: store, key: callbackKey, draft: retainedDraft,
+                           intendedGeneration: heldSend.intendedGeneration, reason: .unknown)
                 return .none
             }
             clearHeldSend()
             return .dispatchProtectedSend
 
         case let .checked(.hold(newReason)):
-            let nextGeneration: Int64
-            if case let .generationChanged(expected, _) = newReason {
-                nextGeneration = expected
-            } else if case let .generationChanged(_, confirmedActual) = heldReason {
-                nextGeneration = confirmedActual
-            } else {
-                nextGeneration = heldIntendedGeneration
-            }
             retainHold(store: store, key: callbackKey, draft: retainedDraft,
-                       intendedGeneration: nextGeneration, reason: newReason)
+                       intendedGeneration: heldSend.intendedGeneration, reason: newReason)
             return .none
 
         case .sendWithMemoryOn:
+            guard case let .dialog(dialog) = heldSend.presentation,
+                  dialog.actions.contains(.sendWithMemoryOn) else {
+                retainHold(store: store, key: callbackKey, draft: retainedDraft,
+                           intendedGeneration: heldSend.intendedGeneration, reason: .unknown)
+                return .none
+            }
             clearHeldSend()
             return .dispatchOrdinarySend
 
@@ -367,15 +352,11 @@ public final class ChatMemoryComposerSendGuard {
                                       reason: reason)
         heldKey = key
         heldDraft = draft
-        heldIntendedGeneration = intendedGeneration
-        heldReason = reason
     }
 
     private func clearHeldSend() {
         heldSend = nil
         heldKey = nil
         heldDraft = nil
-        heldIntendedGeneration = 0
-        heldReason = nil
     }
 }

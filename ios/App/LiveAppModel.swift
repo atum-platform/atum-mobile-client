@@ -398,7 +398,8 @@ final class LiveAppModel {
             }
             if accountChanged || oldValue?.installation != context?.installation {
                 betaFeatureState.endAccountScope()
-                syncChatMemoryScope(clientReplaced: oldValue?.installation != context?.installation)
+                // Only a newly bound client may serve the next account.
+                clearChatMemoryAccountScope()
             }
         }
     }
@@ -653,22 +654,20 @@ final class LiveAppModel {
 
     private func syncChatMemoryScope(clientReplaced: Bool = false) {
         guard !signOutInProgress,
-              let client = domainClient,
               let accountID = context?.runtime.ticket.session.userID,
               !accountID.isEmpty else {
             clearChatMemoryAccountScope()
             return
         }
-        if clientReplaced || chatMemoryStore.activeAccountID != accountID {
-            if chatMemoryStore.activeAccountID == accountID {
-                chatMemoryStore.clearAccountScope()
-            }
-            chatMemoryControllers.removeAll()
-            chatMemoryBridge.bind(domainClient: client)
+        if chatMemoryStore.activeAccountID != accountID {
+            clearChatMemoryAccountScope()
+            guard domainClient != nil else { return }
             chatMemoryStore.beginAccountScope(accountID)
-        } else if !chatMemoryBridge.isBound {
-            chatMemoryBridge.bind(domainClient: client)
+        } else if clientReplaced {
+            chatMemoryStore.invalidateTransport()
+            chatMemoryControllers.removeAll()
         }
+        chatMemoryBridge.bind(domainClient: domainClient)
     }
 
     private func clearChatMemoryAccountScope() {
@@ -678,7 +677,8 @@ final class LiveAppModel {
     }
 
     private func refreshChatMemoryIfBound() async {
-        guard chatMemoryStore.activeAccountID != nil, chatMemoryBridge.isBound else { return }
+        guard chatMemoryStore.activeAccountID != nil, chatMemoryBridge.isBound,
+              chatMemoryStore.needsListRefresh else { return }
         _ = await chatMemoryStore.refreshAll()
     }
 
@@ -697,13 +697,14 @@ final class LiveAppModel {
     /// app bots, company channels/conversations, Chief of Staff, and Notes rooms.
     func chatMemoryContext(roomID: String) -> ChatMemoryScreenContext? {
         guard !signOutInProgress,
-              domainClient != nil,
               let accountID = context?.runtime.ticket.session.userID,
               !accountID.isEmpty,
               chatMemoryStore.activeAccountID == accountID,
+              domainClient != nil || chatMemoryStore.requiresProtectedSendAuthorization(roomID: roomID),
               ChatMemoryContract.isCanonicalRoomID(roomID),
               admitsWorkConsent(roomID: roomID),
               let store = conversation,
+              store.ownUserID == accountID,
               store.roomID == roomID,
               store.kind == .assistant,
               store.admitsWorkConsent else {
@@ -718,7 +719,12 @@ final class LiveAppModel {
             chatMemoryControllers[key] = created
             controller = created
         }
-        return ChatMemoryScreenContext(controller: controller) { [weak self] in
+        return ChatMemoryScreenContext(controller: controller, isCurrent: { [weak self, weak store] in
+            guard let self, let store, !self.signOutInProgress, self.conversation === store,
+                  store.admitsWorkConsent, self.admitsWorkConsent(roomID: roomID),
+                  self.presentationBotDMClaim(roomID: roomID) != .claimed else { return false }
+            return controller.isBound
+        }) { [weak self] in
             self?.reauthenticateChatMemory()
         }
     }
@@ -4538,6 +4544,9 @@ final class LiveAppModel {
         guard let destination = voiceNoteDestination(for: store) else { return nil }
         if let engine = store.voiceNoteEngine { return engine }
         let accountGeneration = appAccountGeneration
+        // The same recording can return for transcription consent or retry.
+        // An intervening GET may already have moved the room back to included.
+        var protectedRecording: (url: URL, generation: Int64?)?
         let engine = VoiceNoteEngine(
             canStart: { [weak self, weak store] in
                 guard let self, let store else { return false }
@@ -4559,14 +4568,35 @@ final class LiveAppModel {
                 let room = try matrix.room(id: store.roomID)
                 let provider: VoiceNoteProvider?
                 let verifiedEncrypted: Bool
+                let memoryGate: NativeDispatchGate?
                 switch destination {
                 case .people:
+                    memoryGate = nil
                     let nonPeople = self.knownAgentAndBotUserIDs
                     try await matrix.requireVoiceNotePeopleRoom(room, knownNonPeople: nonPeople)
                     verifiedEncrypted = try await matrix.voiceNoteEncryption(room)
                     guard self.knownAgentAndBotUserIDs == nonPeople else { throw VoiceNoteMatrixError.unavailable }
                     provider = nil
                 case let .assistant(userID):
+                    let memory = self.chatMemoryStore
+                    let epoch = memory.accountEpoch
+                    let key = ChatMemoryRoomKey(accountID: store.ownUserID, roomID: store.roomID)
+                    guard self.context?.runtime.ticket.session.userID == key.accountID else {
+                        throw VoiceNoteMatrixError.unavailable
+                    }
+                    if protectedRecording?.url != draft.preview.url { protectedRecording = nil }
+                    if memory.requiresProtectedSendAuthorization(roomID: key.roomID) {
+                        if protectedRecording?.generation == nil {
+                            let generation = memory.isComposerHeld(roomID: key.roomID)
+                                || memory.pendingReplay(for: key.roomID) != nil
+                                ? nil : memory.roomSnapshot(for: key.roomID)?.generation
+                            protectedRecording = (draft.preview.url, generation)
+                        }
+                    }
+                    guard !memory.isComposerHeld(roomID: key.roomID),
+                          memory.pendingReplay(for: key.roomID) == nil else {
+                        throw VoiceNoteMatrixError.unavailable
+                    }
                     let consent = try await Self.assistantVoiceNoteConsent(admitsDispatch: {
                         await self.aiConsentAdmitsDispatch(roomID: store.roomID, context: store.aiConsentContext)
                     }, isCurrent: {
@@ -4581,28 +4611,24 @@ final class LiveAppModel {
                     case let .allowed(value): provider = value
                     }
                     verifiedEncrypted = try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: userID)
-                    if let accountID = self.context?.runtime.ticket.session.userID,
-                       self.chatMemoryStore.activeAccountID == accountID,
-                       (self.chatMemoryStore.isComposerHeld(roomID: store.roomID)
-                        || self.chatMemoryStore.requiresProtectedSendAuthorization(roomID: store.roomID)) {
-                        guard !self.chatMemoryStore.isComposerHeld(roomID: store.roomID),
-                              self.chatMemoryStore.pendingReplay(for: store.roomID)?.excluded != true,
-                              let intended = self.chatMemoryStore.displayedProtectedGeneration(for: store.roomID)
-                                ?? (self.chatMemoryStore.roomSnapshot(for: store.roomID)?.state == .excluded
-                                    ? self.chatMemoryStore.roomSnapshot(for: store.roomID)?.generation : nil),
-                              intended >= 1 else {
+                    guard isCurrent(), memory.accountEpoch == epoch else { throw VoiceNoteMatrixError.unavailable }
+                    if let recording = protectedRecording {
+                        guard memory.activeAccountID == key.accountID, let intended = recording.generation,
+                              case .allow = await memory.authorizeProtectedSend(
+                                  roomID: key.roomID, intendedGeneration: intended) else {
                             throw VoiceNoteMatrixError.unavailable
                         }
-                        let decision = await self.chatMemoryStore.authorizeProtectedSend(
-                            roomID: store.roomID, intendedGeneration: intended)
-                        guard case .allow = decision else {
-                            throw VoiceNoteMatrixError.unavailable
-                        }
+                        memoryGate = memory.releaseStillCurrent(for: key)
+                    } else {
+                        memoryGate = store.allowsOrdinarySend
                     }
                 }
-                guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
+                guard isCurrent(), memoryGate?() != false else { throw VoiceNoteMatrixError.unavailable }
                 try await store.sendVoiceNote(note, provider: provider, verifiedEncrypted: verifiedEncrypted,
-                                              room: room, matrix: matrix, isCurrent: isCurrent)
+                                              room: room, matrix: matrix) {
+                    isCurrent() && memoryGate?() != false
+                }
+                protectedRecording = nil
                 return .sent
             }
         )
@@ -12727,6 +12753,12 @@ final class LiveAppModel {
 
     /// Wires a chat store into the dispatch fence and the held-send retry.
     func registerAIConsentFence(_ store: LiveConversationStore, roomID: String) {
+        store.allowsOrdinarySend = { [weak self, weak store] in
+            guard let self, let store, !self.signOutInProgress else { return false }
+            guard store.admitsWorkConsent else { return true }
+            return self.context?.runtime.ticket.session.userID == store.ownUserID
+                && !self.chatMemoryStore.requiresProtectedSendAuthorization(roomID: roomID)
+        }
         store.aiConsentDispatch = { [weak self] context in
             await self?.aiConsentDispatch(roomID: roomID, context: context) ?? .restore
         }

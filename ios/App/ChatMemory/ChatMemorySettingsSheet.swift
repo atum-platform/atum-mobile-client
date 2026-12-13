@@ -18,6 +18,7 @@ import SwiftUI
 @Observable
 final class ChatMemoryRoomController {
     let store: ChatMemoryStore
+    private let epoch: UInt64
     let accountID: String
     let roomID: String
     var key: ChatMemoryRoomKey { ChatMemoryRoomKey(accountID: accountID, roomID: roomID) }
@@ -26,13 +27,15 @@ final class ChatMemoryRoomController {
 
     init(store: ChatMemoryStore, accountID: String, roomID: String) {
         self.store = store
+        self.epoch = store.accountEpoch
         self.accountID = accountID
         self.roomID = roomID
     }
 
     /// The store still serves this account and the id is a canonical room id.
     var isBound: Bool {
-        store.activeAccountID == accountID && ChatMemoryContract.isCanonicalRoomID(roomID)
+        store.accountEpoch == epoch && store.activeAccountID == accountID
+            && ChatMemoryContract.isCanonicalRoomID(roomID)
     }
 
     var input: ChatMemoryPresentation.Input {

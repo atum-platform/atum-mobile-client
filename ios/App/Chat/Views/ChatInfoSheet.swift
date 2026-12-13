@@ -267,6 +267,7 @@ struct ChatInfoActions {
 @MainActor
 struct ChatMemoryScreenContext {
     let controller: ChatMemoryRoomController
+    let isCurrent: @MainActor () -> Bool
     let signInAgain: @MainActor () -> Void
 }
 
@@ -1182,7 +1183,8 @@ struct ChatInfoHome: View {
     }
 
     private var showsAssistantChatMemory: Bool {
-        guard info.company == nil, let memory = actions.chatMemory, memory.controller.isBound else {
+        guard info.company == nil, info.kind == .assistant, let memory = actions.chatMemory,
+              memory.controller.roomID == info.roomID, memory.isCurrent(), memory.controller.isBound else {
             return false
         }
         return ChatMemoryShellPolicy.presentsControls(for: memory.controller.input)

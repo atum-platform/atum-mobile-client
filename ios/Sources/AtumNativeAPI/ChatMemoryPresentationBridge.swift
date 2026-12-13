@@ -194,25 +194,30 @@ public final class ChatMemoryHeldSend {
     }
 
     private let store: ChatMemoryStore
+    private let epoch: UInt64
     public let key: ChatMemoryRoomKey
-    private let intendedGeneration: Int64
+    private(set) var intendedGeneration: Int64
+    private let replay: ChatMemoryPendingToggle?
     private let reason: ChatMemorySendHoldReason
     private var consumed = false
 
     public init(store: ChatMemoryStore, key: ChatMemoryRoomKey, intendedGeneration: Int64,
                 reason: ChatMemorySendHoldReason) {
         self.store = store
+        self.epoch = store.accountEpoch
         self.key = key
         self.intendedGeneration = intendedGeneration
+        self.replay = store.pendingReplay(for: key.roomID)
         self.reason = reason
     }
 
     public var presentation: ChatMemoryPresentation.HoldPresentation {
-        guard store.activeAccountID == key.accountID else { return ChatMemoryPresentation.hold(.accountChanged) }
+        guard isCurrent else { return ChatMemoryPresentation.hold(.accountChanged) }
         guard ChatMemoryContract.isCanonicalRoomID(key.roomID) else { return ChatMemoryPresentation.hold(.invalidRoomID) }
         if let toggle = store.inFlightToggle(for: key.roomID) {
             return ChatMemoryPresentation.hold(.toggleInFlight(turningOn: toggle.excluded))
         }
+        if store.pendingReplay(for: key.roomID) != nil { return ChatMemoryPresentation.hold(.unknown) }
         // A later observation may invalidate a dialog while it is visible.
         // It can only remove choices, never authorize a protected release.
         let state = store.displayState(for: key.roomID)
@@ -234,22 +239,37 @@ public final class ChatMemoryHeldSend {
         return ChatMemoryPresentation.hold(.init(reason, turningOn: nil))
     }
 
+    var isCurrent: Bool { store.accountEpoch == epoch && store.activeAccountID == key.accountID }
+
     public func resolve(_ action: ChatMemoryPresentation.HoldAction) async -> Resolution? {
         guard !consumed else { return nil }
         consumed = true
-        guard store.activeAccountID == key.accountID else { return .checked(.hold(.accountChanged)) }
+        guard isCurrent else { return .checked(.hold(.accountChanged)) }
         guard case let .dialog(dialog) = presentation, dialog.actions.contains(action) else {
             return .checked(.hold(.unknown))
         }
-        let generation: Int64
         switch action {
-        case let .confirmSendPaused(current): generation = current
-        case .retryCheck: generation = intendedGeneration
+        case let .confirmSendPaused(current): intendedGeneration = current
+        case .retryCheck:
+            if let replay, store.pendingReplay(for: key.roomID) == replay {
+                let result = await store.replayPendingToggle(roomID: key.roomID)
+                guard isCurrent else { return .checked(.hold(.accountChanged)) }
+                guard case let .applied(room) = result else { return .checked(.hold(.unknown)) }
+                if replay.excluded, intendedGeneration == 0 { intendedGeneration = room.generation }
+            }
+            // If another refresh already resolved the replay, a snapshot
+            // cannot prove which generation our PUT produced. Ask explicitly.
+            if intendedGeneration == 0 {
+                if let current = store.displayedProtectedGeneration(for: key.roomID) {
+                    return .checked(.hold(.generationChanged(expected: 0, actual: current)))
+                }
+                return .checked(.hold(store.displayState(for: key.roomID) == .off ? .included : .unknown))
+            }
         case .sendWithMemoryOn: return .sendWithMemoryOn
         case .pauseAgain: return .pauseAgain
         case .signInAgain: return .signInAgain
         case .cancel: return .cancel
         }
-        return .checked(await store.authorizeProtectedSend(roomID: key.roomID, intendedGeneration: generation))
+        return .checked(await store.authorizeProtectedSend(roomID: key.roomID, intendedGeneration: intendedGeneration))
     }
 }

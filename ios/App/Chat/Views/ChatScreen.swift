@@ -481,10 +481,9 @@ struct ChatScreen: View {
                     appBotPresenter.pageRequest = nil
                     chatMemorySheetPresented = false
                     chatMemoryConfirmation = nil
-                    chatMemorySendGuard.reset()
                 }
             }
-            .onChange(of: eligibleChatMemory?.controller.key) { _, _ in
+            .onChange(of: eligibleChatMemory.map { ObjectIdentifier($0.controller) }) { _, _ in
                 chatMemorySheetPresented = false
                 chatMemoryConfirmation = nil
                 chatMemorySendGuard.reset()
@@ -784,8 +783,9 @@ struct ChatScreen: View {
                             turnStopActions: turnStop,
                             placeholder: thread?.composerPlaceholder,
                             voiceNotes: thread == nil ? voiceNotes : nil,
-                            interceptSend: memory.map { active in
-                                { interceptChatMemorySend(memory: active) }
+                            interceptSend: {
+                                guard let memory else { return false }
+                                return interceptChatMemorySend(memory: memory)
                             })
     }
 
@@ -942,7 +942,6 @@ struct ChatScreen: View {
         agentScreenPresented = false
         chatMemorySheetPresented = false
         chatMemoryConfirmation = nil
-        chatMemorySendGuard.reset()
         links.presented = nil
         links.showsHeld = false
         presenter.selectText = nil
@@ -958,7 +957,7 @@ struct ChatScreen: View {
 
     /// Personal assistant rooms only, bound strictly to `(accountID, canonicalRoomID)`.
     private var eligibleChatMemory: ChatMemoryScreenContext? {
-        guard let chatMemory,
+        guard let chatMemory, !store.isClosed, chatMemory.isCurrent(),
               ChatMemoryShellPolicy.isPersonalAssistantRoom(
                   kind: store.kind,
                   admitsWorkConsent: store.admitsWorkConsent,
@@ -1015,6 +1014,7 @@ struct ChatScreen: View {
     /// untouched with zero extra network calls.
     private func interceptChatMemorySend(memory: ChatMemoryScreenContext) -> Bool {
         let controller = memory.controller
+        guard eligibleChatMemory?.controller === controller else { return true }
         guard chatMemorySendGuard.shouldInterceptSend(store: controller.store, key: controller.key) else {
             return false
         }
@@ -1023,21 +1023,22 @@ struct ChatScreen: View {
         let conversationStore = store
         let sendGuard = chatMemorySendGuard
         let haptics = haptics
+        let check = sendGuard.prepareProtectedSend(
+            store: controller.store,
+            key: key,
+            draft: capturedDraft,
+            currentKey: { [weak controller] in
+                guard let controller, controller.isBound, memory.isCurrent(), !conversationStore.isClosed,
+                      conversationStore.ownUserID == controller.accountID,
+                      conversationStore.roomID == controller.roomID else {
+                    return nil
+                }
+                return controller.key
+            },
+            currentDraft: { Self.draftFingerprint(for: conversationStore) }
+        )
         Task { @MainActor in
-            let action = await sendGuard.evaluateProtectedSend(
-                store: controller.store,
-                key: key,
-                draft: capturedDraft,
-                currentKey: { [weak controller] in
-                    guard let controller, controller.isBound,
-                          conversationStore.ownUserID == controller.accountID,
-                          conversationStore.roomID == controller.roomID else {
-                        return nil
-                    }
-                    return controller.key
-                },
-                currentDraft: { Self.draftFingerprint(for: conversationStore) }
-            )
+            let action = await check()
             applyChatMemorySendAction(action, memory: memory, haptics: haptics)
         }
         return true
@@ -1063,7 +1064,8 @@ struct ChatScreen: View {
                                            haptics: ChatHaptics) {
         switch action {
         case .dispatchProtectedSend, .dispatchOrdinarySend:
-            store.send()
+            guard eligibleChatMemory?.controller === memory.controller else { return }
+            store.send(memoryGate: memory.controller.store.releaseStillCurrent(for: memory.controller.key))
             haptics.sent()
         case .openPauseConfirmation:
             beginChatMemoryConfirmation(excluded: true, memory: memory)
@@ -1092,10 +1094,8 @@ struct ChatScreen: View {
     }
 }
 
-/// REQ-AGENT-INCOGNITO-01: hosts the memory status sheet and turn-on/off
-/// confirmation sheets (strictly via `.atumSheet`) and loads a newly opened
-/// personal assistant room's status only when the server has advertised
-/// `atum.chat-memory/1`.
+/// The account list is the capability discovery surface. An absent room
+/// must not trigger a second, speculative GET when the chat opens.
 private struct ChatMemoryScreenHost: ViewModifier {
     let design: LiveDesign
     let memory: ChatMemoryScreenContext?
@@ -1109,15 +1109,6 @@ private struct ChatMemoryScreenHost: ViewModifier {
                                          controller: memory.controller, signInAgain: memory.signInAgain)
                 .atumSheet(item: $confirmation) { item in
                     ChatMemoryConfirmSheet(design: design, confirmation: item, controller: memory.controller)
-                }
-                .task(id: memory.controller.key) {
-                    let controller = memory.controller
-                    guard controller.isBound,
-                          controller.store.lastListRevision != nil,
-                          controller.store.roomSnapshot(for: controller.roomID) == nil else {
-                        return
-                    }
-                    await controller.refresh()
                 }
         } else {
             content
@@ -1145,7 +1136,10 @@ private struct ChatMemoryComposerBannerHost: View {
             if let notice {
                 ChatMemoryComposerStatusBanner(design: design, notice: notice)
             } else if let heldSend {
-                ChatMemoryComposerStatusBanner(design: design, heldSend: heldSend, act: onResolution)
+                ChatMemoryComposerStatusBanner(design: design, heldSend: heldSend) { key, resolution in
+                    guard sendGuard.heldSend === heldSend else { return }
+                    onResolution(key, resolution)
+                }
             }
         }
         .onChange(of: activeDraft) { _, current in

@@ -98,7 +98,7 @@ public final class ChatMemoryStore {
 
     @ObservationIgnored private let client: any ChatMemoryClientProtocol
     @ObservationIgnored private let requestIDGenerator: @MainActor () -> String
-    @ObservationIgnored private var accountEpoch: UInt64 = 0
+    public private(set) var accountEpoch: UInt64 = 0
     @ObservationIgnored private var sequenceCounter: UInt64 = 0
 
     public init(client: any ChatMemoryClientProtocol,
@@ -133,6 +133,19 @@ public final class ChatMemoryStore {
         activeAccountID = nil
     }
 
+    /// The same account lost or replaced its transport. Retire all callbacks
+    /// without forgetting a pause or a PUT whose reply we can no longer use.
+    public func invalidateTransport() {
+        accountEpoch &+= 1
+        lastListRevision = nil
+        for (key, var entry) in entries {
+            entry.unresolvedReplay = entry.inFlightToggle ?? entry.unresolvedReplay
+            entry.inFlightToggle = nil
+            entry.displayOverride = .unknown
+            entries[key] = entry
+        }
+    }
+
     // MARK: - Display Projections (Display Only — NEVER Send Authority)
 
     /// Exact §9.2 display state for a canonical room ID under the active account.
@@ -143,6 +156,7 @@ public final class ChatMemoryStore {
         if let inFlight = entry.inFlightToggle {
             return inFlight.excluded ? .turningOn : .turningOff
         }
+        if entry.unresolvedReplay != nil { return .unknown }
         if let override = entry.displayOverride {
             return override
         }
@@ -156,6 +170,7 @@ public final class ChatMemoryStore {
         guard let key = activeRoomKey(for: roomID),
               let entry = entries[key],
               entry.inFlightToggle == nil,
+              entry.unresolvedReplay == nil,
               entry.displayOverride == nil,
               let room = entry.room else {
             return false
@@ -193,8 +208,8 @@ public final class ChatMemoryStore {
     /// while the room remains excluded or an ON outcome is still unknown.
     public func requiresProtectedSendAuthorization(roomID: String) -> Bool {
         guard let key = activeRoomKey(for: roomID), let entry = entries[key] else { return false }
-        return entry.room?.state == .excluded || entry.inFlightToggle?.excluded == true
-            || entry.unresolvedReplay?.excluded == true
+        return entry.room?.state == .excluded || entry.inFlightToggle != nil
+            || entry.unresolvedReplay != nil
     }
 
     /// Generation shown by the display cache when the room currently displays the protected badge.
@@ -206,7 +221,30 @@ public final class ChatMemoryStore {
         return room.generation
     }
 
+    /// A veto after consent, upload or another queued send suspends dispatch.
+    /// Only capture this after a fresh allow or an explicit ordinary release.
+    public func releaseStillCurrent(for key: ChatMemoryRoomKey) -> NativeDispatchGate {
+        let epoch = accountEpoch
+        let room = roomSnapshot(for: key.roomID)
+        let state = displayState(for: key.roomID)
+        return { [weak self] in
+            guard let self, self.isAccountEpochCurrent(accountID: key.accountID, epoch: epoch),
+                  !self.isComposerHeld(roomID: key.roomID),
+                  self.pendingReplay(for: key.roomID) == nil else { return false }
+            return self.displayState(for: key.roomID) == state && self.roomSnapshot(for: key.roomID) == room
+        }
+    }
+
     // MARK: - Display Cache Refreshes
+
+    /// The list is the discovery response. An empty/unenforced list does not
+    /// warrant more background requests for this binding.
+    public var needsListRefresh: Bool {
+        lastListRevision == nil || entries.values.contains {
+            $0.room?.capability.enforced == true || $0.room?.state == .excluded
+                || $0.inFlightToggle != nil || $0.unresolvedReplay != nil
+        }
+    }
 
     @discardableResult
     public func refreshAll() async -> Result<ChatMemoryListResponse, ChatMemoryFailure> {
@@ -405,6 +443,7 @@ public final class ChatMemoryStore {
         guard !isComposerHeld(roomID: roomID) else {
             return .hold(.toggleInFlight)
         }
+        guard pendingReplay(for: roomID) == nil else { return .hold(.unknown) }
 
         let capturedEpoch = accountEpoch
         let seq = nextSequence()
@@ -445,6 +484,7 @@ public final class ChatMemoryStore {
         guard !isComposerHeld(roomID: roomID) else {
             return .hold(.toggleInFlight)
         }
+        guard pendingReplay(for: roomID) == nil else { return .hold(.unknown) }
 
         // Fail closed if the store already observed a strictly newer server generation.
         if let previouslyKnownGeneration = previous?.room?.generation, freshRoom.generation < previouslyKnownGeneration {

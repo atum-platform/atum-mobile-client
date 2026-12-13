@@ -101,3 +101,31 @@ and actual message dispatch remain assembly work.
   `tests/test_scroll_edge_seam.py` and `tests/test_app_review_hygiene.py` all
   passed. The last two ran through `python3 -m unittest`, because this host
   has no `pytest`.
+
+## C2c shell review and dispatch
+
+The shell now reserves a protected check on the main actor at the Send tap.
+The account epoch, room, intended generation, text, reply or edit target and
+staged attachment IDs must still match when the check returns. The banner
+accepts a callback only from its retained decision. A retry uses the generation
+the owner confirmed. If a PUT reply was lost, Retry can replay that request
+and must still obtain a fresh single-room GET before releasing the message.
+
+The native conversation store carries a veto through its existing send queue
+and consent checks. A protected item that would lose its authorization in the
+ordinary offline queue stays in the composer or is restored. Voice notes keep
+the original pause intent by recording URL through transcription consent and
+retry. The existing Matrix currentness callback checks it again after upload.
+A transport replacement retires old controllers and callbacks while preserving
+the same account's unresolved PUT and protection requirement. Account or
+installation changes clear the scope.
+
+The protocol's list response is the only capability discovery source in this
+client. An empty or unenforced list stops background polling for the binding.
+Opening an unadvertised room and sending ordinary messages add no requests.
+The four view sources belong only to the app target. The copy table is unchanged.
+
+Local verification covers the chat-memory package tests, project and seam
+checks, design lint, Swift parsing and a focused Swift 6 simulator type check
+using the package modules and stand-ins for unrelated host dependencies. Full
+app compilation and on-device send checks remain integration work.
