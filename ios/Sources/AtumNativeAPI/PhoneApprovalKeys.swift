@@ -184,6 +184,9 @@ public final class SecureEnclavePhoneKeyStore: AsyncCancellablePhoneApprovalKeyS
             }
             throw PhoneApprovalFailure.authenticationFailed
         }
+        if cancellation?.isCancelled == true {
+            throw PhoneApprovalFailure.cancelled
+        }
         return try P256.Signing.ECDSASignature(derRepresentation: signature).rawRepresentation
     }
     public func signAsync(

@@ -127,11 +127,13 @@ public enum MobileWorkQuestionOutcome: Equatable, Sendable {
     case resolvedElsewhere
     case actionOutcomeUnknown
     case actionRejected(MobileWorkClientFailure)
+    case expired
+    case cancelled
 
     public var allowsRetry: Bool {
         switch self {
         case .submitting, .actionOutcomeUnknown, .recordedPending, .delivered,
-             .resolvedThisPhone, .resolvedElsewhere:
+             .resolvedThisPhone, .resolvedElsewhere, .expired, .cancelled:
             return false
         case .idle, .deliveryFailed, .deliveryUnknown, .actionRejected:
             return true
@@ -149,7 +151,7 @@ public enum MobileWorkQuestionOutcome: Equatable, Sendable {
         case .resolvedThisPhone: return 4
         case .deliveryFailed, .deliveryUnknown: return 5
         case .actionOutcomeUnknown: return 6
-        case .delivered, .resolvedElsewhere: return 7
+        case .delivered, .resolvedElsewhere, .expired, .cancelled: return 7
         }
     }
 
@@ -259,6 +261,11 @@ private enum MobileWorkHostWideRefusal {
 private enum ActionDispatchPhase {
     case beforeMutationDispatch
     case mutationDispatched
+}
+
+@MainActor
+private final class MainActorPhaseBox {
+    var phase: ActionDispatchPhase = .beforeMutationDispatch
 }
 
 /// Account-scoped `@MainActor @Observable` store for RD-7 Mobile Work v1.
@@ -1211,7 +1218,13 @@ public final class MobileWorkStore {
         activeOutcomesHostID = hostID
         // Starting a fresh (or explicitly retried) approval transitions to `.confirming`.
         approvalOutcomes[requestItem.id] = .confirming
-        var phase: ActionDispatchPhase = .beforeMutationDispatch
+        let phaseBox = MainActorPhaseBox()
+        let mutationGate = makeHostGate(fence) { [weak self] in
+            guard let self else { return false }
+            guard self.inFlightApprovalTokens[requestItem.id] == token, !Task.isCancelled else { return false }
+            phaseBox.phase = .mutationDispatched
+            return true
+        }
 
         do {
             let initialSession = try await assertionSession(hostID: hostID, purpose: .decide, fence: fence)
@@ -1297,10 +1310,8 @@ public final class MobileWorkStore {
                 )
             }
 
-            guard isFenceValid(fence),
-                  inFlightApprovalTokens[requestItem.id] == token,
-                  !promptCancel.isCancelled else { return }
-            if Task.isCancelled {
+            guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
+            if promptCancel.isCancelled || Task.isCancelled {
                 restorePreDispatchApprovalOutcome()
                 return
             }
@@ -1339,11 +1350,10 @@ public final class MobileWorkStore {
                 restorePreDispatchApprovalOutcome()
                 return
             }
-            phase = .mutationDispatched
             let response = try await door.submitDecision(
                 endpoint: submitSession.endpoint, assertion: submitSession.assertion,
                 threadID: threadID, requestID: requestItem.id,
-                request: signedRequest, dispatchGate: gate
+                request: signedRequest, dispatchGate: mutationGate
             )
             guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
             switch response {
@@ -1358,7 +1368,7 @@ public final class MobileWorkStore {
         } catch let failure as MobileWorkClientFailure {
             guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
             if failure == .cancelled {
-                if phase == .beforeMutationDispatch {
+                if phaseBox.phase == .beforeMutationDispatch {
                     restorePreDispatchApprovalOutcome()
                 } else {
                     await reconcileApprovalAfterUncertainCancel(
@@ -1391,7 +1401,7 @@ public final class MobileWorkStore {
         } catch {
             guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
             if isCancellationOrBlocked(error) {
-                if phase == .beforeMutationDispatch || error is NativeDispatchBlocked {
+                if phaseBox.phase == .beforeMutationDispatch || error is NativeDispatchBlocked {
                     restorePreDispatchApprovalOutcome()
                 } else {
                     await reconcileApprovalAfterUncertainCancel(
@@ -1450,10 +1460,6 @@ public final class MobileWorkStore {
         beginHostOperation(hostID)
         defer { endHostOperation(hostID) }
         let fence = captureFence(hostID: hostID)
-        let gate = makeHostGate(fence) { [weak self] in
-            guard let self else { return false }
-            return self.inFlightQuestionTokens[requestItem.id] == token
-        }
         let previousOutcome = questionOutcomes[requestItem.id]
         inFlightQuestionTokens[requestItem.id] = token
         defer {
@@ -1475,7 +1481,13 @@ public final class MobileWorkStore {
 
         activeOutcomesHostID = hostID
         questionOutcomes[requestItem.id] = .submitting
-        var phase: ActionDispatchPhase = .beforeMutationDispatch
+        let phaseBox = MainActorPhaseBox()
+        let mutationGate = makeHostGate(fence) { [weak self] in
+            guard let self else { return false }
+            guard self.inFlightQuestionTokens[requestItem.id] == token, !Task.isCancelled else { return false }
+            phaseBox.phase = .mutationDispatched
+            return true
+        }
         do {
             let session = try await assertionSession(hostID: hostID, purpose: .reply, fence: fence)
             guard isFenceValid(fence), inFlightQuestionTokens[requestItem.id] == token else { return }
@@ -1497,11 +1509,10 @@ public final class MobileWorkStore {
                 restorePreDispatchQuestionOutcome()
                 return
             }
-            phase = .mutationDispatched
             let response = try await door.submitAnswer(
                 endpoint: session.endpoint, assertion: session.assertion,
                 threadID: threadID, requestID: requestItem.id,
-                wireBody: signed.wireBody, dispatchGate: gate
+                wireBody: signed.wireBody, dispatchGate: mutationGate
             )
             guard isFenceValid(fence), inFlightQuestionTokens[requestItem.id] == token else { return }
             switch response {
@@ -1513,7 +1524,7 @@ public final class MobileWorkStore {
         } catch let failure as MobileWorkClientFailure {
             guard isFenceValid(fence), inFlightQuestionTokens[requestItem.id] == token else { return }
             if failure == .cancelled {
-                if phase == .beforeMutationDispatch {
+                if phaseBox.phase == .beforeMutationDispatch {
                     restorePreDispatchQuestionOutcome()
                 } else {
                     await reconcileQuestionAfterUncertainCancel(
@@ -1543,7 +1554,7 @@ public final class MobileWorkStore {
         } catch {
             guard isFenceValid(fence), inFlightQuestionTokens[requestItem.id] == token else { return }
             if isCancellationOrBlocked(error) {
-                if phase == .beforeMutationDispatch || error is NativeDispatchBlocked {
+                if phaseBox.phase == .beforeMutationDispatch || error is NativeDispatchBlocked {
                     restorePreDispatchQuestionOutcome()
                 } else {
                     await reconcileQuestionAfterUncertainCancel(
@@ -1581,10 +1592,14 @@ public final class MobileWorkStore {
         beginHostOperation(hostID)
         defer { endHostOperation(hostID) }
         let fence = captureFence(hostID: hostID)
-        let gate = makeHostGate(fence)
+        let phaseBox = MainActorPhaseBox()
+        let mutationGate = makeHostGate(fence) {
+            guard !Task.isCancelled else { return false }
+            phaseBox.phase = .mutationDispatched
+            return true
+        }
         activeOutcomesHostID = hostID
         replyOutcome = .sending
-        var phase: ActionDispatchPhase = .beforeMutationDispatch
         do {
             let msgID = try messageID ?? NativeID(UUID().uuidString.lowercased())
             let session = try await assertionSession(hostID: hostID, purpose: .reply, fence: fence)
@@ -1606,10 +1621,9 @@ public final class MobileWorkStore {
                 if case .sending = replyOutcome { replyOutcome = .idle }
                 return
             }
-            phase = .mutationDispatched
             let response = try await door.sendReply(
                 endpoint: session.endpoint, assertion: session.assertion,
-                threadID: threadID, request: request, dispatchGate: gate
+                threadID: threadID, request: request, dispatchGate: mutationGate
             )
             guard isFenceValid(fence) else { return }
             switch response {
@@ -1624,7 +1638,7 @@ public final class MobileWorkStore {
             guard isFenceValid(fence) else { return }
             if failure == .cancelled {
                 if case .sending = replyOutcome {
-                    replyOutcome = (phase == .beforeMutationDispatch) ? .idle : .actionOutcomeUnknown
+                    replyOutcome = (phaseBox.phase == .beforeMutationDispatch) ? .idle : .actionOutcomeUnknown
                 }
                 return
             }
@@ -1641,7 +1655,7 @@ public final class MobileWorkStore {
             guard isFenceValid(fence) else { return }
             if isCancellationOrBlocked(error) {
                 if case .sending = replyOutcome {
-                    replyOutcome = (phase == .beforeMutationDispatch || error is NativeDispatchBlocked)
+                    replyOutcome = (phaseBox.phase == .beforeMutationDispatch || error is NativeDispatchBlocked)
                         ? .idle
                         : .actionOutcomeUnknown
                 }
@@ -1867,7 +1881,8 @@ public final class MobileWorkStore {
                 }
             } catch {
                 guard self.isFenceValid(fence), self.inFlightApprovalTokens[requestID] == token else { return }
-                if let refusal = self.hostWideRefusal(for: error, isReadOperation: false) {
+                if !self.isTransportFailure(error),
+                   let refusal = self.hostWideRefusal(for: error, isReadOperation: true) {
                     self.applyHostWideRefusal(refusal, hostID: hostID)
                     return
                 }
@@ -1935,7 +1950,8 @@ public final class MobileWorkStore {
                 }
             } catch {
                 guard self.isFenceValid(fence), self.inFlightQuestionTokens[requestID] == token else { return }
-                if let refusal = self.hostWideRefusal(for: error, isReadOperation: false) {
+                if !self.isTransportFailure(error),
+                   let refusal = self.hostWideRefusal(for: error, isReadOperation: true) {
                     self.applyHostWideRefusal(refusal, hostID: hostID)
                     return
                 }
@@ -2137,22 +2153,30 @@ public final class MobileWorkStore {
                     mergeApprovalOutcome(incoming, for: req.id)
                 }
             case .question:
-                guard req.status == .resolved else { continue }
                 let incoming: MobileWorkQuestionOutcome?
-                if req.resolver == .elsewhere {
-                    incoming = .resolvedElsewhere
-                } else if let delivery = req.delivery {
-                    switch delivery {
-                    case .delivered: incoming = .delivered
-                    case .failed: incoming = .deliveryFailed
-                    case .unknown: incoming = .deliveryUnknown
-                    case .pending:
-                        incoming = req.resolver == .thisPhone ? .resolvedThisPhone : nil
-                    }
-                } else if req.resolver == .thisPhone {
-                    incoming = .resolvedThisPhone
-                } else {
+                switch req.status {
+                case .pending:
                     incoming = nil
+                case .expired:
+                    incoming = .expired
+                case .cancelled:
+                    incoming = .cancelled
+                case .resolved:
+                    if req.resolver == .elsewhere {
+                        incoming = .resolvedElsewhere
+                    } else if let delivery = req.delivery {
+                        switch delivery {
+                        case .delivered: incoming = .delivered
+                        case .failed: incoming = .deliveryFailed
+                        case .unknown: incoming = .deliveryUnknown
+                        case .pending:
+                            incoming = req.resolver == .thisPhone ? .resolvedThisPhone : nil
+                        }
+                    } else if req.resolver == .thisPhone {
+                        incoming = .resolvedThisPhone
+                    } else {
+                        incoming = nil
+                    }
                 }
                 if let incoming {
                     activeOutcomesHostID = hostID

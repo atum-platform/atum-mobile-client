@@ -227,10 +227,13 @@ private final class ScriptedWorkDoor: MobileWorkDoorAPI, @unchecked Sendable {
         return try eventsQueue.removeFirst().get()
     }
 
+    var preDispatchCancelReply = false
+
     @MainActor func sendReply(
         endpoint: String, assertion: String, threadID: String, request: MobileWorkReplyRequest,
         dispatchGate: NativeDispatchGate
     ) async throws -> MobileWorkReplyResponse {
+        if preDispatchCancelReply { throw MobileWorkClientFailure.cancelled }
         guard dispatchGate() else { throw NativeDispatchBlocked() }
         recordedReplies.append(request)
         if let replyHandler { return try await replyHandler(request, dispatchGate) }
@@ -1912,6 +1915,132 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         XCTAssertFalse(store.isKeyWipePending(for: ownerID.rawValue))
     }
 
+    // MARK: - Sol R3 P1 Regression Tests
+
+    func testTaskCancellationRacingSuccessfulPromptRestoresRetryableOutcome() async throws {
+        let platform = ScriptedWorkPlatform()
+        let door = ScriptedWorkDoor()
+        let promptKeys = SuspendingPromptKeyStore()
+        platform.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+
+        let store = MobileWorkStore(wallNow: { Date(timeIntervalSince1970: 1_797_140_020) })
+        store.rebind(accountID: "acct-1", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: door, keys: promptKeys)
+        await store.refreshHosts()
+
+        let approvalItem = makeApprovalItem(id: "req_prompt_race_cancel")
+        door.challengeResult = .success(MobileWorkChallengeResponse(
+            challenge: String(repeating: "r", count: 43),
+            evidenceSha256: approvalItem.evidence!.sha256,
+            expiresAt: 1_797_140_140
+        ))
+        door.decisionResult = .success(.recorded(decision: .allowOnce, at: "2026-12-13T08:00:25Z", delivery: .pending))
+
+        let approvalTask = Task {
+            await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: approvalItem,
+                                       decision: .allowOnce, userPresenceReason: "Confirm")
+        }
+        await promptKeys.waitForPromptStart()
+        XCTAssertEqual(store.approvalOutcomes["req_prompt_race_cancel"], .confirming)
+
+        // Cancel the task while fence stays valid, and race a successful signature return!
+        approvalTask.cancel()
+        for _ in 0..<20 where !promptKeys.cancellationCallbackFired { await Task.yield() }
+        promptKeys.resumePromptWithValidSignature()
+        await approvalTask.value
+
+        XCTAssertEqual(door.decisionCalls, 0)
+        XCTAssertNil(store.approvalOutcomes["req_prompt_race_cancel"],
+                     "Cancelled prompt racing valid bytes must restore retryable outcome, never stick in .confirming")
+    }
+
+    func testPreTransportCancelledReplyAndReconciliationPurposeDeniedAndQuestionTerminalStatuses() async throws {
+        let platform = ScriptedWorkPlatform()
+        let door = ScriptedWorkDoor()
+        let keys = SoftwareWorkKeyStore()
+        platform.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+
+        let store = MobileWorkStore(wallNow: { Date(timeIntervalSince1970: 1_797_140_020) })
+        store.rebind(accountID: "acct-1", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: door, keys: keys)
+        await store.refreshHosts()
+
+        // 1. Pre-transport `.cancelled` before dispatchGate runs -> definitely unsent reply restores `.idle` (NOT `.actionOutcomeUnknown`)!
+        door.preDispatchCancelReply = true
+        await store.sendReply(hostID: hostID, threadID: "thr_1", text: "Unsent reply")
+        XCTAssertEqual(store.replyOutcome, .idle)
+        door.preDispatchCancelReply = false
+
+        // 2. Question reconciliation maps authoritative `.expired` and `.cancelled` directly (NOT `.actionOutcomeUnknown`)!
+        for (reqID, terminalStatus, expectedOutcome) in [
+            ("req_q_exp", MobileWorkRequestStatus.expired, MobileWorkQuestionOutcome.expired),
+            ("req_q_can", MobileWorkRequestStatus.cancelled, MobileWorkQuestionOutcome.cancelled),
+        ] {
+            let qItem = makeQuestionItem(id: reqID)
+            let terminalItem = MobileWorkRequestItem(
+                id: reqID, at: "2026-12-13T08:00:00Z", kind: .question, status: terminalStatus,
+                decision: nil, resolver: nil, delivery: nil, evidence: nil,
+                questions: qItem.questions,
+                remote: MobileWorkRemoteActions(allow: false, deny: false, answer: false, reason: nil)
+            )
+            var answerCont: CheckedContinuation<MobileWorkAnswerResponse, Error>?
+            door.answerHandler = { _, _ in
+                try await withCheckedThrowingContinuation { cont in answerCont = cont }
+            }
+            door.detailResult = .success(MobileWorkThreadDetailResponse(
+                view: "v1:reconcile-term", thread: makeRow(id: "thr_1", state: .running),
+                items: [.request(terminalItem)], history: nil, events: sampleCursor, partial: false
+            ))
+            let task = Task {
+                await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: qItem,
+                                         answers: ["q1": .selected([0])])
+            }
+            for _ in 0..<20 where answerCont == nil { await Task.yield() }
+            task.cancel()
+            answerCont?.resume(throwing: CancellationError())
+            await task.value
+            XCTAssertEqual(store.questionOutcomes[reqID], expectedOutcome)
+            XCTAssertEqual(store.questionOutcomes[reqID]?.allowsRetry, false)
+        }
+
+        // 3. Reconciliation read hitting `403 purpose_denied` triggers D-3 host-wide invalidation (`.denied`, wipes cached rows & detail)!
+        door.answerHandler = nil
+        let row1 = makeRow(id: "thr_1", state: .needsYou)
+        door.firstPageQueue = [
+            .success(MobileWorkThreadsFirstPageResponse(
+                view: "v1:cached", counts: MobileWorkThreadCounts(needsYou: 1, running: 0, recent: 0),
+                threads: [row1], next: nil
+            )),
+        ]
+        await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
+        XCTAssertEqual(store.groupLists[.needsYou]?.rows.count, 1)
+        door.detailResult = .success(MobileWorkThreadDetailResponse(
+            view: "v1:cached-detail", thread: row1, items: [], history: nil, events: sampleCursor, partial: false
+        ))
+        await store.openThread(hostID: hostID, threadID: "thr_1")
+        XCTAssertEqual(store.detail.state, .live)
+
+        let qItemDenied = makeQuestionItem(id: "req_q_purpose_denied")
+        var answerContDenied: CheckedContinuation<MobileWorkAnswerResponse, Error>?
+        door.answerHandler = { _, _ in
+            try await withCheckedThrowingContinuation { cont in answerContDenied = cont }
+        }
+        door.detailResult = .failure(MobileWorkClientFailure.door(.simple(.purposeDenied)))
+        let deniedTask = Task {
+            await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: qItemDenied,
+                                     answers: ["q1": .selected([0])])
+        }
+        for _ in 0..<20 where answerContDenied == nil { await Task.yield() }
+        deniedTask.cancel()
+        answerContDenied?.resume(throwing: CancellationError())
+        await deniedTask.value
+
+        XCTAssertEqual(store.groupLists[.needsYou]?.state, .denied)
+        XCTAssertTrue(store.groupLists[.needsYou]?.rows.isEmpty == true)
+        XCTAssertEqual(store.detail.state, .denied)
+        XCTAssertTrue(store.questionOutcomes.isEmpty)
+    }
+
     private func makeRow(id: String, state: MobileWorkRowState) -> MobileWorkThreadRow {
         MobileWorkThreadRow(
             id: id, title: "Fix parser", project: "personal-app", branch: "main",
@@ -2032,20 +2161,24 @@ private final class SuspendingPromptKeyStore: AsyncCancellablePhoneApprovalKeySt
         if role == .identity {
             return try sign(bytes, role: role, reason: reason)
         }
-        return try await Task.detached(priority: .userInitiated) {
-            let isMain = Self.checkMainThread()
-            self.lock.withLock {
-                self._ranOnMainThread = isMain
-                self._promptStarted = true
-                self.promptBytes = bytes
-            }
-            cancellation.setOnCancel {
-                self.lock.withLock { self._cancellationCallbackFired = true }
-            }
-            return try await withCheckedThrowingContinuation { cont in
-                self.lock.withLock { self.promptContinuation = cont }
-            }
-        }.value
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                let isMain = Self.checkMainThread()
+                self.lock.withLock {
+                    self._ranOnMainThread = isMain
+                    self._promptStarted = true
+                    self.promptBytes = bytes
+                }
+                cancellation.setOnCancel {
+                    self.lock.withLock { self._cancellationCallbackFired = true }
+                }
+                return try await withCheckedThrowingContinuation { cont in
+                    self.lock.withLock { self.promptContinuation = cont }
+                }
+            }.value
+        } onCancel: {
+            cancellation.cancel()
+        }
     }
 
     func waitForPromptStart() async {

@@ -433,7 +433,7 @@ public final class MobileWorkDoorClient: MobileWorkDoorAPI {
         )
         let response: (status: Int, body: Data) = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                guard dispatchGate() else {
+                guard !Task.isCancelled, dispatchGate() else {
                     continuation.resume(throwing: NativeDispatchBlocked())
                     return
                 }
