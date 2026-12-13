@@ -1695,6 +1695,21 @@ private struct SignedInShell: View {
                 router.setSpaceSwitchEnabled(on)
                 if wasCompany, !router.spaceScope.isCompany { shell.reopenDisplayedRetainedRoom() }
             }
+            // RD-7 / REQ-SPACE-WORK-SPLIT-01: personal Work tab stays strictly
+            // dark until `RedesignGate` enables `.work`, and never appears in a
+            // company space or alongside the legacy Team Space tab.
+            .onChange(of: shell.redesignGate.drawsWorkTab(
+                teamSpaceTabShown: !shell.teamSpaceGate.isHidden && !router.spaceSwitchEnabled,
+                space: router.spaceScope.redesignSpace
+            ) && router.spaceScope == .personal, initial: true) { _, on in
+                router.setWorkTabEnabled(on)
+                if !on { model.mobileWorkStore.closeThread() }
+            }
+            // RD-7 D-3: propagate connectivity loss immediately so memory-only
+            // Work content and outcomes wipe as soon as the phone goes offline.
+            .onChange(of: model.accountConnection == .offline, initial: true) { _, offline in
+                model.mobileWorkStore.handleConnectivityChanged(isOffline: offline)
+            }
             // RD-5 (Sol R1 P1 #6): the account's saved space, once per scope.
             .onChange(of: SpaceRestoreKey(
                 epoch: router.spaceRestoreEpoch,
@@ -1802,6 +1817,11 @@ private struct RootTabsHost: View {
 
     var body: some View {
         let gate = shell.redesignGate
+        let showsTeamSpaceTab = !shell.teamSpaceGate.isHidden && !router.spaceSwitchEnabled
+        // RD-7 / REQ-SPACE-WORK-SPLIT-01: strictly personal space and gated by
+        // `RedesignGate.drawsWorkTab` (default OFF in Release builds).
+        let showsWorkTab = gate.drawsWorkTab(teamSpaceTabShown: showsTeamSpaceTab, space: space)
+            && router.spaceScope == .personal
         // RD-4: the owner-bound Recordings state, personal space only.
         let capture = CaptureTransferAccessory(model: model.voiceCaptureHistory, design: design,
                                                personalSpace: !companyScope,
@@ -1830,7 +1850,8 @@ private struct RootTabsHost: View {
             openAccessory: { route in
                 // Settings › Voice capture, the Recordings list.
                 if route == .recordings { router.presentSettings(.legacy("voiceCapture")) }
-            }
+            },
+            showsWorkTab: showsWorkTab
         ) {
             HomeTabHost(shell: shell, account: account)
         } drive: {
@@ -1839,6 +1860,8 @@ private struct RootTabsHost: View {
             StoreTabHost(shell: shell)
         } teamSpace: {
             TeamSpaceTabHost(shell: shell)
+        } work: {
+            WorkTabHost(shell: shell)
         } account: {
             AccountSheetHost(shell: shell, account: account)
         }
@@ -1892,6 +1915,16 @@ private struct RootTabsHost: View {
             showsSwitchMark: member,
             loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
             open: { router.presentSpaceSwitcher() })
+    }
+}
+
+/// RD-7: the personal Work tab's root view, mounted only when
+/// `RedesignGate.drawsWorkTab` is enabled in personal space.
+private struct WorkTabHost: View {
+    let shell: RootShell
+
+    var body: some View {
+        WorkTabRootView(design: shell.design, store: shell.model.mobileWorkStore)
     }
 }
 

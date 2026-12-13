@@ -19,6 +19,9 @@ final class PhoneApprovalSettingsModel {
     private(set) var removeFailed = false
     /// Bumped on every finished attempt, for announcements.
     private(set) var outcomeToken = 0
+    /// Notified whenever a refresh, enrolment, or removal settles so dependent
+    /// stores (RD-7 Mobile Work) can rebind or reset immediately.
+    @ObservationIgnored var onRegistrationChanged: (@MainActor () -> Void)?
 
     @ObservationIgnored private let lifecycle: PhoneApprovalLifecycle
     @ObservationIgnored private let identity: @MainActor () async -> PhoneApprovalMatrixIdentity?
@@ -49,6 +52,7 @@ final class PhoneApprovalSettingsModel {
         guard busy == nil else { return }
         let next = await lifecycle.refresh(owner: owner)
         if busy == nil { status = next }
+        onRegistrationChanged?()
     }
 
     func setUp(reason: String) async {
@@ -57,7 +61,11 @@ final class PhoneApprovalSettingsModel {
         busy = .settingUp
         failure = nil
         removeFailed = false
-        defer { busy = nil; outcomeToken &+= 1 }
+        defer {
+            busy = nil
+            outcomeToken &+= 1
+            onRegistrationChanged?()
+        }
         guard let identity = await identity() else {
             failure = .generic
             return
@@ -76,7 +84,11 @@ final class PhoneApprovalSettingsModel {
         busy = .removing
         failure = nil
         removeFailed = false
-        defer { busy = nil; outcomeToken &+= 1 }
+        defer {
+            busy = nil
+            outcomeToken &+= 1
+            onRegistrationChanged?()
+        }
         do { status = try await lifecycle.remove(owner: owner) } catch {
             // Not recorded: nothing changed. Keys remain: off, deletion retried.
             removeFailed = true

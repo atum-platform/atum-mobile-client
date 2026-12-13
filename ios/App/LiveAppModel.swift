@@ -190,6 +190,24 @@ final class LiveAppModel {
     /// Settings › Your devices › Approve on this iPhone for the signed-in
     /// account (phone approvals slice 2b). Nil without a domain client.
     private(set) var phoneApprovals: PhoneApprovalSettingsModel?
+    /// RD-7 Mobile Work v1: memory-only, account-scoped store bound to the
+    /// active `NativeDomainClient` (`MobileWorkPlatformAPI`), direct Mac door
+    /// client (`MobileWorkDoorClient`), and hardware-backed Secure Enclave
+    /// P-256 approval keys (`SecureEnclavePhoneKeyStore`).
+    let mobileWorkStore = MobileWorkStore()
+    @ObservationIgnored private let mobileWorkDoor = MobileWorkDoorClient()
+    @ObservationIgnored private var mobileWorkBindTask: Task<Void, Never>?
+    @ObservationIgnored private var mobileWorkBindGeneration: UInt64 = 0
+    @ObservationIgnored private var mobileWorkBoundScope: MobileWorkBoundScope?
+
+    private struct MobileWorkBoundScope: Equatable {
+        let clientID: ObjectIdentifier
+        let accountID: String
+        let ownerPrincipal: NativeID
+        let phoneID: NativeID
+        let phoneEpoch: Int64
+        let keyNamespace: String
+    }
     /// REQ-APPLE-INTEGRATIONS-01 Wave 3 (default off): the iPhone's Apple
     /// sources engine. S4u reads `appleSources.state` and `.prompts`.
     let appleSources = AppleSourcesEngine()
@@ -419,6 +437,10 @@ final class LiveAppModel {
             }
             if accountChanged || oldValue?.installation != context?.installation {
                 betaFeatureState.endAccountScope()
+                resetMobileWorkStore()
+                if domainClient != nil, context != nil {
+                    rebindMobileWorkStore()
+                }
             }
         }
     }
@@ -644,7 +666,9 @@ final class LiveAppModel {
             }
             bindNativeDisplayReaders()
             configureHandleDirectory()
+            resetMobileWorkStore()
             rebindPhoneApprovals()
+            rebindMobileWorkStore()
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
             assistantTurnStopUnavailable.removeAll()
             modelOffers.removeAll()
@@ -1308,6 +1332,7 @@ final class LiveAppModel {
             return .failed
         }
         personalChatRestoreSession.beginSignOut()
+        resetMobileWorkStore()
         liveMatrix?.clearPersonalChatClaimChecks()
         // Phone approvals: fence any in-flight set-up, revoke this iPhone's
         // registrations while the bearer still works (or record them for the
@@ -1330,6 +1355,11 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return .failed
         }
+        if deletingAccount, usesLiveAccountCleanup {
+            mobileWorkStore.wipeForAccountDeletion(owner: current.runtime.ticket.session.userID,
+                                                   vault: SecureEnclavePhoneKeyVault())
+        }
+        resetMobileWorkStore()
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
         defer {
@@ -1505,6 +1535,7 @@ final class LiveAppModel {
             return .failed
         }
         beginSignOutPreflight()
+        resetMobileWorkStore()
         // Immediately stop and clear any active capture (for example, a locked
         // cold-launch recording that predated a recovery/unavailable stage)
         // before async cleanup or stranded-record archiving begins.
@@ -6953,6 +6984,7 @@ final class LiveAppModel {
     /// suspension would strand custody. The next activation renews instead.
     func sceneEnteredBackground() {
         isSceneActive = false
+        mobileWorkStore.handleEnterBackground()
         flushChatListSnapshot()
         captureWake?.cancel()
         captureWake = nil
@@ -8822,6 +8854,7 @@ final class LiveAppModel {
         bindWidgetPublisher(current.installation.generation)
         widgetRouter.widgetSessionReady(WidgetSnapshot.generation(for: current.installation.generation))
         stage = .signedIn(fallback)
+        rebindMobileWorkStore()
         if clearingCaptureFence {
             captureAccessFenced = false
         }
@@ -8965,6 +8998,7 @@ final class LiveAppModel {
         officialAccountsRead.clear()
         officialAccountsCadence.activate(nil)
         resetFounderState()
+        resetMobileWorkStore()
     }
 
     private enum ProductReadResult<Value: Sendable>: Sendable {
@@ -8987,8 +9021,99 @@ final class LiveAppModel {
             phoneApprovals = nil
             return
         }
+        model.onRegistrationChanged = { [weak self, weak model] in
+            guard let self, let model, self.phoneApprovals === model else { return }
+            self.rebindMobileWorkStore()
+        }
         phoneApprovals = model
         Task { await model.refresh() }
+    }
+
+    private func resetMobileWorkStore() {
+        mobileWorkBindGeneration &+= 1
+        mobileWorkBindTask?.cancel()
+        mobileWorkBindTask = nil
+        mobileWorkBoundScope = nil
+        mobileWorkStore.reset()
+    }
+
+    /// Rebinds `mobileWorkStore` to the active signed-in account's
+    /// `NativeDomainClient` (`MobileWorkPlatformAPI`), `MobileWorkDoorClient`,
+    /// and hardware-backed Secure Enclave approval keys (`SecureEnclavePhoneKeyStore`).
+    /// Fails closed (resets the store) if no domain client, reconciled owner
+    /// principal, or active phone-approval registration is present.
+    private func rebindMobileWorkStore() {
+        mobileWorkBindGeneration &+= 1
+        mobileWorkBindTask?.cancel()
+        mobileWorkBindTask = nil
+
+        guard !signOutInProgress,
+              let client = domainClient,
+              let current = context,
+              let ownerAccount = try? boundAccount(current) else {
+            mobileWorkBoundScope = nil
+            mobileWorkStore.reset()
+            return
+        }
+
+        let generation = mobileWorkBindGeneration
+        let accountID = current.runtime.ticket.session.userID
+        let installation = current.installation
+        let ownerPrincipal = ownerAccount.principal
+
+        if let bound = mobileWorkBoundScope,
+           bound.clientID != ObjectIdentifier(client)
+               || bound.accountID != accountID
+               || bound.ownerPrincipal != ownerPrincipal {
+            mobileWorkBoundScope = nil
+            mobileWorkStore.reset()
+        }
+
+        mobileWorkBindTask = Task { @MainActor [weak self] in
+            let registration = await PhoneApprovalLive.registration(owner: accountID)
+            guard let self,
+                  !Task.isCancelled,
+                  self.mobileWorkBindGeneration == generation,
+                  !self.signOutInProgress,
+                  self.domainClient === client,
+                  self.context?.installation == installation,
+                  self.context?.runtime.ticket.session.userID == accountID else {
+                return
+            }
+            let vault = SecureEnclavePhoneKeyVault()
+            if self.usesLiveAccountCleanup, self.mobileWorkStore.isKeyWipePending(for: accountID) {
+                self.mobileWorkStore.retryPendingKeyWipe(owner: accountID, vault: vault)
+            }
+            guard let registration,
+                  let phoneID = try? NativeID(registration.deviceServiceId.uuidString.lowercased()) else {
+                self.mobileWorkBoundScope = nil
+                self.mobileWorkStore.reset()
+                return
+            }
+            let nextScope = MobileWorkBoundScope(
+                clientID: ObjectIdentifier(client),
+                accountID: accountID,
+                ownerPrincipal: ownerPrincipal,
+                phoneID: phoneID,
+                phoneEpoch: registration.enrollmentEpoch,
+                keyNamespace: registration.namespace.value
+            )
+            guard self.mobileWorkBoundScope != nextScope else {
+                self.mobileWorkStore.handleConnectivityChanged(isOffline: self.accountConnection == .offline)
+                return
+            }
+            self.mobileWorkBoundScope = nextScope
+            self.mobileWorkStore.rebind(
+                accountID: accountID,
+                ownerPrincipal: ownerPrincipal,
+                phoneID: phoneID,
+                phoneEpoch: registration.enrollmentEpoch,
+                platform: client,
+                door: self.mobileWorkDoor,
+                keys: vault.store(for: registration.namespace)
+            )
+            self.mobileWorkStore.handleConnectivityChanged(isOffline: self.accountConnection == .offline)
+        }
     }
 
     private func makeDomainClient(refresh: OIDCGrantRefresh,

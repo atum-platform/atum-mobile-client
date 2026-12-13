@@ -97,6 +97,16 @@
   ],
   "max_blob_bytes": 10485760,
   "reviewed_blobs": {
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/vectors/approval-evidence.vectors.json": "2d87f6e0134f69654197d9c3e6c4c019e285635c93d907667dbe5307d7bd6aae",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/1.7/host-set-forbidden-path.request.reject.json": "ef9ab6890b6cd25432ef0afa8ce65e89d61e4a1a24d3c752a8142761a70d8750",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/1.7/project-classify-forbidden-path.request.reject.json": "6958db1ae395ffe81e7a2131caef29d71c4a01db9d7c949b88746373c7547f68",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-carries-grant.reject.json": "978a817b74ed9e3c8ee0df2698b6d38ed03b176bece76d0df7fa898120ba6fb1",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-carries-secret.reject.json": "7b5c01e5b43f12f951d17fca7b8bda6c01741b69fd6ca95a2e503752fd10e1f9",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-no-client-id.reject.json": "85efe45a5799a8e70cdec4ef6b405789cc2c0f25c6fa7c94e71a7de1f242dfaa",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-off.accept.json": "665ed6f6c6393b7689d8322b404dd7d9ba6e6d74dc8052d553387c911a556031",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-on.accept.json": "77085691970cbda4031c72c81ceee22a0ff6a6ee58fc068c64f20457dfe1810c",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-per-agent-token.reject.json": "30dcdba5e5cadee77f198ddd45e96c2959c8bb7c68cf49331fdb18374728591d",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-rotation.accept.json": "27ea86c5bf5fe166b389611dfebe55f64159aa4e1921922073b8549dbba17879",
     "scripts/public_guard.py": "2987c62200a5147d09a2733842732a78e7373cb3abc119c5457d280dfe643abc",
     "scripts/test_public_guard.py": "4a25f02361021c31c0c5a6fb3119d28dbd51fb07715a6b4b2ad804fd978fba69"
   },
@@ -104,6 +114,25 @@
     "(?:^|/)scripts/releases/(?!versioning\\.py$|commit_build\\.py$)"
   ],
   "reviewed_secret_blobs": {
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/hosts-reply-without-read.response.reject.json": "faa23716894c8e4bfc8033ba62f0bf99fff7c27de580151d3dfb28b2e0ddc524",
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/hosts.response.accept.json": "0def5d713704286a57e2294c457996846ec97621f504dc3ebc30ac44a016a69d",
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/mint.response.accept.json": "f2bdb4fab1df39460413d6c7411e2c75571f3e659d220e34cc4b59c9d5cda675",
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/register-control-char-name.request.reject.json": "80d16f966ca27bad8e37e600f1a244b36d3dd13c3baa0d98392f749d8b0c2d8e",
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/register-forbidden-owner.request.reject.json": "4fb82f8333df8e376f44271768ef33228f3639e7902bee37e544be407d32b2c4",
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/register-missing-prev-sig.request.reject.json": "af1ff53f03aab2284f2a2e12d203cee085485a7b190e496b0b3972bb6f7cafd7",
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/register-rotation.request.accept.json": "47b7d18b37c1f8ac0eae1e340d982f54208cb47fc79219ee15748cee042c68e1",
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/register-same-key.request.reject.json": "6246cb7c574737274f0593e41200e0d5f850b91668fdf189c15677144d743e85",
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/register.request.accept.json": "bc58fdf6baa53eeea3b3272dc7ecedb3fed20a5a6c4c4a3be2fb5b6e1ef0c311",
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/vectors/assertion-conformance.vectors.json": "10d98fb1d26290a33cd447af2e0bb40ca58a93128762930f4a0c719792327ea8",
+    "ios/Tests/Fixtures/work-phone-v1/fixtures/vectors/signatures.vectors.json": "eb40034b011a56cc62d7c90d8286bc500e856c005c511bd7c8662ca4cc9a08b7",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/1.7/directory-read.response.accept.json": "5a5639f117488f6d405d1389775012df2ffd969e293f8c24c87147db29d38a1c",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-carries-grant.reject.json": "978a817b74ed9e3c8ee0df2698b6d38ed03b176bece76d0df7fa898120ba6fb1",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-carries-secret.reject.json": "7b5c01e5b43f12f951d17fca7b8bda6c01741b69fd6ca95a2e503752fd10e1f9",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-long-socket.reject.json": "8a38f48d2ecde98b3227987f0e6e3b9fbe41bf8fe735b94c9d5fd22278ca97b2",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-no-client-id.reject.json": "85efe45a5799a8e70cdec4ef6b405789cc2c0f25c6fa7c94e71a7de1f242dfaa",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-off.accept.json": "665ed6f6c6393b7689d8322b404dd7d9ba6e6d74dc8052d553387c911a556031",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-on.accept.json": "77085691970cbda4031c72c81ceee22a0ff6a6ee58fc068c64f20457dfe1810c",
+    "ios/Tests/Fixtures/work-route-v1.7/fixtures/enrollment-facts-rotation.accept.json": "27ea86c5bf5fe166b389611dfebe55f64159aa4e1921922073b8549dbba17879",
     "ios/Vendor/AtumDesign/manifest.json": "9cad63984f16550400f3477ec99399f4f581b2b695f4d46f53d0216ffc275c3e"
   }
 }
