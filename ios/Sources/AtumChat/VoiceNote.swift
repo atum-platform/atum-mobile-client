@@ -24,8 +24,12 @@ public enum VoiceNoteFormat {
     }
 }
 
+/// The assistant's advertised `io.atum.voice_transcription_provider`. A raw
+/// value outside this list decodes to nil, which `VoiceNoteTranscription`
+/// answers `.unavailable`: an unfamiliar provider is never read as another
+/// one (never `.local`), and each provider needs its own per-assistant grant.
 public enum VoiceNoteProvider: String, Codable, CaseIterable, Sendable {
-    case deepinfra, elevenlabs, groq, local, mistral, nous, openai, xai
+    case deepinfra, elevenlabs, groq, local, mistral, nous, openai, openrouter, xai
 }
 
 public enum VoiceCaptureFormat {
