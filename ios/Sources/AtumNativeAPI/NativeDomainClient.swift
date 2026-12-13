@@ -2470,7 +2470,10 @@ public struct AgentsRead: Sendable {
                          canSend: DeskSendCheck? = nil,
                          dispatchGate: NativeDispatchGate? = nil,
                          isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
-        guard isApprovedURL(url), isBearerToken(token), ["DELETE", "GET", "POST", "PUT"].contains(method),
+        guard isApprovedURL(url), isBearerToken(token), ["DELETE", "GET", "PATCH", "POST", "PUT"].contains(method),
+              method != "PATCH" || isCompanyMemberDescriptionPath(url.path),
+              !isCompanyPeopleRolesPath(url.path) || (method == "GET" && body == nil),
+              !isCompanyMemberDescriptionPath(url.path) || (method == "PATCH" && body != nil),
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
               appPathSuffix(url.path) != "bot/chips" || (method == "GET" && body == nil),
               appPathSuffix(url.path) != "bot/chips/dismiss" || method == "POST",
@@ -2588,6 +2591,54 @@ public struct AgentsRead: Sendable {
         if let suffix { value += "/" + suffix }
         guard let url = URL(string: value) else { throw NativeDomainClientFailure.invalidRequest }
         return url
+    }
+
+    /// Internal (not private) so `NativeDomainClient+CompanyPeopleRoles.swift` reuses
+    /// the exact bearer custody, single-flight 401 refresh, and fixed-route transport.
+    func companyPeopleRolesHTTP(companyID: NativeID,
+                                memberRef: String?,
+                                method: String,
+                                body: Data?,
+                                isCurrent: NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        let url: URL
+        if let memberRef {
+            guard (try? CompanyMemberRef.checked(memberRef)) != nil,
+                  let candidate = try? companyURL(companyID, suffix: "people/" + memberRef + "/description"),
+                  isCompanyMemberDescriptionPath(candidate.path) else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            url = candidate
+        } else {
+            guard let candidate = try? companyURL(companyID, suffix: "people-roles"),
+                  isCompanyPeopleRolesPath(candidate.path) else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            url = candidate
+        }
+        let maxRequestBytes = method == "GET" ? 0 : CompanyPeopleRolesContract.maximumRequestBodyBytes
+        try requireActiveTask()
+        let token = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(url: url, token: token, method: method, body: body,
+                                       maximumRequestBodyBytes: maxRequestBytes,
+                                       maximumResponseBodyBytes: CompanyPeopleRolesContract.maximumResponseBodyBytes,
+                                       isCurrent: isCurrent)
+        try requireActiveTask()
+        if result.status == 401 {
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                                isCurrent: isCurrent)
+            try requireActiveTask()
+            result = try await perform(url: url, token: refreshed, method: method, body: body,
+                                       maximumRequestBodyBytes: maxRequestBytes,
+                                       maximumResponseBodyBytes: CompanyPeopleRolesContract.maximumResponseBodyBytes,
+                                       isCurrent: isCurrent)
+            try requireActiveTask()
+            if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
     }
 
     private func agentDefinitionURL(_ assistantID: NativeID) throws -> URL {
@@ -2772,7 +2823,12 @@ public struct AgentsRead: Sendable {
         if parts.count == 1 { return true }
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
-                    "invite-links", "ai", "email-invitations"].contains(parts[1])
+                    "invite-links", "ai", "email-invitations", "people-roles"].contains(parts[1])
+        }
+        // Team Space People & Roles (REQ-CONTACT-MANAGEMENT-01 Slice 3A):
+        // people/{memberRef}/description
+        if parts[1] == "people" {
+            return parts.count == 4 && (try? CompanyMemberRef.checked(parts[2])) != nil && parts[3] == "description"
         }
         // Team Space wave 1 (wire 1.4/1.6): channels/browse, channels/{id} and
         // channels/{id}/{members|join|leave|invite|accept|decline|cancel|remove|update-metadata|archive|restore|
@@ -2791,6 +2847,25 @@ public struct AgentsRead: Sendable {
         guard parts[1] == "conversations", (try? NativeID(parts[2])) != nil else { return false }
         if parts.count == 3 { return true }
         return parts.count == 4 && ["expand", "hidden", "convert"].contains(parts[3])
+    }
+
+    private func isCompanyPeopleRolesPath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "people-roles"
+    }
+
+    private func isCompanyMemberDescriptionPath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 4 && (try? NativeID(parts[0])) != nil
+            && parts[1] == "people"
+            && (try? CompanyMemberRef.checked(parts[2])) != nil
+            && parts[3] == "description"
     }
 
     private func isAgentPath(_ path: String) -> Bool {
