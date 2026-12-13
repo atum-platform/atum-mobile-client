@@ -1,0 +1,10 @@
+{
+  "caseId": "origin",
+  "failing": [
+    "origin"
+  ],
+  "expect": {
+    "status": 403,
+    "type": "origin_header"
+  }
+}

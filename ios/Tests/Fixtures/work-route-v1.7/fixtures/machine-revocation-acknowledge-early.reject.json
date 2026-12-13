@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "cutoff",
+      "to": "silenced",
+      "event": "silence_replies"
+    },
+    {
+      "from": "silenced",
+      "to": "acknowledged",
+      "event": "acknowledge"
+    }
+  ]
+}

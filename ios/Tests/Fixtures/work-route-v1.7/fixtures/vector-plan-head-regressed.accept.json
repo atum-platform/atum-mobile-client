@@ -1,0 +1,13 @@
+{
+  "caseId": "head-regressed",
+  "consent": "on",
+  "agentNamed": true,
+  "macNamed": true,
+  "snapshotAgeSeconds": 30,
+  "boundSeconds": 300,
+  "headRegressed": true,
+  "localSwitch": true,
+  "scheduled": false,
+  "alsoWhenScheduled": false,
+  "expect": "plan_consent_stale"
+}

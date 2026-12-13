@@ -1,0 +1,95 @@
+{
+  "profile": "atum.work-phone.pairing-code/1",
+  "formula": "uint32_be(SHA-256('atum.work-phone.v1\\0PairingCode\\0'||phoneIdentitySpki||phoneApprovalSpki||macIdentitySpki||uuid16(deviceServiceId)||uint32_be(enrollmentEpoch))[0..4]) mod 1000000",
+  "moduloBoundaryCases": [
+    {
+      "uint32Be": 0,
+      "code": "000000"
+    },
+    {
+      "uint32Be": 7,
+      "code": "000007"
+    },
+    {
+      "uint32Be": 99999,
+      "code": "099999"
+    },
+    {
+      "uint32Be": 100000,
+      "code": "100000"
+    },
+    {
+      "uint32Be": 999999,
+      "code": "999999"
+    },
+    {
+      "uint32Be": 1000000,
+      "code": "000000"
+    },
+    {
+      "uint32Be": 1000007,
+      "code": "000007"
+    },
+    {
+      "uint32Be": 4294967295,
+      "code": "967295"
+    }
+  ],
+  "preimageCases": [
+    {
+      "id": "normal-epoch-3",
+      "phoneIdentitySpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+      "phoneApprovalSpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+      "macIdentitySpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmDzlXuK-SLcU7ObTYaZJT5gGwYXwmGPwQsHZYp3sL14j-lhIia_BwYynY0e_5GS_I8joWZK2_51YpM1t4Zhllg",
+      "deviceServiceId": "11111111-1111-4111-8111-111111111111",
+      "enrollmentEpoch": 3,
+      "code": "136135",
+      "digestHex": "21077247124b505e9f25d304e74c07a5cdc2f76222639aee00b2dbcd2bb707fd",
+      "uint32Be": 554136135
+    },
+    {
+      "id": "key-swap-mismatch-epoch-3",
+      "phoneIdentitySpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+      "phoneApprovalSpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+      "macIdentitySpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmDzlXuK-SLcU7ObTYaZJT5gGwYXwmGPwQsHZYp3sL14j-lhIia_BwYynY0e_5GS_I8joWZK2_51YpM1t4Zhllg",
+      "deviceServiceId": "11111111-1111-4111-8111-111111111111",
+      "enrollmentEpoch": 3,
+      "code": "712525",
+      "digestHex": "b120bc0d77d3b9aeb2c70973dccb7f53f08facd536abe9de2a974794950e147f",
+      "uint32Be": 2971712525
+    },
+    {
+      "id": "leading-zero-under-100k-epoch-7",
+      "phoneIdentitySpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+      "phoneApprovalSpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+      "macIdentitySpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmDzlXuK-SLcU7ObTYaZJT5gGwYXwmGPwQsHZYp3sL14j-lhIia_BwYynY0e_5GS_I8joWZK2_51YpM1t4Zhllg",
+      "deviceServiceId": "11111111-1111-4111-8111-111111111111",
+      "enrollmentEpoch": 7,
+      "code": "064293",
+      "digestHex": "234a2f2578d17c6dca9494b8a07c160abdde38116616ba724495d8714b1647a9",
+      "uint32Be": 592064293
+    },
+    {
+      "id": "leading-zeros-under-1k-epoch-516",
+      "phoneIdentitySpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+      "phoneApprovalSpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+      "macIdentitySpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmDzlXuK-SLcU7ObTYaZJT5gGwYXwmGPwQsHZYp3sL14j-lhIia_BwYynY0e_5GS_I8joWZK2_51YpM1t4Zhllg",
+      "deviceServiceId": "11111111-1111-4111-8111-111111111111",
+      "enrollmentEpoch": 516,
+      "code": "000113",
+      "digestHex": "9fdc12f1939b47aaf4a992e046fd21a9595886956879c4bc4b4d3d77088b9f36",
+      "uint32Be": 2682000113
+    },
+    {
+      "id": "high-end-over-999k-epoch-2543",
+      "phoneIdentitySpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+      "phoneApprovalSpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+      "macIdentitySpkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmDzlXuK-SLcU7ObTYaZJT5gGwYXwmGPwQsHZYp3sL14j-lhIia_BwYynY0e_5GS_I8joWZK2_51YpM1t4Zhllg",
+      "deviceServiceId": "11111111-1111-4111-8111-111111111111",
+      "enrollmentEpoch": 2543,
+      "code": "999528",
+      "digestHex": "ae2a2ca8099ecb25a5a040d86f07ca95948c168bea8849b2fe22161e28fcd177",
+      "uint32Be": 2921999528
+    }
+  ]
+}

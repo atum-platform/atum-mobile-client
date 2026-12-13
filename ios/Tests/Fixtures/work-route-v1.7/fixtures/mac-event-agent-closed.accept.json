@@ -1,0 +1,9 @@
+{
+  "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+  "accountId": "67000000-0000-4000-8000-0000000000a1",
+  "kind": "agent_closed",
+  "agentPrincipal": "67000000-0000-4000-8000-000000000001",
+  "agentGeneration": 3,
+  "routeEpoch": 3,
+  "at": 1795000000000
+}

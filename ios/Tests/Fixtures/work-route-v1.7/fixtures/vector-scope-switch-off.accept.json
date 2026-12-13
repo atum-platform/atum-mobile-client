@@ -1,0 +1,7 @@
+{
+  "caseId": "switch-off",
+  "event": "switch_off",
+  "madeOn": "mac",
+  "scope": "route",
+  "counter": "routeEpoch"
+}

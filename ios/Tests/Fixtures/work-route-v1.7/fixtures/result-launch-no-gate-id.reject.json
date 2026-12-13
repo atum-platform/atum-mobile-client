@@ -1,0 +1,15 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Pending."
+    }
+  ],
+  "structuredContent": {
+    "requestId": "wdXerh_MNHDw2Y71qqqc08",
+    "class": "pending",
+    "receipt": "admitted",
+    "forwarded": false
+  },
+  "isError": false
+}

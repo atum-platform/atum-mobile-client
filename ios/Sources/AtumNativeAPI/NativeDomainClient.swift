@@ -212,6 +212,29 @@ public struct AgentsRead: Sendable {
         return me
     }
 
+    /// RD-7 P-0 (`atum.mobile-native-api/1.6`): reads `/me` with
+    /// `x-atum-capabilities: 1`, reconciles against `account` when provided,
+    /// and decodes the header-gated `capabilities` block fail-closed.
+    public func meWithWorkCapabilities(
+        for account: OIDCRestoredAccount? = nil,
+        dispatchGate: @escaping NativeDispatchGate = { true }
+    ) async throws -> MobileWorkNativeMeResponse {
+        let result = try await response(
+            url: MASHTTP.domainMeURL, method: "GET", body: nil,
+            maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144,
+            extraHeaders: [MobileWorkContract.capabilitiesHeader: MobileWorkContract.capabilitiesHeaderValue],
+            reportsAuthenticationFailure: false,
+            retriesUnauthenticated: false,
+            dispatchGate: dispatchGate
+        )
+        if let account {
+            let oidcMe = try decode(OIDCMe.self, data: result.body)
+            try account.reconcile(oidcMe)
+        }
+        do { return try MobileWorkNativeMeResponse.decode(result.body) }
+        catch { throw NativeDomainClientFailure.invalidResponse }
+    }
+
     public func appleProducts() async throws -> AppleProductsResponse {
         try await appleRequest(AppleProductsResponse.self, operation: "products", body: nil)
     }
@@ -2462,6 +2485,52 @@ public struct AgentsRead: Sendable {
         return result
     }
 
+    /// Fixed-origin, no-redirect, single-flight-401-refresh transport for RD-7
+    /// P-1 phone routes (`/api/matrix/v1/work/phone/*`), enforcing `dispatchGate`
+    /// before both initial dispatch and 401 replay.
+    func workPhoneResponse(
+        url: URL, method: String, body: Data?,
+        maximumRequestBodyBytes: Int = 65_536,
+        maximumResponseBodyBytes: Int = 262_144,
+        dispatchGate: @escaping NativeDispatchGate = { true }
+    ) async throws -> (status: Int, headers: [String: String], body: Data) {
+        do { try Task.checkCancellation() }
+        catch { throw NativeDomainClientFailure.cancelled }
+        guard dispatchGate() else { throw NativeDispatchBlocked() }
+        let headers = [MobileWorkContract.workPhoneHeader: MobileWorkContract.workPhoneHeaderValue]
+        let firstToken = try await authorize(isCurrent: dispatchGate)
+        try requireActiveTask()
+        let first = try await perform(
+            url: url, token: firstToken, method: method, body: body,
+            maximumRequestBodyBytes: maximumRequestBodyBytes,
+            maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: headers,
+            dispatchGate: dispatchGate, isCurrent: dispatchGate
+        )
+        try requireActiveTask()
+        if first.status != 401 {
+            return (first.status, first.headers, first.body)
+        }
+        guard dispatchGate() else { throw NativeDispatchBlocked() }
+        let refreshedToken = try await authorize(
+            rejecting: MatrixBearerRejection(accessToken: firstToken),
+            isCurrent: dispatchGate
+        )
+        try requireActiveTask()
+        let second = try await perform(
+            url: url, token: refreshedToken, method: method, body: body,
+            maximumRequestBodyBytes: maximumRequestBodyBytes,
+            maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: headers,
+            dispatchGate: dispatchGate, isCurrent: dispatchGate
+        )
+        try requireActiveTask()
+        if second.status == 401, dispatchGate() {
+            reportTerminalRejection(refreshedToken)
+        }
+        return (second.status, second.headers, second.body)
+    }
+
     private func perform(url: URL, token: String, method: String,
                          body: Data?, companyWire: CompanyWire? = nil, maximumRequestBodyBytes: Int,
                          maximumResponseBodyBytes: Int,
@@ -2546,6 +2615,13 @@ public struct AgentsRead: Sendable {
                   if name == "If-None-Match" {
                       return method == "GET" && url.path == Self.agentModelBootstrapURL.path
                           && Self.isValidETagHeader(value)
+                  }
+                  if name == MobileWorkContract.capabilitiesHeader {
+                      return method == "GET" && url.path == MASHTTP.domainMeURL.path
+                          && value == MobileWorkContract.capabilitiesHeaderValue
+                  }
+                  if name == MobileWorkContract.workPhoneHeader {
+                      return isWorkPhonePath(url.path) && value == MobileWorkContract.workPhoneHeaderValue
                   }
                   return name == AgentHomeContract.wireHeader && value == AgentHomeContract.wireVersion
               })
@@ -2688,7 +2764,8 @@ public struct AgentsRead: Sendable {
         let dynamicAgentPath = isAgentPath(url.path)
         let dynamicCompanyPath = isCompanyPath(url.path)
         let dynamicAppPath = isAppPath(url.path)
-        guard allowedPaths.contains(url.path) || Self.applePaths.contains(url.path) || dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || nativeStorePath
+        let dynamicWorkPhonePath = isWorkPhonePath(url.path)
+        guard allowedPaths.contains(url.path) || Self.applePaths.contains(url.path) || dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || nativeStorePath || dynamicWorkPhonePath
         else { return false }
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let query = components.queryItems ?? []
@@ -2697,7 +2774,7 @@ public struct AgentsRead: Sendable {
             guard query.count == 1, query[0].name == "room_id", let roomID = query[0].value else { return false }
             return AppBotChatChipsContract.isRoomID(roomID)
         }
-        if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath { return url.query == nil }
+        if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicWorkPhonePath { return url.query == nil }
         // `/agents` takes exactly one fixed query: the open catalog (0535).
         if url.path == Self.agentsURL.path, url.query != nil { return url.query == "catalog=open" }
         if url.path == Self.agentModelBootstrapURL.path {
@@ -2761,6 +2838,19 @@ public struct AgentsRead: Sendable {
             }
         }
         return true
+    }
+
+    private func isWorkPhonePath(_ path: String) -> Bool {
+        let prefix = Self.baseURL.path + "/work/phone/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        if parts == ["registration"] { return true }
+        if parts.count == 2, parts[0] == "registration", (try? NativeID(parts[1])) != nil { return true }
+        if parts.count == 2, (try? NativeID(parts[0])) != nil, ["hosts", "assertion"].contains(parts[1]) {
+            return true
+        }
+        return false
     }
 
     private func isCompanyPath(_ path: String) -> Bool {

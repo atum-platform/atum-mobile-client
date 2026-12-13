@@ -1,0 +1,70 @@
+{
+  "deviceServiceId": "00000000-0000-4000-8000-0000000000d1",
+  "accountId": "00000000-0000-4000-8000-000000000001",
+  "issuedAt": 120,
+  "fromSeq": 0,
+  "headSeq": 0,
+  "entitled": [
+    "00000000-0000-4000-8000-0000000000a1"
+  ],
+  "changes": [],
+  "hasMore": false,
+  "consent": {
+    "provider": "codex",
+    "state": "off",
+    "revision": 0,
+    "agents": [],
+    "alsoWhenScheduled": false
+  },
+  "selections": [
+    {
+      "agentPrincipal": "00000000-0000-4000-8000-0000000000a1",
+      "selection": {
+        "provider": "atum-work",
+        "plan": "opencode-go",
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "revision": 2,
+        "deviceServiceId": "00000000-0000-4000-8000-0000000000d1"
+      }
+    }
+  ],
+  "planConsents": [
+    {
+      "provider": "codex",
+      "state": "off",
+      "revision": 0,
+      "agents": [],
+      "alsoWhenScheduled": false,
+      "scheduledAgents": []
+    },
+    {
+      "provider": "claude",
+      "state": "off",
+      "revision": 0,
+      "agents": [],
+      "alsoWhenScheduled": false,
+      "scheduledAgents": []
+    },
+    {
+      "provider": "antigravity",
+      "state": "off",
+      "revision": 0,
+      "agents": [],
+      "alsoWhenScheduled": false,
+      "scheduledAgents": []
+    },
+    {
+      "provider": "opencode-go",
+      "state": "on",
+      "revision": 1,
+      "agents": [
+        "00000000-0000-4000-8000-0000000000a1"
+      ],
+      "alsoWhenScheduled": false,
+      "scheduledAgents": [
+        "00000000-0000-4000-8000-0000000000a1"
+      ],
+      "grantedAt": 110
+    }
+  ]
+}

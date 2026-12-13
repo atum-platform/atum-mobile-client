@@ -1,0 +1,13 @@
+{
+  "settlements": [
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "Qm3Vt9bRk0LzXc1Ae7NpUa",
+      "scope": "route",
+      "outcome": "never_sent",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    }
+  ]
+}

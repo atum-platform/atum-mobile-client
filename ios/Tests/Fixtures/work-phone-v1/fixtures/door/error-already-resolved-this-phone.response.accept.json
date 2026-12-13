@@ -1,0 +1,5 @@
+{
+  "error": "already_resolved",
+  "decision": "allow_once",
+  "resolver": "this_phone"
+}

@@ -1,0 +1,8 @@
+{
+  "provider": "atum-work",
+  "plan": "codex",
+  "model": "gpt-6.2-sol",
+  "revision": 4,
+  "effort": "high",
+  "deviceServiceId": "00000000-0000-4000-8000-0000000000d1"
+}

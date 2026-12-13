@@ -1,0 +1,9 @@
+{
+  "door": "atum.work-phone/1",
+  "visibility": "verified",
+  "projects": 2,
+  "granted": {
+    "reply": true,
+    "decide": true
+  }
+}

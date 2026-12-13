@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "created",
+      "to": "launched",
+      "event": "receipt_launched"
+    }
+  ]
+}

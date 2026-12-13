@@ -1,0 +1,7 @@
+{
+  "caseId": "sign-out",
+  "event": "sign_out",
+  "madeOn": "mac",
+  "scope": "route",
+  "counter": "routeEpoch"
+}

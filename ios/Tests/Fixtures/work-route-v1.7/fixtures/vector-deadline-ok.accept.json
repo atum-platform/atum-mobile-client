@@ -1,0 +1,7 @@
+{
+  "caseId": "ok",
+  "notAfterMinusNowSeconds": 90,
+  "launchDeadlineSeconds": 120,
+  "skewSeconds": 60,
+  "expect": "ok"
+}

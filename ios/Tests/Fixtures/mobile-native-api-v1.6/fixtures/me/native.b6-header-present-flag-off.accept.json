@@ -1,0 +1,11 @@
+{
+  "issuer": "https://auth.atum.test/",
+  "subject": "01JPHNUSER0000000000000001",
+  "principal": "22222222-2222-4222-8222-222222222222",
+  "betaFeatures": true,
+  "capabilities": {
+    "revision": "cap-rev-1",
+    "account": {},
+    "companies": {}
+  }
+}

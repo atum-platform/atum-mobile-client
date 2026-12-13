@@ -1,0 +1,249 @@
+{
+  "profile": "atum.mobile-native-api.me-byte-identity/1.6",
+  "cases": [
+    {
+      "id": "B-1",
+      "caller": "native",
+      "capabilitiesHeaderPresent": false,
+      "flagEnabled": false,
+      "audience": "internal",
+      "targetAudience": "internal",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222",
+        "betaFeatures": true
+      },
+      "compactJsonSha256": "7e93c498b7c45e4988acbd1647e87d4be32d27e293b5c332d9d649f0481f6751",
+      "byteIdenticalTo": "B-2"
+    },
+    {
+      "id": "B-2",
+      "caller": "native",
+      "capabilitiesHeaderPresent": false,
+      "flagEnabled": true,
+      "audience": "internal",
+      "targetAudience": "internal",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222",
+        "betaFeatures": true
+      },
+      "compactJsonSha256": "7e93c498b7c45e4988acbd1647e87d4be32d27e293b5c332d9d649f0481f6751",
+      "byteIdenticalTo": "B-1"
+    },
+    {
+      "id": "B-3-absent-off",
+      "caller": "browser",
+      "capabilitiesHeaderPresent": false,
+      "flagEnabled": false,
+      "audience": "internal",
+      "targetAudience": "internal",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222"
+      },
+      "compactJsonSha256": "c583da08fca466abaef6681a2d1cb3cd0a94f70c440392456fcdb825a78bd305",
+      "byteIdenticalTo": "B-3-present-on"
+    },
+    {
+      "id": "B-3-absent-on",
+      "caller": "browser",
+      "capabilitiesHeaderPresent": false,
+      "flagEnabled": true,
+      "audience": "internal",
+      "targetAudience": "internal",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222"
+      },
+      "compactJsonSha256": "c583da08fca466abaef6681a2d1cb3cd0a94f70c440392456fcdb825a78bd305",
+      "byteIdenticalTo": "B-3-absent-off"
+    },
+    {
+      "id": "B-3-present-off",
+      "caller": "browser",
+      "capabilitiesHeaderPresent": true,
+      "flagEnabled": false,
+      "audience": "internal",
+      "targetAudience": "internal",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222"
+      },
+      "compactJsonSha256": "c583da08fca466abaef6681a2d1cb3cd0a94f70c440392456fcdb825a78bd305",
+      "byteIdenticalTo": "B-3-absent-off"
+    },
+    {
+      "id": "B-3-present-on",
+      "caller": "browser",
+      "capabilitiesHeaderPresent": true,
+      "flagEnabled": true,
+      "audience": "internal",
+      "targetAudience": "internal",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222"
+      },
+      "compactJsonSha256": "c583da08fca466abaef6681a2d1cb3cd0a94f70c440392456fcdb825a78bd305",
+      "byteIdenticalTo": "B-3-absent-off"
+    },
+    {
+      "id": "B-4-public",
+      "caller": "native",
+      "capabilitiesHeaderPresent": false,
+      "flagEnabled": true,
+      "audience": "public",
+      "targetAudience": "internal",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222",
+        "betaFeatures": false
+      },
+      "compactJsonSha256": "bed40ea7022befbaa483a50d6a2f4b97d652e0a2cec25862724a1f5efd50a351",
+      "byteIdenticalTo": null
+    },
+    {
+      "id": "B-5-absent",
+      "caller": "native",
+      "capabilitiesHeaderPresent": false,
+      "flagEnabled": true,
+      "audience": "lookup_failed",
+      "targetAudience": "public",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222",
+        "betaFeatures": false
+      },
+      "compactJsonSha256": "bed40ea7022befbaa483a50d6a2f4b97d652e0a2cec25862724a1f5efd50a351",
+      "byteIdenticalTo": null
+    },
+    {
+      "id": "B-5-present",
+      "caller": "native",
+      "capabilitiesHeaderPresent": true,
+      "flagEnabled": true,
+      "audience": "lookup_failed",
+      "targetAudience": "public",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222",
+        "betaFeatures": false,
+        "capabilities": {
+          "revision": "cap-rev-1",
+          "account": {},
+          "companies": {}
+        }
+      },
+      "compactJsonSha256": "844222ae9f42a47dadaedbcbd67356a3c97c4dccd128bbe25d1eb69fb32c01db",
+      "byteIdenticalTo": null
+    },
+    {
+      "id": "B-6",
+      "caller": "native",
+      "capabilitiesHeaderPresent": true,
+      "flagEnabled": false,
+      "audience": "internal",
+      "targetAudience": "internal",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222",
+        "betaFeatures": true,
+        "capabilities": {
+          "revision": "cap-rev-1",
+          "account": {},
+          "companies": {}
+        }
+      },
+      "compactJsonSha256": "e8adc13e8a19add502fac38e5b676ba650c8120b232a2a8d7ff27e70078007ee",
+      "byteIdenticalTo": null
+    },
+    {
+      "id": "enabled-internal-entitled",
+      "caller": "native",
+      "capabilitiesHeaderPresent": true,
+      "flagEnabled": true,
+      "audience": "internal",
+      "targetAudience": "internal",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222",
+        "betaFeatures": true,
+        "capabilities": {
+          "revision": "cap-rev-1",
+          "account": {
+            "work_relay": {
+              "contract": "atum.work-phone/1",
+              "entitled": true
+            }
+          },
+          "companies": {}
+        }
+      },
+      "compactJsonSha256": "51d970c01ebaa378069b51de5186454b8e25163735c97a0c1115a7074d071721",
+      "byteIdenticalTo": null
+    },
+    {
+      "id": "enabled-public-entitled",
+      "caller": "native",
+      "capabilitiesHeaderPresent": true,
+      "flagEnabled": true,
+      "audience": "public",
+      "targetAudience": "public",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222",
+        "betaFeatures": false,
+        "capabilities": {
+          "revision": "cap-rev-1",
+          "account": {
+            "work_relay": {
+              "contract": "atum.work-phone/1",
+              "entitled": true
+            }
+          },
+          "companies": {}
+        }
+      },
+      "compactJsonSha256": "54b486d328975321eebec8a0a2d92108501998a54fdf0191b5d0383e4124d5d7",
+      "byteIdenticalTo": null
+    },
+    {
+      "id": "enabled-public-not-entitled",
+      "caller": "native",
+      "capabilitiesHeaderPresent": true,
+      "flagEnabled": true,
+      "audience": "public",
+      "targetAudience": "internal",
+      "body": {
+        "issuer": "https://auth.atum.test/",
+        "subject": "01JPHNUSER0000000000000001",
+        "principal": "22222222-2222-4222-8222-222222222222",
+        "betaFeatures": false,
+        "capabilities": {
+          "revision": "cap-rev-1",
+          "account": {
+            "work_relay": {
+              "contract": "atum.work-phone/1",
+              "entitled": false
+            }
+          },
+          "companies": {}
+        }
+      },
+      "compactJsonSha256": "127d7efde6cd7c651135754b9b10c936983ef56aa95893b9a55ad8e061b8f0e0",
+      "byteIdenticalTo": null
+    }
+  ]
+}

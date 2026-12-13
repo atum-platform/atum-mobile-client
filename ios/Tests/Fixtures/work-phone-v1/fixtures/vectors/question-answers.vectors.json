@@ -1,0 +1,404 @@
+{
+  "profile": "atum.work-phone.question-answers/1",
+  "wireAnswerRequest": {
+    "fixtureFile": "fixtures/door/answer.request.accept.json",
+    "rawAnswersBytesUtf8": "{\"q_targets\":{\"selected\":[1,0]},\"q_notes\":{\"custom\":\"Use staging config\"},\"q_optional\":{\"skipped\":true}}",
+    "answersSha256": "4b0f3455f2cb30553ceed31ea55229fd6a400abb2db7c29e3ae95fa29058a2e3"
+  },
+  "acceptedCases": [
+    {
+      "id": "claude-multi-select-tap-order-b-then-a",
+      "questions": [
+        {
+          "id": "q1",
+          "multiSelect": true,
+          "required": true,
+          "allowCustomAnswer": true,
+          "options": [
+            {
+              "label": "Alpha"
+            },
+            {
+              "label": "Beta"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q1": {
+          "selected": [
+            1,
+            0
+          ]
+        }
+      },
+      "expectedDrafts": {
+        "q1": {
+          "selectedOptionValues": [
+            "Beta",
+            "Alpha"
+          ],
+          "customAnswer": ""
+        }
+      }
+    },
+    {
+      "id": "option-with-distinct-value-vs-label",
+      "questions": [
+        {
+          "id": "q1",
+          "multiSelect": false,
+          "required": true,
+          "allowCustomAnswer": false,
+          "options": [
+            {
+              "label": "Fast mode",
+              "value": "fast_v1"
+            },
+            {
+              "label": "Thorough mode"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q1": {
+          "selected": [
+            0
+          ]
+        }
+      },
+      "expectedDrafts": {
+        "q1": {
+          "selectedOptionValues": [
+            "fast_v1"
+          ],
+          "customAnswer": ""
+        }
+      }
+    },
+    {
+      "id": "custom-text-answer",
+      "questions": [
+        {
+          "id": "q1",
+          "multiSelect": false,
+          "required": true,
+          "allowCustomAnswer": true,
+          "options": [
+            {
+              "label": "Default"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q1": {
+          "custom": "Run against staging"
+        }
+      },
+      "expectedDrafts": {
+        "q1": {
+          "selectedOptionValues": [],
+          "customAnswer": "Run against staging"
+        }
+      }
+    },
+    {
+      "id": "optional-optionless-skipped",
+      "questions": [
+        {
+          "id": "q_opt",
+          "multiSelect": false,
+          "required": false,
+          "allowCustomAnswer": true,
+          "options": []
+        }
+      ],
+      "answers": {
+        "q_opt": {
+          "skipped": true
+        }
+      },
+      "expectedDrafts": {
+        "q_opt": {
+          "selectedOptionValues": [],
+          "customAnswer": ""
+        }
+      }
+    },
+    {
+      "id": "codex-optionless-allow-custom-omitted-defaults-true",
+      "questions": [
+        {
+          "id": "q_codex",
+          "multiSelect": false,
+          "required": true,
+          "options": []
+        }
+      ],
+      "answers": {
+        "q_codex": {
+          "custom": "Yes, proceed with migration"
+        }
+      },
+      "expectedDrafts": {
+        "q_codex": {
+          "selectedOptionValues": [],
+          "customAnswer": "Yes, proceed with migration"
+        }
+      }
+    }
+  ],
+  "rejectedCases": [
+    {
+      "id": "mixed-selected-and-custom",
+      "reason": "invalid_answer",
+      "phoneAnswerable": true,
+      "responseCapability": "live",
+      "questions": [
+        {
+          "id": "q1",
+          "multiSelect": false,
+          "required": true,
+          "allowCustomAnswer": true,
+          "options": [
+            {
+              "label": "A"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q1": {
+          "selected": [
+            0
+          ],
+          "custom": "extra"
+        }
+      }
+    },
+    {
+      "id": "duplicate-selected-index",
+      "reason": "invalid_answer",
+      "phoneAnswerable": true,
+      "responseCapability": "live",
+      "questions": [
+        {
+          "id": "q1",
+          "multiSelect": true,
+          "required": true,
+          "allowCustomAnswer": false,
+          "options": [
+            {
+              "label": "A"
+            },
+            {
+              "label": "B"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q1": {
+          "selected": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "single-select-two-indices",
+      "reason": "invalid_answer",
+      "phoneAnswerable": true,
+      "responseCapability": "live",
+      "questions": [
+        {
+          "id": "q1",
+          "multiSelect": false,
+          "required": true,
+          "allowCustomAnswer": false,
+          "options": [
+            {
+              "label": "A"
+            },
+            {
+              "label": "B"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q1": {
+          "selected": [
+            0,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "id": "index-out-of-range",
+      "reason": "invalid_answer",
+      "phoneAnswerable": true,
+      "responseCapability": "live",
+      "questions": [
+        {
+          "id": "q1",
+          "multiSelect": false,
+          "required": true,
+          "allowCustomAnswer": false,
+          "options": [
+            {
+              "label": "A"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q1": {
+          "selected": [
+            2
+          ]
+        }
+      }
+    },
+    {
+      "id": "custom-disallowed",
+      "reason": "invalid_answer",
+      "phoneAnswerable": true,
+      "responseCapability": "live",
+      "questions": [
+        {
+          "id": "q1",
+          "multiSelect": false,
+          "required": true,
+          "allowCustomAnswer": false,
+          "options": [
+            {
+              "label": "A"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q1": {
+          "custom": "not allowed"
+        }
+      }
+    },
+    {
+      "id": "skip-required-or-has-options",
+      "reason": "invalid_answer",
+      "phoneAnswerable": true,
+      "responseCapability": "live",
+      "questions": [
+        {
+          "id": "q1",
+          "multiSelect": false,
+          "required": false,
+          "allowCustomAnswer": true,
+          "options": [
+            {
+              "label": "A"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q1": {
+          "skipped": true
+        }
+      }
+    },
+    {
+      "id": "acp-constrained-form-mac-only-d8",
+      "reason": "answer_unsupported",
+      "phoneAnswerable": false,
+      "responseCapability": "live",
+      "questions": [
+        {
+          "id": "q_acp",
+          "multiSelect": true,
+          "required": true,
+          "allowCustomAnswer": false,
+          "minItems": 2,
+          "options": [
+            {
+              "label": "A"
+            },
+            {
+              "label": "B"
+            },
+            {
+              "label": "C"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q_acp": {
+          "selected": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "acp-unconstrained-form-mac-only-d8",
+      "reason": "answer_unsupported",
+      "phoneAnswerable": false,
+      "responseCapability": "live",
+      "questions": [
+        {
+          "id": "q_acp_u",
+          "multiSelect": true,
+          "required": true,
+          "allowCustomAnswer": false,
+          "options": [
+            {
+              "label": "A"
+            },
+            {
+              "label": "B"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q_acp_u": {
+          "selected": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "recovery-downgrade-message-capability",
+      "reason": "answer_unsupported",
+      "phoneAnswerable": true,
+      "responseCapability": "message",
+      "questions": [
+        {
+          "id": "q1",
+          "multiSelect": false,
+          "required": true,
+          "allowCustomAnswer": true,
+          "options": [
+            {
+              "label": "A"
+            }
+          ]
+        }
+      ],
+      "answers": {
+        "q1": {
+          "selected": [
+            0
+          ]
+        }
+      }
+    }
+  ]
+}
