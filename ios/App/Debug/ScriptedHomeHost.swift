@@ -120,9 +120,10 @@ struct ScriptedHomeHost: View {
     /// unknown and every other scripted walk keeps today's icon-only bar.
     ///
     /// RD-3: `-AtumScriptedFloatingMark` is a synthetic opt-in. It compiles
-    /// `.floatingMark` into this host's gate only (the release list leaves it
-    /// out), with the same beta-features entitlement, so a UI test reaches
-    /// the trailing mark while the live shell keeps today's hero.
+    /// `.floatingMark` into this host's gate only, with the same
+    /// beta-features entitlement, so a UI test reaches the trailing mark
+    /// while every other scripted walk keeps today's hero (the live shell
+    /// ships it to beta accounts from T2, `RedesignGate.releaseFeatures`).
     private var redesignGate: RedesignGate {
         let arguments = ProcessInfo.processInfo.arguments
         var compiledIn: Set<RedesignFeature> = []

@@ -40,8 +40,12 @@ struct StoreScreen: View {
     /// Settings pushes the Store with `false`: it keeps the system bar and
     /// its back button.
     var isRoot = true
+    /// RD-1b: Discover's Preferences, Settings › Discover; nil draws none.
+    var onOpenPreferences: (() -> Void)? = nil
 
     @Environment(\.protonTopUp) private var topUp
+    /// RD-5: the person's face leads the root header while space switching is on.
+    @Environment(\.spaceSwitch) private var spaceSwitch
     @Environment(\.atumBetaFeatures) private var betaFeatures
     /// Apple checkout, mirrored from the coordinator: the balance opens the
     /// packs only once it is open (fails closed while settling or closed).
@@ -191,6 +195,15 @@ struct StoreScreen: View {
     private var header: some View {
         PhoneRootHeader(design: design, query: $query, prompt: copy(StoreShelfCopyKey.search),
                         label: copy(StoreShelfCopyKey.search), identifier: "store.search") {
+            if let spaceSwitch {
+                SpaceSwitchPersonFace(design: design, context: spaceSwitch, identifier: "store.account")
+            }
+        } trailing: {
+            // RD-1b: Preferences right after Search, as on Chats.
+            if let onOpenPreferences {
+                PhoneRootHeaderPreferences(design: design, section: .discover, identifier: "store.preferences",
+                                           action: onOpenPreferences)
+            }
             if showsConnectionGlyph {
                 ConnectionGlyph(design: design)
                     .frame(width: 44, height: 44)

@@ -721,6 +721,19 @@ final class SettingsRouteTests: XCTestCase {
         XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: true), [.home, .drive, .store, .teamSpace])
     }
 
+    /// RD-5 (A1/A10): a company space draws its Chats alone: no personal
+    /// Drive or Discover, and no voice mark (the shell passes no capture
+    /// action there).
+    func testCompanySpaceBarIsChatsAlone() {
+        for showingTeamSpace in [false, true] {
+            XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: showingTeamSpace, showingPersonalTabs: false),
+                           [.home])
+        }
+        XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: false,
+                                             showingPersonalTabs: false),
+                       [.destination(.home)])
+    }
+
     /// Slice C: one ordered source for the drawn slots and their pinned
     /// `phone.tab.*` identifiers. The hero is the true centre of four
     /// destinations, the trailing end-cap of three, and absent without a

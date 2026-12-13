@@ -14,6 +14,11 @@ import SwiftUI
 ///   with Settings as its last row, desktop's attention-then-account order.
 ///
 /// It never opens by itself; a new item is announced once to VoiceOver.
+///
+/// RD-5: with avatar space switching on (`SpaceSwitchContext` in the
+/// environment) the face opens the space switcher, whose first row is
+/// Settings; with something waiting, its list gains "Switch space" above
+/// Settings. A confirmed company member's face wears the switch mark.
 struct HomeAccountFace: View {
     let design: LiveDesign
     let name: String
@@ -35,6 +40,7 @@ struct HomeAccountFace: View {
     static let ringInkOpacity: Double = 0.22
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.spaceSwitch) private var spaceSwitch
     @State private var presented = false
     @State private var announced: Set<AttentionBellPolicy.Kind>?
 
@@ -43,7 +49,13 @@ struct HomeAccountFace: View {
 
     var body: some View {
         Button {
-            if items.isEmpty { openSettings() } else { presented = true }
+            if !items.isEmpty {
+                presented = true
+            } else if let spaceSwitch {
+                spaceSwitch.open()
+            } else {
+                openSettings()
+            }
         } label: {
             AtumAvatar(kind: .person, name: name, art: art, size: Self.size)
                 .overlay {
@@ -57,6 +69,13 @@ struct HomeAccountFace: View {
                                     lineWidth: Self.ringWidth)
                             .allowsHitTesting(false)
                             .transition(.opacity)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if spaceSwitch?.showsSwitchMark == true {
+                        SpaceSwitchMark(design: design)
+                            .offset(x: 3, y: 3)
+                            .accessibilityIdentifier("home.account.switchMark")
                     }
                 }
                 .overlay(alignment: .topTrailing) {
@@ -77,7 +96,7 @@ struct HomeAccountFace: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(isOpen ? [.isButton, .isSelected] : [.isButton])
         .accessibilityLabel(Text(verbatim: spokenLabel))
-        .accessibilityValue(Text(verbatim: items.isEmpty ? "" : String(items.count)))
+        .accessibilityValue(Text(verbatim: spokenValue))
         .accessibilityIdentifier("home.account")
         .popover(isPresented: $presented, arrowEdge: .top) {
             list
@@ -120,10 +139,21 @@ struct HomeAccountFace: View {
             : design.text(AttentionBellPolicy.countKey, arguments: [.number(Int64(items.count))])
     }
 
-    /// Settings, then what waits (desktop `Account: name · attention`).
+    /// Settings, then what waits (desktop `Account: name · attention`). With
+    /// space switching: "{name}, switch space", then what waits.
     private var spokenLabel: String {
-        items.isEmpty ? settingsTitle
-            : settingsTitle + ", " + design.text(AttentionBellPolicy.prefixKey) + " " + summary
+        let base = spaceSwitch == nil ? settingsTitle
+            : RedesignCopy.text(.spaceAvatarSwitchLabel, design: design, values: ["name": name])
+        return items.isEmpty ? base
+            : base + ", " + design.text(AttentionBellPolicy.prefixKey) + " " + summary
+    }
+
+    /// The count of what waits; with space switching, the space first.
+    private var spokenValue: String {
+        var parts: [String] = []
+        if spaceSwitch != nil { parts.append(design.text("shared.matrix-company-copy.copy.personal")) }
+        if !items.isEmpty { parts.append(String(items.count)) }
+        return parts.joined(separator: ", ")
     }
 
     /// Desktop's account menu (`rail-account.tsx`, `attention-indicator.tsx`):
@@ -149,6 +179,13 @@ struct HomeAccountFace: View {
             .accessibilityIdentifier("home.account.attention.list")
             Divider()
                 .padding(.horizontal, kit.space(.s3))
+            if let spaceSwitch {
+                row(title: RedesignCopy.text(.spaceSwitcherTitle, design: design), dot: nil) {
+                    presented = false
+                    spaceSwitch.open()
+                }
+                .accessibilityIdentifier("home.account.switchSpace")
+            }
             row(title: settingsTitle, dot: nil) {
                 presented = false
                 openSettings()

@@ -1,3 +1,4 @@
+import AtumChat
 import CryptoKit
 import Foundation
 import Observation
@@ -257,7 +258,8 @@ extension VoiceCaptureSettingsState {
                                   evidence: [CaptureDeliveryEvidence],
                                   unconfirmed: Set<UUID> = [],
                                   jobs: [CaptureJob] = [],
-                                  primaryAssistantUserID: String? = nil) -> [Recording] {
+                                  primaryAssistantUserID: String? = nil,
+                                  liveUploadingID: UUID? = nil) -> [Recording] {
         var acknowledged: [UUID: CaptureDeliveryEvidence] = [:]
         for record in evidence where acknowledged[record.captureID] == nil { acknowledged[record.captureID] = record }
         var latestJob: [UUID: CaptureJob] = [:]
@@ -279,6 +281,7 @@ extension VoiceCaptureSettingsState {
                 case .queued, .uploading, .sent:
                     if let record { delivery = .delivered(at: record.acknowledgedAt) }
                     else if unconfirmed.contains(item.id) { delivery = .checking }
+                    else if liveUploadingID == item.id { delivery = .sending }
                     else if item.attempts > 0 { delivery = .retrying }
                     else if item.state == .uploading { delivery = .sending }
                     else { delivery = .onPhone }
@@ -410,7 +413,12 @@ enum VoiceCaptureConsent {
 
 /// Local cache of per-assistant MSC4133 transcription consent granted on this
 /// account so cold-launch voice capture can start immediately before Matrix
-/// global account data syncs.
+/// global account data syncs. It only decides whether setup looks finished:
+/// every delivery still asks the server (`VoiceNoteTranscription.decide`), so
+/// a cached mark can never authorize a send. REQ-CAPTURE-DELIVERY-01: each
+/// mark records the provider it was observed for, and a `.required` or
+/// `.unavailable` answer drops it, so a provider switch (e.g. to
+/// `openrouter`) shows setup again instead of a stale "On".
 enum VoiceCaptureTranscriptionConsentCache {
     static func isGranted(userID: String, assistantUserID: String,
                           defaults: UserDefaults = .standard) -> Bool {
@@ -418,26 +426,91 @@ enum VoiceCaptureTranscriptionConsentCache {
         return saved.contains(assistantUserID)
     }
 
-    static func grant(userID: String, assistantUserID: String,
+    /// The provider the mark was last confirmed for; nil for no mark or a
+    /// mark written before providers were recorded (re-checked once online).
+    static func grantedProvider(userID: String, assistantUserID: String,
+                                defaults: UserDefaults = .standard) -> VoiceNoteProvider? {
+        guard isGranted(userID: userID, assistantUserID: assistantUserID, defaults: defaults),
+              let raw = defaults.dictionary(forKey: providerKey(userID))?[assistantUserID] as? String else {
+            return nil
+        }
+        return VoiceNoteProvider(rawValue: raw)
+    }
+
+    static func grant(userID: String, assistantUserID: String, provider: VoiceNoteProvider,
                       defaults: UserDefaults = .standard) {
         var saved = defaults.stringArray(forKey: key(userID)) ?? []
         if !saved.contains(assistantUserID) {
             saved.append(assistantUserID)
             defaults.set(saved, forKey: key(userID))
         }
+        var providers = defaults.dictionary(forKey: providerKey(userID)) ?? [:]
+        providers[assistantUserID] = provider.rawValue
+        defaults.set(providers, forKey: providerKey(userID))
+    }
+
+    /// Drops the mark after the server answered `.required` or `.unavailable`.
+    static func revoke(userID: String, assistantUserID: String, defaults: UserDefaults = .standard) {
+        var saved = defaults.stringArray(forKey: key(userID)) ?? []
+        if saved.contains(assistantUserID) {
+            saved.removeAll { $0 == assistantUserID }
+            defaults.set(saved, forKey: key(userID))
+        }
+        if var providers = defaults.dictionary(forKey: providerKey(userID)), providers[assistantUserID] != nil {
+            providers[assistantUserID] = nil
+            defaults.set(providers, forKey: providerKey(userID))
+        }
+    }
+
+    /// Follows one server answer for `assistantUserID`.
+    static func record(_ decision: VoiceNoteTranscription.Decision, userID: String, assistantUserID: String,
+                       defaults: UserDefaults = .standard) {
+        switch decision {
+        case let .allowed(provider):
+            grant(userID: userID, assistantUserID: assistantUserID, provider: provider, defaults: defaults)
+        case .required, .unavailable:
+            revoke(userID: userID, assistantUserID: assistantUserID, defaults: defaults)
+        }
     }
 
     static func clear(for userID: String, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: key(userID))
+        defaults.removeObject(forKey: providerKey(userID))
     }
 
     private static func key(_ userID: String) -> String {
-        let digest = SHA256.hash(data: Data(userID.utf8)).map { String(format: "%02x", $0) }.joined()
-        return "capture.transcriptionConsent." + digest
+        "capture.transcriptionConsent." + digest(userID)
+    }
+
+    private static func providerKey(_ userID: String) -> String {
+        "capture.transcriptionConsentProvider." + digest(userID)
+    }
+
+    private static func digest(_ userID: String) -> String {
+        SHA256.hash(data: Data(userID.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
 
 // MARK: - Model
+
+/// REQ-CAPTURE-DELIVERY-01: the transcription consent the owner is asked to
+/// confirm ("Transcribe with OpenRouter?"), bound to the exact assistant whose
+/// profile was checked and the provider it advertised then. A confirmation
+/// grants only when both still match at that moment; a primary-assistant or
+/// provider switch in between writes nothing and asks again.
+struct CaptureTranscriptionConsentRequest: Hashable, Sendable {
+    let assistantUserID: String
+    let provider: VoiceNoteProvider
+}
+
+/// Where one consent step left things (`LiveAppModel.captureTranscriptionConsentStep`).
+enum CaptureTranscriptionConsentStep: Equatable, Sendable {
+    /// The account allows the assistant's current provider. `releasedHolds`
+    /// is false when the tap had been shown for a different assistant.
+    case allowed(releasedHolds: Bool)
+    /// The owner must be asked (again) about exactly this request.
+    case confirm(CaptureTranscriptionConsentRequest)
+}
 
 @MainActor @Observable
 final class VoiceCaptureSettingsModel {
@@ -447,13 +520,29 @@ final class VoiceCaptureSettingsModel {
     struct Operations {
         var refresh: @MainActor () async -> VoiceCaptureSettingsState
         var allowMicrophone: @MainActor () async -> Void
-        var allowRouting: @MainActor () async throws -> Void
+        /// Transcription consent for the primary assistant, in two steps
+        /// (REQ-CAPTURE-DELIVERY-01). Called with nil it only checks: it
+        /// returns nil when the account already allows the assistant's
+        /// current provider, or the (assistant, provider) the owner must be
+        /// shown ("Transcribe with OpenRouter?"), and writes nothing. Called
+        /// with the request the owner confirmed, it grants exactly that
+        /// provider for exactly that assistant; when the primary assistant or
+        /// its provider has switched since, nothing is written or released and
+        /// the new request comes back for another confirmation. Throws when
+        /// no provider is available.
+        var allowRouting: @MainActor (CaptureTranscriptionConsentRequest?) async throws
+            -> CaptureTranscriptionConsentRequest?
         var createRoom: @MainActor () async throws -> Void
         var cancel: @MainActor (UUID) async throws -> CaptureIntakeClient.Cancellation
         var decide: @MainActor (UUID, CaptureIntakeClient.Decision) async throws -> Void
         var setAliases: @MainActor (String, [String]) async throws -> Void
-        var retryNow: @MainActor () async -> Void
-        var allowHeldTranscription: @MainActor (UUID) async throws -> Void = { _ in }
+        /// The owner's "Try now": awaits the one delivery pass that ran past
+        /// its retry deadline for this tap and throws when that pass failed
+        /// (an item or the pass itself), so the page says so.
+        var retryNow: @MainActor () async throws -> Void
+        /// As `allowRouting`, for the assistant a held recording was made for.
+        var allowHeldTranscription: @MainActor (UUID, CaptureTranscriptionConsentRequest?) async throws
+            -> CaptureTranscriptionConsentRequest? = { _, _ in nil }
         /// Checks a `roomChanged` hold against today's roster without sending.
         var checkHeldRecovery: @MainActor (UUID) async throws -> CaptureDelivery.HeldRecoveryCheck = { _ in
             .blocked(.notHeld)
@@ -476,13 +565,13 @@ final class VoiceCaptureSettingsModel {
             Operations(
                 refresh: refresh,
                 allowMicrophone: {},
-                allowRouting: { throw CancellationError() },
+                allowRouting: { _ in throw CancellationError() },
                 createRoom: { throw CancellationError() },
                 cancel: { _ in throw CancellationError() },
                 decide: { _, _ in throw CancellationError() },
                 setAliases: { _, _ in throw CancellationError() },
                 retryNow: {},
-                allowHeldTranscription: { _ in throw CancellationError() },
+                allowHeldTranscription: { _, _ in throw CancellationError() },
                 deleteHeld: deleteHeld,
                 openChat: {},
                 openSystemSettings: openSystemSettings
@@ -528,6 +617,11 @@ final class VoiceCaptureSettingsModel {
     /// When a check or confirmation of a row last ended without sending: the
     /// row shows it, so every tap visibly lands even when the answer repeats.
     private(set) var heldRecoveryCheckedAt: [UUID: Date] = [:]
+    /// The assistant and transcription provider setup asks the owner to
+    /// confirm ("Transcribe with OpenRouter?"), until confirmed or dismissed.
+    private(set) var routingDisclosure: CaptureTranscriptionConsentRequest?
+    /// The same question on a held recording's row, by recording.
+    private(set) var heldTranscription: [UUID: CaptureTranscriptionConsentRequest] = [:]
     @ObservationIgnored var now: @MainActor () -> Date = Date.init
 
     /// Captures whose Stop was pressed here: their outcome stays on the page.
@@ -579,14 +673,37 @@ final class VoiceCaptureSettingsModel {
         heldRecoveryCheckedAt = heldRecoveryCheckedAt.filter { id, _ in
             next.held.contains { $0.id == id && $0.reason == .roomChanged }
         }
+        heldTranscription = heldTranscription.filter { id, _ in next.held.contains { $0.id == id } }
+        if next.routingConsent { routingDisclosure = nil }
     }
 
     func allowMicrophone() async {
         await run(.microphone) { await self.operations.allowMicrophone() }
     }
 
+    /// Step 1 of transcription consent: checks without granting. When the
+    /// owner must agree, `routingDisclosure` names the provider to confirm.
     func allowRouting() async {
-        await run(.consent) { try await self.operations.allowRouting() }
+        await run(.consent) {
+            self.routingDisclosure = nil
+            self.routingDisclosure = try await self.operations.allowRouting(nil)
+        }
+    }
+
+    /// Step 2: grants only the assistant and provider the page is showing.
+    /// A primary-assistant or provider switch since step 1 grants nothing and
+    /// shows the new question for another confirmation.
+    func confirmRouting(_ request: CaptureTranscriptionConsentRequest) async {
+        guard routingDisclosure == request else { return }
+        await run(.consent) {
+            self.routingDisclosure = nil
+            self.routingDisclosure = try await self.operations.allowRouting(request)
+        }
+    }
+
+    func dismissRoutingDisclosure() {
+        guard !busy.contains(.consent) else { return }
+        routingDisclosure = nil
     }
 
     func createRoom() async {
@@ -594,11 +711,37 @@ final class VoiceCaptureSettingsModel {
     }
 
     func retryNow() async {
-        await run(.retry) { await self.operations.retryNow() }
+        await run(.retry) { try await self.operations.retryNow() }
     }
 
+    /// The "Try now" row shows while recordings wait, and also while its last
+    /// attempt's error stands: a pass-level failure (e.g. a queue read) can
+    /// refresh to nothing waiting, and that failure must stay on the page
+    /// until the next "Try now" (REQ-CAPTURE-DELIVERY-01).
+    var showsRetry: Bool { state.waiting > 0 || failed == .retry }
+
+    /// Step 1 for a held recording: checks its assistant without granting;
+    /// the recording stays held, untouched, until the owner confirms.
     func allowHeldTranscription(_ id: UUID) async {
-        await run(.heldConsent(id)) { try await self.operations.allowHeldTranscription(id) }
+        await run(.heldConsent(id)) {
+            self.heldTranscription[id] = nil
+            self.heldTranscription[id] = try await self.operations.allowHeldTranscription(id, nil)
+        }
+    }
+
+    /// Step 2 for a held recording: grants only the assistant and provider
+    /// this row shows.
+    func confirmHeldTranscription(_ id: UUID, request: CaptureTranscriptionConsentRequest) async {
+        guard heldTranscription[id] == request else { return }
+        await run(.heldConsent(id)) {
+            self.heldTranscription[id] = nil
+            self.heldTranscription[id] = try await self.operations.allowHeldTranscription(id, request)
+        }
+    }
+
+    func dismissHeldTranscription(_ id: UUID) {
+        guard !busy.contains(.heldConsent(id)) else { return }
+        heldTranscription[id] = nil
     }
 
     func deleteHeld(_ id: UUID) async {
@@ -1084,8 +1227,14 @@ struct VoiceCaptureSettingsPage: View {
                 model.openSystemSettings()
             }
         case .consent where !state.routingConsent && state.room != .unavailable:
-            actionButton(copy.consentAllow, kind: kind, busy: .consent, id: "capture.setup.consent.allow") {
-                await model.allowRouting()
+            if let request = model.routingDisclosure {
+                transcriptionDisclosure(request.provider, busy: .consent, id: "capture.setup.consent.disclosure",
+                                        confirm: { await model.confirmRouting(request) },
+                                        cancel: { model.dismissRoutingDisclosure() })
+            } else {
+                actionButton(copy.consentAllow, kind: kind, busy: .consent, id: "capture.setup.consent.allow") {
+                    await model.allowRouting()
+                }
             }
         default:
             EmptyView()
@@ -1273,17 +1422,22 @@ struct VoiceCaptureSettingsPage: View {
 
     private var status: some View {
         Section {
-            if state.waiting > 0 {
+            // The retry error renders with the button, not with the count:
+            // a failed "Try now" stays visible when nothing is listed waiting.
+            if model.showsRetry {
                 HStack(spacing: kit.space(.s3)) {
-                    Text(copy.statusWaiting(state.waiting))
-                        .font(.body)
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("capture.status.waiting")
+                    if state.waiting > 0 {
+                        Text(copy.statusWaiting(state.waiting))
+                            .font(.body)
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("capture.status.waiting")
+                    }
                     actionButton(copy.tryNow, kind: .secondary, busy: .retry, id: "capture.status.tryNow") {
                         await model.retryNow()
                     }
+                    if state.waiting == 0 { Spacer(minLength: 0) }
                 }
                 .frame(minHeight: 52)
             }
@@ -1350,6 +1504,7 @@ struct VoiceCaptureSettingsPage: View {
             }
             if case .held = recording.delivery, let held = state.held.first(where: { $0.id == recording.id }) {
                 heldRecoveryNote(held)
+                heldTranscriptionNote(held)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: kit.space(.s2)) { heldActions(held) }
                     VStack(alignment: .leading, spacing: kit.space(.s2)) { heldActions(held) }
@@ -1406,6 +1561,7 @@ struct VoiceCaptureSettingsPage: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("capture.held.reason")
             heldRecoveryNote(recording)
+            heldTranscriptionNote(recording)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: kit.space(.s2)) { heldActions(recording) }
                 VStack(alignment: .leading, spacing: kit.space(.s2)) { heldActions(recording) }
@@ -1484,14 +1640,39 @@ struct VoiceCaptureSettingsPage: View {
         }
     }
 
+    /// The provider a held recording's transcription would use, named before
+    /// anything is granted (REQ-CAPTURE-DELIVERY-01): "Transcribe with OpenRouter?".
+    @ViewBuilder private func heldTranscriptionNote(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
+        if state.access == .live, let request = model.heldTranscription[recording.id] {
+            Text(design.transcribeWith(request.provider))
+                .font(kit.font(.bodyStrong))
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, kit.space(.s1))
+                .accessibilityIdentifier("capture.held.transcription.disclosure")
+        }
+    }
+
     @ViewBuilder private func heldActions(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
         let recovering = model.busy.contains(.heldRecovery(recording.id))
         let prompt = model.heldRecovery[recording.id]
         if state.access == .live, recording.reason == .transcriptionConsentRequired
             || (recording.reason == .roomChanged && prompt == .blocked(.transcriptionConsentRequired)) {
-            actionButton(copy.hermesAllowTranscription, kind: .primary,
-                         busy: .heldConsent(recording.id), id: "capture.held.allowTranscription") {
-                await model.allowHeldTranscription(recording.id)
+            if let request = model.heldTranscription[recording.id] {
+                actionButton(design.text(.ok), kind: .primary, busy: .heldConsent(recording.id),
+                             id: "capture.held.transcription.confirm") {
+                    await model.confirmHeldTranscription(recording.id, request: request)
+                }
+                actionButton(design.text(.notNow), kind: .secondary, busy: nil,
+                             id: "capture.held.transcription.cancel",
+                             disabled: model.busy.contains(.heldConsent(recording.id))) {
+                    model.dismissHeldTranscription(recording.id)
+                }
+            } else {
+                actionButton(copy.hermesAllowTranscription, kind: .primary,
+                             busy: .heldConsent(recording.id), id: "capture.held.allowTranscription") {
+                    await model.allowHeldTranscription(recording.id)
+                }
             }
         }
         if state.access == .live, recording.reason == .roomChanged {
@@ -1527,6 +1708,37 @@ struct VoiceCaptureSettingsPage: View {
     }
 
     // MARK: Pieces
+
+    /// The composer's consent question, as desktop words it
+    /// (`copies.transcribeWith`, `copies.ok`, `copies.notNow`): the exact
+    /// provider is named before the owner grants anything.
+    private func transcriptionDisclosure(_ provider: VoiceNoteProvider, busy key: VoiceCaptureSettingsModel.Busy,
+                                         id: String, confirm: @escaping @MainActor () async -> Void,
+                                         cancel: @escaping @MainActor () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: kit.space(.s2)) {
+            Text(design.transcribeWith(provider))
+                .font(kit.font(.bodyStrong))
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(id + ".provider")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: kit.space(.s2)) { disclosureButtons(key: key, id: id, confirm: confirm, cancel: cancel) }
+                VStack(alignment: .leading, spacing: kit.space(.s2)) {
+                    disclosureButtons(key: key, id: id, confirm: confirm, cancel: cancel)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder private func disclosureButtons(key: VoiceCaptureSettingsModel.Busy, id: String,
+                                                confirm: @escaping @MainActor () async -> Void,
+                                                cancel: @escaping @MainActor () -> Void) -> some View {
+        actionButton(design.text(.ok), kind: .primary, busy: key, id: id + ".confirm", action: confirm)
+        actionButton(design.text(.notNow), kind: .secondary, busy: nil, id: id + ".cancel",
+                     disabled: model.busy.contains(key)) { cancel() }
+    }
 
     private var errorLine: some View {
         Text(copy.errorGeneric)

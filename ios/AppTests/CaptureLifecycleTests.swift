@@ -650,7 +650,7 @@ final class CaptureLifecycleTests: XCTestCase {
         let aiStore = AIProviderConsentStore(defaults: defaults)
         aiStore.record(.allowed, accountID: owner.account.userID)
         VoiceCaptureTranscriptionConsentCache.grant(userID: owner.account.userID,
-                                                    assistantUserID: destination.assistantUserID,
+                                                    assistantUserID: destination.assistantUserID, provider: .openai,
                                                     defaults: defaults)
 
         let archive = StrandedSessionArchive(marker: marker)
@@ -749,7 +749,7 @@ final class CaptureLifecycleTests: XCTestCase {
         let aiStore = AIProviderConsentStore(defaults: defaults)
         aiStore.record(.allowed, accountID: owner.account.userID)
         VoiceCaptureTranscriptionConsentCache.grant(userID: owner.account.userID,
-                                                    assistantUserID: destination.assistantUserID,
+                                                    assistantUserID: destination.assistantUserID, provider: .openai,
                                                     defaults: defaults)
 
         let keychain = FixtureSignOutKeychain()
@@ -809,7 +809,7 @@ final class CaptureLifecycleTests: XCTestCase {
         let aiStore = AIProviderConsentStore(defaults: defaults)
         aiStore.record(.allowed, accountID: owner.account.userID)
         VoiceCaptureTranscriptionConsentCache.grant(userID: owner.account.userID,
-                                                    assistantUserID: destination.assistantUserID,
+                                                    assistantUserID: destination.assistantUserID, provider: .openai,
                                                     defaults: defaults)
 
         let keychain = FixtureSignOutKeychain()
@@ -878,7 +878,7 @@ final class CaptureLifecycleTests: XCTestCase {
         let aiStore = AIProviderConsentStore(defaults: defaults)
         aiStore.record(.allowed, accountID: owner.account.userID)
         VoiceCaptureTranscriptionConsentCache.grant(userID: owner.account.userID,
-                                                    assistantUserID: destination.assistantUserID,
+                                                    assistantUserID: destination.assistantUserID, provider: .openai,
                                                     defaults: defaults)
 
         let model = LiveAppModel(
@@ -965,7 +965,7 @@ final class CaptureLifecycleTests: XCTestCase {
         let aiStore = AIProviderConsentStore(defaults: defaults)
         aiStore.record(.allowed, accountID: owner.account.userID)
         VoiceCaptureTranscriptionConsentCache.grant(userID: owner.account.userID,
-                                                    assistantUserID: destination.assistantUserID,
+                                                    assistantUserID: destination.assistantUserID, provider: .openai,
                                                     defaults: defaults)
 
         let keychain = FixtureSignOutKeychain()

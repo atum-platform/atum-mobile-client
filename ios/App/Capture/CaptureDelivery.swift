@@ -188,8 +188,10 @@ final class CaptureDelivery {
     }
 
     struct Operations {
+        typealias UploadProgressHandler = @MainActor @Sendable (UploadTransferProgress) -> Void
+
         let ensureRoom: @MainActor () async throws -> String
-        let upload: @MainActor (Data, String) async throws -> String
+        let upload: @MainActor (Data, String, UUID, UUID, UploadProgressHandler?) async throws -> String
         let latestEvent: @MainActor (String) async throws -> String?
         let sendCapture: @MainActor (OutgoingVoiceNote, VoiceNoteMatrixSend.Descriptor, String, String,
                                     CaptureEventContent, @MainActor () throws -> Void) async throws -> String
@@ -197,17 +199,61 @@ final class CaptureDelivery {
         let reconcile: @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result
         let intake: @MainActor (CaptureIntake) async throws -> CaptureJob
         let status: @MainActor (Int64) async throws -> [CaptureJob]
+
+        init(
+            ensureRoom: @escaping @MainActor () async throws -> String,
+            upload: @escaping @MainActor (Data, String) async throws -> String,
+            latestEvent: @escaping @MainActor (String) async throws -> String?,
+            sendCapture: @escaping @MainActor (OutgoingVoiceNote, VoiceNoteMatrixSend.Descriptor, String, String,
+                                               CaptureEventContent, @MainActor () throws -> Void) async throws -> String,
+            sendReceipt: @escaping @MainActor (String, String, @MainActor () throws -> Void) async throws -> String,
+            reconcile: @escaping @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result,
+            intake: @escaping @MainActor (CaptureIntake) async throws -> CaptureJob,
+            status: @escaping @MainActor (Int64) async throws -> [CaptureJob]
+        ) {
+            self.ensureRoom = ensureRoom
+            self.upload = { bytes, roomID, _, _, _ in try await upload(bytes, roomID) }
+            self.latestEvent = latestEvent
+            self.sendCapture = sendCapture
+            self.sendReceipt = sendReceipt
+            self.reconcile = reconcile
+            self.intake = intake
+            self.status = status
+        }
+
+        init(
+            ensureRoom: @escaping @MainActor () async throws -> String,
+            uploadWithProgress: @escaping @MainActor (Data, String, UUID, UUID, UploadProgressHandler?) async throws -> String,
+            latestEvent: @escaping @MainActor (String) async throws -> String?,
+            sendCapture: @escaping @MainActor (OutgoingVoiceNote, VoiceNoteMatrixSend.Descriptor, String, String,
+                                               CaptureEventContent, @MainActor () throws -> Void) async throws -> String,
+            sendReceipt: @escaping @MainActor (String, String, @MainActor () throws -> Void) async throws -> String,
+            reconcile: @escaping @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result,
+            intake: @escaping @MainActor (CaptureIntake) async throws -> CaptureJob,
+            status: @escaping @MainActor (Int64) async throws -> [CaptureJob]
+        ) {
+            self.ensureRoom = ensureRoom
+            self.upload = uploadWithProgress
+            self.latestEvent = latestEvent
+            self.sendCapture = sendCapture
+            self.sendReceipt = sendReceipt
+            self.reconcile = reconcile
+            self.intake = intake
+            self.status = status
+        }
     }
 
     /// Hermes-native direct `m.audio` + MSC4133 transcription delivery into the
     /// owner's chosen cloud assistant Matrix room (no custom intake router).
     struct AssistantDeliveryOperations {
+        typealias UploadProgressHandler = @MainActor @Sendable (UploadTransferProgress) -> Void
+
         let resolveTarget: @MainActor (CaptureQueue.Item) async throws -> TargetResolution
         let admitsAIConsent: @MainActor (String) async -> Bool
         let consentRevision: @MainActor () -> UInt64
         let checkTranscriptionConsent: @MainActor (CaptureDestination) async throws -> VoiceNoteTranscription.Decision
         let verifyAssistantRoom: @MainActor (CaptureDestination) async throws -> Bool
-        let upload: @MainActor (Data, CaptureDestination) async throws -> String
+        let upload: @MainActor (Data, CaptureDestination, UUID, UUID, UploadProgressHandler?) async throws -> String
         let latestEvent: @MainActor (String) async throws -> String?
         let sendVoiceNote: @MainActor (OutgoingVoiceNote, VoiceNoteMatrixSend.Descriptor, VoiceNoteProvider,
                                        String, CaptureDestination, Bool, CaptureEventContent,
@@ -232,7 +278,31 @@ final class CaptureDelivery {
             self.consentRevision = consentRevision
             self.checkTranscriptionConsent = checkTranscriptionConsent
             self.verifyAssistantRoom = verifyAssistantRoom
-            self.upload = upload
+            self.upload = { bytes, target, _, _, _ in try await upload(bytes, target) }
+            self.latestEvent = latestEvent
+            self.sendVoiceNote = sendVoiceNote
+            self.reconcile = reconcile
+        }
+
+        init(
+            resolveTarget: @escaping @MainActor (CaptureQueue.Item) async throws -> TargetResolution,
+            admitsAIConsent: @escaping @MainActor (String) async -> Bool,
+            consentRevision: @escaping @MainActor () -> UInt64 = { 0 },
+            checkTranscriptionConsent: @escaping @MainActor (CaptureDestination) async throws -> VoiceNoteTranscription.Decision,
+            verifyAssistantRoom: @escaping @MainActor (CaptureDestination) async throws -> Bool,
+            uploadWithProgress: @escaping @MainActor (Data, CaptureDestination, UUID, UUID, UploadProgressHandler?) async throws -> String,
+            latestEvent: @escaping @MainActor (String) async throws -> String?,
+            sendVoiceNote: @escaping @MainActor (OutgoingVoiceNote, VoiceNoteMatrixSend.Descriptor, VoiceNoteProvider,
+                                                 String, CaptureDestination, Bool, CaptureEventContent,
+                                                 @MainActor () throws -> Void) async throws -> String,
+            reconcile: @escaping @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result
+        ) {
+            self.resolveTarget = resolveTarget
+            self.admitsAIConsent = admitsAIConsent
+            self.consentRevision = consentRevision
+            self.checkTranscriptionConsent = checkTranscriptionConsent
+            self.verifyAssistantRoom = verifyAssistantRoom
+            self.upload = uploadWithProgress
             self.latestEvent = latestEvent
             self.sendVoiceNote = sendVoiceNote
             self.reconcile = reconcile
@@ -281,8 +351,16 @@ final class CaptureDelivery {
     private var statusPollBackoffUntil: Date?
     private var statusPollFailureCount = 0
     private var recoveringHeld: Set<UUID> = []
+    private var uploadTracker = UploadTransferTracker()
 
     private(set) var lastIntakeAt: Date?
+    /// RD-4 (A7): the single upload attempt currently transferring media bytes, if any.
+    private(set) var liveUploadAttempt: CaptureUploadAttempt?
+    /// RD-4 (A7): latest validated byte measurement for `liveUploadAttempt`.
+    private(set) var liveUploadMeasurement: CaptureUploadMeasurement?
+    /// Notifies observers (e.g., `LiveAppModel`) whenever the live upload
+    /// attempt or measurement changes or clears.
+    var onUploadProgressChanged: (@MainActor (CaptureUploadAttempt?, CaptureUploadMeasurement?) -> Void)?
 
     init(queue: CaptureQueue, root: URL, owner: CaptureQueue.Owner, operations: Operations,
          isCurrent: @escaping NativeDispatchGate, now: @escaping @MainActor () -> Date = Date.init) {
@@ -318,7 +396,12 @@ final class CaptureDelivery {
         resolveTarget: @escaping @MainActor (CaptureQueue.Item) async throws -> TargetResolution,
         admitsAIConsent: @escaping @MainActor (String) async -> Bool,
         consentRevision: @escaping @MainActor () -> UInt64 = { 0 },
-        onTranscriptionConsentAllowed: @escaping @MainActor (CaptureDestination) -> Void = { _ in },
+        /// Every transcription consent answer delivery observes, so the
+        /// app's local readiness cache follows the server: `.allowed` marks
+        /// the assistant ready for that provider, `.required`/`.unavailable`
+        /// drop a stale mark (REQ-CAPTURE-DELIVERY-01).
+        onTranscriptionConsentDecision: @escaping @MainActor (CaptureDestination,
+                                                              VoiceNoteTranscription.Decision) -> Void = { _, _ in },
         isCurrent: @escaping NativeDispatchGate
     ) {
         self.init(
@@ -337,16 +420,14 @@ final class CaptureDelivery {
                         confirmed: nil,
                         isCurrent: isCurrent
                     )
-                    if case .allowed = decision, isCurrent() {
-                        onTranscriptionConsentAllowed(target)
-                    }
+                    if isCurrent() { onTranscriptionConsentDecision(target, decision) }
                     return decision
                 },
                 verifyAssistantRoom: { target in
                     let room = try matrix.room(id: target.roomID)
                     return try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: target.assistantUserID)
                 },
-                upload: { bytes, target in
+                uploadWithProgress: { bytes, target, recordingID, attemptID, onProgress in
                     let rev = consentRevision()
                     guard isCurrent(), await admitsAIConsent(target.roomID), consentRevision() == rev else {
                         throw Failure.admission
@@ -364,7 +445,13 @@ final class CaptureDelivery {
                     }
                     let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 180)
                     guard isCurrent(), consentRevision() == rev else { throw Failure.admission }
-                    let url = try await Self.uploadMedia(bytes, request: request)
+                    let url = try await Self.uploadMedia(
+                        bytes,
+                        request: request,
+                        recordingID: recordingID,
+                        attemptID: attemptID,
+                        onProgress: onProgress
+                    )
                     guard Self.isLocalMedia(url, userID: owner.account.userID) else { throw Failure.invalidUpload }
                     return url
                 },
@@ -403,7 +490,7 @@ final class CaptureDelivery {
                      room: CaptureRoom, intake: CaptureIntakeClient, isCurrent: @escaping NativeDispatchGate) {
         self.init(queue: queue, root: root, owner: owner, operations: Operations(
             ensureRoom: { try await room.ensure() },
-            upload: { bytes, roomID in
+            uploadWithProgress: { bytes, roomID, recordingID, attemptID, onProgress in
                 guard try await matrix.requirePrivateCaptureRoom(matrix.room(id: roomID)) else {
                     throw CaptureRoomFailure.notPrivate
                 }
@@ -413,7 +500,13 @@ final class CaptureDelivery {
                 try matrix.runtime.requireCurrent()
                 guard isCurrent() else { throw Failure.admission }
                 let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 180)
-                let url = try await Self.uploadMedia(bytes, request: request)
+                let url = try await Self.uploadMedia(
+                    bytes,
+                    request: request,
+                    recordingID: recordingID,
+                    attemptID: attemptID,
+                    onProgress: onProgress
+                )
                 guard Self.isLocalMedia(url, userID: owner.account.userID) else { throw Failure.invalidUpload }
                 return url
             },
@@ -488,19 +581,32 @@ final class CaptureDelivery {
     /// Hermes-native direct delivery: sends queued recordings as `m.audio` +
     /// MSC4133 transcription voice notes straight into the chosen cloud
     /// assistant's verified Matrix room.
-    func deliverToAssistant(syncObservedAt: Date?) async throws {
-        guard !delivering, let assistantOperations else { return }
+    ///
+    /// `ignoreBackoff` is only for the owner's explicit "Try now": it skips
+    /// the journal's retry deadline and nothing else. The unconfirmed-send
+    /// reconcile gate, account, room, encryption, AI consent, transcription
+    /// consent and hold checks all still apply, so it can never send twice.
+    ///
+    /// Returns this pass's own retryable item failures (see
+    /// `lastPassFailures`), or nil when no pass ran (one already running, or
+    /// no assistant delivery). Throws on a pass-level failure.
+    @discardableResult
+    func deliverToAssistant(syncObservedAt: Date?, ignoreBackoff: Bool = false) async throws -> [UUID: String]? {
+        guard !delivering, let assistantOperations else { return nil }
         delivering = true
         defer { delivering = false }
         try? evidenceStore.pruneExpired(now: now())
         let items = try ownedItems()
         deliveredInPass = []
+        lastPassFailures = [:]
+        var failures: [UUID: String] = [:]
         logDeliveryPass(items, syncObservedAt: syncObservedAt)
         for item in items where Self.isRetryable(item) {
             try requireCurrent()
-            let deferral = deliveryDeferral(item, syncObservedAt: syncObservedAt)
+            let deferral = deliveryDeferral(item, syncObservedAt: syncObservedAt, ignoreBackoff: ignoreBackoff)
             do {
-                try await deliver(item, using: assistantOperations, syncObservedAt: syncObservedAt)
+                try await deliver(item, using: assistantOperations, syncObservedAt: syncObservedAt,
+                                  ignoreBackoff: ignoreBackoff)
                 // Logged from what this pass did: no queue re-scan that could
                 // throw after the item was removed and abort the pass.
                 if deliveredInPass.contains(item.id) {
@@ -514,15 +620,28 @@ final class CaptureDelivery {
             } catch {
                 try requireCurrent()
                 let token = try recordFailure(item, error: error)
+                if Hold(rawValue: token) == nil {
+                    failures[item.id] = token
+                    lastPassFailures[item.id] = token
+                }
                 logDeliveryItem("item_failed", code: Self.snakeCase(token))
             }
         }
+        return failures
     }
 
+    /// Recordings the last assistant pass tried and failed with a retryable
+    /// error (manifest token, e.g. `transcriptionUnavailable`). Holds are not
+    /// failures here: the page shows them as held rows with their own action.
+    /// The next pass clears it, so "Try now" never reads it: it takes its own
+    /// pass's result from `deliverToAssistant` via `CaptureManualPasses`.
+    private(set) var lastPassFailures: [UUID: String] = [:]
+
     /// Why `deliver` would return early without sending, for the log only.
-    private func deliveryDeferral(_ item: CaptureQueue.Item, syncObservedAt: Date?) -> String? {
+    private func deliveryDeferral(_ item: CaptureQueue.Item, syncObservedAt: Date?,
+                                  ignoreBackoff: Bool) -> String? {
         guard let progress = try? readProgress(progressURL(item)) else { return nil }
-        if let retry = progress.nextAttemptAt, retry > now() { return "backoff" }
+        if !ignoreBackoff, let retry = progress.nextAttemptAt, retry > now() { return "backoff" }
         if progress.send.state == .unconfirmed, !progress.send.canReconcile(syncObservedAt: syncObservedAt) {
             return "sync_checkpoint"
         }
@@ -668,11 +787,11 @@ final class CaptureDelivery {
     }
 
     private func deliver(_ item: CaptureQueue.Item, using assistantOps: AssistantDeliveryOperations,
-                         syncObservedAt: Date?) async throws {
+                         syncObservedAt: Date?, ignoreBackoff: Bool = false) async throws {
         let files = try queue.files(id: item.id, owner: item.owner)
         let file = files.directory.appendingPathComponent("delivery.json")
         var progress = try readProgress(file)
-        if let retry = progress.nextAttemptAt, retry > now() { return }
+        if !ignoreBackoff, let retry = progress.nextAttemptAt, retry > now() { return }
         if progress.send.state == .unconfirmed, !progress.send.canReconcile(syncObservedAt: syncObservedAt) { return }
         guard let metadata = item.voiceMetadata else { throw CaptureQueue.Failure.invalidState }
 
@@ -726,7 +845,13 @@ final class CaptureDelivery {
             try requireCurrent()
             guard assistantOps.consentRevision() == consentRev else { return }
             try queue.updateDelivery(id: item.id, owner: item.owner) { $0.state = .uploading }
-            let url = try await assistantOps.upload(prepared.ciphertext, target)
+            let attempt = CaptureUploadAttempt(recordingID: item.id, attempt: item.attempts + 1)
+            let attemptID = beginLiveUpload(attempt)
+            defer { endLiveUpload(attemptID: attemptID) }
+            let url = try await assistantOps.upload(prepared.ciphertext, target, item.id, attemptID) { [weak self] progress in
+                self?.recordLiveUploadProgress(progress, attempt: attempt, attemptID: attemptID)
+            }
+            endLiveUpload(attemptID: attemptID)
             try requireCurrent()
             progress.mxc = url
             try CaptureProtectedFiles.write(progress, at: file)
@@ -1162,7 +1287,13 @@ final class CaptureDelivery {
         let prepared = try CapturePreparedFiles.loadOrPrepare(note: note, files: files)
         if progress.mxc == nil {
             try queue.updateDelivery(id: item.id, owner: item.owner) { $0.state = .uploading }
-            let url = try await operations.upload(prepared.ciphertext, roomID)
+            let attempt = CaptureUploadAttempt(recordingID: item.id, attempt: item.attempts + 1)
+            let attemptID = beginLiveUpload(attempt)
+            defer { endLiveUpload(attemptID: attemptID) }
+            let url = try await operations.upload(prepared.ciphertext, roomID, item.id, attemptID) { [weak self] progress in
+                self?.recordLiveUploadProgress(progress, attempt: attempt, attemptID: attemptID)
+            }
+            endLiveUpload(attemptID: attemptID)
             try requireCurrent()
             progress.mxc = url
             try CaptureProtectedFiles.write(progress, at: file)
@@ -1307,8 +1438,21 @@ final class CaptureDelivery {
             $0.attempts += 1
             $0.lastError = token
         }
-        // The manifest is the durable hold. A stale journal date cannot make it eligible.
-        if hold != nil || current.state == .intakeAccepted { return token }
+        // The manifest is the durable hold. A stale journal date cannot make it
+        // eligible, and it must not delay the send once the owner releases the
+        // hold (e.g. confirms transcription consent after "Try now" reached it).
+        if let hold {
+            let file = try progressURL(item)
+            if FileManager.default.fileExists(atPath: file.path) {
+                var progress = try readProgress(file)
+                if progress.nextAttemptAt != nil {
+                    progress.nextAttemptAt = nil
+                    try CaptureProtectedFiles.write(progress, at: file)
+                }
+            }
+            return hold.rawValue
+        }
+        if current.state == .intakeAccepted { return token }
         let delays: [TimeInterval] = [5, 30, 120, 600]
         let file = try progressURL(item)
         var progress = try readProgress(file)
@@ -1356,12 +1500,56 @@ final class CaptureDelivery {
         return note
     }
 
+    func resetLiveUploadProgress() {
+        guard liveUploadAttempt != nil || liveUploadMeasurement != nil || uploadTracker.activeAttemptID != nil else {
+            return
+        }
+        uploadTracker.reset()
+        liveUploadAttempt = nil
+        liveUploadMeasurement = nil
+        onUploadProgressChanged?(nil, nil)
+    }
+
+    private func beginLiveUpload(_ attempt: CaptureUploadAttempt) -> UUID {
+        let attemptID = uploadTracker.begin(recordingID: attempt.recordingID, attemptNumber: attempt.attempt)
+        liveUploadAttempt = attempt
+        liveUploadMeasurement = nil
+        onUploadProgressChanged?(liveUploadAttempt, liveUploadMeasurement)
+        return attemptID
+    }
+
+    private func recordLiveUploadProgress(_ progress: UploadTransferProgress,
+                                          attempt: CaptureUploadAttempt,
+                                          attemptID: UUID) {
+        guard uploadTracker.record(progress), liveUploadAttempt == attempt else { return }
+        let clampedSent = min(max(progress.bytesSent, 0), progress.totalBytes)
+        let measurement = CaptureUploadMeasurement(
+            attempt: attempt,
+            sentBytes: clampedSent,
+            totalBytes: progress.totalBytes
+        )
+        guard measurement.fraction != nil else { return }
+        liveUploadMeasurement = measurement
+        onUploadProgressChanged?(liveUploadAttempt, liveUploadMeasurement)
+    }
+
+    private func endLiveUpload(attemptID: UUID) {
+        guard uploadTracker.activeAttemptID == attemptID else { return }
+        uploadTracker.finish(attemptID: attemptID)
+        liveUploadAttempt = nil
+        liveUploadMeasurement = nil
+        onUploadProgressChanged?(nil, nil)
+    }
+
     // The SDK's Swift error omits a typed HTTP status for non-Matrix responses,
     // including a reverse proxy's 413. Keep the response status at this boundary.
-    static func uploadMedia(_ bytes: Data, request: URLRequest,
-                            transport: @MainActor (URLRequest) async throws -> (Data, Int) = {
-                                try await CaptureIntakeClient.perform($0, resourceTimeout: 300)
-                            }) async throws -> String {
+    static func uploadMedia(
+        _ bytes: Data,
+        request: URLRequest,
+        transport: @MainActor (URLRequest) async throws -> (Data, Int) = {
+            try await CaptureIntakeClient.perform($0, resourceTimeout: 300)
+        }
+    ) async throws -> String {
         struct Uploaded: Decodable { let content_uri: String }
         var request = request
         request.httpMethod = "POST"
@@ -1373,10 +1561,164 @@ final class CaptureDelivery {
         return try JSONDecoder().decode(Uploaded.self, from: data).content_uri
     }
 
+    static func uploadMedia(
+        _ bytes: Data,
+        request: URLRequest,
+        recordingID: UUID,
+        attemptID: UUID,
+        onProgress: (@MainActor @Sendable (UploadTransferProgress) -> Void)?,
+        transport: (@MainActor (URLRequest) async throws -> (Data, Int))? = nil
+    ) async throws -> String {
+        struct Uploaded: Decodable { let content_uri: String }
+        var request = request
+        request.httpMethod = "POST"
+        request.httpBody = bytes
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let totalExpected = Int64(bytes.count)
+        let rawProgress: (@Sendable (Int64, Int64) -> Void)?
+        if let onProgress {
+            rawProgress = { @Sendable sent, expected in
+                let total = expected > 0 ? expected : totalExpected
+                let progress = UploadTransferProgress(
+                    recordingID: recordingID,
+                    attemptID: attemptID,
+                    bytesSent: sent,
+                    totalBytes: total
+                )
+                Task { @MainActor in
+                    onProgress(progress)
+                }
+            }
+        } else {
+            rawProgress = nil
+        }
+        let (data, status): (Data, Int)
+        if let transport {
+            (data, status) = try await transport(request)
+        } else {
+            (data, status) = try await CaptureIntakeClient.perform(
+                request,
+                resourceTimeout: 300,
+                onProgress: rawProgress
+            )
+        }
+        if status == 413 { throw Failure.mediaTooLarge }
+        guard status == 200 else { throw Failure.invalidUpload }
+        return try JSONDecoder().decode(Uploaded.self, from: data).content_uri
+    }
+
     private static func isLocalMedia(_ value: String, userID: String) -> Bool {
         guard let separator = userID.firstIndex(of: ":"), value.hasPrefix("mxc://") else { return false }
         let parts = value.dropFirst("mxc://".count).split(separator: "/", omittingEmptySubsequences: false)
         return parts.count == 2 && parts[0] == userID[userID.index(after: separator)...]
             && parts[1].wholeMatch(of: #/[a-zA-Z0-9_-]+/#) != nil
+    }
+}
+
+/// REQ-CAPTURE-DELIVERY-01: pairs each owner "Try now" with the one delivery
+/// pass that served it, so the page reports that pass's own result. Capture
+/// work runs passes one at a time and coalesces wakes; a later automatic pass
+/// (which keeps the retry deadline and clears `lastPassFailures`) can never
+/// overwrite or hide a failed manual pass, and a "Try now" that arrives while
+/// an automatic pass is running is answered by the manual pass that follows.
+///
+/// Only the retry deadline is skipped for a manual pass (`ignoreBackoff`);
+/// every other delivery gate is `CaptureDelivery`'s and still applies.
+///
+/// Each capture session owns its own ledger, so work retired with one
+/// session can never serve, consume or fail a later session's taps. When a
+/// session's delivery worker stops (normally, cancelled, expired or retired)
+/// it calls `finish()`: a tap still waiting is answered as failed, never left
+/// for a later automatic wake to run past the retry deadline.
+@MainActor
+final class CaptureManualPasses {
+    enum Outcome: Equatable, Sendable {
+        /// The pass ran and no item failed (holds are shown on their own rows).
+        case completed
+        /// The pass ran and these items failed again (manifest tokens).
+        case itemsFailed([UUID: String])
+        /// The pass itself failed or did not run (session, transport, account).
+        case passFailed
+
+        /// `failures` nil means no pass ran.
+        init(passSucceeded: Bool, failures: [UUID: String]?) {
+            guard passSucceeded, let failures else {
+                self = .passFailed
+                return
+            }
+            self = failures.isEmpty ? .completed : .itemsFailed(failures)
+        }
+
+        /// Throws unless the pass ran and nothing failed.
+        func check() throws {
+            switch self {
+            case .completed: return
+            case .itemsFailed: throw Failure.itemsFailed
+            case .passFailed: throw Failure.passFailed
+            }
+        }
+    }
+
+    enum Failure: Error, Equatable {
+        case itemsFailed
+        case passFailed
+    }
+
+    /// The last ticket handed out, and the last one a started pass covers.
+    private var requested: UInt64 = 0
+    private var served: UInt64 = 0
+    /// Finished manual passes by the highest ticket each covered.
+    private var outcomes: [(ticket: UInt64, outcome: Outcome)] = []
+
+    /// A "Try now" is waiting for a pass that has not started yet.
+    var isPending: Bool { requested > served }
+
+    /// Registers one "Try now"; the next pass to start serves it.
+    func request() -> UInt64 {
+        requested += 1
+        return requested
+    }
+
+    /// Runs one pass. It is a manual pass (`ignoreBackoff == true`) only when
+    /// a "Try now" registered before it started; its outcome is kept for
+    /// every ticket it covers.
+    @discardableResult
+    func run(_ pass: @MainActor (_ ignoreBackoff: Bool) async -> Outcome) async -> Outcome {
+        let covers = requested
+        let manual = covers > served
+        served = covers
+        let outcome = await pass(manual)
+        if manual {
+            outcomes.append((covers, outcome))
+            if outcomes.count > 8 { outcomes.removeFirst(outcomes.count - 8) }
+        }
+        return outcome
+    }
+
+    /// One delivery worker: runs passes while `again()` reports another wake
+    /// and the task is not cancelled, then `finish()`es however it stopped.
+    func serve(_ pass: @MainActor (_ ignoreBackoff: Bool) async -> Outcome,
+               again: @MainActor () -> Bool) async {
+        defer { finish() }
+        repeat {
+            await run(pass)
+        } while !Task.isCancelled && again()
+    }
+
+    /// The outcome of the manual pass that served `ticket`; nil while it has
+    /// not finished. A tap no pass started for reads `.passFailed` once the
+    /// worker or session finished.
+    func outcome(for ticket: UInt64) -> Outcome? {
+        outcomes.first { $0.ticket >= ticket }?.outcome
+    }
+
+    /// The worker serving this ledger stopped, or its session ended: every
+    /// tap no pass started for fails, and no later pass treats it as manual.
+    func finish() {
+        guard requested > served else { return }
+        let covers = requested
+        served = covers
+        outcomes.append((covers, .passFailed))
+        if outcomes.count > 8 { outcomes.removeFirst(outcomes.count - 8) }
     }
 }
