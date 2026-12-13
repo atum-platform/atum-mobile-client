@@ -20,16 +20,19 @@ struct DriveUploadBanner: View {
 
     var body: some View {
         let summary = DriveUploadSummary(model.uploads)
+        // The queue on screen belongs to this account session.
+        let generation = model.writeSessionGeneration
         ZStack {
             if let headline = summary.headline {
-                banner(headline, summary: summary)
+                banner(headline, summary: summary, generation: generation)
                     .motionTransition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .motion(.standard, value: summary.headline)
     }
 
-    private func banner(_ headline: DriveUploadSummary.Headline, summary: DriveUploadSummary) -> some View {
+    private func banner(_ headline: DriveUploadSummary.Headline, summary: DriveUploadSummary,
+                        generation: UInt64) -> some View {
         HStack(spacing: kit.space(.s3)) {
             Button(action: open) {
                 HStack(spacing: kit.space(.s3)) {
@@ -65,7 +68,9 @@ struct DriveUploadBanner: View {
             .accessibilityIdentifier("drive.uploads.banner.open")
             if headline == .completed {
                 // A finished batch: one tap clears it, and the banner goes.
-                Button { withMotion(.quick) { model.clearCompletedUploads() } } label: {
+                Button {
+                    withMotion(.quick) { model.clearCompletedUploads(expectedGeneration: generation) }
+                } label: {
                     Image(visual.symbol(.close))
                         .foregroundStyle(visual.color(.soft, scheme: scheme))
                         .frame(width: kit.phoneControlHeight(.regular), height: kit.phoneControlHeight(.regular))
@@ -148,6 +153,12 @@ struct DriveUploadBanner: View {
 struct DriveUploadQueueSheet: View {
     let design: LiveDesign
     @Bindable var model: DriveFeatureModel
+    /// The account generation this sheet was opened in; every control
+    /// passes it back, so a sheet left from another account changes nothing.
+    let generation: UInt64
+    /// "Sign in again": the app's account re-authentication, then the model
+    /// reconnects and requeues uploads that stopped for sign-in.
+    let reauthenticate: (@MainActor () async -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -178,7 +189,7 @@ struct DriveUploadQueueSheet: View {
                             Text(copy.create(.uploadCompleted))
                             Spacer()
                             Button(design.text("desktop.common.clear")) {
-                                withMotion(.quick) { model.clearCompletedUploads() }
+                                withMotion(.quick) { model.clearCompletedUploads(expectedGeneration: generation) }
                             }
                             .font(.footnote.weight(.semibold))
                             .accessibilityIdentifier("drive.uploads.clearCompleted")
@@ -201,12 +212,14 @@ struct DriveUploadQueueSheet: View {
                 if summary.failedCount > 0 || summary.activeCount > 0 {
                     ToolbarItemGroup(placement: .bottomBar) {
                         if summary.failedCount > 0 {
-                            Button(copy.create(.retryAllUploads)) { model.retryAllFailedUploads() }
+                            Button(copy.create(.retryAllUploads)) {
+                                model.retryAllFailedUploads(expectedGeneration: generation)
+                            }
                                 .accessibilityIdentifier("drive.uploads.retryAll")
                         }
                         Spacer()
                         Button(copy.create(.cancelAllUploads), role: .destructive) {
-                            Task { await model.cancelAllUploads() }
+                            Task { await model.cancelAllUploads(expectedGeneration: generation) }
                         }
                         .accessibilityIdentifier("drive.uploads.cancelAll")
                     }
@@ -219,15 +232,19 @@ struct DriveUploadQueueSheet: View {
         .onChange(of: model.uploads.isEmpty) { _, empty in
             if empty { dismiss() }
         }
+        .onChange(of: model.writeSessionGeneration) { _, current in
+            if current != generation { dismiss() }
+        }
     }
 
     private func row(_ item: DriveUploadTaskItem) -> some View {
-        DriveUploadRow(design: design, model: model, item: item)
+        DriveUploadRow(design: design, model: model, item: item, generation: generation,
+                       reauthenticate: reauthenticate)
             .listRowBackground(visual.color(.cell, scheme: scheme))
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 if item.state != .completed {
                     Button(copy.create(.cancelUpload), role: .destructive) {
-                        Task { await model.cancelUpload(id: item.id) }
+                        Task { await model.cancelUpload(id: item.id, expectedGeneration: generation) }
                     }
                 }
             }
@@ -239,6 +256,8 @@ private struct DriveUploadRow: View {
     let design: LiveDesign
     @Bindable var model: DriveFeatureModel
     let item: DriveUploadTaskItem
+    let generation: UInt64
+    let reauthenticate: (@MainActor () async -> Void)?
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -302,7 +321,7 @@ private struct DriveUploadRow: View {
             .foregroundStyle(soft)
         case let .failed(reason):
             VStack(alignment: .leading, spacing: kit.space(.s1)) {
-                Text(copy.create(reason == .offline ? .uploadPausedOffline : .uploadFailed))
+                Text(copy.uploadFailureHeading(reason))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(reason == .offline ? soft : visual.color(.danger, scheme: scheme))
                 Text(copy.writeFailure(reason, isUpload: true))
@@ -317,13 +336,13 @@ private struct DriveUploadRow: View {
     @ViewBuilder private var controls: some View {
         if case let .failed(reason) = item.state {
             if reason == .unauthenticated {
-                Button(copy.signInAgain) { Task { await model.connect() } }
+                Button(copy.signInAgain) { signInAgain() }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
                     .accessibilityIdentifier("drive.upload.signIn")
             } else {
-                Button(copy.retryShort) { model.retryUpload(id: item.id) }
+                Button(copy.retryShort) { model.retryUpload(id: item.id, expectedGeneration: generation) }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
@@ -331,7 +350,7 @@ private struct DriveUploadRow: View {
             }
         }
         if item.state != .completed {
-            Button { Task { await model.cancelUpload(id: item.id) } } label: {
+            Button { Task { await model.cancelUpload(id: item.id, expectedGeneration: generation) } } label: {
                 Image(visual.symbol(.close))
                     .foregroundStyle(soft)
                     .frame(width: kit.phoneControlHeight(.regular), height: kit.phoneControlHeight(.regular))
@@ -341,5 +360,14 @@ private struct DriveUploadRow: View {
             .accessibilityLabel(copy.create(.cancelUpload))
             .accessibilityIdentifier("drive.upload.cancel")
         }
+    }
+
+    /// Re-authenticates the account (not just a reconnect, which can hand
+    /// back the same client), then the model requeues this account's
+    /// sign-in failures. Nothing happens for a sheet from another account.
+    private func signInAgain() {
+        guard model.writeSessionGeneration == generation else { return }
+        let renew = reauthenticate
+        Task { await model.reauthenticate(renewing: { await renew?() }) }
     }
 }

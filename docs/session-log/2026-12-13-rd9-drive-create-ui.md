@@ -59,3 +59,42 @@ Builder: Claude Opus (UI/UX). State: **built, not live.** Needs a device or simu
   photo picker (check the received file names), the scanner and the camera-off alert, and the banner
   and Uploads sheet during a real upload, at AX5 and in VoiceOver.
 - `swift test --package-path ios --filter DriveUploadSummaryTests` and the app unit/UI shards.
+
+## Sol R1 fixes (5 × P1, 2 × P2)
+
+Builder: Claude Opus. State: **built, not live.** Platform's `atum.drive-write/1` engine is absent
+today, so the capability read answers `403 route_not_allowed` and `+` stays hidden in production
+until Platform turns rollout on for the account (that is the contract's intended fail-closed state).
+
+| Finding | Fix |
+|---|---|
+| P1 #1 cross-account import / Cancel all | `DriveFeatureModel.writeSessionGeneration` (bumped with the internal generation on account change and `withdraw`) and `DriveWriteSession` (model identity + generation + parent). `+` and the Uploads sheet capture it; `createFolder`, `createDocument`, both `enqueueUpload`s and every queue mutator (`retryUpload`, `retryAllFailedUploads`, `cancelUpload`, `cancelAllUploads`, `clearCompletedUploads`) take `expectedGeneration` and refuse a stale one **before** staging, creating or changing the queue. `DriveCreateFlow.invalidate()` (generation change) cancels the photo import task, the scan task and the camera-permission task and closes every `+` presentation and the Uploads sheet; `withdrawWrites()` / `withdrawUploads()` do the same when `canWrite` or the upload grant goes. |
+| P1 #2 server grants | `DriveWriteGrant` / `DriveWriteCapability` (AtumNativeAPI). `DriveWriting.readWriteCapability()` defaults to `.disabled`; `DriveClient` reads `GET /atum/drive-write/v1/capability` (bearer, one 401 refresh, no redirects) and enables only on `200` + schema 1 + contract `atum.drive-write/1` + profile `atum.mobile-drive/2` + rollout `on` + personal eligible space; unknown grant kinds are dropped. The model reads it when the session goes active, when the New sheet opens, and after any `403` refusal (fail closed first). `canWrite` needs a grant; each New-menu row shows only for its grant; every create/enqueue re-checks the grant (`denied(.notAllowed)` otherwise) and the upload pump needs the `upload` grant. |
+| P1 #3 Sign in again | `DriveFeatureModel.reauthenticate(renewing:)`: runs the app's renewal (`LiveAppModel.renewDriveAccountGrant()` → `reauthenticateDomain()` when the account grant needs it; a new domain client means `driveAccess` builds a new `DriveClient`), reconnects, and only if the generation is unchanged moves `.failed(.unauthenticated)` rows back to `.queued` (staged file and resume handle kept) and pumps. Wired into the upload row, Drive's status line and its sign-in state via `DriveScreen(reauthenticate:)`. |
+| P1 #4 offline auto-resume | A successful listing or an active session for the same account requeues `.failed(.offline)` rows (resume handle and sent bytes kept) and pumps. `DriveFeatureModel.networkRecovered()` is called from the app's existing network-regain signals (`onSyncRecovered`, `onForegroundReturn`; no `NWPathMonitor`, per `SessionLifecyclePolicy`). Another account's rows never cross (they live in that account's store). |
+| P1 #5 scanner memory | The scanner hands VisionKit's scan over (`DriveScannedPages`, a tightly scoped `@unchecked Sendable` box). `DriveScanPDF.write` (`@concurrent`, off the main actor) writes one page at a time into a temp PDF with a `CGContext` PDF consumer, each page JPEG-encoded and drawn inside its own autorelease pool, `Task.isCancelled` checked before every page. It runs in the flow's cancellable scan task; the temp file is deleted on cancel, failure, and after `enqueueUpload(fileURL:)` stages its copy. |
+| P2 storage-full heading | A failed upload row's heading is the pinned "Drive is full" for `.storageFull` (`DriveCopy.uploadFailureHeading`). |
+| P2 offline create | A create that fails offline says the pinned Drive network line (`matrixDriveCopy.problem.network`), not the generic create failure. |
+
+### Verification (MacBook Air, no Xcode build)
+
+- `swift test --package-path ios --filter "DriveCreateAndUploadTests|DriveUploadSummaryTests|DriveFeatureModelTests"`:
+  **71 tests, 0 failures** (6 new: capability fail-closed matrix incl. `403 route_not_allowed`,
+  `rollout: "off"`, company space, missing profile, partial grants, redirect; model grant gating and
+  mid-session withdrawal; stale-session fence; offline auto-resume; no cross-account offline requeue;
+  sign-in requeue same-account only). `ios/.build` removed afterwards.
+- Swift 6 `-emit-module` (region-isolation diagnostics on), `arm64-apple-ios26.0-simulator`:
+  AtumNativeAPI and AtumDrive with no diagnostics in any Drive file (pre-existing, unrelated:
+  `MASHTTP.swift:79` region error, PhoneApprovalKeys/NativeAPI/AppPanelPages warnings,
+  `DriveArrangement.swift:193` deprecation); every `ios/App/Drive/*.swift` with the real
+  `LiveDesign.swift`, DesignSystem files and the real header glass/chrome/glyph code, plus stubs for
+  `Router`, `PhoneRootHeader`, `AtomWait`, `ZoomableMediaImage`, `PeopleNameWords`: **0 errors, 0 warnings**.
+  `LiveAppModel.swift` / `AppRoot.swift` edits (a few lines) are parse-checked only.
+- `swiftc -parse` on every touched Swift file; `plutil -lint`; project-sources, Info.plist
+  localization, app-review hygiene, scroll-edge seam, copy-keys-in-pin, design-lint and Phosphor
+  suites OK; `design_lint.py` OK; public guard and `git diff --check` clean.
+
+### Still not verified
+
+- No simulator or device run (camera scan of 10+ pages for memory, Sign in again end to end,
+  airplane-mode resume). The live capability route needs Platform's W1 engine to answer `200`.

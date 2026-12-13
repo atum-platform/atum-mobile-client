@@ -7669,6 +7669,10 @@ final class LiveAppModel {
             self.retiredCaptureRoomCache.clearRetryCooldowns()
             self.reconcileRetiredCaptureRooms(rooms: matrix.rooms, matrix: matrix)
             self.conversation?.resumeAfterReconnect()
+            // RD-9: the network is back; Drive uploads paused offline resume
+            // once Drive confirms the connection for this same account.
+            let drive = self.drive
+            Task { @MainActor in await drive.networkRecovered() }
             let startingEpoch = matrix.sessionEpoch
             let startingUserID = self.context?.runtime.ticket.session.userID
             let openRoomID = self.conversation?.roomID
@@ -7694,6 +7698,10 @@ final class LiveAppModel {
         }
         matrix.onForegroundReturn = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
+            // RD-9: Drive uploads paused offline resume once Drive confirms
+            // the connection for this same account.
+            let drive = self.drive
+            Task { @MainActor in await drive.networkRecovered() }
             // REL-B2: another device may have answered meanwhile.
             Task { @MainActor [weak self] in
                 await self?.refreshDomainOnForeground()
@@ -8328,6 +8336,16 @@ final class LiveAppModel {
         if pending != true {
             try current.domainStore.quarantineActiveGeneration(revocations: oidcRevocations)
         }
+    }
+
+    /// Drive's "Sign in again" (Drive's state line and a failed upload row):
+    /// Drive's bearer is the account/domain grant, so when that grant is
+    /// what needs signing in again it is repaired here first. The Drive
+    /// model then reconnects and, for the same account only, requeues the
+    /// uploads that stopped for sign-in (`DriveFeatureModel.reauthenticate`).
+    func renewDriveAccountGrant() async {
+        guard domainRecoveryState == .reauthenticationRequired else { return }
+        await reauthenticateDomain()
     }
 
     /// Repairs only the independent account/domain grant while the Matrix

@@ -20,16 +20,22 @@ struct DriveScreen: View {
     let design: LiveDesign
     @Bindable var router: Router
     @Bindable var model: DriveFeatureModel
+    /// "Sign in again": the app's account re-authentication (the domain
+    /// grant behind Drive's bearer). Without it, sign-in only reconnects.
+    var reauthenticate: (@MainActor () async -> Void)? = nil
     /// RD-9: the `+` flow, shared by the root and every pushed folder.
     @State private var createFlow = DriveCreateFlow()
     private var kit: AtumKit { design.kit }
 
     var body: some View {
-        DriveDirectoryView(design: design, router: router, model: model, flow: createFlow, route: nil)
+        DriveDirectoryView(design: design, router: router, model: model, flow: createFlow, route: nil,
+                           reauthenticate: reauthenticate)
             .navigationDestination(for: DriveFolderRoute.self) { route in
-                DriveDirectoryView(design: design, router: router, model: model, flow: createFlow, route: route)
+                DriveDirectoryView(design: design, router: router, model: model, flow: createFlow, route: route,
+                                   reauthenticate: reauthenticate)
             }
-            .modifier(DriveCreatePresentations(design: design, model: model, flow: createFlow))
+            .modifier(DriveCreatePresentations(design: design, model: model, flow: createFlow,
+                                               reauthenticate: reauthenticate))
             // Connecting the Drive is a connect that completes: one success haptic.
             .sensoryFeedback(.success, trigger: model.connection) { old, new in
                 old == .connecting && new == .ready
@@ -142,6 +148,7 @@ private struct DriveDirectoryView: View {
     @Bindable var model: DriveFeatureModel
     let flow: DriveCreateFlow
     let route: DriveFolderRoute?
+    let reauthenticate: (@MainActor () async -> Void)?
 
     @Environment(\.atum) private var atum
     private var kit: AtumKit { design.kit }
@@ -223,7 +230,7 @@ private struct DriveDirectoryView: View {
                                     }))
         // RD-9: the upload queue, over the files in every folder.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            DriveUploadBanner(design: design, model: model) { flow.showsUploads = true }
+            DriveUploadBanner(design: design, model: model) { flow.openUploads(model: model) }
         }
         .refreshable { await refresh() }
         .sensoryFeedback(.selection, trigger: storedLayout)
@@ -413,17 +420,11 @@ private struct DriveDirectoryView: View {
     // MARK: RD-9 +
 
     /// The folder on screen: the target of every `+` action.
-    private var createDestination: DriveCreateDestination {
-        DriveCreateDestination(parentID: parentID,
-                               parentPath: route?.path.map(\.name) ?? [],
-                               driveID: route?.driveID ?? model.rootDriveID,
-                               folderName: route?.current.name)
-    }
+    private var parentPath: [String] { route?.path.map(\.name) ?? [] }
+    private var parentDriveID: String? { route?.driveID ?? model.rootDriveID }
 
     private func syncCurrentFolder() {
-        let destination = createDestination
-        model.setCurrentFolder(parentID: destination.parentID, parentPath: destination.parentPath,
-                               driveID: destination.driveID)
+        model.setCurrentFolder(parentID: parentID, parentPath: parentPath, driveID: parentDriveID)
     }
 
     /// "+" last in the header (Search, then its options, then +); only
@@ -432,7 +433,8 @@ private struct DriveDirectoryView: View {
     @ViewBuilder private func newButton(inBar: Bool) -> some View {
         if model.canWrite {
             DriveNewButton(design: design, inBar: inBar) {
-                flow.begin(createDestination, model: model)
+                flow.begin(parentID: parentID, parentPath: parentPath, driveID: parentDriveID,
+                           folderName: route?.current.name, model: model)
             }
         }
     }
@@ -818,7 +820,7 @@ private struct DriveDirectoryView: View {
                     || model.connection == .reauthenticationRequired {
                     Button(model.connection == .reauthenticationRequired
                            ? copy.signInAgain : copy.connect) {
-                        Task { await model.connect() }
+                        Task { await refresh() }
                     }
                     .font(.footnote.weight(.semibold))
                 }
@@ -901,7 +903,12 @@ private struct DriveDirectoryView: View {
     }
 
     private func refresh() async {
-        if model.connection == .ready {
+        if model.connection == .reauthenticationRequired {
+            // Sign in again: repair the account, reconnect, and requeue the
+            // uploads that stopped for sign-in (same account only).
+            let renew = reauthenticate
+            await model.reauthenticate(renewing: { await renew?() })
+        } else if model.connection == .ready {
             await model.load(parentID: parentID,
                              driveID: route?.driveID ?? model.rootDriveID)
         } else {

@@ -120,8 +120,21 @@ struct DriveCopy {
         create(.uploadByteProgress, ["sent": bytes(sent), "total": bytes(total)])
     }
 
+    /// A failed upload row's heading: "Drive is full" for a full Drive,
+    /// "Waiting for connection" while offline, else "Upload failed".
+    func uploadFailureHeading(_ failure: DriveWriteFailure) -> String {
+        switch failure {
+        case .storageFull: serverQuota
+        case .offline: create(.uploadPausedOffline)
+        default: create(.uploadFailed)
+        }
+    }
+
     /// Every write failure in plain words; never the raw error.
     func writeFailure(_ failure: DriveWriteFailure, isUpload: Bool) -> String {
+        // A create with no connection says so (the locked Drive network
+        // line), not the generic "Couldn't create this item".
+        if failure == .offline, !isUpload { return offline }
         let key = DriveCreatePendingCopy.key(for: failure, isUpload: isUpload)
         if case let .fileTooLarge(limit?) = failure {
             return create(key, ["limit": bytes(limit)])

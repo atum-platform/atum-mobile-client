@@ -1558,7 +1558,8 @@ private struct RootTabsHost: View {
         ) {
             HomeTabHost(shell: shell, account: account)
         } drive: {
-            DriveScreen(design: design, router: router, model: model.drive)
+            DriveScreen(design: design, router: router, model: model.drive,
+                        reauthenticate: { await model.renewDriveAccountGrant() })
         } store: {
             StoreTabHost(shell: shell)
         } teamSpace: {

@@ -520,6 +520,66 @@ public enum DriveNewFileKind: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// One kind of write the server grants under `atum.drive-write/1` (§4.2).
+public enum DriveWriteGrant: String, Sendable, Hashable, CaseIterable {
+    case folder
+    case document
+    case spreadsheet
+    case upload
+}
+
+/// The server's `GET /atum/drive-write/v1/capability` answer, reduced to what
+/// the phone may offer. Anything missing, unknown, stale or undecodable is
+/// off (`disabled`): `+` and every New-menu row show only for granted kinds.
+public struct DriveWriteCapability: Sendable, Equatable {
+    public static let contract = "atum.drive-write/1"
+    public static let mobileProfile = "atum.mobile-drive/2"
+    public static let disabled = DriveWriteCapability(isSupported: false, grants: [])
+
+    public let isSupported: Bool
+    public let grants: Set<DriveWriteGrant>
+
+    public init(isSupported: Bool, grants: Set<DriveWriteGrant>) {
+        self.isSupported = isSupported
+        self.grants = isSupported ? grants : []
+    }
+
+    public var canWrite: Bool { isSupported && !grants.isEmpty }
+
+    public func allows(_ grant: DriveWriteGrant) -> Bool {
+        isSupported && grants.contains(grant)
+    }
+
+    /// Applies the consumer gate to a `200` body: schema 1, this contract,
+    /// the mobile profile, rollout `on`, an eligible personal space. Only
+    /// the known grant kinds are kept; everything else fails closed.
+    public static func decode(_ data: Data) -> DriveWriteCapability {
+        struct Wire: Decodable {
+            struct Space: Decodable {
+                let kind: String?
+                let eligible: Bool?
+            }
+            let schemaVersion: Int?
+            let contract: String?
+            let profiles: [String]?
+            let rollout: String?
+            let space: Space?
+            let grants: [String]?
+        }
+        guard let wire = try? JSONDecoder().decode(Wire.self, from: data),
+              wire.schemaVersion == 1,
+              wire.contract == contract,
+              wire.profiles?.contains(mobileProfile) == true,
+              wire.rollout == "on",
+              wire.space?.kind == "personal",
+              wire.space?.eligible == true else {
+            return .disabled
+        }
+        let grants = Set((wire.grants ?? []).compactMap(DriveWriteGrant.init(rawValue:)))
+        return DriveWriteCapability(isSupported: true, grants: grants)
+    }
+}
+
 /// Typed failures for Drive creation (`MKCOL`, `PUT`) and nested TUS 1.0.0 uploads.
 public enum DriveWriteFailure: Error, Codable, Equatable, Sendable {
     case emptyName

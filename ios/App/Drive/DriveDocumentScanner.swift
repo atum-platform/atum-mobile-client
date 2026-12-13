@@ -1,4 +1,4 @@
-import PDFKit
+import CoreGraphics
 import SwiftUI
 import UIKit
 #if canImport(VisionKit)
@@ -6,12 +6,13 @@ import VisionKit
 #endif
 
 /// RD-9 Scan document: VisionKit's own document camera (edge detection,
-/// perspective fix, multi-page review), its pages rendered into one PDF off
-/// the main actor so a ten-page scan never stalls the UI. It reports once:
-/// the PDF, a failure, or a cancel. `DriveCreateFlow` queues the PDF.
+/// perspective fix, multi-page review). It reports once: the finished scan,
+/// a failure, or a cancel. The scan's pages are not read here; the PDF is
+/// written later, one page at a time and off the main actor, by
+/// `DriveScanPDF` inside `DriveCreateFlow`'s cancellable scan task.
 struct DriveDocumentScanner: UIViewControllerRepresentable {
     enum Outcome {
-        case scanned(Data)
+        case scanned(DriveScannedPages)
         case failed
         case cancelled
     }
@@ -47,31 +48,15 @@ struct DriveDocumentScanner: UIViewControllerRepresentable {
     final class Coordinator: NSObject {
         private let finish: @MainActor (Outcome) -> Void
         private var reported = false
-        private var rendering: Task<Void, Never>?
 
         init(finish: @escaping @MainActor (Outcome) -> Void) {
             self.finish = finish
         }
 
-        deinit { rendering?.cancel() }
-
         fileprivate func report(_ outcome: Outcome) {
             guard !reported else { return }
             reported = true
             finish(outcome)
-        }
-
-        /// Pages leave VisionKit as images on the main actor; the PDF is
-        /// drawn on a background task and reported back here.
-        fileprivate func render(_ pages: [UIImage]) {
-            guard !pages.isEmpty else { return report(.cancelled) }
-            rendering = Task { [weak self] in
-                let pdf = await Task.detached(priority: .userInitiated) {
-                    DriveScanPDF.render(pages)
-                }.value
-                guard let self, !Task.isCancelled else { return }
-                self.report(pdf.map(Outcome.scanned) ?? .failed)
-            }
         }
     }
 }
@@ -80,8 +65,9 @@ struct DriveDocumentScanner: UIViewControllerRepresentable {
 extension DriveDocumentScanner.Coordinator: VNDocumentCameraViewControllerDelegate {
     nonisolated func documentCameraViewController(_ controller: VNDocumentCameraViewController,
                                                   didFinishWith scan: VNDocumentCameraScan) {
+        let pages = DriveScannedPages(scan)
         MainActor.assumeIsolated {
-            render((0..<scan.pageCount).map { scan.imageOfPage(at: $0) })
+            report(pages.pageCount > 0 ? .scanned(pages) : .cancelled)
         }
     }
 
@@ -96,22 +82,107 @@ extension DriveDocumentScanner.Coordinator: VNDocumentCameraViewControllerDelega
 }
 #endif
 
-/// Scanned pages into one PDF with PDFKit: each page at its own size, JPEG
-/// compressed so a stack of pages stays a reasonable upload.
-enum DriveScanPDF {
-    static let compressionQuality = 0.8
+/// The finished scan handed from VisionKit to the PDF writer. VisionKit's
+/// scan is an immutable result object whose `imageOfPage(at:)` may be read
+/// off the main actor, one page at a time; this box only carries it across
+/// that one hop and is never shared further.
+final class DriveScannedPages: @unchecked Sendable {
+    let pageCount: Int
+    #if canImport(VisionKit)
+    private let scan: VNDocumentCameraScan
 
-    nonisolated static func render(_ pages: [UIImage]) -> Data? {
-        let document = PDFDocument()
-        for image in pages {
-            let options: [PDFPage.ImageInitializationOption: Any] = [
-                .compressionQuality: compressionQuality,
-                .mediaBox: CGRect(origin: .zero, size: image.size),
-            ]
-            guard let page = PDFPage(image: image, options: options) else { return nil }
-            document.insert(page, at: document.pageCount)
+    init(_ scan: VNDocumentCameraScan) {
+        self.scan = scan
+        pageCount = scan.pageCount
+    }
+
+    fileprivate func image(at index: Int) -> UIImage { scan.imageOfPage(at: index) }
+    #else
+    init() { pageCount = 0 }
+    fileprivate func image(at index: Int) -> UIImage { UIImage() }
+    #endif
+}
+
+/// Scanned pages into one PDF file on disk: each page read, JPEG-compressed
+/// and written on its own (inside its own autorelease pool), so memory holds
+/// one page at a time however long the scan. The JPEG stream is embedded as
+/// is (`CGImage(jpegDataProviderSource:)`), keeping a stack of pages a
+/// reasonable upload. Cancellation is checked before every page; a cancelled
+/// or failed write removes its file.
+enum DriveScanPDF {
+    static let compressionQuality: CGFloat = 0.8
+
+    enum Failure: Error {
+        case unwritable
+        case unreadablePage
+    }
+
+    /// Writes `pages` into a new private folder under the temporary
+    /// directory and returns the PDF's URL. The caller deletes that folder
+    /// (`discard(_:)`) once the model has staged its own copy.
+    @concurrent nonisolated static func write(_ pages: DriveScannedPages) async throws -> URL {
+        try Task.checkCancellation()
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DriveScan-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("scan.pdf")
+        do {
+            guard let context = CGContext(url as CFURL, mediaBox: nil, nil) else {
+                throw Failure.unwritable
+            }
+            var failure: (any Error)?
+            for index in 0..<pages.pageCount {
+                if Task.isCancelled {
+                    failure = CancellationError()
+                    break
+                }
+                let wrote = autoreleasepool { () -> Bool in
+                    guard let page = jpegPage(pages.image(at: index)) else { return false }
+                    var box = CGRect(origin: .zero, size: page.size)
+                    context.beginPage(mediaBox: &box)
+                    context.draw(page.image, in: box)
+                    context.endPage()
+                    return true
+                }
+                if !wrote {
+                    failure = Failure.unreadablePage
+                    break
+                }
+            }
+            context.closePDF()
+            if let failure { throw failure }
+            try Task.checkCancellation()
+            return url
+        } catch {
+            discard(url)
+            throw error
         }
-        guard document.pageCount > 0 else { return nil }
-        return document.dataRepresentation()
+    }
+
+    /// Removes the private folder `write` made for `url`.
+    nonisolated static func discard(_ url: URL) {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    /// One page as a JPEG-backed image, upright, sized in points.
+    private nonisolated static func jpegPage(_ image: UIImage) -> (image: CGImage, size: CGSize)? {
+        let upright: UIImage
+        if image.imageOrientation == .up {
+            upright = image
+        } else {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = image.scale
+            upright = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: image.size))
+            }
+        }
+        guard upright.size.width > 0, upright.size.height > 0,
+              let jpeg = upright.jpegData(compressionQuality: compressionQuality),
+              let provider = CGDataProvider(data: jpeg as CFData),
+              let cgImage = CGImage(jpegDataProviderSource: provider, decode: nil,
+                                    shouldInterpolate: true, intent: .defaultIntent) else {
+            return nil
+        }
+        return (cgImage, upright.size)
     }
 }
