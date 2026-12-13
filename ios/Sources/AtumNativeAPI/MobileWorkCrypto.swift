@@ -353,6 +353,83 @@ public enum MobileWorkCrypto {
         let sig = try keys.sign(bytes, role: role, reason: userPresenceReason).phoneBase64URL
         return MobileWorkDecisionRequest(envelope: envelope, sig: sig)
     }
+
+    /// Asynchronously signs a decision request, running prompt-backed approval signing off
+    /// the main actor with a cancellable `PhoneApprovalCancellationHandle` so background/offline
+    /// invalidation can immediately cancel an active system prompt.
+    public static func signDecisionAsync(
+        owner: NativeID,
+        mac: MobileWorkMacRef,
+        env: NativeID,
+        phone: MobileWorkPhoneRef,
+        thread: String,
+        requestID: String,
+        challenge: String,
+        evidenceSha256: String?,
+        decision: MobileWorkDecision,
+        cause: MobileWorkDecisionCause?,
+        iat: Int64,
+        exp: Int64,
+        keys: any AsyncCancellablePhoneApprovalKeyStore,
+        userPresenceReason: String,
+        cancellation: PhoneApprovalCancellationHandle = PhoneApprovalCancellationHandle()
+    ) async throws -> MobileWorkDecisionRequest {
+        if decision == .allowOnce {
+            guard evidenceSha256 != nil else { throw MobileWorkCryptoFailure.evidenceRequiredForAllowOnce }
+            guard cause != .promptCancelled else { throw MobileWorkCryptoFailure.invalidSignature }
+        }
+        guard exp > iat, exp - iat <= MobileWorkContract.challengeTTLSeconds else {
+            throw MobileWorkCryptoFailure.invalidSignature
+        }
+        let envelope = MobileWorkDecisionEnvelope(
+            owner: owner, mac: mac, env: env, phone: phone,
+            thread: thread, request: requestID, challenge: challenge,
+            evidenceSha256: evidenceSha256, decision: decision, cause: cause,
+            iat: iat, exp: exp
+        )
+        let bytes = try signedBytes(domain: .decision, payload: envelope)
+        let role: PhoneKeyRole = (decision == .allowOnce) ? .approval : .identity
+        let sigData = try await keys.signAsync(
+            bytes, role: role, reason: userPresenceReason, cancellation: cancellation
+        )
+        return MobileWorkDecisionRequest(envelope: envelope, sig: sigData.phoneBase64URL)
+    }
+}
+
+/// Bridges legacy synchronous `PhoneApprovalKeyStore` conformances into `AsyncCancellablePhoneApprovalKeyStore`
+/// while still running prompt-backed `.approval` signing off the main actor.
+final class LegacyAsyncPhoneKeyStoreAdapter: AsyncCancellablePhoneApprovalKeyStore, @unchecked Sendable {
+    private let wrapped: any PhoneApprovalKeyStore
+    init(_ wrapped: any PhoneApprovalKeyStore) { self.wrapped = wrapped }
+
+    func create(_ role: PhoneKeyRole) throws { try wrapped.create(role) }
+    func publicKey(_ role: PhoneKeyRole) throws -> Data { try wrapped.publicKey(role) }
+    func sign(_ bytes: Data, role: PhoneKeyRole, reason: String) throws -> Data {
+        try wrapped.sign(bytes, role: role, reason: reason)
+    }
+    func remove(_ role: PhoneKeyRole) throws { try wrapped.remove(role) }
+
+    func signAsync(
+        _ bytes: Data,
+        role: PhoneKeyRole,
+        reason: String,
+        cancellation: PhoneApprovalCancellationHandle
+    ) async throws -> Data {
+        if role == .approval {
+            return try await withTaskCancellationHandler {
+                try await Task.detached(priority: .userInitiated) {
+                    if cancellation.isCancelled { throw PhoneApprovalFailure.cancelled }
+                    let raw = try self.wrapped.sign(bytes, role: role, reason: reason)
+                    if cancellation.isCancelled { throw PhoneApprovalFailure.cancelled }
+                    return raw
+                }.value
+            } onCancel: {
+                cancellation.cancel()
+            }
+        }
+        if cancellation.isCancelled { throw PhoneApprovalFailure.cancelled }
+        return try wrapped.sign(bytes, role: role, reason: reason)
+    }
 }
 
 // MARK: - Assertion Conformance Verifier (`atum-work-phone+jwt`)

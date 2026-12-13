@@ -256,6 +256,11 @@ private enum MobileWorkHostWideRefusal {
     case singleHost(listState: MobileWorkListState, detailState: MobileWorkDetailState)
 }
 
+private enum ActionDispatchPhase {
+    case beforeMutationDispatch
+    case mutationDispatched
+}
+
 /// Account-scoped `@MainActor @Observable` store for RD-7 Mobile Work v1.
 ///
 /// Guarantees:
@@ -309,6 +314,7 @@ public final class MobileWorkStore {
 
     @ObservationIgnored private var globalInvalidationEpoch: UInt64 = 0
     @ObservationIgnored private var hostInvalidationEpochs: [NativeID: UInt64] = [:]
+    @ObservationIgnored private var inFlightHostCounts: [NativeID: Int] = [:]
     @ObservationIgnored private var activeListsHostID: NativeID?
     @ObservationIgnored private var activeOutcomesHostID: NativeID?
 
@@ -321,6 +327,7 @@ public final class MobileWorkStore {
     @ObservationIgnored private var detailRevision: UInt64 = 0
     @ObservationIgnored private var listRevisions: [MobileWorkThreadGroup: UInt64] = [:]
     @ObservationIgnored private var listSnapshotTokens: [MobileWorkThreadGroup: UInt64] = [:]
+    @ObservationIgnored private var listContentTokens: [MobileWorkThreadGroup: UInt64] = [:]
 
     @ObservationIgnored private var listExpiryTasks: [MobileWorkThreadGroup: Task<Void, Never>] = [:]
     @ObservationIgnored private var detailExpiryTask: Task<Void, Never>?
@@ -331,6 +338,7 @@ public final class MobileWorkStore {
     @ObservationIgnored private var actionTokenCounter: UInt64 = 0
     @ObservationIgnored private var inFlightApprovalTokens: [String: UInt64] = [:]
     @ObservationIgnored private var inFlightQuestionTokens: [String: UInt64] = [:]
+    @ObservationIgnored private var activeApprovalPrompts: [String: (token: UInt64, hostID: NativeID, handle: PhoneApprovalCancellationHandle)] = [:]
 
     @ObservationIgnored private let monotonicNow: @Sendable () -> TimeInterval
     @ObservationIgnored private let wallNow: @Sendable () -> Date
@@ -412,6 +420,7 @@ public final class MobileWorkStore {
         clearAssertions: Bool = true
     ) {
         globalInvalidationEpoch &+= 1
+        cancelAllApprovalPrompts()
         cancelEventPolling()
         cancelAllExpiryTimers()
         if clearAssertions {
@@ -438,6 +447,7 @@ public final class MobileWorkStore {
         preserveDetailTarget: Bool = false
     ) {
         hostInvalidationEpochs[hostID, default: 0] &+= 1
+        cancelApprovalPrompts(for: hostID)
         removeCachedAssertions(for: hostID)
 
         let ownsLists = selectedHostID == hostID
@@ -470,6 +480,7 @@ public final class MobileWorkStore {
             detail = clearedDetail
         }
         if ownsOutcomes {
+            cancelAllApprovalPrompts()
             clearAllOutcomes()
             activeOutcomesHostID = nil
         }
@@ -501,18 +512,20 @@ public final class MobileWorkStore {
     /// that survives rebind and app restart without blocking other owners.
     @discardableResult
     public func wipeForAccountDeletion(owner: String, vault: any PhoneApprovalKeyVault) -> Bool {
+        // Persist the owner-scoped pending-wipe digest BEFORE the first attempt so process
+        // termination mid-wipe still leaves recovery state persisted.
+        pendingWipeStore.markWipePending(for: owner)
         let affectsBoundOwner = ownerPrincipal == nil
             || ownerPrincipal?.rawValue == owner
             || accountID == owner
         if affectsBoundOwner {
             reset()
+            keyWipePending = true
         }
         var wiped = vault.wipe(owner: owner)
         if !wiped { wiped = vault.wipe(owner: owner) }
         if wiped {
             pendingWipeStore.clearWipePending(for: owner)
-        } else {
-            pendingWipeStore.markWipePending(for: owner)
         }
         if affectsBoundOwner {
             keyWipePending = !wiped
@@ -549,7 +562,7 @@ public final class MobileWorkStore {
             if let snapshot = groupLists[group],
                let verified = snapshot.verifiedAtMonotonic,
                now - verified >= maxAge {
-                expireGroupNow(group)
+                expireGroupContentPreservingLoadingIfNeeded(group)
             }
         }
         if let countsVerified = countsVerifiedAtMonotonic, now - countsVerified >= maxAge {
@@ -646,7 +659,11 @@ public final class MobileWorkStore {
                     )
                 }
             }
-            let trackedHostIDs = Set([selectedHostID, activeListsHostID, detail.hostID, activeOutcomesHostID].compactMap { $0 })
+            var trackedHostIDs = Set([selectedHostID, activeListsHostID, detail.hostID, activeOutcomesHostID].compactMap { $0 })
+            trackedHostIDs.formUnion(inFlightHostCounts.keys)
+            for snapshot in groupLists.values {
+                if let id = snapshot.viewKey?.deviceServiceID { trackedHostIDs.insert(id) }
+            }
             for tracked in trackedHostIDs where !knownIDs.contains(tracked) {
                 if selectedHostID == tracked { selectedHostID = nil }
                 invalidateHostContent(hostID: tracked, listState: .unavailable, detailState: .withdrawn)
@@ -701,6 +718,10 @@ public final class MobileWorkStore {
             activeListsHostID = nil
         }
 
+        beginHostOperation(hostID)
+        defer { endHostOperation(hostID) }
+        activeListsHostID = hostID
+
         let fence = captureFence(hostID: hostID)
         let listRev = (listRevisions[group] ?? 0) &+ 1
         listRevisions[group] = listRev
@@ -708,8 +729,20 @@ public final class MobileWorkStore {
         // cannot use the stale cursor or append stale rows after the fresh first page lands.
         let refreshStartToken = (listSnapshotTokens[group] ?? 0) &+ 1
         listSnapshotTokens[group] = refreshStartToken
-        cancelListExpiryTimer(for: group)
+
+        // Preserve the existing 90s expiry timer while old rows/counts remain visible during refresh;
+        // if already expired at refresh start, clear the stale rows & counts immediately.
         var loadingSnapshot = groupLists[group] ?? MobileWorkGroupListSnapshot()
+        let hadPriorContent = loadingSnapshot.verifiedAtMonotonic != nil
+        if let verified = loadingSnapshot.verifiedAtMonotonic,
+           monotonicNow() - verified >= MobileWorkContract.phoneViewMaxAgeSeconds {
+            cancelListExpiryTimer(for: group)
+            loadingSnapshot = MobileWorkGroupListSnapshot()
+            listContentTokens[group] = (listContentTokens[group] ?? 0) &+ 1
+            if countsSourceGroup == group {
+                clearCounts()
+            }
+        }
         loadingSnapshot.state = .loading
         loadingSnapshot.nextCursor = nil
         groupLists[group] = loadingSnapshot
@@ -748,12 +781,14 @@ public final class MobileWorkStore {
             let verifiedAt = monotonicNow()
             let landedSnapshotToken = (listSnapshotTokens[group] ?? 0) &+ 1
             listSnapshotTokens[group] = landedSnapshotToken
+            let landedContentToken = (listContentTokens[group] ?? 0) &+ 1
+            listContentTokens[group] = landedContentToken
 
             // Fresh first-page answer updates counts and retires all prior later pages & cursors for this group.
             activeListsHostID = hostID
             counts = page.counts
             countsSourceGroup = group
-            countsSourceToken = landedSnapshotToken
+            countsSourceToken = landedContentToken
             countsVerifiedAtMonotonic = verifiedAt
 
             var snapshot = MobileWorkGroupListSnapshot()
@@ -766,12 +801,27 @@ public final class MobileWorkStore {
             scheduleListExpiry(
                 group: group,
                 verifiedAt: verifiedAt,
-                snapshotToken: landedSnapshotToken,
+                contentToken: landedContentToken,
                 fence: fence
             )
         } catch {
             guard isFenceValid(fence), listRevisions[group] == listRev else { return }
-            if isCancellationOrBlocked(error) { return }
+            if isCancellationOrBlocked(error) {
+                if var current = groupLists[group], current.state == .loading {
+                    if let verified = current.verifiedAtMonotonic {
+                        if monotonicNow() - verified >= MobileWorkContract.phoneViewMaxAgeSeconds {
+                            expireGroupNow(group)
+                        } else {
+                            current.state = current.rows.isEmpty ? .empty : .live
+                            groupLists[group] = current
+                        }
+                    } else {
+                        current.state = hadPriorContent ? .refreshing : .idle
+                        groupLists[group] = current
+                    }
+                }
+                return
+            }
             handleListFailure(error, hostID: hostID, group: group)
         }
     }
@@ -784,6 +834,8 @@ public final class MobileWorkStore {
               let expectedViewKey = existing.viewKey,
               expectedViewKey.deviceServiceID == hostID,
               let expectedSnapshotToken = listSnapshotTokens[group] else { return }
+        beginHostOperation(hostID)
+        defer { endHostOperation(hostID) }
         let fence = captureFence(hostID: hostID)
         let listRev = listRevisions[group] ?? 0
         let gate = makeHostGate(fence) { [weak self] in
@@ -846,6 +898,8 @@ public final class MobileWorkStore {
             return
         }
         guard let door, let boundAccountID = accountID, let phoneID else { return }
+        beginHostOperation(hostID)
+        defer { endHostOperation(hostID) }
         let fence = captureFence(hostID: hostID)
         var loading = MobileWorkDetailSnapshot()
         loading.hostID = hostID
@@ -898,6 +952,8 @@ public final class MobileWorkStore {
               let hostID = detail.hostID, let threadID = detail.threadID,
               let cursor = detail.historyCursor,
               let expectedViewKey = detail.viewKey else { return }
+        beginHostOperation(hostID)
+        defer { endHostOperation(hostID) }
         let fence = captureFence(hostID: hostID)
         let rev = detailRevision
         let gate = makeHostGate(fence) { [weak self] in
@@ -960,6 +1016,8 @@ public final class MobileWorkStore {
         if let expectedLoopID, activePollLoopID != expectedLoopID {
             return false
         }
+        beginHostOperation(hostID)
+        defer { endHostOperation(hostID) }
         let fence = captureFence(hostID: hostID)
         let rev = detailRevision
         pollIDCounter &+= 1
@@ -1105,8 +1163,14 @@ public final class MobileWorkStore {
             return
         }
 
+        let token = nextActionToken()
+        beginHostOperation(hostID)
+        defer { endHostOperation(hostID) }
         let fence = captureFence(hostID: hostID)
-        let gate = makeHostGate(fence)
+        let gate = makeHostGate(fence) { [weak self] in
+            guard let self else { return false }
+            return self.inFlightApprovalTokens[requestItem.id] == token
+        }
 
         // Verify byte-exact evidence locally before prompting for allow_once.
         let expectedEvidenceSha: String?
@@ -1122,7 +1186,7 @@ public final class MobileWorkStore {
             expectedEvidenceSha = requestItem.evidence?.sha256
         }
 
-        let token = nextActionToken()
+        let previousOutcome = approvalOutcomes[requestItem.id]
         inFlightApprovalTokens[requestItem.id] = token
         defer {
             if inFlightApprovalTokens[requestItem.id] == token {
@@ -1130,18 +1194,33 @@ public final class MobileWorkStore {
             }
         }
 
+        func restorePreDispatchApprovalOutcome() {
+            guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
+            switch approvalOutcomes[requestItem.id] {
+            case .confirming, .submitting:
+                if let previousOutcome {
+                    approvalOutcomes[requestItem.id] = previousOutcome
+                } else {
+                    approvalOutcomes.removeValue(forKey: requestItem.id)
+                }
+            default:
+                break
+            }
+        }
+
         activeOutcomesHostID = hostID
         // Starting a fresh (or explicitly retried) approval transitions to `.confirming`.
         approvalOutcomes[requestItem.id] = .confirming
+        var phase: ActionDispatchPhase = .beforeMutationDispatch
 
         do {
             let initialSession = try await assertionSession(hostID: hostID, purpose: .decide, fence: fence)
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
             let challenge = try await door.requestChallenge(
                 endpoint: initialSession.endpoint, assertion: initialSession.assertion,
                 threadID: threadID, requestID: requestItem.id, dispatchGate: gate
             )
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
             if challenge.evidenceSha256 != expectedEvidenceSha {
                 mergeApprovalOutcome(.actionRejected(.door(.simple(.evidenceChanged))), for: requestItem.id)
                 return
@@ -1154,8 +1233,19 @@ public final class MobileWorkStore {
             let expSec = min(challenge.expiresAt, signNowSec + MobileWorkContract.challengeTTLSeconds)
             let signedRequest: MobileWorkDecisionRequest
             var wasPromptCancelled = false
+            let promptCancel = PhoneApprovalCancellationHandle()
+            if decision == .allowOnce {
+                activeApprovalPrompts[requestItem.id] = (token: token, hostID: hostID, handle: promptCancel)
+            }
+            defer {
+                if activeApprovalPrompts[requestItem.id]?.token == token {
+                    activeApprovalPrompts.removeValue(forKey: requestItem.id)
+                }
+            }
+            let asyncKeys: any AsyncCancellablePhoneApprovalKeyStore =
+                (keys as? any AsyncCancellablePhoneApprovalKeyStore) ?? LegacyAsyncPhoneKeyStoreAdapter(keys)
             do {
-                signedRequest = try MobileWorkCrypto.signDecision(
+                signedRequest = try await MobileWorkCrypto.signDecisionAsync(
                     owner: ownerPrincipal,
                     mac: initialSession.claims.mac,
                     env: initialSession.claims.env,
@@ -1168,21 +1258,28 @@ public final class MobileWorkStore {
                     cause: .user,
                     iat: signNowSec,
                     exp: expSec,
-                    keys: keys,
-                    userPresenceReason: userPresenceReason
+                    keys: asyncKeys,
+                    userPresenceReason: userPresenceReason,
+                    cancellation: promptCancel
                 )
             } catch PhoneApprovalFailure.cancelled where decision == .allowOnce {
-                guard isFenceValid(fence) else { return }
+                guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
+                // If cancelled by host/store invalidation or task cancellation (not user Cancel),
+                // never send a spurious `prompt_cancelled` deny; restore retryable state if still valid.
+                if promptCancel.isCancelled || Task.isCancelled {
+                    restorePreDispatchApprovalOutcome()
+                    return
+                }
                 let cancelNowSec = Int64(wallNow().timeIntervalSince1970)
                 guard cancelNowSec < challenge.expiresAt else {
                     mergeApprovalOutcome(.actionRejected(.door(.simple(.challengeExpired))), for: requestItem.id)
                     return
                 }
                 let cancelExpSec = min(challenge.expiresAt, cancelNowSec + MobileWorkContract.challengeTTLSeconds)
-                // Plan §9.6: cancelled system prompt sends `deny` with `cause: "prompt_cancelled"`
+                // Plan §9.6: user-cancelled system prompt sends `deny` with `cause: "prompt_cancelled"`
                 // on the SAME live challenge using the identity key.
                 wasPromptCancelled = true
-                signedRequest = try MobileWorkCrypto.signDecision(
+                signedRequest = try await MobileWorkCrypto.signDecisionAsync(
                     owner: ownerPrincipal,
                     mac: initialSession.claims.mac,
                     env: initialSession.claims.env,
@@ -1195,12 +1292,18 @@ public final class MobileWorkStore {
                     cause: .promptCancelled,
                     iat: cancelNowSec,
                     exp: cancelExpSec,
-                    keys: keys,
+                    keys: asyncKeys,
                     userPresenceReason: ""
                 )
             }
 
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence),
+                  inFlightApprovalTokens[requestItem.id] == token,
+                  !promptCancel.isCancelled else { return }
+            if Task.isCancelled {
+                restorePreDispatchApprovalOutcome()
+                return
+            }
             mergeApprovalOutcome(.submitting, for: requestItem.id)
 
             // Check the SAME challenge's deadline after user-presence confirmation or cancellation returns.
@@ -1217,7 +1320,7 @@ public final class MobileWorkStore {
                 let refreshed = try await assertionSession(
                     hostID: hostID, purpose: .decide, fence: fence, forceRefresh: true
                 )
-                guard isFenceValid(fence) else { return }
+                guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
                 let postRefreshNowSec = Int64(wallNow().timeIntervalSince1970)
                 guard postRefreshNowSec < challenge.expiresAt else {
                     mergeApprovalOutcome(.actionRejected(.door(.simple(.challengeExpired))), for: requestItem.id)
@@ -1231,12 +1334,18 @@ public final class MobileWorkStore {
                 submitSession = refreshed
             }
 
+            guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
+            if Task.isCancelled {
+                restorePreDispatchApprovalOutcome()
+                return
+            }
+            phase = .mutationDispatched
             let response = try await door.submitDecision(
                 endpoint: submitSession.endpoint, assertion: submitSession.assertion,
                 threadID: threadID, requestID: requestItem.id,
                 request: signedRequest, dispatchGate: gate
             )
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
             switch response {
             case let .recorded(recordedDecision, at, _):
                 mergeApprovalOutcome(
@@ -1247,8 +1356,22 @@ public final class MobileWorkStore {
                 mergeApprovalOutcome(.actionOutcomeUnknown, for: requestItem.id)
             }
         } catch let failure as MobileWorkClientFailure {
-            guard isFenceValid(fence) else { return }
-            if failure == .cancelled { return }
+            guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
+            if failure == .cancelled {
+                if phase == .beforeMutationDispatch {
+                    restorePreDispatchApprovalOutcome()
+                } else {
+                    await reconcileApprovalAfterUncertainCancel(
+                        hostID: hostID,
+                        threadID: threadID,
+                        requestID: requestItem.id,
+                        previousOutcome: previousOutcome,
+                        fence: fence,
+                        token: token
+                    )
+                }
+                return
+            }
             if let refusal = hostWideRefusal(for: failure, isReadOperation: false) {
                 applyHostWideRefusal(refusal, hostID: hostID)
                 return
@@ -1266,8 +1389,22 @@ public final class MobileWorkStore {
                 mergeApprovalOutcome(.actionRejected(failure), for: requestItem.id)
             }
         } catch {
-            guard isFenceValid(fence) else { return }
-            if isCancellationOrBlocked(error) { return }
+            guard isFenceValid(fence), inFlightApprovalTokens[requestItem.id] == token else { return }
+            if isCancellationOrBlocked(error) {
+                if phase == .beforeMutationDispatch || error is NativeDispatchBlocked {
+                    restorePreDispatchApprovalOutcome()
+                } else {
+                    await reconcileApprovalAfterUncertainCancel(
+                        hostID: hostID,
+                        threadID: threadID,
+                        requestID: requestItem.id,
+                        previousOutcome: previousOutcome,
+                        fence: fence,
+                        token: token
+                    )
+                }
+                return
+            }
             mergeApprovalOutcome(.actionRejected(.transportUnavailable), for: requestItem.id)
         }
     }
@@ -1309,9 +1446,15 @@ public final class MobileWorkStore {
             return
         }
 
-        let fence = captureFence(hostID: hostID)
-        let gate = makeHostGate(fence)
         let token = nextActionToken()
+        beginHostOperation(hostID)
+        defer { endHostOperation(hostID) }
+        let fence = captureFence(hostID: hostID)
+        let gate = makeHostGate(fence) { [weak self] in
+            guard let self else { return false }
+            return self.inFlightQuestionTokens[requestItem.id] == token
+        }
+        let previousOutcome = questionOutcomes[requestItem.id]
         inFlightQuestionTokens[requestItem.id] = token
         defer {
             if inFlightQuestionTokens[requestItem.id] == token {
@@ -1319,11 +1462,23 @@ public final class MobileWorkStore {
             }
         }
 
+        func restorePreDispatchQuestionOutcome() {
+            guard isFenceValid(fence), inFlightQuestionTokens[requestItem.id] == token else { return }
+            if case .submitting = questionOutcomes[requestItem.id] {
+                if let previousOutcome {
+                    questionOutcomes[requestItem.id] = previousOutcome
+                } else {
+                    questionOutcomes.removeValue(forKey: requestItem.id)
+                }
+            }
+        }
+
         activeOutcomesHostID = hostID
         questionOutcomes[requestItem.id] = .submitting
+        var phase: ActionDispatchPhase = .beforeMutationDispatch
         do {
             let session = try await assertionSession(hostID: hostID, purpose: .reply, fence: fence)
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence), inFlightQuestionTokens[requestItem.id] == token else { return }
             let nowSec = Int64(wallNow().timeIntervalSince1970)
             let signed = try MobileWorkCrypto.signAnswer(
                 owner: ownerPrincipal,
@@ -1337,12 +1492,18 @@ public final class MobileWorkStore {
                 iat: nowSec,
                 keys: keys
             )
+            guard isFenceValid(fence), inFlightQuestionTokens[requestItem.id] == token else { return }
+            if Task.isCancelled {
+                restorePreDispatchQuestionOutcome()
+                return
+            }
+            phase = .mutationDispatched
             let response = try await door.submitAnswer(
                 endpoint: session.endpoint, assertion: session.assertion,
                 threadID: threadID, requestID: requestItem.id,
                 wireBody: signed.wireBody, dispatchGate: gate
             )
-            guard isFenceValid(fence) else { return }
+            guard isFenceValid(fence), inFlightQuestionTokens[requestItem.id] == token else { return }
             switch response {
             case let .recorded(at, _):
                 mergeQuestionOutcome(.recordedPending(at: at), for: requestItem.id)
@@ -1350,8 +1511,22 @@ public final class MobileWorkStore {
                 mergeQuestionOutcome(.actionOutcomeUnknown, for: requestItem.id)
             }
         } catch let failure as MobileWorkClientFailure {
-            guard isFenceValid(fence) else { return }
-            if failure == .cancelled { return }
+            guard isFenceValid(fence), inFlightQuestionTokens[requestItem.id] == token else { return }
+            if failure == .cancelled {
+                if phase == .beforeMutationDispatch {
+                    restorePreDispatchQuestionOutcome()
+                } else {
+                    await reconcileQuestionAfterUncertainCancel(
+                        hostID: hostID,
+                        threadID: threadID,
+                        requestID: requestItem.id,
+                        previousOutcome: previousOutcome,
+                        fence: fence,
+                        token: token
+                    )
+                }
+                return
+            }
             if let refusal = hostWideRefusal(for: failure, isReadOperation: false) {
                 applyHostWideRefusal(refusal, hostID: hostID)
                 return
@@ -1366,8 +1541,22 @@ public final class MobileWorkStore {
                 mergeQuestionOutcome(.actionRejected(failure), for: requestItem.id)
             }
         } catch {
-            guard isFenceValid(fence) else { return }
-            if isCancellationOrBlocked(error) { return }
+            guard isFenceValid(fence), inFlightQuestionTokens[requestItem.id] == token else { return }
+            if isCancellationOrBlocked(error) {
+                if phase == .beforeMutationDispatch || error is NativeDispatchBlocked {
+                    restorePreDispatchQuestionOutcome()
+                } else {
+                    await reconcileQuestionAfterUncertainCancel(
+                        hostID: hostID,
+                        threadID: threadID,
+                        requestID: requestItem.id,
+                        previousOutcome: previousOutcome,
+                        fence: fence,
+                        token: token
+                    )
+                }
+                return
+            }
             mergeQuestionOutcome(.actionRejected(.transportUnavailable), for: requestItem.id)
         }
     }
@@ -1389,10 +1578,13 @@ public final class MobileWorkStore {
             replyOutcome = .failed(.door(.simple(.bodyTooLarge)), preservedText: text)
             return
         }
+        beginHostOperation(hostID)
+        defer { endHostOperation(hostID) }
         let fence = captureFence(hostID: hostID)
         let gate = makeHostGate(fence)
         activeOutcomesHostID = hostID
         replyOutcome = .sending
+        var phase: ActionDispatchPhase = .beforeMutationDispatch
         do {
             let msgID = try messageID ?? NativeID(UUID().uuidString.lowercased())
             let session = try await assertionSession(hostID: hostID, purpose: .reply, fence: fence)
@@ -1409,6 +1601,12 @@ public final class MobileWorkStore {
                 iat: nowSec,
                 keys: keys
             )
+            guard isFenceValid(fence) else { return }
+            if Task.isCancelled {
+                if case .sending = replyOutcome { replyOutcome = .idle }
+                return
+            }
+            phase = .mutationDispatched
             let response = try await door.sendReply(
                 endpoint: session.endpoint, assertion: session.assertion,
                 threadID: threadID, request: request, dispatchGate: gate
@@ -1424,7 +1622,12 @@ public final class MobileWorkStore {
             }
         } catch let failure as MobileWorkClientFailure {
             guard isFenceValid(fence) else { return }
-            if failure == .cancelled { return }
+            if failure == .cancelled {
+                if case .sending = replyOutcome {
+                    replyOutcome = (phase == .beforeMutationDispatch) ? .idle : .actionOutcomeUnknown
+                }
+                return
+            }
             if let refusal = hostWideRefusal(for: failure, isReadOperation: false) {
                 applyHostWideRefusal(refusal, hostID: hostID)
                 return
@@ -1436,7 +1639,14 @@ public final class MobileWorkStore {
             }
         } catch {
             guard isFenceValid(fence) else { return }
-            if isCancellationOrBlocked(error) { return }
+            if isCancellationOrBlocked(error) {
+                if case .sending = replyOutcome {
+                    replyOutcome = (phase == .beforeMutationDispatch || error is NativeDispatchBlocked)
+                        ? .idle
+                        : .actionOutcomeUnknown
+                }
+                return
+            }
             replyOutcome = .failed(.transportUnavailable, preservedText: text)
         }
     }
@@ -1567,12 +1777,181 @@ public final class MobileWorkStore {
         return try MobileWorkAssertionClaims.decode(payloadData)
     }
 
+    // MARK: - Host Operation & Prompt Lifecycle Helpers
+
+    private func beginHostOperation(_ hostID: NativeID) {
+        inFlightHostCounts[hostID, default: 0] += 1
+    }
+
+    private func endHostOperation(_ hostID: NativeID) {
+        guard let count = inFlightHostCounts[hostID] else { return }
+        if count <= 1 {
+            inFlightHostCounts.removeValue(forKey: hostID)
+        } else {
+            inFlightHostCounts[hostID] = count - 1
+        }
+    }
+
+    private func cancelAllApprovalPrompts() {
+        let prompts = activeApprovalPrompts.values
+        activeApprovalPrompts.removeAll()
+        for entry in prompts {
+            entry.handle.cancel()
+        }
+    }
+
+    private func cancelApprovalPrompts(for hostID: NativeID) {
+        let matching = activeApprovalPrompts.filter { $0.value.hostID == hostID }
+        for (requestID, entry) in matching {
+            activeApprovalPrompts.removeValue(forKey: requestID)
+            entry.handle.cancel()
+        }
+    }
+
+    /// Reconciles an approval request whose mutation submission was cancelled after dispatch may
+    /// have occurred. Runs in an uncancelled task fenced to `fence` so it can query authoritative
+    /// door state before either restoring a retryable state (`.pending`), adopting a terminal
+    /// resolution, or failing closed to `.actionOutcomeUnknown`.
+    private func reconcileApprovalAfterUncertainCancel(
+        hostID: NativeID,
+        threadID: String,
+        requestID: String,
+        previousOutcome: MobileWorkApprovalOutcome?,
+        fence: MobileWorkHostFence,
+        token: UInt64
+    ) async {
+        await Task { @MainActor [weak self] in
+            guard let self,
+                  self.isFenceValid(fence),
+                  self.inFlightApprovalTokens[requestID] == token,
+                  self.approvalOutcomes[requestID] == .submitting,
+                  let door = self.door else {
+                return
+            }
+            let gate = self.makeHostGate(fence) { [weak self] in
+                guard let self else { return false }
+                return self.inFlightApprovalTokens[requestID] == token
+            }
+            do {
+                let session = try await self.assertionSession(hostID: hostID, purpose: .read, fence: fence)
+                guard self.isFenceValid(fence), self.inFlightApprovalTokens[requestID] == token else { return }
+                let response = try await door.threadDetail(
+                    endpoint: session.endpoint,
+                    assertion: session.assertion,
+                    threadID: threadID,
+                    dispatchGate: gate
+                )
+                guard self.isFenceValid(fence),
+                      self.inFlightApprovalTokens[requestID] == token,
+                      self.approvalOutcomes[requestID] == .submitting else {
+                    return
+                }
+                if let matched = response.items.compactMap({ item -> MobileWorkRequestItem? in
+                    if case let .request(req) = item, req.id == requestID { return req }
+                    return nil
+                }).first {
+                    if matched.status == .pending {
+                        if let previousOutcome {
+                            self.approvalOutcomes[requestID] = previousOutcome
+                        } else {
+                            self.approvalOutcomes.removeValue(forKey: requestID)
+                        }
+                    } else {
+                        self.reconcileItemOutcomes(from: [.request(matched)], hostID: hostID)
+                        if self.approvalOutcomes[requestID] == .submitting {
+                            self.mergeApprovalOutcome(.actionOutcomeUnknown, for: requestID)
+                        }
+                    }
+                } else {
+                    self.mergeApprovalOutcome(.actionOutcomeUnknown, for: requestID)
+                }
+            } catch {
+                guard self.isFenceValid(fence), self.inFlightApprovalTokens[requestID] == token else { return }
+                if let refusal = self.hostWideRefusal(for: error, isReadOperation: false) {
+                    self.applyHostWideRefusal(refusal, hostID: hostID)
+                    return
+                }
+                if self.approvalOutcomes[requestID] == .submitting {
+                    self.mergeApprovalOutcome(.actionOutcomeUnknown, for: requestID)
+                }
+            }
+        }.value
+    }
+
+    /// Reconciles a question request whose answer submission was cancelled after dispatch may
+    /// have occurred against the authoritative door thread detail before allowing a retry.
+    private func reconcileQuestionAfterUncertainCancel(
+        hostID: NativeID,
+        threadID: String,
+        requestID: String,
+        previousOutcome: MobileWorkQuestionOutcome?,
+        fence: MobileWorkHostFence,
+        token: UInt64
+    ) async {
+        await Task { @MainActor [weak self] in
+            guard let self,
+                  self.isFenceValid(fence),
+                  self.inFlightQuestionTokens[requestID] == token,
+                  self.questionOutcomes[requestID] == .submitting,
+                  let door = self.door else {
+                return
+            }
+            let gate = self.makeHostGate(fence) { [weak self] in
+                guard let self else { return false }
+                return self.inFlightQuestionTokens[requestID] == token
+            }
+            do {
+                let session = try await self.assertionSession(hostID: hostID, purpose: .read, fence: fence)
+                guard self.isFenceValid(fence), self.inFlightQuestionTokens[requestID] == token else { return }
+                let response = try await door.threadDetail(
+                    endpoint: session.endpoint,
+                    assertion: session.assertion,
+                    threadID: threadID,
+                    dispatchGate: gate
+                )
+                guard self.isFenceValid(fence),
+                      self.inFlightQuestionTokens[requestID] == token,
+                      self.questionOutcomes[requestID] == .submitting else {
+                    return
+                }
+                if let matched = response.items.compactMap({ item -> MobileWorkRequestItem? in
+                    if case let .request(req) = item, req.id == requestID { return req }
+                    return nil
+                }).first {
+                    if matched.status == .pending {
+                        if let previousOutcome {
+                            self.questionOutcomes[requestID] = previousOutcome
+                        } else {
+                            self.questionOutcomes.removeValue(forKey: requestID)
+                        }
+                    } else {
+                        self.reconcileItemOutcomes(from: [.request(matched)], hostID: hostID)
+                        if self.questionOutcomes[requestID] == .submitting {
+                            self.mergeQuestionOutcome(.actionOutcomeUnknown, for: requestID)
+                        }
+                    }
+                } else {
+                    self.mergeQuestionOutcome(.actionOutcomeUnknown, for: requestID)
+                }
+            } catch {
+                guard self.isFenceValid(fence), self.inFlightQuestionTokens[requestID] == token else { return }
+                if let refusal = self.hostWideRefusal(for: error, isReadOperation: false) {
+                    self.applyHostWideRefusal(refusal, hostID: hostID)
+                    return
+                }
+                if self.questionOutcomes[requestID] == .submitting {
+                    self.mergeQuestionOutcome(.actionOutcomeUnknown, for: requestID)
+                }
+            }
+        }.value
+    }
+
     // MARK: - Expiry Scheduling (Plan §10, 90-second Per-View Auto-Expiry)
 
     private func scheduleListExpiry(
         group: MobileWorkThreadGroup,
         verifiedAt: TimeInterval,
-        snapshotToken: UInt64,
+        contentToken: UInt64,
         fence: MobileWorkHostFence
     ) {
         cancelListExpiryTimer(for: group)
@@ -1585,7 +1964,7 @@ public final class MobileWorkStore {
                 return
             }
             guard !Task.isCancelled, let self else { return }
-            self.expireGroupIfCurrent(group: group, expectedToken: snapshotToken, fence: fence)
+            self.expireGroupIfCurrent(group: group, expectedContentToken: contentToken, fence: fence)
         }
     }
 
@@ -1614,15 +1993,34 @@ public final class MobileWorkStore {
 
     private func expireGroupIfCurrent(
         group: MobileWorkThreadGroup,
-        expectedToken: UInt64,
+        expectedContentToken: UInt64,
         fence: MobileWorkHostFence
     ) {
         guard isFenceValid(fence),
-              listSnapshotTokens[group] == expectedToken,
+              listContentTokens[group] == expectedContentToken,
               groupLists[group]?.verifiedAtMonotonic != nil else {
             return
         }
         listExpiryTasks[group] = nil
+        expireGroupContentPreservingLoadingIfNeeded(group)
+    }
+
+    /// Expires stale rows & counts at the 90s deadline; if a fresh first-page refresh is currently
+    /// in flight (`.loading`), clears the expired rows and counts immediately without aborting the
+    /// in-flight fetch so fresh data can still land cleanly.
+    private func expireGroupContentPreservingLoadingIfNeeded(_ group: MobileWorkThreadGroup) {
+        if groupLists[group]?.state == .loading {
+            cancelListExpiryTimer(for: group)
+            var cleared = MobileWorkGroupListSnapshot()
+            cleared.state = .loading
+            groupLists[group] = cleared
+            listSnapshotTokens[group] = (listSnapshotTokens[group] ?? 0) &+ 1
+            listContentTokens[group] = (listContentTokens[group] ?? 0) &+ 1
+            if countsSourceGroup == group {
+                clearCounts()
+            }
+            return
+        }
         expireGroupNow(group)
     }
 
@@ -1633,6 +2031,7 @@ public final class MobileWorkStore {
         groupLists[group] = cleared
         listRevisions[group] = (listRevisions[group] ?? 0) &+ 1
         listSnapshotTokens[group] = (listSnapshotTokens[group] ?? 0) &+ 1
+        listContentTokens[group] = (listContentTokens[group] ?? 0) &+ 1
         if countsSourceGroup == group {
             clearCounts()
         }
@@ -1783,6 +2182,7 @@ public final class MobileWorkStore {
             snapshot.viewKey = nil
             snapshot.verifiedAtMonotonic = nil
             listSnapshotTokens[group] = (listSnapshotTokens[group] ?? 0) &+ 1
+            listContentTokens[group] = (listContentTokens[group] ?? 0) &+ 1
             if countsSourceGroup == group {
                 clearCounts()
             }
@@ -1807,6 +2207,7 @@ public final class MobileWorkStore {
             groupLists[group] = cleared
             listRevisions[group] = (listRevisions[group] ?? 0) &+ 1
             listSnapshotTokens[group] = (listSnapshotTokens[group] ?? 0) &+ 1
+            listContentTokens[group] = (listContentTokens[group] ?? 0) &+ 1
         }
     }
 
