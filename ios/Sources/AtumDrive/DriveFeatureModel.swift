@@ -193,7 +193,7 @@ public final class DriveFeatureModel {
     }
 
     @ObservationIgnored private var accountID: String?
-    @ObservationIgnored private var installationGeneration: UInt64?
+    @ObservationIgnored private var installationGeneration: UUID?
     @ObservationIgnored private var capabilityRequestSerial: UInt64 = 0
     @ObservationIgnored private var resumeAccess: Access?
     @ObservationIgnored private var connectAccess: Access?
@@ -230,7 +230,7 @@ public final class DriveFeatureModel {
     }
 
     public func configure(accountID: String,
-                          installationGeneration: UInt64? = nil,
+                          installationGeneration: UUID? = nil,
                           resume: @escaping Access,
                           connect: @escaping Access,
                           writer: (any DriveWriting)? = nil) {

@@ -9579,7 +9579,7 @@ final class LiveAppModel {
             }
         }
         guard let domainClient else {
-            let state: DriveAccessState = domainRecoveryState == .reauthenticationRequired
+            let state: LiveDriveAccessState = domainRecoveryState == .reauthenticationRequired
                 ? .reauthenticationRequired
                 : .serviceUnavailable
             return LiveDriveAccess(cache: session.cache, state: state)

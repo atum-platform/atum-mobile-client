@@ -2046,9 +2046,11 @@ final class DriveCreateAndUploadTests: XCTestCase {
         let reader = FakeDriveReadWriteClient(rootPages: [emptyRoot])
         reader.uploadHandler = { _, _, _, _, _, _, _, _, _, _, _ in throw DriveWriteFailure.offline }
         let model = DriveFeatureModel(uploadStagingRoot: stagingRoot)
+        let firstInstallation = UUID()
+        let secondInstallation = UUID()
         model.configure(
             accountID: "account-a",
-            installationGeneration: 1,
+            installationGeneration: firstInstallation,
             resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
             connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
         )
@@ -2059,7 +2061,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
 
         model.configure(
             accountID: "account-a",
-            installationGeneration: 2,
+            installationGeneration: secondInstallation,
             resume: { LiveDriveAccess(cache: cache, state: .active(reader)) },
             connect: { LiveDriveAccess(cache: cache, state: .active(reader)) }
         )
