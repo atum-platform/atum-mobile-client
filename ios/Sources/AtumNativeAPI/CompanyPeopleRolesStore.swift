@@ -88,6 +88,14 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
 
     public var onChange: (@MainActor (State) -> Void)?
 
+    /// The app's own fence, checked with the store's generation before every
+    /// dispatch (as the request's `NativeDispatchGate`) and before adopting
+    /// every answer: true while `(owner, companyID)` is still the app's live
+    /// account and open company, and that company is not being left. It
+    /// closes the gap between the app changing its open company (room
+    /// routing, a leave) and the store being re-bound to it.
+    public var externalScopeCheck: (@MainActor (_ owner: String, _ companyID: NativeID) -> Bool)?
+
     @Published public private(set) var owner: String?
     @Published public private(set) var activeCompanyID: NativeID?
     @Published public private(set) var state: State = .idle
@@ -98,6 +106,10 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
     @Published public private(set) var isStale: Bool = false
     @Published public private(set) var lastError: CompanyPeopleRolesFailure?
     @Published public private(set) var hasConfirmedAvailability: Bool = false
+    /// A description save was refused with `403 denied` (the viewer was
+    /// demoted or removed): editing stops at once, before the re-read of the
+    /// viewer's role lands. Cleared by a complete snapshot or a wipe.
+    @Published public private(set) var writePermissionRevoked: Bool = false
 
     private var api: (any CompanyPeopleRolesAPI)?
     private var generation: UInt64 = 0
@@ -110,7 +122,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
     /// True iff a complete snapshot is loaded and the viewer's server-authorized
     /// Team Space membership role is `.owner` or `.admin`.
     public var viewerCanEditDescriptions: Bool {
-        guard hasCompleteSnapshot, let viewer else { return false }
+        guard hasCompleteSnapshot, !writePermissionRevoked, let viewer else { return false }
         return viewer.role == .owner || viewer.role == .admin
     }
 
@@ -198,7 +210,8 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
     public func refresh() async {
         guard let expectedOwner = owner,
               let expectedCompanyID = activeCompanyID,
-              let currentAPI = api else { return }
+              let currentAPI = api,
+              externalScopeCheck?(expectedOwner, expectedCompanyID) ?? true else { return }
         if let existingTask = refreshTask {
             await existingTask.value
             return
@@ -214,6 +227,8 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
             defer {
                 if self.generation == epoch {
                     self.refreshTask = nil
+                    // Fenced off by the app's scope check mid-read: never stay loading.
+                    if self.state == .loading { self.setState(.idle) }
                 }
             }
             guard scopeGate(), !Task.isCancelled else { return }
@@ -332,6 +347,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
             guard let self else { return false }
             return self.isCurrentScope(owner: expectedOwner, companyID: expectedCompanyID, epoch: epoch)
         }
+        guard scopeGate() else { throw CompanyPeopleRolesFailure.cancelled }
         do {
             let response = try await currentAPI.updateCompanyMemberDescription(companyID: expectedCompanyID,
                                                                                memberRef: validatedMemberRef,
@@ -367,6 +383,12 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
                 isStale = true
             }
             lastError = failure
+            if failure == .denied {
+                // Demoted or removed: no more edits from this snapshot, and
+                // re-read the viewer's role (a `403` read then denies the roster).
+                writePermissionRevoked = true
+                rereadAfterWriteDenial(epoch: epoch)
+            }
             throw failure
         }
     }
@@ -377,6 +399,15 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
                                 companyID expectedCompanyID: NativeID,
                                 epoch: UInt64) -> Bool {
         generation == epoch && owner == expectedOwner && activeCompanyID == expectedCompanyID
+            && (externalScopeCheck?(expectedOwner, expectedCompanyID) ?? true)
+    }
+
+    /// The re-read after a `403` save, in the same binding only.
+    private func rereadAfterWriteDenial(epoch: UInt64) {
+        Task { @MainActor [weak self] in
+            guard let self, self.generation == epoch else { return }
+            await self.refresh()
+        }
     }
 
     private func hasRewoundMember(in response: CompanyPeopleRolesResponse) -> Bool {
@@ -403,6 +434,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
         }
         descriptionRevisionFence = nextFence
         hasCompleteSnapshot = true
+        writePermissionRevoked = false
         isStale = false
         lastError = nil
         setState(.loaded(companyId: response.companyId,
@@ -474,6 +506,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
         peopleByMemberRef = [:]
         descriptionRevisionFence = [:]
         hasCompleteSnapshot = false
+        writePermissionRevoked = false
         isStale = false
         lastError = error
         setState(nextState)

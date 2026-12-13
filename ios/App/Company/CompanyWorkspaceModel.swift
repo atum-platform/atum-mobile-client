@@ -174,6 +174,10 @@ final class CompanyWorkspaceModel {
     private(set) var channelsLoading = Set<String>()
     private(set) var membersLoading = Set<String>()
     private(set) var leavePending = Set<String>()
+    /// Companies whose leave was acknowledged while the company list still
+    /// names them (its refresh is asynchronous). Dropped once the list no
+    /// longer lists them, and with the account.
+    private(set) var departedCompanies = Set<String>()
     private(set) var actionFailureToken: UInt64 = 0
     private(set) var roomDirectory = CompanyRoomDirectory()
     private(set) var classificationComplete = false
@@ -232,6 +236,11 @@ final class CompanyWorkspaceModel {
     /// Rooms that belonged to a company the person just left, so the open
     /// chat can close instead of reading a banned room.
     @ObservationIgnored var onLeft: (Set<String>) -> Void = { _ in }
+    /// The open company may have changed (a selection, a list read, a leave
+    /// starting, finishing or failing). Company-scoped stores bound to the open
+    /// company (Team Space People & roles) re-bind here instead of waiting for
+    /// a view to notice.
+    @ObservationIgnored var onActiveCompanyMayChange: () -> Void = {}
 
     @ObservationIgnored private var leaveTracker = CompanyLeaveTracker()
     /// The create in flight, kept until its outcome is known so a retry after
@@ -393,7 +402,9 @@ final class CompanyWorkspaceModel {
         channelsByCompany = channelsByCompany.filter { companies.contains($0.key) }
         snapshotsByCompany = snapshotsByCompany.filter { companies.contains($0.key) }
         leavePending.formIntersection(companies)
+        departedCompanies.formIntersection(companies)
         noticeCompanies.formIntersection(companies)
+        onActiveCompanyMayChange()
 
         var directoriesComplete = true
         // One probe per refresh: Direct messages exist only while the server says so.
@@ -681,6 +692,7 @@ final class CompanyWorkspaceModel {
         conversations.reset(notify: true)
         channelAdmission.reset()
         leavePending.removeAll()
+        departedCompanies.removeAll()
         noticeCompanies.removeAll()
         channelsLoading.removeAll()
         membersLoading.removeAll()
@@ -751,6 +763,7 @@ final class CompanyWorkspaceModel {
         quarantinedCompanyRoomIDs.removeAll()
         classificationBase &+= 1
         leavePending.removeAll()
+        departedCompanies.removeAll()
         noticeCompanies.removeAll()
         channelsLoading.removeAll()
         membersLoading.removeAll()
@@ -928,6 +941,7 @@ final class CompanyWorkspaceModel {
         prefs.use(company: companyID)
         prefsJournal.save(prefs)
         prefsRevision &+= 1
+        onActiveCompanyMayChange()
     }
 
     /// Home search: a confirmed result's own company becomes the active one
@@ -1120,6 +1134,7 @@ final class CompanyWorkspaceModel {
             journal.save(leaveTracker)
         }
         leavePending.insert(companyID)
+        onActiveCompanyMayChange()
         actionError = nil
         actionErrorCompany = companyID
         await replayLeave(companyID: companyID, client: client)
@@ -1147,6 +1162,7 @@ final class CompanyWorkspaceModel {
                 leaveTracker.apply(error)
                 if !leaveTracker.isPending {
                     leavePending.remove(companyID)
+                    onActiveCompanyMayChange()
                     journal.save(leaveTracker)
                     actionError = error.isLastAdmin ? "lastAdmin" : "unavailable"
                     actionErrorCompany = companyID
@@ -1185,6 +1201,8 @@ final class CompanyWorkspaceModel {
         notesSelfRooms[companyID] = nil
         classificationBase &+= 1
         leavePending.remove(companyID)
+        departedCompanies.insert(companyID)
+        onActiveCompanyMayChange()
         journal.save(leaveTracker)
         noticeCompanies.remove(companyID)
         roomDirectory.remove(companyID: companyID)

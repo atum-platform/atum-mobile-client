@@ -55,11 +55,13 @@ public struct CompanyPeopleRolesStoreSnapshot: Equatable, Sendable {
     public var lastError: CompanyPeopleRolesFailure?
     public var viewer: CompanyPeopleRolesViewer?
     public var people: [CompanyPersonRoleEntry]
+    /// A save was refused with `403` since the last complete snapshot.
+    public var writePermissionRevoked: Bool
 
     public init(state: CompanyPeopleRolesStore.State, activeCompanyID: NativeID?,
                 hasConfirmedAvailability: Bool, hasCompleteSnapshot: Bool, isStale: Bool,
                 lastError: CompanyPeopleRolesFailure?, viewer: CompanyPeopleRolesViewer?,
-                people: [CompanyPersonRoleEntry]) {
+                people: [CompanyPersonRoleEntry], writePermissionRevoked: Bool = false) {
         self.state = state
         self.activeCompanyID = activeCompanyID
         self.hasConfirmedAvailability = hasConfirmedAvailability
@@ -68,6 +70,7 @@ public struct CompanyPeopleRolesStoreSnapshot: Equatable, Sendable {
         self.lastError = lastError
         self.viewer = viewer
         self.people = people
+        self.writePermissionRevoked = writePermissionRevoked
     }
 
     @MainActor
@@ -75,13 +78,14 @@ public struct CompanyPeopleRolesStoreSnapshot: Equatable, Sendable {
         self.init(state: store.state, activeCompanyID: store.activeCompanyID,
                   hasConfirmedAvailability: store.hasConfirmedAvailability,
                   hasCompleteSnapshot: store.hasCompleteSnapshot, isStale: store.isStale,
-                  lastError: store.lastError, viewer: store.viewer, people: store.people)
+                  lastError: store.lastError, viewer: store.viewer, people: store.people,
+                  writePermissionRevoked: store.writePermissionRevoked)
     }
 
-    /// True iff a complete snapshot is loaded and the viewer is an owner or admin
-    /// (the store's `viewerCanEditDescriptions`).
+    /// True iff a complete snapshot is loaded, the viewer is an owner or admin,
+    /// and no save has been refused since (the store's `viewerCanEditDescriptions`).
     public var viewerCanEditDescriptions: Bool {
-        guard hasCompleteSnapshot, let viewer else { return false }
+        guard hasCompleteSnapshot, !writePermissionRevoked, let viewer else { return false }
         return viewer.role.canEditDescriptions
     }
 }
@@ -172,6 +176,17 @@ public enum CompanyPeopleRolesSurface: Equatable, Sendable {
 
     /// The People & roles directory replaces the legacy list.
     public var replacesLegacy: Bool { self != .fallbackToLegacy }
+
+    /// Title and body for a surface drawn as a full-screen state (`.denied`,
+    /// `.failed`, `.loading`); nil for the directory and the legacy list.
+    public var stateCopy: (title: CompanyPeopleRolesPendingCopy.Key, body: CompanyPeopleRolesPendingCopy.Key?)? {
+        switch self {
+        case .fallbackToLegacy, .directory: nil
+        case .loading: (.loading, nil)
+        case .denied: (.deniedTitle, .deniedBody)
+        case let .failed(notice): (.loadFailedTitle, notice == .unavailable ? .loadFailedBody : notice.copyKey)
+        }
+    }
 }
 
 /// The loaded directory.
@@ -329,6 +344,12 @@ public enum CompanyPeopleRolesProjection {
             ? .filterEmpty : .searchEmpty
     }
 
+    /// The viewer's membership in `companyID` was refused (`403`): the
+    /// existing roster's faces and count are not shown for it either.
+    public static func isMembershipDenied(store: CompanyPeopleRolesStoreSnapshot, companyID: String) -> Bool {
+        store.activeCompanyID?.rawValue == companyID && store.state == .failed(.denied)
+    }
+
     static func fold(_ text: String, locale: Locale) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: locale)
@@ -352,6 +373,15 @@ public struct CompanyPeopleRolesScope: Equatable, Hashable, Sendable {
     public init(accountGeneration: UInt64, companyID: NativeID) {
         self.accountGeneration = accountGeneration
         self.companyID = companyID
+    }
+
+    /// The app's open company as People & roles sees it: none while a leave
+    /// of it is in flight or acknowledged (before the list refresh drops it).
+    public static func liveCompanyID(activeCompanyID: String?, leaving: Set<String>,
+                                     departed: Set<String>) -> String? {
+        guard let activeCompanyID, !leaving.contains(activeCompanyID),
+              !departed.contains(activeCompanyID) else { return nil }
+        return activeCompanyID
     }
 
     /// Still the same account scope, the app's open company, and the company

@@ -74,6 +74,8 @@ public enum CompanyPeopleRolesPendingCopy {
         case readOnlyHint
         case featureUnavailableTitle
         case featureUnavailableBody
+        case deniedTitle
+        case deniedBody
         case errorTitleTooLong
         case errorInvalidCharacters
         case errorNoChanges
@@ -82,6 +84,8 @@ public enum CompanyPeopleRolesPendingCopy {
         case errorMemberNotFound
         case errorDenied
         case errorConflictUpdated
+        case conflictKeepMyChangesAction
+        case conflictUseLatestAction
         case errorRateLimited
         case errorUnavailable
         case errorReauth
@@ -228,6 +232,8 @@ public enum CompanyPeopleRolesPendingCopy {
             .readOnlyHint: "Only Team Space owners and admins can edit job titles and reporting lines.",
             .featureUnavailableTitle: "People & roles isn’t available yet",
             .featureUnavailableBody: "This directory isn’t turned on for your Team Space right now.",
+            .deniedTitle: "You don’t have access to this Team Space",
+            .deniedBody: "Ask a Team Space owner or admin if you think this is a mistake.",
             .errorTitleTooLong: "Job title must be 160 characters or fewer.",
             .errorInvalidCharacters: "Remove unsupported special or formatting characters and try again.",
             .errorNoChanges: "Make a change before saving.",
@@ -236,6 +242,8 @@ public enum CompanyPeopleRolesPendingCopy {
             .errorMemberNotFound: "This person is no longer in this Team Space.",
             .errorDenied: "Only Team Space owners and admins can edit role details.",
             .errorConflictUpdated: "These role details were updated on another device. We loaded the latest version.",
+            .conflictKeepMyChangesAction: "Keep my changes",
+            .conflictUseLatestAction: "Use latest",
             .errorRateLimited: "Too many changes right now. Please wait a moment and try again.",
             .errorUnavailable: "Couldn’t reach People & roles right now. Please try again.",
             .errorReauth: "Sign in again to view or update People & roles.",
@@ -298,6 +306,8 @@ public enum CompanyPeopleRolesPendingCopy {
             .readOnlyHint: "Chỉ chủ sở hữu và quản trị viên Không gian nhóm mới có thể sửa chức danh và quản lý trực tiếp.",
             .featureUnavailableTitle: "Thành viên & vai trò hiện chưa khả dụng",
             .featureUnavailableBody: "Danh mục này hiện chưa được bật cho Không gian nhóm của bạn.",
+            .deniedTitle: "Bạn không có quyền truy cập Không gian nhóm này",
+            .deniedBody: "Hãy hỏi chủ sở hữu hoặc quản trị viên Không gian nhóm nếu bạn nghĩ đây là nhầm lẫn.",
             .errorTitleTooLong: "Chức danh tối đa 160 ký tự.",
             .errorInvalidCharacters: "Hãy xóa các ký tự đặc biệt hoặc định dạng không được hỗ trợ rồi thử lại.",
             .errorNoChanges: "Hãy thay đổi thông tin trước khi lưu.",
@@ -306,6 +316,8 @@ public enum CompanyPeopleRolesPendingCopy {
             .errorMemberNotFound: "Người này không còn trong Không gian nhóm này.",
             .errorDenied: "Chỉ chủ sở hữu và quản trị viên Không gian nhóm mới có thể sửa thông tin vai trò.",
             .errorConflictUpdated: "Thông tin vai trò này vừa được cập nhật trên thiết bị khác. Chúng tôi đã tải bản mới nhất.",
+            .conflictKeepMyChangesAction: "Giữ thay đổi của tôi",
+            .conflictUseLatestAction: "Dùng bản mới nhất",
             .errorRateLimited: "Bạn vừa thực hiện quá nhiều thay đổi. Vui lòng đợi một chút rồi thử lại.",
             .errorUnavailable: "Hiện không thể kết nối tới Thành viên & vai trò. Vui lòng thử lại.",
             .errorReauth: "Hãy đăng nhập lại để xem hoặc cập nhật Thành viên & vai trò.",
@@ -368,6 +380,8 @@ public enum CompanyPeopleRolesPendingCopy {
             .readOnlyHint: "肩書きと上長を編集できるのはチームスペースのオーナーと管理者のみです。",
             .featureUnavailableTitle: "メンバーと役割はまだ利用できません",
             .featureUnavailableBody: "このディレクトリは現在、お使いのチームスペースでは有効になっていません。",
+            .deniedTitle: "このチームスペースにアクセスできません",
+            .deniedBody: "誤りと思われる場合は、チームスペースのオーナーまたは管理者に確認してください。",
             .errorTitleTooLong: "肩書きは160文字以内で入力してください。",
             .errorInvalidCharacters: "サポートされていない特殊文字や書式文字を削除してやり直してください。",
             .errorNoChanges: "保存する前に内容を変更してください。",
@@ -376,6 +390,8 @@ public enum CompanyPeopleRolesPendingCopy {
             .errorMemberNotFound: "このメンバーはすでにこのチームスペースにいません。",
             .errorDenied: "役割の詳細を編集できるのはチームスペースのオーナーと管理者のみです。",
             .errorConflictUpdated: "この役割の詳細は別のデバイスで更新されました。最新の内容を読み込みました。",
+            .conflictKeepMyChangesAction: "自分の変更を残す",
+            .conflictUseLatestAction: "最新を使う",
             .errorRateLimited: "短時間に操作が多すぎます。少し待ってからもう一度お試しください。",
             .errorUnavailable: "現在メンバーと役割に接続できません。もう一度お試しください。",
             .errorReauth: "メンバーと役割を表示または更新するには、再度サインインしてください。",
@@ -438,6 +454,8 @@ public enum CompanyPeopleRolesPendingCopy {
             .readOnlyHint: "只有团队空间所有者和管理员可以编辑职位和汇报对象。",
             .featureUnavailableTitle: "成员与角色暂不可用",
             .featureUnavailableBody: "你的团队空间当前尚未开启此目录。",
+            .deniedTitle: "你无权访问此团队空间",
+            .deniedBody: "如果你认为这是误操作，请联系团队空间所有者或管理员。",
             .errorTitleTooLong: "职位不能超过 160 个字符。",
             .errorInvalidCharacters: "请删除不支持的特殊字符或格式字符后重试。",
             .errorNoChanges: "请先修改内容再保存。",
@@ -446,6 +464,8 @@ public enum CompanyPeopleRolesPendingCopy {
             .errorMemberNotFound: "该成员已不在此团队空间中。",
             .errorDenied: "只有团队空间所有者和管理员可以编辑职务详情。",
             .errorConflictUpdated: "该成员的职务详情已在其他设备上更新，已为你加载最新版本。",
+            .conflictKeepMyChangesAction: "保留我的更改",
+            .conflictUseLatestAction: "使用最新内容",
             .errorRateLimited: "操作过于频繁，请稍后再试。",
             .errorUnavailable: "暂时无法连接成员与角色服务，请重试。",
             .errorReauth: "请重新登录以查看或更新成员与角色。",
@@ -508,6 +528,8 @@ public enum CompanyPeopleRolesPendingCopy {
             .readOnlyHint: "只有團隊空間擁有者與管理員可以編輯職稱與直屬主管。",
             .featureUnavailableTitle: "成員與角色暫時無法使用",
             .featureUnavailableBody: "你的團隊空間目前尚未開啟此目錄。",
+            .deniedTitle: "你無權存取此團隊空間",
+            .deniedBody: "如果你認為這是誤操作，請聯絡團隊空間擁有者或管理員。",
             .errorTitleTooLong: "職稱不能超過 160 個字元。",
             .errorInvalidCharacters: "請刪除不支援的特殊字元或格式字元後再試一次。",
             .errorNoChanges: "請先修改內容再儲存。",
@@ -516,6 +538,8 @@ public enum CompanyPeopleRolesPendingCopy {
             .errorMemberNotFound: "此成員已不在此團隊空間中。",
             .errorDenied: "只有團隊空間擁有者與管理員可以編輯職務詳情。",
             .errorConflictUpdated: "此成員的職務詳情已在其他裝置上更新，已為你載入最新版本。",
+            .conflictKeepMyChangesAction: "保留我的變更",
+            .conflictUseLatestAction: "使用最新內容",
             .errorRateLimited: "操作過於頻繁，請稍後再試。",
             .errorUnavailable: "暫時無法連線至成員與角色服務，請重試。",
             .errorReauth: "請重新登入以檢視或更新成員與角色。",

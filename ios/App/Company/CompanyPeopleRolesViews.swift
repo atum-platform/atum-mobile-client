@@ -28,6 +28,11 @@ struct CompanyPeopleRolesActions {
     let prepare: @MainActor (_ companyID: String) -> CompanyPeopleRolesScope?
     /// Still that account scope, the open company and the store's company.
     let isCurrent: @MainActor (CompanyPeopleRolesScope) -> Bool
+    /// The scope for `companyID` when the store is already bound to it as the
+    /// open company, without re-binding (safe to read while drawing), so the
+    /// first frame draws what the store knows (a `403` included) instead of
+    /// the legacy list.
+    let currentScope: @MainActor (_ companyID: String) -> CompanyPeopleRolesScope?
 }
 
 /// Export first, then the five-locale PENDING-COPY lock.
@@ -123,6 +128,36 @@ private struct CompanyPeopleEntryTitleObserving: View {
     }
 }
 
+/// Draws the open company's cached roster bits in the overview (member
+/// faces, member count) unless this company refused the viewer's membership
+/// (`403`): then nothing from the cached roster is shown.
+struct CompanyPeopleRosterGate<Content: View>: View {
+    let workspace: CompanyWorkspacePresentation
+    let actions: CompanyPeopleRolesActions?
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if let actions {
+            CompanyPeopleRosterGateObserving(workspace: workspace, store: actions.store, content: content)
+        } else {
+            content()
+        }
+    }
+}
+
+private struct CompanyPeopleRosterGateObserving<Content: View>: View {
+    let workspace: CompanyWorkspacePresentation
+    @ObservedObject var store: CompanyPeopleRolesStore
+    let content: () -> Content
+
+    var body: some View {
+        if !CompanyPeopleRolesProjection.isMembershipDenied(store: CompanyPeopleRolesStoreSnapshot(store: store),
+                                                           companyID: workspace.id) {
+            content()
+        }
+    }
+}
+
 /// The overview's People destination: People & roles when the service is on
 /// for the open company, else the existing list, untouched.
 struct CompanyPeopleDestination: View {
@@ -173,13 +208,18 @@ struct CompanyPeopleRolesDirectoryView: View {
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var locale: Locale { Locale(identifier: design.locale) }
     private var inputs: CompanyPeopleRolesInputs { CompanyPeopleRolesInputs(workspace: workspace, design: design) }
-    private var isLive: Bool {
-        guard let scope else { return false }
-        return actions.isCurrent(scope)
+    /// The scope `load` bound, while current; else the store's current
+    /// binding for this company, so the first frame (before `.task` runs)
+    /// already draws a known `403` instead of the legacy list.
+    private var effectiveScope: CompanyPeopleRolesScope? {
+        if let scope, actions.isCurrent(scope) { return scope }
+        return actions.currentScope(workspace.id)
     }
 
+    private var isLive: Bool { effectiveScope != nil }
+
     private var surface: CompanyPeopleRolesSurface {
-        inputs.surface(store, scope: scope, live: isLive, locale: design.locale)
+        inputs.surface(store, scope: effectiveScope, live: isLive, locale: design.locale)
     }
 
     var body: some View {
@@ -199,10 +239,9 @@ struct CompanyPeopleRolesDirectoryView: View {
                 .accessibilityIdentifier("company.peopleRoles.loading")
                 .phoneScreenName(copy(.title))
             case .denied:
-                failure(description: nil, identifier: "company.peopleRoles.denied")
-            case let .failed(notice):
-                failure(description: copy(notice == .unavailable ? .loadFailedBody : notice.copyKey),
-                        identifier: "company.peopleRoles.failed")
+                stateScreen(surface, identifier: "company.peopleRoles.denied")
+            case .failed:
+                stateScreen(surface, identifier: "company.peopleRoles.failed")
             case let .directory(directory):
                 directoryList(directory)
             }
@@ -216,7 +255,7 @@ struct CompanyPeopleRolesDirectoryView: View {
         // The account or the open company changed: close the person's sheet.
         .onChange(of: isLive) { _, live in if !live { selected = nil } }
         .atumSheet(item: $selected) { selection in
-            if let scope {
+            if let scope = effectiveScope {
                 CompanyPersonRoleDetailSheet(design: design, memberRef: selection.id, inputs: inputs,
                                              actions: actions, scope: scope,
                                              loadMatrixThumbnail: loadMatrixThumbnail) { selected = nil }
@@ -338,11 +377,16 @@ struct CompanyPeopleRolesDirectoryView: View {
         }
     }
 
-    private func failure(description: String?, identifier: String) -> some View {
-        ContentUnavailableView {
-            Label { Text(verbatim: copy(.loadFailedTitle)) } icon: { Image(atum.symbol(.alertCircle)) }
+    /// `.denied` ("You don't have access…") and `.failed` ("Couldn't load…"),
+    /// each with Try again.
+    private func stateScreen(_ surface: CompanyPeopleRolesSurface, identifier: String) -> some View {
+        let words = surface.stateCopy
+        return ContentUnavailableView {
+            Label { Text(verbatim: copy(words?.title ?? .loadFailedTitle)) } icon: {
+                Image(atum.symbol(surface == .denied ? .lock : .alertCircle))
+            }
         } description: {
-            if let description { Text(verbatim: description) }
+            if let body = words?.body { Text(verbatim: copy(body)) }
         } actions: {
             Button(copy(.retryAction)) { Task { @MainActor in await refresh() } }
                 .buttonStyle(.borderedProminent)
@@ -365,7 +409,7 @@ struct CompanyPeopleRolesDirectoryView: View {
     }
 
     private func refresh() async {
-        guard let scope, actions.isCurrent(scope) else { return }
+        guard let scope = effectiveScope, actions.isCurrent(scope) else { return }
         await store.refresh()
     }
 
@@ -512,17 +556,25 @@ struct CompanyPersonRoleDetailSheet: View {
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var isLive: Bool { actions.isCurrent(scope) }
-    private var directory: CompanyPeopleRolesDirectory? {
-        inputs.surface(store, scope: scope, live: isLive, locale: design.locale).directory
+    private var surface: CompanyPeopleRolesSurface {
+        inputs.surface(store, scope: scope, live: isLive, locale: design.locale)
     }
 
     var body: some View {
-        let directory = self.directory
+        let surface = self.surface
+        let directory = surface.directory
         let row = directory?.row(memberRef: memberRef)
         NavigationStack {
             Group {
                 if let directory, let row {
                     details(row, directory: directory)
+                } else if let words = surface.stateCopy, surface == .denied {
+                    ContentUnavailableView {
+                        Text(verbatim: copy(words.title))
+                    } description: {
+                        if let body = words.body { Text(verbatim: copy(body)) }
+                    }
+                    .accessibilityIdentifier("company.person.denied")
                 } else {
                     ContentUnavailableView {
                         Text(verbatim: copy(.errorMemberNotFound))
@@ -542,11 +594,9 @@ struct CompanyPersonRoleDetailSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("company.person")
+        // Only an account or company change closes it. A demotion keeps an
+        // open editor (and its draft) with Save off; Edit is hidden on reopen.
         .onChange(of: isLive) { _, live in if !live { close() } }
-        // Demoted while open: the editor closes with the permission.
-        .onChange(of: directory?.viewerCanEditDescriptions ?? false) { _, canEdit in
-            if !canEdit { editing = nil }
-        }
         .atumSheet(item: $editing) { request in
             CompanyMemberDescriptionEditorSheet(design: design, session: request.session, inputs: inputs,
                                                 actions: actions, scope: scope,
@@ -711,10 +761,15 @@ struct CompanyMemberDescriptionEditorSheet: View {
 
     var body: some View {
         let directory = self.directory
+        let canEdit = directory?.viewerCanEditDescriptions ?? false
         NavigationStack {
             Form {
                 if let notice = session.notice, notice.field == nil, !session.isInConflict {
                     noticeSection(notice)
+                } else if !canEdit {
+                    // Demoted, removed or refused while editing: the draft
+                    // stays on screen, Save is off.
+                    noticeSection(.denied)
                 }
                 if let latest = session.conflict {
                     conflictSection(latest, directory: directory)
@@ -733,7 +788,7 @@ struct CompanyMemberDescriptionEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(copy(saving ? .savingAction : .saveAction)) { save() }
-                        .disabled(saving || !session.hasChanges)
+                        .disabled(!session.canSave(viewerCanEditDescriptions: canEdit, isSaving: saving))
                         .accessibilityIdentifier("company.editor.save")
                 }
             }
@@ -762,8 +817,22 @@ struct CompanyMemberDescriptionEditorSheet: View {
                                                   : atum.kitColor(.dangerFill, scheme: scheme))
     }
 
+    /// "Use latest" takes the server's values; "Keep my changes" rebases
+    /// the changed fields onto the latest revision and saves.
+    @ViewBuilder private func conflictButtons(canEdit: Bool) -> some View {
+        Button(copy(CompanyMemberDescriptionConflictChoice.useLatest.copyKey)) {
+            session.resolveConflict(.useLatest)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("company.editor.conflict.useLatest")
+        Button(copy(CompanyMemberDescriptionConflictChoice.keepMyChanges.copyKey)) { save() }
+            .buttonStyle(.borderedProminent)
+            .disabled(saving || !canEdit)
+            .accessibilityIdentifier("company.editor.conflict.keepMine")
+    }
+
     /// "Updated on another device": the latest values beside the draft, then
-    /// Refresh (take the latest) or Save (keep my changes over it).
+    /// "Use latest" or "Keep my changes".
     private func conflictSection(_ latest: CompanyMemberDescription,
                                  directory: CompanyPeopleRolesDirectory?) -> some View {
         Section {
@@ -777,13 +846,10 @@ struct CompanyMemberDescriptionEditorSheet: View {
             latestRow(label: copy(.titleLabel), value: latest.title, empty: copy(.noTitleSet))
             latestRow(label: copy(.reportsToLabel), value: managerName(latest.reportsTo, directory: directory),
                       empty: copy(.noManagerSet))
-            HStack(spacing: atum.kit.space(.s3)) {
-                Button(copy(.refreshAction)) { session.useLatestServerValues() }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("company.editor.conflict.useLatest")
-                Button(copy(.saveAction)) { save() }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("company.editor.conflict.keepMine")
+            let canEdit = directory?.viewerCanEditDescriptions ?? false
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: atum.kit.space(.s3)) { conflictButtons(canEdit: canEdit) }
+                VStack(alignment: .leading, spacing: atum.kit.space(.s2)) { conflictButtons(canEdit: canEdit) }
             }
             .frame(minHeight: 44)
         }
@@ -942,7 +1008,7 @@ struct CompanyMemberDescriptionEditorSheet: View {
         titleFocused = false
         // Save while the latest values are shown keeps the person's changes
         // over them (only the fields they changed are sent).
-        if session.isInConflict { session.keepMyChangesRebasingOnConflict() }
+        if session.isInConflict { session.resolveConflict(.keepMyChanges) }
         saving = true
         Task { @MainActor in
             var working = session
@@ -951,8 +1017,11 @@ struct CompanyMemberDescriptionEditorSheet: View {
             saving = false
             switch outcome {
             case .saved, .retired:
+                // Saved, or the account or company changed.
                 close()
             case .kept:
+                // Refused or cut off in the same scope (a client swap, a
+                // `403`, offline): the draft and its line stay for a retry.
                 session = working
             }
         }

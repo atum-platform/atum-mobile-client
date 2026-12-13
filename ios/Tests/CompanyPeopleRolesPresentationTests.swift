@@ -20,14 +20,14 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
 
     // MARK: - Copy
 
-    func testCopyHasAll68KeysInEveryLocale() {
-        XCTAssertEqual(CompanyPeopleRolesPendingCopy.Key.allCases.count, 68)
+    func testCopyHasAll72KeysInEveryLocale() {
+        XCTAssertEqual(CompanyPeopleRolesPendingCopy.Key.allCases.count, 72)
         XCTAssertEqual(CompanyPeopleRolesPendingCopy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
         XCTAssertEqual(Set(CompanyPeopleRolesPendingCopy.tables.keys), Set(CompanyPeopleRolesPendingCopy.locales))
         var total = 0
         for locale in CompanyPeopleRolesPendingCopy.locales {
             let table = CompanyPeopleRolesPendingCopy.tables[locale] ?? [:]
-            XCTAssertEqual(table.count, 68, locale)
+            XCTAssertEqual(table.count, 72, locale)
             for key in CompanyPeopleRolesPendingCopy.Key.allCases {
                 let value = table[key] ?? ""
                 XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(locale).\(key)")
@@ -35,7 +35,7 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
                 total += 1
             }
         }
-        XCTAssertEqual(total, 340)
+        XCTAssertEqual(total, 360)
     }
 
     func testCopyHasNoWireJargonOrOtherSurfaces() {
@@ -395,7 +395,8 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
             XCTAssertEqual(session.draftReportsTo, Self.refA, "\(failure)")
             XCTAssertNil(session.conflict)
         }
-        XCTAssertNil(CompanyPeopleRolesNotice.saveNotice(.cancelled, setManager: false))
+        XCTAssertEqual(CompanyPeopleRolesNotice.saveNotice(.cancelled, setManager: false), .unavailable)
+        XCTAssertEqual(CompanyPeopleRolesNotice.saveNotice(.unbound, setManager: false), .unavailable)
         XCTAssertEqual(CompanyPeopleRolesNotice.selfReporting.copyKey, .errorSelfReporting)
         XCTAssertEqual(CompanyPeopleRolesNotice.invalidManager.field, .reportsTo)
     }
@@ -475,6 +476,283 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
         XCTAssertNil(CompanyMemberDescriptionEditSession(store: store, memberRef: Self.refB))
     }
 
+    // MARK: - Sol R1: new locked copy (P1 #5, P2)
+
+    func testNewLockedKeysVerbatim() {
+        typealias Copy = CompanyPeopleRolesPendingCopy
+        XCTAssertEqual(Copy.Key.deniedTitle.exportKey, "src.matrix.company-people-roles.copy.copies.deniedTitle")
+        let expected: [(Copy.Key, [String])] = [
+            (.deniedTitle, ["You don’t have access to this Team Space", "Bạn không có quyền truy cập Không gian nhóm này",
+                            "このチームスペースにアクセスできません", "你无权访问此团队空间", "你無權存取此團隊空間"]),
+            (.deniedBody, ["Ask a Team Space owner or admin if you think this is a mistake.",
+                           "Hãy hỏi chủ sở hữu hoặc quản trị viên Không gian nhóm nếu bạn nghĩ đây là nhầm lẫn.",
+                           "誤りと思われる場合は、チームスペースのオーナーまたは管理者に確認してください。",
+                           "如果你认为这是误操作，请联系团队空间所有者或管理员。",
+                           "如果你認為這是誤操作，請聯絡團隊空間擁有者或管理員。"]),
+            (.conflictKeepMyChangesAction, ["Keep my changes", "Giữ thay đổi của tôi", "自分の変更を残す",
+                                            "保留我的更改", "保留我的變更"]),
+            (.conflictUseLatestAction, ["Use latest", "Dùng bản mới nhất", "最新を使う", "使用最新内容", "使用最新內容"]),
+        ]
+        for (key, values) in expected {
+            for (locale, value) in zip(Copy.locales, values) {
+                XCTAssertEqual(Copy.text(key, locale: locale), value, "\(locale).\(key)")
+            }
+        }
+    }
+
+    func testConflictChoicesUseLockedActionCopy() throws {
+        XCTAssertEqual(CompanyMemberDescriptionConflictChoice.keepMyChanges.copyKey, .conflictKeepMyChangesAction)
+        XCTAssertEqual(CompanyMemberDescriptionConflictChoice.useLatest.copyKey, .conflictUseLatestAction)
+        XCTAssertEqual(CompanyPeopleRolesPendingCopy.text(CompanyMemberDescriptionConflictChoice.keepMyChanges.copyKey,
+                                                          locale: "en"), "Keep my changes")
+        XCTAssertEqual(CompanyPeopleRolesPendingCopy.text(CompanyMemberDescriptionConflictChoice.useLatest.copyKey,
+                                                          locale: "en"), "Use latest")
+        let latest = try CompanyMemberDescription(memberRef: Self.refB, title: "Latest", reportsTo: Self.refA,
+                                                  descriptionRevision: 7)
+        var mine = try Self.session(title: "Designer", reportsTo: Self.refC)
+        mine.draftTitle = "Mine"
+        mine.apply(failure: .conflict(CompanyMemberDescriptionConflict(current: latest)), setManager: false)
+        var theirs = mine
+        mine.resolveConflict(.keepMyChanges)
+        XCTAssertEqual(mine.draftTitle, "Mine")
+        XCTAssertEqual(mine.draftReportsTo, Self.refA)
+        XCTAssertEqual(mine.baseRevision, 7)
+        theirs.resolveConflict(.useLatest)
+        XCTAssertEqual(theirs.draftTitle, "Latest")
+        XCTAssertFalse(theirs.hasChanges)
+    }
+
+    func testDeniedSurfaceUsesDeniedCopyAndFailedUsesLoadFailed() {
+        XCTAssertEqual(CompanyPeopleRolesSurface.denied.stateCopy?.title, .deniedTitle)
+        XCTAssertEqual(CompanyPeopleRolesSurface.denied.stateCopy?.body, .deniedBody)
+        XCTAssertEqual(CompanyPeopleRolesSurface.failed(.unavailable).stateCopy?.title, .loadFailedTitle)
+        XCTAssertEqual(CompanyPeopleRolesSurface.failed(.unavailable).stateCopy?.body, .loadFailedBody)
+        XCTAssertEqual(CompanyPeopleRolesSurface.failed(.reauth).stateCopy?.body, .errorReauth)
+        XCTAssertNil(CompanyPeopleRolesSurface.fallbackToLegacy.stateCopy)
+    }
+
+    // MARK: - Sol R1 P1 #1: a 403 read hides the cached roster
+
+    func testMembershipDenialHidesCachedRosterForThatCompanyOnly() async throws {
+        let api = PresentationMockPeopleRolesAPI()
+        api.onRead = { _ in throw CompanyPeopleRolesWireError.denied }
+        let store = CompanyPeopleRolesStore()
+        store.bind(owner: "@viewer:atum.example", api: api)
+        store.selectCompany(Self.companyID)
+        await store.refresh()
+        let snapshot = CompanyPeopleRolesStoreSnapshot(store: store)
+        XCTAssertTrue(CompanyPeopleRolesProjection.isMembershipDenied(store: snapshot,
+                                                                      companyID: Self.companyID.rawValue))
+        XCTAssertFalse(CompanyPeopleRolesProjection.isMembershipDenied(store: snapshot,
+                                                                       companyID: Self.otherCompanyID.rawValue))
+        // The first frame with the store already bound draws `.denied`, never the legacy roster.
+        XCTAssertEqual(surface(snapshot, roster: Self.roster()), .denied)
+        // A transient failure is not a denial.
+        api.onRead = { _ in throw CompanyPeopleRolesWireError.unavailable }
+        store.selectCompany(Self.otherCompanyID)
+        store.selectCompany(Self.companyID)
+        await store.refresh()
+        XCTAssertFalse(CompanyPeopleRolesProjection.isMembershipDenied(
+            store: CompanyPeopleRolesStoreSnapshot(store: store), companyID: Self.companyID.rawValue))
+    }
+
+    // MARK: - Sol R1 P1 #2: the app's fence at dispatch and adoption
+
+    func testLiveCompanyExcludesLeavingAndDepartedCompanies() {
+        let id = Self.companyID.rawValue
+        XCTAssertEqual(CompanyPeopleRolesScope.liveCompanyID(activeCompanyID: id, leaving: [], departed: []), id)
+        XCTAssertNil(CompanyPeopleRolesScope.liveCompanyID(activeCompanyID: id, leaving: [id], departed: []))
+        XCTAssertNil(CompanyPeopleRolesScope.liveCompanyID(activeCompanyID: id, leaving: [], departed: [id]))
+        XCTAssertNil(CompanyPeopleRolesScope.liveCompanyID(activeCompanyID: nil, leaving: [], departed: []))
+        XCTAssertEqual(CompanyPeopleRolesScope.liveCompanyID(activeCompanyID: id, leaving: ["x"], departed: ["y"]), id)
+    }
+
+    func testExternalFenceBlocksReadDispatchForStaleOrLeavingCompany() async throws {
+        let api = PresentationMockPeopleRolesAPI()
+        var reads = 0
+        api.onRead = { companyID in
+            reads += 1
+            return try Self.response(companyID: companyID)
+        }
+        let store = CompanyPeopleRolesStore()
+        var appCompany: NativeID? = Self.otherCompanyID // routing already moved on
+        store.externalScopeCheck = { _, companyID in appCompany == companyID }
+        store.bind(owner: "@viewer:atum.example", api: api)
+        store.selectCompany(Self.companyID)
+        await store.refresh()
+        XCTAssertEqual(reads, 0)
+        XCTAssertNotEqual(store.state, .loading)
+        XCTAssertFalse(store.hasConfirmedAvailability)
+        // Leaving (the app reports no live company): still nothing goes out.
+        appCompany = nil
+        await store.refresh()
+        XCTAssertEqual(reads, 0)
+        // Current again: the read goes out.
+        appCompany = Self.companyID
+        await store.refresh()
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(store.hasCompleteSnapshot)
+    }
+
+    func testExternalFenceDropsReadAnswerAfterCompanyMovesMidFlight() async throws {
+        let api = PresentationMockPeopleRolesAPI()
+        var appCompany: NativeID? = Self.companyID
+        api.onRead = { companyID in
+            appCompany = Self.otherCompanyID // routing switched company while the read was in flight
+            return try Self.response(companyID: companyID)
+        }
+        let store = CompanyPeopleRolesStore()
+        store.externalScopeCheck = { _, companyID in appCompany == companyID }
+        store.bind(owner: "@viewer:atum.example", api: api)
+        store.selectCompany(Self.companyID)
+        await store.refresh()
+        XCTAssertFalse(store.hasCompleteSnapshot)
+        XCTAssertTrue(store.people.isEmpty)
+        XCTAssertNotEqual(store.state, .loading) // never stuck loading
+    }
+
+    func testExternalFenceBlocksPatchDispatchAndAdoption() async throws {
+        let (store, api) = try await Self.loadedStore(viewerRole: .owner)
+        var appCompany: NativeID? = Self.companyID
+        store.externalScopeCheck = { _, companyID in appCompany == companyID }
+        var patches = 0
+        api.onPatch = { companyID, memberRef, _ in
+            patches += 1
+            appCompany = nil // a leave started while the save was in flight
+            return CompanyMemberDescriptionPatchResponse(
+                companyId: companyID,
+                description: try CompanyMemberDescription(memberRef: memberRef, title: "Late", reportsTo: nil,
+                                                          descriptionRevision: 9))
+        }
+        do {
+            _ = try await store.updateDescription(memberRef: Self.refB, title: .set("Late"))
+            XCTFail("a save landing after the company was left must not be adopted")
+        } catch {
+            XCTAssertEqual(error as? CompanyPeopleRolesFailure, .cancelled)
+        }
+        XCTAssertEqual(patches, 1)
+        XCTAssertEqual(store.person(memberRef: Self.refB)?.title, "Designer")
+        // Before dispatch: nothing goes out at all.
+        do {
+            _ = try await store.updateDescription(memberRef: Self.refB, title: .set("Never"))
+            XCTFail("expected cancelled")
+        } catch {
+            XCTAssertEqual(error as? CompanyPeopleRolesFailure, .cancelled)
+        }
+        XCTAssertEqual(patches, 1)
+    }
+
+    // MARK: - Sol R1 P1 #3: a 403 save revokes editing and re-reads the role
+
+    func testPatchDenialRevokesEditingKeepsDraftAndRereadsRole() async throws {
+        let (store, api) = try await Self.loadedStore(viewerRole: .admin)
+        var reads = 0
+        api.onRead = { companyID in
+            reads += 1
+            return try Self.response(companyID: companyID, viewerRole: .member)
+        }
+        var session = try XCTUnwrap(CompanyMemberDescriptionEditSession(store: store, memberRef: Self.refB))
+        session.draftTitle = "Typed before demotion"
+        api.onPatch = { _, _, _ in throw CompanyPeopleRolesWireError.denied }
+        let outcome = await CompanyPeopleRolesEditing.save(&session, store: store, isCurrent: { true })
+        XCTAssertEqual(outcome, .kept)
+        // Editing is off at once, before the re-read lands.
+        XCTAssertTrue(store.writePermissionRevoked)
+        XCTAssertFalse(store.viewerCanEditDescriptions)
+        XCTAssertFalse(CompanyPeopleRolesStoreSnapshot(store: store).viewerCanEditDescriptions)
+        XCTAssertEqual(surface(CompanyPeopleRolesStoreSnapshot(store: store), roster: Self.roster())
+            .directory?.viewerCanEditDescriptions, false) // the person sheet hides Edit
+        XCTAssertFalse(session.canSave(viewerCanEditDescriptions: store.viewerCanEditDescriptions, isSaving: false))
+        XCTAssertNil(CompanyMemberDescriptionEditSession(store: store, memberRef: Self.refB)) // no Edit on reopen
+        // The draft stays.
+        XCTAssertEqual(session.draftTitle, "Typed before demotion")
+        XCTAssertEqual(session.notice, .denied)
+        // The role is re-read.
+        await Self.waitUntil { reads == 1 }
+        await Self.waitUntil { store.viewer?.role == .member }
+        XCTAssertEqual(store.viewer?.role, .member)
+        XCTAssertFalse(store.writePermissionRevoked)
+        XCTAssertFalse(store.viewerCanEditDescriptions)
+    }
+
+    func testPatchDenialThenReadDenialDeniesRoster() async throws {
+        let (store, api) = try await Self.loadedStore(viewerRole: .owner)
+        api.onRead = { _ in throw CompanyPeopleRolesWireError.denied }
+        api.onPatch = { _, _, _ in throw CompanyPeopleRolesWireError.denied }
+        var session = try XCTUnwrap(CompanyMemberDescriptionEditSession(store: store, memberRef: Self.refB))
+        session.draftTitle = "x"
+        _ = await CompanyPeopleRolesEditing.save(&session, store: store, isCurrent: { true })
+        await Self.waitUntil { store.state == .failed(.denied) }
+        XCTAssertEqual(surface(CompanyPeopleRolesStoreSnapshot(store: store), roster: Self.roster()), .denied)
+        XCTAssertEqual(session.draftTitle, "x")
+    }
+
+    func testPatchDenialClearedByAuthoritativeAdminReread() async throws {
+        let (store, api) = try await Self.loadedStore(viewerRole: .admin)
+        api.onPatch = { _, _, _ in throw CompanyPeopleRolesWireError.denied }
+        api.onRead = { companyID in try Self.response(companyID: companyID, viewerRole: .admin) }
+        _ = try? await store.updateDescription(memberRef: Self.refB, title: .set("x"))
+        XCTAssertFalse(store.viewerCanEditDescriptions)
+        await Self.waitUntil { !store.writePermissionRevoked }
+        XCTAssertTrue(store.viewerCanEditDescriptions)
+    }
+
+    // MARK: - Sol R1 P1 #4: a same-scope client swap keeps the draft
+
+    func testSameScopeClientSwapKeepsDraftAndEditor() async throws {
+        let (store, api) = try await Self.loadedStore(viewerRole: .owner)
+        let replacement = PresentationMockPeopleRolesAPI()
+        var session = try XCTUnwrap(CompanyMemberDescriptionEditSession(store: store, memberRef: Self.refB))
+        session.draftTitle = "Keep me"
+        api.onPatch = { companyID, memberRef, _ in
+            store.setAPI(replacement) // sign-in renewal swaps the client mid-save
+            return CompanyMemberDescriptionPatchResponse(
+                companyId: companyID,
+                description: try CompanyMemberDescription(memberRef: memberRef, title: "Keep me", reportsTo: Self.refC,
+                                                          descriptionRevision: 4))
+        }
+        let outcome = await CompanyPeopleRolesEditing.save(&session, store: store, isCurrent: { true })
+        XCTAssertEqual(outcome, .kept)
+        XCTAssertEqual(session.notice, .unavailable)
+        XCTAssertEqual(session.draftTitle, "Keep me")
+        XCTAssertFalse(session.isSaving)
+
+        // Retry on the new client succeeds.
+        replacement.onPatch = { companyID, memberRef, request in
+            XCTAssertEqual(request.title, .set("Keep me"))
+            return CompanyMemberDescriptionPatchResponse(
+                companyId: companyID,
+                description: try CompanyMemberDescription(memberRef: memberRef, title: "Keep me", reportsTo: Self.refC,
+                                                          descriptionRevision: 4))
+        }
+        let retry = await CompanyPeopleRolesEditing.save(&session, store: store, isCurrent: { true })
+        guard case .saved = retry else { return XCTFail("expected saved, got \(retry)") }
+    }
+
+    func testSameScopeUnboundClientKeepsDraftAndConflict() async throws {
+        let (store, _) = try await Self.loadedStore(viewerRole: .owner)
+        var session = try XCTUnwrap(CompanyMemberDescriptionEditSession(store: store, memberRef: Self.refB))
+        session.draftTitle = "Draft"
+        let latest = try CompanyMemberDescription(memberRef: Self.refB, title: "Other device", reportsTo: nil,
+                                                  descriptionRevision: 8)
+        session.apply(failure: .conflict(CompanyMemberDescriptionConflict(current: latest)), setManager: false)
+        store.setAPI(nil) // signed-in client gone for a moment, same account and company
+        let outcome = await CompanyPeopleRolesEditing.save(&session, store: store, isCurrent: { true })
+        XCTAssertEqual(outcome, .kept)
+        XCTAssertEqual(session.notice, .unavailable)
+        XCTAssertEqual(session.draftTitle, "Draft")
+        XCTAssertEqual(session.conflict, latest) // still on screen to choose from
+    }
+
+    func testCanSave() throws {
+        var session = try Self.session(title: "Designer", reportsTo: Self.refC)
+        XCTAssertFalse(session.canSave(viewerCanEditDescriptions: true, isSaving: false))
+        session.draftTitle = "Changed"
+        XCTAssertTrue(session.canSave(viewerCanEditDescriptions: true, isSaving: false))
+        XCTAssertFalse(session.canSave(viewerCanEditDescriptions: true, isSaving: true))
+        XCTAssertFalse(session.canSave(viewerCanEditDescriptions: false, isSaving: false))
+    }
+
     // MARK: - Helpers
 
     private func surface(_ snapshot: CompanyPeopleRolesStoreSnapshot,
@@ -527,6 +805,20 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
         return try XCTUnwrap(CompanyMemberDescriptionEditSession(companyID: companyID, entry: entry,
                                                                  viewerCanEditDescriptions: true,
                                                                  hasCompleteSnapshot: true))
+    }
+
+    private static func response(companyID: NativeID,
+                                 viewerRole: CompanyPersonRole = .owner) throws -> CompanyPeopleRolesResponse {
+        try CompanyPeopleRolesResponse(
+            companyId: companyID, viewer: CompanyPeopleRolesViewer(memberRef: refA, role: viewerRole),
+            snapshotDigest: digest,
+            people: [try entry(refA, role: viewerRole, revision: 1),
+                     try entry(refB, role: .member, title: "Designer", reportsTo: refC, revision: 3),
+                     try entry(refC, role: .owner, revision: 0)])
+    }
+
+    private static func waitUntil(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<200 where !condition() { await Task.yield() }
     }
 
     private static func loadedStore(viewerRole: CompanyPersonRole) async throws

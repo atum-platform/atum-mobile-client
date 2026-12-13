@@ -246,9 +246,11 @@ struct CompanyOverviewSheet: View {
                                                     isAdmin: workspace.members.first(where: \.isSelf)?.isAdmin ?? false)
                                 }
                                 if !workspace.members.isEmpty {
-                                    Text(verbatim: copy.memberCount(activeMembers))
-                                        .font(.footnote)
-                                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                                    CompanyPeopleRosterGate(workspace: workspace, actions: peopleRoles) {
+                                        Text(verbatim: copy.memberCount(activeMembers))
+                                            .font(.footnote)
+                                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                                    }
                                 }
                             }
                         }
@@ -286,8 +288,10 @@ struct CompanyOverviewSheet: View {
                                 Image(atum.symbol(.users)).accessibilityHidden(true)
                                 CompanyPeopleEntryTitle(design: design, workspace: workspace, actions: peopleRoles)
                                 Spacer()
-                                MemberFacesStack(members: Array(workspace.members.prefix(3)),
-                                                 loadMatrixThumbnail: loadMatrixThumbnail)
+                                CompanyPeopleRosterGate(workspace: workspace, actions: peopleRoles) {
+                                    MemberFacesStack(members: Array(workspace.members.prefix(3)),
+                                                     loadMatrixThumbnail: loadMatrixThumbnail)
+                                }
                             }
                             .frame(minHeight: 44)
                         }

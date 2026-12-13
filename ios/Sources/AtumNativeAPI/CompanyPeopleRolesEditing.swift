@@ -73,11 +73,14 @@ public enum CompanyPeopleRolesNotice: Error, Equatable, Hashable, Sendable {
         }
     }
 
-    /// The line for a failed save. `setManager` says whether the save named a
-    /// new manager (a `400` then means that person can no longer be chosen).
-    /// Nil for a save retired by an account or company change.
+    /// The line for a failed save in the same account and company.
+    /// `setManager` says whether the save named a new manager (a `400` then
+    /// means that person can no longer be chosen). A save cut off by a client
+    /// change or sign-in renewal in the same scope (`cancelled`, `unbound`)
+    /// is "couldn't reach": the draft stays for a retry. (A save retired by an
+    /// account or company change never reaches here.)
     public static func saveNotice(_ failure: CompanyPeopleRolesFailure,
-                                  setManager: Bool) -> CompanyPeopleRolesNotice? {
+                                  setManager: Bool) -> CompanyPeopleRolesNotice {
         switch failure {
         case .invalid: setManager ? .invalidManager : .saveFailed
         case .unauthenticated: .reauth
@@ -85,9 +88,23 @@ public enum CompanyPeopleRolesNotice: Error, Equatable, Hashable, Sendable {
         case .notFound: .memberNotFound
         case .conflict: .conflictUpdated
         case .rateLimited: .rateLimited
-        case .unavailable, .transportUnavailable: .unavailable
-        case .tooLarge, .invalidResponse, .unbound: .saveFailed
-        case .cancelled: nil
+        case .unavailable, .transportUnavailable, .cancelled, .unbound: .unavailable
+        case .tooLarge, .invalidResponse: .saveFailed
+        }
+    }
+}
+
+/// The two answers to "updated on another device".
+public enum CompanyMemberDescriptionConflictChoice: String, CaseIterable, Sendable {
+    /// Rebase onto the latest revision keeping the fields the person changed, then save.
+    case keepMyChanges
+    /// Take the server's latest values.
+    case useLatest
+
+    public var copyKey: CompanyPeopleRolesPendingCopy.Key {
+        switch self {
+        case .keepMyChanges: .conflictKeepMyChangesAction
+        case .useLatest: .conflictUseLatestAction
         }
     }
 }
@@ -173,6 +190,22 @@ public struct CompanyMemberDescriptionEditSession: Equatable, Sendable {
     }
 
     public var isInConflict: Bool { conflict != nil }
+
+    /// Save is offered: something changed, nothing is in flight, and the
+    /// viewer may still edit (a `403` save or a demotion turns it off while
+    /// the draft stays on screen).
+    public func canSave(viewerCanEditDescriptions: Bool, isSaving: Bool) -> Bool {
+        viewerCanEditDescriptions && !isSaving && hasChanges
+    }
+
+    /// Applies the person's answer to a conflict. `keepMyChanges` only
+    /// rebases; the caller then saves.
+    public mutating func resolveConflict(_ choice: CompanyMemberDescriptionConflictChoice) {
+        switch choice {
+        case .keepMyChanges: keepMyChangesRebasingOnConflict()
+        case .useLatest: useLatestServerValues()
+        }
+    }
 
     /// Chooses a manager (nil clears). Picking the member themself is refused.
     public mutating func chooseManager(_ memberRef: String?) {
@@ -277,7 +310,8 @@ public struct CompanyMemberDescriptionEditSession: Equatable, Sendable {
 public enum CompanyMemberDescriptionSaveOutcome: Equatable, Sendable {
     /// Saved; the store holds the new description.
     case saved(CompanyMemberDescription)
-    /// Not sent or refused: the session carries the notice and the draft.
+    /// Not sent, refused or cut off in the same account and company: the
+    /// session carries the notice and the draft; the editor stays open.
     case kept
     /// The account or company changed: close the editor, change nothing.
     case retired
@@ -312,11 +346,11 @@ public enum CompanyPeopleRolesEditing {
             session.isSaving = false
             return .saved(saved)
         } catch {
+            // Only a real account or company change retires the editor. A
+            // client swap or sign-in renewal in the same scope cancels the
+            // request (`cancelled`, `unbound`): keep the draft and say so.
             guard isCurrent(), store.activeCompanyID == session.companyID else { return .retired }
             let failure = error as? CompanyPeopleRolesFailure ?? .transportUnavailable
-            if failure == .cancelled || failure == .unbound {
-                return .retired
-            }
             session.apply(failure: failure, setManager: setManager)
             return .kept
         }

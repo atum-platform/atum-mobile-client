@@ -1816,10 +1816,7 @@ private struct TeamSpaceTabHost: View {
             ),
             actions: TeamSpaceActions(
                 refresh: { await model.refreshCompanyWorkspace() },
-                selectCompany: {
-                    model.companyWorkspace.selectCompany($0)
-                    model.syncCompanyPeopleRoles()
-                },
+                selectCompany: { model.companyWorkspace.selectCompany($0) },
                 openRoom: { roomID in
                     if case let .privateCos(companyID) = model.companyWorkspace.roomClassification(roomID) {
                         guard model.companyWorkspace.activeCompanyID == companyID else { return }
@@ -1835,10 +1832,7 @@ private struct TeamSpaceTabHost: View {
                     return await shell.openRoomAndRoute(roomID)
                 },
                 declineInvitation: { model.companyWorkspace.declineInvitation($0) },
-                leave: {
-                    await model.companyWorkspace.leave(companyID: $0)
-                    model.syncCompanyPeopleRoles()
-                },
+                leave: { await model.companyWorkspace.leave(companyID: $0) },
                 setMuted: { model.setRoomMuted($0, isMuted: $1) },
                 createCompany: { await shell.createCompany(named: $0) },
                 createNameEdited: { model.companyWorkspace.abandonPendingCreate() },
@@ -1881,7 +1875,8 @@ private struct TeamSpaceTabHost: View {
                     store: model.companyPeopleRoles,
                     sync: { model.syncCompanyPeopleRoles() },
                     prepare: { model.companyPeopleRolesScope(companyID: $0) },
-                    isCurrent: { model.isCompanyPeopleRolesScopeCurrent($0) })
+                    isCurrent: { model.isCompanyPeopleRolesScopeCurrent($0) },
+                    currentScope: { model.currentCompanyPeopleRolesScope(companyID: $0) })
             )
         )
         .navigationDestination(for: String.self) { roomID in

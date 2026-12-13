@@ -33,3 +33,33 @@
   coordinator and the Mac mini lane.
 - **Next:** a cross-family review of Slices 3A and 3B together, then the App
   build and simulator QA, then the PR.
+
+## Review-fix pass (same day, Codex Sol R1 `HOLD` on `4e998404`)
+
+- **What changed:**
+  - P1 #1: a `403` read hides the overview's cached member faces and count
+    for that company. The People screen draws from the store's existing
+    binding on its first frame, so `.denied` shows with no legacy flash.
+  - P1 #2: `CompanyPeopleRolesStore.externalScopeCheck` lets the app's live
+    account and open company fence every dispatch and adoption.
+    `CompanyWorkspaceModel` gains `departedCompanies` and an
+    `onActiveCompanyMayChange` hook. Selection, room routing, list reads and
+    leaves re-bind the store at once, and a company being left counts as not
+    open.
+  - P1 #3: a `403` save sets `writePermissionRevoked`, which turns off
+    `viewerCanEditDescriptions`, Save and Edit at once, and re-reads the role.
+    The open editor keeps the draft.
+  - P1 #4: a same-scope `cancelled`/`unbound` save keeps the editor, the draft
+    and any conflict, with "Couldn't reach…". Only an account or company
+    change closes the editor.
+  - P1 #5 and P2: the Neon lock now has 72 keys (`deniedTitle`, `deniedBody`,
+    `conflictKeepMyChangesAction`, `conflictUseLatestAction`). The copy table
+    was regenerated, and the conflict buttons and denied screen use them.
+- **Why:** the Sol R1 review's five P1 and one P2 findings.
+- **Verified:** `swift test` filter, 192 passed
+  (`CompanyPeopleRolesPresentationTests` 36, `CompanyPeopleRolesTests` 18,
+  `NativeDomainClientTests` 138), with no warnings in the touched package
+  files. Also `swiftc -parse` on every touched App file, design lint, the
+  project, seam and hygiene unittests, `git diff --check` and the public
+  guard.
+- **Not run:** the App target build (no `xcodebuild` on the Air).
