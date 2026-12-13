@@ -532,6 +532,7 @@ public enum DriveWriteFailure: Error, Codable, Equatable, Sendable {
     case unauthenticated
     case parentNotFound
     case uploadNotFound
+    case publicationUnconfirmed
     case rateLimited(retryAfter: Int?)
     case offline
     case timedOut
@@ -590,6 +591,39 @@ public enum DrivePathValidation {
                 throw DriveWriteFailure.invalidName
             }
             return segment
+        }
+    }
+
+    /// Strict URL validation for TUS 1.0.0 transfer handles.
+    /// Only accepts HTTPS URLs whose path is strictly under `/data/<non-empty>`,
+    /// with no credentials, fragment, or dot segments. Never accepts `/dav/spaces/...`.
+    public static func isVerifiedTUSTransferURL(_ url: URL) -> Bool {
+        guard url.scheme == "https",
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil,
+              url.fragment == nil else {
+            return false
+        }
+        let decodedPath = url.path
+        let encodedPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? decodedPath
+        guard !hasDotSegment(in: decodedPath),
+              !hasDotSegment(in: encodedPath),
+              decodedPath.hasPrefix("/data/"),
+              encodedPath.hasPrefix("/data/"),
+              url.standardized.path.hasPrefix("/data/") else {
+            return false
+        }
+        let remainder = decodedPath.dropFirst("/data/".count)
+        let standardizedRemainder = url.standardized.path.dropFirst("/data/".count)
+        return !remainder.isEmpty
+            && !remainder.allSatisfy({ $0 == "/" })
+            && !standardizedRemainder.isEmpty
+            && !standardizedRemainder.allSatisfy({ $0 == "/" })
+    }
+
+    public static func hasDotSegment(in path: String) -> Bool {
+        path.split(separator: "/", omittingEmptySubsequences: false).contains {
+            $0 == "." || $0 == ".."
         }
     }
 
@@ -696,8 +730,9 @@ public struct DriveUploadReceipt: Codable, Equatable, Sendable {
     public let fileName: String
     public let contentType: String
     public let bytesUploaded: Int64
-    public let uploadLocation: URL
+    public let uploadLocation: URL?
     public let etag: String?
+    public let provisionalFileID: String?
 
     public init(
         driveID: String,
@@ -705,8 +740,9 @@ public struct DriveUploadReceipt: Codable, Equatable, Sendable {
         fileName: String,
         contentType: String,
         bytesUploaded: Int64,
-        uploadLocation: URL,
-        etag: String? = nil
+        uploadLocation: URL? = nil,
+        etag: String? = nil,
+        provisionalFileID: String? = nil
     ) {
         self.driveID = driveID
         self.parentPath = parentPath
@@ -715,5 +751,6 @@ public struct DriveUploadReceipt: Codable, Equatable, Sendable {
         self.bytesUploaded = bytesUploaded
         self.uploadLocation = uploadLocation
         self.etag = etag
+        self.provisionalFileID = provisionalFileID
     }
 }

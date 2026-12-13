@@ -35,6 +35,8 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
     public var totalBytes: Int64
     public var bytesSent: Int64
     public var resumeLocation: URL?
+    public var deduplicateOnCollision: Bool
+    public var hasSentBytes: Bool
     public var state: DriveUploadState
     public let createdAt: Date
 
@@ -49,6 +51,8 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
         totalBytes: Int64,
         bytesSent: Int64 = 0,
         resumeLocation: URL? = nil,
+        deduplicateOnCollision: Bool = false,
+        hasSentBytes: Bool = false,
         state: DriveUploadState = .queued,
         createdAt: Date = Date()
     ) {
@@ -62,8 +66,37 @@ public struct DriveUploadTaskItem: Codable, Equatable, Sendable, Identifiable {
         self.totalBytes = totalBytes
         self.bytesSent = bytesSent
         self.resumeLocation = resumeLocation
+        self.deduplicateOnCollision = deduplicateOnCollision
+        self.hasSentBytes = hasSentBytes || bytesSent > 0
         self.state = state
         self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, fileName, contentType, stagedURL, parentDriveID, parentID, parentPath
+        case totalBytes, bytesSent, resumeLocation, deduplicateOnCollision, hasSentBytes
+        case state, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let bytesSent = try c.decode(Int64.self, forKey: .bytesSent)
+        self.init(
+            id: try c.decode(UUID.self, forKey: .id),
+            fileName: try c.decode(String.self, forKey: .fileName),
+            contentType: try c.decode(String.self, forKey: .contentType),
+            stagedURL: try c.decode(URL.self, forKey: .stagedURL),
+            parentDriveID: try c.decode(String.self, forKey: .parentDriveID),
+            parentID: try c.decode(String.self, forKey: .parentID),
+            parentPath: try c.decode([String].self, forKey: .parentPath),
+            totalBytes: try c.decode(Int64.self, forKey: .totalBytes),
+            bytesSent: bytesSent,
+            resumeLocation: try c.decodeIfPresent(URL.self, forKey: .resumeLocation),
+            deduplicateOnCollision: try c.decodeIfPresent(Bool.self, forKey: .deduplicateOnCollision) ?? false,
+            hasSentBytes: try c.decodeIfPresent(Bool.self, forKey: .hasSentBytes) ?? (bytesSent > 0),
+            state: try c.decode(DriveUploadState.self, forKey: .state),
+            createdAt: try c.decode(Date.self, forKey: .createdAt)
+        )
     }
 
     public var fractionCompleted: Double {
@@ -137,18 +170,22 @@ final class DriveUploadStagingStore {
         }
     }
 
-    func save(_ items: [DriveUploadTaskItem]) {
+    func save(_ items: [DriveUploadTaskItem]) throws {
         do {
             if items.isEmpty {
-                try? FileManager.default.removeItem(at: queueURL)
+                if FileManager.default.fileExists(atPath: queueURL.path) {
+                    try FileManager.default.removeItem(at: queueURL)
+                }
                 return
             }
             try prepareDirectories()
             let data = try JSONEncoder().encode(items)
             try data.write(to: queueURL, options: [.atomic])
             try protect(queueURL)
+        } catch let failure as DriveWriteFailure {
+            throw failure
         } catch {
-            // Persistence is best-effort; active in-memory queue continues safely.
+            throw Self.stagingError(error)
         }
     }
 
@@ -173,6 +210,10 @@ final class DriveUploadStagingStore {
         for var item in decoded {
             guard item.state != .completed else { continue }
             guard isInsideStagedDirectory(item.stagedURL) else { continue }
+            if let location = item.resumeLocation,
+               !DrivePathValidation.isVerifiedTUSTransferURL(location) {
+                item.resumeLocation = nil
+            }
             if item.state == .uploading {
                 item.state = .queued
             }
@@ -185,7 +226,7 @@ final class DriveUploadStagingStore {
         }
         sweepOrphans(keeping: keptFileNames)
         if restored != decoded {
-            save(restored)
+            try? save(restored)
         }
         return restored
     }

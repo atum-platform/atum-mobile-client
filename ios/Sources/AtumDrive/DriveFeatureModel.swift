@@ -162,6 +162,8 @@ public final class DriveFeatureModel {
     @ObservationIgnored private let uploadStagingRoot: URL?
     @ObservationIgnored private var uploadStore: DriveUploadStagingStore?
     @ObservationIgnored private var uploadTasks = [UUID: Task<Void, Never>]()
+    @ObservationIgnored private var verifiedTransferHandles = [UUID: URL]()
+    @ObservationIgnored var testHookAfterRefreshKept: (@MainActor () async -> Void)?
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var provisioningTask: Task<Void, Never>?
     @ObservationIgnored private var retryTasks = [String: Task<Void, Never>]()
@@ -202,6 +204,7 @@ public final class DriveFeatureModel {
         transferTasks.values.forEach { $0.cancel() }
         transferTasks = [:]
         uploadTasks = [:]
+        verifiedTransferHandles = [:]
         started = false
         lastExitReason = nil
         self.accountID = accountID
@@ -228,6 +231,12 @@ public final class DriveFeatureModel {
         )
         uploadStore = store
         uploads = store.load()
+        for item in uploads {
+            if let loc = item.resumeLocation,
+               DrivePathValidation.isVerifiedTUSTransferURL(loc) {
+                verifiedTransferHandles[item.id] = loc
+            }
+        }
     }
 
     public func start() async {
@@ -273,12 +282,15 @@ public final class DriveFeatureModel {
 
     public func load(parentID: String, driveID: String?) async {
         let token = generation
-        if let cache {
+        let targetCache = cache
+        let activeClient = client
+        if let targetCache {
             do {
-                if let page = try await cache.page(parentID: parentID) {
+                if let page = try await targetCache.page(parentID: parentID) {
                     guard token == generation else { return }
-                    publish(page, condition: client == nil ? .stale : .loading)
-                    await refreshKept(page.items, token: token)
+                    publish(page, condition: activeClient == nil ? .stale : .loading)
+                    await refreshKept(page.items, cache: targetCache, token: token)
+                    guard token == generation else { return }
                 }
             } catch {
                 guard token == generation else { return }
@@ -287,7 +299,7 @@ public final class DriveFeatureModel {
         }
 
         guard token == generation else { return }
-        guard let client else {
+        guard let activeClient else {
             var value = directories[parentID] ?? .init()
             value.condition = value.items.isEmpty ? .needsConnection : .stale
             directories[parentID] = value
@@ -300,16 +312,30 @@ public final class DriveFeatureModel {
         do {
             let page: DrivePage
             if parentID == DrivePage.rootParentID {
-                page = try await client.rootPage()
+                page = try await activeClient.rootPage()
             } else {
                 guard let listingDriveID else { throw DriveFailure.invalidRequest }
-                page = try await client.children(driveID: listingDriveID, parentID: parentID)
+                page = try await activeClient.children(driveID: listingDriveID, parentID: parentID)
             }
             guard token == generation else { return }
             publish(page, condition: .fresh)
-            await refreshKept(page.items, token: token)
-            do { try await cache?.store(page: page) }
-            catch { notice = .storageUnavailable }
+            if let targetCache {
+                await refreshKept(page.items, cache: targetCache, token: token)
+            }
+            if let hook = testHookAfterRefreshKept {
+                await hook()
+            }
+            guard token == generation else { return }
+            if let targetCache {
+                do {
+                    try await targetCache.store(page: page)
+                    guard token == generation else { return }
+                } catch {
+                    guard token == generation else { return }
+                    notice = .storageUnavailable
+                }
+            }
+            guard token == generation else { return }
             retryTasks[parentID]?.cancel()
             retryTasks[parentID] = nil
             retryCounts[parentID] = nil
@@ -332,13 +358,16 @@ public final class DriveFeatureModel {
 
     private func transfer(_ item: DriveItem, sharing: Bool) async {
         guard item.kind == .file, transferTasks[item.id] == nil else { return }
+        let token = generation
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
             await self.performOpen(item, sharing: sharing)
         }
         transferTasks[item.id] = task
         await task.value
-        transferTasks[item.id] = nil
+        if token == generation {
+            transferTasks[item.id] = nil
+        }
     }
 
     /// Opens the swipeable preview at `item`, over `items` (the folder's
@@ -382,7 +411,8 @@ public final class DriveFeatureModel {
     /// The gallery's current page: its file is kept from budget eviction while
     /// shown (a prefetch of the next page can't delete it).
     public func holdGalleryPage(_ item: DriveItem) async {
-        try? await cache?.holdPreview(item)
+        let targetCache = cache
+        try? await targetCache?.holdPreview(item)
     }
 
     /// Retry for a page whose file would not render: download it again even
@@ -403,8 +433,10 @@ public final class DriveFeatureModel {
         let token = generation
         busyItemIDs.insert(item.id)
         defer {
-            busyItemIDs.remove(item.id)
-            transferProgress[item.id] = nil
+            if token == generation {
+                busyItemIDs.remove(item.id)
+                transferProgress[item.id] = nil
+            }
         }
         do {
             let local = try await localFile(for: item, keepOffline: false, token: token)
@@ -430,21 +462,26 @@ public final class DriveFeatureModel {
 
     public func toggleKeepOffline(_ item: DriveItem) async {
         guard item.kind == .file, transferTasks[item.id] == nil, let cache else { return }
+        let token = generation
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
             await self.performToggleKeepOffline(item, cache: cache)
         }
         transferTasks[item.id] = task
         await task.value
-        transferTasks[item.id] = nil
+        if token == generation {
+            transferTasks[item.id] = nil
+        }
     }
 
     private func performToggleKeepOffline(_ item: DriveItem, cache: DriveCache) async {
         let token = generation
         busyItemIDs.insert(item.id)
         defer {
-            busyItemIDs.remove(item.id)
-            transferProgress[item.id] = nil
+            if token == generation {
+                busyItemIDs.remove(item.id)
+                transferProgress[item.id] = nil
+            }
         }
         do {
             if keptItemIDs.contains(item.id) {
@@ -529,15 +566,11 @@ public final class DriveFeatureModel {
         let validatedName = try DrivePathValidation.validateSegment(rawName)
         let targetParentID = parentID ?? currentParentID
         let targetParentPath = try DrivePathValidation.validatePath(parentPath ?? currentParentPath)
-        guard let writer = activeWriter, let targetDriveID = driveID ?? rootDriveID else {
+        guard let writer = activeWriter,
+              let activeClient = client,
+              let targetDriveID = driveID ?? rootDriveID else {
             throw unavailableWriteFailure()
         }
-        let finalName = deduplicateOnCollision
-            ? DrivePathValidation.uniqueFolderName(
-                base: validatedName,
-                existingNames: existingNames(in: targetParentID)
-            )
-            : validatedName
 
         let token = generation
         isCreatingItem = true
@@ -545,13 +578,37 @@ public final class DriveFeatureModel {
             if token == generation { isCreatingItem = false }
         }
         do {
+            let livePage = try await verifyParentAndFetchLivePage(
+                driveID: targetDriveID,
+                parentID: targetParentID,
+                parentPath: targetParentPath,
+                client: activeClient,
+                token: token
+            )
+            let serverNames = Set(livePage.items.map(\.name))
+            let finalName: String
+            if deduplicateOnCollision {
+                finalName = DrivePathValidation.uniqueFolderName(
+                    base: validatedName,
+                    existingNames: serverNames
+                )
+            } else {
+                let occupied = Self.canonicalNameSet(serverNames)
+                if occupied.contains(Self.canonicalName(validatedName)) {
+                    throw DriveWriteFailure.alreadyExists
+                }
+                finalName = validatedName
+            }
+            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
             let created = try await writer.createFolder(
                 driveID: targetDriveID,
                 parentPath: targetParentPath,
-                name: finalName
+                name: finalName,
+                isCurrent: { [weak self] in self?.generation == token }
             )
             guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
             await load(parentID: targetParentID, driveID: targetDriveID)
+            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
             return created
         } catch {
             let writeFailure = Self.mapWriteError(error)
@@ -574,20 +631,11 @@ public final class DriveFeatureModel {
         let validatedBase = try DrivePathValidation.validateSegment(rawName)
         let targetParentID = parentID ?? currentParentID
         let targetParentPath = try DrivePathValidation.validatePath(parentPath ?? currentParentPath)
-        guard let writer = activeWriter, let targetDriveID = driveID ?? rootDriveID else {
+        guard let writer = activeWriter,
+              let activeClient = client,
+              let targetDriveID = driveID ?? rootDriveID else {
             throw unavailableWriteFailure()
         }
-        let candidateName: String
-        if deduplicateOnCollision {
-            candidateName = DrivePathValidation.uniqueFileName(
-                base: validatedBase,
-                fileExtension: kind.fileExtension,
-                existingNames: existingNames(in: targetParentID)
-            )
-        } else {
-            candidateName = kind.normalizedFileName(from: validatedBase)
-        }
-        let finalName = try DrivePathValidation.validateSegment(candidateName)
 
         let token = generation
         isCreatingItem = true
@@ -595,14 +643,40 @@ public final class DriveFeatureModel {
             if token == generation { isCreatingItem = false }
         }
         do {
+            let livePage = try await verifyParentAndFetchLivePage(
+                driveID: targetDriveID,
+                parentID: targetParentID,
+                parentPath: targetParentPath,
+                client: activeClient,
+                token: token
+            )
+            let serverNames = Set(livePage.items.map(\.name))
+            let candidateName: String
+            if deduplicateOnCollision {
+                candidateName = DrivePathValidation.uniqueFileName(
+                    base: validatedBase,
+                    fileExtension: kind.fileExtension,
+                    existingNames: serverNames
+                )
+            } else {
+                candidateName = kind.normalizedFileName(from: validatedBase)
+                let occupied = Self.canonicalNameSet(serverNames)
+                if occupied.contains(Self.canonicalName(candidateName)) {
+                    throw DriveWriteFailure.alreadyExists
+                }
+            }
+            let finalName = try DrivePathValidation.validateSegment(candidateName)
+            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
             let created = try await writer.createDocument(
                 driveID: targetDriveID,
                 parentPath: targetParentPath,
                 name: finalName,
-                kind: kind
+                kind: kind,
+                isCurrent: { [weak self] in self?.generation == token }
             )
             guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
             await load(parentID: targetParentID, driveID: targetDriveID)
+            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
             return created
         } catch {
             let writeFailure = Self.mapWriteError(error)
@@ -648,11 +722,21 @@ public final class DriveFeatureModel {
             totalBytes: staged.totalBytes,
             bytesSent: 0,
             resumeLocation: nil,
+            deduplicateOnCollision: deduplicateOnCollision,
+            hasSentBytes: false,
             state: .queued,
             createdAt: now()
         )
+        let previousUploads = uploads
         uploads.append(item)
-        store.save(uploads)
+        do {
+            try store.save(uploads)
+        } catch {
+            uploads = previousUploads
+            store.removeStagedFile(at: staged.url)
+            try? FileManager.default.removeItem(at: staged.url)
+            throw error
+        }
         pumpUploads()
         return item
     }
@@ -694,11 +778,21 @@ public final class DriveFeatureModel {
             totalBytes: staged.totalBytes,
             bytesSent: 0,
             resumeLocation: nil,
+            deduplicateOnCollision: deduplicateOnCollision,
+            hasSentBytes: false,
             state: .queued,
             createdAt: now()
         )
+        let previousUploads = uploads
         uploads.append(item)
-        store.save(uploads)
+        do {
+            try store.save(uploads)
+        } catch {
+            uploads = previousUploads
+            store.removeStagedFile(at: staged.url)
+            try? FileManager.default.removeItem(at: staged.url)
+            throw error
+        }
         pumpUploads()
         return item
     }
@@ -710,11 +804,11 @@ public final class DriveFeatureModel {
               case .failed = uploads[index].state else { return }
         if !FileManager.default.fileExists(atPath: uploads[index].stagedURL.path) {
             uploads[index].state = .failed(.fileUnreadable)
-            uploadStore?.save(uploads)
+            try? uploadStore?.save(uploads)
             return
         }
         uploads[index].state = .queued
-        uploadStore?.save(uploads)
+        try? uploadStore?.save(uploads)
         pumpUploads()
     }
 
@@ -731,41 +825,63 @@ public final class DriveFeatureModel {
             changed = true
         }
         if changed {
-            uploadStore?.save(uploads)
+            try? uploadStore?.save(uploads)
             pumpUploads()
         }
     }
 
     /// Cancels an upload, removes its staged file from disk, and issues a
-    /// best-effort TUS `DELETE` on its remote upload location if created.
+    /// best-effort TUS `DELETE` on its verified server-issued `/data/` transfer handle.
     public func cancelUpload(id: UUID) async {
+        let token = generation
+        let targetStore = uploadStore
+        let writer = activeWriter
         uploadTasks.removeValue(forKey: id)?.cancel()
         guard let index = uploads.firstIndex(where: { $0.id == id }) else { return }
         let removed = uploads.remove(at: index)
-        uploadStore?.save(uploads)
-        uploadStore?.removeStagedFile(at: removed.stagedURL)
+        let verifiedLocation = verifiedTransferHandles.removeValue(forKey: id)
+        try? targetStore?.save(uploads)
+        targetStore?.removeStagedFile(at: removed.stagedURL)
         try? FileManager.default.removeItem(at: removed.stagedURL)
-        if let location = removed.resumeLocation, let writer = activeWriter {
-            await writer.cancelUpload(location: location)
+        if let location = verifiedLocation,
+           location == removed.resumeLocation,
+           DrivePathValidation.isVerifiedTUSTransferURL(location),
+           let writer {
+            await writer.cancelUpload(
+                location: location,
+                isCurrent: { [weak self] in self?.generation == token }
+            )
         }
+        guard token == generation else { return }
         pumpUploads()
     }
 
     /// Cancels all queued, uploading, and failed uploads and deletes their staged files.
     public func cancelAllUploads() async {
+        let token = generation
+        let targetStore = uploadStore
+        let writer = activeWriter
         let targets = uploads.filter { $0.state != .completed }
+        var verifiedLocations = [URL]()
         for item in targets {
             uploadTasks.removeValue(forKey: item.id)?.cancel()
-            uploadStore?.removeStagedFile(at: item.stagedURL)
+            targetStore?.removeStagedFile(at: item.stagedURL)
             try? FileManager.default.removeItem(at: item.stagedURL)
+            if let location = verifiedTransferHandles.removeValue(forKey: item.id),
+               location == item.resumeLocation,
+               DrivePathValidation.isVerifiedTUSTransferURL(location) {
+                verifiedLocations.append(location)
+            }
         }
         uploads.removeAll { $0.state != .completed }
-        uploadStore?.save(uploads)
-        if let writer = activeWriter {
-            for item in targets {
-                if let location = item.resumeLocation {
-                    await writer.cancelUpload(location: location)
-                }
+        try? targetStore?.save(uploads)
+        if let writer {
+            for location in verifiedLocations {
+                guard token == generation else { return }
+                await writer.cancelUpload(
+                    location: location,
+                    isCurrent: { [weak self] in self?.generation == token }
+                )
             }
         }
     }
@@ -773,7 +889,7 @@ public final class DriveFeatureModel {
     /// Clears completed upload rows from the visible queue list.
     public func clearCompletedUploads() {
         uploads.removeAll { $0.state == .completed }
-        uploadStore?.save(uploads)
+        try? uploadStore?.save(uploads)
     }
 
     /// Awaits all currently running upload tasks until the upload pump becomes idle.
@@ -802,6 +918,7 @@ public final class DriveFeatureModel {
         provisioningAttempts = 0
         transferTasks = [:]
         uploadTasks = [:]
+        verifiedTransferHandles = [:]
         started = false
         let outgoing = cache
         let outgoingUploadStore = uploadStore
@@ -847,7 +964,7 @@ public final class DriveFeatureModel {
         guard token == generation else { return }
         if let page = cachedPage {
             publish(page, condition: .stale)
-            await refreshKept(page.items, token: token)
+            await refreshKept(page.items, cache: accessCache, token: token)
             guard token == generation else { return }
         }
         switch access.state {
@@ -928,15 +1045,17 @@ public final class DriveFeatureModel {
         directories[DrivePage.rootParentID] = root
     }
 
-    private func refreshKept(_ items: [DriveItem], token: UInt64) async {
-        guard let cache else { return }
-        var ids = keptItemIDs
+    private func refreshKept(_ items: [DriveItem], cache targetCache: DriveCache, token: UInt64) async {
+        var kept = Set<String>()
+        var notKept = Set<String>()
         for item in items where item.kind == .file {
-            if (try? await cache.isKept(item)) == true { ids.insert(item.id) }
-            else { ids.remove(item.id) }
+            guard token == generation else { return }
+            if (try? await targetCache.isKept(item)) == true { kept.insert(item.id) }
+            else { notKept.insert(item.id) }
         }
         guard token == generation else { return }
-        keptItemIDs = ids
+        keptItemIDs.formUnion(kept)
+        keptItemIDs.subtract(notKept)
     }
 
     private func localFile(for item: DriveItem, keepOffline: Bool, token: UInt64,
@@ -1130,7 +1249,7 @@ public final class DriveFeatureModel {
         }
         let itemID = uploads[nextIndex].id
         uploads[nextIndex].state = .uploading
-        uploadStore?.save(uploads)
+        try? uploadStore?.save(uploads)
         let token = generation
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
@@ -1140,6 +1259,9 @@ public final class DriveFeatureModel {
     }
 
     private func runUpload(id: UUID, writer: any DriveWriting, token: UInt64) async {
+        let targetStore = uploadStore
+        let targetCache = cache
+        let activeClient = client
         defer {
             if token == generation {
                 uploadTasks[id] = nil
@@ -1152,73 +1274,372 @@ public final class DriveFeatureModel {
         let snapshot = uploads[startIndex]
         guard FileManager.default.fileExists(atPath: snapshot.stagedURL.path) else {
             uploads[startIndex].state = .failed(.fileUnreadable)
-            uploadStore?.save(uploads)
+            try? targetStore?.save(uploads)
             uploadTasks[id] = nil
             pumpUploads()
             return
         }
 
+        let hadPriorBytes = snapshot.bytesSent > 0 || snapshot.hasSentBytes
+        var activeFileName = snapshot.fileName
+        var activeResumeLocation: URL?
+        if let loc = snapshot.resumeLocation,
+           DrivePathValidation.isVerifiedTUSTransferURL(loc) {
+            activeResumeLocation = loc
+        }
+
         do {
-            _ = try await writer.uploadFile(
+            guard let activeClient else {
+                throw unavailableWriteFailure()
+            }
+
+            // Fresh server-side parent & name pre-flight before any new TUS POST.
+            let mayCreateFreshSession = activeResumeLocation == nil || !hadPriorBytes
+            if mayCreateFreshSession {
+                let preflightPage = try await verifyParentAndFetchLivePage(
+                    driveID: snapshot.parentDriveID,
+                    parentID: snapshot.parentID,
+                    parentPath: snapshot.parentPath,
+                    client: activeClient,
+                    token: token
+                )
+                let serverNames = Set(preflightPage.items.map(\.name))
+                let normalizedServerNames = Self.canonicalNameSet(serverNames)
+                if normalizedServerNames.contains(Self.canonicalName(activeFileName)) {
+                    if snapshot.deduplicateOnCollision {
+                        let combined = serverNames.union(pendingUploadNames(in: snapshot.parentID, excluding: id))
+                        let resolved = try DrivePathValidation.validateSegment(
+                            DrivePathValidation.uniqueFileName(base: activeFileName, existingNames: combined)
+                        )
+                        activeFileName = resolved
+                        activeResumeLocation = nil
+                        verifiedTransferHandles.removeValue(forKey: id)
+                        if let idx = uploads.firstIndex(where: { $0.id == id }) {
+                            uploads[idx].fileName = resolved
+                            uploads[idx].resumeLocation = nil
+                            try? targetStore?.save(uploads)
+                        }
+                    } else {
+                        throw DriveWriteFailure.alreadyExists
+                    }
+                }
+            }
+
+            guard token == generation else { return }
+            if Task.isCancelled { throw DriveWriteFailure.cancelled }
+
+            let receipt = try await writer.uploadFile(
                 driveID: snapshot.parentDriveID,
                 parentPath: snapshot.parentPath,
                 fileURL: snapshot.stagedURL,
-                fileName: snapshot.fileName,
+                fileName: activeFileName,
                 contentType: snapshot.contentType,
-                resumeLocation: snapshot.resumeLocation,
+                resumeLocation: activeResumeLocation,
+                previousBytesSent: hadPriorBytes ? max(snapshot.bytesSent, 1) : 0,
                 onCreatedLocation: { [weak self] location in
                     guard let self, token == self.generation,
+                          DrivePathValidation.isVerifiedTUSTransferURL(location),
                           let idx = self.uploads.firstIndex(where: { $0.id == id }) else { return }
+                    self.verifiedTransferHandles[id] = location
                     self.uploads[idx].resumeLocation = location
-                    self.uploadStore?.save(self.uploads)
+                    try? targetStore?.save(self.uploads)
                 },
                 progress: { [weak self] sent, _ in
                     Task { @MainActor [weak self] in
                         guard let self, token == self.generation,
                               let idx = self.uploads.firstIndex(where: { $0.id == id }),
                               self.uploads[idx].state == .uploading else { return }
-                        self.uploads[idx].bytesSent = min(self.uploads[idx].totalBytes, max(0, sent))
+                        let clamped = min(self.uploads[idx].totalBytes, max(0, sent))
+                        self.uploads[idx].bytesSent = clamped
+                        if clamped > 0 {
+                            self.uploads[idx].hasSentBytes = true
+                        }
                     }
-                }
+                },
+                isCurrent: { [weak self] in self?.generation == token }
             )
-            guard !Task.isCancelled, token == generation else { return }
+            guard token == generation else { return }
+            if Task.isCancelled { throw DriveWriteFailure.cancelled }
+
+            // Verify live publication in the destination folder BEFORE deleting
+            // the staged copy or marking the upload `.completed`.
+            let verifiedPage: DrivePage
+            do {
+                verifiedPage = try await fetchLiveFolderPage(
+                    driveID: snapshot.parentDriveID,
+                    parentID: snapshot.parentID,
+                    client: activeClient,
+                    token: token
+                )
+            } catch {
+                guard token == generation else { return }
+                let reloadFailure = Self.mapWriteError(error)
+                if reloadFailure == .cancelled || Task.isCancelled {
+                    throw DriveWriteFailure.cancelled
+                }
+                applyWriteConnectionImpact(reloadFailure)
+                throw DriveWriteFailure.publicationUnconfirmed
+            }
+
+            guard token == generation else { return }
+            if Task.isCancelled { throw DriveWriteFailure.cancelled }
+            publish(verifiedPage, condition: .fresh)
+            if let targetCache {
+                await refreshKept(verifiedPage.items, cache: targetCache, token: token)
+            }
+            if let hook = testHookAfterRefreshKept {
+                await hook()
+            }
+            guard token == generation else { return }
+            if let targetCache {
+                do {
+                    try await targetCache.store(page: verifiedPage)
+                    guard token == generation else { return }
+                } catch {
+                    guard token == generation else { return }
+                    notice = .storageUnavailable
+                }
+            }
+            guard token == generation else { return }
+            retryTasks[snapshot.parentID]?.cancel()
+            retryTasks[snapshot.parentID] = nil
+            retryCounts[snapshot.parentID] = nil
+            connection = .ready
+
+            guard Self.confirmUploadPublication(
+                fileName: activeFileName,
+                totalBytes: snapshot.totalBytes,
+                provisionalFileID: receipt.provisionalFileID,
+                in: verifiedPage
+            ) else {
+                throw DriveWriteFailure.publicationUnconfirmed
+            }
+
             if let idx = uploads.firstIndex(where: { $0.id == id }) {
                 let finished = uploads[idx]
-                uploadStore?.removeStagedFile(at: finished.stagedURL)
+                verifiedTransferHandles.removeValue(forKey: id)
+                targetStore?.removeStagedFile(at: finished.stagedURL)
                 try? FileManager.default.removeItem(at: finished.stagedURL)
                 uploads[idx].bytesSent = finished.totalBytes
+                uploads[idx].hasSentBytes = true
                 uploads[idx].resumeLocation = nil
                 uploads[idx].state = .completed
-                uploadStore?.save(uploads)
+                try? targetStore?.save(uploads)
             }
-            await load(parentID: snapshot.parentID, driveID: snapshot.parentDriveID)
-            guard token == generation else { return }
             uploadTasks[id] = nil
             pumpUploads()
         } catch {
             guard token == generation else { return }
-            let failure = Self.mapWriteError(error)
-            if failure == .cancelled || Task.isCancelled {
-                return
+            let rawFailure = Self.mapWriteError(error)
+            let isCancelled = rawFailure == .cancelled || Task.isCancelled
+            let effectiveFailure: DriveWriteFailure
+            if isCancelled {
+                effectiveFailure = .cancelled
+            } else if rawFailure == .uploadNotFound && hadPriorBytes {
+                effectiveFailure = .publicationUnconfirmed
+            } else {
+                effectiveFailure = rawFailure
             }
             if let idx = uploads.firstIndex(where: { $0.id == id }) {
-                uploads[idx].state = .failed(failure)
-                uploadStore?.save(uploads)
+                if snapshot.totalBytes > 0,
+                   uploads[idx].resumeLocation != nil,
+                   Self.mayHaveLostTransferAck(effectiveFailure) {
+                    uploads[idx].hasSentBytes = true
+                }
+                uploads[idx].state = .failed(effectiveFailure)
+                try? targetStore?.save(uploads)
             }
-            applyWriteConnectionImpact(failure)
+            applyWriteConnectionImpact(effectiveFailure)
             uploadTasks[id] = nil
-            if failure != .offline && failure != .unauthenticated {
+            if effectiveFailure != .offline
+                && effectiveFailure != .unauthenticated
+                && connection != .offline
+                && connection != .reauthenticationRequired {
                 pumpUploads()
             }
         }
+    }
+
+    private func fetchLiveFolderPage(
+        driveID: String,
+        parentID: String,
+        client activeClient: any DriveReading,
+        token: UInt64
+    ) async throws -> DrivePage {
+        guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+        let page: DrivePage
+        if parentID == DrivePage.rootParentID {
+            page = try await activeClient.rootPage()
+        } else {
+            page = try await activeClient.children(driveID: driveID, parentID: parentID)
+        }
+        guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+        return page
+    }
+
+    private func verifyParentAndFetchLivePage(
+        driveID: String,
+        parentID: String,
+        parentPath: [String],
+        client activeClient: any DriveReading,
+        token: UInt64
+    ) async throws -> DrivePage {
+        guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+
+        if parentID == DrivePage.rootParentID {
+            guard parentPath.isEmpty else {
+                throw DriveWriteFailure.parentNotFound
+            }
+            let rootPage = try await activeClient.rootPage()
+            guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+            guard rootPage.driveID == driveID else {
+                throw DriveWriteFailure.parentNotFound
+            }
+            try Self.verifyChildrenConsistentWithTarget(
+                items: rootPage.items,
+                driveID: driveID,
+                parentID: parentID,
+                parentPath: []
+            )
+            return rootPage
+        }
+
+        guard !parentPath.isEmpty else {
+            throw DriveWriteFailure.parentNotFound
+        }
+
+        // Walk the live ancestor chain from root so a renamed, moved, deleted,
+        // or same-name replacement folder is detected even when the folder is empty.
+        var currentPage = try await activeClient.rootPage()
+        guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+        guard currentPage.driveID == driveID else {
+            throw DriveWriteFailure.parentNotFound
+        }
+
+        var resolvedFolderID: String?
+        for (index, segment) in parentPath.enumerated() {
+            let canonicalSegment = segment.precomposedStringWithCanonicalMapping
+            guard let matchedFolder = currentPage.items.first(where: {
+                $0.kind == .folder
+                    && $0.name.precomposedStringWithCanonicalMapping == canonicalSegment
+            }) else {
+                throw DriveWriteFailure.parentNotFound
+            }
+            if index == parentPath.count - 1 {
+                resolvedFolderID = matchedFolder.id
+            } else {
+                currentPage = try await activeClient.children(driveID: driveID, parentID: matchedFolder.id)
+                guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+                guard currentPage.driveID == driveID else {
+                    throw DriveWriteFailure.parentNotFound
+                }
+            }
+        }
+
+        guard resolvedFolderID == parentID else {
+            throw DriveWriteFailure.parentNotFound
+        }
+
+        let targetPage = try await activeClient.children(driveID: driveID, parentID: parentID)
+        guard !Task.isCancelled, token == generation else { throw DriveWriteFailure.cancelled }
+        guard targetPage.driveID == driveID, targetPage.parentID == parentID else {
+            throw DriveWriteFailure.parentNotFound
+        }
+        try Self.verifyChildrenConsistentWithTarget(
+            items: targetPage.items,
+            driveID: driveID,
+            parentID: parentID,
+            parentPath: parentPath
+        )
+        return targetPage
+    }
+
+    private static func verifyChildrenConsistentWithTarget(
+        items: [DriveItem],
+        driveID: String,
+        parentID: String,
+        parentPath: [String]
+    ) throws {
+        let expectedCanonicalSegments = ([driveID] + parentPath)
+            .map { $0.precomposedStringWithCanonicalMapping }
+        for item in items {
+            if let itemDriveID = item.parentDriveID, itemDriveID != driveID {
+                throw DriveWriteFailure.parentNotFound
+            }
+            if parentID != DrivePage.rootParentID,
+               let itemParentID = item.parentID,
+               itemParentID != parentID {
+                throw DriveWriteFailure.parentNotFound
+            }
+            if let webDavURL = item.webDavURL,
+               let encodedPath = URLComponents(url: webDavURL, resolvingAgainstBaseURL: false)?.percentEncodedPath,
+               encodedPath.hasPrefix("/dav/spaces/") {
+                let relative = String(encodedPath.dropFirst("/dav/spaces/".count))
+                let rawSegments = relative.split(separator: "/", omittingEmptySubsequences: true)
+                let decodedSegments = rawSegments.compactMap { String($0).removingPercentEncoding }
+                guard decodedSegments.count == rawSegments.count, decodedSegments.count >= 2 else {
+                    throw DriveWriteFailure.parentNotFound
+                }
+                let parentSegments = Array(decodedSegments.dropLast())
+                    .map { $0.precomposedStringWithCanonicalMapping }
+                if parentSegments != expectedCanonicalSegments {
+                    throw DriveWriteFailure.parentNotFound
+                }
+            }
+        }
+    }
+
+    private static func confirmUploadPublication(
+        fileName: String,
+        totalBytes: Int64,
+        provisionalFileID: String?,
+        in page: DrivePage
+    ) -> Bool {
+        let canonicalTarget = fileName.precomposedStringWithCanonicalMapping
+        return page.items.contains { item in
+            guard item.kind == .file else { return false }
+            guard item.name.precomposedStringWithCanonicalMapping == canonicalTarget else {
+                return false
+            }
+            guard item.size == totalBytes else { return false }
+            if let provisionalFileID, !provisionalFileID.isEmpty {
+                if provisionalFileID.contains("!") {
+                    guard item.id == provisionalFileID else { return false }
+                } else {
+                    let matchesFull = item.id == provisionalFileID
+                    let matchesNode = item.id.hasSuffix("!" + provisionalFileID)
+                    guard matchesFull || matchesNode else { return false }
+                }
+            }
+            return true
+        }
+    }
+
+    private static func mayHaveLostTransferAck(_ failure: DriveWriteFailure) -> Bool {
+        switch failure {
+        case .offline, .timedOut, .serviceUnavailable, .invalidResponse:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func canonicalName(_ name: String) -> String {
+        name.precomposedStringWithCanonicalMapping.lowercased()
+    }
+
+    private static func canonicalNameSet(_ names: Set<String>) -> Set<String> {
+        Set(names.map { canonicalName($0) })
     }
 
     private func existingNames(in parentID: String) -> Set<String> {
         Set(directory(parentID: parentID).items.map(\.name))
     }
 
-    private func pendingUploadNames(in parentID: String) -> Set<String> {
-        Set(uploads.filter { $0.parentID == parentID && $0.state != .completed }.map(\.fileName))
+    private func pendingUploadNames(in parentID: String, excluding excludedID: UUID? = nil) -> Set<String> {
+        Set(uploads.filter {
+            $0.id != excludedID && $0.parentID == parentID && $0.state != .completed
+        }.map(\.fileName))
     }
 
     private func unavailableWriteFailure() -> DriveWriteFailure {

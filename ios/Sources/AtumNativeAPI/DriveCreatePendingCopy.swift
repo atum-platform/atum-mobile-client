@@ -330,6 +330,34 @@ public enum DriveCreatePendingCopy {
         return interpolateSinglePass(normalized, replacements: replacements)
     }
 
+    /// Maps every `DriveWriteFailure` case cleanly to a localized copy key.
+    public static func key(for failure: DriveWriteFailure, isUpload: Bool = true) -> Key {
+        switch failure {
+        case .emptyName:
+            return .errorNameEmpty
+        case .invalidName:
+            return .errorNameInvalid
+        case .alreadyExists:
+            return .errorAlreadyExists
+        case .storageFull:
+            return .errorDriveFullBody
+        case let .fileTooLarge(limitBytes):
+            return limitBytes != nil ? .errorFileTooLargeWithLimit : .errorFileTooLarge
+        case .denied:
+            return .errorWriteDenied
+        case .unauthenticated:
+            return .errorSessionExpired
+        case .fileUnreadable:
+            return .errorFileUnreadable
+        case .offline:
+            return isUpload ? .uploadPausedOfflineDetail : .errorCreateFailed
+        case .parentNotFound, .uploadNotFound, .publicationUnconfirmed,
+             .rateLimited, .timedOut, .secureConnectionFailed, .redirectRefused,
+             .serviceUnavailable, .lowDisk, .cancelled, .invalidRequest, .invalidResponse:
+            return isUpload ? .uploadFailedBody : .errorCreateFailed
+        }
+    }
+
     /// Raw NFC-normalized fallback template for `key` in `locale` without interpolation.
     public static func fallbackTemplate(_ key: Key, locale: String) -> String {
         let resolvedLocale = normalizeLocale(locale)
