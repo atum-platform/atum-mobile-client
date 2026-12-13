@@ -280,6 +280,29 @@ public final class MobileWorkDoorClient: MobileWorkDoorAPI {
         catch { throw MobileWorkClientFailure.invalidResponse }
     }
 
+    nonisolated static func eventsTimeout(waitSeconds: Int) -> TimeInterval {
+        let clampedWait = max(0, min(MobileWorkContract.eventsWaitMaxSeconds, waitSeconds))
+        return TimeInterval(clampedWait + 10)
+    }
+
+    nonisolated static func sessionConfiguration(
+        timeout: TimeInterval,
+        protocolClasses: [URLProtocol.Type]?
+    ) -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.timeoutIntervalForRequest = timeout
+        // Plan §10 / P2: resource deadline never outlives the request timeout (e.g. `wait + 10 s`).
+        config.timeoutIntervalForResource = timeout
+        config.waitsForConnectivity = false
+        if let protocolClasses { config.protocolClasses = protocolClasses }
+        return config
+    }
+
     public func threadEvents(
         endpoint: String, assertion: String, threadID: String, after: String, waitSeconds: Int,
         dispatchGate: NativeDispatchGate = { true }
@@ -291,9 +314,10 @@ public final class MobileWorkDoorClient: MobileWorkDoorAPI {
                                    URLQueryItem(name: "after", value: after),
                                    URLQueryItem(name: "wait", value: String(clampedWait)),
                                ])
-        // Plan §10: phone's request timeout for events is `wait + 10 s`.
+        // Plan §10: phone's request & resource timeout for events is `wait + 10 s`.
         let data = try await send(url: url, method: "GET", assertion: assertion, body: nil,
-                                  timeout: TimeInterval(clampedWait + 10), dispatchGate: dispatchGate)
+                                  timeout: Self.eventsTimeout(waitSeconds: clampedWait),
+                                  dispatchGate: dispatchGate)
         do { return try MobileWorkEventsResponse.decode(data) }
         catch { throw MobileWorkClientFailure.invalidResponse }
     }
@@ -401,6 +425,7 @@ public final class MobileWorkDoorClient: MobileWorkDoorAPI {
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.timeoutInterval = timeout
 
         let op = MobileWorkDoorBoundedOperation(
             request: request, protocolClasses: protocolClasses, timeout: timeout,
@@ -458,16 +483,7 @@ private final class MobileWorkDoorBoundedOperation: NSObject, URLSessionDataDele
         let task: URLSessionTask? = lock.withLock {
             guard !finished else { return nil }
             self.continuation = continuation
-            let config = URLSessionConfiguration.ephemeral
-            config.httpCookieStorage = nil
-            config.httpShouldSetCookies = false
-            config.urlCredentialStorage = nil
-            config.urlCache = nil
-            config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            config.timeoutIntervalForRequest = timeout
-            config.timeoutIntervalForResource = max(35, timeout + 5)
-            config.waitsForConnectivity = false
-            if let protocolClasses { config.protocolClasses = protocolClasses }
+            let config = MobileWorkDoorClient.sessionConfiguration(timeout: timeout, protocolClasses: protocolClasses)
             let queue = OperationQueue()
             queue.maxConcurrentOperationCount = 1
             let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)

@@ -11,6 +11,7 @@ private final class SoftwareWorkKeyStore: PhoneApprovalKeyStore, @unchecked Send
     private var approvalKey = P256.Signing.PrivateKey()
     var cancelApprovalPrompt = false
     var signedRoles: [PhoneKeyRole] = []
+    var onSign: (@Sendable (PhoneKeyRole) -> Void)?
 
     func create(_ role: PhoneKeyRole) throws {
         lock.withLock {
@@ -31,7 +32,9 @@ private final class SoftwareWorkKeyStore: PhoneApprovalKeyStore, @unchecked Send
     }
 
     func sign(_ bytes: Data, role: PhoneKeyRole, reason: String) throws -> Data {
-        try lock.withLock {
+        let hook: (@Sendable (PhoneKeyRole) -> Void)? = lock.withLock { onSign }
+        hook?(role)
+        return try lock.withLock {
             if role == .approval && cancelApprovalPrompt {
                 throw PhoneApprovalFailure.cancelled
             }
@@ -69,8 +72,10 @@ private final class ScriptedWorkPlatform: MobileWorkPlatformAPI, @unchecked Send
     var mintEndpoint = "https://mac-a.work-tunnel.atum.test"
     var mintOwner = try! NativeID("22222222-2222-4222-8222-222222222222")
     var mintEnv = try! NativeID("33333333-3333-4333-8333-333333333333")
+    var mintMacEpoch: Int64 = 3
     var mintNow: Int64 = 1_797_140_000
     var mintCalls = 0
+    var onMint: (@MainActor (Int) -> Void)?
 
     @MainActor func fetchWorkCapabilities(
         account: OIDCRestoredAccount?, dispatchGate: @escaping NativeDispatchGate
@@ -112,6 +117,7 @@ private final class ScriptedWorkPlatform: MobileWorkPlatformAPI, @unchecked Send
     ) async throws -> MobileWorkMintResponse {
         guard dispatchGate() else { throw NativeDispatchBlocked() }
         mintCalls += 1
+        onMint?(mintCalls)
         let header = Data("{\"alg\":\"EdDSA\",\"typ\":\"atum-work-phone+jwt\",\"kid\":\"nC1_C2mLE4kKGK03OxTBx0cNdLUJtkctNLhx-IIa7R0\"}".utf8).phoneBase64URL
         let claimsObj: [String: Any] = [
             "iss": "https://api.atum.test",
@@ -122,7 +128,7 @@ private final class ScriptedWorkPlatform: MobileWorkPlatformAPI, @unchecked Send
             "jti": "66666666-6666-4666-8666-666666666661",
             "space": "personal",
             "purpose": request.purpose.rawValue,
-            "mac": ["id": request.deviceServiceId.rawValue, "epoch": 3, "route": 7],
+            "mac": ["id": request.deviceServiceId.rawValue, "epoch": mintMacEpoch, "route": 7],
             "env": mintEnv.rawValue,
             "phone": ["id": phoneID.rawValue, "epoch": 1],
             "cnf": ["jkt": "scLgfb2QRcs5x75BckAor8ZFx5T4nq7gpmuY5zF3Btc"],
@@ -156,6 +162,16 @@ private final class ScriptedWorkDoor: MobileWorkDoorAPI, @unchecked Sendable {
     var challengeCalls = 0
     var decisionCalls = 0
     var eventsPollCalls = 0
+    var nextPageCalls = 0
+    var recordedDecisionAssertions: [String] = []
+
+    var firstPageHandler: (@MainActor (MobileWorkThreadGroup, NativeDispatchGate) async throws -> MobileWorkThreadsFirstPageResponse)?
+    var nextPageHandler: (@MainActor (MobileWorkThreadGroup, String, NativeDispatchGate) async throws -> MobileWorkThreadsNextPageResponse)?
+    var eventsHandler: (@MainActor (String, Int, NativeDispatchGate) async throws -> MobileWorkEventsResponse)?
+    var replyHandler: (@MainActor (MobileWorkReplyRequest, NativeDispatchGate) async throws -> MobileWorkReplyResponse)?
+    var answerHandler: (@MainActor (Data, NativeDispatchGate) async throws -> MobileWorkAnswerResponse)?
+    var challengeHandler: (@MainActor (String, NativeDispatchGate) async throws -> MobileWorkChallengeResponse)?
+    var decisionHandler: (@MainActor (String, MobileWorkDecisionRequest, NativeDispatchGate) async throws -> MobileWorkDecisionResponse)?
 
     @MainActor func status(
         endpoint: String, assertion: String, dispatchGate: NativeDispatchGate
@@ -168,6 +184,7 @@ private final class ScriptedWorkDoor: MobileWorkDoorAPI, @unchecked Sendable {
         endpoint: String, assertion: String, group: MobileWorkThreadGroup, dispatchGate: NativeDispatchGate
     ) async throws -> MobileWorkThreadsFirstPageResponse {
         guard dispatchGate() else { throw NativeDispatchBlocked() }
+        if let firstPageHandler { return try await firstPageHandler(group, dispatchGate) }
         return try firstPageQueue.removeFirst().get()
     }
 
@@ -176,6 +193,8 @@ private final class ScriptedWorkDoor: MobileWorkDoorAPI, @unchecked Sendable {
         dispatchGate: NativeDispatchGate
     ) async throws -> MobileWorkThreadsNextPageResponse {
         guard dispatchGate() else { throw NativeDispatchBlocked() }
+        nextPageCalls += 1
+        if let nextPageHandler { return try await nextPageHandler(group, cursor, dispatchGate) }
         return try nextPageQueue.removeFirst().get()
     }
 
@@ -199,6 +218,7 @@ private final class ScriptedWorkDoor: MobileWorkDoorAPI, @unchecked Sendable {
     ) async throws -> MobileWorkEventsResponse {
         guard dispatchGate() else { throw NativeDispatchBlocked() }
         eventsPollCalls += 1
+        if let eventsHandler { return try await eventsHandler(after, waitSeconds, dispatchGate) }
         return try eventsQueue.removeFirst().get()
     }
 
@@ -208,6 +228,7 @@ private final class ScriptedWorkDoor: MobileWorkDoorAPI, @unchecked Sendable {
     ) async throws -> MobileWorkReplyResponse {
         guard dispatchGate() else { throw NativeDispatchBlocked() }
         recordedReplies.append(request)
+        if let replyHandler { return try await replyHandler(request, dispatchGate) }
         return try replyResult!.get()
     }
 
@@ -217,6 +238,7 @@ private final class ScriptedWorkDoor: MobileWorkDoorAPI, @unchecked Sendable {
     ) async throws -> MobileWorkAnswerResponse {
         guard dispatchGate() else { throw NativeDispatchBlocked() }
         recordedAnswerBodies.append(wireBody)
+        if let answerHandler { return try await answerHandler(wireBody, dispatchGate) }
         return try answerResult!.get()
     }
 
@@ -225,6 +247,7 @@ private final class ScriptedWorkDoor: MobileWorkDoorAPI, @unchecked Sendable {
     ) async throws -> MobileWorkChallengeResponse {
         guard dispatchGate() else { throw NativeDispatchBlocked() }
         challengeCalls += 1
+        if let challengeHandler { return try await challengeHandler(requestID, dispatchGate) }
         return try challengeResult!.get()
     }
 
@@ -234,7 +257,9 @@ private final class ScriptedWorkDoor: MobileWorkDoorAPI, @unchecked Sendable {
     ) async throws -> MobileWorkDecisionResponse {
         guard dispatchGate() else { throw NativeDispatchBlocked() }
         decisionCalls += 1
+        recordedDecisionAssertions.append(assertion)
         recordedDecisions.append(request)
+        if let decisionHandler { return try await decisionHandler(assertion, request, dispatchGate) }
         return try decisionResult!.get()
     }
 }
@@ -734,7 +759,819 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         XCTAssertFalse(store.keyWipePending)
     }
 
+    // MARK: - Sol R1 P1 #1: D-3 Full Content & Outcomes Wipe + In-Flight Fencing
+
+    func testD3InvalidationWipesAllOutcomesAndFencesLateInFlightMutations() async throws {
+        let platform = ScriptedWorkPlatform()
+        let door = ScriptedWorkDoor()
+        let keys = SoftwareWorkKeyStore()
+        platform.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+
+        let store = MobileWorkStore(wallNow: { Date(timeIntervalSince1970: 1_797_140_020) })
+        store.rebind(accountID: "acct-1", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: door, keys: keys)
+        await store.refreshHosts()
+
+        let row1 = makeRow(id: "thr_1", state: .needsYou)
+        let row2 = makeRow(id: "thr_2", state: .running)
+        door.firstPageQueue = [
+            .success(MobileWorkThreadsFirstPageResponse(
+                view: "v1:list-a", counts: MobileWorkThreadCounts(needsYou: 2, running: 3, recent: 1),
+                threads: [row1], next: sampleCursor
+            )),
+            .success(MobileWorkThreadsFirstPageResponse(
+                view: "v1:list-b", counts: MobileWorkThreadCounts(needsYou: 2, running: 3, recent: 1),
+                threads: [row2], next: nil
+            )),
+        ]
+        door.detailResult = .success(MobileWorkThreadDetailResponse(
+            view: "v1:detail-1", thread: row1, items: [], history: nil, events: sampleCursor, partial: false
+        ))
+        await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
+        await store.refreshThreadsFirstPage(hostID: hostID, group: .running)
+        await store.openThread(hostID: hostID, threadID: "thr_1")
+
+        // Populate failed reply text, approval outcome, and question outcome.
+        door.replyResult = .failure(MobileWorkClientFailure.transportUnavailable)
+        await store.sendReply(hostID: hostID, threadID: "thr_1", text: "Private draft text")
+        XCTAssertEqual(store.replyOutcome, .failed(.transportUnavailable, preservedText: "Private draft text"))
+
+        let approvalItem = makeApprovalItem(id: "req_app_1")
+        door.challengeResult = .success(MobileWorkChallengeResponse(
+            challenge: String(repeating: "c", count: 43),
+            evidenceSha256: approvalItem.evidence!.sha256,
+            expiresAt: 1_797_140_140
+        ))
+        door.decisionResult = .success(.recorded(decision: .allowOnce, at: "2026-12-13T08:00:22Z", delivery: .pending))
+        await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: approvalItem,
+                                   decision: .allowOnce, userPresenceReason: "Confirm")
+        XCTAssertNotNil(store.approvalOutcomes["req_app_1"])
+
+        let questionItem = makeQuestionItem(id: "req_q_1")
+        door.answerResult = .success(.recorded(at: "2026-12-13T08:00:23Z", delivery: .pending))
+        await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: questionItem,
+                                 answers: ["q1": .selected([0])])
+        XCTAssertNotNil(store.questionOutcomes["req_q_1"])
+
+        // Background entry wipes ALL lists, counts, detail, failed reply text, approvalOutcomes, and questionOutcomes!
+        store.handleEnterBackground()
+        XCTAssertTrue(store.groupLists[.needsYou]?.rows.isEmpty == true)
+        XCTAssertTrue(store.groupLists[.running]?.rows.isEmpty == true)
+        XCTAssertEqual(store.counts, MobileWorkThreadCounts(needsYou: 0, running: 0, recent: 0))
+        XCTAssertNil(store.detail.thread)
+        XCTAssertEqual(store.replyOutcome, .idle)
+        XCTAssertTrue(store.approvalOutcomes.isEmpty)
+        XCTAssertTrue(store.questionOutcomes.isEmpty)
+        XCTAssertEqual(store.hosts.count, 1)
+
+        // Now test fencing in-flight reply, approval, and answer against D-3 wipe (and host-wide 403 refusal):
+        var replyContinuation: CheckedContinuation<MobileWorkReplyResponse, Error>?
+        var replyGateAfterWipe: Bool?
+        door.replyHandler = { _, gate in
+            defer { replyGateAfterWipe = gate() }
+            return try await withCheckedThrowingContinuation { cont in
+                replyContinuation = cont
+            }
+        }
+        var approvalContinuation: CheckedContinuation<MobileWorkDecisionResponse, Error>?
+        door.decisionHandler = { _, _, _ in
+            try await withCheckedThrowingContinuation { cont in
+                approvalContinuation = cont
+            }
+        }
+        var answerContinuation: CheckedContinuation<MobileWorkAnswerResponse, Error>?
+        door.answerHandler = { _, _ in
+            try await withCheckedThrowingContinuation { cont in
+                answerContinuation = cont
+            }
+        }
+
+        let replyTask = Task { await store.sendReply(hostID: hostID, threadID: "thr_1", text: "Late secret reply") }
+        let approvalTask = Task {
+            await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: approvalItem,
+                                       decision: .allowOnce, userPresenceReason: "Confirm")
+        }
+        let answerTask = Task {
+            await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: questionItem,
+                                     answers: ["q1": .selected([0])])
+        }
+        for _ in 0..<20 where replyContinuation == nil || approvalContinuation == nil || answerContinuation == nil {
+            await Task.yield()
+        }
+        XCTAssertNotNil(replyContinuation)
+        XCTAssertNotNil(approvalContinuation)
+        XCTAssertNotNil(answerContinuation)
+
+        // Trigger D-3 offline wipe while all three mutations are in flight!
+        store.handleConnectivityChanged(isOffline: true)
+        XCTAssertEqual(store.replyOutcome, .idle)
+        XCTAssertTrue(store.approvalOutcomes.isEmpty)
+        XCTAssertTrue(store.questionOutcomes.isEmpty)
+
+        // Resume all three late completions (including a failure with preserved text) -> NONE may repopulate!
+        replyContinuation?.resume(throwing: MobileWorkClientFailure.transportUnavailable)
+        approvalContinuation?.resume(returning: .recorded(decision: .allowOnce, at: "2026-12-13T08:00:30Z", delivery: .pending))
+        answerContinuation?.resume(returning: .recorded(at: "2026-12-13T08:00:31Z", delivery: .pending))
+        await replyTask.value
+        await approvalTask.value
+        await answerTask.value
+
+        // Dispatch gate MUST evaluate false after D-3 wipe!
+        XCTAssertEqual(replyGateAfterWipe, false)
+        XCTAssertEqual(store.replyOutcome, .idle)
+        XCTAssertTrue(store.approvalOutcomes.isEmpty)
+        XCTAssertTrue(store.questionOutcomes.isEmpty)
+
+        // Come back online and verify host-wide 403 (`grant_revoked`) on one group wipes sibling lists, counts, detail & outcomes!
+        store.handleConnectivityChanged(isOffline: false)
+        door.replyHandler = nil
+        door.decisionHandler = nil
+        door.answerHandler = nil
+        door.firstPageQueue = [
+            .success(MobileWorkThreadsFirstPageResponse(
+                view: "v1:list-a", counts: MobileWorkThreadCounts(needsYou: 1, running: 2, recent: 0),
+                threads: [row1], next: nil
+            )),
+            .success(MobileWorkThreadsFirstPageResponse(
+                view: "v1:list-b", counts: MobileWorkThreadCounts(needsYou: 1, running: 2, recent: 0),
+                threads: [row2], next: nil
+            )),
+            .failure(MobileWorkClientFailure.door(.simple(.grantRevoked))),
+        ]
+        await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
+        await store.refreshThreadsFirstPage(hostID: hostID, group: .running)
+        await store.openThread(hostID: hostID, threadID: "thr_1")
+        door.replyResult = .failure(MobileWorkClientFailure.transportUnavailable)
+        await store.sendReply(hostID: hostID, threadID: "thr_1", text: "Draft before revoke")
+        XCTAssertEqual(store.replyOutcome, .failed(.transportUnavailable, preservedText: "Draft before revoke"))
+
+        await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
+        XCTAssertEqual(store.groupLists[.needsYou]?.state, .denied)
+        XCTAssertEqual(store.groupLists[.running]?.state, .denied)
+        XCTAssertTrue(store.groupLists[.running]?.rows.isEmpty == true)
+        XCTAssertEqual(store.counts, MobileWorkThreadCounts(needsYou: 0, running: 0, recent: 0))
+        XCTAssertEqual(store.detail.state, .denied)
+        XCTAssertNil(store.detail.thread)
+        XCTAssertEqual(store.replyOutcome, .idle)
+        XCTAssertTrue(store.approvalOutcomes.isEmpty)
+        XCTAssertTrue(store.questionOutcomes.isEmpty)
+    }
+
+    // MARK: - Sol R1 P1 #2: Auto-Scheduled 90s Expiry + Counts Expiry
+
+    func testAutoScheduled90SecondExpiryClearsQuietListCountsAndDetailWithoutManualCall() async throws {
+        let clock = LockBox<TimeInterval>(1_000)
+        let sleeper = ManualSleeper()
+        let platform = ScriptedWorkPlatform()
+        let door = ScriptedWorkDoor()
+        let keys = SoftwareWorkKeyStore()
+        platform.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+
+        let store = MobileWorkStore(
+            monotonicNow: { clock.get() },
+            wallNow: { Date(timeIntervalSince1970: 1_797_140_000) },
+            sleep: { duration in try await sleeper.sleep(duration) }
+        )
+        store.rebind(accountID: "acct-1", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: door, keys: keys)
+        await store.refreshHosts()
+
+        let row1 = makeRow(id: "thr_1", state: .needsYou)
+        door.firstPageQueue = [
+            .success(MobileWorkThreadsFirstPageResponse(
+                view: "v1:list-1", counts: MobileWorkThreadCounts(needsYou: 3, running: 2, recent: 1),
+                threads: [row1], next: sampleCursor
+            )),
+        ]
+        await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
+        await sleeper.waitForCount(1)
+        XCTAssertEqual(sleeper.recordedDurations.first, MobileWorkContract.phoneViewMaxAgeSeconds)
+        XCTAssertEqual(store.counts, MobileWorkThreadCounts(needsYou: 3, running: 2, recent: 1))
+        XCTAssertEqual(store.groupLists[.needsYou]?.state, .live)
+
+        // Advance clock to 90s and let the scheduled timer fire WITHOUT calling `expireStaleViews()`!
+        clock.set(1_090)
+        sleeper.fireNext()
+        for _ in 0..<20 where store.groupLists[.needsYou]?.state != .refreshing {
+            await Task.yield()
+        }
+        XCTAssertEqual(store.groupLists[.needsYou]?.state, .refreshing)
+        XCTAssertTrue(store.groupLists[.needsYou]?.rows.isEmpty == true)
+        XCTAssertNil(store.groupLists[.needsYou]?.nextCursor)
+        XCTAssertEqual(store.counts, MobileWorkThreadCounts(needsYou: 0, running: 0, recent: 0))
+
+        // Detail view auto-expires at 90s too, and pollEventsOnce cancels/reschedules its timer!
+        let msg1 = MobileWorkItem.message(MobileWorkMessageItem(id: "m1", at: "2026-12-13T08:00:00Z", role: .owner, text: "Hello"))
+        door.detailResult = .success(MobileWorkThreadDetailResponse(
+            view: "v1:detail-1", thread: row1, items: [msg1], history: nil, events: sampleCursor, partial: false
+        ))
+        door.eventsQueue = [
+            .success(.events(view: "v1:detail-1", events: [], cursor: sampleCursor)),
+        ]
+        await store.openThread(hostID: hostID, threadID: "thr_1")
+        await sleeper.waitForCount(2)
+        XCTAssertEqual(store.detail.state, .live)
+
+        // Renew detail at t=1120 via poll -> cancels old timer #2 and schedules fresh 90s timer #3!
+        clock.set(1_120)
+        _ = await store.pollEventsOnce(waitSeconds: 0)
+        await sleeper.waitForCount(3)
+        XCTAssertEqual(sleeper.cancelledCount, 1)
+        XCTAssertEqual(store.detail.state, .live)
+
+        // Fire timer #3 -> detail automatically expires to `.refreshing` with empty items!
+        clock.set(1_210)
+        sleeper.fireNext()
+        for _ in 0..<20 where store.detail.state != .refreshing {
+            await Task.yield()
+        }
+        XCTAssertEqual(store.detail.state, .refreshing)
+        XCTAssertTrue(store.detail.items.isEmpty)
+        XCTAssertNil(store.detail.thread)
+    }
+
+    // MARK: - Sol R1 P1 #3: Refresh Invalidates Cursor & Rejects Stale Next-Page Append
+
+    func testRefreshImmediatelyInvalidatesCursorAndRejectsStaleNextPageAppend() async throws {
+        let platform = ScriptedWorkPlatform()
+        let door = ScriptedWorkDoor()
+        let keys = SoftwareWorkKeyStore()
+        platform.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+
+        let store = MobileWorkStore(wallNow: { Date(timeIntervalSince1970: 1_797_140_000) })
+        store.rebind(accountID: "acct-1", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: door, keys: keys)
+        await store.refreshHosts()
+
+        let cursor1 = "eyJjb250cmFjdCI6ImF0dW0ud29yay1waG9uZS8xIiwicGFnZSI6MX0.iPIDwKXjSyVWtDcWAt3gAKhwCxB5TrVZpkhFl2qWSVE"
+        let cursor2 = "eyJjb250cmFjdCI6ImF0dW0ud29yay1waG9uZS8xIiwicGFnZSI6Mn0.iPIDwKXjSyVWtDcWAt3gAKhwCxB5TrVZpkhFl2qWSVE"
+        let row1 = makeRow(id: "thr_1", state: .needsYou)
+        let rowFresh = makeRow(id: "thr_fresh", state: .needsYou)
+        let rowStale = makeRow(id: "thr_stale_page2", state: .needsYou)
+
+        door.firstPageQueue = [
+            .success(MobileWorkThreadsFirstPageResponse(
+                view: "v1:same-view", counts: MobileWorkThreadCounts(needsYou: 2, running: 0, recent: 0),
+                threads: [row1], next: cursor1
+            )),
+        ]
+        await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
+        XCTAssertEqual(store.groupLists[.needsYou]?.nextCursor, cursor1)
+
+        // Case A: Start refresh -> cursor is IMMEDIATELY cleared; loadNextPage while refresh is in flight is rejected!
+        var refreshContinuation: CheckedContinuation<MobileWorkThreadsFirstPageResponse, Error>?
+        door.firstPageHandler = { _, _ in
+            try await withCheckedThrowingContinuation { cont in
+                refreshContinuation = cont
+            }
+        }
+        let refreshTask = Task { await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou) }
+        for _ in 0..<20 where refreshContinuation == nil { await Task.yield() }
+
+        XCTAssertNil(store.groupLists[.needsYou]?.nextCursor, "Refresh must clear old pagination cursor immediately")
+        await store.loadThreadsNextPage(hostID: hostID, group: .needsYou)
+        XCTAssertEqual(door.nextPageCalls, 0, "loadNextPage must not dispatch while refresh is in flight")
+
+        refreshContinuation?.resume(returning: MobileWorkThreadsFirstPageResponse(
+            view: "v1:same-view", counts: MobileWorkThreadCounts(needsYou: 1, running: 0, recent: 0),
+            threads: [row1], next: cursor1
+        ))
+        await refreshTask.value
+
+        // Case B: Next-page starts with cursor1, then a full refresh lands fresh page 1 with the SAME view string;
+        // late next-page completion MUST be dropped and MUST NOT append stale rows or clobber cursor2!
+        door.firstPageHandler = nil
+        var nextPageContinuation: CheckedContinuation<MobileWorkThreadsNextPageResponse, Error>?
+        door.nextPageHandler = { _, _, _ in
+            try await withCheckedThrowingContinuation { cont in
+                nextPageContinuation = cont
+            }
+        }
+        let nextPageTask = Task { await store.loadThreadsNextPage(hostID: hostID, group: .needsYou) }
+        for _ in 0..<20 where nextPageContinuation == nil { await Task.yield() }
+
+        door.firstPageQueue = [
+            .success(MobileWorkThreadsFirstPageResponse(
+                view: "v1:same-view", counts: MobileWorkThreadCounts(needsYou: 1, running: 0, recent: 0),
+                threads: [rowFresh], next: cursor2
+            )),
+        ]
+        await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
+        XCTAssertEqual(store.groupLists[.needsYou]?.rows.map(\.id), ["thr_fresh"])
+        XCTAssertEqual(store.groupLists[.needsYou]?.nextCursor, cursor2)
+
+        nextPageContinuation?.resume(returning: MobileWorkThreadsNextPageResponse(
+            view: "v1:same-view", threads: [rowStale], next: nil
+        ))
+        await nextPageTask.value
+
+        XCTAssertEqual(store.groupLists[.needsYou]?.rows.map(\.id), ["thr_fresh"],
+                       "Stale next-page completion must never append onto refreshed first page")
+        XCTAssertEqual(store.groupLists[.needsYou]?.nextCursor, cursor2)
+    }
+
+    // MARK: - Sol R1 P1 #4: Distinct Poll Identity & Monotonic Cursor Acceptance
+
+    func testRestartedPollCancellationDoesNotCancelReplacementOrRewindCursor() async throws {
+        let platform = ScriptedWorkPlatform()
+        let door = ScriptedWorkDoor()
+        let keys = SoftwareWorkKeyStore()
+        platform.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+
+        let store = MobileWorkStore(wallNow: { Date(timeIntervalSince1970: 1_797_140_000) })
+        store.rebind(accountID: "acct-1", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: door, keys: keys)
+        await store.refreshHosts()
+
+        let cursorA = "eyJjb250cmFjdCI6ImF0dW0ud29yay1waG9uZS8xIiwiYSI6MX0.iPIDwKXjSyVWtDcWAt3gAKhwCxB5TrVZpkhFl2qWSVE"
+        let cursorB = "eyJjb250cmFjdCI6ImF0dW0ud29yay1waG9uZS8xIiwiYSI6Mn0.iPIDwKXjSyVWtDcWAt3gAKhwCxB5TrVZpkhFl2qWSVE"
+        let cursorC = "eyJjb250cmFjdCI6ImF0dW0ud29yay1waG9uZS8xIiwiYSI6M30.iPIDwKXjSyVWtDcWAt3gAKhwCxB5TrVZpkhFl2qWSVE"
+        let row1 = makeRow(id: "thr_1", state: .running)
+        let msg1 = MobileWorkItem.message(MobileWorkMessageItem(id: "m1", at: "2026-12-13T08:00:00Z", role: .owner, text: "First"))
+        let msg2 = MobileWorkItem.message(MobileWorkMessageItem(id: "m2", at: "2026-12-13T08:00:05Z", role: .assistant, text: "Second"))
+        let msg3 = MobileWorkItem.message(MobileWorkMessageItem(id: "m3", at: "2026-12-13T08:00:10Z", role: .assistant, text: "Third"))
+
+        door.detailResult = .success(MobileWorkThreadDetailResponse(
+            view: "v1:detail-1", thread: row1, items: [msg1], history: nil, events: cursorA, partial: false
+        ))
+        await store.openThread(hostID: hostID, threadID: "thr_1")
+
+        var poll1Cont: CheckedContinuation<MobileWorkEventsResponse, Error>?
+        var poll3Cont: CheckedContinuation<MobileWorkEventsResponse, Error>?
+        var callNumber = 0
+        door.eventsHandler = { after, _, _ in
+            callNumber += 1
+            if callNumber == 1 {
+                XCTAssertEqual(after, cursorA)
+                return try await withCheckedThrowingContinuation { cont in poll1Cont = cont }
+            }
+            if callNumber == 2 {
+                XCTAssertEqual(after, cursorA)
+                return .events(view: "v1:detail-1", events: [.item(seq: 5, item: msg2)], cursor: cursorB)
+            }
+            XCTAssertEqual(after, cursorB)
+            return try await withCheckedThrowingContinuation { cont in poll3Cont = cont }
+        }
+
+        // Start Poll Loop #1 -> suspends on poll1Cont
+        store.startEventPolling(waitSeconds: 25, maxIterations: 2)
+        for _ in 0..<20 where poll1Cont == nil { await Task.yield() }
+        XCTAssertNotNil(poll1Cont)
+
+        // Restart polling -> cancels Loop #1, starts Loop #2 which immediately advances cursorA -> cursorB and waits on poll3Cont!
+        store.startEventPolling(waitSeconds: 25, maxIterations: 2)
+        for _ in 0..<30 where poll3Cont == nil { await Task.yield() }
+        XCTAssertNotNil(poll3Cont)
+        XCTAssertEqual(store.detail.eventsCursor, cursorB)
+        XCTAssertEqual(store.detail.state, .live)
+
+        // Now old Poll #1 fails in its catch block with a transport error AFTER Loop #2 is live:
+        // It MUST NOT cancel Loop #2, MUST NOT clear detail, and MUST NOT rewind cursor!
+        poll1Cont?.resume(throwing: MobileWorkClientFailure.transportUnavailable)
+        for _ in 0..<10 { await Task.yield() }
+
+        XCTAssertEqual(store.detail.state, .live)
+        XCTAssertEqual(store.detail.eventsCursor, cursorB)
+        XCTAssertEqual(store.detail.items.count, 2)
+
+        // Replacement Loop #2's next poll STILL completes and advances cursorB -> cursorC!
+        poll3Cont?.resume(returning: .events(view: "v1:detail-1", events: [.item(seq: 6, item: msg3)], cursor: cursorC))
+        for _ in 0..<20 where store.detail.eventsCursor != cursorC { await Task.yield() }
+
+        XCTAssertEqual(store.detail.state, .live)
+        XCTAssertEqual(store.detail.eventsCursor, cursorC)
+        XCTAssertEqual(store.detail.items.count, 3)
+
+        // Also verify a superseded direct pollEventsOnce returning late NEVER rewinds cursorC back to cursorA!
+        var stalePollCont: CheckedContinuation<MobileWorkEventsResponse, Error>?
+        var directCall = 0
+        door.eventsHandler = { _, _, _ in
+            directCall += 1
+            if directCall == 1 {
+                return try await withCheckedThrowingContinuation { cont in stalePollCont = cont }
+            }
+            return .events(view: "v1:detail-1", events: [], cursor: cursorB)
+        }
+        let staleTask = Task { await store.pollEventsOnce(waitSeconds: 0) }
+        for _ in 0..<20 where stalePollCont == nil { await Task.yield() }
+        let newerOK = await store.pollEventsOnce(waitSeconds: 0)
+        XCTAssertTrue(newerOK)
+        XCTAssertEqual(store.detail.eventsCursor, cursorB)
+
+        stalePollCont?.resume(returning: .events(view: "v1:detail-1", events: [], cursor: cursorA))
+        let staleOK = await staleTask.value
+        XCTAssertFalse(staleOK)
+        XCTAssertEqual(store.detail.eventsCursor, cursorB, "Late poll must never rewind cursor")
+    }
+
+    // MARK: - Sol R1 P1 #5: Single Approval In Flight + Mid-Prompt Assertion Refresh Binding Check
+
+    func testSingleApprovalInFlightAndMidPromptAssertionRefreshChecksBinding() async throws {
+        let nowEpoch = LockBox<Int64>(1_797_140_000)
+        let platform = ScriptedWorkPlatform()
+        platform.mintNow = 1_797_140_000
+        let door = ScriptedWorkDoor()
+        let keys = SoftwareWorkKeyStore()
+
+        let store = MobileWorkStore(wallNow: { Date(timeIntervalSince1970: TimeInterval(nowEpoch.get())) })
+        store.rebind(accountID: "acct-1", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: door, keys: keys)
+
+        let item1 = makeApprovalItem(id: "req_double_tap")
+        var challengeCont: CheckedContinuation<MobileWorkChallengeResponse, Error>?
+        door.challengeHandler = { _, _ in
+            try await withCheckedThrowingContinuation { cont in challengeCont = cont }
+        }
+        door.decisionResult = .success(.recorded(decision: .allowOnce, at: "2026-12-13T08:00:05Z", delivery: .pending))
+
+        // 1. Double-tap while `.confirming` MUST NOT request a second challenge!
+        let tap1 = Task {
+            await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: item1,
+                                       decision: .allowOnce, userPresenceReason: "Confirm")
+        }
+        for _ in 0..<20 where challengeCont == nil { await Task.yield() }
+        XCTAssertEqual(store.approvalOutcomes["req_double_tap"], .confirming)
+        XCTAssertEqual(store.approvalOutcomes["req_double_tap"]?.allowsRetry, false)
+        XCTAssertFalse(MobileWorkApprovalOutcome.submitting.allowsRetry)
+
+        await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: item1,
+                                   decision: .allowOnce, userPresenceReason: "Confirm")
+        XCTAssertEqual(door.challengeCalls, 1, "Second tap while confirming must never fetch a second challenge")
+
+        challengeCont?.resume(returning: MobileWorkChallengeResponse(
+            challenge: String(repeating: "a", count: 43),
+            evidenceSha256: item1.evidence!.sha256,
+            expiresAt: 1_797_140_120
+        ))
+        await tap1.value
+        XCTAssertEqual(door.challengeCalls, 1)
+        XCTAssertEqual(door.decisionCalls, 1)
+
+        // 2. Slow Face ID (55s) leaves <=10s on 60s assertion while 120s challenge is live ->
+        // refreshes assertion on matching binding & submits on SAME challenge!
+        door.challengeHandler = nil
+        nowEpoch.set(1_797_140_000)
+        platform.mintNow = 1_797_140_000
+        platform.mintCalls = 0
+        door.challengeCalls = 0
+        door.decisionCalls = 0
+        door.recordedDecisionAssertions = []
+        store.invalidateHostContent(hostID: hostID)
+
+        let item2 = makeApprovalItem(id: "req_refresh_ok")
+        let challenge2 = String(repeating: "b", count: 43)
+        door.challengeResult = .success(MobileWorkChallengeResponse(
+            challenge: challenge2, evidenceSha256: item2.evidence!.sha256, expiresAt: 1_797_140_120
+        ))
+        keys.onSign = { role in
+            if role == .approval {
+                nowEpoch.set(1_797_140_055) // 5s left on assertion, 65s left on challenge!
+                platform.mintNow = 1_797_140_055
+            }
+        }
+
+        await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: item2,
+                                   decision: .allowOnce, userPresenceReason: "Confirm")
+        XCTAssertEqual(platform.mintCalls, 2, "Must refresh near-expiry assertion before submitDecision")
+        XCTAssertEqual(door.challengeCalls, 1, "Must submit on the SAME challenge without requesting a second")
+        XCTAssertEqual(door.decisionCalls, 1)
+        XCTAssertEqual(door.recordedDecisions.last?.envelope.challenge, challenge2)
+        if case .recordedPending = store.approvalOutcomes["req_refresh_ok"] {}
+        else { XCTFail("Expected recordedPending, got \(String(describing: store.approvalOutcomes["req_refresh_ok"]))") }
+
+        // 2b. Slow Face ID (55s) followed by prompt cancellation ALSO refreshes assertion on matching binding
+        // and submits `deny` with `cause: .promptCancelled` on the SAME live challenge!
+        nowEpoch.set(1_797_140_000)
+        platform.mintNow = 1_797_140_000
+        platform.mintCalls = 0
+        door.challengeCalls = 0
+        door.decisionCalls = 0
+        store.invalidateHostContent(hostID: hostID)
+
+        let item2b = makeApprovalItem(id: "req_refresh_cancel_ok")
+        let challenge2b = String(repeating: "g", count: 43)
+        door.challengeResult = .success(MobileWorkChallengeResponse(
+            challenge: challenge2b, evidenceSha256: item2b.evidence!.sha256, expiresAt: 1_797_140_120
+        ))
+        door.decisionResult = .success(.recorded(decision: .deny, at: "2026-12-13T08:00:56Z", delivery: .pending))
+        keys.cancelApprovalPrompt = true
+        keys.onSign = { role in
+            if role == .approval {
+                nowEpoch.set(1_797_140_055)
+                platform.mintNow = 1_797_140_055
+            }
+        }
+        await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: item2b,
+                                   decision: .allowOnce, userPresenceReason: "Confirm")
+        XCTAssertEqual(platform.mintCalls, 2)
+        XCTAssertEqual(door.challengeCalls, 1)
+        XCTAssertEqual(door.decisionCalls, 1)
+        XCTAssertEqual(door.recordedDecisions.last?.envelope.challenge, challenge2b)
+        XCTAssertEqual(door.recordedDecisions.last?.envelope.decision, .deny)
+        XCTAssertEqual(door.recordedDecisions.last?.envelope.cause, .promptCancelled)
+        XCTAssertEqual(store.approvalOutcomes["req_refresh_cancel_ok"],
+                       .recordedPending(decision: .deny, at: "2026-12-13T08:00:56Z", promptCancelled: true))
+        keys.cancelApprovalPrompt = false
+        door.decisionResult = .success(.recorded(decision: .allowOnce, at: "2026-12-13T08:00:05Z", delivery: .pending))
+
+        // 3. Mid-prompt assertion refresh whose binding changed (e.g. env changed) -> MUST NOT submit!
+        nowEpoch.set(1_797_140_000)
+        platform.mintNow = 1_797_140_000
+        platform.mintEnv = try NativeID("33333333-3333-4333-8333-333333333333")
+        platform.mintCalls = 0
+        door.challengeCalls = 0
+        door.decisionCalls = 0
+        store.invalidateHostContent(hostID: hostID)
+
+        let item3 = makeApprovalItem(id: "req_refresh_mismatch")
+        door.challengeResult = .success(MobileWorkChallengeResponse(
+            challenge: String(repeating: "d", count: 43),
+            evidenceSha256: item3.evidence!.sha256,
+            expiresAt: 1_797_140_120
+        ))
+        let changedEnv = try NativeID("99999999-9999-4999-8999-999999999999")
+        platform.onMint = { callCount in
+            if callCount == 2 { platform.mintEnv = changedEnv }
+        }
+        await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: item3,
+                                   decision: .allowOnce, userPresenceReason: "Confirm")
+        XCTAssertEqual(platform.mintCalls, 2)
+        XCTAssertEqual(door.challengeCalls, 1)
+        XCTAssertEqual(door.decisionCalls, 0, "Must never submit decision when refreshed assertion binding changed")
+        XCTAssertEqual(store.approvalOutcomes["req_refresh_mismatch"], .actionRejected(.authenticationRefused))
+
+        // 4. Slow prompt that exceeds challenge deadline (t=125 > 120) -> fails closed with challengeExpired!
+        platform.onMint = nil
+        platform.mintEnv = try NativeID("33333333-3333-4333-8333-333333333333")
+        nowEpoch.set(1_797_140_000)
+        platform.mintNow = 1_797_140_000
+        platform.mintCalls = 0
+        door.challengeCalls = 0
+        door.decisionCalls = 0
+        store.invalidateHostContent(hostID: hostID)
+
+        let item4 = makeApprovalItem(id: "req_expired_prompt")
+        door.challengeResult = .success(MobileWorkChallengeResponse(
+            challenge: String(repeating: "e", count: 43),
+            evidenceSha256: item4.evidence!.sha256,
+            expiresAt: 1_797_140_120
+        ))
+        keys.onSign = { role in
+            if role == .approval { nowEpoch.set(1_797_140_125) }
+        }
+        await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: item4,
+                                   decision: .allowOnce, userPresenceReason: "Confirm")
+        XCTAssertEqual(door.challengeCalls, 1)
+        XCTAssertEqual(door.decisionCalls, 0)
+        XCTAssertEqual(store.approvalOutcomes["req_expired_prompt"], .actionRejected(.door(.simple(.challengeExpired))))
+    }
+
+    // MARK: - Sol R1 P1 #6: Monotonic Action Outcome Merge
+
+    func testMonotonicActionOutcomeMergePreventsLateRecordedPendingRegressingDelivered() async throws {
+        let platform = ScriptedWorkPlatform()
+        let door = ScriptedWorkDoor()
+        let keys = SoftwareWorkKeyStore()
+        platform.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+
+        let store = MobileWorkStore(wallNow: { Date(timeIntervalSince1970: 1_797_140_020) })
+        store.rebind(accountID: "acct-1", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: door, keys: keys)
+        await store.refreshHosts()
+
+        let row1 = makeRow(id: "thr_1", state: .needsYou)
+        let approvalItem = makeApprovalItem(id: "req_race_app")
+        let questionItem = makeQuestionItem(id: "req_race_q")
+        door.detailResult = .success(MobileWorkThreadDetailResponse(
+            view: "v1:detail-race", thread: row1, items: [.request(approvalItem), .request(questionItem)],
+            history: nil, events: sampleCursor, partial: false
+        ))
+        await store.openThread(hostID: hostID, threadID: "thr_1")
+
+        door.challengeResult = .success(MobileWorkChallengeResponse(
+            challenge: String(repeating: "f", count: 43),
+            evidenceSha256: approvalItem.evidence!.sha256,
+            expiresAt: 1_797_140_140
+        ))
+        var decisionCont: CheckedContinuation<MobileWorkDecisionResponse, Error>?
+        door.decisionHandler = { _, _, _ in
+            try await withCheckedThrowingContinuation { cont in decisionCont = cont }
+        }
+        var answerCont: CheckedContinuation<MobileWorkAnswerResponse, Error>?
+        door.answerHandler = { _, _ in
+            try await withCheckedThrowingContinuation { cont in answerCont = cont }
+        }
+
+        let appTask = Task {
+            await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: approvalItem,
+                                       decision: .allowOnce, userPresenceReason: "Confirm")
+        }
+        let qTask = Task {
+            await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: questionItem,
+                                     answers: ["q1": .selected([0])])
+        }
+        for _ in 0..<20 where decisionCont == nil || answerCont == nil { await Task.yield() }
+
+        // Event feed arrives FIRST with `.delivered` for both requests!
+        let deliveredApproval = MobileWorkRequestItem(
+            id: "req_race_app", at: "2026-12-13T08:00:00Z", kind: .approval, status: .resolved,
+            decision: .allowOnce, resolver: .thisPhone, delivery: .delivered,
+            evidence: approvalItem.evidence, questions: nil,
+            remote: MobileWorkRemoteActions(allow: false, deny: false, answer: false, reason: nil)
+        )
+        let deliveredQuestion = MobileWorkRequestItem(
+            id: "req_race_q", at: "2026-12-13T08:00:00Z", kind: .question, status: .resolved,
+            decision: nil, resolver: .thisPhone, delivery: .delivered,
+            evidence: nil, questions: questionItem.questions,
+            remote: MobileWorkRemoteActions(allow: false, deny: false, answer: false, reason: nil)
+        )
+        door.eventsQueue = [
+            .success(.events(
+                view: "v1:detail-race",
+                events: [
+                    .item(seq: 1, item: .request(deliveredApproval)),
+                    .item(seq: 2, item: .request(deliveredQuestion)),
+                ],
+                cursor: sampleCursor
+            )),
+        ]
+        _ = await store.pollEventsOnce(waitSeconds: 0)
+        XCTAssertEqual(store.approvalOutcomes["req_race_app"], .delivered(decision: .allowOnce))
+        XCTAssertEqual(store.questionOutcomes["req_race_q"], .delivered)
+
+        // Slower HTTP mutation responses arrive later with `.recordedPending` -> MUST NOT regress `.delivered`!
+        decisionCont?.resume(returning: .recorded(decision: .allowOnce, at: "2026-12-13T08:00:22Z", delivery: .pending))
+        answerCont?.resume(returning: .recorded(at: "2026-12-13T08:00:22Z", delivery: .pending))
+        await appTask.value
+        await qTask.value
+
+        XCTAssertEqual(store.approvalOutcomes["req_race_app"], .delivered(decision: .allowOnce))
+        XCTAssertEqual(store.questionOutcomes["req_race_q"], .delivered)
+
+        // Direct merge precedence verification across terminal & pending states:
+        let pendingApp = MobileWorkApprovalOutcome.recordedPending(decision: .allowOnce, at: "t", promptCancelled: false)
+        XCTAssertEqual(MobileWorkApprovalOutcome.merge(.resolvedThisPhone(decision: .allowOnce), with: pendingApp),
+                       .resolvedThisPhone(decision: .allowOnce))
+        XCTAssertEqual(MobileWorkApprovalOutcome.merge(.resolvedElsewhere(decision: .deny), with: pendingApp),
+                       .resolvedElsewhere(decision: .deny))
+        XCTAssertEqual(MobileWorkApprovalOutcome.merge(.actionOutcomeUnknown, with: pendingApp),
+                       .actionOutcomeUnknown)
+        XCTAssertEqual(MobileWorkApprovalOutcome.merge(.actionRejected(.transportUnavailable), with: pendingApp),
+                       .actionRejected(.transportUnavailable))
+        XCTAssertEqual(MobileWorkApprovalOutcome.merge(.actionOutcomeUnknown, with: .delivered(decision: .allowOnce)),
+                       .delivered(decision: .allowOnce))
+
+        let pendingQ = MobileWorkQuestionOutcome.recordedPending(at: "t")
+        XCTAssertEqual(MobileWorkQuestionOutcome.merge(.resolvedThisPhone, with: pendingQ), .resolvedThisPhone)
+        XCTAssertEqual(MobileWorkQuestionOutcome.merge(.resolvedElsewhere, with: pendingQ), .resolvedElsewhere)
+        XCTAssertEqual(MobileWorkQuestionOutcome.merge(.actionOutcomeUnknown, with: pendingQ), .actionOutcomeUnknown)
+        XCTAssertEqual(MobileWorkQuestionOutcome.merge(.actionRejected(.transportUnavailable), with: pendingQ),
+                       .actionRejected(.transportUnavailable))
+    }
+
+    // MARK: - Sol R1 P1 #7: Owner-Scoped Persistent Wipe Tracking
+
+    func testOwnerScopedPersistentWipeTrackingIsolatesOwnersAndSurvivesRestart() async throws {
+        let suiteName = "test.mobile-work.wipe.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+        let wipeStore = MobileWorkPendingWipeStore(defaults: defaults)
+
+        let ownerA = try NativeID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        let ownerB = try NativeID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        let platformA = ScriptedWorkPlatform()
+        platformA.mintOwner = ownerA
+        platformA.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+        let platformB = ScriptedWorkPlatform()
+        platformB.mintOwner = ownerB
+        platformB.hostsResponse = MobileWorkHostsResponse(revision: 2, hosts: [makeHost(liveness: .online)])
+        let door = ScriptedWorkDoor()
+        let keys = SoftwareWorkKeyStore()
+
+        let store = MobileWorkStore(pendingWipeStore: wipeStore)
+        store.rebind(accountID: "acct-A", ownerPrincipal: ownerA, phoneID: phoneID,
+                     platform: platformA, door: door, keys: keys)
+
+        // Owner A's wipe fails twice -> persisted under SHA-256 digest only (never raw owner ID!).
+        let failingVaultA = StubKeyVault(wipeResults: [false, false])
+        XCTAssertFalse(store.wipeForAccountDeletion(owner: ownerA.rawValue, vault: failingVaultA))
+        XCTAssertEqual(failingVaultA.wipeCalls, 2)
+        XCTAssertTrue(store.keyWipePending)
+        XCTAssertTrue(store.isKeyWipePending(for: ownerA.rawValue))
+        XCTAssertFalse(store.isKeyWipePending(for: ownerB.rawValue))
+
+        // Verify UserDefaults NEVER stores raw owner ID strings!
+        let persistedDomain = defaults.persistentDomain(forName: suiteName) ?? [:]
+        XCTAssertFalse(persistedDomain.isEmpty)
+        for (key, value) in persistedDomain {
+            XCTAssertFalse(key.contains(ownerA.rawValue), "Raw owner ID must never be persisted in UserDefaults keys")
+            XCTAssertFalse(String(describing: value).contains(ownerA.rawValue))
+        }
+
+        // Rebind to Owner B -> Owner A's failed wipe MUST NOT block Owner B!
+        store.rebind(accountID: "acct-B", ownerPrincipal: ownerB, phoneID: phoneID,
+                     platform: platformB, door: door, keys: keys)
+        XCTAssertFalse(store.keyWipePending)
+        await store.refreshHosts()
+        XCTAssertEqual(store.hosts.count, 1, "Owner B must operate normally despite Owner A's pending wipe")
+
+        // Owner B's successful wipe MUST NOT clear Owner A's unresolved pending wipe!
+        let succeedingVaultB = StubKeyVault(wipeResults: [true])
+        XCTAssertTrue(store.wipeForAccountDeletion(owner: ownerB.rawValue, vault: succeedingVaultB))
+        XCTAssertFalse(store.isKeyWipePending(for: ownerB.rawValue))
+        XCTAssertTrue(store.isKeyWipePending(for: ownerA.rawValue),
+                      "Owner B's wipe must never clear Owner A's unresolved pending wipe")
+
+        // Simulate app restart with a fresh MobileWorkStore sharing the same persistent wipe store!
+        let restartedStore = MobileWorkStore(pendingWipeStore: wipeStore)
+        restartedStore.rebind(accountID: "acct-A", ownerPrincipal: ownerA, phoneID: phoneID,
+                              platform: platformA, door: door, keys: keys)
+        XCTAssertTrue(restartedStore.keyWipePending, "Owner A's pending wipe must survive rebind and restart")
+        await restartedStore.refreshHosts()
+        XCTAssertTrue(restartedStore.hosts.isEmpty, "Owner A must remain blocked until Owner A's wipe succeeds")
+
+        // Once Owner A's vault.wipe(owner: ownerA) succeeds, Owner A is unblocked!
+        let recoveringVaultA = StubKeyVault(wipeResults: [true])
+        XCTAssertTrue(restartedStore.retryPendingKeyWipe(owner: ownerA.rawValue, vault: recoveringVaultA))
+        XCTAssertFalse(restartedStore.isKeyWipePending(for: ownerA.rawValue))
+        XCTAssertFalse(restartedStore.keyWipePending)
+        await restartedStore.refreshHosts()
+        XCTAssertEqual(restartedStore.hosts.count, 1)
+    }
+
+    // MARK: - Sol R1 P2: Door Events Resource Timeout Aligned to `wait + 10 s`
+
+    func testDoorEventsResourceTimeoutMatchesWaitPlusTenSeconds() async throws {
+        // 25s long poll -> 35s request AND 35s resource timeout (never 40s!)
+        let wait25 = MobileWorkDoorClient.eventsTimeout(waitSeconds: 25)
+        XCTAssertEqual(wait25, 35)
+        let config25 = MobileWorkDoorClient.sessionConfiguration(timeout: wait25, protocolClasses: nil)
+        XCTAssertEqual(config25.timeoutIntervalForRequest, 35)
+        XCTAssertEqual(config25.timeoutIntervalForResource, 35)
+
+        // Shorter wait (5s -> 15s, 0s -> 10s) never inflated to 35s!
+        let wait5 = MobileWorkDoorClient.eventsTimeout(waitSeconds: 5)
+        XCTAssertEqual(wait5, 15)
+        let config5 = MobileWorkDoorClient.sessionConfiguration(timeout: wait5, protocolClasses: nil)
+        XCTAssertEqual(config5.timeoutIntervalForRequest, 15)
+        XCTAssertEqual(config5.timeoutIntervalForResource, 15)
+
+        let wait0 = MobileWorkDoorClient.eventsTimeout(waitSeconds: 0)
+        XCTAssertEqual(wait0, 10)
+        let config0 = MobileWorkDoorClient.sessionConfiguration(timeout: wait0, protocolClasses: nil)
+        XCTAssertEqual(config0.timeoutIntervalForRequest, 10)
+        XCTAssertEqual(config0.timeoutIntervalForResource, 10)
+
+        // Verify live door request carries exact `wait + 10 s` timeout on URLRequest.
+        let doorClient = MobileWorkDoorClient(protocolClasses: [MobileWorkURLProtocolStub.self])
+        MobileWorkURLProtocolStub.install { req in
+            XCTAssertEqual(req.timeoutInterval, 35)
+            let body = Data("{\"view\":\"v1:detail-1\",\"events\":[],\"cursor\":\"eyJjb250cmFjdCI6ImF0dW0ud29yay1waG9uZS8xIn0.iPIDwKXjSyVWtDcWAt3gAKhwCxB5TrVZpkhFl2qWSVE\"}".utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil,
+                                    headerFields: ["Content-Type": "application/json"])!, body)
+        }
+        _ = try await doorClient.threadEvents(
+            endpoint: "https://mac-a.work-tunnel.atum.test",
+            assertion: "header.payload.sig",
+            threadID: "thr_1",
+            after: sampleCursor,
+            waitSeconds: 25
+        )
+    }
+
     // MARK: - Helpers
+
+    private func makeApprovalItem(id: String) -> MobileWorkRequestItem {
+        let evidence = MobileWorkApprovalEvidence.canonicalize(
+            .codexModern(request: id, kind: "command", command: "git status", cwd: "/tmp/proj",
+                         reason: "Check tree", hasNetworkApprovalContext: false)
+        )!
+        return MobileWorkRequestItem(
+            id: id, at: "2026-12-13T08:00:00Z", kind: .approval, status: .pending,
+            decision: nil, resolver: nil, delivery: nil,
+            evidence: MobileWorkEvidenceWire(canonicalB64: evidence.canonicalBytes.phoneBase64URL, sha256: evidence.sha256),
+            questions: nil,
+            remote: MobileWorkRemoteActions(allow: true, deny: true, answer: false, reason: nil)
+        )
+    }
+
+    private func makeQuestionItem(id: String) -> MobileWorkRequestItem {
+        MobileWorkRequestItem(
+            id: id, at: "2026-12-13T08:00:00Z", kind: .question, status: .pending,
+            decision: nil, resolver: nil, delivery: nil, evidence: nil,
+            questions: [
+                MobileWorkQuestion(
+                    id: "q1", header: "Target", prompt: "Pick target",
+                    multiSelect: false, required: true, allowCustom: false,
+                    options: [
+                        MobileWorkQuestionOption(index: 0, label: "Alpha", description: ""),
+                        MobileWorkQuestionOption(index: 1, label: "Beta", description: ""),
+                    ]
+                )
+            ],
+            remote: MobileWorkRemoteActions(allow: false, deny: false, answer: true, reason: nil)
+        )
+    }
 
     private func makeHost(
         id: NativeID? = nil,
@@ -771,4 +1608,63 @@ private final class LockBox<Value>: @unchecked Sendable {
     func get() -> Value { lock.withLock { value } }
     func set(_ newValue: Value) { lock.withLock { value = newValue } }
     func modify(_ body: (inout Value) -> Void) { lock.withLock { body(&value) } }
+}
+
+private final class ManualSleeper: @unchecked Sendable {
+    private struct Entry {
+        let id: UUID
+        var continuation: CheckedContinuation<Void, Error>?
+    }
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+    private var durations: [TimeInterval] = []
+    private var cancelled: Int = 0
+
+    var recordedDurations: [TimeInterval] { lock.withLock { durations } }
+    var cancelledCount: Int { lock.withLock { cancelled } }
+
+    func sleep(_ duration: TimeInterval) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let alreadyCancelled = Task.isCancelled
+                if alreadyCancelled {
+                    lock.withLock {
+                        durations.append(duration)
+                        cancelled += 1
+                    }
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                lock.withLock {
+                    durations.append(duration)
+                    entries.append(Entry(id: id, continuation: cont))
+                }
+            }
+        } onCancel: {
+            let cont: CheckedContinuation<Void, Error>? = lock.withLock {
+                guard let idx = entries.firstIndex(where: { $0.id == id }) else { return nil }
+                let c = entries[idx].continuation
+                entries.remove(at: idx)
+                cancelled += 1
+                return c
+            }
+            cont?.resume(throwing: CancellationError())
+        }
+    }
+
+    func fireNext() {
+        let cont: CheckedContinuation<Void, Error>? = lock.withLock {
+            guard !entries.isEmpty else { return nil }
+            return entries.removeFirst().continuation
+        }
+        cont?.resume()
+    }
+
+    func waitForCount(_ count: Int) async {
+        for _ in 0..<50 {
+            if recordedDurations.count >= count { return }
+            await Task.yield()
+        }
+    }
 }
