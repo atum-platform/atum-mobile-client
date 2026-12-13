@@ -204,10 +204,9 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
             return
         }
         let epoch = generation
-        if !hasCompleteSnapshot {
-            isStale = false
-            lastError = nil
-            setState(.loading)
+        let scopeGate: NativeDispatchGate = { [weak self] in
+            guard let self else { return false }
+            return self.isCurrentScope(owner: expectedOwner, companyID: expectedCompanyID, epoch: epoch)
         }
 
         let task = Task { @MainActor [weak self] in
@@ -217,10 +216,11 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
                     self.refreshTask = nil
                 }
             }
+            guard scopeGate(), !Task.isCancelled else { return }
             do {
-                let response = try await currentAPI.companyPeopleRoles(companyID: expectedCompanyID)
-                guard self.isCurrentScope(owner: expectedOwner, companyID: expectedCompanyID, epoch: epoch),
-                      !Task.isCancelled else { return }
+                let response = try await currentAPI.companyPeopleRoles(companyID: expectedCompanyID,
+                                                                       isCurrent: scopeGate)
+                guard scopeGate(), !Task.isCancelled else { return }
                 guard response.companyId == expectedCompanyID else {
                     throw NativeDomainClientFailure.invalidResponse
                 }
@@ -228,9 +228,9 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
 
                 if self.hasRewoundMember(in: response) {
                     if !self.hasCompleteSnapshot {
-                        let retry = try await currentAPI.companyPeopleRoles(companyID: expectedCompanyID)
-                        guard self.isCurrentScope(owner: expectedOwner, companyID: expectedCompanyID, epoch: epoch),
-                              !Task.isCancelled else { return }
+                        let retry = try await currentAPI.companyPeopleRoles(companyID: expectedCompanyID,
+                                                                            isCurrent: scopeGate)
+                        guard scopeGate(), !Task.isCancelled else { return }
                         guard retry.companyId == expectedCompanyID else {
                             throw NativeDomainClientFailure.invalidResponse
                         }
@@ -249,12 +249,16 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
 
                 self.adoptSnapshot(response)
             } catch {
-                guard self.isCurrentScope(owner: expectedOwner, companyID: expectedCompanyID, epoch: epoch),
-                      !Task.isCancelled else { return }
+                guard scopeGate(), !Task.isCancelled else { return }
                 let failure = CompanyPeopleRolesFailure(error)
                 self.noteAnswer(from: error)
                 if failure == .notFound {
                     self.clearCache(nextState: .unavailable, error: nil)
+                } else if failure == .denied {
+                    // Definitive membership denial: clear previously authorized roster,
+                    // viewer role, and edit permission while retaining confirmation that
+                    // the service answered.
+                    self.clearSnapshot(nextState: .failed(.denied), error: .denied)
                 } else if self.hasCompleteSnapshot,
                           let existingViewer = self.viewer,
                           let existingDigest = self.snapshotDigest {
@@ -278,7 +282,14 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
                 }
             }
         }
+        // Register the task before invoking observers so a synchronous `setAPI`,
+        // `selectCompany`, or `bind` inside `onChange(.loading)` cancels and clears it.
         refreshTask = task
+        if !hasCompleteSnapshot {
+            isStale = false
+            lastError = nil
+            setState(.loading)
+        }
         await task.value
     }
 
@@ -317,12 +328,16 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
         }
 
         let epoch = generation
+        let scopeGate: NativeDispatchGate = { [weak self] in
+            guard let self else { return false }
+            return self.isCurrentScope(owner: expectedOwner, companyID: expectedCompanyID, epoch: epoch)
+        }
         do {
             let response = try await currentAPI.updateCompanyMemberDescription(companyID: expectedCompanyID,
                                                                                memberRef: validatedMemberRef,
-                                                                               request)
-            guard isCurrentScope(owner: expectedOwner, companyID: expectedCompanyID, epoch: epoch),
-                  !Task.isCancelled else {
+                                                                               request,
+                                                                               isCurrent: scopeGate)
+            guard scopeGate(), !Task.isCancelled else {
                 throw CompanyPeopleRolesFailure.cancelled
             }
             guard response.companyId == expectedCompanyID,
@@ -333,8 +348,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
             adoptMemberDescription(response.description, clearError: true)
             return response.description
         } catch {
-            guard isCurrentScope(owner: expectedOwner, companyID: expectedCompanyID, epoch: epoch),
-                  !Task.isCancelled else {
+            guard scopeGate(), !Task.isCancelled else {
                 throw CompanyPeopleRolesFailure.cancelled
             }
             let failure = CompanyPeopleRolesFailure(error)
@@ -349,7 +363,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
                 throw failure
             }
             noteAnswer(from: error)
-            if failure == .notFound, hasCompleteSnapshot {
+            if (failure == .notFound || failure == .denied), hasCompleteSnapshot {
                 isStale = true
             }
             lastError = failure
@@ -450,6 +464,10 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
 
     private func clearCache(nextState: State, error: CompanyPeopleRolesFailure?) {
         hasConfirmedAvailability = false
+        clearSnapshot(nextState: nextState, error: error)
+    }
+
+    private func clearSnapshot(nextState: State, error: CompanyPeopleRolesFailure?) {
         viewer = nil
         snapshotDigest = nil
         people = []

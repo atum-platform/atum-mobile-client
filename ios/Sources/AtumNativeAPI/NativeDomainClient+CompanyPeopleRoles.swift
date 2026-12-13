@@ -11,19 +11,40 @@ import Foundation
 // `x-atum-controller`, `x-atum-runtime-credential`, `x-atum-executor`).
 
 @MainActor public protocol CompanyPeopleRolesAPI {
-    func companyPeopleRoles(companyID: NativeID) async throws -> CompanyPeopleRolesResponse
+    func companyPeopleRoles(companyID: NativeID,
+                            isCurrent: @escaping NativeDispatchGate) async throws -> CompanyPeopleRolesResponse
     func updateCompanyMemberDescription(companyID: NativeID,
                                         memberRef: String,
-                                        _ request: CompanyMemberDescriptionPatchRequest) async throws
+                                        _ request: CompanyMemberDescriptionPatchRequest,
+                                        isCurrent: @escaping NativeDispatchGate) async throws
         -> CompanyMemberDescriptionPatchResponse
 }
 
+public extension CompanyPeopleRolesAPI {
+    func companyPeopleRoles(companyID: NativeID) async throws -> CompanyPeopleRolesResponse {
+        try await companyPeopleRoles(companyID: companyID, isCurrent: { true })
+    }
+
+    func updateCompanyMemberDescription(companyID: NativeID,
+                                        memberRef: String,
+                                        _ request: CompanyMemberDescriptionPatchRequest) async throws
+        -> CompanyMemberDescriptionPatchResponse {
+        try await updateCompanyMemberDescription(companyID: companyID,
+                                                 memberRef: memberRef,
+                                                 request,
+                                                 isCurrent: { true })
+    }
+}
+
 extension NativeDomainClient: CompanyPeopleRolesAPI {
-    public func companyPeopleRoles(companyID: NativeID) async throws -> CompanyPeopleRolesResponse {
+    public func companyPeopleRoles(companyID: NativeID,
+                                   isCurrent: @escaping NativeDispatchGate) async throws
+        -> CompanyPeopleRolesResponse {
         let result = try await companyPeopleRolesHTTP(companyID: companyID,
                                                       memberRef: nil,
                                                       method: "GET",
-                                                      body: nil)
+                                                      body: nil,
+                                                      isCurrent: isCurrent)
         let response = try decodeCompanyPeopleRolesAnswer(CompanyPeopleRolesResponse.self,
                                                           expectedMemberRef: nil,
                                                           result: result)
@@ -33,20 +54,25 @@ extension NativeDomainClient: CompanyPeopleRolesAPI {
         return response
     }
 
-    public func companyPeopleRoles(companyID rawCompanyID: String) async throws -> CompanyPeopleRolesResponse {
-        try await companyPeopleRoles(companyID: try validatedCompanyID(rawCompanyID))
+    public func companyPeopleRoles(companyID rawCompanyID: String,
+                                   isCurrent: @escaping NativeDispatchGate = { true }) async throws
+        -> CompanyPeopleRolesResponse {
+        try await companyPeopleRoles(companyID: try validatedCompanyID(rawCompanyID),
+                                     isCurrent: isCurrent)
     }
 
     public func updateCompanyMemberDescription(companyID: NativeID,
                                                memberRef: String,
-                                               _ request: CompanyMemberDescriptionPatchRequest) async throws
+                                               _ request: CompanyMemberDescriptionPatchRequest,
+                                               isCurrent: @escaping NativeDispatchGate) async throws
         -> CompanyMemberDescriptionPatchResponse {
         let validatedMemberRef = try validatedMemberRef(memberRef)
         let body = try encodeCompanyPeopleRolesBody(request)
         let result = try await companyPeopleRolesHTTP(companyID: companyID,
                                                       memberRef: validatedMemberRef,
                                                       method: "PATCH",
-                                                      body: body)
+                                                      body: body,
+                                                      isCurrent: isCurrent)
         let response = try decodeCompanyPeopleRolesAnswer(CompanyMemberDescriptionPatchResponse.self,
                                                           expectedMemberRef: validatedMemberRef,
                                                           result: result)
@@ -58,11 +84,13 @@ extension NativeDomainClient: CompanyPeopleRolesAPI {
 
     public func updateCompanyMemberDescription(companyID rawCompanyID: String,
                                                memberRef: String,
-                                               _ request: CompanyMemberDescriptionPatchRequest) async throws
+                                               _ request: CompanyMemberDescriptionPatchRequest,
+                                               isCurrent: @escaping NativeDispatchGate = { true }) async throws
         -> CompanyMemberDescriptionPatchResponse {
         try await updateCompanyMemberDescription(companyID: try validatedCompanyID(rawCompanyID),
                                                  memberRef: memberRef,
-                                                 request)
+                                                 request,
+                                                 isCurrent: isCurrent)
     }
 
     private func validatedCompanyID(_ raw: String) throws -> NativeID {

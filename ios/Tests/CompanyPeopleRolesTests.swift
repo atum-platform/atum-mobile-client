@@ -1166,6 +1166,186 @@ final class CompanyPeopleRolesTests: XCTestCase {
         XCTAssertFalse(store.viewerCanEditDescriptions)
     }
 
+    @MainActor
+    func testStorePatchScopeGateBlocksInitialAnd401RetryDispatchOnCompanySwitchAndSetAPI() async throws {
+        // 1. Company switch while initial bearer lookup suspends must block HTTP dispatch completely.
+        var initialAuthRequests = 0
+        var resumeInitialAuth: CheckedContinuation<String, any Error>?
+        var httpRequests = 0
+        let client1 = NativeDomainClient(
+            testAuthorization: { _ in
+                initialAuthRequests += 1
+                return try await withCheckedThrowingContinuation { resumeInitialAuth = $0 }
+            },
+            protocolClasses: [CompanyPeopleRolesURLProtocol.self]
+        )
+        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+            httpRequests += 1
+            return .init(
+                status: 200,
+                body: Self.samplePatchResponseJSON(
+                    companyID: Self.companyID,
+                    memberRef: Self.memberRefA,
+                    title: "Should Not Send",
+                    reportsTo: nil,
+                    revision: 1
+                )
+            )
+        }
+
+        let store = CompanyPeopleRolesStore()
+        store.bind(owner: "@alice:chat.example", api: client1)
+        store.selectCompany(Self.companyID)
+
+        let blockedInitialTask = Task { () -> Result<CompanyMemberDescription, any Error> in
+            do {
+                let description = try await store.updateDescription(
+                    memberRef: Self.memberRefA,
+                    expectedRevision: 0,
+                    title: .set("Should Not Send")
+                )
+                return .success(description)
+            } catch {
+                return .failure(error)
+            }
+        }
+        while resumeInitialAuth == nil { await Task.yield() }
+        XCTAssertEqual(initialAuthRequests, 1)
+
+        // Switch company while bearer lookup is suspended.
+        store.selectCompany(Self.otherCompanyID)
+        resumeInitialAuth?.resume(returning: "bearer-after-switch")
+
+        let initialOutcome = await blockedInitialTask.value
+        if case let .failure(error) = initialOutcome {
+            XCTAssertEqual(error as? CompanyPeopleRolesFailure, .cancelled)
+        } else {
+            XCTFail("Expected PATCH blocked on company switch to fail with .cancelled")
+        }
+        XCTAssertEqual(httpRequests, 0, "Retired PATCH must not dispatch an HTTP request after company switch")
+
+        // 2. setAPI while 401 refresh bearer lookup suspends must block retry PATCH dispatch.
+        var refreshContinuation: CheckedContinuation<String, any Error>?
+        var retryHTTPRequests = 0
+        let client2 = NativeDomainClient(
+            testAuthorization: { forceRefresh in
+                if !forceRefresh {
+                    return "stale-bearer"
+                }
+                return try await withCheckedThrowingContinuation { refreshContinuation = $0 }
+            },
+            protocolClasses: [CompanyPeopleRolesURLProtocol.self]
+        )
+        let replacementAPI = MockCompanyPeopleRolesAPI()
+        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+            retryHTTPRequests += 1
+            return .init(status: 401, body: Data(#"{"schemaVersion":1,"error":"unauthenticated"}"#.utf8))
+        }
+
+        store.selectCompany(Self.companyID)
+        store.setAPI(client2)
+
+        let blockedRetryTask = Task { () -> Result<CompanyMemberDescription, any Error> in
+            do {
+                let description = try await store.updateDescription(
+                    memberRef: Self.memberRefA,
+                    expectedRevision: 0,
+                    title: .set("Should Not Retry")
+                )
+                return .success(description)
+            } catch {
+                return .failure(error)
+            }
+        }
+        while refreshContinuation == nil { await Task.yield() }
+        XCTAssertEqual(retryHTTPRequests, 1)
+
+        // Replace API transport while 401 bearer refresh is suspended.
+        store.setAPI(replacementAPI)
+        refreshContinuation?.resume(returning: "refreshed-bearer")
+
+        let retryOutcome = await blockedRetryTask.value
+        if case let .failure(error) = retryOutcome {
+            XCTAssertEqual(error as? CompanyPeopleRolesFailure, .cancelled)
+        } else {
+            XCTFail("Expected PATCH retry blocked on setAPI to fail with .cancelled")
+        }
+        XCTAssertEqual(retryHTTPRequests, 1, "Retired 401 PATCH retry must not dispatch after setAPI")
+    }
+
+    @MainActor
+    func testStoreGet403DeniedClearsLoadedRosterAndEditPermissionWhileConfirmingAvailability() async throws {
+        let api = MockCompanyPeopleRolesAPI()
+        let store = CompanyPeopleRolesStore()
+        store.bind(owner: "@alice:chat.example", api: api)
+        store.selectCompany(Self.companyID)
+
+        let loaded = try Self.makeResponse(companyID: Self.companyID, viewerRole: .admin)
+        api.onRead = { _ in loaded }
+        await store.refresh()
+        XCTAssertTrue(store.hasCompleteSnapshot)
+        XCTAssertTrue(store.hasConfirmedAvailability)
+        XCTAssertTrue(store.viewerCanEditDescriptions)
+        XCTAssertEqual(store.people.count, 2)
+        XCTAssertNotNil(store.descriptionRevision(for: Self.memberRefA))
+
+        // Definitive GET 403 denied (viewer no longer has active membership):
+        // must wipe cached roster, viewer role, and edit permission while keeping availability confirmed.
+        api.onRead = { _ in throw CompanyPeopleRolesWireError.denied }
+        await store.refresh()
+        XCTAssertEqual(store.state, .failed(.denied))
+        XCTAssertEqual(store.lastError, .denied)
+        XCTAssertTrue(store.hasConfirmedAvailability)
+        XCTAssertFalse(store.hasCompleteSnapshot)
+        XCTAssertFalse(store.viewerCanEditDescriptions)
+        XCTAssertNil(store.viewer)
+        XCTAssertNil(store.snapshotDigest)
+        XCTAssertTrue(store.people.isEmpty)
+        XCTAssertNil(store.person(memberRef: Self.memberRefA))
+        XCTAssertNil(store.descriptionRevision(for: Self.memberRefA))
+        XCTAssertFalse(store.isStale)
+    }
+
+    @MainActor
+    func testStoreSynchronousSetAPIDuringLoadingOnChangeDoesNotDisableFutureRefresh() async throws {
+        let initialAPI = MockCompanyPeopleRolesAPI()
+        let replacementAPI = MockCompanyPeopleRolesAPI()
+        var initialReadCalls = 0
+        var replacementReadCalls = 0
+        initialAPI.onRead = { _ in
+            initialReadCalls += 1
+            return try Self.makeResponse(companyID: Self.companyID, viewerRole: .member)
+        }
+        replacementAPI.onRead = { _ in
+            replacementReadCalls += 1
+            return try Self.makeResponse(companyID: Self.companyID, viewerRole: .owner)
+        }
+
+        let store = CompanyPeopleRolesStore()
+        store.bind(owner: "@alice:chat.example", api: initialAPI)
+        store.selectCompany(Self.companyID)
+
+        var swappedOnce = false
+        store.onChange = { [weak store] state in
+            if state == .loading, !swappedOnce {
+                swappedOnce = true
+                store?.setAPI(replacementAPI)
+            }
+        }
+
+        await store.refresh()
+        XCTAssertTrue(swappedOnce)
+        XCTAssertEqual(initialReadCalls, 0, "Cancelled initial refresh task must not dispatch after synchronous setAPI")
+        XCTAssertEqual(store.state, .idle)
+
+        // Subsequent refresh must NOT join a stale completed task; it must read via replacementAPI.
+        await store.refresh()
+        XCTAssertEqual(replacementReadCalls, 1)
+        XCTAssertTrue(store.hasCompleteSnapshot)
+        XCTAssertTrue(store.viewerCanEditDescriptions)
+        XCTAssertEqual(store.people.count, 2)
+    }
+
     // MARK: - Helpers
 
     private static func makeResponse(
@@ -1350,15 +1530,19 @@ private final class MockCompanyPeopleRolesAPI: CompanyPeopleRolesAPI {
     var onRead: ((NativeID) async throws -> CompanyPeopleRolesResponse)?
     var onPatch: ((NativeID, String, CompanyMemberDescriptionPatchRequest) async throws -> CompanyMemberDescriptionPatchResponse)?
 
-    func companyPeopleRoles(companyID: NativeID) async throws -> CompanyPeopleRolesResponse {
+    func companyPeopleRoles(companyID: NativeID,
+                            isCurrent: @escaping NativeDispatchGate) async throws -> CompanyPeopleRolesResponse {
+        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
         guard let onRead else { throw CompanyPeopleRolesWireError.unavailable }
         return try await onRead(companyID)
     }
 
     func updateCompanyMemberDescription(companyID: NativeID,
                                         memberRef: String,
-                                        _ request: CompanyMemberDescriptionPatchRequest) async throws
+                                        _ request: CompanyMemberDescriptionPatchRequest,
+                                        isCurrent: @escaping NativeDispatchGate) async throws
         -> CompanyMemberDescriptionPatchResponse {
+        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
         guard let onPatch else { throw CompanyPeopleRolesWireError.unavailable }
         return try await onPatch(companyID, memberRef, request)
     }
