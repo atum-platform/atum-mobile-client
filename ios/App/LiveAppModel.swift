@@ -577,6 +577,14 @@ final class LiveAppModel {
         return store
     }()
 
+    /// Settings › Account › Public handle: per account, the ordered lane for
+    /// `current` reads and claims/renames, and the confirmed change kept on
+    /// disk until its answer is known. It outlives every editor.
+    @ObservationIgnored let handleChanges = AccountHandleChanges()
+    /// Settings' photo writes, one after another per account, so an earlier
+    /// upload can never land after (and undo) a later removal or upload.
+    @ObservationIgnored private let profilePhotoLane = AccountWriteLane()
+
     /// A UI task can request visible identities and repeat after the refresh interval.
     /// This never waits for the network or changes discovery/roster readiness.
     func requestHandles(for userIDs: [String]) { handleStore.requestHandles(for: userIDs) }
@@ -1219,6 +1227,11 @@ final class LiveAppModel {
                 signOutFailureToken &+= 1
                 return .failed
             }
+            // The account and its handle are gone: no handle change answer is
+            // owed any more. The file holds no secret, so a failed removal
+            // does not hold sign-out.
+            do { try handleChanges.forgetAccount(owner.account.userID) }
+            catch { Self.captureLog.error("Handle change cleanup after account deletion failed") }
         }
         do {
             try await current.runtime.beginRecoverySignOut(
@@ -3423,6 +3436,41 @@ final class LiveAppModel {
             }
         }
         return .retired
+    }
+
+    /// Settings › Account › Public handle: the signed-in person's own
+    /// directory calls (no `assistantId`; the bearer names the person). Each
+    /// call is bound to this account and this domain client: after sign-out,
+    /// an account switch or a replaced session it refuses (`cancelled`)
+    /// before sending, and a claim or rename stops at dispatch. Reads and
+    /// changes run in order on `handleChanges`, whichever editor asked, so an
+    /// older answer never lands over a newer one; answers update the
+    /// verified-handle cache, so the header, the account menu and Settings
+    /// show the new handle at once. A replayed change publishes a fresh
+    /// `current`, never its historical answer.
+    func accountHandleActions() -> AccountHandleActions? {
+        guard let liveClient = domainClient, let owner = context?.runtime.ticket.session.userID else { return nil }
+        let isCurrent: NativeDispatchGate = { [weak self] in
+            guard let self else { return false }
+            return self.domainClient === liveClient && self.context?.runtime.ticket.session.userID == owner
+        }
+        let bound: @MainActor () throws -> NativeDomainClient = {
+            guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+            return liveClient
+        }
+        let directory = AccountHandleDirectory(
+            current: { try await bound().aliasCurrent() },
+            claim: { try await bound().aliasClaim($0, isCurrent: isCurrent) },
+            rename: { try await bound().aliasRename($0, isCurrent: isCurrent) },
+            isCurrent: isCurrent,
+            adopt: { [weak self] handle in self?.handleStore.adoptOwnHandle(handle, for: owner) },
+            changeStarted: { [weak self] in self?.handleStore.ownChangeStarted(for: owner) },
+            changeEnded: { [weak self] in self?.handleStore.ownChangeEnded(for: owner) })
+        return AccountHandleActions(
+            accountID: owner,
+            changes: handleChanges,
+            directory: directory,
+            check: { try await bound().aliasCheck(handle: $0) })
     }
 
     /// The card's bot handle editor (AS-5): the directory calls for this
@@ -8806,9 +8854,25 @@ final class LiveAppModel {
         return .saved
     }
 
-    /// Settings' inline photo change (nil removes the photo).
+    /// Settings' inline photo change (nil removes the photo). Writes for an
+    /// account run one after another on `profilePhotoLane`, across editors and
+    /// reopened sheets: a slow upload finishes before a later removal starts,
+    /// so the removal (or the later photo) is what the profile keeps. A write
+    /// queued for an account that is no longer signed in here is dropped.
     func saveProfilePhoto(_ photo: AccountProfilePhoto?) async -> AccountProfileSaveResult {
         guard let current = context, case let .signedIn(before) = stage else { return .failed }
+        let result = try? await profilePhotoLane.run(before.matrixUserID) { [weak self] in
+            guard let self else { return AccountProfileSaveResult.failed }
+            return await self.writeProfilePhoto(photo, current: current, before: before)
+        }
+        return result ?? .failed
+    }
+
+    private func writeProfilePhoto(_ photo: AccountProfilePhoto?, current: Context,
+                                   before: LiveAccountSummary) async -> AccountProfileSaveResult {
+        guard context?.runtime === current.runtime, !signOutInProgress,
+              context?.installation == current.installation,
+              case let .signedIn(queued) = stage, queued.matrixUserID == before.matrixUserID else { return .failed }
         let avatarURL: String?
         do {
             avatarURL = try await current.runtime.setOwnAvatar(mimeType: photo?.mimeType ?? "",

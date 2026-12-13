@@ -32,10 +32,6 @@
     "ios/App/Chat/Views/AgentDeskPage.swift": {
       "spacing": 8
     },
-    "ios/App/Chat/Views/AppPanelPages.swift": {
-      "padding": 2,
-      "spacing": 3
-    },
     "ios/App/Chat/Views/AssistantCard.swift": {
       "padding": 4,
       "spacing": 1

@@ -1,4 +1,5 @@
 import AtumChat
+import AtumNativeAPI
 import Foundation
 import Synchronization
 
@@ -239,6 +240,57 @@ struct AccountActions {
     /// the email request (`DeleteAccountRequestSheet`), which the native
     /// sheet also falls back to while the server has deletion switched off.
     var accountDeletion: AccountDeletionActions? = nil
+    /// Settings › Account › Public handle: the person's own directory calls
+    /// (`spec/public-handles/v1`). Nil keeps the read-only handle row.
+    var publicHandle: AccountHandleActions? = nil
+}
+
+/// The signed-in person's own public handle (Settings › Account). Every call
+/// is bound to `accountID` and the domain client it was made with; a newer
+/// account or session refuses (`cancelled`) rather than acting as the old
+/// one. None of these name an assistant, owner or target: the platform
+/// takes the person from the bearer. The handle is an alias over the
+/// permanent Matrix ID, never the sign-in name or the display name.
+///
+/// Reads and changes run in order on the model's `AccountHandleChanges`
+/// lane, which outlives the editor: a confirmed change is kept on disk
+/// before it is sent, until its answer is known, and is resent (same UUID
+/// and body) only by `retry`.
+struct AccountHandleActions {
+    let accountID: String
+    let changes: AccountHandleChanges
+    let directory: AccountHandleDirectory
+    /// `GET aliases/check?handle=`, advisory and budgeted (30 in ten
+    /// minutes, 200 a day): asked once typing pauses, never per keystroke.
+    let check: @MainActor (NativeHandle) async throws -> AgentAliasCheck
+
+    /// Reads this account's kept change (once; never writes). False when it
+    /// cannot be read: Save then stays off.
+    @discardableResult
+    @MainActor func restore() -> Bool { changes.restore(accountID) }
+
+    /// The confirmed change still waiting for its answer, if any.
+    @MainActor var pending: AccountHandleChange? { changes.pending[accountID] }
+    /// A change for this account is on the wire now.
+    @MainActor var sending: Bool { changes.sending.contains(accountID) }
+    /// The kept change could not be read or cleared.
+    @MainActor var ledgerUnavailable: Bool { changes.unreadable.contains(accountID) }
+
+    /// `GET aliases/current`, strict: a handle, or nil for none. A failure
+    /// is never "no handle".
+    @MainActor func current() async throws -> NativeHandle? { try await changes.read(accountID, directory) }
+
+    /// `POST aliases/claim {handle, requestId}` (a first handle, no 30-day
+    /// wait) or `POST aliases/rename {from, handle, requestId}` (once per
+    /// rolling 30 days; the old handle is held for this person for 30
+    /// days). Answers the handle the account holds afterwards.
+    @MainActor func change(_ change: AccountHandleChange) async throws -> NativeHandle? {
+        try await changes.send(change, account: accountID, directory)
+    }
+
+    /// Resends the kept change exactly as it was. Only the person's Retry
+    /// calls this; nothing resends by itself.
+    @MainActor func retry() async throws -> NativeHandle? { try await changes.resend(accountID, directory) }
 }
 
 /// REL-B2: the Settings switch's value and its write (local, cannot fail).
