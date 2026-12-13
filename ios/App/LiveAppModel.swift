@@ -9178,6 +9178,9 @@ final class LiveAppModel {
             storeCommerce.reset()
             domainClient = nil
             domainRecoveryState = state
+            if state == .reauthenticationRequired {
+                drive.requireReauthentication()
+            }
             if combined {
                 // A resource refusal can be retried with a successor. A
                 // refused MAS refresh leaves a definitive spending journal.
@@ -9462,7 +9465,10 @@ final class LiveAppModel {
             }
         }
         guard let domainClient else {
-            return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
+            let state: DriveAccessState = domainRecoveryState == .reauthenticationRequired
+                ? .reauthenticationRequired
+                : .serviceUnavailable
+            return LiveDriveAccess(cache: session.cache, state: state)
         }
         if session.domainClient !== domainClient {
             session.client = nil

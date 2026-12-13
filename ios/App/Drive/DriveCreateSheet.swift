@@ -56,6 +56,21 @@ enum DriveCreateAsset {
     static let scan = "ph.scan"
 }
 
+/// Immutable presentation tokens for `.fileImporter` and `.photosPicker`
+/// (Sol R3 P1 #1): each presentation owns its own UUID and captured
+/// `DriveCreateDestination` inside an `.id(presentation.id)` host, so a late
+/// callback from picker A can never read picker B's state or adopt picker B's
+/// folder/session.
+struct DriveFileImporterPresentation: Identifiable {
+    let id = UUID()
+    let destination: DriveCreateDestination
+}
+
+struct DrivePhotoPickerPresentation: Identifiable {
+    let id = UUID()
+    let destination: DriveCreateDestination
+}
+
 /// Structured background work carried by `DriveCreateFlow` and executed by
 /// SwiftUI `.task(id:)` on `DriveCreatePresentations`, so tearing down Drive
 /// or clearing the request cancels the work cleanly (Sol R2 P1 #1 & #5).
@@ -90,16 +105,13 @@ struct DrivePendingScan: Identifiable {
 final class DriveCreateFlow {
     /// Immutable destination bound to the currently presented New sheet.
     var newSheetDestination: DriveCreateDestination?
-    /// Immutable destination bound to the currently presented file importer.
-    var fileImporterDestination: DriveCreateDestination?
-    /// Immutable destination bound to the currently presented photo picker.
-    var photoPickerDestination: DriveCreateDestination?
+    /// Immutable presentation token for the active file importer (Sol R3 P1 #1).
+    var fileImporterPresentation: DriveFileImporterPresentation?
+    /// Immutable presentation token for the active photo picker (Sol R3 P1 #1).
+    var photoPickerPresentation: DrivePhotoPickerPresentation?
     /// Immutable destination bound to the currently presented document scanner.
     var scannerDestination: DriveCreateDestination?
     var showsNewSheet = false
-    var showsFileImporter = false
-    var showsPhotoPicker = false
-    var photoSelection = [PhotosPickerItem]()
     var showsScanner = false
     var showsCameraDenied = false
     var showsUploads = false
@@ -152,13 +164,10 @@ final class DriveCreateFlow {
         pendingScan = nil
         handoff = nil
         newSheetDestination = nil
-        fileImporterDestination = nil
-        photoPickerDestination = nil
+        fileImporterPresentation = nil
+        photoPickerPresentation = nil
         scannerDestination = nil
-        photoSelection = []
         showsNewSheet = false
-        showsFileImporter = false
-        showsPhotoPicker = false
         showsScanner = false
         showsCameraDenied = false
     }
@@ -168,12 +177,9 @@ final class DriveCreateFlow {
         pendingCameraCheck = nil
         pendingPhotoImport = nil
         pendingScan = nil
-        fileImporterDestination = nil
-        photoPickerDestination = nil
+        fileImporterPresentation = nil
+        photoPickerPresentation = nil
         scannerDestination = nil
-        photoSelection = []
-        showsFileImporter = false
-        showsPhotoPicker = false
         showsScanner = false
     }
 
@@ -194,11 +200,9 @@ final class DriveCreateFlow {
               model.canPerform(.upload) else { return }
         switch next {
         case .uploadFiles:
-            fileImporterDestination = destination
-            showsFileImporter = true
+            fileImporterPresentation = DriveFileImporterPresentation(destination: destination)
         case .photos:
-            photoPickerDestination = destination
-            showsPhotoPicker = true
+            photoPickerPresentation = DrivePhotoPickerPresentation(destination: destination)
         case .scan:
             pendingCameraCheck = DrivePendingCameraCheck(destination: destination)
         }
@@ -233,22 +237,26 @@ final class DriveCreateFlow {
 
     /// Upload files: each chosen file is read under its security scope and
     /// staged by the model before the scope closes, strictly into the
-    /// immutable destination captured for this importer presentation.
-    func importFiles(_ result: Result<[URL], any Error>, model: DriveFeatureModel, copy: DriveCopy) {
-        let destination = fileImporterDestination
-        fileImporterDestination = nil
+    /// immutable `presentation` token bound when this importer opened
+    /// (Sol R3 P1 #1). A late callback from a superseded presentation is dropped.
+    func importFiles(_ result: Result<[URL], any Error>,
+                     for presentation: DriveFileImporterPresentation,
+                     model: DriveFeatureModel,
+                     copy: DriveCopy) {
+        guard fileImporterPresentation?.id == presentation.id else { return }
+        fileImporterPresentation = nil
+        let destination = presentation.destination
         let urls: [URL]
         switch result {
         case let .success(picked):
             urls = picked
         case let .failure(error):
             if (error as? CocoaError)?.code == .userCancelled { return }
-            if let destination, model.isCurrent(destination.session) {
+            if model.isCurrent(destination.session) {
                 failureMessage = copy.writeFailure(.fileUnreadable, isUpload: true)
             }
             return
         }
-        guard let destination else { return }
         var firstFailure: DriveWriteFailure?
         for url in urls {
             // Checked before every file: a switch mid-batch stages nothing more.
@@ -265,15 +273,16 @@ final class DriveCreateFlow {
         report(firstFailure, copy: copy)
     }
 
-    /// Captures the photo picker's immutable destination and selected items
-    /// into a structured `.task(id:)` request.
-    func startPhotoImport(model: DriveFeatureModel) {
-        let items = photoSelection
-        guard !items.isEmpty else { return }
-        photoSelection = []
-        let destination = photoPickerDestination
-        photoPickerDestination = nil
-        guard let destination, canQueue(into: destination, model: model) else { return }
+    /// Captures the photo picker's immutable `presentation` token and selected
+    /// items into a structured `.task(id:)` request (Sol R3 P1 #1). A late
+    /// selection from a superseded picker is ignored.
+    func startPhotoImport(items: [PhotosPickerItem],
+                          for presentation: DrivePhotoPickerPresentation,
+                          model: DriveFeatureModel) {
+        guard !items.isEmpty, photoPickerPresentation?.id == presentation.id else { return }
+        photoPickerPresentation = nil
+        let destination = presentation.destination
+        guard canQueue(into: destination, model: model) else { return }
         pendingPhotoImport = DrivePendingPhotoImport(items: items, destination: destination)
     }
 
@@ -453,20 +462,14 @@ struct DriveCreatePresentations: ViewModifier {
                         .atumDesign(design)
                 }
             }
-            .fileImporter(isPresented: $flow.showsFileImporter, allowedContentTypes: [.item],
-                          allowsMultipleSelection: true) { result in
-                flow.importFiles(result, model: model, copy: copy)
-            }
-            .photosPicker(isPresented: $flow.showsPhotoPicker, selection: $flow.photoSelection,
-                          maxSelectionCount: nil, selectionBehavior: .ordered,
-                          matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-            .onChange(of: flow.photoSelection) { _, items in
-                guard !items.isEmpty else { return }
-                flow.startPhotoImport(model: model)
-            }
-            .onChange(of: flow.showsPhotoPicker) { _, shown in
-                if !shown, flow.photoSelection.isEmpty {
-                    flow.photoPickerDestination = nil
+            .background {
+                if let presentation = flow.fileImporterPresentation {
+                    DriveFileImporterHost(presentation: presentation, flow: flow, model: model, copy: copy)
+                        .id(presentation.id)
+                }
+                if let presentation = flow.photoPickerPresentation {
+                    DrivePhotoPickerHost(presentation: presentation, flow: flow, model: model)
+                        .id(presentation.id)
                 }
             }
             .atumFullScreenCover(isPresented: $flow.showsScanner, onDismiss: { flow.scannerDestination = nil }) {
@@ -515,6 +518,65 @@ struct DriveCreatePresentations: ViewModifier {
                 Button(copy.dismiss, role: .cancel) { flow.failureMessage = nil }
             } message: { message in
                 Text(message)
+            }
+    }
+}
+
+// MARK: - Isolated picker hosts (Sol R3 P1 #1)
+
+/// Owns one `.fileImporter` presentation keyed by `presentation.id`, binding
+/// its completion closure immutably to `presentation` so a late callback from
+/// an earlier picker can never adopt a newer picker's destination or session.
+private struct DriveFileImporterHost: View {
+    let presentation: DriveFileImporterPresentation
+    @Bindable var flow: DriveCreateFlow
+    @Bindable var model: DriveFeatureModel
+    let copy: DriveCopy
+
+    @State private var presented = false
+    @State private var didDeliver = false
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onAppear { presented = true }
+            .fileImporter(isPresented: $presented, allowedContentTypes: [.item],
+                          allowsMultipleSelection: true) { result in
+                guard !didDeliver else { return }
+                didDeliver = true
+                flow.importFiles(result, for: presentation, model: model, copy: copy)
+            }
+    }
+}
+
+/// Owns one `.photosPicker` presentation keyed by `presentation.id`, keeping
+/// both the picker selection and the captured `presentation` token private to
+/// this presentation instance.
+private struct DrivePhotoPickerHost: View {
+    let presentation: DrivePhotoPickerPresentation
+    @Bindable var flow: DriveCreateFlow
+    @Bindable var model: DriveFeatureModel
+
+    @State private var presented = false
+    @State private var selection = [PhotosPickerItem]()
+    @State private var didDeliver = false
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onAppear { presented = true }
+            .photosPicker(isPresented: $presented, selection: $selection,
+                          maxSelectionCount: nil, selectionBehavior: .ordered,
+                          matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+            .onChange(of: selection) { _, items in
+                guard !items.isEmpty, !didDeliver else { return }
+                didDeliver = true
+                selection = []
+                flow.startPhotoImport(items: items, for: presentation, model: model)
             }
     }
 }

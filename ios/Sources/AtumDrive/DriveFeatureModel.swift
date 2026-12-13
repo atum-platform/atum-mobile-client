@@ -366,6 +366,22 @@ public final class DriveFeatureModel {
         await refreshWriteCapability(token: token)
     }
 
+    /// Sol R3 P1 #3: the account/domain grant behind Drive suffered a terminal
+    /// rejection (`domainRecoveryState == .reauthenticationRequired`). Drop the
+    /// retired client, fail writes closed, and keep Drive in
+    /// `.reauthenticationRequired` so **Sign in again** stays available even
+    /// when a listing's own error maps to `.serviceUnavailable`.
+    public func requireReauthentication() {
+        guard accountID != nil else { return }
+        retryTasks.values.forEach { $0.cancel() }
+        retryTasks = [:]
+        client = nil
+        capabilityRequestSerial &+= 1
+        writeCapability = .disabled
+        connection = .reauthenticationRequired
+        setRootCondition(.needsConnection)
+    }
+
     /// "Sign in again" for Drive: `renew` repairs the account grant (the
     /// app's domain re-authentication) and returns `true` only when renewal
     /// actually succeeded for this same account/installation. Only then does
@@ -1370,6 +1386,15 @@ public final class DriveFeatureModel {
     }
 
     private func publishFailure(_ error: any Error, parentID: String, driveID: String?) {
+        // Sol R3 P1 #3: if the account-grant rejection observer already moved
+        // Drive to `.reauthenticationRequired` and cleared `client`, do not
+        // downgrade back to `.serviceUnavailable` when the listing unwinds.
+        if connection == .reauthenticationRequired, client == nil {
+            var value = directories[parentID] ?? .init()
+            value.condition = value.items.isEmpty ? .needsConnection : .stale
+            directories[parentID] = value
+            return
+        }
         var value = directories[parentID] ?? .init()
         switch error as? DriveFailure {
         case .reauthenticationRequired:
