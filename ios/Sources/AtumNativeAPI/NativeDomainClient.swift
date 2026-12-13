@@ -606,6 +606,47 @@ public struct AgentsRead: Sendable {
         return snapshot
     }
 
+    /// Ends the Atum connection to the person's account in the app
+    /// (`POST /apps/{slug}/disconnect`, account-settings plan slice 1). The
+    /// body is exactly `{}`: the platform derives the owner from the admitted
+    /// client and refuses any field. The answer is the committed link state;
+    /// a thrown error after the dispatch gate passed means the outcome is
+    /// unknown, never that nothing changed.
+    public func disconnectApp(slug: String, dispatchGate: NativeDispatchGate? = nil) async throws
+        -> AppDisconnectAnswer {
+        try await request(AppDisconnectAnswer.self, url: try appURL(slug, suffix: "disconnect"),
+                          method: "POST", body: Self.disconnectBody,
+                          acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+    }
+
+    /// Withdraws the chat permission (`DELETE /apps/{slug}/bot/consent`,
+    /// admitted for iOS since mobile-native-api v1.3). The platform reads a
+    /// zero-byte body; the transport needs a non-nil body for any non-GET, so
+    /// it is an empty `Data()`. The answer is the status after the revoke;
+    /// the caller classifies it (still accepted is not a confirmation).
+    public func revokeAppBotConsent(slug: String, dispatchGate: NativeDispatchGate? = nil) async throws
+        -> AppBotSetupStatus {
+        try await request(AppBotSetupStatus.self, url: try appURL(slug, suffix: "bot/consent"),
+                          method: "DELETE", body: Data(),
+                          acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+    }
+
+    static let disconnectBody = Data("{}".utf8)
+
+    /// The client-side method rule for the app account routes: Disconnect is
+    /// only a `POST` of exactly `{}`; the consent route is only a `POST` with a
+    /// body (agree) or a zero-byte `DELETE` (withdraw); the connection is only
+    /// read. Anything else is refused before it is sent.
+    static func admitsAppManageMethod(suffix: String?, method: String, body: Data?) -> Bool {
+        switch suffix {
+        case "disconnect": return method == "POST" && body == disconnectBody
+        case "bot/consent": return (method == "POST" && body?.isEmpty == false)
+            || (method == "DELETE" && body?.isEmpty == true)
+        case "connection": return method == "GET" && body == nil
+        default: return true
+        }
+    }
+
     public func beginAppConnection(slug: String,
                                    value: AppLinkConnectRequest,
                                    dispatchGate: NativeDispatchGate? = nil) async throws -> AppLinkConnectResponse {
@@ -2474,6 +2515,7 @@ public struct AgentsRead: Sendable {
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
               appPathSuffix(url.path) != "bot/chips" || (method == "GET" && body == nil),
               appPathSuffix(url.path) != "bot/chips/dismiss" || method == "POST",
+              Self.admitsAppManageMethod(suffix: appPathSuffix(url.path), method: method, body: body),
               maximumRequestBodyBytes >= 0, (body?.count ?? 0) <= maximumRequestBodyBytes,
               (0...4_500_000).contains(maximumResponseBodyBytes),
               (method == "GET") == (body == nil),
@@ -2646,7 +2688,7 @@ public struct AgentsRead: Sendable {
         let tail = suffix.map { "/" + $0 } ?? ""
         guard [nil, "bot", "bot/consent", "bot/intake", "bot/intake/setup", "bot/intake/authority", "bot/intake/complete",
                "bot/start", "bot/chips", "bot/chips/dismiss", "connection", "connect",
-               "connect/confirm", "launch", "manifest"].contains(suffix),
+               "connect/confirm", "disconnect", "launch", "manifest"].contains(suffix),
               let url = URL(string: Self.appsURL.absoluteString + "/" + slug + tail) else {
             throw NativeDomainClientFailure.invalidRequest
         }
@@ -2837,7 +2879,7 @@ public struct AgentsRead: Sendable {
         guard let suffix = appPathSuffix(path) else { return false }
         return ["", "bot", "bot/consent", "bot/intake", "bot/intake/setup", "bot/intake/authority", "bot/intake/complete",
                 "bot/start", "bot/chips", "bot/chips/dismiss", "connection", "connect",
-                "connect/confirm", "launch", "manifest"].contains(suffix)
+                "connect/confirm", "disconnect", "launch", "manifest"].contains(suffix)
     }
 
     /// The path after `/apps/{slug}/` for a well-formed app slug; nil for any

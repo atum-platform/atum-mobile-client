@@ -238,6 +238,9 @@ struct ChatInfoActions {
     var companyChannel: CompanyChannelActions?
     /// An app chat's declared pages (AS-11, `AppPanelPagesSection`); nil hides them.
     var appPanel: AppPanelActions?
+    /// An app chat's standard Account and Settings sections (account-settings
+    /// plan slice 1, `AppManageSections`); nil hides them.
+    var appManage: AppManagePort?
     /// The agent's own page in its 1:1 chat (W4-E3, desktop #51); nil hides it.
     var agentDesk: AgentDeskActions?
     /// HC-7: Rename a person or group chat (desktop conversation menu).
@@ -655,6 +658,9 @@ struct ChatInfoHome: View {
                                      open: open, backToChat: close)
                     .panelEmbeddedRow(bleed: kit.space(.s4))
             }
+        }
+        if case .app = info.kind {
+            AppManageSections(design: design, rowBackground: rowBackground)
         }
         Section {
             actionTiles
