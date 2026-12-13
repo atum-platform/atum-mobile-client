@@ -30,20 +30,25 @@ in when the PR is assembled.
 - **Unknown is unknown.** A timeout or 5xx maps to `errorNetworkUnknown` with
   "Refresh status". It never says the change did not apply. Refresh replays
   the retained toggle with its original request id when one exists.
-- **The switch only asks.** Flipping the toggle opens the turn-on or turn-off
-  confirmation. The turn-off sheet opens with the D6 warning that new messages
-  may be saved as soon as turning off begins.
+- **The switch only asks.** The switch reads ON only under the badge rule.
+  Applying, resuming and refused states offer a refresh once the PUT finishes.
+  A confirmation captures the account, canonical room, direction and generation.
+  A change invalidates the open sheet. The PUT uses that captured generation.
+  The turn-off sheet leads with the D6 warning that new messages may be saved
+  as soon as turning off begins. A later state change hides stale confirmation text.
 - **Disclosures.** The "How pausing memory works" sheet carries all seven §12
   disclosures. Between them, the turn-on and turn-off sheets carry all seven,
   and each links to "How this works". Tests enforce the lock's §7.2 coverage
   table.
 - **Held sends (§9.2).** Each hold reason maps to one dialog. The draft stays
   in the composer, and every dialog ends with Cancel. "Send with memory on"
-  appears only where the lock's body offers it: no longer paused, turning back
-  on, capability lost, or not available here. It is never offered for an
-  unknown status or a newer paused generation. "Send with memory paused"
-  (`confirmSendPaused(generation:)`) runs the fresh check again against the
-  newer generation. It never sends without that check.
+  appears only for no longer paused, capability lost, or not available here.
+  Resuming ends protection immediately but the server boundary is unsettled
+  (§5.1), so the held draft offers Retry check and Cancel. Unknown and newer
+  paused generations never offer an ordinary send. The card and alert share
+  one `ChatMemoryHeldSend` per decision. It checks for stale options, consumes
+  one tap and calls the C2a fresh GET gate for Retry check or Send with memory
+  paused. The latter uses the generation just confirmed.
 - **Room identity.** `ChatMemoryRoomController.isBound` requires the store to
   serve the same account and a canonical room id. When the room is not bound,
   the controller displays unknown and makes no reads or changes.
@@ -56,7 +61,13 @@ in when the PR is assembled.
   `ChatMemoryComposerStatusBanner` from
   `ChatMemoryPresentation.composerNotice(controller.input)` while a toggle is
   in flight. Show `.checkingStatus` while `authorizeProtectedSend` runs. Route
-  any `.hold` through `ChatMemoryPresentation.hold(.init(reason, turningOn:))`.
+  a `.hold` through `ChatMemoryHeldSend(store:key:intendedGeneration:reason:)`
+  using the original draft's key and intended generation. Retain that instance
+  across redraws. Pass it to the banner or bind it to `chatMemorySendHold`.
+  Match the callback key and draft before dispatch. Only `.checked(.allow)`
+  releases a protected message. Keep `.checked(.hold)` in the composer and
+  present the new decision. Only `.sendWithMemoryOn` requests an ordinary send.
+  Menu actions open a confirmation from `store.confirmation(for:excluded:)`.
 - `LiveAppModel`: own one `ChatMemoryStore` per signed-in account, and call
   `beginAccountScope` / `clearAccountScope` on account changes.
 - `project.pbxproj`: add the four `ios/App/ChatMemory/*.swift` files to the
@@ -65,6 +76,17 @@ in when the PR is assembled.
   personal assistant rooms.
 
 ## Verification
+
+The C2b review compared every localized value with the copy lock, including NFC,
+positional placeholders and prohibited terms. Regression tests exercise stale
+room, account and generation confirmations, duplicate taps, rechecking a newer
+pause, a resuming response, regressive reads and invalidated ordinary sends.
+All 58 chat memory tests passed under complete concurrency checking, as did
+the Swift 6 simulator SDK view type-check, parsing, design lint, public guard,
+23 scroll-edge and app-review tests, and whitespace checks. The app screen
+and actual message dispatch remain assembly work.
+
+### Original builder checks
 
 - `swift test --package-path ios -Xswiftc -strict-concurrency=complete --filter ChatMemory`:
   54 tests passed. These are 27 `ChatMemoryPresentationTests`, 5

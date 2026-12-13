@@ -1,4 +1,5 @@
 import AtumChat
+import AtumNativeAPI
 import SwiftUI
 
 // REQ-AGENT-INCOGNITO-01 C2b: the chat header pill and the line above the
@@ -51,20 +52,23 @@ struct ChatMemoryHeaderBadge: View {
 /// decides with the §9.2 actions.
 struct ChatMemoryComposerStatusBanner: View {
     let design: LiveDesign
-    let presentation: ChatMemoryPresentation.HoldPresentation
-    /// Called with the owner's explicit choice for a held message.
-    let act: @MainActor (ChatMemoryPresentation.HoldAction) -> Void
+    private let heldSend: ChatMemoryHeldSend?
+    private let notice: ChatMemoryPresentation.ComposerNotice?
+    private let act: ChatMemoryHoldHandler
 
-    init(design: LiveDesign, presentation: ChatMemoryPresentation.HoldPresentation,
-         act: @escaping @MainActor (ChatMemoryPresentation.HoldAction) -> Void) {
+    init(design: LiveDesign, heldSend: ChatMemoryHeldSend, act: @escaping ChatMemoryHoldHandler) {
         self.design = design
-        self.presentation = presentation
+        self.heldSend = heldSend
+        self.notice = nil
         self.act = act
     }
 
     /// A waiting line with no decision to make.
     init(design: LiveDesign, notice: ChatMemoryPresentation.ComposerNotice) {
-        self.init(design: design, presentation: .composer(notice), act: { _ in })
+        self.design = design
+        self.heldSend = nil
+        self.notice = notice
+        self.act = { _, _ in }
     }
 
     @Environment(\.colorScheme) private var scheme
@@ -73,11 +77,15 @@ struct ChatMemoryComposerStatusBanner: View {
 
     var body: some View {
         Group {
-            switch presentation {
-            case let .composer(notice):
+            if let notice {
                 noticeLine(notice)
-            case let .dialog(dialog):
-                ChatMemorySendHoldCard(design: design, dialog: dialog, act: act)
+            } else if let heldSend {
+                switch heldSend.presentation {
+                case let .composer(notice):
+                    noticeLine(notice)
+                case let .dialog(dialog):
+                    ChatMemorySendHoldCard(design: design, dialog: dialog, heldSend: heldSend, act: act)
+                }
             }
         }
         .padding(.horizontal, kit.space(.s3))

@@ -4,7 +4,7 @@ import Foundation
 // REQ-AGENT-INCOGNITO-01 C2b: maps the C2a core (`ChatMemoryRoom`,
 // `ChatMemoryStore`, toggle outcomes, send holds) onto the pure
 // `ChatMemoryPresentation` mirror types in AtumChat. One-to-one and lossless
-// for everything the UI shows; no state, no copy.
+// for everything the UI shows. The store owns all room state and authority.
 
 public extension ChatMemoryPresentation.Snapshot {
     init(_ room: ChatMemoryRoom) {
@@ -134,6 +134,22 @@ public extension ChatMemoryPresentation.HoldReason {
 
 @available(macOS 14.0, *)
 public extension ChatMemoryStore {
+    /// Capture what the owner saw before opening a sheet. SwiftUI may reuse
+    /// its presentation state across a change of account or conversation.
+    func confirmation(for key: ChatMemoryRoomKey, excluded: Bool) -> ChatMemoryConfirmation? {
+        guard activeAccountID == key.accountID,
+              let room = roomSnapshot(for: key.roomID), room.roomId == key.roomID else { return nil }
+        let toggle = presentationStatus(for: key.roomID).toggle
+        guard toggle.isEnabled, toggle.isOn != excluded else { return nil }
+        return ChatMemoryConfirmation(key: key, generation: room.generation, excluded: excluded)
+    }
+
+    func confirm(_ change: ChatMemoryConfirmation, for key: ChatMemoryRoomKey) async -> ChatMemoryToggleOutcome {
+        guard confirmation(for: key, excluded: change.excluded) == change else { return .failed(.cancelled) }
+        return await setMemoryExcluded(roomID: key.roomID, excluded: change.excluded,
+                                       expectedGeneration: change.generation)
+    }
+
     /// The display input for `roomID` under the active account. Display only;
     /// never send authority.
     func presentationInput(for roomID: String) -> ChatMemoryPresentation.Input {
@@ -154,5 +170,86 @@ public extension ChatMemoryStore {
     /// The header pill: the presentation rule and the store's rule must agree.
     func presentsProtectedBadge(for roomID: String) -> Bool {
         showsProtectedBadge(for: roomID) && ChatMemoryPresentation.showsProtectedBadge(presentationInput(for: roomID))
+    }
+}
+
+public struct ChatMemoryConfirmation: Identifiable, Hashable, Sendable {
+    public let key: ChatMemoryRoomKey
+    public let generation: Int64
+    public let excluded: Bool
+    public var id: Self { self }
+    public var sheet: ChatMemoryPresentation.Sheet {
+        excluded ? ChatMemoryPresentation.turnOnSheet : ChatMemoryPresentation.turnOffSheet
+    }
+}
+
+/// A single decision for the original held draft, shared by the card and alert.
+/// The composer receives a checked result, never a raw "send paused" tap.
+@available(macOS 14.0, *)
+@MainActor
+public final class ChatMemoryHeldSend {
+    public enum Resolution: Equatable, Sendable {
+        case checked(ChatMemorySendAuthorityDecision)
+        case sendWithMemoryOn, pauseAgain, signInAgain, cancel
+    }
+
+    private let store: ChatMemoryStore
+    public let key: ChatMemoryRoomKey
+    private let intendedGeneration: Int64
+    private let reason: ChatMemorySendHoldReason
+    private var consumed = false
+
+    public init(store: ChatMemoryStore, key: ChatMemoryRoomKey, intendedGeneration: Int64,
+                reason: ChatMemorySendHoldReason) {
+        self.store = store
+        self.key = key
+        self.intendedGeneration = intendedGeneration
+        self.reason = reason
+    }
+
+    public var presentation: ChatMemoryPresentation.HoldPresentation {
+        guard store.activeAccountID == key.accountID else { return ChatMemoryPresentation.hold(.accountChanged) }
+        guard ChatMemoryContract.isCanonicalRoomID(key.roomID) else { return ChatMemoryPresentation.hold(.invalidRoomID) }
+        if let toggle = store.inFlightToggle(for: key.roomID) {
+            return ChatMemoryPresentation.hold(.toggleInFlight(turningOn: toggle.excluded))
+        }
+        // A later observation may invalidate a dialog while it is visible.
+        // It can only remove choices, never authorize a protected release.
+        let state = store.displayState(for: key.roomID)
+        switch reason {
+        case let .generationChanged(expected, actual):
+            // A regressive GET also yields generationChanged. The newer
+            // known room may already be resuming or have lost enforcement.
+            guard expected == intendedGeneration, actual > expected,
+                  store.displayedProtectedGeneration(for: key.roomID) == actual else {
+                return ChatMemoryPresentation.hold(.unknown)
+            }
+        case .included where state != .off, .capabilityLost where state != .refused(.enforcementUnavailable),
+             .toggleInFlight:
+            return ChatMemoryPresentation.hold(.unknown)
+        case let .ineligible(reason) where state != .ineligible(reason):
+            return ChatMemoryPresentation.hold(.unknown)
+        default: break
+        }
+        return ChatMemoryPresentation.hold(.init(reason, turningOn: nil))
+    }
+
+    public func resolve(_ action: ChatMemoryPresentation.HoldAction) async -> Resolution? {
+        guard !consumed else { return nil }
+        consumed = true
+        guard store.activeAccountID == key.accountID else { return .checked(.hold(.accountChanged)) }
+        guard case let .dialog(dialog) = presentation, dialog.actions.contains(action) else {
+            return .checked(.hold(.unknown))
+        }
+        let generation: Int64
+        switch action {
+        case let .confirmSendPaused(current): generation = current
+        case .retryCheck: generation = intendedGeneration
+        case .sendWithMemoryOn: return .sendWithMemoryOn
+        case .pauseAgain: return .pauseAgain
+        case .signInAgain: return .signInAgain
+        case .cancel: return .cancel
+        }
+        return .checked(await store.authorizeProtectedSend(roomID: key.roomID, intendedGeneration: generation))
     }
 }

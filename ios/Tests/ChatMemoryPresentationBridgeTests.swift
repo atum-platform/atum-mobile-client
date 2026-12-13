@@ -103,6 +103,112 @@ final class ChatMemoryPresentationBridgeTests: XCTestCase {
         XCTAssertEqual(P.HoldReason(.toggleInFlight, turningOn: true), .toggleInFlight(turningOn: true))
     }
 
+    func testConfirmationCannotMoveToAnotherRoomAccountOrGeneration() async throws {
+        let client = BridgeMockClient()
+        let store = ChatMemoryStore(client: client)
+        let key = ChatMemoryRoomKey(accountID: "owner", roomID: Self.roomID)
+        store.beginAccountScope(key.accountID)
+        client.fetch = try room()
+        await store.refreshRoom(roomID: key.roomID)
+        let change = try XCTUnwrap(store.confirmation(for: key, excluded: false))
+        let otherRoom = ChatMemoryRoomKey(accountID: key.accountID, roomID: "!other:chat.atumplatform.com")
+        let wrongRoom = await store.confirm(change, for: otherRoom)
+        XCTAssertEqual(wrongRoom, .failed(.cancelled))
+        client.fetch = try room(generation: 6)
+        await store.refreshRoom(roomID: key.roomID)
+        let stale = await store.confirm(change, for: key)
+        XCTAssertEqual(stale, .failed(.cancelled))
+        let current = try XCTUnwrap(store.confirmation(for: key, excluded: false))
+        store.beginAccountScope("other")
+        await store.refreshRoom(roomID: key.roomID)
+        let wrongAccount = await store.confirm(current, for: .init(accountID: "other", roomID: key.roomID))
+        XCTAssertEqual(wrongAccount, .failed(.cancelled))
+        XCTAssertEqual(client.setCount, 0)
+    }
+
+    func testConfirmOnceFromSettledStateOnly() async throws {
+        let client = BridgeMockClient()
+        let store = ChatMemoryStore(client: client)
+        let key = ChatMemoryRoomKey(accountID: "owner", roomID: Self.roomID)
+        store.beginAccountScope(key.accountID)
+        client.fetch = try room(state: .included)
+        await store.refreshRoom(roomID: key.roomID)
+        let change = try XCTUnwrap(store.confirmation(for: key, excluded: true))
+        let applying = try room(generation: 4, enforcement: .applying)
+        client.set = { request in
+            XCTAssertEqual(request.expectedGeneration, 3)
+            XCTAssertEqual(request.roomId, key.roomID)
+            XCTAssertTrue(request.excluded)
+            return applying
+        }
+        let first = await store.confirm(change, for: key)
+        XCTAssertEqual(first, .applied(room: applying))
+        let duplicate = await store.confirm(change, for: key)
+        XCTAssertEqual(duplicate, .failed(.cancelled))
+        XCTAssertEqual(client.setCount, 1)
+        XCTAssertFalse(store.presentationStatus(for: key.roomID).toggle.isOn)
+        XCTAssertNil(store.confirmation(for: key, excluded: false))
+        client.fetch = try room(enforced: false, generation: 4)
+        await store.refreshRoom(roomID: key.roomID)
+        XCTAssertFalse(store.presentationStatus(for: key.roomID).toggle.isOn)
+        XCTAssertNil(store.confirmation(for: key, excluded: false))
+    }
+
+    func testConfirmPausedChecksNewGenerationOnceAndHoldsIfResuming() async throws {
+        let client = BridgeMockClient()
+        let store = ChatMemoryStore(client: client)
+        let key = ChatMemoryRoomKey(accountID: "owner", roomID: Self.roomID)
+        store.beginAccountScope(key.accountID)
+        let paused = try room(generation: 4)
+        client.fetch = paused
+        let decision = await store.authorizeProtectedSend(roomID: key.roomID, intendedGeneration: 1)
+        guard case let .hold(reason) = decision else { return XCTFail("Expected changed generation") }
+        let held = ChatMemoryHeldSend(store: store, key: key, intendedGeneration: 1, reason: reason)
+        guard case let .dialog(dialog) = held.presentation else { return XCTFail("Expected confirmation") }
+        XCTAssertEqual(dialog.actions, [.confirmSendPaused(generation: 4), .cancel])
+        let result = await held.resolve(dialog.actions[0])
+        XCTAssertEqual(result, .checked(.allow(room: paused)))
+        let duplicate = await held.resolve(dialog.actions[0])
+        XCTAssertNil(duplicate)
+        XCTAssertEqual(client.fetchCount, 2)
+
+        let next = ChatMemoryHeldSend(store: store, key: key, intendedGeneration: 1, reason: reason)
+        client.fetch = try room(state: .resuming, generation: 5)
+        let resuming = await next.resolve(.confirmSendPaused(generation: 4))
+        XCTAssertEqual(resuming, .checked(.hold(.resuming)))
+        XCTAssertEqual(client.fetchCount, 3)
+        XCTAssertFalse(store.presentsProtectedBadge(for: key.roomID))
+        client.fetch = paused
+        let regressive = await store.authorizeProtectedSend(roomID: key.roomID, intendedGeneration: 4)
+        guard case let .hold(stale) = regressive else { return XCTFail("Expected hold") }
+        let invalid = ChatMemoryHeldSend(store: store, key: key, intendedGeneration: 4, reason: stale)
+        XCTAssertEqual(invalid.presentation, P.hold(.unknown))
+    }
+
+    func testStaleOrdinarySendChoiceCannotBypassUnknownOrNewPause() async throws {
+        let client = BridgeMockClient()
+        let store = ChatMemoryStore(client: client)
+        let key = ChatMemoryRoomKey(accountID: "owner", roomID: Self.roomID)
+        store.beginAccountScope(key.accountID)
+        client.fetch = try room(state: .included)
+        await store.refreshRoom(roomID: key.roomID)
+        let held = ChatMemoryHeldSend(store: store, key: key, intendedGeneration: 1, reason: .included)
+        XCTAssertEqual(held.presentation, P.hold(.included))
+        client.fetch = nil
+        await store.refreshRoom(roomID: key.roomID)
+        XCTAssertEqual(held.presentation, P.hold(.unknown))
+        client.fetch = try room(generation: 4)
+        await store.refreshRoom(roomID: key.roomID)
+        let stale = await held.resolve(.sendWithMemoryOn)
+        XCTAssertEqual(stale, .checked(.hold(.unknown)))
+        let paused = ChatMemoryHeldSend(store: store, key: key, intendedGeneration: 1,
+                                        reason: .generationChanged(expected: 1, actual: 4))
+        store.beginAccountScope("other")
+        let result = await paused.resolve(.confirmSendPaused(generation: 4))
+        XCTAssertEqual(result, .checked(.hold(.accountChanged)))
+        XCTAssertEqual(client.fetchCount, 3)
+    }
+
     func testLiveStoreBadgeAgreesAndDropsAtPhaseOneOfTurningOff() async throws {
         let client = BridgeMockClient()
         let store = ChatMemoryStore(client: client)
@@ -159,6 +265,8 @@ private actor AsyncGate {
 
 @MainActor
 private final class BridgeMockClient: ChatMemoryClientProtocol {
+    var fetchCount = 0
+    var setCount = 0
     var fetch: ChatMemoryRoom?
     var set: (@MainActor (ChatMemorySetRequest) async throws -> ChatMemoryRoom)?
 
@@ -167,12 +275,14 @@ private final class BridgeMockClient: ChatMemoryClientProtocol {
     }
 
     func fetchRoom(roomID: String, isCurrent: @escaping NativeDispatchGate) async throws -> ChatMemoryRoom {
+        fetchCount += 1
         guard isCurrent(), let fetch else { throw ChatMemoryFailure.unknown }
         return fetch
     }
 
     func setRoomMemory(_ request: ChatMemorySetRequest,
                        isCurrent: @escaping NativeDispatchGate) async throws -> ChatMemoryRoom {
+        setCount += 1
         guard isCurrent(), let set else { throw ChatMemoryFailure.unknown }
         return try await set(request)
     }

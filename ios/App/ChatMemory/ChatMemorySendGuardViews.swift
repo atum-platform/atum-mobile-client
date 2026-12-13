@@ -1,4 +1,5 @@
 import AtumChat
+import AtumNativeAPI
 import SwiftUI
 
 // REQ-AGENT-INCOGNITO-01 C2b, plan §9.2: a protected send is released only
@@ -10,16 +11,28 @@ import SwiftUI
 // - `confirmSendPaused(generation:)` re-runs the fresh check against the
 //   newer paused generation; it never sends on its own.
 // - `sendWithMemoryOn` is offered only where the lock's copy says the owner
-//   may send with memory on (no longer paused, turning back on, capability
+//   may send with memory on (no longer paused, capability
 //   lost, not available here). Never for an unknown status.
 // - `retryCheck` runs the fresh read again; `pauseAgain` opens the turn-on
 //   confirmation; `cancel` leaves the draft where it is.
+
+typealias ChatMemoryHoldHandler = @MainActor (ChatMemoryRoomKey, ChatMemoryHeldSend.Resolution) -> Void
+
+private extension ChatMemoryHeldSend {
+    func choose(_ action: ChatMemoryPresentation.HoldAction, act: @escaping ChatMemoryHoldHandler) {
+        Task {
+            guard let result = await resolve(action) else { return }
+            act(key, result)
+        }
+    }
+}
 
 /// The inline card above the composer for a held protected send.
 struct ChatMemorySendHoldCard: View {
     let design: LiveDesign
     let dialog: ChatMemoryPresentation.HoldDialog
-    let act: @MainActor (ChatMemoryPresentation.HoldAction) -> Void
+    let heldSend: ChatMemoryHeldSend
+    let act: ChatMemoryHoldHandler
 
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -65,7 +78,7 @@ struct ChatMemorySendHoldCard: View {
 
     @ViewBuilder private var actionButtons: some View {
         ForEach(dialog.actions, id: \.self) { action in
-            Button(ChatMemoryText.text(design, action.label)) { act(action) }
+            Button(ChatMemoryText.text(design, action.label)) { heldSend.choose(action, act: act) }
                 .buttonStyle(AtumCompactButtonStyle(atum: atum, scheme: scheme))
                 .accessibilityIdentifier(ChatMemorySendHoldDialog.identifier(action))
         }
@@ -76,17 +89,22 @@ struct ChatMemorySendHoldCard: View {
 /// not miss (for example one that was queued behind "Pause memory").
 struct ChatMemorySendHoldDialog: ViewModifier {
     let design: LiveDesign
-    @Binding var dialog: ChatMemoryPresentation.HoldDialog?
-    let act: @MainActor (ChatMemoryPresentation.HoldAction) -> Void
+    @Binding var heldSend: ChatMemoryHeldSend?
+    let act: ChatMemoryHoldHandler
+
+    private var dialog: ChatMemoryPresentation.HoldDialog? {
+        guard case let .dialog(value) = heldSend?.presentation else { return nil }
+        return value
+    }
 
     func body(content: Content) -> some View {
+        let original = heldSend
         content.alert(dialog.map { ChatMemoryText.text(design, $0.title) } ?? "",
-                      isPresented: Binding(get: { dialog != nil }, set: { if !$0 { dialog = nil } }),
+                      isPresented: Binding(get: { dialog != nil }, set: { if !$0 { heldSend = nil } }),
                       presenting: dialog) { held in
             ForEach(held.actions, id: \.self) { action in
                 Button(ChatMemoryText.text(design, action.label), role: action == .cancel ? .cancel : nil) {
-                    dialog = nil
-                    act(action)
+                    original?.choose(action, act: act)
                 }
                 .accessibilityIdentifier(Self.identifier(action))
             }
@@ -114,8 +132,8 @@ struct ChatMemorySendHoldDialog: ViewModifier {
 
 extension View {
     /// Presents a held protected send's decision as an alert.
-    func chatMemorySendHold(design: LiveDesign, dialog: Binding<ChatMemoryPresentation.HoldDialog?>,
-                            act: @escaping @MainActor (ChatMemoryPresentation.HoldAction) -> Void) -> some View {
-        modifier(ChatMemorySendHoldDialog(design: design, dialog: dialog, act: act))
+    func chatMemorySendHold(design: LiveDesign, heldSend: Binding<ChatMemoryHeldSend?>,
+                            act: @escaping ChatMemoryHoldHandler) -> some View {
+        modifier(ChatMemorySendHoldDialog(design: design, heldSend: heldSend, act: act))
     }
 }

@@ -222,16 +222,17 @@ final class ChatMemoryPresentationTests: XCTestCase {
         let expected: [(P.DisplayState, String, P.Key, P.Key, P.Key, Bool, Bool)] = [
             (.unknown, "unknown", .badgeStatusUnknown, .stateUnknownTitle, .stateUnknownSubtitle, false, false),
             (.off, "off", .stateOffTitle, .stateOffTitle, .stateOffSubtitle, false, true),
-            (.turningOn, "turning_on", .badgeTurningOn, .stateTurningOnTitle, .stateTurningOnSubtitle, true, false),
+            (.turningOn, "turning_on", .badgeTurningOn, .stateTurningOnTitle, .stateTurningOnSubtitle, false, false),
             (.on, "on", .badgeActive, .stateOnTitle, .stateOnSubtitle, true, true),
             (.turningOff, "turning_off", .badgeTurningOff, .stateTurningOffTitle, .stateTurningOffSubtitle, false, false),
-            (.refused, "refused", .badgeNotEnforced, .stateRefusedTitle, .stateRefusedSubtitle, true, true),
+            (.refused, "refused", .badgeNotEnforced, .stateRefusedTitle, .stateRefusedSubtitle, false, false),
             (.ineligible(.companyRoom), "ineligible", .stateIneligibleTitle, .stateIneligibleTitle,
              .stateIneligibleSubtitle, false, false),
         ]
         XCTAssertEqual(Set(expected.map { $0.1 }).count, 7)
         for (state, token, chip, title, subtitle, isOn, enabled) in expected {
-            let status = P.status(P.Input(displayState: state, snapshot: nil))
+            let input = P.Input(displayState: state, snapshot: state == .on ? snapshot() : nil)
+            let status = P.status(input)
             XCTAssertEqual(state.wireToken, token)
             XCTAssertEqual(status.chip, chip, token)
             XCTAssertEqual(status.title, title, token)
@@ -240,7 +241,7 @@ final class ChatMemoryPresentationTests: XCTestCase {
             XCTAssertEqual(status.toggle.isEnabled, enabled, token)
             XCTAssertEqual(status.toggle.accessibilityHint,
                            isOn ? .toggleAccessibilityHintOn : .toggleAccessibilityHintOff, token)
-            XCTAssertEqual(status, P.status(P.Input(displayState: state, snapshot: nil)), "deterministic")
+            XCTAssertEqual(status, P.status(input), "deterministic")
         }
     }
 
@@ -250,6 +251,9 @@ final class ChatMemoryPresentationTests: XCTestCase {
             XCTAssertNotEqual(status.chip, .badgeActive, "\(state)")
             XCTAssertNotEqual(status.title, .stateOnTitle, "\(state)")
             XCTAssertNotEqual(status.toggle.subtitle, .detailsToggleSubtitleOn, "\(state)")
+            XCTAssertFalse(status.toggle.isOn, "\(state)")
+            XCTAssertFalse(status.toggle.isEnabled, "\(state)")
+            XCTAssertTrue(status.actions.contains(.refreshStatus), "\(state)")
             XCTAssertFalse(status.showsProtectedBadge, "\(state)")
         }
         XCTAssertEqual(P.status(P.Input(displayState: .on, snapshot: snapshot())).toggle.subtitle,
@@ -272,6 +276,10 @@ final class ChatMemoryPresentationTests: XCTestCase {
     func testComposerHoldDisablesTheToggleAndOffersRefreshWhenNeeded() {
         let held = P.status(P.Input(displayState: .on, snapshot: snapshot(), inFlightTurningOn: false))
         XCTAssertFalse(held.toggle.isEnabled)
+        XCTAssertFalse(held.toggle.isOn)
+        XCTAssertEqual(held.title, .stateTurningOffTitle)
+        XCTAssertEqual(P.status(P.Input(displayState: .on, snapshot: snapshot(enforced: false))).title,
+                       .stateUnknownTitle)
         XCTAssertEqual(P.status(P.Input(displayState: .unknown, snapshot: nil)).actions, [.refreshStatus, .learnMore])
         XCTAssertEqual(P.status(P.Input(displayState: .refused, snapshot: nil)).actions, [.refreshStatus, .learnMore])
         XCTAssertEqual(P.status(P.Input(displayState: .on, snapshot: snapshot())).actions, [.learnMore])
@@ -428,7 +436,7 @@ final class ChatMemoryPresentationTests: XCTestCase {
              [.confirmSendPaused(generation: 9), .cancel]),
             (.included, .sendHeldNoLongerPausedTitle, .sendHeldNoLongerPausedBody, nil,
              [.pauseAgain, .sendWithMemoryOn, .cancel]),
-            (.resuming, .sendHeldResumingTitle, .sendHeldResumingBody, nil, [.retryCheck, .sendWithMemoryOn, .cancel]),
+            (.resuming, .sendHeldResumingTitle, .sendHeldResumingBody, nil, [.retryCheck, .cancel]),
             (.capabilityLost, .sendHeldCapabilityLostTitle, .sendHeldCapabilityLostBody, nil,
              [.retryCheck, .sendWithMemoryOn, .cancel]),
             (.ineligible(.roomTombstoned), .sendHeldIneligibleTitle, .sendHeldIneligibleBody, .ineligibleRoomTombstoned,
@@ -458,7 +466,7 @@ final class ChatMemoryPresentationTests: XCTestCase {
 
     func testNoHoldEverOffersToSendUnprotectedWhenStatusIsUnknownOrPausedAgain() {
         for reason: P.HoldReason in [.unknown, .unavailable, .unauthorized, .notOwnerRoom, .accountChanged,
-                                     .invalidRoomID, .invalidIntendedGeneration, .applying,
+                                     .invalidRoomID, .invalidIntendedGeneration, .applying, .resuming,
                                      .generationChanged(current: 3)] {
             guard case let .dialog(held) = P.hold(reason) else { return XCTFail("\(reason)") }
             XCTAssertFalse(held.actions.contains(where: \.sendsWithMemoryOn), "\(reason)")

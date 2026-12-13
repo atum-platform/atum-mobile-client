@@ -12,23 +12,6 @@ import SwiftUI
 // that account; nothing moves by display name, alias or successor. Every
 // presentation goes through `.atumSheet` (HDR2 seam).
 
-/// Which confirmation is up.
-enum ChatMemoryConfirmation: String, Identifiable, Sendable {
-    case turnOn
-    case turnOff
-
-    var id: String { rawValue }
-
-    var sheet: ChatMemoryPresentation.Sheet {
-        switch self {
-        case .turnOn: ChatMemoryPresentation.turnOnSheet
-        case .turnOff: ChatMemoryPresentation.turnOffSheet
-        }
-    }
-
-    var excluded: Bool { self == .turnOn }
-}
-
 /// The owner's controls for one chat's memory, shared by the status sheet
 /// and (once wired) the chat details screen.
 @MainActor
@@ -37,6 +20,7 @@ final class ChatMemoryRoomController {
     let store: ChatMemoryStore
     let accountID: String
     let roomID: String
+    var key: ChatMemoryRoomKey { ChatMemoryRoomKey(accountID: accountID, roomID: roomID) }
     private(set) var feedback: ChatMemoryPresentation.Feedback?
     private(set) var isWorking = false
 
@@ -87,7 +71,8 @@ final class ChatMemoryRoomController {
         guard isBound, !isWorking else { return }
         isWorking = true
         defer { isWorking = false }
-        let outcome = await store.setMemoryExcluded(roomID: roomID, excluded: confirmation.excluded)
+        clearFeedback()
+        let outcome = await store.confirm(confirmation, for: key)
         report(outcome)
     }
 
@@ -159,13 +144,15 @@ struct ChatMemoryDetailsSection: View {
             if let line = status.knowledgeBase {
                 knowledgeBaseRow(line)
             }
-            if let feedback = controller.feedback {
+            if let feedback = controller.feedback, controller.isBound,
+               !feedback.isConfirmation || feedback == ChatMemoryPresentation.feedback(.applied(status.displayState)) {
                 feedbackRow(feedback)
             }
             actionRow(status)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: controller.roomID) { await controller.refresh() }
+        .task(id: controller.key) { await controller.refresh() }
+        .onChange(of: controller.key) { confirming = nil }
         .atumSheet(item: $confirming) { confirmation in
             ChatMemoryConfirmSheet(design: design, confirmation: confirmation, controller: controller)
         }
@@ -213,7 +200,7 @@ struct ChatMemoryDetailsSection: View {
         Toggle(isOn: Binding(get: { status.toggle.isOn }, set: { wantsPaused in
             guard status.toggle.isEnabled, wantsPaused != status.toggle.isOn else { return }
             controller.clearFeedback()
-            confirming = wantsPaused ? .turnOn : .turnOff
+            confirming = controller.store.confirmation(for: controller.key, excluded: wantsPaused)
         })) {
             VStack(alignment: .leading, spacing: kit.space(.s1)) {
                 Text(ChatMemoryText.text(design, status.toggle.title))
@@ -306,6 +293,7 @@ struct ChatMemoryConfirmSheet: View {
     let controller: ChatMemoryRoomController
 
     @State private var showsInfo = false
+    @State private var submitted = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -313,11 +301,15 @@ struct ChatMemoryConfirmSheet: View {
 
     var body: some View {
         let sheet = confirmation.sheet
+        let direction = confirmation.excluded ? "turnOn" : "turnOff"
+        let current = controller.store.confirmation(for: controller.key, excluded: confirmation.excluded)
         ScrollView {
             VStack(alignment: .leading, spacing: kit.space(.s4)) {
                 ChatMemorySheetText(design: design, sheet: sheet)
                 if let confirm = sheet.confirm {
                     Button {
+                        guard !submitted else { return }
+                        submitted = true
                         Task {
                             await controller.confirm(confirmation)
                             dismiss()
@@ -327,13 +319,13 @@ struct ChatMemoryConfirmSheet: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(AtumPrimaryButtonStyle(atum: atum, scheme: scheme))
-                    .disabled(controller.isWorking || !controller.isBound)
-                    .accessibilityIdentifier("chat.memory.confirm.\(confirmation.rawValue)")
+                    .disabled(submitted || controller.isWorking || current != confirmation)
+                    .accessibilityIdentifier("chat.memory.confirm.\(direction)")
                 }
                 Button(ChatMemoryText.text(design, sheet.cancel)) { dismiss() }
                     .buttonStyle(AtumQuietButtonStyle(atum: atum, scheme: scheme))
                     .frame(maxWidth: .infinity)
-                    .disabled(controller.isWorking)
+                    .disabled(submitted || controller.isWorking)
                     .accessibilityIdentifier("chat.memory.confirm.cancel")
                 if let learn = sheet.learnMore {
                     Button {
@@ -349,13 +341,16 @@ struct ChatMemoryConfirmSheet: View {
             .padding(kit.space(.s6))
         }
         .scrollBounceBehavior(.basedOnSize)
-        .interactiveDismissDisabled(controller.isWorking)
+        .interactiveDismissDisabled(submitted || controller.isWorking)
+        .onChange(of: current, initial: true) { _, value in
+            if !submitted && value != confirmation { dismiss() }
+        }
         .atumSheet(isPresented: $showsInfo) {
             ChatMemoryInfoSheet(design: design)
         }
         .presentationDetents([.large])
         .presentationBackground(atum.color(.ground, scheme: scheme))
-        .accessibilityIdentifier("chat.memory.confirm-sheet.\(confirmation.rawValue)")
+        .accessibilityIdentifier("chat.memory.confirm-sheet.\(direction)")
     }
 }
 

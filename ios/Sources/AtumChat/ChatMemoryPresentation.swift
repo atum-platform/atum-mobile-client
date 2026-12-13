@@ -160,7 +160,7 @@ public enum ChatMemoryPresentation {
     }
 
     public struct Toggle: Equatable, Sendable {
-        /// The switch reads "Pause memory for this chat": on = paused or pausing.
+        /// A switch shown as on would announce a confirmed pause to VoiceOver.
         public let isOn: Bool
         public let isEnabled: Bool
         public let title: Key
@@ -186,17 +186,22 @@ public enum ChatMemoryPresentation {
     }
 
     public static func status(_ input: Input) -> Status {
-        let state = input.displayState
+        let state: DisplayState
+        if let turningOn = input.inFlightTurningOn {
+            state = turningOn ? .turningOn : .turningOff
+        } else {
+            state = input.displayState == .on && !showsProtectedBadge(input) ? .unknown : input.displayState
+        }
         let resumedAtMs: Int64? = state == .off ? input.snapshot?.resumedAtMs : nil
         let toggle = Toggle(
-            isOn: toggleIsOn(state),
-            isEnabled: toggleIsEnabled(state) && !input.isComposerHeld,
+            isOn: state == .on,
+            isEnabled: (state == .on || state == .off) && !input.hasPendingReplay,
             title: .detailsToggleTitle,
             subtitle: state == .on ? .detailsToggleSubtitleOn : (state == .off ? .detailsToggleSubtitleOff : nil),
             accessibilityLabel: .toggleAccessibilityLabel,
-            accessibilityHint: toggleIsOn(state) ? .toggleAccessibilityHintOn : .toggleAccessibilityHintOff)
+            accessibilityHint: state == .on ? .toggleAccessibilityHintOn : .toggleAccessibilityHintOff)
         var actions: [StatusAction] = []
-        if needsRefresh(state) || input.hasPendingReplay { actions.append(.refreshStatus) }
+        if !input.isComposerHeld && (needsRefresh(state) || input.hasPendingReplay) { actions.append(.refreshStatus) }
         actions.append(.learnMore)
         return Status(displayState: state,
                       showsProtectedBadge: showsProtectedBadge(input),
@@ -246,28 +251,10 @@ public enum ChatMemoryPresentation {
         }
     }
 
-    /// The switch is on while the room is excluded on the server, whether
-    /// confirmed, pausing, or not enforced. It never claims more than that:
-    /// the title and chip say which.
-    static func toggleIsOn(_ state: DisplayState) -> Bool {
-        switch state {
-        case .on, .turningOn, .refused: true
-        case .unknown, .off, .turningOff, .ineligible: false
-        }
-    }
-
-    /// The owner may start a change only from a settled, known state.
-    static func toggleIsEnabled(_ state: DisplayState) -> Bool {
-        switch state {
-        case .off, .on, .refused: true
-        case .unknown, .turningOn, .turningOff, .ineligible: false
-        }
-    }
-
     static func needsRefresh(_ state: DisplayState) -> Bool {
         switch state {
-        case .unknown, .refused: true
-        case .off, .on, .turningOn, .turningOff, .ineligible: false
+        case .unknown, .refused, .turningOn, .turningOff: true
+        case .off, .on, .ineligible: false
         }
     }
 
@@ -571,7 +558,8 @@ public enum ChatMemoryPresentation {
             return dialog(.sendHeldNoLongerPausedTitle, .sendHeldNoLongerPausedBody,
                           [.pauseAgain, .sendWithMemoryOn])
         case .resuming:
-            return dialog(.sendHeldResumingTitle, .sendHeldResumingBody, [.retryCheck, .sendWithMemoryOn])
+            // The boundary is unsettled. Keep the protected draft held (§5.1).
+            return dialog(.sendHeldResumingTitle, .sendHeldResumingBody, [.retryCheck])
         case .capabilityLost:
             return dialog(.sendHeldCapabilityLostTitle, .sendHeldCapabilityLostBody, [.retryCheck, .sendWithMemoryOn])
         case let .ineligible(reasonCode):
