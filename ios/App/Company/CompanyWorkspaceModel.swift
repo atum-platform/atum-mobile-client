@@ -178,6 +178,10 @@ final class CompanyWorkspaceModel {
     /// names them (its refresh is asynchronous). Dropped once the list no
     /// longer lists them, and with the account.
     private(set) var departedCompanies = Set<String>()
+
+    func clearDepartedCompany(_ companyID: String) {
+        departedCompanies.remove(companyID)
+    }
     private(set) var actionFailureToken: UInt64 = 0
     private(set) var roomDirectory = CompanyRoomDirectory()
     private(set) var classificationComplete = false
@@ -987,7 +991,7 @@ final class CompanyWorkspaceModel {
                 companyID: invitation.companyId, requestID: request,
                 invitationID: invitation.id)
             guard self.client() === client else { return nil }
-            departedCompanies.remove(invitation.companyId.rawValue)
+            clearDepartedCompany(invitation.companyId.rawValue)
             snapshotsByCompany[invitation.companyId.rawValue] = snapshot
             await refresh()
             selectCompany(invitation.companyId.rawValue)

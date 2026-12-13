@@ -181,7 +181,7 @@ extension CompanyWorkspaceModel {
             return CompanyInviteJoin.redeemFailed(error, preview: preview, now: Int64(Date().timeIntervalSince1970))
         }
         guard epoch == inviteEpoch else { return .failure(.unavailable, preview: preview) }
-        if case let .complete(_, _, companyID) = state { departedCompanies.remove(companyID) }
+        if case let .complete(_, _, companyID) = state { clearDepartedCompany(companyID) }
         await refresh()
         if case let .complete(_, _, companyID) = state { selectCompany(companyID) }
         return state
