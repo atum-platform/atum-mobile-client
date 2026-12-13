@@ -122,6 +122,23 @@ final class AppPanelPagesTests: XCTestCase {
         XCTAssertTrue(AppPanelPagesPolicy.pages(noLaunch, app: try app()).allSatisfy { !$0.opens })
     }
 
+    func testPrivateBotReaderUsesSignedPanelWithoutSpecialistLink() throws {
+        let reader = route("reports-reader", "Reports", placements: #"["menu","composer"]"#)
+        let panel = try workspace(routes: [reader, route("top-up", "Shop"), route("about", "About", session: "none")],
+                                  launch: #"{"profile":"atum.app-launch/2","path":"/atum/launch/panel"}"#)
+        let bot = try app(link: "never_linked", transport: "bot_api")
+        let pages = AppPanelPagesPolicy.pages(panel, app: bot)
+        XCTAssertEqual(pages.filter(\.opens).map(\.id), ["reports-reader"])
+        XCTAssertTrue(AppPanelPagesPolicy.opensChatRoute("reports-reader", workspace: panel, app: bot))
+        XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("reports", workspace: panel, app: bot))
+        XCTAssertFalse(AppPanelPagesPolicy.canRequestLaunch(app: bot, workspace: try workspace(routes: [reader])))
+        XCTAssertFalse(AppPanelPagesPolicy.canRequestLaunch(app: bot, workspace: nil))
+        for blocked in [try app(link: "never_linked"), try app(link: "unlinked", transport: "bot_api"),
+                        try app(consent: "required", transport: "bot_api"), try app(state: "paused", transport: "bot_api")] {
+            XCTAssertFalse(AppPanelPagesPolicy.opensChatRoute("reports-reader", workspace: panel, app: blocked))
+        }
+    }
+
     /// REQ-APP-PAGE-UNIFIED-LAUNCH-01: a chat route (composer `+`, chip, Bot
     /// API route button, notice) opens in the panel's browser sheet behind the
     /// composer route's gate; every gate fails closed.

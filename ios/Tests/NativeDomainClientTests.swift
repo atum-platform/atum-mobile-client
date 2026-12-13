@@ -2548,6 +2548,14 @@ import AtumChat
         XCTAssertEqual(Set(bodies[2].keys), ["initiation_id", "return_code", "confirmation", "consent_provenance"])
         XCTAssertNil(bodies[2]["accepted_via"])
         XCTAssertEqual(Set(bodies[3].keys), ["app_version_id", "route_id"])
+        let launch = NativeDomainProtocol.state.requests[3]
+        XCTAssertEqual(launch.httpMethod, "POST")
+        XCTAssertEqual(launch.value(forHTTPHeaderField: "Atum-App-Route-Review"), "ios-non-commerce/1")
+        XCTAssertEqual(launch.value(forHTTPHeaderField: "Atum-App-Launch-Profile"), "atum.app-launch/2")
+        for request in NativeDomainProtocol.state.requests.prefix(3) {
+            XCTAssertNil(request.value(forHTTPHeaderField: "Atum-App-Launch-Profile"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Atum-App-Route-Review"), "\(request.url?.path ?? "")")
+        }
     }
 
     // MARK: App workspace manifest (AS-11: the side panel's pages)
@@ -2574,7 +2582,27 @@ import AtumChat
         XCTAssertEqual(request.url?.path, "/api/matrix/v1/apps/moon/manifest")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-App-Panel-Profile"), "atum.app-panel/1")
         XCTAssertEqual(request.value(forHTTPHeaderField: LookPackContract.negotiationHeader), "1")
-        XCTAssertNil(request.value(forHTTPHeaderField: "Atum-App-Launch-Profile"))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-App-Route-Review"), "ios-non-commerce/1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-App-Launch-Profile"), "atum.app-launch/2")
+    }
+
+    /// With the reviewed-route header the platform may return a manifest
+    /// with no routes at all; it decodes as today and opens nothing.
+    func testAManifestWithNoReviewedRoutesStillDecodes() async throws {
+        let version = "00000000-0000-4000-8000-088a99dcb870"
+        let body = Data("""
+        {"profile":"atum.app-workspace/1","descriptor":{"app":"moon","app_version_id":"\(version)"},
+         "manifest":{"profile":"atum.remote-app-manifest/1","app":{"slug":"moon","app_version_id":"\(version)"},
+          "launch":{"profile":"atum.app-launch/1","path":"/atum/launch"},"routes":[]},
+         "web_origin":"https://moon.atumplatform.com","network_origins":[]}
+        """.utf8)
+        NativeDomainProtocol.state.handler = { _ in .json(body) }
+        let workspace = try await client(TestAuthorization(first: "phone-domain-token")).appWorkspace(slug: "moon")
+        XCTAssertTrue(workspace.supportsLaunch)
+        XCTAssertEqual(workspace.routes, [])
+        XCTAssertEqual(AppBotChatChipsRouteGate(workspace: workspace, purchaseRouteID: nil).launchableRouteIDs, [])
+        XCTAssertEqual(NativeDomainProtocol.state.requests.first?.value(forHTTPHeaderField: AppRouteReviewContract.header),
+                       AppRouteReviewContract.value)
     }
 
     func testLookNegotiationCatalogGalleryAndOptionalCapability() async throws {

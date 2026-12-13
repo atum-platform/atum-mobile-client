@@ -417,6 +417,47 @@ final class LookChipColorsTests: XCTestCase {
                        LookChipColors.resolve(.neutral, look: noAccent))
     }
 
+    // MARK: Ink on the ground (bar title, bar controls, column links)
+
+    func testDeclaredForegroundDrawsOnTheGroundItReadsOn() throws {
+        // Navy ground: the declared white keeps 4.5:1 on the base and on the ramp's worst region.
+        let moon = try look()
+        XCTAssertEqual(moon.foreground, "#FFFFFF")
+        XCTAssertEqual(LookGroundInk.resolve(moon), "#FFFFFF")
+    }
+
+    func testALightGroundTurnsDownADeclaredLightForegroundForItsRampInk() throws {
+        // The same declared white on a cream ground (a chosen background,
+        // or the light appearance) would be near-white on light: the ramp's ink draws.
+        let light = try lightLook()
+        XCTAssertEqual(light.foreground, "#FFFFFF")
+        XCTAssertEqual(LookGroundInk.resolve(light), "#151515FF")
+        let ground = try XCTUnwrap(light.ground)
+        XCTAssertFalse(LookGroundInk.reads("#FFFFFF", on: ground))
+        XCTAssertTrue(LookGroundInk.reads("#151515FF", on: ground))
+    }
+
+    func testAChosenGalleryGroundIsMeasuredTooAndAWrongRampFallsBackToTheTonesInk() throws {
+        // Moon's identity over another pack's light ground whose ramp was
+        // derived for a dark ground: neither white reads, so the tone's ink draws.
+        var raw = try LookFixtures.object()
+        raw["pack_id"] = "00000000-0000-4000-8000-0000000000b2"
+        raw["publisher"] = ["kind": "atum"]
+        raw["chat"] = ["background": LookFixtures.backgrounds(
+            light: LookFixtures.ground(base: "#F4EFE6", tone: "light", layers: []))]
+        let gallery = try LookFixtures.decode(LookPack.self, raw)
+        let chosen = LookResolver.conversation(selection: .pack(gallery.id), identity: try LookFixtures.decode(LookPack.self, LookFixtures.object()),
+                                               available: [gallery], appearance: .light)
+        XCTAssertEqual(chosen.ground?.base, "#F4EFE6")
+        XCTAssertEqual(LookGroundInk.resolve(chosen), "#151515FF")
+        let ink = try XCTUnwrap(LookGroundInk.resolve(chosen))
+        XCTAssertGreaterThanOrEqual(LookChipColors(fill: nil, ink: ink, border: nil).textContrast(on: "#F4EFE6"), 4.5)
+    }
+
+    func testNoLookGroundKeepsAtumsOwnInk() throws {
+        XCTAssertNil(LookGroundInk.resolve(try look(selection: .none)))
+    }
+
     func testNoLookGroundKeepsTheKitChip() throws {
         for tone in [AppBotChatChipTone.neutral, .accent, .subtle] {
             XCTAssertNil(LookChipColors.resolve(tone, look: try look(selection: .none)))

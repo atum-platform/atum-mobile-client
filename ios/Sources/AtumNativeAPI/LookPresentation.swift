@@ -304,6 +304,37 @@ extension LookColorComponents {
     }
 }
 
+/// The ink for words and controls drawn straight on a chat's look ground:
+/// the chat's title and bar controls over the ground, and the column's own
+/// text and link tint outside any bubble. In order:
+///
+/// 1. the app's declared `chat.tokens.colors.foreground`, when it reads at
+///    4.5:1 on both the ground's base and its ramp's `worst` region (the
+///    app's own ground, or any chosen ground it happens to suit);
+/// 2. the shown ground's derived `ink` (STYLE §3a: text on the ground takes
+///    the pack's derived ramp), when it reads the same way;
+/// 3. the plain ink for the ground's tone.
+///
+/// Nil without a look ground: the chat keeps Atum's own ink.
+public enum LookGroundInk {
+    public static func resolve(_ look: ResolvedConversationLook) -> String? {
+        guard let ground = look.ground else { return nil }
+        if let declared = look.foreground, reads(declared, on: ground) { return declared }
+        if reads(ground.ink.ink, on: ground) { return ground.ink.ink }
+        return LookInkRamp(base: ground.base, tone: ground.tone).ink
+    }
+
+    /// Whether `ink` (alpha composited) keeps 4.5:1 on the ground's base and
+    /// on its ramp's worst region. A colour that does not parse never reads.
+    public static func reads(_ ink: String, on ground: ResolvedLookGround) -> Bool {
+        guard let color = LookColorComponents(hex: ink) else { return false }
+        return [ground.base, ground.ink.worst].allSatisfy { under in
+            guard let fill = LookColorComponents(hex: under) else { return false }
+            return LookSecondaryInk.contrast(color, at: 1, over: fill) >= LookSecondaryInk.minimumContrast
+        }
+    }
+}
+
 /// A look pack's accent as a button fill with the ink that reads on it
 /// (review r1): the app accent policy (`AppBrand.resolve`), so fill and
 /// foreground are chosen together. An accent only stands when the fixed
