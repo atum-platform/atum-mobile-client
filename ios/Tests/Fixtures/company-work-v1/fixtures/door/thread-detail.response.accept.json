@@ -1,0 +1,136 @@
+{
+  "view": "v1:cf999999-9999-4999-8999-999999999999:3:14:8:b0da70d0f9088df5ed4dc3a1b485cb1f7a04970c2be01eda809d0eb17dc40799",
+  "companyBinding": {
+    "designation": "c3333333-3333-4333-8333-333333333333",
+    "homeId": "c4444444-4444-4444-8444-444444444444"
+  },
+  "row": {
+    "id": "thr_company_01",
+    "title": "Fix gateway hold settlement race",
+    "project": "atum-platform",
+    "branch": "feat/settlement-fix",
+    "state": "needs_you",
+    "steps": 4,
+    "elapsedMs": 18500,
+    "updatedAt": "2026-12-14T01:00:00Z",
+    "diff": {
+      "files": 3,
+      "additions": 94,
+      "deletions": 12
+    },
+    "pending": {
+      "id": "req_cw_01",
+      "kind": "approval",
+      "createdAt": "2026-12-14T00:59:55Z"
+    },
+    "pendingCount": 1
+  },
+  "activeRunId": "run_cw_01",
+  "items": [
+    {
+      "id": "msg_01",
+      "at": "2026-12-14T00:59:40Z",
+      "type": "message",
+      "role": "member",
+      "actor": {
+        "ref": "mref_alice_company_work_test_00000000000001",
+        "role": "member",
+        "authority": "reply",
+        "via": "desktop",
+        "ticket": "cb111111-1111-4111-8111-111111111111",
+        "stampedAt": "2026-12-14T01:00:00Z"
+      },
+      "text": "Please run pnpm test and share the summary."
+    },
+    {
+      "id": "q_01",
+      "at": "2026-12-14T00:59:45Z",
+      "type": "queued_reply",
+      "state": "queued",
+      "actor": {
+        "ref": "mref_alice_company_work_test_00000000000001",
+        "role": "member",
+        "authority": "reply",
+        "via": "desktop",
+        "ticket": "cb111111-1111-4111-8111-111111111111",
+        "stampedAt": "2026-12-14T01:00:00Z"
+      },
+      "text": "Also verify pgTAP."
+    },
+    {
+      "id": "q_02",
+      "at": "2026-12-14T00:59:46Z",
+      "type": "queued_reply",
+      "state": "withdrawn",
+      "actor": {
+        "ref": null,
+        "role": "member",
+        "authority": "reply",
+        "via": "desktop",
+        "ticket": "cb111111-1111-4111-8111-111111111111",
+        "stampedAt": "2026-12-14T01:00:00Z"
+      },
+      "text": "Withdrawn reply from removed member."
+    },
+    {
+      "id": "wrk_01",
+      "at": "2026-12-14T00:59:50Z",
+      "type": "work",
+      "kind": "command",
+      "status": "running"
+    },
+    {
+      "id": "req_cw_01",
+      "at": "2026-12-14T00:59:55Z",
+      "type": "request",
+      "kind": "approval",
+      "status": "pending",
+      "decision": null,
+      "resolver": null,
+      "delivery": null,
+      "remote": {
+        "allow": false,
+        "deny": true,
+        "answer": false,
+        "reason": "review_on_host"
+      }
+    },
+    {
+      "id": "req_cw_q_01",
+      "at": "2026-12-14T00:59:56Z",
+      "type": "request",
+      "kind": "question",
+      "status": "pending",
+      "decision": null,
+      "resolver": null,
+      "delivery": null,
+      "remote": {
+        "allow": false,
+        "deny": false,
+        "answer": false,
+        "reason": "review_on_host"
+      }
+    },
+    {
+      "id": "req_cw_prev",
+      "at": "2026-12-14T00:58:00Z",
+      "type": "request",
+      "kind": "approval",
+      "status": "resolved",
+      "decision": "deny",
+      "resolver": {
+        "ref": "mref_alice_company_work_test_00000000000001",
+        "role": "member"
+      },
+      "delivery": "delivered",
+      "remote": {
+        "allow": false,
+        "deny": false,
+        "answer": false,
+        "reason": null
+      }
+    }
+  ],
+  "older": "eyJhY3RvclJlZiI6Im1yZWZfYWxpY2VfY29tcGFueV93b3JrX3Rlc3RfMDAwMDAwMDAwMDAwMDEiLCJiZWZvcmVTZXEiOjI1LCJjb21wYW55IjoiYzExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiY29udHJhY3QiOiJhdHVtLmNvbXBhbnktd29yay8xIiwiZGVzaWduYXRpb24iOnsiYWdlbiI6NSwiZXBvY2giOjIsImlkIjoiYzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIn0sImhvc3QiOiJjNTU1NTU1NS01NTU1LTQ1NTUtODU1NS01NTU1NTU1NTU1NTEiLCJpbmMiOjMsImtpbmQiOiJoaXN0b3J5IiwidGhyZWFkIjoidGhyX2NvbXBhbnlfMDEiLCJ2aWV3Ijp7ImNoYWluRGlnZXN0IjoiYjBkYTcwZDBmOTA4OGRmNWVkNGRjM2ExYjQ4NWNiMWY3YTA0OTcwYzJiZTAxZWRhODA5ZDBlYjE3ZGM0MDc5OSIsInByb2Nlc3NFcG9jaCI6ImNmOTk5OTk5LTk5OTktNDk5OS04OTk5LTk5OTk5OTk5OTk5OSIsInJldiI6OCwic2NvcGVHZW4iOjE0LCJzZXR0aW5nc0dlbiI6M319.cCCW7-GqN9G_tIedbkt37pLNH59WDggNCMiH32SJ5kY",
+  "events": "eyJhY3RvclJlZiI6Im1yZWZfYWxpY2VfY29tcGFueV93b3JrX3Rlc3RfMDAwMDAwMDAwMDAwMDEiLCJhZnRlclNlcSI6NDAsImNvbXBhbnkiOiJjMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJjb250cmFjdCI6ImF0dW0uY29tcGFueS13b3JrLzEiLCJkZXNpZ25hdGlvbiI6eyJhZ2VuIjo1LCJlcG9jaCI6MiwiaWQiOiJjMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMifSwiaG9zdCI6ImM1NTU1NTU1LTU1NTUtNDU1NS04NTU1LTU1NTU1NTU1NTU1MSIsImluYyI6Mywia2luZCI6ImV2ZW50cyIsInRocmVhZCI6InRocl9jb21wYW55XzAxIiwidmlldyI6eyJjaGFpbkRpZ2VzdCI6ImIwZGE3MGQwZjkwODhkZjVlZDRkYzNhMWI0ODVjYjFmN2EwNDk3MGMyYmUwMWVkYTgwOWQwZWIxN2RjNDA3OTkiLCJwcm9jZXNzRXBvY2giOiJjZjk5OTk5OS05OTk5LTQ5OTktODk5OS05OTk5OTk5OTk5OTkiLCJyZXYiOjgsInNjb3BlR2VuIjoxNCwic2V0dGluZ3NHZW4iOjN9fQ.8h_ch6t6ExOf8vXVAe-II8n_oZE6yKxBoomOn9kMP8c"
+}

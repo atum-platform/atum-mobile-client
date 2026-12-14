@@ -1,0 +1,22 @@
+{
+  "msgtype": "m.notice",
+  "body": "* Updated transcript",
+  "m.relates_to": {
+    "rel_type": "m.replace",
+    "event_id": "$prior_transcript_notice"
+  },
+  "m.new_content": {
+    "msgtype": "m.notice",
+    "body": "Updated transcript",
+    "io.atum.voice_transcript": {
+      "v": 1,
+      "status": "ready",
+      "text": "Updated transcript"
+    }
+  },
+  "io.atum.voice_transcript": {
+    "v": 1,
+    "status": "ready",
+    "text": "Updated transcript"
+  }
+}

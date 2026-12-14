@@ -120,6 +120,19 @@ private struct SpaceRestoreKey: Equatable {
     let membersLoading: Set<String>
 }
 
+/// Active Team Space context inputs that drive `CompanyWorkStore` company
+/// switching, Personal-space memory wipes, and capability discovery.
+private struct CompanyWorkContextKey: Equatable {
+    let hidesTeamSpace: Bool
+    let spaceSwitchEnabled: Bool
+    let spaceScope: SpaceScope
+    let selectedTab: Router.Tab
+    let activeCompanyID: String?
+    let confirmedCompanyIDs: Set<String>
+    let leavePending: Set<String>
+    let departedCompanies: Set<String>
+}
+
 /// A held notification's roster hold restarts for a new room or readiness.
 private struct PushRosterHoldKey: Equatable {
     let roomID: String?
@@ -211,6 +224,16 @@ private struct RootShell {
         self.assistantActivity = assistantActivity
         model.bindSpaceScopeProvider { [weak router] in
             router?.spaceScope ?? .personal
+        }
+        model.bindCompanyWorkContextProvider { [weak router, weak model] in
+            guard let router, let model, !router.hidesTeamSpace else { return nil }
+            if router.spaceSwitchEnabled {
+                guard let companyID = router.spaceScope.companyID,
+                      model.companyWorkspace.confirmedCompanyIDs.contains(companyID) else { return nil }
+                return companyID
+            }
+            guard router.selectedTab == .teamSpace else { return nil }
+            return model.companyWorkspace.activeCompanyID
         }
         // The model does not hold the shell, so these closures close no cycle.
         home = ObservedMemo {
@@ -408,7 +431,9 @@ private struct RootShell {
                     model.requestHandles(for: $0)
                 }),
             accountGeneration: generation,
-            isCurrent: isCurrent)
+            isCurrent: isCurrent,
+            // W4 M3b: Block / Unblock from the owner's primary assistant on a card.
+            assistantReach: model.primaryAssistantReachabilityContext())
     }
 
     /// ML5 trust UI: one live runtime's verification, recovery key and
@@ -1965,6 +1990,21 @@ private struct RootTabsHost: View {
             guard router.spaceSwitchEnabled, let id = router.spaceScope.companyID, active != id else { return }
             model.companyWorkspace.selectCompany(id)
         }
+        // Team Space › Work (`atum.company-work/1`): switch companies or wipe to
+        // `nil` immediately whenever the shell enters/leaves Team Space or switches
+        // companies (zero bleed into Personal Space).
+        .onChange(of: CompanyWorkContextKey(
+            hidesTeamSpace: router.hidesTeamSpace,
+            spaceSwitchEnabled: router.spaceSwitchEnabled,
+            spaceScope: router.spaceScope,
+            selectedTab: router.selectedTab,
+            activeCompanyID: model.companyWorkspace.activeCompanyID,
+            confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs,
+            leavePending: model.companyWorkspace.leavePending,
+            departedCompanies: model.companyWorkspace.departedCompanies
+        ), initial: true) { _, _ in
+            model.syncCompanyWork(probeCapabilities: true)
+        }
     }
 
     /// RD-5: the root faces open the space switcher while avatar space
@@ -2321,6 +2361,12 @@ private struct StoreTabHost: View {
 /// The Team Space tab (S3): the company workspace over the shared rows.
 private struct TeamSpaceTabHost: View {
     let shell: RootShell
+    @ObservedObject private var companyWorkStore: CompanyWorkStore
+
+    init(shell: RootShell) {
+        self.shell = shell
+        _companyWorkStore = ObservedObject(wrappedValue: shell.model.companyWorkStore)
+    }
 
     private var model: LiveAppModel { shell.model }
     private var router: Router { shell.router }
@@ -2344,6 +2390,11 @@ private struct TeamSpaceTabHost: View {
         } else {
             model.companyWorkspace.activeCompanyID
         }
+        let companyWorkVisible: Bool = {
+            guard let displayedCompanyID,
+                  let nativeCompanyID = try? NativeID(displayedCompanyID) else { return false }
+            return companyWorkStore.isEntryVisible(for: nativeCompanyID)
+        }()
         TeamSpaceScreen(
             design: design,
             presentation: TeamSpacePresentation(
@@ -2368,6 +2419,7 @@ private struct TeamSpaceTabHost: View {
                 viewerRole: displayedCompanyID.flatMap {
                     model.companyWorkspace.viewerRole(companyID: $0)
                 },
+                workAvailable: companyWorkVisible,
                 inviteAbilities: model.companyWorkspace.inviteAbilities(
                     companyID: displayedCompanyID),
                 canCreateChannel: model.companyWorkspace.channelCreationAllowed(
@@ -2454,7 +2506,10 @@ private struct TeamSpaceTabHost: View {
                 botProfile: CompanyBotProfileActions(
                     store: model.companyBotProfile,
                     sync: { model.syncCompanyBotProfile() },
-                    uploadPortrait: { await model.uploadCompanyBotPortrait($0) })
+                    uploadPortrait: { await model.uploadCompanyBotPortrait($0) }),
+                companyWork: CompanyWorkActions(
+                    store: companyWorkStore,
+                    roster: { model.companyWorkRoster(companyID: $0) })
             )
         )
         .navigationDestination(for: String.self) { roomID in
@@ -2824,7 +2879,8 @@ private struct LiveChatHost: View {
                     roomPins: groupThreads.panelPins(roomID: roomID),
                     personalContact: model.personalContactPeer(roomID: roomID).flatMap { peer in
                         shell.personalContactsActions.map { PersonalContactInfoActions(peerUserID: peer, contacts: $0) }
-                    }
+                    },
+                    assistantReachability: model.assistantReachabilityContext(roomID: roomID)
                 ),
                 appBot: model.appBotPresentation(roomID: roomID),
                 loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },

@@ -70,6 +70,9 @@ struct TeamSpacePresentation: Equatable {
     /// The company Store answers with something to get (Marketplace page). The
     /// phone has no company Store read yet, so this stays false.
     var marketplaceAvailable = false
+    /// Team Space › Work (`atum.company-work/1`, Mobile M1c): strictly
+    /// default-OFF / hidden while capability is absent or `store.entryState == .hidden`.
+    var workAvailable = false
     /// What the invite sheet may do in the open company (TS-11).
     var inviteAbilities = CompanyInviteAbilities.none
     /// The viewer may create a channel in the open company (TS-13).
@@ -139,6 +142,15 @@ struct TeamSpaceActions {
     /// The company bot profile in the overview's AI section (M2b). Nil keeps the
     /// legacy Chief of Staff card.
     var botProfile: CompanyBotProfileActions?
+    /// Team Space › Work (`atum.company-work/1`, Mobile M1c): nil or
+    /// `presentation.workAvailable == false` keeps the Work page completely hidden.
+    var companyWork: CompanyWorkActions?
+}
+
+/// Bridge handed from `TeamSpaceTabHost` into `TeamSpaceScreen` for Team Space › Work.
+struct CompanyWorkActions {
+    let store: CompanyWorkStore
+    let roster: (String) -> CompanyWorkRosterLookup
 }
 
 /// Workplace is a separate mode from Personal Home. It reuses the existing
@@ -211,14 +223,20 @@ struct TeamSpaceScreen: View {
     private var needle: String? { TeamSpaceSearch.needle(query, locale: locale) }
 
     private var pageTabs: [CompanySpaceTab] {
-        CompanySpaceTabs.ids(marketplaceAvailable: presentation.marketplaceAvailable)
+        CompanySpaceTabs.ids(
+            marketplaceAvailable: presentation.marketplaceAvailable,
+            workAvailable: presentation.workAvailable && actions.companyWork != nil
+        )
     }
 
     private var page: Binding<CompanySpaceTab> {
         Binding(
             get: {
-                CompanySpaceTabs.effective(presentation.workspace.flatMap { pages[$0.id] },
-                                           marketplaceAvailable: presentation.marketplaceAvailable)
+                CompanySpaceTabs.effective(
+                    presentation.workspace.flatMap { pages[$0.id] },
+                    marketplaceAvailable: presentation.marketplaceAvailable,
+                    workAvailable: presentation.workAvailable && actions.companyWork != nil
+                )
             },
             set: { tab in
                 guard let id = presentation.workspace?.id else { return }
@@ -321,6 +339,13 @@ struct TeamSpaceScreen: View {
                 CompanyBoardPage(design: design, companyID: presentation.workspace?.id ?? "",
                                  selectedCardID: boardCard, preference: boardPreference,
                                  viewerMemberRef: viewerMemberRef)
+            } else if let workspace = presentation.workspace,
+                      page.wrappedValue == .work,
+                      presentation.workAvailable,
+                      let companyWork = actions.companyWork,
+                      let companyID = try? NativeID(workspace.id) {
+                CompanyWorkRootView(design: design, store: companyWork.store, companyID: companyID,
+                                    roster: companyWork.roster(workspace.id))
             } else {
                 list
             }
@@ -358,6 +383,11 @@ struct TeamSpaceScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaBar(edge: .top, spacing: 0) { rootHeader }
         .sensoryFeedback(.selection, trigger: page.wrappedValue)
+        .onChange(of: page.wrappedValue) { _, activePage in
+            if activePage == .work {
+                actions.companyWork?.store.enforceViewFreshness()
+            }
+        }
         .atumSheet(item: $overview) { destination in
             if let workspace = presentation.workspace {
                 CompanyOverviewSheet(design: design, workspace: workspace,
@@ -860,9 +890,9 @@ struct TeamSpaceScreen: View {
     }
 
     /// The field filters the channel list, so it is in the row wherever that
-    /// list is (not on the Board page, which never had search).
+    /// list is (not on the Board or Work pages, which never had channel search).
     private var headerSearches: Bool {
-        presentation.workspace == nil || page.wrappedValue != .board
+        presentation.workspace == nil || page.wrappedValue == .chat
     }
 
     private var searchPrompt: String {

@@ -9,19 +9,29 @@ import Foundation
 // MARK: Company pages (TS-10, desktop `company-marketplace-store.ts:51–61`)
 
 public enum CompanySpaceTab: String, CaseIterable, Sendable, Equatable, Hashable {
-    case chat, board, marketplace
+    case chat, board, work, marketplace
 }
 
 public enum CompanySpaceTabs {
-    /// The company's pages, in order: Chat · Board, then Marketplace while the
-    /// company Store answers with something to get (never a dead tab).
-    public static func ids(marketplaceAvailable: Bool) -> [CompanySpaceTab] {
-        marketplaceAvailable ? [.chat, .board, .marketplace] : [.chat, .board]
+    /// The company's pages, in order: Chat · Board, then Work while
+    /// `atum.company-work/1` is enabled and non-hidden (default OFF), then
+    /// Marketplace while the company Store answers with something to get
+    /// (never a dead tab).
+    public static func ids(marketplaceAvailable: Bool, workAvailable: Bool = false) -> [CompanySpaceTab] {
+        var result: [CompanySpaceTab] = [.chat, .board]
+        if workAvailable { result.append(.work) }
+        if marketplaceAvailable { result.append(.marketplace) }
+        return result
     }
 
     /// A remembered page that is not there any more opens Chat.
-    public static func effective(_ tab: CompanySpaceTab?, marketplaceAvailable: Bool) -> CompanySpaceTab {
-        guard let tab, ids(marketplaceAvailable: marketplaceAvailable).contains(tab) else { return .chat }
+    public static func effective(_ tab: CompanySpaceTab?,
+                                 marketplaceAvailable: Bool,
+                                 workAvailable: Bool = false) -> CompanySpaceTab {
+        guard let tab,
+              ids(marketplaceAvailable: marketplaceAvailable, workAvailable: workAvailable).contains(tab) else {
+            return .chat
+        }
         return tab
     }
 }

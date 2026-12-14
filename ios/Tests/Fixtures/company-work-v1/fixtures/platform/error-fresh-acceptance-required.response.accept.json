@@ -1,0 +1,7 @@
+{
+  "error": "fresh_acceptance_required",
+  "details": {
+    "reason": "fresh_acceptance_required",
+    "minimumAcceptanceEpoch": 8
+  }
+}
