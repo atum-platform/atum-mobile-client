@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "companyId": "d6e07954-be2e-42d0-bcda-7b9efe7e02ce",
+  "displayName": "Evelyn",
+  "customDisplayName": "Evelyn",
+  "isNamed": true,
+  "handle": "evelyn_bot",
+  "handleState": "assigned",
+  "avatarMxc": "mxc://atumplatform.com/EvelynPortrait01",
+  "modelAlias": "openai/gpt-6-luna",
+  "profileRevision": 3,
+  "definitionRevision": 2,
+  "canEdit": true,
+  "enabled": true,
+  "agentState": "ready",
+  "agentUserId": "@agent-0123456789abcdef0123:atumplatform.com",
+  "definition": {
+    "schema_version": 1,
+    "soul": "Speak concisely in Vietnamese and prioritize Skinexa operations.",
+    "model_alias": "openai/gpt-6-luna",
+    "reasoning": null,
+    "skills": []
+  }
+}

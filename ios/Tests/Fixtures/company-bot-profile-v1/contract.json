@@ -1,0 +1,864 @@
+{
+  "contract_id": "atum.company-bot-profile",
+  "version": "1",
+  "status": "frozen",
+  "migration": "0648_company_bot_profile.sql",
+  "pack_files": [
+    "README.md",
+    "contract.json",
+    "fixtures/definition-read-body.response.json",
+    "fixtures/definition-read-head.request.json",
+    "fixtures/definition-read-head.response.json",
+    "fixtures/error-rename-too-soon.response.json",
+    "fixtures/handle-check.response.json",
+    "fixtures/handle-write-assigned.response.json",
+    "fixtures/handle-write-missing-bot-suffix.reject.json",
+    "fixtures/handle-write-pending.response.json",
+    "fixtures/handle-write.request.json",
+    "fixtures/profile-view-member-leaks-definition.reject.json",
+    "fixtures/profile-view-member.response.json",
+    "fixtures/profile-view-owner.response.json",
+    "fixtures/profile-write-actor-spoof.reject.json",
+    "fixtures/profile-write-https-avatar.reject.json",
+    "fixtures/profile-write.request.json",
+    "fixtures/reconcile.request.json",
+    "fixtures/reconcile.response.json"
+  ],
+  "providers": [
+    "Atum platform company bot profile authority"
+  ],
+  "consumers": [
+    "desktop",
+    "phone",
+    "cloud-controller"
+  ],
+  "types": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+    },
+    "revision": {
+      "type": "integer",
+      "min": 1,
+      "max": 9007199254740991
+    },
+    "mxc": {
+      "type": "string",
+      "max": 1024,
+      "pattern": "^mxc://[A-Za-z0-9._-]{1,253}(?::[0-9]{1,5})?/[A-Za-z0-9_-]{1,255}$"
+    },
+    "bot_handle": {
+      "type": "string",
+      "min": 5,
+      "max": 32,
+      "pattern": "^[a-z][a-z0-9_]{0,27}_bot$"
+    },
+    "bot_handle_input": {
+      "type": "string",
+      "min": 5,
+      "max": 33,
+      "pattern": "^@?[A-Za-z][A-Za-z0-9_]{0,27}_[Bb][Oo][Tt]$"
+    },
+    "skill_ref": {
+      "type": "object",
+      "required": {
+        "name": {
+          "type": "string",
+          "min": 1,
+          "max": 200
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "optional": {}
+    },
+    "reasoning_disabled": {
+      "type": "object",
+      "required": {
+        "enabled": {
+          "const": false
+        },
+        "effort": {
+          "type": "null"
+        }
+      },
+      "optional": {}
+    },
+    "reasoning_enabled": {
+      "type": "object",
+      "required": {
+        "enabled": {
+          "const": true
+        },
+        "effort": {
+          "enum": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        }
+      },
+      "optional": {}
+    },
+    "assistant_definition": {
+      "type": "object",
+      "required": {
+        "schema_version": {
+          "const": 1
+        },
+        "soul": {
+          "type": "string",
+          "max": 65536
+        },
+        "model_alias": {
+          "enum": [
+            "openai/gpt-6-luna",
+            "binh-minh",
+            "nguyet-thuc",
+            "nhat-thuc"
+          ]
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "ref": "reasoning_disabled"
+            },
+            {
+              "ref": "reasoning_enabled"
+            }
+          ]
+        },
+        "skills": {
+          "type": "array",
+          "max": 512,
+          "items": {
+            "ref": "skill_ref"
+          }
+        }
+      },
+      "optional": {}
+    },
+    "profile_view_owner": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "companyId": {
+          "ref": "uuid"
+        },
+        "displayName": {
+          "type": "string",
+          "min": 1,
+          "max": 128
+        },
+        "customDisplayName": {
+          "anyOf": [
+            {
+              "type": "string",
+              "min": 1,
+              "max": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isNamed": {
+          "type": "boolean"
+        },
+        "handle": {
+          "anyOf": [
+            {
+              "ref": "bot_handle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "handleState": {
+          "enum": [
+            "assigned",
+            "pending",
+            "unset"
+          ]
+        },
+        "avatarMxc": {
+          "anyOf": [
+            {
+              "ref": "mxc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelAlias": {
+          "type": "string",
+          "min": 1,
+          "max": 128
+        },
+        "profileRevision": {
+          "ref": "revision"
+        },
+        "definitionRevision": {
+          "ref": "revision"
+        },
+        "canEdit": {
+          "const": true
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "agentState": {
+          "enum": [
+            "not_provisioned",
+            "preparing",
+            "ready",
+            "paused",
+            "attention"
+          ]
+        },
+        "agentUserId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "min": 4,
+              "max": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "definition": {
+          "ref": "assistant_definition"
+        }
+      },
+      "optional": {}
+    },
+    "profile_view_member": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "companyId": {
+          "ref": "uuid"
+        },
+        "displayName": {
+          "type": "string",
+          "min": 1,
+          "max": 128
+        },
+        "customDisplayName": {
+          "anyOf": [
+            {
+              "type": "string",
+              "min": 1,
+              "max": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isNamed": {
+          "type": "boolean"
+        },
+        "handle": {
+          "anyOf": [
+            {
+              "ref": "bot_handle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "handleState": {
+          "enum": [
+            "assigned",
+            "pending",
+            "unset"
+          ]
+        },
+        "avatarMxc": {
+          "anyOf": [
+            {
+              "ref": "mxc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelAlias": {
+          "type": "string",
+          "min": 1,
+          "max": 128
+        },
+        "profileRevision": {
+          "ref": "revision"
+        },
+        "definitionRevision": {
+          "ref": "revision"
+        },
+        "canEdit": {
+          "const": false
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "agentState": {
+          "enum": [
+            "not_provisioned",
+            "preparing",
+            "ready",
+            "paused",
+            "attention"
+          ]
+        },
+        "agentUserId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "min": 4,
+              "max": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "optional": {}
+    },
+    "profile_view": {
+      "anyOf": [
+        {
+          "ref": "profile_view_owner"
+        },
+        {
+          "ref": "profile_view_member"
+        }
+      ]
+    },
+    "profile_write_request": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "requestId": {
+          "ref": "uuid"
+        },
+        "expectedProfileRevision": {
+          "ref": "revision"
+        }
+      },
+      "optional": {
+        "expectedDefinitionRevision": {
+          "ref": "revision"
+        },
+        "displayName": {
+          "type": "string",
+          "min": 1,
+          "max": 40
+        },
+        "avatarMxc": {
+          "anyOf": [
+            {
+              "ref": "mxc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "definition": {
+          "ref": "assistant_definition"
+        }
+      }
+    },
+    "handle_write_request": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "requestId": {
+          "ref": "uuid"
+        },
+        "handle": {
+          "ref": "bot_handle_input"
+        }
+      },
+      "optional": {}
+    },
+    "handle_write_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "handle": {
+          "ref": "bot_handle"
+        },
+        "state": {
+          "enum": [
+            "assigned",
+            "held_unassigned"
+          ]
+        },
+        "principal": {
+          "anyOf": [
+            {
+              "ref": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "previous": {
+          "anyOf": [
+            {
+              "ref": "bot_handle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profileRevision": {
+          "ref": "revision"
+        },
+        "replayed": {
+          "type": "boolean"
+        }
+      },
+      "optional": {}
+    },
+    "handle_check_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "handle": {
+          "anyOf": [
+            {
+              "type": "string",
+              "min": 1,
+              "max": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "enum": [
+                "alias_invalid",
+                "alias_bot_suffix_required",
+                "alias_reserved",
+                "alias_unavailable"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "optional": {}
+    },
+    "definition_read_request": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        }
+      },
+      "optional": {
+        "includeBody": {
+          "type": "boolean"
+        }
+      }
+    },
+    "definition_head_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "companyId": {
+          "ref": "uuid"
+        },
+        "companyName": {
+          "type": "string",
+          "min": 1,
+          "max": 120
+        },
+        "displayName": {
+          "type": "string",
+          "min": 1,
+          "max": 128
+        },
+        "profileRevision": {
+          "ref": "revision"
+        },
+        "definitionRevision": {
+          "ref": "revision"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "optional": {}
+    },
+    "definition_body_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "companyId": {
+          "ref": "uuid"
+        },
+        "companyName": {
+          "type": "string",
+          "min": 1,
+          "max": 120
+        },
+        "displayName": {
+          "type": "string",
+          "min": 1,
+          "max": 128
+        },
+        "profileRevision": {
+          "ref": "revision"
+        },
+        "definitionRevision": {
+          "ref": "revision"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "definition": {
+          "ref": "assistant_definition"
+        }
+      },
+      "optional": {}
+    },
+    "definition_read_response": {
+      "anyOf": [
+        {
+          "ref": "definition_head_response"
+        },
+        {
+          "ref": "definition_body_response"
+        }
+      ]
+    },
+    "reconcile_request": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "companyId": {
+          "ref": "uuid"
+        }
+      },
+      "optional": {}
+    },
+    "reconcile_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "companyId": {
+          "ref": "uuid"
+        },
+        "profileRevision": {
+          "ref": "revision"
+        },
+        "reconciledProfileRevision": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "applied": {
+          "type": "boolean"
+        },
+        "targetsUpdated": {
+          "type": "integer",
+          "min": 0,
+          "max": 10000
+        },
+        "handle": {
+          "anyOf": [
+            {
+              "ref": "bot_handle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "optional": {}
+    },
+    "error_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": {
+            "code": {
+              "enum": [
+                "invalid",
+                "denied",
+                "not_found",
+                "conflict",
+                "revision_conflict",
+                "name_reserved",
+                "unavailable",
+                "handle_unavailable",
+                "handle_reserved",
+                "rename_too_soon"
+              ]
+            }
+          },
+          "optional": {
+            "retryAfterSeconds": {
+              "type": "integer",
+              "min": 1,
+              "max": 2678400
+            }
+          }
+        }
+      },
+      "optional": {}
+    }
+  },
+  "directions": {
+    "native_to_platform": {
+      "from": "authenticated native client",
+      "to": "Atum platform company bot profile authority",
+      "forbidden_fields": [
+        "actor",
+        "ownerPrincipal",
+        "companyPrincipal",
+        "masUser",
+        "accessToken"
+      ]
+    },
+    "platform_to_native": {
+      "from": "Atum platform company bot profile authority",
+      "to": "authenticated native client",
+      "forbidden_fields": [
+        "*token*",
+        "*secret*",
+        "*credential*",
+        "masUser"
+      ]
+    },
+    "controller_to_platform": {
+      "from": "authenticated cloud controller",
+      "to": "Atum platform company bot profile authority",
+      "forbidden_fields": [
+        "actor",
+        "masUser",
+        "accessToken"
+      ]
+    },
+    "platform_to_controller": {
+      "from": "Atum platform company bot profile authority",
+      "to": "authenticated cloud controller",
+      "forbidden_fields": [
+        "*token*",
+        "*secret*",
+        "*credential*"
+      ]
+    }
+  },
+  "messages": {
+    "profile.view.response": {
+      "direction": "platform_to_native",
+      "schema": {
+        "ref": "profile_view"
+      }
+    },
+    "profile.write.request": {
+      "direction": "native_to_platform",
+      "schema": {
+        "ref": "profile_write_request"
+      }
+    },
+    "handle.write.request": {
+      "direction": "native_to_platform",
+      "schema": {
+        "ref": "handle_write_request"
+      }
+    },
+    "handle.write.response": {
+      "direction": "platform_to_native",
+      "schema": {
+        "ref": "handle_write_response"
+      }
+    },
+    "handle.check.response": {
+      "direction": "platform_to_native",
+      "schema": {
+        "ref": "handle_check_response"
+      }
+    },
+    "definition.read.request": {
+      "direction": "controller_to_platform",
+      "schema": {
+        "ref": "definition_read_request"
+      }
+    },
+    "definition.read.response": {
+      "direction": "platform_to_controller",
+      "schema": {
+        "ref": "definition_read_response"
+      }
+    },
+    "reconcile.request": {
+      "direction": "controller_to_platform",
+      "schema": {
+        "ref": "reconcile_request"
+      }
+    },
+    "reconcile.response": {
+      "direction": "platform_to_controller",
+      "schema": {
+        "ref": "reconcile_response"
+      }
+    },
+    "error.response": {
+      "direction": "platform_to_native",
+      "schema": {
+        "ref": "error_response"
+      }
+    }
+  },
+  "fixtures": [
+    {
+      "file": "fixtures/definition-read-body.response.json",
+      "message": "definition.read.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/definition-read-head.request.json",
+      "message": "definition.read.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/definition-read-head.response.json",
+      "message": "definition.read.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error-rename-too-soon.response.json",
+      "message": "error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/handle-check.response.json",
+      "message": "handle.check.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/handle-write-assigned.response.json",
+      "message": "handle.write.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/handle-write-missing-bot-suffix.reject.json",
+      "message": "handle.write.request",
+      "expect": "reject",
+      "violation": "pattern"
+    },
+    {
+      "file": "fixtures/handle-write-pending.response.json",
+      "message": "handle.write.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/handle-write.request.json",
+      "message": "handle.write.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/profile-view-member-leaks-definition.reject.json",
+      "message": "profile.view.response",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/profile-view-member.response.json",
+      "message": "profile.view.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/profile-view-owner.response.json",
+      "message": "profile.view.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/profile-write-actor-spoof.reject.json",
+      "message": "profile.write.request",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/profile-write-https-avatar.reject.json",
+      "message": "profile.write.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/profile-write.request.json",
+      "message": "profile.write.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/reconcile.request.json",
+      "message": "reconcile.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/reconcile.response.json",
+      "message": "reconcile.response",
+      "expect": "accept"
+    }
+  ]
+}
