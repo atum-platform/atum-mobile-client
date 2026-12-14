@@ -426,6 +426,7 @@ final class LiveAppModel {
             let nextAccountID = context?.runtime.ticket.session.userID
             let accountChanged = previousAccountID != nextAccountID
             if accountChanged {
+                assistantReachabilityBinder.teardown()
                 if widgetRouter.spaceScope.isCompany {
                     widgetRouter.selectSpace(.personal)
                 }
@@ -812,62 +813,66 @@ final class LiveAppModel {
     /// one of the owner's own active assistants at a time, wiped on sign-out,
     /// revocation and account switch (`invalidateAppAccount`, `domainClient`).
     @ObservationIgnored let assistantReachabilityBinder = AssistantReachabilityBinder()
-    @ObservationIgnored private lazy var assistantSafetyHandler = LiveAssistantSafetyHandler(model: self)
 
     /// The owner's own active assistant in a Personal room: never a person,
     /// group, app, Team Space room or conversation, Chief of Staff or Notes.
     func assistantReachabilityContext(roomID: String) -> AssistantReachabilityContext? {
-        guard !signOutInProgress, admitsWorkConsent(roomID: roomID),
-              let agent = agentForRoom(roomID) else { return nil }
-        return assistantReachabilityContext(agentID: agent.id)
+        guard let principal = reachAssistantPrincipal(roomID: roomID) else { return nil }
+        return assistantReachabilityContext(principal: principal, roomID: roomID)
+    }
+
+    private func reachAssistantPrincipal(roomID: String) -> NativeID? {
+        guard !signOutInProgress, let conversation, conversation.roomID == roomID,
+              conversation.ownUserID == context?.runtime.ticket.session.userID,
+              conversation.kind == .assistant, conversation.admitsWorkConsent,
+              companyWorkspace.personalChatRestoreClassification(roomID) == .personal,
+              presentationBotDMClaim(roomID: roomID) != .claimed,
+              let room = liveMatrix?.rooms.first(where: { $0.roomID == roomID }),
+              room.hasCreateState, !TeamSpaceRoomType.isClaimed(room.roomType) else { return nil }
+        return agentForRoom(roomID).flatMap(AssistantReachabilityContract.routePrincipal(for:))
     }
 
     /// The owner's primary (default) assistant, for Block / Unblock on a
     /// saved person's card.
     func primaryAssistantReachabilityContext() -> AssistantReachabilityContext? {
         guard !signOutInProgress,
-              let agent = agentsRead.value?.agents.first(where: { $0.isDefault && $0.status == .active })
+              let agent = agentsRead.value?.agents.first(where: { $0.isDefault }),
+              let principal = AssistantReachabilityContract.routePrincipal(for: agent)
         else { return nil }
-        return assistantReachabilityContext(agentID: agent.id)
+        return assistantReachabilityContext(principal: principal)
     }
 
-    private func assistantReachabilityContext(agentID: NativeID) -> AssistantReachabilityContext? {
-        guard let client = domainClient, let owner = context?.runtime.ticket.session.userID,
+    private func assistantReachabilityContext(principal: NativeID, roomID: String? = nil) -> AssistantReachabilityContext? {
+        guard let client = domainClient, let session = liveMatrix, let owner = context?.runtime.ticket.session.userID,
               !owner.isEmpty else { return nil }
         let generation = accountScopeGeneration
         let binder = assistantReachabilityBinder
         // Same account scope, client and owner, and the assistant is still
         // one of the owner's active assistants.
-        let accountCurrent: @MainActor () -> Bool = { [weak self] in
+        let accountCurrent: @MainActor () -> Bool = { [weak self, weak session] in
             guard let self, !self.signOutInProgress, self.accountScopeGeneration == generation,
                   self.domainClient === client, self.context?.runtime.ticket.session.userID == owner else {
                 return false
             }
-            return self.agentsRead.value?.agents.contains { $0.id == agentID && $0.status == .active } == true
+            guard let session, self.liveMatrix === session else { return false }
+            if let roomID { return self.reachAssistantPrincipal(roomID: roomID) == principal }
+            return self.agentsRead.value?.agents.contains { $0.principal == principal && $0.isDefault && $0.status == .active } == true
         }
         return AssistantReachabilityContext(
             store: binder.store,
-            assistantID: agentID,
+            assistantID: principal,
             accountGeneration: generation,
-            activate: { [weak self] in
-                guard let self, accountCurrent() else { return false }
-                let bound = binder.activate(owner: owner, assistantID: agentID, client: client)
-                if bound { binder.store.setSafetyHandler(self.assistantSafetyHandler) }
+            clientID: ObjectIdentifier(client),
+            sessionID: ObjectIdentifier(session),
+            activate: {
+                guard accountCurrent() else { return false }
+                let bound = binder.activate(owner: owner, assistantID: principal, client: client)
+                if bound { binder.store.setSafetyHandler(LiveAssistantSafetyHandler(session: session, isCurrent: accountCurrent)) }
                 return bound
             },
-            isCurrent: { accountCurrent() && binder.store.owner == owner })
-    }
-
-    /// App Review 1.2 seam for the outside-visitor safety sheet: the report
-    /// goes to the homeserver (`Room.reportRoom`) and Leave leaves the room.
-    func reportStrangerRoom(roomID: String, reason: AssistantSafetyReportReason) async -> Bool {
-        guard let session = liveMatrix else { return false }
-        return await session.reportRoom(roomID: roomID, reason: reason.rawValue)
-    }
-
-    func leaveStrangerRoom(roomID: String) async -> Bool {
-        guard let session = liveMatrix else { return false }
-        return await session.exit(roomID: roomID, forget: false)
+            // Eligibility is checked before the first activation, when the store has no owner.
+            isCurrent: accountCurrent,
+            bound: { accountCurrent() && binder.isBound(owner: owner, assistantID: principal, client: client) })
     }
 
     /// REQ-AGENT-INCOGNITO-01: personal assistant room controller bound strictly

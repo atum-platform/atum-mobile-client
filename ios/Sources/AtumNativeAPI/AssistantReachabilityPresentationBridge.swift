@@ -147,7 +147,11 @@ public extension AssistantReachabilityStore {
     }
 
     var presentationStrangersSections: AssistantReachabilityPresentation.StrangersQueueSections {
-        let items = (strangersSnapshot?.sessions ?? []).map(AssistantReachabilityPresentation.StrangerItem.init)
+        // Unblocking does not reopen a closed room. Historical blocked sessions
+        // alone are not evidence that a visitor is still blocked.
+        let items = (strangersSnapshot?.sessions ?? []).filter {
+            $0.state != .blocked || hasActiveVisitorBlock($0.visitorMxid)
+        }.map(AssistantReachabilityPresentation.StrangerItem.init)
         return AssistantReachabilityPresentation.groupStrangers(items)
     }
 }

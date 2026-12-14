@@ -31,7 +31,8 @@ public enum ContactsDiscoveryPicker {
         guard !local.isEmpty, local.count <= maximumLocalPartLength,
               domain.contains("."), !domain.hasPrefix("."), !domain.hasSuffix("."),
               !domain.contains("..") else { return nil }
-        return trimmed.lowercased()
+        let email = trimmed.lowercased()
+        return email.utf16.count <= maximumEmailLength ? email : nil
     }
 
     /// What one pick yields.
@@ -114,10 +115,10 @@ public extension AssistantReachabilityPresentation {
     /// banner is reachable; a transport failure with no snapshot stays hidden.
     static func entryVisible(status: LoadStatus, hasPolicy: Bool) -> Bool {
         switch status {
-        case .disabled: return false
+        case .disabled, .idle: return false
         case .loaded: return hasPolicy
         case .unavailable: return true
-        case .idle, .loading, .failed: return hasPolicy
+        case .loading, .failed: return hasPolicy
         }
     }
 

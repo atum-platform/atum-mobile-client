@@ -85,6 +85,25 @@ final class AssistantReachabilityTests: XCTestCase {
     // MARK: - 1. Access Policy Routes (GET & PUT)
 
     @MainActor
+    func testReachabilityRoutesUseTheActivePrincipalInsteadOfTheRosterRowID() async throws {
+        let row: [String: Any] = [
+            "id": assistantA.rawValue, "principal": assistantB.rawValue, "identity_id": NSNull(),
+            "display_name": "Assistant", "slug": NSNull(), "avatar_url": NSNull(), "is_default": true,
+            "lifecycle_revision": 1, "identity_revision": 1, "definition_revision": 1,
+            "status": "active", "matrixUser": "@agent-abc:chat.example"
+        ]
+        let roster = try NativeAPI.decode(AgentsResponse.self, from: JSONSerialization.data(withJSONObject: [row]))
+        let agent = try XCTUnwrap(roster.agents.first)
+        let principal = try XCTUnwrap(AssistantReachabilityContract.routePrincipal(for: agent))
+        ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON()))
+        _ = try await makeClient().readAssistantAccessPolicy(assistantID: principal)
+        XCTAssertEqual(ReachabilityURLProtocol.state.capturedRequests.first?.url?.path,
+                       "/api/matrix/v1/agents/\(assistantB.rawValue)/access-policy")
+        let retired = try XCTUnwrap(roster.retiring([agent.id]).agents.first)
+        XCTAssertNil(AssistantReachabilityContract.routePrincipal(for: retired))
+    }
+
+    @MainActor
     func testAccessPolicyGetFullAndLegacyWireShapes() async throws {
         let client = makeClient()
         ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON()))
@@ -446,6 +465,15 @@ final class AssistantReachabilityTests: XCTestCase {
             XCTFail("Expected disabled")
         } catch let error as AssistantReachabilityWireError {
             XCTAssertEqual(error, .disabled)
+        }
+
+        ReachabilityURLProtocol.state.enqueue(ReachabilityStubResponse(
+            status: 403, headers: ["Content-Type": "text/html"], body: Data("Forbidden".utf8)))
+        do {
+            _ = try await client.readAssistantAccessPolicy(assistantID: assistantA)
+            XCTFail("Expected denied")
+        } catch let error as AssistantReachabilityWireError {
+            XCTAssertEqual(error, .denied)
         }
 
         // 404 matrix_404 on feature read -> .disabled; on item mutation -> .notFound
@@ -831,12 +859,126 @@ final class AssistantReachabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testRenewalRetiresWritesAndPreventsDispatchThroughTheOldClient() async throws {
+        let store = AssistantReachabilityStore()
+        let mock = MockReachabilityAPI()
+        store.bind(owner: "owner", assistantID: assistantA, api: mock)
+        let gate = AsyncGate()
+        mock.policyUpdateHandler = { _, _ in
+            await gate.wait()
+            throw AssistantReachabilityWireError.fundingRequired
+        }
+        let request = try AssistantAccessPolicyUpdateRequest(expectedRevision: 0, audienceMode: .friends)
+        let write = Task { try await store.updatePolicy(request) }
+        await gate.waitUntilArrived()
+        XCTAssertTrue(store.isSavingPolicy)
+        XCTAssertEqual(mock.policyGate?(), true)
+        store.setAPI(MockReachabilityAPI())
+        XCTAssertFalse(store.isSavingPolicy)
+        XCTAssertEqual(mock.policyGate?(), false)
+        await gate.releaseAll()
+        do { _ = try await write.value; XCTFail("Stale write was accepted") }
+        catch { XCTAssertEqual(error as? AssistantReachabilityFailure, .cancelled) }
+        XCTAssertNil(store.lastPolicyError)
+    }
+
+    @MainActor
+    private func loadVisitor(_ store: AssistantReachabilityStore, _ mock: MockReachabilityAPI) async throws {
+        let visitor = try AssistantStrangerSession(id: session1, visitorMxid: aliceMXID,
+            visitorDisplayName: "Alice", room: room1, state: .active, introNote: nil,
+            dailyTurnsLimit: 5, revision: 1, createdAt: "2026-12-13T10:00:00Z",
+            lastActivityAt: "2026-12-13T10:00:00Z")
+        mock.listStrangersHandler = { _ in
+            try AssistantStrangersListResponse(sessions: [visitor], blocked: [],
+                                               monthlySpendMicroUsd: 0, monthlyCapMicroUsd: 0)
+        }
+        await store.refreshStrangers()
+    }
+
+    @MainActor
+    func testSafetyRejectsMismatchesAndRecoversWithoutReportingTwice() async throws {
+        let store = AssistantReachabilityStore()
+        let mock = MockReachabilityAPI()
+        let safety = MockSafetyHandler()
+        store.bind(owner: "owner", assistantID: assistantA, api: mock)
+        store.setSafetyHandler(safety)
+        try await loadVisitor(store, mock)
+        for (room, visitor, id) in [(room2, aliceMXID, session1), (room1, bobMXID, session1), (room1, aliceMXID, session2)] {
+            do {
+                _ = try await store.performSafetyAction(roomID: room, visitorMxid: visitor, sessionID: id,
+                                                       action: .reportOnly, reason: .spam)
+                XCTFail("Mismatched session")
+            } catch { XCTAssertEqual(error as? AssistantReachabilityFailure, .invalid) }
+        }
+        XCTAssertTrue(safety.reportedRooms.isEmpty)
+        mock.blockStrangerHandler = { _, sid, _ in
+            try AssistantStrangerBlockResponse(session: AssistantStrangerSessionMutationSummary(
+                id: sid, visitorMxid: self.aliceMXID, room: self.room1, state: .blocked, revision: 2),
+                blockAllAssistants: false, matrixRevoked: false)
+        }
+        safety.cannotLeave = true
+        let partial = try await store.performSafetyAction(roomID: room1, visitorMxid: aliceMXID,
+            sessionID: session1, action: .reportBlockAndLeave, reason: .spam)
+        XCTAssertEqual(partial, .init(reported: true, blocked: true, leftRoom: false))
+        XCTAssertEqual(store.presentationStrangersSections.blocked.count, 1)
+        XCTAssertTrue(store.inFlightSafetyRoomIDs.isEmpty)
+        safety.cannotLeave = false
+        _ = try await store.performSafetyAction(roomID: room1, visitorMxid: aliceMXID,
+                                                sessionID: session1, action: .leaveOnly)
+        XCTAssertEqual(safety.reportedRooms, [room1])
+        XCTAssertEqual(safety.leftRooms, [room1])
+        mock.unblockStrangerHandler = { _, id in
+            try AssistantStrangerUnblockResponse(removedCount: 1, sessionId: id, visitorMxid: self.aliceMXID)
+        }
+        _ = try await store.unblockStranger(sessionID: session1)
+        XCTAssertEqual(store.strangerSession(id: session1)?.state, .blocked)
+        XCTAssertTrue(store.presentationStrangersSections.blocked.isEmpty)
+        XCTAssertFalse(store.isContactBlocked(mxid: aliceMXID))
+    }
+
+    @MainActor
+    func testVisitorBlockWithoutMatrixMembershipAndStaleList() async throws {
+        let store = AssistantReachabilityStore()
+        let mock = MockReachabilityAPI()
+        store.bind(owner: "owner", assistantID: assistantA, api: mock)
+        try await loadVisitor(store, mock)
+        let stale = try XCTUnwrap(store.strangersSnapshot)
+        let gate = AsyncGate()
+        mock.listStrangersHandler = { _ in await gate.wait(); return stale }
+        let read = Task { await store.refreshStrangers() }
+        await gate.waitUntilArrived()
+        mock.blockStrangerHandler = { _, sid, _ in
+            try AssistantStrangerBlockResponse(session: AssistantStrangerSessionMutationSummary(
+                id: sid, visitorMxid: self.aliceMXID, room: self.room1, state: .blocked, revision: 2),
+                blockAllAssistants: false, matrixRevoked: false)
+        }
+        do {
+            _ = try await store.performSafetyAction(roomID: room1, visitorMxid: aliceMXID,
+                sessionID: session1, action: .reportBlockAndLeave, reason: .other)
+            XCTFail("No report handler")
+        } catch { XCTAssertEqual(error as? AssistantReachabilityFailure, .unavailable) }
+        XCTAssertFalse(store.isContactBlocked(mxid: aliceMXID))
+        let result = try await store.performSafetyAction(roomID: room1, visitorMxid: aliceMXID,
+                                                        sessionID: session1, action: .blockOnly)
+        XCTAssertEqual(result, .init(reported: false, blocked: true, leftRoom: false))
+        await gate.releaseAll()
+        await read.value
+        XCTAssertTrue(store.isContactBlocked(mxid: aliceMXID))
+        XCTAssertEqual(store.strangerSession(id: session1)?.state, .blocked)
+        mock.policyReadHandler = { _ in throw AssistantReachabilityWireError.denied }
+        await store.refreshPolicy()
+        XCTAssertNil(store.strangersSnapshot)
+        XCTAssertFalse(store.isContactBlocked(mxid: aliceMXID))
+    }
+
+    @MainActor
     func testAppReviewSafetyActionCoordinationReportBlockAndLeave() async throws {
         let store = AssistantReachabilityStore()
         let mock = MockReachabilityAPI()
         let safety = MockSafetyHandler()
         store.bind(owner: "owner-1", assistantID: assistantA, api: mock)
         store.setSafetyHandler(safety)
+        try await loadVisitor(store, mock)
 
         mock.blockStrangerHandler = { _, sid, req in
             try AssistantStrangerBlockResponse(
@@ -977,6 +1119,7 @@ private final class ReachabilityURLProtocol: URLProtocol {
 @MainActor
 private final class MockReachabilityAPI: AssistantReachabilityAPI {
     var policyReadHandler: ((NativeID) async throws -> AssistantAccessPolicy)?
+    var policyGate: NativeDispatchGate?
     var policyUpdateHandler: ((NativeID, AssistantAccessPolicyUpdateRequest) async throws -> AssistantAccessPolicy)?
     var listBlocksHandler: ((NativeID) async throws -> AssistantContactBlocksResponse)?
     var blockContactHandler: ((NativeID, AssistantContactBlockRequest) async throws -> AssistantContactBlockResponse)?
@@ -992,7 +1135,9 @@ private final class MockReachabilityAPI: AssistantReachabilityAPI {
     }
 
     func updateAssistantAccessPolicy(assistantID: NativeID,
-                                     _ request: AssistantAccessPolicyUpdateRequest) async throws -> AssistantAccessPolicy {
+                                     _ request: AssistantAccessPolicyUpdateRequest,
+                                     isCurrent: @escaping NativeDispatchGate) async throws -> AssistantAccessPolicy {
+        policyGate = isCurrent
         guard let handler = policyUpdateHandler else { throw AssistantReachabilityWireError.unavailable }
         return try await handler(assistantID, request)
     }
@@ -1003,13 +1148,15 @@ private final class MockReachabilityAPI: AssistantReachabilityAPI {
     }
 
     func blockAssistantContact(assistantID: NativeID,
-                               _ request: AssistantContactBlockRequest) async throws -> AssistantContactBlockResponse {
+                               _ request: AssistantContactBlockRequest,
+                               isCurrent: @escaping NativeDispatchGate) async throws -> AssistantContactBlockResponse {
         guard let handler = blockContactHandler else { throw AssistantReachabilityWireError.unavailable }
         return try await handler(assistantID, request)
     }
 
     func unblockAssistantContact(assistantID: NativeID,
-                                 _ request: AssistantContactUnblockRequest) async throws -> AssistantContactUnblockResponse {
+                                 _ request: AssistantContactUnblockRequest,
+                                 isCurrent: @escaping NativeDispatchGate) async throws -> AssistantContactUnblockResponse {
         guard let handler = unblockContactHandler else { throw AssistantReachabilityWireError.unavailable }
         return try await handler(assistantID, request)
     }
@@ -1021,20 +1168,23 @@ private final class MockReachabilityAPI: AssistantReachabilityAPI {
 
     func approveAssistantStranger(assistantID: NativeID,
                                   sessionID: NativeID,
-                                  _ request: AssistantStrangerApproveRequest) async throws -> AssistantStrangerApproveResponse {
+                                  _ request: AssistantStrangerApproveRequest,
+                                  isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerApproveResponse {
         guard let handler = approveStrangerHandler else { throw AssistantReachabilityWireError.unavailable }
         return try await handler(assistantID, sessionID, request)
     }
 
     func blockAssistantStranger(assistantID: NativeID,
                                 sessionID: NativeID,
-                                _ request: AssistantStrangerBlockRequest) async throws -> AssistantStrangerBlockResponse {
+                                _ request: AssistantStrangerBlockRequest,
+                                isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerBlockResponse {
         guard let handler = blockStrangerHandler else { throw AssistantReachabilityWireError.unavailable }
         return try await handler(assistantID, sessionID, request)
     }
 
     func unblockAssistantStranger(assistantID: NativeID,
-                                  sessionID: NativeID) async throws -> AssistantStrangerUnblockResponse {
+                                  sessionID: NativeID,
+                                  isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerUnblockResponse {
         guard let handler = unblockStrangerHandler else { throw AssistantReachabilityWireError.unavailable }
         return try await handler(assistantID, sessionID)
     }
@@ -1045,6 +1195,7 @@ private final class MockSafetyHandler: AssistantSafetyActionHandler {
     var reportedRooms: [String] = []
     var reportedReasons: [AssistantSafetyReportReason] = []
     var leftRooms: [String] = []
+    var cannotLeave = false
 
     func submitStrangerReport(roomID: String, visitorMxid: String, reason: AssistantSafetyReportReason) async throws {
         reportedRooms.append(roomID)
@@ -1052,6 +1203,7 @@ private final class MockSafetyHandler: AssistantSafetyActionHandler {
     }
 
     func leaveStrangerRoom(roomID: String) async throws {
+        if cannotLeave { throw AssistantReachabilityFailure.unavailable }
         leftRooms.append(roomID)
     }
 }

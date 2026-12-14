@@ -23,6 +23,7 @@ final class ContactsDiscoveryReachPickerTests: XCTestCase {
         XCTAssertNil(Picker.normalizedEmail(longLocal))
         let longDomain = "a@" + String(repeating: "b", count: 250) + ".test"
         XCTAssertNil(Picker.normalizedEmail(longDomain))
+        XCTAssertNil(Picker.normalizedEmail("a@" + String(repeating: "😀", count: 130) + ".test"))
     }
 
     func testPickedContactYieldsAtMostOneEmailAndNeverGuesses() {
@@ -72,6 +73,7 @@ final class ContactsDiscoveryReachPickerTests: XCTestCase {
         XCTAssertFalse(Presentation.entryVisible(status: .disabled, hasPolicy: false))
         XCTAssertFalse(Presentation.entryVisible(status: .disabled, hasPolicy: true))
         XCTAssertFalse(Presentation.entryVisible(status: .idle, hasPolicy: false))
+        XCTAssertFalse(Presentation.entryVisible(status: .idle, hasPolicy: true))
         XCTAssertFalse(Presentation.entryVisible(status: .loading, hasPolicy: false))
         XCTAssertFalse(Presentation.entryVisible(status: .failed, hasPolicy: false))
         XCTAssertTrue(Presentation.entryVisible(status: .loaded, hasPolicy: true))

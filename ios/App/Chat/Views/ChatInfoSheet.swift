@@ -1238,7 +1238,7 @@ struct ChatInfoHome: View {
     }
 
     private var assistantReachabilityKey: String {
-        assistantReachability.map { "\(info.roomID)|\($0.assistantID.rawValue)|\($0.accountGeneration)" } ?? ""
+        assistantReachability.map { "\(info.roomID)|\($0.taskKey)" } ?? ""
     }
 
     @ViewBuilder private var assistantChatOptions: some View {

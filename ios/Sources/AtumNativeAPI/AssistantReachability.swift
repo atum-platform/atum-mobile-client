@@ -33,6 +33,12 @@ public enum AssistantReachabilityContract {
     private static let timestampPattern =
         "[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}(:[0-9]{2})?)"
 
+    /// Shell passes the path value directly as p_agent. Access and visitor
+    /// RPCs look up assistants.principal, which can differ from assistants.id.
+    public static func routePrincipal(for agent: AgentsResponse.Agent) -> NativeID? {
+        agent.status == .active ? agent.principal : nil
+    }
+
     /// Strict UUID path-segment validator: rejects path traversal (`..`, `/`),
     /// percent-encoded separators, query/fragment characters, and non-UUID strings.
     public static func validatedPathID(_ raw: String) throws -> NativeID {
@@ -1235,6 +1241,9 @@ public enum AssistantReachabilityWireError: Error, Equatable, Sendable, CustomSt
                               headers: [String: String] = [:],
                               body: Data,
                               isFeatureRead: Bool = false) throws -> AssistantReachabilityWireError {
+        if status == 403 && (isFeatureRead || (try? AssistantReachabilityWire.decode(ErrorEnvelope.self, from: body)) == nil) {
+            return .denied
+        }
         if status == 404 {
             // Older Shell deployments without these routes may return non-JSON 404.
             // Feature-level reads (`GET access-policy`, `GET contacts/blocks`, `GET strangers`)

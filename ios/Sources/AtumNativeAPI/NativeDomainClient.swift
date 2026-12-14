@@ -2802,7 +2802,7 @@ public struct AgentsRead: Sendable {
         }
         try requireActiveTask()
         guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-        let nonJSONStatuses = Set([401, 404]).union(500...599)
+        let nonJSONStatuses = Set([401, 403, 404]).union(500...599)
         let token = try await authorize(isCurrent: isCurrent)
         try requireActiveTask()
         var result = try await perform(url: url, token: token, method: method, body: body,

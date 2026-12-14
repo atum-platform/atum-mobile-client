@@ -22,21 +22,27 @@ import Foundation
 @MainActor public protocol AssistantReachabilityAPI {
     func readAssistantAccessPolicy(assistantID: NativeID) async throws -> AssistantAccessPolicy
     func updateAssistantAccessPolicy(assistantID: NativeID,
-                                     _ request: AssistantAccessPolicyUpdateRequest) async throws -> AssistantAccessPolicy
+                                     _ request: AssistantAccessPolicyUpdateRequest,
+                                     isCurrent: @escaping NativeDispatchGate) async throws -> AssistantAccessPolicy
     func listAssistantContactBlocks(assistantID: NativeID) async throws -> AssistantContactBlocksResponse
     func blockAssistantContact(assistantID: NativeID,
-                               _ request: AssistantContactBlockRequest) async throws -> AssistantContactBlockResponse
+                               _ request: AssistantContactBlockRequest,
+                               isCurrent: @escaping NativeDispatchGate) async throws -> AssistantContactBlockResponse
     func unblockAssistantContact(assistantID: NativeID,
-                                 _ request: AssistantContactUnblockRequest) async throws -> AssistantContactUnblockResponse
+                                 _ request: AssistantContactUnblockRequest,
+                                 isCurrent: @escaping NativeDispatchGate) async throws -> AssistantContactUnblockResponse
     func listAssistantStrangers(assistantID: NativeID) async throws -> AssistantStrangersListResponse
     func approveAssistantStranger(assistantID: NativeID,
                                   sessionID: NativeID,
-                                  _ request: AssistantStrangerApproveRequest) async throws -> AssistantStrangerApproveResponse
+                                  _ request: AssistantStrangerApproveRequest,
+                                  isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerApproveResponse
     func blockAssistantStranger(assistantID: NativeID,
                                 sessionID: NativeID,
-                                _ request: AssistantStrangerBlockRequest) async throws -> AssistantStrangerBlockResponse
+                                _ request: AssistantStrangerBlockRequest,
+                                isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerBlockResponse
     func unblockAssistantStranger(assistantID: NativeID,
-                                  sessionID: NativeID) async throws -> AssistantStrangerUnblockResponse
+                                  sessionID: NativeID,
+                                  isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerUnblockResponse
 }
 
 extension NativeDomainClient: AssistantReachabilityAPI {
@@ -56,14 +62,16 @@ extension NativeDomainClient: AssistantReachabilityAPI {
     }
 
     public func updateAssistantAccessPolicy(assistantID: NativeID,
-                                            _ request: AssistantAccessPolicyUpdateRequest) async throws -> AssistantAccessPolicy {
+                                            _ request: AssistantAccessPolicyUpdateRequest,
+                                            isCurrent: @escaping NativeDispatchGate = { true }) async throws -> AssistantAccessPolicy {
         let body = try encodeReachabilityBody(request, maxBytes: AssistantReachabilityContract.maximumPolicyRequestBodyBytes)
         let result = try await assistantReachabilityHTTP(
             assistantID: assistantID,
             subpath: "access-policy",
             method: "PUT",
             body: body,
-            maximumRequestBodyBytes: AssistantReachabilityContract.maximumPolicyRequestBodyBytes
+            maximumRequestBodyBytes: AssistantReachabilityContract.maximumPolicyRequestBodyBytes,
+            isCurrent: isCurrent
         )
         return try decodeReachabilityAnswer(AssistantAccessPolicy.self, result: result, isFeatureRead: false)
     }
@@ -89,14 +97,16 @@ extension NativeDomainClient: AssistantReachabilityAPI {
     }
 
     public func blockAssistantContact(assistantID: NativeID,
-                                      _ request: AssistantContactBlockRequest) async throws -> AssistantContactBlockResponse {
+                                      _ request: AssistantContactBlockRequest,
+                                      isCurrent: @escaping NativeDispatchGate = { true }) async throws -> AssistantContactBlockResponse {
         let body = try encodeReachabilityBody(request, maxBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes)
         let result = try await assistantReachabilityHTTP(
             assistantID: assistantID,
             subpath: "contacts/block",
             method: "POST",
             body: body,
-            maximumRequestBodyBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes
+            maximumRequestBodyBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes,
+            isCurrent: isCurrent
         )
         let response = try decodeReachabilityAnswer(AssistantContactBlockResponse.self, result: result, isFeatureRead: false)
         guard response.visitorMxid == request.visitorMxid,
@@ -112,14 +122,16 @@ extension NativeDomainClient: AssistantReachabilityAPI {
     }
 
     public func unblockAssistantContact(assistantID: NativeID,
-                                        _ request: AssistantContactUnblockRequest) async throws -> AssistantContactUnblockResponse {
+                                        _ request: AssistantContactUnblockRequest,
+                                        isCurrent: @escaping NativeDispatchGate = { true }) async throws -> AssistantContactUnblockResponse {
         let body = try encodeReachabilityBody(request, maxBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes)
         let result = try await assistantReachabilityHTTP(
             assistantID: assistantID,
             subpath: "contacts/unblock",
             method: "POST",
             body: body,
-            maximumRequestBodyBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes
+            maximumRequestBodyBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes,
+            isCurrent: isCurrent
         )
         let response = try decodeReachabilityAnswer(AssistantContactUnblockResponse.self, result: result, isFeatureRead: false)
         guard response.visitorMxid == request.visitorMxid else {
@@ -153,14 +165,16 @@ extension NativeDomainClient: AssistantReachabilityAPI {
 
     public func approveAssistantStranger(assistantID: NativeID,
                                          sessionID: NativeID,
-                                         _ request: AssistantStrangerApproveRequest) async throws -> AssistantStrangerApproveResponse {
+                                         _ request: AssistantStrangerApproveRequest,
+                                         isCurrent: @escaping NativeDispatchGate = { true }) async throws -> AssistantStrangerApproveResponse {
         let body = try encodeReachabilityBody(request, maxBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes)
         let result = try await assistantReachabilityHTTP(
             assistantID: assistantID,
             subpath: "strangers/" + sessionID.rawValue + "/approve",
             method: "POST",
             body: body,
-            maximumRequestBodyBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes
+            maximumRequestBodyBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes,
+            isCurrent: isCurrent
         )
         let response = try decodeReachabilityAnswer(AssistantStrangerApproveResponse.self, result: result, isFeatureRead: false)
         guard response.session.id == sessionID,
@@ -182,14 +196,16 @@ extension NativeDomainClient: AssistantReachabilityAPI {
 
     public func blockAssistantStranger(assistantID: NativeID,
                                        sessionID: NativeID,
-                                       _ request: AssistantStrangerBlockRequest) async throws -> AssistantStrangerBlockResponse {
+                                       _ request: AssistantStrangerBlockRequest,
+                                       isCurrent: @escaping NativeDispatchGate = { true }) async throws -> AssistantStrangerBlockResponse {
         let body = try encodeReachabilityBody(request, maxBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes)
         let result = try await assistantReachabilityHTTP(
             assistantID: assistantID,
             subpath: "strangers/" + sessionID.rawValue + "/block",
             method: "POST",
             body: body,
-            maximumRequestBodyBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes
+            maximumRequestBodyBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes,
+            isCurrent: isCurrent
         )
         let response = try decodeReachabilityAnswer(AssistantStrangerBlockResponse.self, result: result, isFeatureRead: false)
         guard response.session.id == sessionID,
@@ -210,7 +226,8 @@ extension NativeDomainClient: AssistantReachabilityAPI {
     }
 
     public func unblockAssistantStranger(assistantID: NativeID,
-                                         sessionID: NativeID) async throws -> AssistantStrangerUnblockResponse {
+                                         sessionID: NativeID,
+                                         isCurrent: @escaping NativeDispatchGate = { true }) async throws -> AssistantStrangerUnblockResponse {
         let body = try encodeReachabilityBody(AssistantStrangerUnblockRequest(),
                                               maxBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes)
         let result = try await assistantReachabilityHTTP(
@@ -218,7 +235,8 @@ extension NativeDomainClient: AssistantReachabilityAPI {
             subpath: "strangers/" + sessionID.rawValue + "/unblock",
             method: "POST",
             body: body,
-            maximumRequestBodyBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes
+            maximumRequestBodyBytes: AssistantReachabilityContract.maximumActionRequestBodyBytes,
+            isCurrent: isCurrent
         )
         let response = try decodeReachabilityAnswer(AssistantStrangerUnblockResponse.self, result: result, isFeatureRead: false)
         guard response.sessionId == sessionID else {

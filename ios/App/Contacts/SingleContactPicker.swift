@@ -35,8 +35,10 @@ struct SingleContactPicker: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ host: UIViewController, context: Context) {
-        context.coordinator.parent = self
         guard isPresented, host.presentedViewController == nil, !context.coordinator.isPresenting else { return }
+        // Keep the callback from the account that presented this picker.
+        // A SwiftUI update during selection must never redirect the result.
+        context.coordinator.parent = self
         let picker = CNContactPickerViewController()
         picker.delegate = context.coordinator
         picker.displayedPropertyKeys = [CNContactEmailAddressesKey]
@@ -49,7 +51,7 @@ struct SingleContactPicker: UIViewControllerRepresentable {
         coordinator.isPresenting = true
         // After this update pass, so SwiftUI is not mid-transaction.
         Task { @MainActor in
-            guard host.view.window != nil, host.presentedViewController == nil else {
+            guard coordinator.parent.isPresented, host.view.window != nil, host.presentedViewController == nil else {
                 coordinator.finish(nil)
                 return
             }
@@ -65,7 +67,9 @@ struct SingleContactPicker: UIViewControllerRepresentable {
         init(parent: SingleContactPicker) { self.parent = parent }
 
         func finish(_ pick: ContactsDiscoveryPicker.Pick?) {
+            guard isPresenting else { return }
             isPresenting = false
+            guard parent.isPresented else { return }
             parent.isPresented = false
             if let pick { parent.onPick(pick) }
         }
@@ -195,6 +199,7 @@ struct SingleContactPickerSection: View {
     }
 
     private func handle(_ pick: ContactsDiscoveryPicker.Pick) {
+        guard actions.isCurrent() else { return }
         lookup?.cancel()
         hits = []
         switch pick {
@@ -203,9 +208,11 @@ struct SingleContactPickerSection: View {
         case .ambiguous:
             phase = nil
         case let .email(email):
-            guard actions.isCurrent() else { return reset() }
+            // General people search falls back to the directory for non-emails.
+            guard NativeEmailAddress.normalized(email) == email else { phase = .noEmail; return }
             phase = .searching
             lookup = Task { @MainActor in
+                guard !Task.isCancelled, actions.isCurrent() else { return }
                 let found = await actions.search(email)
                 guard !Task.isCancelled, actions.isCurrent() else { return }
                 let people = found?.filter { $0.kind == .person && PersonalContactsContract.isValidMatrixUser($0.id) }

@@ -928,7 +928,7 @@ final class LiveMatrixSession {
     func reportRoom(roomID: String, reason: String) async -> Bool {
         do {
             try runtime.requireCurrent()
-            guard let room = try runtime.client.getRoom(roomId: roomID) else {
+            guard let room = try runtime.client.getRoom(roomId: roomID), room.membership() == .joined else {
                 throw LiveMatrixAdapterFailure.unavailable
             }
             try await room.reportRoom(reason: reason)

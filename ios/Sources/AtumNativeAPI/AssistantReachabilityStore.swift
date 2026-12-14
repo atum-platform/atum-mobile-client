@@ -125,6 +125,7 @@ public enum AssistantSafetyReportReason: String, CaseIterable, Equatable, Hashab
 
 /// App Review 1.2 safety actions available from a stranger / visitor chat.
 public enum AssistantStrangerSafetyAction: Equatable, Hashable, Sendable {
+    case blockOnly
     case reportOnly
     case reportAndLeave
     case reportBlockAndLeave
@@ -223,6 +224,23 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
     private var api: (any AssistantReachabilityAPI)?
     private var safetyHandler: (any AssistantSafetyActionHandler)?
     private var generation: UInt64 = 0
+    private var safetyVisitors = Set<String>()
+    // A successful block has no principal or timestamp. Keep its effect until
+    // the next canonical list arrives, including when that read is offline.
+    @Published private var confirmedBlocks = [String: Bool]()
+    private var newlyBlockedVisitors = Set<String>()
+
+    private func dispatchGate(_ epoch: UInt64) -> NativeDispatchGate {
+        { [weak self] in self?.generation == epoch && !Task.isCancelled }
+    }
+
+    private func retireMutations() {
+        isSavingPolicy = false
+        inFlightContactMXIDs.removeAll()
+        inFlightStrangerSessionIDs.removeAll()
+        inFlightSafetyRoomIDs.removeAll()
+        safetyVisitors.removeAll()
+    }
 
     private var policyRefreshTask: Task<Void, Never>?
     private var contactBlocksRefreshTask: Task<Void, Never>?
@@ -259,6 +277,10 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
     public func setAPI(_ api: (any AssistantReachabilityAPI)?) {
         generation &+= 1
         cancelAllRefreshTasks()
+        retireMutations()
+        isPolicyStale = policy != nil
+        isContactBlocksStale = true
+        isStrangersStale = strangersSnapshot != nil
         self.api = (owner != nil && assistantID != nil) ? api : nil
         if case .loading = policyState {
             isPolicyStale = policy != nil
@@ -282,11 +304,11 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
     // MARK: - Queries
 
     public func isContactBlocked(mxid: String) -> Bool {
-        contactBlocks.contains { $0.visitorMxid == mxid }
+        confirmedBlocks[mxid] != nil || contactBlocks.contains { $0.visitorMxid == mxid }
     }
 
     public func isContactBlockedAllAssistants(mxid: String) -> Bool {
-        contactBlocks.contains { $0.visitorMxid == mxid && $0.blockAllAssistants }
+        confirmedBlocks[mxid] == true || contactBlocks.contains { $0.visitorMxid == mxid && $0.blockAllAssistants }
     }
 
     public func strangerSession(id: NativeID) -> AssistantStrangerSession? {
@@ -296,11 +318,12 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
     // MARK: - Refresh (Reads)
 
     public func refreshAll() async {
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor in await self.refreshPolicy() }
-            group.addTask { @MainActor in await self.refreshContactBlocks() }
-            group.addTask { @MainActor in await self.refreshStrangers() }
-        }
+        let epoch = generation
+        await refreshPolicy()
+        guard generation == epoch, !Task.isCancelled, policy != nil else { return }
+        await refreshContactBlocks()
+        guard generation == epoch, !Task.isCancelled else { return }
+        await refreshStrangers()
     }
 
     /// Reads `GET /api/matrix/v1/agents/{assistantId}/access-policy`.
@@ -322,7 +345,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.generation == epoch {
+                if self.generation == epoch, !Task.isCancelled {
                     self.policyRefreshTask = nil
                 }
             }
@@ -368,7 +391,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.generation == epoch {
+                if self.generation == epoch, !Task.isCancelled {
                     self.contactBlocksRefreshTask = nil
                 }
             }
@@ -376,6 +399,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
                 let fetched = try await currentAPI.listAssistantContactBlocks(assistantID: boundAssistant)
                 guard self.isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
                       !Task.isCancelled else { return }
+                self.confirmedBlocks.removeAll()
                 self.contactBlocks = fetched.blocks
                 self.isContactBlocksStale = false
                 self.lastContactBlocksError = nil
@@ -408,7 +432,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.generation == epoch {
+                if self.generation == epoch, !Task.isCancelled {
                     self.strangersRefreshTask = nil
                 }
             }
@@ -416,6 +440,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
                 let fetched = try await currentAPI.listAssistantStrangers(assistantID: boundAssistant)
                 guard self.isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
                       !Task.isCancelled else { return }
+                self.newlyBlockedVisitors.removeAll()
                 self.strangersSnapshot = fetched
                 self.isStrangersStale = false
                 self.lastStrangersError = nil
@@ -466,7 +491,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
             }
         }
         do {
-            let updated = try await currentAPI.updateAssistantAccessPolicy(assistantID: boundAssistant, request)
+            let updated = try await currentAPI.updateAssistantAccessPolicy(assistantID: boundAssistant, request, isCurrent: dispatchGate(epoch))
             guard isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
                   !Task.isCancelled else {
                 throw AssistantReachabilityFailure.cancelled
@@ -488,10 +513,8 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
             lastPolicyError = failure
             if failure == .conflict {
                 isPolicyStale = true
-            } else if failure == .disabled {
-                policy = nil
-                isPolicyStale = false
-                policyState = .disabled
+            } else if failure == .disabled || failure == .denied || failure == .notFound {
+                applyPolicyReadFailure(.disabled)
             }
             throw failure
         }
@@ -562,7 +585,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         } catch {
             throw AssistantReachabilityFailure.invalid
         }
-        guard !inFlightContactMXIDs.contains(request.visitorMxid) else {
+        guard !inFlightContactMXIDs.contains(request.visitorMxid), !safetyVisitors.contains(request.visitorMxid) else {
             throw AssistantReachabilityFailure.mutationInFlight
         }
         let epoch = generation
@@ -573,15 +596,16 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
             }
         }
         do {
-            let response = try await currentAPI.blockAssistantContact(assistantID: boundAssistant, request)
+            let response = try await currentAPI.blockAssistantContact(assistantID: boundAssistant, request, isCurrent: dispatchGate(epoch))
             guard isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
                   !Task.isCancelled else {
                 throw AssistantReachabilityFailure.cancelled
             }
             lastContactBlocksError = nil
-            // Mark blocks list stale so caller refreshes canonical principal/timestamp row.
-            isContactBlocksStale = true
+            recordBlock(response.visitorMxid, all: response.blockAllAssistants)
             markStrangerSessionsBlocked(forVisitorMxid: response.visitorMxid)
+            await refreshContactBlocks()
+            guard generation == epoch else { throw AssistantReachabilityFailure.cancelled }
             return response
         } catch {
             guard isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
@@ -618,7 +642,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         } catch {
             throw AssistantReachabilityFailure.invalid
         }
-        guard !inFlightContactMXIDs.contains(request.visitorMxid) else {
+        guard !inFlightContactMXIDs.contains(request.visitorMxid), !safetyVisitors.contains(request.visitorMxid) else {
             throw AssistantReachabilityFailure.mutationInFlight
         }
         let epoch = generation
@@ -629,13 +653,16 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
             }
         }
         do {
-            let response = try await currentAPI.unblockAssistantContact(assistantID: boundAssistant, request)
+            let response = try await currentAPI.unblockAssistantContact(assistantID: boundAssistant, request, isCurrent: dispatchGate(epoch))
             guard isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
                   !Task.isCancelled else {
                 throw AssistantReachabilityFailure.cancelled
             }
             lastContactBlocksError = nil
+            invalidateVisitorReads()
             if response.unblocked {
+                confirmedBlocks.removeValue(forKey: response.visitorMxid)
+                newlyBlockedVisitors.remove(response.visitorMxid)
                 contactBlocks.removeAll { $0.visitorMxid == response.visitorMxid }
             } else if response.blockedAllAssistants {
                 // Only per-assistant block cleared; global block still applies.
@@ -694,13 +721,17 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         } catch {
             throw AssistantReachabilityFailure.invalid
         }
-        guard !inFlightStrangerSessionIDs.contains(sessionID) else {
+        let visitor = strangerSession(id: sessionID)?.visitorMxid
+        guard !inFlightStrangerSessionIDs.contains(sessionID),
+              visitor.map({ !inFlightContactMXIDs.contains($0) && !safetyVisitors.contains($0) }) ?? true else {
             throw AssistantReachabilityFailure.mutationInFlight
         }
         let epoch = generation
         inFlightStrangerSessionIDs.insert(sessionID)
+        if let visitor { inFlightContactMXIDs.insert(visitor) }
         defer {
             if self.generation == epoch {
+                if let visitor { inFlightContactMXIDs.remove(visitor) }
                 self.inFlightStrangerSessionIDs.remove(sessionID)
             }
         }
@@ -708,7 +739,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
             let response = try await currentAPI.approveAssistantStranger(
                 assistantID: boundAssistant,
                 sessionID: sessionID,
-                request
+                request, isCurrent: dispatchGate(epoch)
             )
             guard isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
                   !Task.isCancelled else {
@@ -739,7 +770,9 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         guard let boundOwner = owner, let boundAssistant = assistantID, let currentAPI = api else {
             throw AssistantReachabilityFailure.unbound
         }
-        guard !inFlightStrangerSessionIDs.contains(sessionID) else {
+        let visitor = strangerSession(id: sessionID)?.visitorMxid
+        guard !inFlightStrangerSessionIDs.contains(sessionID),
+              visitor.map({ !inFlightContactMXIDs.contains($0) && !safetyVisitors.contains($0) }) ?? true else {
             throw AssistantReachabilityFailure.mutationInFlight
         }
         let request = AssistantStrangerBlockRequest(
@@ -748,8 +781,10 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         )
         let epoch = generation
         inFlightStrangerSessionIDs.insert(sessionID)
+        if let visitor { inFlightContactMXIDs.insert(visitor) }
         defer {
             if self.generation == epoch {
+                if let visitor { inFlightContactMXIDs.remove(visitor) }
                 self.inFlightStrangerSessionIDs.remove(sessionID)
             }
         }
@@ -757,15 +792,18 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
             let response = try await currentAPI.blockAssistantStranger(
                 assistantID: boundAssistant,
                 sessionID: sessionID,
-                request
+                request, isCurrent: dispatchGate(epoch)
             )
             guard isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
                   !Task.isCancelled else {
                 throw AssistantReachabilityFailure.cancelled
             }
             lastStrangersError = nil
+            guard response.session.state == .blocked,
+                  strangerSession(id: sessionID).map({ $0.room == response.session.room && $0.visitorMxid == response.session.visitorMxid }) ?? true
+            else { throw AssistantReachabilityFailure.invalidResponse }
+            recordBlock(response.session.visitorMxid, all: response.blockAllAssistants)
             adoptStrangerSessionUpdate(response.session)
-            isContactBlocksStale = true
             return response
         } catch {
             guard isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
@@ -785,26 +823,33 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         guard let boundOwner = owner, let boundAssistant = assistantID, let currentAPI = api else {
             throw AssistantReachabilityFailure.unbound
         }
-        guard !inFlightStrangerSessionIDs.contains(sessionID) else {
+        let visitor = strangerSession(id: sessionID)?.visitorMxid
+        guard !inFlightStrangerSessionIDs.contains(sessionID),
+              visitor.map({ !inFlightContactMXIDs.contains($0) && !safetyVisitors.contains($0) }) ?? true else {
             throw AssistantReachabilityFailure.mutationInFlight
         }
         let epoch = generation
         inFlightStrangerSessionIDs.insert(sessionID)
+        if let visitor { inFlightContactMXIDs.insert(visitor) }
         defer {
             if self.generation == epoch {
+                if let visitor { inFlightContactMXIDs.remove(visitor) }
                 self.inFlightStrangerSessionIDs.remove(sessionID)
             }
         }
         do {
             let response = try await currentAPI.unblockAssistantStranger(
                 assistantID: boundAssistant,
-                sessionID: sessionID
+                sessionID: sessionID, isCurrent: dispatchGate(epoch)
             )
             guard isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
                   !Task.isCancelled else {
                 throw AssistantReachabilityFailure.cancelled
             }
             lastStrangersError = nil
+            invalidateVisitorReads()
+            confirmedBlocks.removeValue(forKey: response.visitorMxid)
+            newlyBlockedVisitors.remove(response.visitorMxid)
             // Intentionally keeps session state as `.blocked` (matching SQL: old room does not auto-reopen),
             // while removing active block rows for this visitor.
             if let snapshot = strangersSnapshot {
@@ -837,7 +882,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
 
     // MARK: - App Review 1.2 Safety Coordination (Report / Block / Leave)
 
-    /// Coordinates report, server block (via stranger session or contact block),
+    /// Coordinates report, server block for a verified visitor session,
     /// and Matrix room leave under generation fencing and per-room single-flight.
     @discardableResult
     public func performSafetyAction(
@@ -855,20 +900,29 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
               AssistantReachabilityContract.isValidHumanMXID(visitorMxid) else {
             throw AssistantReachabilityFailure.invalid
         }
-        guard !inFlightSafetyRoomIDs.contains(roomID) else {
+        guard let sessionID, let session = strangerSession(id: sessionID),
+              session.room == roomID, session.visitorMxid == visitorMxid,
+              session.state != .promotedGuest, session.state != .blocked || action == .leaveOnly else {
+            throw AssistantReachabilityFailure.invalid
+        }
+        guard !inFlightSafetyRoomIDs.contains(roomID), !safetyVisitors.contains(visitorMxid),
+              !inFlightContactMXIDs.contains(visitorMxid), !inFlightStrangerSessionIDs.contains(sessionID) else {
             throw AssistantReachabilityFailure.mutationInFlight
         }
         let needsReport = action == .reportOnly || action == .reportAndLeave || action == .reportBlockAndLeave
-        let needsBlock = action == .reportBlockAndLeave
+        let needsBlock = action == .reportBlockAndLeave || action == .blockOnly
         let needsLeave = action == .reportAndLeave || action == .reportBlockAndLeave || action == .leaveOnly
         if needsReport && reason == nil {
             throw AssistantReachabilityFailure.invalid
         }
 
         let epoch = generation
+        let handler = safetyHandler
+        safetyVisitors.insert(visitorMxid)
         inFlightSafetyRoomIDs.insert(roomID)
         defer {
             if self.generation == epoch {
+                self.safetyVisitors.remove(visitorMxid)
                 self.inFlightSafetyRoomIDs.remove(roomID)
             }
         }
@@ -879,7 +933,7 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
 
         do {
             if needsReport, let reportReason = reason {
-                guard let handler = safetyHandler else {
+                guard let handler else {
                     throw AssistantReachabilityFailure.unavailable
                 }
                 try await handler.submitStrangerReport(roomID: roomID, visitorMxid: visitorMxid, reason: reportReason)
@@ -891,28 +945,21 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
             }
 
             if needsBlock {
-                if let sessionID {
-                    _ = try await blockStranger(
-                        sessionID: sessionID,
-                        blockAllAssistants: blockAllAssistants,
-                        leaveRoom: true
-                    )
-                } else {
-                    _ = try await blockContact(
-                        visitorMxid: visitorMxid,
-                        blockAllAssistants: blockAllAssistants,
-                        leaveRoom: true
-                    )
-                }
+                guard strangerSession(id: sessionID) == session else { throw AssistantReachabilityFailure.conflict }
+                // Transfer the visitor lock to the session mutation without suspending.
+                safetyVisitors.remove(visitorMxid)
+                _ = try await blockStranger(sessionID: sessionID, blockAllAssistants: blockAllAssistants)
                 guard isCurrentContext(epoch: epoch, owner: boundOwner, assistantID: boundAssistant),
                       !Task.isCancelled else {
                     throw AssistantReachabilityFailure.cancelled
                 }
+                safetyVisitors.insert(visitorMxid)
                 didBlock = true
             }
 
             if needsLeave {
-                guard let handler = safetyHandler else {
+                guard let current = strangerSession(id: sessionID), current.room == roomID,
+                      current.visitorMxid == visitorMxid, let handler else {
                     throw AssistantReachabilityFailure.unavailable
                 }
                 try await handler.leaveStrangerRoom(roomID: roomID)
@@ -932,6 +979,8 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
             }
             let failure = AssistantReachabilityFailure(error)
             lastSafetyActionError = failure
+            // A sent report cannot be rolled back. Offer only the remaining actions.
+            if didReport { return AssistantSafetyActionResult(reported: true, blocked: didBlock, leftRoom: false) }
             throw failure
         }
     }
@@ -952,6 +1001,9 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
     }
 
     private func clearAllState() {
+        retireMutations()
+        confirmedBlocks.removeAll()
+        newlyBlockedVisitors.removeAll()
         policy = nil
         isPolicyStale = false
         isSavingPolicy = false
@@ -975,10 +1027,10 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
     }
 
     private func applyPolicyReadFailure(_ failure: AssistantReachabilityFailure) {
-        if failure == .disabled || failure == .denied {
-            policy = nil
-            isPolicyStale = false
-            lastPolicyError = nil
+        if failure == .disabled || failure == .denied || failure == .unauthenticated {
+            generation &+= 1
+            cancelAllRefreshTasks()
+            clearAllState()
             policyState = .disabled
             return
         }
@@ -1032,7 +1084,29 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         strangersState = failure == .unavailable ? .unavailable : .failed(failure)
     }
 
+    private func invalidateVisitorReads() {
+        contactBlocksRefreshTask?.cancel()
+        contactBlocksRefreshTask = nil
+        strangersRefreshTask?.cancel()
+        strangersRefreshTask = nil
+        if case .loading = contactBlocksState { contactBlocksState = .idle }
+        if case .loading = strangersState { strangersState = .idle }
+    }
+
+    private func recordBlock(_ mxid: String, all: Bool) {
+        invalidateVisitorReads()
+        confirmedBlocks[mxid] = all || isContactBlockedAllAssistants(mxid: mxid)
+        newlyBlockedVisitors.insert(mxid)
+        isContactBlocksStale = true
+    }
+
+    func hasActiveVisitorBlock(_ mxid: String) -> Bool {
+        newlyBlockedVisitors.contains(mxid) || strangersSnapshot?.blocked.contains { $0.visitorMxid == mxid } == true
+    }
+
     private func adoptStrangerSessionUpdate(_ summary: AssistantStrangerSessionMutationSummary) {
+        strangersRefreshTask?.cancel()
+        strangersRefreshTask = nil
         guard let snapshot = strangersSnapshot,
               let index = snapshot.sessions.firstIndex(where: { $0.id == summary.id }) else {
             isStrangersStale = true

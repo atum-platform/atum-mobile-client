@@ -198,7 +198,8 @@ private final class BinderFakeAPI: AssistantReachabilityAPI {
     }
 
     func updateAssistantAccessPolicy(assistantID: NativeID,
-                                     _ request: AssistantAccessPolicyUpdateRequest) async throws -> AssistantAccessPolicy {
+                                     _ request: AssistantAccessPolicyUpdateRequest,
+                                     isCurrent: @escaping NativeDispatchGate) async throws -> AssistantAccessPolicy {
         throw AssistantReachabilityWireError.unavailable
     }
 
@@ -207,12 +208,14 @@ private final class BinderFakeAPI: AssistantReachabilityAPI {
     }
 
     func blockAssistantContact(assistantID: NativeID,
-                               _ request: AssistantContactBlockRequest) async throws -> AssistantContactBlockResponse {
+                               _ request: AssistantContactBlockRequest,
+                               isCurrent: @escaping NativeDispatchGate) async throws -> AssistantContactBlockResponse {
         throw AssistantReachabilityWireError.unavailable
     }
 
     func unblockAssistantContact(assistantID: NativeID,
-                                 _ request: AssistantContactUnblockRequest) async throws -> AssistantContactUnblockResponse {
+                                 _ request: AssistantContactUnblockRequest,
+                                 isCurrent: @escaping NativeDispatchGate) async throws -> AssistantContactUnblockResponse {
         throw AssistantReachabilityWireError.unavailable
     }
 
@@ -221,17 +224,20 @@ private final class BinderFakeAPI: AssistantReachabilityAPI {
     }
 
     func approveAssistantStranger(assistantID: NativeID, sessionID: NativeID,
-                                  _ request: AssistantStrangerApproveRequest) async throws -> AssistantStrangerApproveResponse {
+                                  _ request: AssistantStrangerApproveRequest,
+                                  isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerApproveResponse {
         throw AssistantReachabilityWireError.unavailable
     }
 
     func blockAssistantStranger(assistantID: NativeID, sessionID: NativeID,
-                                _ request: AssistantStrangerBlockRequest) async throws -> AssistantStrangerBlockResponse {
+                                _ request: AssistantStrangerBlockRequest,
+                                isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerBlockResponse {
         throw AssistantReachabilityWireError.unavailable
     }
 
     func unblockAssistantStranger(assistantID: NativeID,
-                                  sessionID: NativeID) async throws -> AssistantStrangerUnblockResponse {
+                                  sessionID: NativeID,
+                                  isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerUnblockResponse {
         throw AssistantReachabilityWireError.unavailable
     }
 }

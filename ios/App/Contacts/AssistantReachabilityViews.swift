@@ -53,18 +53,24 @@ struct AssistantReachabilityContext {
     let assistantID: NativeID
     /// `LiveAppModel.accountScopeGeneration` when built: a change closes every sheet.
     let accountGeneration: UInt64
+    let clientID: ObjectIdentifier
+    let sessionID: ObjectIdentifier
+
+    var taskKey: String { "\(assistantID.rawValue)|\(accountGeneration)|\(clientID)|\(sessionID)" }
+
     /// Binds the shared store to this owner and assistant; false keeps everything hidden.
     let activate: @MainActor () -> Bool
     /// Still the same account, client and assistant: checked after every `await`.
     let isCurrent: @MainActor () -> Bool
 
     /// The store serves this assistant now.
-    var isBound: Bool { isCurrent() && store.assistantID == assistantID }
+    let bound: @MainActor () -> Bool
+    var isBound: Bool { bound() }
 
-    /// Bind, then read what has not been read (a read already in flight is joined).
+    /// Bind and refresh each time the panel opens (a read already in flight is joined).
     func prepare() async {
-        guard activate(), isCurrent() else { return }
-        if store.policy == nil || store.isPolicyStale { await store.refreshAll() }
+        guard !Task.isCancelled, activate(), isBound else { return }
+        await store.refreshAll()
     }
 }
 
@@ -168,6 +174,7 @@ struct AssistantReachabilitySheet: View {
     @State private var loadedRevision: Int64?
     @State private var unblocking: AssistantContactBlockEntry?
     @State private var promoting: AssistantReachabilityPresentation.StrangerItem?
+    @State private var promotionLimit = ""
     @State private var safety: AssistantReachabilityPresentation.StrangerItem?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -215,7 +222,6 @@ struct AssistantReachabilitySheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(atum.color(.ground, scheme: scheme))
         .accessibilityIdentifier("assistant.reach.sheet")
-        .task { await context.prepare() }
         .onChange(of: store.policy, initial: true) { _, policy in adopt(policy) }
         .onChange(of: context.accountGeneration) { _, _ in dismiss() }
         .onChange(of: store.policyState) { _, state in
@@ -249,7 +255,12 @@ struct AssistantReachabilitySheet: View {
             Text(verbatim: unblockBody)
         }
         .alert(promoteTitle, isPresented: isPromoting) {
-            Button(text(.strangersPromoteConfirmAction)) { if let item = promoting { approve(item, promote: true) } }
+            TextField(text(.reachPerContactCapLabel), text: $promotionLimit)
+                .keyboardType(.decimalPad)
+            Button(text(.strangersPromoteConfirmAction)) {
+                if let item = promoting, let cap = promotionCap { approve(item, monthlyLimit: cap) }
+            }
+            .disabled(promotionCap == nil)
             Button(PersonalContactsCopy.text(.cancelAction, design: design), role: .cancel) {}
         } message: {
             Text(verbatim: promoteBody)
@@ -489,7 +500,7 @@ struct AssistantReachabilitySheet: View {
         let outside = modeDraft.allowsOutsideVisitors
         let strangerCap = outside ? Presentation.parseUSDToMicro(strangerCapText) : nil
         if outside && strangerCap == nil { return nil }
-        let discoverable = modeDraft == .onlyMe ? false : discoverableDraft
+        let discoverable = modeDraft == .onlyMe || discoveryUnavailable ? false : discoverableDraft
         return try? AssistantAccessPolicyUpdateRequest(
             expectedRevision: policy.revision,
             audienceMode: modeDraft,
@@ -628,14 +639,18 @@ struct AssistantReachabilitySheet: View {
     @ViewBuilder private func strangerActions(_ item: Presentation.StrangerItem) -> some View {
         switch item.state {
         case .pendingApproval:
-            Button(text(.strangersApproveAction)) { approve(item, promote: false) }
+            Button(text(.strangersApproveAction)) { approve(item) }
                 .buttonStyle(AtumCompactButtonStyle(atum: atum, scheme: scheme))
                 .accessibilityIdentifier("assistant.strangers.approve")
             safetyButton(item)
         case .active, .paused:
-            Button(text(.strangersPromoteAction)) { promoting = item }
-                .buttonStyle(AtumCompactButtonStyle(atum: atum, scheme: scheme))
-                .accessibilityIdentifier("assistant.strangers.promote")
+            Button(text(.strangersPromoteAction)) {
+                let saved = store.policy?.contactMonthlyMicroUsd ?? 0
+                promotionLimit = Presentation.editableUSD(saved > 0 ? saved : Presentation.defaultContactCapMicroUsd)
+                promoting = item
+            }
+            .buttonStyle(AtumCompactButtonStyle(atum: atum, scheme: scheme))
+            .accessibilityIdentifier("assistant.strangers.promote")
             safetyButton(item)
         case .blocked:
             Button(text(.personCardUnblockAction)) { unblockStranger(item) }
@@ -702,9 +717,17 @@ struct AssistantReachabilitySheet: View {
         return line(Presentation.promoteStrangerConfirmation(visitorName: name(item)).title)
     }
 
+    private var promotionCap: Int64? {
+        guard let cap = Presentation.parseUSDToMicro(promotionLimit),
+              (1...AssistantReachabilityContract.maxPromoteMonthlyMicroUsd).contains(cap) else { return nil }
+        return cap
+    }
+
     private var promoteBody: String {
         guard let item = promoting else { return "" }
-        return line(Presentation.promoteStrangerConfirmation(visitorName: name(item)).body)
+        let body = line(Presentation.promoteStrangerConfirmation(visitorName: name(item)).body)
+        guard let cap = promotionCap else { return body }
+        return body + "\n" + line(.init(.personCardReachCapDetail, arguments: [.text(Presentation.formatMicroUSD(cap))]))
     }
 
     private func name(_ mxid: String) -> String { PeopleNameWords.person(nil, userID: mxid) }
@@ -778,6 +801,7 @@ struct AssistantReachabilitySheet: View {
                 guard context.isBound else { return }
                 feedback = AssistantReachFeedback(line: .init(.policySavedToast), isError: false)
             } catch let failure as AssistantReachabilityFailure {
+                if failure == .publicDiscoveryUnavailable { discoverableDraft = false }
                 report(failure, map: Presentation.ownerPolicyError)
             } catch let validation as AssistantAccessPolicyValidationError {
                 report(.validation(validation), map: Presentation.ownerPolicyError)
@@ -790,8 +814,9 @@ struct AssistantReachabilitySheet: View {
         Task { @MainActor in
             guard context.isBound else { return }
             do {
-                _ = try await store.unblockContact(visitorMxid: entry.visitorMxid,
-                                                   unblockAllAssistants: entry.blockAllAssistants)
+                let response = try await store.unblockContact(visitorMxid: entry.visitorMxid,
+                                                              unblockAllAssistants: entry.blockAllAssistants)
+                guard response.unblocked else { throw AssistantReachabilityFailure.conflict }
                 guard context.isBound else { return }
                 feedback = AssistantReachFeedback(
                     line: Presentation.unblockSuccessToast(personName: name(entry.visitorMxid)), isError: false)
@@ -801,13 +826,18 @@ struct AssistantReachabilitySheet: View {
         }
     }
 
-    private func approve(_ item: Presentation.StrangerItem, promote: Bool) {
+    private func approve(_ item: Presentation.StrangerItem, monthlyLimit: Int64? = nil) {
+        let promote = monthlyLimit != nil
         promoting = nil
         guard let sessionID = try? NativeID(item.id) else { return }
         Task { @MainActor in
             guard context.isBound else { return }
             do {
-                _ = try await store.approveStranger(sessionID: sessionID, promoteToGuest: promote)
+                guard let session = store.strangerSession(id: sessionID), session.room == item.roomID,
+                      session.visitorMxid == item.visitorMxid, Presentation.StrangerSessionState(session.state) == item.state
+                else { return }
+                _ = try await store.approveStranger(sessionID: sessionID, promoteToGuest: promote,
+                                                    monthlyMicroUsd: monthlyLimit)
                 guard context.isBound else { return }
                 let toast: Presentation.CopyLine = promote
                     ? .init(.strangersPromotedToast, arguments: [.text(name(item))])
@@ -824,6 +854,8 @@ struct AssistantReachabilitySheet: View {
         Task { @MainActor in
             guard context.isBound else { return }
             do {
+                guard let session = store.strangerSession(id: sessionID), session.room == item.roomID,
+                      session.visitorMxid == item.visitorMxid, session.state == .blocked else { return }
                 _ = try await store.unblockStranger(sessionID: sessionID)
                 guard context.isBound else { return }
                 feedback = AssistantReachFeedback(line: Presentation.unblockSuccessToast(personName: name(item)),
@@ -955,6 +987,7 @@ struct AssistantReachEnableSheet: View {
         failure = nil
         Task { @MainActor in
             defer { submitted = false }
+            guard context.isBound else { return dismiss() }
             do {
                 _ = try await store.setContactsReach(enabled: true, contactMonthlyMicroUsd: cap,
                                                      contactsMonthlyBudgetMicroUsd: budget)
@@ -985,7 +1018,9 @@ struct AssistantStrangerSafetySheet: View {
     @ObservedObject private var store: AssistantReachabilityStore
     @State private var reason: AssistantReachabilityPresentation.SafetyReportReason?
     @State private var working = false
-    @State private var failed = false
+    @State private var failure: AssistantReachText.Key?
+    @State private var sentReport = false
+    @State private var blocked = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -1036,19 +1071,25 @@ struct AssistantStrangerSafetySheet: View {
                     Text(verbatim: text(model.privacyNote))
                 }
                 .listRowBackground(atum.color(.cell, scheme: scheme))
-                if failed {
+                if sentReport { Section { Text(verbatim: text(model.successToast)) } }
+                if let failure {
                     Section {
-                        Text(verbatim: text(model.errorMessage))
+                        Text(verbatim: text(failure))
                             .foregroundStyle(atum.color(.danger, scheme: scheme))
                             .accessibilityIdentifier("assistant.safety.error")
                     }
                     .listRowBackground(atum.kitColor(.dangerFill, scheme: scheme))
                 }
                 Section {
-                    action(model.submitAction, .reportOnly, needsReason: true, id: "report")
-                    action(model.reportAndLeaveAction, .reportAndLeave, needsReason: true, id: "report-leave")
-                    action(model.reportBlockAndLeaveAction, .reportBlockAndLeave, needsReason: true,
-                           id: "report-block-leave", destructive: true)
+                    if !sentReport {
+                        action(model.submitAction, .reportOnly, needsReason: true, id: "report")
+                        action(model.reportAndLeaveAction, .reportAndLeave, needsReason: true, id: "report-leave")
+                        action(model.reportBlockAndLeaveAction, .reportBlockAndLeave, needsReason: true,
+                               id: "report-block-leave", destructive: true)
+                    }
+                    if !blocked {
+                        action(.personCardBlockAssistantAction, .blockOnly, needsReason: false, id: "block", destructive: true)
+                    }
                     action(model.leaveAction, .leaveOnly, needsReason: false, id: "leave", destructive: true)
                 }
                 .listRowBackground(atum.color(.cell, scheme: scheme))
@@ -1091,14 +1132,21 @@ struct AssistantStrangerSafetySheet: View {
         guard !working, context.isBound else { return }
         let wireReason = reason.map(wireReason)
         working = true
-        failed = false
+        failure = nil
         Task { @MainActor in
             defer { working = false }
+            guard context.isBound, let sessionID = try? NativeID(item.id) else { return dismiss() }
             do {
                 let result = try await store.performSafetyAction(
                     roomID: item.roomID, visitorMxid: item.visitorMxid,
-                    sessionID: try? NativeID(item.id), action: safetyAction, reason: wireReason)
+                    sessionID: sessionID, action: safetyAction, reason: wireReason)
                 guard context.isBound else { return dismiss() }
+                if result.reported && safetyAction != .reportOnly && !result.leftRoom {
+                    sentReport = true
+                    blocked = result.blocked
+                    failure = safetyAction == .reportBlockAndLeave && !blocked ? .blockActionError : .strangersActionError
+                    return
+                }
                 report(result.reported
                        ? AssistantReachFeedback(line: .init(AssistantReachabilityPresentation.safetySheetModel().successToast),
                                                 isError: false)
@@ -1106,9 +1154,10 @@ struct AssistantStrangerSafetySheet: View {
                 dismiss()
             } catch {
                 guard context.isBound else { return dismiss() }
-                failed = true
-                AccessibilityNotification.Announcement(
-                    text(AssistantReachabilityPresentation.safetySheetModel().errorMessage)).post()
+                let key: AssistantReachText.Key = safetyAction == .blockOnly ? .blockActionError
+                    : safetyAction == .leaveOnly ? .strangersActionError : .strangerReportError
+                failure = key
+                AccessibilityNotification.Announcement(text(key)).post()
             }
         }
     }
@@ -1158,7 +1207,8 @@ struct PersonalContactAssistantReachSection: View {
     private var snapshot: Presentation.PolicySnapshot? { store.policy.map(Presentation.PolicySnapshot.init) }
 
     var body: some View {
-        if context.isBound, Presentation.personCardReachVisible(
+        if context.isBound, case .loaded = store.contactBlocksState, !store.isContactBlocksStale,
+           Presentation.personCardReachVisible(
             status: Presentation.LoadStatus(store.policyState), policy: snapshot, isBlocked: isBlocked) {
             section
         }
@@ -1167,11 +1217,11 @@ struct PersonalContactAssistantReachSection: View {
     /// Run by the card's always-present form (a hidden section has nothing to
     /// hang a task on): bind to the primary assistant and read policy and blocks.
     static func prepare(_ context: AssistantReachabilityContext) async {
-        guard context.activate(), context.isCurrent() else { return }
+        guard !Task.isCancelled, context.activate(), context.isBound else { return }
         let store = context.store
-        if store.policy == nil || store.isPolicyStale { await store.refreshPolicy() }
-        guard context.isBound else { return }
-        if case .idle = store.contactBlocksState { await store.refreshContactBlocks() }
+        await store.refreshPolicy()
+        guard context.isBound, store.policy != nil, !Task.isCancelled else { return }
+        await store.refreshContactBlocks()
     }
 
     private var section: some View {
@@ -1251,7 +1301,8 @@ struct PersonalContactAssistantReachSection: View {
         Task { @MainActor in
             guard context.isBound else { return }
             do {
-                _ = try await store.unblockContact(visitorMxid: subject, unblockAllAssistants: all)
+                let response = try await store.unblockContact(visitorMxid: subject, unblockAllAssistants: all)
+                guard response.unblocked else { throw AssistantReachabilityFailure.conflict }
                 guard context.isBound else { return }
                 feedback = AssistantReachFeedback(line: Presentation.unblockSuccessToast(personName: personName),
                                                   isError: false)
@@ -1273,18 +1324,23 @@ struct PersonalContactAssistantReachSection: View {
 /// the room. A missing session or a failed call throws (the sheet says so).
 @MainActor
 final class LiveAssistantSafetyHandler: AssistantSafetyActionHandler {
-    private weak var model: LiveAppModel?
+    private weak var session: LiveMatrixSession?
+    private let isCurrent: @MainActor () -> Bool
 
-    init(model: LiveAppModel) { self.model = model }
+    init(session: LiveMatrixSession, isCurrent: @escaping @MainActor () -> Bool) {
+        self.session = session
+        self.isCurrent = isCurrent
+    }
 
     func submitStrangerReport(roomID: String, visitorMxid: String, reason: AssistantSafetyReportReason) async throws {
-        guard let model, await model.reportStrangerRoom(roomID: roomID, reason: reason) else {
+        guard isCurrent(), let session, await session.reportRoom(roomID: roomID, reason: reason.rawValue), isCurrent() else {
             throw AssistantReachabilityFailure.unavailable
         }
     }
 
     func leaveStrangerRoom(roomID: String) async throws {
-        guard let model, await model.leaveStrangerRoom(roomID: roomID) else {
+        guard isCurrent(), let session, session.roomMembership(roomID) == .joined,
+              await session.exit(roomID: roomID, forget: false), isCurrent() else {
             throw AssistantReachabilityFailure.unavailable
         }
     }

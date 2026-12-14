@@ -661,7 +661,7 @@ struct PersonalContactDetailSheet: View {
             art = await AtumAvatarArt.load(data: bytes, pixelSide: AtumAvatar.thumbnailPixelSide(for: avatarSize))
         }
         .requestingHandles([request.subject], from: actions.handles)
-        .task(id: "reach|" + request.subject) {
+        .task(id: "reach|" + request.subject + "|" + (actions.assistantReach?.taskKey ?? "")) {
             guard let reach = actions.assistantReach, actions.isCurrent() else { return }
             await PersonalContactAssistantReachSection.prepare(reach)
         }
