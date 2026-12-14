@@ -43,6 +43,7 @@ public enum DiagnosticScreen: Equatable, Hashable, Sendable {
     case store
     case drive
     case teamSpace
+    case work
     case panel
     case appPage
     case sheet
@@ -57,6 +58,7 @@ public enum DiagnosticScreen: Equatable, Hashable, Sendable {
         case .store: "store"
         case .drive: "drive"
         case .teamSpace: "team_space"
+        case .work: "work"
         case .panel: "panel"
         case .appPage: "app_page"
         case .sheet: "sheet"
