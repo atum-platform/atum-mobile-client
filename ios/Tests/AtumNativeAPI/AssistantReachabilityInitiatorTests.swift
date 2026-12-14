@@ -430,6 +430,133 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
             XCTAssertFalse((PublicAgentStartFailure.unauthorized.localizedMessage(locale: locale) ?? "").isEmpty)
         }
     }
+
+    // MARK: - Slice B: Personal Contacts card flow (`ContactAssistantInitiatorFlow`)
+
+    private let ownMXID = "@me:chat.atumplatform.com"
+    private let carolMXID = "@carol:chat.atumplatform.com"
+
+    private func startedResponse(_ room: String, state: PublicAgentStartState = .active) throws -> PublicAgentStartResponse {
+        try PublicAgentStartResponse(
+            room: room, state: state,
+            attribution: PublicAgentStartAttribution(ownerMxid: bobMXID, ownerDisplayName: "Bob",
+                                                     assistantDisplayName: "Bob's assistant"))
+    }
+
+    func testFlowIsOfferedOnlyForSavedAtumPeopleOtherThanSelf() {
+        typealias Flow = ContactAssistantInitiatorFlow
+        XCTAssertTrue(Flow.isOffered(subject: bobMXID, ownUserID: ownMXID, isSavedContact: true,
+                                     subjectUnavailable: false, hasAction: true))
+        // Self, unknown own account, unsaved (Add contact search), unavailable subject, no action.
+        XCTAssertFalse(Flow.isOffered(subject: ownMXID, ownUserID: ownMXID, isSavedContact: true,
+                                      subjectUnavailable: false, hasAction: true))
+        XCTAssertFalse(Flow.isOffered(subject: bobMXID, ownUserID: nil, isSavedContact: true,
+                                      subjectUnavailable: false, hasAction: true))
+        XCTAssertFalse(Flow.isOffered(subject: bobMXID, ownUserID: "", isSavedContact: true,
+                                      subjectUnavailable: false, hasAction: true))
+        XCTAssertFalse(Flow.isOffered(subject: bobMXID, ownUserID: ownMXID, isSavedContact: false,
+                                      subjectUnavailable: false, hasAction: true))
+        XCTAssertFalse(Flow.isOffered(subject: bobMXID, ownUserID: ownMXID, isSavedContact: true,
+                                      subjectUnavailable: true, hasAction: true))
+        XCTAssertFalse(Flow.isOffered(subject: bobMXID, ownUserID: ownMXID, isSavedContact: true,
+                                      subjectUnavailable: false, hasAction: false))
+        // No valid human Matrix ID: empty, phone-only, agent/app accounts.
+        for subject in ["", "+84901234567", "bob", "@agent-x:chat.atumplatform.com",
+                        "@app-y:chat.atumplatform.com", "@bob chat.atumplatform.com"] {
+            XCTAssertFalse(Flow.isOffered(subject: subject, ownUserID: ownMXID, isSavedContact: true,
+                                          subjectUnavailable: false, hasAction: true), subject)
+        }
+    }
+
+    func testFlowOpeningPreparingAndStartedOpensRoom() throws {
+        var flow = ContactAssistantInitiatorFlow()
+        XCTAssertEqual(flow.phase, .idle)
+        XCTAssertNil(flow.statusKey)
+        let ticket = try XCTUnwrap(flow.begin(subject: bobMXID))
+        XCTAssertTrue(flow.isInFlight)
+        XCTAssertEqual(flow.statusKey, .openingAssistantChat)
+        flow.accepted(ticket)
+        XCTAssertEqual(flow.phase, .preparing)
+        XCTAssertEqual(flow.statusKey, .preparingAssistantChat)
+        let settled = flow.settle(.started(try startedResponse(room1, state: .preparing)),
+                                  ticket: ticket, currentSubject: bobMXID)
+        XCTAssertEqual(settled, .open(roomID: room1))
+        XCTAssertEqual(flow.phase, .idle)
+        XCTAssertFalse(flow.isInFlight)
+    }
+
+    func testFlowDoubleTapIsIgnoredWhileInFlight() throws {
+        var flow = ContactAssistantInitiatorFlow()
+        let first = try XCTUnwrap(flow.begin(subject: bobMXID))
+        XCTAssertNil(flow.begin(subject: bobMXID))
+        XCTAssertNil(flow.begin(subject: carolMXID))
+        XCTAssertEqual(flow.settle(.failed(.unavailable), ticket: first, currentSubject: bobMXID), .showError)
+        XCTAssertNotNil(flow.begin(subject: bobMXID), "a settled attempt frees the action again")
+    }
+
+    func testFlowDropsLateResultsAfterContactSwitchOrDismiss() throws {
+        var flow = ContactAssistantInitiatorFlow()
+        // Dismiss / contact switch resets: the old ticket's answer is dropped.
+        let stale = try XCTUnwrap(flow.begin(subject: bobMXID))
+        flow.reset()
+        XCTAssertEqual(flow.phase, .idle)
+        flow.accepted(stale)
+        XCTAssertEqual(flow.phase, .idle, "a stale accept never shows Preparing")
+        XCTAssertEqual(flow.settle(.started(try startedResponse(room1)), ticket: stale, currentSubject: bobMXID), .ignored)
+        XCTAssertEqual(flow.settle(.failed(.notAllowed), ticket: stale, currentSubject: bobMXID), .ignored)
+        XCTAssertEqual(flow.phase, .idle)
+
+        // A newer attempt is not settled by the old ticket.
+        let fresh = try XCTUnwrap(flow.begin(subject: carolMXID))
+        XCTAssertEqual(flow.settle(.started(try startedResponse(room1)), ticket: stale, currentSubject: carolMXID), .ignored)
+        XCTAssertTrue(flow.isInFlight)
+
+        // The card now shows another person: the answer is dropped quietly.
+        XCTAssertEqual(flow.settle(.started(try startedResponse(room2)), ticket: fresh, currentSubject: bobMXID), .ignored)
+        XCTAssertEqual(flow.phase, .idle)
+        XCTAssertFalse(flow.isInFlight)
+    }
+
+    func testFlowShowsCalmErrorsNeverCancelledAndClearsOnRetryOrDismiss() throws {
+        let cases: [(PublicAgentStartFailure, ContactAssistantInitiatorCopy.Key)] = [
+            (.notAllowed, .errorNotAllowed),
+            (.noAssistantAvailable, .errorNoAssistantAvailable),
+            (.rateLimited(retryAfterSeconds: 30), .errorRateLimited),
+            (.unavailable, .errorUnavailable),
+            (.unauthorized, .errorSignInRequired),
+            (.network, .errorUnavailable),
+            (.malformed, .errorUnavailable),
+        ]
+        for (failure, key) in cases {
+            var flow = ContactAssistantInitiatorFlow()
+            let ticket = try XCTUnwrap(flow.begin(subject: bobMXID))
+            XCTAssertEqual(flow.settle(.failed(failure), ticket: ticket, currentSubject: bobMXID), .showError)
+            XCTAssertEqual(flow.errorKey, key)
+            XCTAssertNil(flow.statusKey)
+            for locale in ContactAssistantInitiatorCopy.locales {
+                let message = try XCTUnwrap(flow.errorMessage(locale: locale))
+                XCTAssertFalse(message.isEmpty)
+                for raw in ["401", "403", "404", "429", "503", "30", "PublicAgentStartFailure"] {
+                    XCTAssertFalse(message.contains(raw), "\(locale) \(failure): \(message)")
+                }
+            }
+            // Retry clears the error while the new attempt runs.
+            _ = try XCTUnwrap(flow.begin(subject: bobMXID))
+            XCTAssertNil(flow.errorKey)
+            XCTAssertEqual(flow.statusKey, .openingAssistantChat)
+            // Dismiss clears everything.
+            flow.reset()
+            XCTAssertNil(flow.errorKey)
+            XCTAssertEqual(flow.phase, .idle)
+        }
+
+        var flow = ContactAssistantInitiatorFlow()
+        let ticket = try XCTUnwrap(flow.begin(subject: bobMXID))
+        XCTAssertEqual(flow.settle(.failed(.cancelled), ticket: ticket, currentSubject: bobMXID), .ignored)
+        XCTAssertEqual(flow.phase, .idle)
+        XCTAssertNil(flow.errorKey)
+        XCTAssertNil(flow.errorMessage(locale: "en"))
+    }
 }
 
 // MARK: - Test Doubles

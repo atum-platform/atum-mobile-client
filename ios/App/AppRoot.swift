@@ -433,7 +433,16 @@ private struct RootShell {
             accountGeneration: generation,
             isCurrent: isCurrent,
             // W4 M3b: Block / Unblock from the owner's primary assistant on a card.
-            assistantReach: model.primaryAssistantReachabilityContext())
+            assistantReach: model.primaryAssistantReachabilityContext(),
+            // REQ-A-TALKS-TO-B-BOT-INITIATOR-01: Message a saved contact's assistant.
+            // The card cancels its task on dismiss or another contact.
+            messageAssistant: { owner, accepted in
+                guard isCurrent() else { return .failed(.cancelled) }
+                return await shell.model.startContactAssistantChat(
+                    ownerMxid: owner, isCurrent: { isCurrent() && !Task.isCancelled },
+                    accepted: { _ in accepted() })
+            },
+            ownUserID: model.signedInMatrixUserID)
     }
 
     /// ML5 trust UI: one live runtime's verification, recovery key and
