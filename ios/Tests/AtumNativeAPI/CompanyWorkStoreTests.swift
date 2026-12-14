@@ -305,6 +305,7 @@ final class CompanyWorkStoreTests: XCTestCase {
         XCTAssertTrue(store.requestOverridesByID.isEmpty)
 
         store.handleDidEnterBackground()
+        await store.loadCapabilities(for: companyA)
         await store.loadSummary(for: companyA)
         await store.loadThreadDetail(threadID: "thr_01")
         XCTAssertEqual(store.threadDetail?.view, "v2")
@@ -325,6 +326,83 @@ final class CompanyWorkStoreTests: XCTestCase {
         XCTAssertTrue(store.replyDraftsByThread.isEmpty)
         XCTAssertTrue(client.submittedReplies.isEmpty)
         XCTAssertFalse(store.capabilities.isEnabled(for: companyA))
+        XCTAssertFalse(store.isEntryVisible(for: companyA))
+    }
+
+    func testStructuredRefusalRetiresPreviousAssertionAndDraft() async throws {
+        for code in [CompanyWorkPlatformRefusalCode.grantSuperseded, .badHostProof] {
+            let client = MockCompanyWorkClient()
+            let store = try await readyStore(client)
+            await store.loadThreads()
+            store.updateReplyDraft("old", for: "thr_01")
+            client.issueReplyError = .platformRefusal(code: code, status: 401, minimumAcceptanceEpoch: nil)
+            await store.sendReply(threadID: "thr_01")
+            XCTAssertNil(store.activeAssertion)
+            XCTAssertTrue(store.replyDraftsByThread.isEmpty)
+            XCTAssertTrue(store.threads.isEmpty)
+            XCTAssertEqual(store.entryState, .denied)
+        }
+    }
+
+    func testSignerInvalidationCancelsMintBeforeFirstAssertion() async throws {
+        for reason in [CompanyWorkStore.WipeReason.accessRevoked, .backgrounded, .accountSwitched, .companySwitched] {
+            let client = MockCompanyWorkClient()
+            let store = try await readyStore(client)
+            let gate = AsyncGate()
+            client.mintGate = gate
+            let load = Task { await store.loadThreads() }
+            await gate.waitUntilEntered()
+            switch reason {
+            case .accessRevoked: store.invalidateSignerSession()
+            case .backgrounded: store.handleDidEnterBackground()
+            case .accountSwitched: store.handleAccountSwitch()
+            default: store.switchCompany(to: nil)
+            }
+            await gate.release()
+            await load.value
+            XCTAssertTrue(client.mintWasCancelled)
+            XCTAssertNil(store.activeAssertion)
+            XCTAssertEqual(client.threadsCallCount, 0)
+            XCTAssertTrue(store.threads.isEmpty)
+            XCTAssertEqual(store.isEntryVisible(for: companyA), reason == .accessRevoked)
+        }
+    }
+
+    func testStaleSummaryCannotSelectAnOldCompany() async throws {
+        let client = MockCompanyWorkClient()
+        let store = try await readyStore(client)
+        for target in [companyB, nil] {
+            store.switchCompany(to: target)
+            await store.loadSummary(for: companyA)
+            XCTAssertEqual(store.activeCompanyID, target)
+            XCTAssertFalse(store.isEntryVisible(for: companyA))
+            XCTAssertEqual(client.summaryCallCount, 1)
+        }
+    }
+
+    func testMintMustMatchCompanyHostBeforeDoorDispatch() async throws {
+        let client = MockCompanyWorkClient()
+        let store = try await readyStore(client)
+        client.mintEndpoint = "https://other.atum.test"
+        await store.loadThreads()
+        XCTAssertNil(store.activeAssertion)
+        XCTAssertEqual(client.threadsCallCount, 0)
+    }
+
+    func testSignerWipeCannotMaskCapabilityWithdrawal() async throws {
+        let client = MockCompanyWorkClient()
+        let store = try await readyStore(client)
+        await store.loadThreads()
+        let gate = AsyncGate()
+        client.capabilityGate = gate
+        client.capabilitiesResult = .success(.empty)
+        let load = Task { await store.loadCapabilities(for: companyA) }
+        await gate.waitUntilEntered()
+        store.invalidateSignerSession()
+        await gate.release()
+        await load.value
+        XCTAssertFalse(store.isEntryVisible(for: companyA))
+        XCTAssertEqual(store.entryState, .hidden)
     }
 
     func testLateMintCannotRepopulateAfterAccountSwitchOrCancellation() async throws {
@@ -712,6 +790,9 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
     var threadsResult: Result<CompanyWorkThreadsPage, Error> = .failure(CompanyWorkClientError.unavailable)
     var detailResult: Result<CompanyWorkThreadDetailResponse, Error> = .failure(CompanyWorkClientError.unavailable)
     var mintGate: AsyncGate?
+    var mintWasCancelled = false
+    var mintEndpoint: String?
+    var capabilityGate: AsyncGate?
     var threadsGate: AsyncGate?
     var denyIssueGate: AsyncGate?
     var denyIssueCount = 0
@@ -726,7 +807,8 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
     var threadsCallCount = 0
 
     func fetchCapabilities() async throws -> CompanyWorkCapabilitiesResponse {
-        try capabilitiesResult.get()
+        await capabilityGate?.wait()
+        return try capabilitiesResult.get()
     }
 
     func fetchWorkSummary(companyID: NativeID) async throws -> CompanyWorkSummaryResponse {
@@ -741,6 +823,7 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
                            now: Date) async throws -> CompanyWorkValidatedReadAssertion {
         mintCallCount += 1
         await mintGate?.wait()
+        mintWasCancelled = Task.isCancelled
         let identity = try await signer.clientIdentity()
         let iat = Int64(floor(now.timeIntervalSince1970))
         let exp = iat + mintLifetimeSeconds
@@ -752,7 +835,9 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
             clientID: identity.deviceID.rawValue,
             keyID: identity.identityKeyID
         )
-        let response = try CompanyWorkMintResponse.decode(data)
+        var mint = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        if let mintEndpoint { mint["endpoint"] = mintEndpoint }
+        let response = try CompanyWorkMintResponse.decode(JSONSerialization.data(withJSONObject: mint))
         return try CompanyWorkValidatedReadAssertion(
             response: response,
             expectedCompanyID: companyID,

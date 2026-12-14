@@ -240,8 +240,9 @@ struct CompanyWorkRootView: View {
 
     /// First open, a company switch, or a return from the background (which wiped memory).
     private func start() async {
-        guard !Task.isCancelled else { return }
-        store.switchCompany(to: companyID)
+        // Only the shell selects a company. A delayed view task must never
+        // restore its old scope after the user moved to Personal or another team.
+        guard !Task.isCancelled, store.isEntryVisible(for: companyID) else { return }
         guard scenePhase != .background else {
             reloadOnActive = true
             return

@@ -371,6 +371,7 @@ public final class PhoneApprovalCompanyWorkSigner: CompanyWorkSigner, @unchecked
     }
 
     public func signIdentity(preimage: Data, reason: String) async throws -> String {
+        try Task.checkCancellation()
         let rawSignature: Data
         if let asyncKeyStore = keyStore as? any AsyncCancellablePhoneApprovalKeyStore {
             rawSignature = try await asyncKeyStore.signAsync(
@@ -382,6 +383,7 @@ public final class PhoneApprovalCompanyWorkSigner: CompanyWorkSigner, @unchecked
         } else {
             rawSignature = try keyStore.sign(preimage, role: .identity, reason: reason)
         }
+        try Task.checkCancellation()
         guard rawSignature.count == 64 else {
             throw CompanyWorkCanonicalError.invalidSignatureLength
         }

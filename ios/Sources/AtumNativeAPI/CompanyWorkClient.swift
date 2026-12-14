@@ -1084,6 +1084,7 @@ public final class CompanyWorkScopedClient: CompanyWorkClientProtocol, @unchecke
         guard let client = await MainActor.run(body: { self.provider() }) else {
             throw error
         }
+        try Task.checkCancellation()
         return client
     }
 

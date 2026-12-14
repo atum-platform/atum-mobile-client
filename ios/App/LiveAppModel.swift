@@ -765,6 +765,7 @@ final class LiveAppModel {
             syncCompanyPeopleRoles()
             rebindPhoneApprovals()
             rebindMobileWorkStore()
+            resetCompanyWorkForAccountSwitch()
             syncCompanyWork(probeCapabilities: true)
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
             syncChatMemoryScope(clientReplaced: true)
@@ -7788,7 +7789,10 @@ final class LiveAppModel {
     private func configureCompanyWorkIfNeeded() {
         guard !companyWorkConfigured else { return }
         companyWorkConfigured = true
-        companyWorkBinding.clientBridge.provider = { [weak self] in self?.companyWorkClient }
+        companyWorkBinding.clientBridge.provider = { [weak self] in
+            guard let self, self.companyWorkScopeIsCurrent else { return nil }
+            return self.companyWorkClient
+        }
         companyWorkBinding.signerBridge.credentialsProvider = { [weak self] in
             await self?.resolveCompanyWorkSignerCredentials()
         }
@@ -7806,8 +7810,10 @@ final class LiveAppModel {
     /// space, while signed out/fenced, or while leaving/departed from the company.
     private var companyWorkLiveCompanyID: String? {
         guard !signOutInProgress, !accountAccessFenced,
-              case .signedIn = stage,
-              companyAccountID != nil,
+              case let .signedIn(account) = stage, let context,
+              appAccountInstallationID == context.installation.id,
+              account.matrixUserID == context.runtime.ticket.session.userID,
+              companyAccountID == account.matrixUserID,
               domainClient != nil else { return nil }
         let raw = companyWorkShellCompanyProvider?()
         return CompanyPeopleRolesScope.liveCompanyID(
@@ -7815,6 +7821,11 @@ final class LiveAppModel {
             leaving: companyWorkspace.leavePending,
             departed: companyWorkspace.departedCompanies
         )
+    }
+
+    private var companyWorkScopeIsCurrent: Bool {
+        guard isSceneActive, let companyID = companyWorkStore.activeCompanyID else { return false }
+        return companyID.rawValue == companyWorkLiveCompanyID
     }
 
     /// Actor attribution roster for `companyID` (§6.6): `.loaded(members)` only
@@ -7842,8 +7853,7 @@ final class LiveAppModel {
                     isOffline: { [weak self] in self?.accountConnection == .offline },
                     isCurrent: { [weak self] in
                         guard let self else { return false }
-                        return !self.signOutInProgress
-                            && !self.accountAccessFenced
+                        return self.companyWorkScopeIsCurrent
                             && self.domainClient === client
                             && self.companyAccountID == owner
                     }
@@ -7933,7 +7943,7 @@ final class LiveAppModel {
     /// closed (`nil`) if phone approval is not enrolled/verified, busy, fenced,
     /// signing out, in Personal space, or missing the Secure Enclave identity key.
     private func resolveCompanyWorkSignerCredentials() async -> CompanyWorkPhoneApprovalCredentials? {
-        guard !signOutInProgress, !accountAccessFenced,
+        guard isSceneActive, !Task.isCancelled, !signOutInProgress, !accountAccessFenced,
               case let .signedIn(account) = stage,
               let current = context,
               appAccountInstallationID == current.installation.id,
@@ -7948,8 +7958,9 @@ final class LiveAppModel {
             return nil
         }
         let installation = current.installation
+        let generation = companyWorkStore.generation
         let registration = await PhoneApprovalLive.registration(owner: owner)
-        guard !Task.isCancelled,
+        guard isSceneActive, !Task.isCancelled, companyWorkStore.generation == generation,
               !signOutInProgress, !accountAccessFenced,
               case let .signedIn(stillActive) = stage,
               stillActive.matrixUserID == owner,
@@ -7959,17 +7970,18 @@ final class LiveAppModel {
               companyAccountID == owner,
               companyWorkStore.activeCompanyID == activeCompanyID,
               activeCompanyID.rawValue == companyWorkLiveCompanyID,
-              let currentApprovals = phoneApprovals,
+              let currentApprovals = phoneApprovals, currentApprovals === approvals,
               currentApprovals.owner == owner,
               currentApprovals.busy == nil,
-              case .on = currentApprovals.status,
+              case let .on(since) = currentApprovals.status,
               let registration,
-              registration.owner == owner,
+              registration.owner == owner, registration.since == since,
               let deviceID = try? NativeID(registration.deviceServiceId.uuidString.lowercased()) else {
             return nil
         }
         let keyStore = SecureEnclavePhoneKeyStore(namespace: registration.namespace)
-        guard keyStore.exists(.identity) else {
+        guard keyStore.exists(.identity), let publicKey = try? keyStore.publicKey(.identity),
+              PhoneEnrollment.keyID(spki: publicKey) == registration.identityKeyId else {
             return nil
         }
         return CompanyWorkPhoneApprovalCredentials(
@@ -9683,10 +9695,10 @@ final class LiveAppModel {
             phoneApprovals = nil
             return
         }
-        model.onRegistrationChanged = { [weak self, weak model] in
+        model.onRegistrationChanged = { [weak self, weak model] changed in
             guard let self, let model, self.phoneApprovals === model else { return }
             self.rebindMobileWorkStore()
-            self.handleCompanyWorkPhoneApprovalChanged()
+            if changed { self.handleCompanyWorkPhoneApprovalChanged() }
         }
         phoneApprovals = model
         Task { await model.refresh() }

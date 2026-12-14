@@ -88,6 +88,66 @@ final class CompanyWorkShellWiringTests: XCTestCase {
 
     // MARK: - NativeDomainClient Platform Transport
 
+    func testInvalidPlatformRoutesRejectedBeforeAuthorization() async throws {
+        let domain = NativeDomainClient(testAuthorization: { _ in
+            XCTFail("Unexpected authorization")
+            return "unused"
+        }, protocolClasses: [CompanyWorkTestURLProtocol.self])
+        let root = "https://api.atumplatform.com/api/matrix/v1/"
+        let work = root + "companies/\(companyA.rawValue)/work"
+        let caps = root + "company-capabilities"
+        let header = ["x-atum-company-work-contract": "1"]
+        let invalid: [(String, String, [String: String])] = [
+            (caps + "?extra=1", "GET", ["Atum-Company-Work": "1"]),
+            (caps, "GET", ["Atum-Company-Work": "1", "Atum-Company-Invites": "1"]),
+            (work, "GET", ["Atum-Company-Work": "1"]),
+            (work + "/", "GET", header), (work + "?extra=1", "GET", header),
+            (work + "/../work", "GET", header), (work + "/%2e%2e/work", "GET", header),
+            (work + "/%74ickets", "POST", header), (work + "/tickets", "GET", header),
+            (work + "/assertion#other", "POST", header), (work + "/manage", "POST", header),
+            (work.replacingOccurrences(of: "api.atumplatform.com", with: "other.test"), "GET", header)
+        ]
+        for (raw, method, headers) in invalid {
+            do {
+                _ = try await domain.companyWorkPlatformHTTP(
+                    url: XCTUnwrap(URL(string: raw)), method: method,
+                    body: method == "POST" ? Data("{}".utf8) : nil, extraHeaders: headers
+                )
+                XCTFail("Accepted invalid route")
+            } catch NativeDomainClientFailure.invalidRequest {}
+        }
+        XCTAssertEqual(CompanyWorkTestURLProtocol.requestCount, 0)
+    }
+
+    func testPostRefusalAfterOneRefreshStopsWithoutRejectingNewBearer() async throws {
+        var authCalls: [Bool] = []
+        let domain = NativeDomainClient(testAuthorization: { refresh in
+            authCalls.append(refresh)
+            return refresh ? "new-token" : "old-token"
+        }, protocolClasses: [CompanyWorkTestURLProtocol.self], onAuthenticationFailure: { _ in
+            XCTFail("A Company Work refusal must not reject the OAuth session")
+        })
+        CompanyWorkTestURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-atum-company-work-contract"), "1")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Atum-Company-Invites"))
+            let fresh = request.value(forHTTPHeaderField: "Authorization") == "Bearer new-token"
+            let body = fresh ? #"{"error":"bad_host_proof"}"# : #"{"error":"unauthorized"}"#
+            return (401, ["Content-Type": "application/json"], Data(body.utf8))
+        }
+        for suffix in ["assertion", "tickets"] {
+            let url = "https://api.atumplatform.com/api/matrix/v1/companies/\(companyA.rawValue)/work/\(suffix)"
+            let response = try await domain.companyWorkPlatformHTTP(
+                url: XCTUnwrap(URL(string: url)), method: "POST", body: Data("{}".utf8),
+                extraHeaders: ["x-atum-company-work-contract": "1"]
+            )
+            XCTAssertEqual(response.status, 401)
+            XCTAssertEqual(try CompanyWorkPlatformErrorResponse.decode(response.body).error, .badHostProof)
+        }
+        XCTAssertEqual(authCalls, [false, true, false, true])
+        XCTAssertEqual(CompanyWorkTestURLProtocol.requestCount, 4)
+    }
+
     func testDomainClientCapabilitiesSendsCompanyWorkHeaderOnlyAndRefreshes401() async throws {
         var authCalls: [Bool] = []
         let domainClient = NativeDomainClient(
@@ -293,16 +353,20 @@ final class CompanyWorkShellWiringTests: XCTestCase {
         // 3. Switch to Personal (`nil`) wipes all company state immediately
         store.switchCompany(to: nil)
         XCTAssertNil(store.activeCompanyID)
+        XCTAssertEqual(store.capabilities, .empty)
         XCTAssertNil(store.summary)
         XCTAssertEqual(store.entryState, .hidden)
         XCTAssertFalse(store.isEntryVisible(for: companyA))
 
         // 4. Re-enter companyA, then background wipes memory and hides entry until foreground re-probe
         store.switchCompany(to: companyA)
+        XCTAssertFalse(store.isEntryVisible(for: companyA))
+        await store.loadCapabilities(for: companyA)
         await store.loadSummary(for: companyA)
         XCTAssertEqual(store.entryState, .hostListed)
 
         store.handleDidEnterBackground()
+        XCTAssertEqual(store.capabilities, .empty)
         XCTAssertNil(store.summary)
         XCTAssertEqual(store.entryState, .hidden)
         XCTAssertEqual(store.lastWipeReason, .backgrounded)
@@ -512,7 +576,7 @@ private final class InMemoryCompanyWorkClient: CompanyWorkClientProtocol, @unche
             memberAuthority: .reply,
             lastSyncAt: "2026-12-14T00:59:50Z",
             online: true,
-            endpoint: "https://door.atum.test"
+            endpoint: "https://cw-host-a.work-tunnel.atum.test"
         )
         return try CompanyWorkSummaryResponse(
             companyId: companyID,

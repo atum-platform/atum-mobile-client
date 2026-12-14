@@ -108,6 +108,7 @@ public final class CompanyWorkStore: ObservableObject {
     private var pendingReplies: [String: CompanyWorkSignedTicketEnvelope<CompanyWorkReplyAction>] = [:]
     private var pendingDenials: [String: CompanyWorkSignedTicketEnvelope<CompanyWorkDenyAction>] = [:]
     private var denying: Set<String> = []
+    private var sessionCancellations: [UUID: @Sendable () -> Void] = [:]
 
     public init(client: any CompanyWorkClientProtocol,
                 signer: any CompanyWorkSigner,
@@ -162,19 +163,16 @@ public final class CompanyWorkStore: ObservableObject {
     /// Immediate full memory wipe when the app enters background (§13 / RD-7 §10).
     /// Increments `generation` so any in-flight responses or pre-wipe errors are discarded.
     public func handleDidEnterBackground() {
-        wipeAllMemory(reason: .backgrounded, preserveActiveCompanyID: true, preserveCapabilities: true)
+        wipeAllMemory(reason: .backgrounded, preserveActiveCompanyID: true, preserveCapabilities: false)
     }
 
     /// Switches Team Space company context, immediately wiping all prior company views & drafts.
     public func switchCompany(to companyID: NativeID?) {
         guard companyID != activeCompanyID else { return }
-        wipeAllMemory(reason: .companySwitched, preserveActiveCompanyID: false, preserveCapabilities: true)
+        // A capability response can describe multiple companies. Never open a
+        // remembered Work page on the previous space's response before probing.
+        wipeAllMemory(reason: .companySwitched, preserveActiveCompanyID: false, preserveCapabilities: false)
         activeCompanyID = companyID
-        if let companyID {
-            entryState = capabilities.isEnabled(for: companyID) ? .loading : .hidden
-        } else {
-            entryState = .hidden
-        }
     }
 
     /// Immediate full wipe on account switch (including capability cache).
@@ -191,7 +189,7 @@ public final class CompanyWorkStore: ObservableObject {
     /// phone-approval signer state changes (enrolled, rotated, or removed),
     /// while preserving capability discovery and the active company scope.
     public func invalidateSignerSession() {
-        guard activeAssertion != nil || threadDetail != nil || !threads.isEmpty
+        guard !sessionCancellations.isEmpty || activeAssertion != nil || threadDetail != nil || !threads.isEmpty
                 || !replyDraftsByThread.isEmpty || !pendingReplies.isEmpty || !pendingDenials.isEmpty else {
             return
         }
@@ -201,7 +199,7 @@ public final class CompanyWorkStore: ObservableObject {
     /// True only when Team Space › Work entry may be shown for `companyID`
     /// (strictly default-OFF / hidden while capability is absent or `.hidden`).
     public func isEntryVisible(for companyID: NativeID) -> Bool {
-        activeCompanyID == companyID && entryState != .hidden
+        activeCompanyID == companyID && capabilities.isEnabled(for: companyID) && entryState != .hidden
     }
 
     // MARK: - Draft Management (Memory-Only)
@@ -232,14 +230,14 @@ public final class CompanyWorkStore: ObservableObject {
     /// Probes `GET /api/matrix/v1/company-capabilities` (`Atum-Company-Work: 1`).
     /// Fail-closed: any error or `allowOnce == true` collapses to `.empty` and hides entry.
     public func loadCapabilities(for companyID: NativeID) async {
+        guard !Task.isCancelled else { return }
         if activeCompanyID != companyID {
             switchCompany(to: companyID)
         }
         capabilityRevision &+= 1
         let revision = capabilityRevision
-        let gen = generation
         let fetched = (try? await client.fetchCapabilities()) ?? .empty
-        guard !Task.isCancelled, gen == generation, revision == capabilityRevision else { return }
+        guard !Task.isCancelled, revision == capabilityRevision else { return }
         capabilities = fetched
         if !fetched.isEnabled(for: companyID) {
             wipeAllMemory(reason: .accessRevoked, preserveActiveCompanyID: true, preserveCapabilities: true)
@@ -252,9 +250,7 @@ public final class CompanyWorkStore: ObservableObject {
     /// Loads Team Space -> Work summary for `companyID`.
     /// Strict fail-closed gate: if capability is off/absent, stays `.hidden` and makes ZERO route calls.
     public func loadSummary(for companyID: NativeID) async {
-        if activeCompanyID != companyID {
-            switchCompany(to: companyID)
-        }
+        guard !Task.isCancelled, activeCompanyID == companyID else { return }
         guard capabilities.isEnabled(for: companyID) else {
             entryState = .hidden
             return
@@ -262,17 +258,16 @@ public final class CompanyWorkStore: ObservableObject {
         enforceViewFreshness()
         summaryRevision &+= 1
         let revision = summaryRevision
-        let gen = generation
         entryState = .loading
         do {
             let fetched = try await client.fetchWorkSummary(companyID: companyID)
-            guard !Task.isCancelled, gen == generation, revision == summaryRevision else { return }
+            guard !Task.isCancelled, revision == summaryRevision else { return }
             applySummary(fetched)
         } catch let error as CompanyWorkClientError {
-            guard !Task.isCancelled, gen == generation, revision == summaryRevision else { return }
+            guard !Task.isCancelled, revision == summaryRevision else { return }
             applySummaryError(error)
         } catch {
-            guard !Task.isCancelled, gen == generation, revision == summaryRevision else { return }
+            guard !Task.isCancelled, revision == summaryRevision else { return }
             clearViews()
             entryState = .error
             projectAccessState = .error
@@ -334,12 +329,9 @@ public final class CompanyWorkStore: ObservableObject {
             }
             guard isCurrent(gen), revision == listRevision else { return }
 
-            let page = try await client.fetchThreads(
-                assertion: assertion,
-                group: targetGroup,
-                cursor: nil,
-                now: clock()
-            )
+            let page = try await withSignerSession { [client, clock] in
+                try await client.fetchThreads(assertion: assertion, group: targetGroup, cursor: nil, now: clock())
+            }
             guard isCurrent(gen), revision == listRevision else { return }
 
             if case let .first(firstPage) = page {
@@ -385,12 +377,11 @@ public final class CompanyWorkStore: ObservableObject {
             guard isCurrent(gen), revision == detailRevision else { return }
 
             let previousView = threadDetail?.view
-            let detail = try await client.fetchThreadDetail(
-                assertion: assertion,
-                threadID: threadID,
-                olderCursor: nil,
-                now: clock()
-            )
+            let detail = try await withSignerSession { [client, clock] in
+                try await client.fetchThreadDetail(
+                    assertion: assertion, threadID: threadID, olderCursor: nil, now: clock()
+                )
+            }
             guard isCurrent(gen), revision == detailRevision else { return }
 
             guard detail.row.id == threadID, detail.companyBinding.homeId == host.homeId,
@@ -444,19 +435,18 @@ public final class CompanyWorkStore: ObservableObject {
             if let pending = pendingReplies[threadID] {
                 envelope = pending
             } else {
-                envelope = try await client.issueReplyTicket(
-                    context: assertion.bindingContext, threadID: threadID, messageID: uuidGenerator(),
-                    text: draft, actionID: uuidGenerator(), signer: signer, now: clock()
-                )
+                envelope = try await withSignerSession { [client, signer, uuidGenerator, clock] in
+                    try await client.issueReplyTicket(
+                        context: assertion.bindingContext, threadID: threadID, messageID: uuidGenerator(),
+                        text: draft, actionID: uuidGenerator(), signer: signer, now: clock()
+                    )
+                }
                 guard isCurrent(gen), revision == draftRevisions[threadID] else { return }
                 pendingReplies[threadID] = envelope
             }
-            let response = try await client.submitReply(
-                assertion: assertion,
-                ticketEnvelope: envelope,
-                text: draft,
-                now: clock()
-            )
+            let response = try await withSignerSession { [client, clock] in
+                try await client.submitReply(assertion: assertion, ticketEnvelope: envelope, text: draft, now: clock())
+            }
             guard isCurrent(gen), revision == draftRevisions[threadID] else { return }
             pendingReplies[threadID] = nil
             replyDraftsByThread.removeValue(forKey: threadID)
@@ -523,19 +513,19 @@ public final class CompanyWorkStore: ObservableObject {
                pending.action.thread == threadID, pending.action.evidenceSha256 == evidenceSha256 {
                 envelope = pending
             } else {
-                envelope = try await client.issueDenyTicket(
-                    context: assertion.bindingContext, threadID: threadID, requestID: requestID,
-                    evidenceSha256: evidenceSha256, cause: .user, actionID: uuidGenerator(),
-                    signer: signer, now: clock()
-                )
+                envelope = try await withSignerSession { [client, signer, uuidGenerator, clock] in
+                    try await client.issueDenyTicket(
+                        context: assertion.bindingContext, threadID: threadID, requestID: requestID,
+                        evidenceSha256: evidenceSha256, cause: .user, actionID: uuidGenerator(),
+                        signer: signer, now: clock()
+                    )
+                }
                 guard stillOffered() else { return }
                 pendingDenials[requestID] = envelope
             }
-            let response = try await client.submitDeny(
-                assertion: assertion,
-                ticketEnvelope: envelope,
-                now: clock()
-            )
+            let response = try await withSignerSession { [client, clock] in
+                try await client.submitDeny(assertion: assertion, ticketEnvelope: envelope, now: clock())
+            }
             guard isCurrent(gen) else { return }
             pendingDenials[requestID] = nil
 
@@ -657,6 +647,26 @@ public final class CompanyWorkStore: ObservableObject {
         gen == generation && !enforceViewFreshness() && !Task.isCancelled
     }
 
+    // Generation checks discard late results. Also cancel the work itself so an
+    // in-flight key prompt or request cannot outlive the authorizing session.
+    private func withSignerSession<Value: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        try Task.checkCancellation()
+        let id = UUID()
+        let task = Task {
+            try Task.checkCancellation()
+            return try await operation()
+        }
+        sessionCancellations[id] = { task.cancel() }
+        defer { sessionCancellations[id] = nil }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     private func ensureFreshAssertion(companyID: NativeID, host: CompanyWorkHostCard,
                                       stillSelected: () -> Bool) async throws -> CompanyWorkValidatedReadAssertion {
         let gen = generation
@@ -665,16 +675,15 @@ public final class CompanyWorkStore: ObservableObject {
             try current.requireFresh(at: now)
             return current
         }
-        let minted = try await client.mintReadAssertion(
-            companyID: companyID,
-            designationID: host.designationId,
-            signer: signer,
-            nonce: nil,
-            now: now
-        )
+        let minted = try await withSignerSession { [client, signer] in
+            try await client.mintReadAssertion(
+                companyID: companyID, designationID: host.designationId, signer: signer, nonce: nil, now: now
+            )
+        }
         guard isCurrent(gen), stillSelected(), readableHost != nil else { throw CancellationError() }
         try minted.requireFresh(at: clock())
-        guard minted.claims.designation.epoch == host.designationEpoch,
+        guard minted.endpointURL.absoluteString == host.endpoint,
+              minted.claims.designation.epoch == host.designationEpoch,
               minted.claims.designation.agen == host.agen else {
             throw CompanyWorkClientError.platformRefusal(code: .staleBinding, status: 409, minimumAcceptanceEpoch: nil)
         }
@@ -735,6 +744,7 @@ public final class CompanyWorkStore: ObservableObject {
         case .capabilityOff: code = .capabilityOff
         case .unauthorized, .doorRefusal(.authorityChanged, _, _): code = .authorityDenied
         case let .platformRefusal(reason, _, _) where reason.isAuthorityRefusal ||
+            reason == .grantSuperseded || reason == .badHostProof ||
             reason == .hostUnknown || reason == .staleBinding:
             code = reason
         case .assertionExpired, .assertionNotYetValid:
@@ -886,6 +896,8 @@ public final class CompanyWorkStore: ObservableObject {
 
     private func wipeRenderedContentAndDrafts(reason: WipeReason) {
         generation &+= 1
+        for cancel in sessionCancellations.values { cancel() }
+        sessionCancellations.removeAll()
         lastWipeReason = reason
         expiryTask?.cancel()
         expiryTask = nil
@@ -903,6 +915,10 @@ public final class CompanyWorkStore: ObservableObject {
     private func wipeAllMemory(reason: WipeReason,
                                preserveActiveCompanyID: Bool,
                                preserveCapabilities: Bool) {
+        // Signer-only wipes must not discard a concurrent capability revocation
+        // or strand a summary in .loading. Retire both reads on full resets.
+        capabilityRevision &+= 1
+        summaryRevision &+= 1
         wipeRenderedContentAndDrafts(reason: reason)
         summary = nil
         hostCardState = nil

@@ -2869,7 +2869,10 @@ public struct AgentsRead: Sendable {
         let isWorkRoute = isCompanyWorkPath(url.path)
             && extraHeaders == [CompanyWorkContract.contractHeaderName: CompanyWorkContract.contractHeaderValue]
             && (url.path.hasSuffix("/work") ? (method == "GET" && body == nil) : (method == "POST" && body != nil))
-        guard isCapabilities || isWorkRoute else {
+        // URL.path decodes escapes and drops a trailing slash. Require the
+        // canonical spelling before touching OAuth, including on capability reads.
+        guard isCapabilities || isWorkRoute,
+              url.absoluteString == "https://api.atumplatform.com" + url.path else {
             throw NativeDomainClientFailure.invalidRequest
         }
         try requireActiveTask()
