@@ -281,7 +281,7 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
         XCTAssertNil(PhoneModelPickerProjection.reconciled(pick, destination: info, offer: nil))
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: pick, destination: info, offer: nil, account: status,
                                                        names: atumNames),
-                       .init(name: "GPT-6 Luna", source: .atum, model: ManagedModelLineup.defaultAlias))
+                       .init(name: "GPT-6 Luna", source: .atum, model: ManagedModelLineup.defaultAlias, effort: .medium))
         // A newer readback with no saved cloud choice answers with the recommendation.
         let none = try decode(ManagedModelDestinationSnapshot.self, [
             "profile": "atum.model-choice/1.5", "agentPrincipal": "00000000-0000-4000-8000-bd7662a5eeb4",
@@ -342,7 +342,7 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: nil, offer: nil))
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: try snapshot(), offer: nil))
         let face = PhoneModelPickerProjection.chip(pick: nil, destination: try snapshot(), offer: nil, names: atumNames)
-        XCTAssertEqual(face, .init(name: "GPT-6 Luna", source: .atum, model: ManagedModelLineup.defaultAlias))
+        XCTAssertEqual(face, .init(name: "GPT-6 Luna", source: .atum, model: ManagedModelLineup.defaultAlias, effort: .medium))
     }
 
     private var atumNames: ManagedModelNames {

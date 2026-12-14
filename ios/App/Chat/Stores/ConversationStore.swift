@@ -191,8 +191,17 @@ final class LiveConversationStore: ConversationStore {
     let mediaComposer: ChatMediaComposerState
     var voiceNoteEngine: VoiceNoteEngine?
     /// R17 VN2: a message from this device is still on its way (desktop's
-    /// `sending`, which hides Record). Kept with the snapshot in `sync()`.
+    /// `sending`, which hides Record). Kept with the snapshot in `sync()`,
+    /// from the tap (`sendHandoff`) until the server accepts it.
     private(set) var hasSendInFlight = false
+    /// Anti-blip (2026-12-14): my assistant has not answered my newest
+    /// question yet (`VoiceNotePresentation.awaitingAnswer`), so the mic
+    /// stays away from the send to the answer instead of popping in between
+    /// the server's accept and the agent's first typing signal.
+    private(set) var isAwaitingAnswer = false
+    /// The tap → local echo gap that `sendInFlight(rows)` cannot see.
+    @ObservationIgnored private var sendHandoff = ComposerSendHandoff()
+    @ObservationIgnored private var rowsSendInFlight = false
 
     var allowsVoiceNoteComposer: Bool {
         !isClosed && info.threadRootID == nil && info.context.companyTurnScope == nil
@@ -209,9 +218,14 @@ final class LiveConversationStore: ConversationStore {
         }
         guard self.controller === controller, roomIsCurrent?() == true, isCurrent()
         else { throw VoiceNoteMatrixError.unavailable }
-        try await matrix.sendVoiceNote(note, provider: provider, room: room, verifiedEncrypted: verifiedEncrypted) {
+        let eventID = try await matrix.sendVoiceNote(note, provider: provider, room: room, verifiedEncrypted: verifiedEncrypted) {
             self.allowsVoiceNoteComposer && self.controller === controller
                 && self.roomIsCurrent?() == true && isCurrent()
+        }
+        if !isClosed, kind == .assistant {
+            let token = sendHandoff.sentRaw(eventID: eventID, rows: snapshot.rows)
+            refreshSendInFlight()
+            awaitSendEcho(token)
         }
         typing?.messageSent()
     }
@@ -730,6 +744,7 @@ final class LiveConversationStore: ConversationStore {
         // chips strip and its cache must not wait for a reattach.
         if updated.roomIsEncrypted == true, roomIsEncrypted != true { roomIsEncrypted = true }
         info = updated
+        if scopeChanged || mappingChanged { refreshAwaitingAnswer() }
         if scopeChanged || mappingChanged { contextRevision &+= 1 }
         if let makeTyping { self.makeTyping = makeTyping }
         // The bot reply row depends on the room's confirmed members.
@@ -1426,6 +1441,8 @@ final class LiveConversationStore: ConversationStore {
         let heldReply = core.pendingSends.lazy.compactMap(\.replyToEventID).first
         let leaving = core.leaving()
         isClosed = true
+        sendHandoff = ComposerSendHandoff()
+        isAwaitingAnswer = false
         heldRetry?.cancel()
         heldRetry = nil
         if heldReply != nil, let reply = core.replyTarget, let keep = onUnsentAfterClose {
@@ -1698,11 +1715,14 @@ final class LiveConversationStore: ConversationStore {
     /// composer (the hotfix rule), or in the room's draft after Back.
     private func enqueueSend(text: String, replyToEventID: String?, isBotReply: Bool = false,
                              memoryGate: NativeDispatchGate? = nil) {
+        let token = beginSendHandoff()
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
         let fence = aiConsentDispatch
         sendTail = Task { @MainActor [self] in
+            var handedOff = false
+            defer { if !handedOff { endSendHandoff(token) } }
             await previous?.value
             if isBotReply && confirmedOneToOneBotUserID == nil {
                 LiveFlowLog.send(outcome: "bot_reply_audience_changed", roomKind: info.context.kind.rawValue, roomID: roomID)
@@ -1757,7 +1777,10 @@ final class LiveConversationStore: ConversationStore {
             let mentions = OutgoingMentions(userIDs: people.userIDs, formattedHTML: people.formattedHTML,
                                             room: RoomMentionRules.requested(in: text, scope: roomMentionScope))
             do {
+                sendHandoff.dispatch(token, rows: snapshot.rows)
                 try await controller.send(text: text, replyToEventID: replyToEventID, mentions: mentions)
+                handedOff = true
+                awaitSendEcho(token)
                 mentionPicks.delivered(text: text)
                 onMessageSent?()
                 LiveFlowLog.send(outcome: replyToEventID == nil ? "queued" : "queued_reply", roomKind: roomKind,
@@ -1775,12 +1798,17 @@ final class LiveConversationStore: ConversationStore {
     private func enqueueAttachments(_ attachments: [OutgoingChatAttachment],
                                     caption: String?, replyToEventID: String?, memoryGate: NativeDispatchGate?) {
         localMediaDraft.append(attachments)
+        let tokens = attachments.map { _ in beginSendHandoff() }
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
         let fence = aiConsentDispatch
         let context = info.context
         sendTail = Task { @MainActor [self] in
+            var submitted = 0
+            defer {
+                for token in tokens.dropFirst(submitted) { endSendHandoff(token) }
+            }
             await previous?.value
             if let fence {
                 switch await fence(context) {
@@ -1805,9 +1833,12 @@ final class LiveConversationStore: ConversationStore {
             for (index, attachment) in attachments.enumerated() {
                 do {
                     guard (memoryGate ?? allowsOrdinarySend)?() != false else { throw CancellationError() }
+                    sendHandoff.dispatch(tokens[index], rows: snapshot.rows)
                     try await controller.send(attachment: attachment,
                                               caption: index == 0 ? caption : nil,
                                               replyToEventID: index == 0 ? replyToEventID : nil)
+                    submitted += 1
+                    awaitSendEcho(tokens[index])
                 } catch {
                     restoreAttachments(Array(attachments[index...]),
                                        caption: index == 0 ? caption : nil,
@@ -1948,7 +1979,10 @@ final class LiveConversationStore: ConversationStore {
         guard let deadline, let controller else { return }
         noAnswerWake = Task { [weak self, clock] in
             try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSince(clock()))))
-            guard !Task.isCancelled, self != nil else { return }
+            guard !Task.isCancelled, let self, self.noAnswerDeadline == deadline else { return }
+            // Allow the projector to request the same deadline again if
+            // wall time moved back while the monotonic sleep was running.
+            self.noAnswerDeadline = nil
             await controller.tick()
         }
     }
@@ -1988,11 +2022,13 @@ final class LiveConversationStore: ConversationStore {
             }
             snapshot = next
             snapshotRevision &+= 1
-            let inFlight = VoiceNotePresentation.sendInFlight(next.rows)
-            if inFlight != hasSendInFlight { hasSendInFlight = inFlight }
+            rowsSendInFlight = VoiceNotePresentation.sendInFlight(next.rows)
+            sendHandoff.observe(next.rows)
+            refreshAwaitingAnswer()
             refreshLatestAnswerFallback()
             refreshRowMirrors()
         }
+        refreshSendInFlight()
         publishFollow()
         publishScrollRequest()
         if core.pagination != pagination {
@@ -2014,6 +2050,41 @@ final class LiveConversationStore: ConversationStore {
         }
         if draftInputsChanged { draftDidChange() }
         if core.bottomVisible != bottomVisibleValue { bottomVisibleValue = core.bottomVisible }
+    }
+
+    private func refreshAwaitingAnswer() {
+        let awaiting = !isClosed && VoiceNotePresentation.awaitingAnswer(snapshot.rows, context: info.context)
+        if awaiting != isAwaitingAnswer { isAwaitingAnswer = awaiting }
+    }
+
+    private func refreshSendInFlight() {
+        let inFlight = !isClosed && (rowsSendInFlight || sendHandoff.isPending)
+        if inFlight != hasSendInFlight { hasSendInFlight = inFlight }
+    }
+
+    /// A send leaves the composer: `sending` holds until its row lands.
+    private func beginSendHandoff() -> UUID {
+        let token = sendHandoff.began()
+        refreshSendInFlight()
+        return token
+    }
+
+    /// A timeline reset may skip the local echo altogether. Use the core's
+    /// existing grace after SDK acceptance, never while waiting for consent.
+    private func awaitSendEcho(_ token: UUID) {
+        guard sendHandoff.contains(token) else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(ConversationCore.handingGrace))
+            guard let self, !self.isClosed, self.sendHandoff.contains(token) else { return }
+            self.core.expireHanding(now: self.clock())
+            self.endSendHandoff(token)
+            self.sync()
+        }
+    }
+
+    private func endSendHandoff(_ token: UUID) {
+        sendHandoff.finish(token)
+        refreshSendInFlight()
     }
 
     private func markProbes(_ snapshot: Snapshot) {
