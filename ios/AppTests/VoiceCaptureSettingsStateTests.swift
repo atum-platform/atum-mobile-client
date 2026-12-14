@@ -194,6 +194,24 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         }
     }
 
+    /// REQ-VOICE-CAPTURE-MOCKUP-UX-01: the unified setup disclosure names the
+    /// provider in every locale, and the recorder's instruction lines carry 30:00.
+    func testUnifiedSetupDisclosureNamesProviderInEveryLocale() {
+        for locale in ["en", "vi", "ja", "zh", "zh-Hant"] {
+            let named = CaptureOverlayExtraCopy.text("overlay.setup.unified.disclosure", locale: locale,
+                                                     arguments: ["provider": "OpenRouter"])
+            XCTAssertTrue(named.contains("OpenRouter"), locale)
+            XCTAssertFalse(named.contains("{provider}"), locale)
+            let generic = CaptureOverlayExtraCopy.text("overlay.setup.unified.disclosure.generic", locale: locale)
+            XCTAssertFalse(generic.contains("{"), locale)
+            XCTAssertTrue(CaptureOverlayExtraCopy.text("overlay.instruction.warning30", locale: locale)
+                .contains("30:00"), locale)
+            XCTAssertFalse(CaptureOverlayExtraCopy.text("overlay.setup.unified.allowAndRecord", locale: locale).isEmpty)
+        }
+        XCTAssertEqual(CaptureOverlayExtraCopy.text("overlay.instruction.tapAnywhere", locale: "en"),
+                       "Tap anywhere to stop and send")
+    }
+
     func testTranscriptionConsentHoldProjectsAsRecoverableHeldRecording() throws {
         let root = captureTestDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

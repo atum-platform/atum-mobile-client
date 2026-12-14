@@ -5,6 +5,14 @@ import SwiftUI
 /// `REQ-W5A-NAV-HERO-FABLE-UX-01`). One screen serves the Action Button, nav
 /// hero, Control Center / Lock Screen control, and Siri shortcut.
 ///
+/// Drawn as the owner-approved mobile redesign's recorder
+/// (`REQ-VOICE-CAPTURE-MOCKUP-UX-01`, design review `recorder(o)`): a top band
+/// with "× Discard" and "Goes to <Agent> ▾", a stage centred on the 120 pt
+/// obsidian Atum Eclipse medallion inside two audio-reactive rings, a light
+/// 52 pt tabular timer with one instruction line, and a full-width
+/// "■ Stop and send" pill in the thumb zone. Finished outcomes are an 88 pt
+/// tinted status circle, a heading, one muted line and pill actions.
+///
 /// Layout and interaction boundaries:
 /// - Opaque ground background (no underlying screen bleed-through).
 /// - Top header band owns Discard (top-leading, glass) and the cloud assistant
@@ -15,7 +23,7 @@ import SwiftUI
 ///   surface, paired with a real Stop pill button in the thumb zone for Switch
 ///   Control, Voice Control, keyboard, and VoiceOver.
 /// - Discard cancels immediately under 10 s and asks confirmation bound to the
-///   exact `captureID` from 10 s onwards.
+///   exact `captureID` from 10 s onwards; the stage dims behind the question.
 struct VoiceCaptureOverlay: View {
     /// What the overlay draws, from the controller's state.
     enum Phase: Equatable, Sendable {
@@ -87,14 +95,19 @@ struct VoiceCaptureOverlay: View {
     var onRetry: (() -> Void)? = nil
     /// Opens Settings › Voice capture when a failed or held capture still has a local copy.
     var onOpenVoiceCaptureSettings: (() -> Void)? = nil
+    /// Opens the assistant's chat after a send ("Open <Agent> chat"). When nil,
+    /// a sent capture keeps the Voice capture route.
+    var onOpenChat: ((CaptureDestination) -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .largeTitle) private var timerSize: CGFloat = 56
+    /// The recorder timer: the mockup's light 52 pt, following Dynamic Type up to 1.3×.
+    @ScaledMetric(relativeTo: .largeTitle) private var timerSize: CGFloat = 52
     @ScaledMetric(relativeTo: .largeTitle) private var finishBadgeSide: CGFloat = 88
-    @ScaledMetric(relativeTo: .largeTitle) private var startingRingSide: CGFloat = 112
+    /// The recorder's centrepiece: the mockup's `medallion(120)`.
+    @ScaledMetric(relativeTo: .largeTitle) private var medallionSide: CGFloat = 120
     @State private var pendingDiscardCaptureID: UUID?
     @State private var announcedWarningCaptureID: UUID?
 
@@ -105,6 +118,11 @@ struct VoiceCaptureOverlay: View {
     private var activeDestination: CaptureDestination? {
         selectedDestination ?? destinations.first
     }
+    /// The medallion never grows past 1.2× (144 pt), and stays compact at accessibility sizes.
+    private var medallion: CGFloat {
+        dynamicTypeSize.isAccessibilitySize ? min(medallionSide, 96) : min(medallionSide, 144)
+    }
+    private var isConfirmingDiscard: Bool { pendingDiscardCaptureID != nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -152,6 +170,8 @@ struct VoiceCaptureOverlay: View {
         }
     }
 
+    // MARK: Top band
+
     /// Inert header band strictly above the tap-anywhere stop region.
     /// Tapping anywhere here never triggers stop-and-send.
     private var topHeaderBand: some View {
@@ -163,10 +183,18 @@ struct VoiceCaptureOverlay: View {
                 Button {
                     requestDiscard()
                 } label: {
-                    Text(copy.overlayDiscard)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    Label {
+                        Text(copy.overlayDiscard)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    } icon: {
+                        Image(atum.symbol(.close))
+                            .font(kit.font(.callout))
+                            .accessibilityHidden(true)
+                    }
+                    .labelStyle(.titleAndIcon)
                 }
                 .buttonStyle(AtumKitButtonStyle(kind: .glass, height: .regular))
+                .accessibilityLabel(copy.overlayDiscard)
                 .accessibilityIdentifier("capture.overlay.discard")
                 .accessibilitySortPriority(2)
             }
@@ -253,6 +281,8 @@ struct VoiceCaptureOverlay: View {
         }
     }
 
+    // MARK: Stage
+
     private var stopRegion: some View {
         ZStack {
             if case .recording = phase {
@@ -306,103 +336,102 @@ struct VoiceCaptureOverlay: View {
         }
     }
 
+    /// The mockup's `.stage` (medallion in its rings, timer, one instruction
+    /// line, 18 pt apart) over its `.foot` (Stop and send, Action Button cue).
     private func recordingBody(shown: TimeInterval, warns: Bool, showOrb: Bool,
                                fillsHeight: Bool) -> some View {
-        let spacing = dynamicTypeSize.isAccessibilitySize ? kit.space(.s3) : kit.space(.s5)
-        return VStack(spacing: spacing) {
+        VStack(spacing: kit.space(.s5)) {
             if fillsHeight { Spacer(minLength: kit.space(.s2)) }
-            VStack(spacing: dynamicTypeSize.isAccessibilitySize ? kit.space(.s3) : kit.space(.s4)) {
+            VStack(spacing: dynamicTypeSize.isAccessibilitySize ? kit.space(.s3) : kit.space(.s5)) {
                 if showOrb {
                     ZStack {
-                        VoiceCaptureAudioHalo(design: design, audioLevel: audioLevel,
-                                              warns: warns, reduceMotion: reduceMotion)
-                        VoiceCaptureMicBadge(design: design, size: .overlay)
+                        VoiceCaptureLevelRings(design: design, audioLevel: audioLevel,
+                                               side: medallion, reduceMotion: reduceMotion)
+                        VoiceCaptureMedallion(design: design, side: medallion)
                     }
+                    .padding(medallion * 0.28)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 }
-                VStack(spacing: kit.space(.s2)) {
+                VStack(spacing: kit.space(.s3)) {
                     timer(shown: shown, warns: warns)
-                    Text(warns ? copy.overlayWarning : copy.overlayLimit)
-                        .font(kit.font(.callout))
-                        .foregroundStyle(warns ? kit.color(.warn, scheme: scheme) : atum.color(.soft, scheme: scheme))
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("capture.overlay.caption")
+                    instruction(warns: warns)
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
+            .opacity(isConfirmingDiscard ? 0.4 : 1)
+            .motion(.quick, value: isConfirmingDiscard)
             if fillsHeight { Spacer(minLength: kit.space(.s3)) }
             stopControls
         }
-        .padding(.horizontal, kit.space(.s4))
+        .padding(.horizontal, kit.space(.s5))
         .padding(.bottom, kit.space(.s5))
         .frame(maxWidth: .infinity)
     }
 
+    private func instruction(warns: Bool) -> some View {
+        Group {
+            if warns {
+                Text(copy.overlayInstructionWarning30)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(kit.color(.warn, scheme: scheme))
+            } else {
+                Text(copy.overlayInstructionTapAnywhere)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+            }
+        }
+        .font(kit.font(.callout))
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 280)
+        .accessibilityIdentifier("capture.overlay.caption")
+    }
+
+    /// The mockup's starting state: the medallion alone and "Starting…".
     private var startingView: some View {
         ViewThatFits(in: .vertical) {
-            startingBody(showOrb: true, fillsHeight: true)
+            startingBody(showOrb: true)
             ScrollView(.vertical, showsIndicators: false) {
-                startingBody(showOrb: false, fillsHeight: false)
+                startingBody(showOrb: false)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func startingBody(showOrb: Bool, fillsHeight: Bool) -> some View {
-        let spacing = dynamicTypeSize.isAccessibilitySize ? kit.space(.s3) : kit.space(.s5)
-        return VStack(spacing: spacing) {
-            if fillsHeight { Spacer(minLength: kit.space(.s2)) }
-            VStack(spacing: dynamicTypeSize.isAccessibilitySize ? kit.space(.s3) : kit.space(.s4)) {
-                if showOrb {
-                    ZStack {
-                        Circle()
-                            .stroke(kit.color(.line2, scheme: scheme), lineWidth: kit.space(.s1))
-                            .frame(width: min(startingRingSide, 160), height: min(startingRingSide, 160))
-                        VoiceCaptureMicBadge(design: design, size: .overlay)
-                    }
+    private func startingBody(showOrb: Bool) -> some View {
+        VStack(spacing: kit.space(.s5)) {
+            Spacer(minLength: kit.space(.s2))
+            if showOrb {
+                VoiceCaptureMedallion(design: design, side: medallion)
+                    .padding(medallion * 0.28)
                     .accessibilityHidden(true)
-                }
-                VStack(spacing: kit.space(.s2)) {
-                    timer(shown: 0, warns: false)
-                    Text(copy.overlayStarting)
-                        .font(kit.font(.callout))
-                        .foregroundStyle(atum.color(.soft, scheme: scheme))
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("capture.overlay.status")
-                }
             }
-            if fillsHeight { Spacer(minLength: kit.space(.s3)) }
-            HStack(spacing: kit.space(.s2)) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(copy.overlayStarting)
-                    .font(kit.font(.callout))
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
-            }
-            .padding(.vertical, kit.space(.s2))
-            .accessibilityHidden(true)
+            caption(copy.overlayStarting, font: kit.font(.callout))
+                .accessibilityIdentifier("capture.overlay.status")
+            Spacer(minLength: kit.space(.s3))
         }
-        .padding(.horizontal, kit.space(.s4))
+        .padding(.horizontal, kit.space(.s5))
         .padding(.bottom, kit.space(.s5))
         .frame(maxWidth: .infinity)
     }
 
+    /// The mockup's saving state: a quiet status circle with a spinner.
     private var savingView: some View {
-        VStack(spacing: kit.space(.s5)) {
+        VStack(spacing: kit.space(.s4)) {
             Spacer(minLength: kit.space(.s4))
-            VoiceCaptureMicBadge(design: design, size: .overlay)
-                .opacity(0.85)
-            ProgressView()
+            statusCircle(fill: .fillQuiet) {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(kit.color(.ink2, scheme: scheme))
+            }
+            .accessibilityHidden(true)
             caption(copy.saving, font: .title3.weight(.semibold))
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
                 .accessibilityIdentifier("capture.overlay.status")
             Spacer(minLength: kit.space(.s4))
         }
-        .padding(.horizontal, kit.space(.s4))
+        .padding(.horizontal, kit.space(.s5))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -430,64 +459,83 @@ struct VoiceCaptureOverlay: View {
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
                 if let detail = finishedDetail(result, hasLocalCopy: hasLocalCopy) {
                     caption(detail, font: kit.font(.callout))
+                        .frame(maxWidth: 280)
                 }
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(summaryLabel)
             .accessibilityIdentifier("capture.overlay.status")
-
-            if !phase.autoDismisses {
-                VStack(spacing: kit.space(.s3)) {
-                    if (result == .failed && hasLocalCopy) || [.sent, .savedOnPhone, .sending, .needsAction].contains(result),
-                       let onOpenVoiceCaptureSettings {
-                        Button {
-                            onOpenVoiceCaptureSettings()
-                        } label: {
-                            Text(copy.overlayFailedOpenVoiceCapture)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                        }
-                        .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
-                        .accessibilityIdentifier("capture.overlay.openVoiceCapture")
-                    } else if [.micBusy, .failed].contains(result), let onRetry {
-                        Button {
-                            onRetry()
-                        } label: {
-                            Text(copy.overlayTryAgain)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        }
-                        .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
-                        .accessibilityIdentifier("capture.overlay.retry")
-                        // Earlier recordings stay one tap away when this one never started.
-                        if let onOpenVoiceCaptureSettings {
-                            Button {
-                                onOpenVoiceCaptureSettings()
-                            } label: {
-                                Text(copy.recordingsOpen)
-                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                            }
-                            .buttonStyle(AtumKitButtonStyle(kind: .plain, height: .regular))
-                            .accessibilityIdentifier("capture.overlay.openRecordings")
-                        }
-                    }
-
-                    Button {
-                        onFinished()
-                    } label: {
-                        Text(copy.dismiss)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    }
-                    .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .regular))
-                    .accessibilityIdentifier("capture.overlay.dismiss")
-                }
-                .padding(.top, kit.space(.s2))
-            }
             if fillsHeight { Spacer(minLength: kit.space(.s4)) }
+            if !phase.autoDismisses {
+                finishedActions(result: result, hasLocalCopy: hasLocalCopy)
+            }
         }
         .padding(.horizontal, kit.space(.s5))
         .padding(.bottom, kit.space(.s5))
         .frame(maxWidth: .infinity)
     }
 
+    /// The mockup's `.foot` pills for a finished capture.
+    private func finishedActions(result: CaptureActivityState.Phase, hasLocalCopy: Bool) -> some View {
+        VStack(spacing: kit.space(.s2)) {
+            if result == .sent, let onOpenChat, let destination = activeDestination, !destination.name.isEmpty {
+                Button {
+                    onOpenChat(destination)
+                } label: {
+                    Text(copy.hermesOpenChat(destination.name))
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .primary))
+                .accessibilityIdentifier("capture.overlay.openChat")
+            } else if (result == .failed && hasLocalCopy) || [.sent, .savedOnPhone, .sending, .needsAction].contains(result),
+                      let onOpenVoiceCaptureSettings {
+                Button {
+                    onOpenVoiceCaptureSettings()
+                } label: {
+                    Text(copy.overlayFailedOpenVoiceCapture)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
+                .accessibilityIdentifier("capture.overlay.openVoiceCapture")
+            } else if [.micBusy, .failed].contains(result), let onRetry {
+                Button {
+                    onRetry()
+                } label: {
+                    Text(copy.overlayTryAgain)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
+                .accessibilityIdentifier("capture.overlay.retry")
+                // Earlier recordings stay one tap away when this one never started.
+                if let onOpenVoiceCaptureSettings {
+                    Button {
+                        onOpenVoiceCaptureSettings()
+                    } label: {
+                        Text(copy.recordingsOpen)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .primary))
+                    .accessibilityIdentifier("capture.overlay.openRecordings")
+                }
+            }
+
+            Button {
+                onFinished()
+            } label: {
+                Text(copy.dismiss)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(AtumKitButtonStyle(kind: .plain, height: .regular))
+            .accessibilityIdentifier("capture.overlay.dismiss")
+        }
+    }
+
+    /// The mockup's `<button class="bp lg">■ Stop and send</button>` and its quiet cue.
     private var stopControls: some View {
         VStack(spacing: kit.space(.s2)) {
             Button {
@@ -495,14 +543,13 @@ struct VoiceCaptureOverlay: View {
             } label: {
                 HStack(spacing: kit.space(.s2)) {
                     Image(design.symbol("StopFilled"))
-                        .font(kit.font(.caption))
-                        .foregroundStyle(kit.color(.danger, scheme: scheme))
+                        .font(kit.font(.callout))
                         .accessibilityHidden(true)
-                    Text(copy.overlayInstruction)
-                        .font(kit.font(.bodyStrong))
+                    Text(copy.stopSend)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
             .accessibilityLabel(copy.stopSend)
@@ -512,7 +559,7 @@ struct VoiceCaptureOverlay: View {
 
             if showsActionButtonHint {
                 Text(copy.overlayActionButtonHint)
-                    .font(kit.font(.callout))
+                    .font(kit.font(.caption))
                     .foregroundStyle(atum.color(.soft, scheme: scheme))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -522,32 +569,42 @@ struct VoiceCaptureOverlay: View {
         }
     }
 
+    /// The mockup's 88 pt `.res` circles: `.ok` green, `.warn` amber, `.dng` red, `.q` quiet.
     private func finishedBadge(for result: CaptureActivityState.Phase) -> some View {
-        let side = min(finishBadgeSide, dynamicTypeSize.isAccessibilitySize ? 96 : 120)
-        let (glyph, fillRole, inkRole): (AtumGlyph, AtumKit.ColorRole, AtumKit.ColorRole) = switch result {
-        case .sent: (.checkCircle, .okFill, .ok)
-        case .savedOnPhone, .sending: (.clock, .fillQuiet, .ink)
-        case .tooShort, .needsAction: (.alertCircle, .warnFill, .warn)
-        case .micBusy, .failed: (.alertCircle, .dangerFill, .danger)
-        case .recording, .saving: (.checkCircle, .fillQuiet, .ink)
+        let (glyph, fillRole, inkRole): (Image, AtumKit.ColorRole, AtumKit.ColorRole) = switch result {
+        case .sent: (Image(atum.symbol(.check)), .okFill, .ok)
+        case .sending, .recording, .saving: (Image(atum.symbol(.cloud)), .fillQuiet, .ink2)
+        case .savedOnPhone: (Image(atum.symbol(.cloudOff)), .warnFill, .warn)
+        case .micBusy: (Image(design.symbol("Mic")), .warnFill, .warn)
+        case .tooShort, .needsAction: (Image(atum.symbol(.alertCircle)), .warnFill, .warn)
+        case .failed: (Image(atum.symbol(.alertCircle)), .dangerFill, .danger)
         }
-        return Circle()
-            .fill(kit.color(fillRole, scheme: scheme))
-            .frame(width: side, height: side)
-            .overlay {
-                Image(atum.symbol(glyph))
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: side * 0.44, height: side * 0.44)
-                    .foregroundStyle(kit.color(inkRole, scheme: scheme))
-            }
+        return statusCircle(fill: fillRole) {
+            glyph
+                .resizable()
+                .scaledToFit()
+                .frame(width: badgeSide * 0.44, height: badgeSide * 0.44)
+                .foregroundStyle(kit.color(inkRole, scheme: scheme))
+        }
     }
 
+    private var badgeSide: CGFloat { min(finishBadgeSide, dynamicTypeSize.isAccessibilitySize ? 96 : 120) }
+
+    private func statusCircle<Content: View>(fill: AtumKit.ColorRole,
+                                             @ViewBuilder content: () -> Content) -> some View {
+        Circle()
+            .fill(kit.color(fill, scheme: scheme))
+            .frame(width: badgeSide, height: badgeSide)
+            .overlay { content() }
+    }
+
+    /// The mockup's `.timer`: weight 300, tabular digits, −0.02 em, warn tint from 29:30.
     private func timer(shown: TimeInterval, warns: Bool) -> some View {
-        let cap: CGFloat = dynamicTypeSize.isAccessibilitySize ? 72 : 112
+        let size = min(timerSize, 52 * 1.3)
         return Text(Self.clock(shown))
-            .font(.system(size: min(timerSize, cap), weight: .semibold)) // design-lint: allow §3.4 timer, 56 pt scaled by Dynamic Type
+            .font(.system(size: size, weight: .light)) // design-lint: allow mockup recorder timer, 52 pt scaled by Dynamic Type up to 1.3×
             .monospacedDigit()
+            .tracking(-size * 0.02)
             .foregroundStyle(warns ? kit.color(.warn, scheme: scheme) : atum.color(.ink, scheme: scheme))
             .lineLimit(1)
             .minimumScaleFactor(0.5)
@@ -621,9 +678,9 @@ struct VoiceCaptureOverlay: View {
 
     private var stopAccessibilityHint: String {
         if showsActionButtonHint {
-            return copy.overlayInstruction + ", " + copy.overlayActionButtonHint
+            return copy.overlayInstructionTapAnywhere + ", " + copy.overlayActionButtonHint
         }
-        return copy.overlayInstruction
+        return copy.overlayInstructionTapAnywhere
     }
 
     private func announceTransition(from previous: Phase, to current: Phase) {
@@ -652,13 +709,55 @@ struct VoiceCaptureOverlay: View {
     }
 }
 
+// MARK: - Unified first-time setup (REQ-VOICE-CAPTURE-MOCKUP-UX-01)
+
+/// The setup step's silent, read-only look at the primary assistant's live
+/// transcription provider, before the owner has agreed to anything.
+enum VoiceCaptureSetupPreflight: Equatable, Sendable {
+    /// The account must agree to exactly this (assistant, provider): the
+    /// disclosure names it, and only this request may be granted on Allow.
+    case confirm(CaptureTranscriptionConsentRequest)
+    /// The account already allows the assistant's provider.
+    case allowed
+    /// Offline, no assistant yet, or the check failed: the generic line.
+    case unknown
+}
+
+/// What one "Allow and start recording" tap did.
+enum VoiceCaptureSetupResult: Equatable, Sendable {
+    /// Every consent the screen disclosed is in place and recording resumed
+    /// (or the controller moved on to its own next state).
+    case started
+    /// Nothing was granted: the screen must name this request first (it was
+    /// not on screen yet, or the assistant or provider changed since).
+    case disclose(CaptureTranscriptionConsentRequest)
+    case failed
+}
+
 /// In-place setup and blocked states mounted directly inside the single
 /// scene-local capture window so the user resolves permissions, consent, or
 /// Live Activity requirements without being redirected to Settings.
+///
+/// First-time setup is ONE calm step (`REQ-VOICE-CAPTURE-MOCKUP-UX-01`): a
+/// microphone prompt, the AI assistant question and the transcription
+/// provider question used to be up to four separate screens and modals.
+/// Now an undetermined microphone, missing AI consent and missing
+/// transcription consent all show the same screen: the Atum medallion, one
+/// title, one plain line, and a quiet disclosure naming the exact
+/// transcription provider (App Store 5.1.1(i) / 5.1.2(i)) above one
+/// "Allow and start recording" button that grants exactly what is shown,
+/// asks iOS for the microphone, and starts recording on the same canvas.
 struct VoiceCaptureAttentionOverlay: View {
     struct Actions {
         var allowMicrophone: (@MainActor () async -> Void)?
+        /// Legacy single-shot setup (hosts without the unified step).
         var completeSetup: (@MainActor () async -> Bool)?
+        /// Read-only provider check for the unified setup disclosure. Never grants.
+        var preflightSetup: (@MainActor () async -> VoiceCaptureSetupPreflight)? = nil
+        /// The unified Allow: grants only the request that was on screen
+        /// (nil when only the generic line was shown), then records.
+        var completeUnifiedSetup: (@MainActor (CaptureTranscriptionConsentRequest?) async
+            -> VoiceCaptureSetupResult)? = nil
         var recordNow: (@MainActor () async -> Void)?
         var openSystemSettings: (@MainActor () -> Void)?
         var dismiss: @MainActor () -> Void
@@ -674,12 +773,28 @@ struct VoiceCaptureAttentionOverlay: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var medallionSide: CGFloat = 96
+    @ScaledMetric(relativeTo: .largeTitle) private var badgeSide: CGFloat = 88
     @State private var isBusy = false
     @State private var setupFailed = false
+    /// The preflight's answer; nil while it is still checking.
+    @State private var preflight: VoiceCaptureSetupPreflight?
+    @State private var preflightTask: Task<VoiceCaptureSetupPreflight, Never>?
 
     private var kit: AtumKit { design.kit }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var copy: CaptureCopy { CaptureCopy(design: design) }
+
+    /// First-time setup: one screen whatever is still missing.
+    private var isUnifiedSetup: Bool {
+        attention.reason == .microphoneUndetermined || attention.reason == .needsSetup
+    }
+
+    /// The exact request the disclosure names on screen right now.
+    private var shownRequest: CaptureTranscriptionConsentRequest? {
+        if case let .confirm(request) = preflight { return request }
+        return nil
+    }
 
     var body: some View {
         ZStack {
@@ -694,27 +809,31 @@ struct VoiceCaptureAttentionOverlay: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("capture.attention")
-        .onChange(of: attention.id) { _, _ in
+        .task(id: attention.id) {
             isBusy = false
             setupFailed = false
+            await runPreflight()
         }
     }
 
     private func bodyStack(fillsHeight: Bool) -> some View {
         VStack(spacing: kit.space(.s5)) {
             if fillsHeight { Spacer(minLength: kit.space(.s4)) }
-            VoiceCaptureMicBadge(design: design, size: .overlay)
+            centrepiece
             VStack(spacing: kit.space(.s2)) {
                 Text(heading)
                     .font(kit.font(.title))
+                    .fontWeight(.semibold)
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Text(message)
                     .font(kit.font(.callout))
                     .foregroundStyle(atum.color(.soft, scheme: scheme))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 320)
                     .accessibilityIdentifier("capture.attention.message")
                 if setupFailed {
                     Text(copy.errorGeneric)
@@ -725,8 +844,8 @@ struct VoiceCaptureAttentionOverlay: View {
                         .accessibilityIdentifier("capture.attention.error")
                 }
             }
-            actionButtons
             if fillsHeight { Spacer(minLength: kit.space(.s4)) }
+            actionButtons
         }
         .padding(.horizontal, kit.space(.s5))
         .padding(.vertical, kit.space(.s4))
@@ -734,27 +853,49 @@ struct VoiceCaptureAttentionOverlay: View {
     }
 
     @ViewBuilder
+    private var centrepiece: some View {
+        switch attention.reason {
+        case .microphoneDenied:
+            // The mockup's `micdenied`: an amber microphone circle.
+            let side = min(badgeSide, dynamicTypeSize.isAccessibilitySize ? 96 : 120)
+            Circle()
+                .fill(kit.color(.warnFill, scheme: scheme))
+                .frame(width: side, height: side)
+                .overlay {
+                    Image(design.symbol("Mic"))
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: side * 0.44, height: side * 0.44)
+                        .foregroundStyle(kit.color(.warn, scheme: scheme))
+                }
+                .accessibilityHidden(true)
+        default:
+            VoiceCaptureMedallion(design: design,
+                                  side: dynamicTypeSize.isAccessibilitySize ? min(medallionSide, 88)
+                                                                            : min(medallionSide, 104))
+        }
+    }
+
+    @ViewBuilder
     private var actionButtons: some View {
         VStack(spacing: kit.space(.s3)) {
             switch attention.reason {
-            case .microphoneUndetermined:
-                if let allowMicrophone = actions.allowMicrophone {
-                    asyncPrimaryButton(copy.micAllow, id: "capture.attention.allowMic") {
-                        await allowMicrophone()
-                    }
-                }
-                dismissButton(kind: .secondary)
-
-            case .needsSetup:
-                if let completeSetup = actions.completeSetup {
-                    asyncPrimaryButton(setupFailed ? copy.overlayTryAgain : copy.overlaySetupAllowAndStart,
+            case .microphoneUndetermined, .needsSetup:
+                if actions.completeUnifiedSetup != nil || actions.completeSetup != nil
+                    || actions.allowMicrophone != nil {
+                    Text(disclosure)
+                        .font(kit.font(.caption))
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 320)
+                        .accessibilityIdentifier("capture.attention.disclosure")
+                    asyncPrimaryButton(setupFailed ? copy.overlayTryAgain : copy.overlaySetupUnifiedAllowAndRecord,
                                        id: "capture.attention.allowAndStart") {
-                        setupFailed = false
-                        let ok = await completeSetup()
-                        if !ok { setupFailed = true }
+                        await allowAndRecord()
                     }
                 }
-                dismissButton(kind: .secondary)
+                dismissButton(kind: .plain)
 
             case .microphoneDenied:
                 if let openSettings = actions.openSystemSettings {
@@ -763,11 +904,12 @@ struct VoiceCaptureAttentionOverlay: View {
                     } label: {
                         Text(copy.openSettings)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
                     .accessibilityIdentifier("capture.attention.openSettings")
                 }
-                dismissButton(kind: .secondary)
+                dismissButton(kind: .plain)
 
             case .liveActivitiesDisabled, .activityStartFailed:
                 if let recordNow = actions.recordNow {
@@ -781,8 +923,9 @@ struct VoiceCaptureAttentionOverlay: View {
                     } label: {
                         Text(copy.openSettings)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .regular))
+                    .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .primary))
                     .accessibilityIdentifier("capture.attention.openSettings")
                 }
                 dismissButton(kind: .plain)
@@ -796,11 +939,78 @@ struct VoiceCaptureAttentionOverlay: View {
                 } label: {
                     Text(copy.recordingsOpen)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(AtumKitButtonStyle(kind: .plain, height: .regular))
                 .accessibilityIdentifier("capture.attention.openRecordings")
             }
         }
+    }
+
+    /// The quiet 5.1.1(i) / 5.1.2(i) line: the exact provider once the
+    /// preflight named it, else the generic line.
+    private var disclosure: String {
+        if let request = shownRequest {
+            return copy.overlaySetupUnifiedDisclosure(provider: design.displayName(request.provider))
+        }
+        return copy.overlaySetupUnifiedDisclosureGeneric
+    }
+
+    private func runPreflight() async {
+        preflight = nil
+        preflightTask = nil
+        guard isUnifiedSetup, let check = actions.preflightSetup else {
+            preflight = .unknown
+            return
+        }
+        let task = Task { @MainActor in await check() }
+        preflightTask = task
+        let result = await task.value
+        guard !Task.isCancelled, preflightTask == task else { return }
+        preflight = result
+    }
+
+    /// One tap: whatever the disclosure showed, then the microphone, then recording.
+    private func allowAndRecord() async {
+        setupFailed = false
+        if let unified = actions.completeUnifiedSetup {
+            var current = preflight
+            if current == nil, let task = preflightTask {
+                // Tapped before the check answered: finish it first. A provider
+                // the owner has not seen yet is named in place, never granted.
+                let result = await task.value
+                preflight = result
+                if case .confirm = result {
+                    announceDisclosure()
+                    return
+                }
+                current = result
+            }
+            let shown: CaptureTranscriptionConsentRequest? = if case let .confirm(request) = current {
+                request
+            } else {
+                nil
+            }
+            switch await unified(shown) {
+            case .started:
+                break
+            case let .disclose(next):
+                preflight = .confirm(next)
+                announceDisclosure()
+            case .failed:
+                setupFailed = true
+            }
+        } else if attention.reason == .microphoneUndetermined, let allowMicrophone = actions.allowMicrophone {
+            await allowMicrophone()
+        } else if let completeSetup = actions.completeSetup {
+            if !(await completeSetup()) { setupFailed = true }
+        } else if let allowMicrophone = actions.allowMicrophone {
+            await allowMicrophone()
+        }
+    }
+
+    private func announceDisclosure() {
+        AccessibilityNotification.Announcement(disclosure).post()
     }
 
     private func asyncPrimaryButton(_ title: String, id: String,
@@ -818,6 +1028,7 @@ struct VoiceCaptureAttentionOverlay: View {
                 Text(title)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
             }
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
         .disabled(isBusy)
@@ -830,6 +1041,7 @@ struct VoiceCaptureAttentionOverlay: View {
         } label: {
             Text(copy.dismiss)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .frame(maxWidth: .infinity)
         }
         .buttonStyle(AtumKitButtonStyle(kind: kind, height: kind == .primary ? .primary : .regular))
         .accessibilityIdentifier("capture.attention.dismiss")
@@ -837,7 +1049,7 @@ struct VoiceCaptureAttentionOverlay: View {
 
     private var heading: String {
         switch attention.reason {
-        case .needsSetup: copy.overlaySetupTranscriptionTitle
+        case .microphoneUndetermined, .needsSetup: copy.overlaySetupUnifiedTitle
         case .roomUnavailable: copy.roomUnavailable
         default: copy.title
         }
@@ -846,47 +1058,73 @@ struct VoiceCaptureAttentionOverlay: View {
     private var message: String {
         switch attention.reason {
         case .signedOut: copy.signedOut
-        case .microphoneUndetermined: copy.overlaySetupMicPrompt
+        case .microphoneUndetermined, .needsSetup: copy.overlaySetupUnifiedBody
         case .microphoneDenied: copy.micDenied
-        case .needsSetup: copy.overlaySetupTranscriptionBody
         case .roomUnavailable: copy.overlaySetupNoCloudAssistant
         case .liveActivitiesDisabled, .activityStartFailed: copy.overlaySetupLiveActivities
         }
     }
 }
 
-/// Level-reactive ring and soft aura around the mic badge while recording.
-/// Under Reduce Motion, the ring keeps a fixed size and only its opacity
-/// tracks the live microphone level.
-private struct VoiceCaptureAudioHalo: View {
+// MARK: - Medallion and level rings
+
+/// The real obsidian Atum Eclipse medallion (`AtumBrandTile.heroMedallion`,
+/// the root bar's voice hero, never a redrawn crescent or a mic glyph) at
+/// recorder size: the mockup's `medallion(120)`. Drawn once per appearance
+/// and side; Reduce Transparency and Increased Contrast get the flat cut.
+struct VoiceCaptureMedallion: View {
+    let design: LiveDesign
+    let side: CGFloat
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let rounded = max(1, side.rounded())
+        if let image = AtumBrandTile.cachedHeroMedallion(
+            side: rounded, dark: scheme == .dark,
+            solid: reduceTransparency || contrast == .increased, scale: displayScale) {
+            Image(uiImage: image)
+                .renderingMode(.original)
+                .resizable()
+                .frame(width: rounded, height: rounded)
+                .accessibilityHidden(true)
+        } else {
+            VoiceCaptureMicBadge(design: design, size: .overlay)
+        }
+    }
+}
+
+/// The mockup's `.lvl` (18 pt out, 12% ink) and `.lvl.b` (34 pt out, 6% ink)
+/// rings around the medallion, following the live microphone level instead
+/// of a fixed pulse. Under Reduce Motion they keep their size and only their
+/// opacity tracks the level.
+private struct VoiceCaptureLevelRings: View {
     let design: LiveDesign
     let audioLevel: Double
-    let warns: Bool
+    let side: CGFloat
     let reduceMotion: Bool
 
     @Environment(\.colorScheme) private var scheme
-    @ScaledMetric(relativeTo: .largeTitle) private var side: CGFloat = 96
 
-    private var clampedLevel: Double { min(1, max(0, audioLevel)) }
-    private var quantizedLevel: Int { Int((clampedLevel * 20).rounded()) }
-    private var baseSide: CGFloat { min(side, 144) }
+    private var level: Double { min(1, max(0, audioLevel)) }
+    private var quantizedLevel: Int { Int((level * 20).rounded()) }
 
     var body: some View {
-        let accent = design.kit.color(warns ? .warn : .danger, scheme: scheme)
+        let ink = design.kit.color(.ink, scheme: scheme)
         ZStack {
             Circle()
-                .fill(accent.opacity(0.08 + clampedLevel * 0.22))
-                .frame(width: baseSide, height: baseSide)
-                .scaleEffect(reduceMotion ? 1.24 : (1.14 + clampedLevel * 0.42))
-                .motion(.quick, value: quantizedLevel)
-
+                .fill(ink.opacity(0.06 + level * 0.06))
+                .frame(width: side * (1 + 68 / 120), height: side * (1 + 68 / 120))
+                .scaleEffect(reduceMotion ? 1 : 0.92 + level * 0.16)
             Circle()
-                .stroke(accent, lineWidth: design.kit.space(.s1))
-                .frame(width: baseSide, height: baseSide)
-                .scaleEffect(reduceMotion ? 1.12 : (1.08 + clampedLevel * 0.22))
-                .opacity(0.45 + clampedLevel * 0.55)
-                .motion(.quick, value: quantizedLevel)
+                .fill(ink.opacity(0.12 + level * 0.10))
+                .frame(width: side * (1 + 36 / 120), height: side * (1 + 36 / 120))
+                .scaleEffect(reduceMotion ? 1 : 0.95 + level * 0.12)
         }
+        .motion(.quick, value: quantizedLevel)
         .accessibilityHidden(true)
     }
 }

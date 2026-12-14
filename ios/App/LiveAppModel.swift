@@ -11360,36 +11360,145 @@ final class LiveAppModel {
         aiConsentPromptRequested = false
     }
 
-    func completeCaptureSetupInPlace(attentionID: UUID) async -> Bool {
+    /// The unified first-time setup step's silent, read-only check
+    /// (REQ-VOICE-CAPTURE-MOCKUP-UX-01): which transcription provider the
+    /// primary assistant advertises right now, so the one setup screen can
+    /// name it before the owner taps Allow. Reads only: it never grants
+    /// transcription or AI consent, never releases a held recording, and
+    /// never asks the separate AI question. Any failure is `.unknown`, and
+    /// the screen keeps its generic line.
+    func preflightCaptureSetup(attentionID: UUID) async -> VoiceCaptureSetupPreflight {
         guard let owner = currentCaptureOwner, let controller = captureController,
-              controller.attention?.id == attentionID, let settings = voiceCaptureSettings else {
-            return false
+              controller.attention?.id == attentionID,
+              capturePolicyDecision(for: .inApp).isAllowed else { return .unknown }
+        syncPrimaryCaptureDestinationCache()
+        guard let primary = primaryCaptureDestination else { return .unknown }
+        if VoiceCaptureTranscriptionConsentCache.isGranted(userID: owner.account.userID,
+                                                           assistantUserID: primary.assistantUserID) {
+            return .allowed
         }
-        guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
+        do {
+            guard let request = try await readCaptureTranscriptionProvider(for: primary, owner: owner) else {
+                return .allowed
+            }
+            return .confirm(request)
+        } catch {
+            return .unknown
+        }
+    }
+
+    /// The unified setup step's one "Allow and start recording" tap
+    /// (REQ-VOICE-CAPTURE-MOCKUP-UX-01): AI assistant consent, transcription
+    /// consent for exactly the (assistant, provider) on screen, the iOS
+    /// microphone prompt, then recording, in one sequence on the same canvas.
+    ///
+    /// App Store 5.1.1(i)/5.1.2(i): a transcription grant is written only for
+    /// the request the screen named (`shown`). When nothing was named yet, or
+    /// the assistant or its provider changed since, nothing at all is written
+    /// and the new request comes back for the screen to name in place.
+    func completeUnifiedCaptureSetup(attentionID: UUID,
+                                     shown: CaptureTranscriptionConsentRequest?) async -> VoiceCaptureSetupResult {
+        guard let owner = currentCaptureOwner, let controller = captureController,
+              controller.attention?.id == attentionID,
+              capturePolicyDecision(for: .inApp).isAllowed else { return .failed }
         syncPrimaryCaptureDestinationCache()
         if captureRosterSettledWithoutCloudAssistant {
-            guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
             await controller.resumeAfterSetup(attentionID: attentionID)
-            return true
+            return .started
         }
+        guard let primary = primaryCaptureDestination else { return .failed }
+        let userID = owner.account.userID
+        if !VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
+                                                            assistantUserID: primary.assistantUserID) {
+            let bound = shown.flatMap { $0.assistantUserID == primary.assistantUserID ? $0 : nil }
+            if let bound {
+                // The screen named this provider: the tap agrees to it and to
+                // sharing with the assistant's AI provider.
+                if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
+                    setAIProviderConsent(.allowed)
+                }
+                do {
+                    if let next = try await captureTranscriptionConsent(for: primary, owner: owner,
+                                                                        confirming: bound) {
+                        return .disclose(next)
+                    }
+                } catch {
+                    return .failed
+                }
+            } else {
+                // Nothing (or someone else) was named: read only, and when a
+                // provider still needs agreeing to, write nothing and name it.
+                do {
+                    if let next = try await readCaptureTranscriptionProvider(for: primary, owner: owner) {
+                        return .disclose(next)
+                    }
+                    // The account already allows it (another device): record
+                    // that through the usual check, which needs AI consent.
+                    if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
+                        setAIProviderConsent(.allowed)
+                    }
+                    if let next = try await captureTranscriptionConsent(for: primary, owner: owner,
+                                                                        confirming: nil) {
+                        return .disclose(next)
+                    }
+                } catch {
+                    return .failed
+                }
+            }
+        }
+        guard currentCaptureOwner == owner, controller.attention?.id == attentionID,
+              capturePolicyDecision(for: .inApp).isAllowed else { return .failed }
         if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
-            controller.dismissAttention()
-            requestAIProviderConsentPrompt()
-            return true
+            setAIProviderConsent(.allowed)
         }
-        await settings.allowRouting()
-        guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
-        guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
-        if settings.lastActionFailed { return false }
-        // The owner has not agreed to this provider yet: never grant from the
-        // overlay. Voice capture settings names the provider and asks.
-        if settings.routingDisclosure != nil {
-            controller.dismissAttention()
-            openVoiceCaptureSettings()
-            return true
+        if AVAudioApplication.shared.recordPermission == .undetermined {
+            _ = await AVAudioApplication.requestRecordPermission()
         }
+        guard currentCaptureOwner == owner, controller.attention?.id == attentionID,
+              capturePolicyDecision(for: .inApp).isAllowed else { return .failed }
+        await voiceCaptureSettings?.refresh()
+        // A denied microphone comes back as its own attention (Open Settings).
         await controller.resumeAfterSetup(attentionID: attentionID)
-        return true
+        return .started
+    }
+
+    /// The recorder's "Open <Agent> chat" after a send: the same request the
+    /// Voice capture page's Open chat makes, for the capture's own assistant.
+    func openCaptureChat(roomID: String) {
+        guard currentCaptureOwner != nil, canOpenPushedRoom(roomID) else { return }
+        captureChatRequest = CaptureChatRequest(roomID: roomID)
+    }
+
+    /// A read-only look at the assistant's live advertised transcription
+    /// provider (`VoiceNoteTranscription.decide` with nothing confirmed never
+    /// writes). Nil when the account already allows it. Unlike
+    /// `captureTranscriptionConsent` it neither requires nor asks for AI
+    /// consent, records nothing and releases no held recording, so the setup
+    /// screen can name the provider before the owner has agreed to anything.
+    private func readCaptureTranscriptionProvider(
+        for destination: CaptureDestination,
+        owner: CaptureQueue.Owner
+    ) async throws -> CaptureTranscriptionConsentRequest? {
+        guard currentCaptureOwner == owner,
+              let session = captureSession,
+              session.owner == owner,
+              session.isCurrent() else {
+            throw CancellationError()
+        }
+        let room = try session.matrix.room(id: destination.roomID)
+        let decision = try await session.matrix.voiceNoteConsent(
+            room: room,
+            assistantID: destination.assistantUserID,
+            confirmed: nil,
+            isCurrent: session.isCurrent
+        )
+        guard session.isCurrent(), currentCaptureOwner == owner else { throw CancellationError() }
+        switch decision {
+        case .allowed: return nil
+        case let .required(provider):
+            return .init(assistantUserID: destination.assistantUserID, provider: provider)
+        case .unavailable: throw VoiceNoteMatrixError.unavailable
+        }
     }
 
     /// Capture's transcription consent in two deliberate steps

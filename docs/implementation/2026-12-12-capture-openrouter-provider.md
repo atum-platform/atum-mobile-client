@@ -52,8 +52,15 @@
      and shows the new provider.
 
   This applies to setup (`VoiceCaptureSettingsModel.allowRouting` / `confirmRouting`) and to
-  held rows (`allowHeldTranscription` / `confirmHeldTranscription`). The capture overlay never
-  grants. If a provider still needs confirming, it dismisses and opens Voice capture settings.
+  held rows (`allowHeldTranscription` / `confirmHeldTranscription`).
+  **Superseded for the recorder on 2026-12-14** (`REQ-VOICE-CAPTURE-MOCKUP-UX-01`,
+  `docs/session-log/2026-12-14-voice-capture-unified-setup.md`): the capture overlay no longer
+  dismisses to Settings. Its one first-time setup step runs the same two steps in place:
+  `preflightCaptureSetup` reads the provider (read only, no AI consent needed, nothing recorded
+  or released) and names it on screen; "Allow and start recording" then confirms exactly that
+  shown `(assistant, provider)` through `captureTranscriptionConsent(confirming:)`. When nothing
+  was named yet, or the assistant or provider switched, nothing is written and the new
+  provider is named in place for another tap.
 - **Readiness cache follows the server.** `VoiceCaptureTranscriptionConsentCache` records the
   provider of each mark. `record(_:)` drops a mark on `.required` or `.unavailable`, both from
   delivery's checks (`onTranscriptionConsentDecision`) and from launch restore. A mark written

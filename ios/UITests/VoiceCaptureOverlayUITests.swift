@@ -173,4 +173,26 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
         XCTAssertEqual(probe(app, "stops"), "0")
         XCTAssertEqual(probe(app, "overlayCancels"), "1")
     }
+
+    /// REQ-VOICE-CAPTURE-MOCKUP-UX-01: first-time setup is one calm step. The
+    /// screen names the exact transcription provider (App Store 5.1.1(i) /
+    /// 5.1.2(i)) above one "Allow and start recording" button, and that one
+    /// tap lands straight in the recorder: no second screen, no AI modal, no
+    /// redirect to Settings.
+    @MainActor
+    func testFirstTimeSetupIsOneStepThatNamesTheProviderAndRecords() {
+        let app = launchCapture("attention-needs-setup")
+        XCTAssertTrue(element(app, "capture.attention").waitForExistence(timeout: 10))
+        let disclosure = element(app, "capture.attention.disclosure")
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 3))
+        expectation(for: NSPredicate(format: "label CONTAINS 'OpenRouter'"), evaluatedWith: disclosure)
+        waitForExpectations(timeout: 3)
+        let allow = app.buttons["capture.attention.allowAndStart"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 3))
+        XCTAssertEqual(allow.label, "Allow and start recording")
+        keepScreenshot("c3-attention-unified-setup", of: app)
+        allow.tap()
+        XCTAssertTrue(app.buttons["capture.overlay.stop"].waitForExistence(timeout: 5))
+        XCTAssertFalse(element(app, "capture.attention").exists)
+    }
 }
