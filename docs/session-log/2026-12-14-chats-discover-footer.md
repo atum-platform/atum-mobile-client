@@ -46,3 +46,13 @@ view code against stubs of the APIs they use, a Swift 6 parse of every
 project-source, copy-pin, App Review hygiene, scroll-edge and design-lint
 Python suites, and `scripts/public_guard.py --base main`. The new AppTests case
 runs in hosted CI (`xcodebuild test`).
+
+## Review fix
+
+Moved the footer test into `HomeChatsWave2StateTests`, which owns the private
+`rows` fixture. Its original placement in `PersonHandleBindingTests` left
+`rows` out of scope and would break the AppTests build. SwiftPM excludes
+AppTests and a syntax parse cannot catch that error. A standalone Swift 6
+XCTest run passed using the corrected test and fixture, the Home row fields
+and initializer, the roster sections and policy, and the built AtumChat and
+AtumNativeAPI modules. No production code changed in review.
