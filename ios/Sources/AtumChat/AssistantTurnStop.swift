@@ -107,7 +107,9 @@ public struct AssistantTurnSignal: Equatable, Sendable {
                 continue
             }
             // My message: the newest top-level one decides.
-            guard let eventID = item.eventID, eventID.hasPrefix("$"),
+            // B10's quiet deadline also ends the latch after a typing lapse.
+            // A fresh working signal removes the quiet line and can resume it.
+            guard !row.showsNoAnswer, let eventID = item.eventID, eventID.hasPrefix("$"),
                   !ended.contains(eventID), !agentSpokeAfter else {
                 return AssistantTurnSignal(unanswered: nil, working: working, latestReply: latestReply)
             }

@@ -365,6 +365,67 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         XCTAssertNil(PhoneModelPickerCatalog.chipSummary(nil))
     }
 
+    /// Anti-blip (2026-12-14): the chip's level stays put through the reads
+    /// a composer re-render or a background refresh walks through: the
+    /// durable cached face on frame 0, a refresh that unsettles the reads
+    /// (the chip falls back to that cached face), and the live face again.
+    func testTheChipLevelSurvivesCachedRefreshAndLiveFaces() throws {
+        let suite = "anti-blip-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = AgentModelBootstrapCache(defaults: defaults)
+        let offer = try readySnapshot(effort: "high")
+        let live = PhoneModelPickerProjection.ChipFace(name: "GPT-6 Luna", source: .atum, model: "nguyet-thuc")
+        let liveShown = try XCTUnwrap(PhoneModelPickerProjection.shownChip(
+            settled: true, picked: false, work: nil, cloud: live, remembered: nil))
+        let liveEffort = PhoneModelPickerProjection.chipEffort(liveShown, offer: offer)
+        XCTAssertEqual(liveEffort, .high)
+        // What `Composer` remembers whenever the shown face changes.
+        cache.remember(liveShown, effort: liveEffort, accountID: "@me:example.test", principal: "agent-1")
+        let cached = try XCTUnwrap(cache.chipFace(accountID: "@me:example.test", principal: "agent-1"))
+
+        // Frame 0 (no offer read yet), a refresh in flight, then settled again.
+        let steps: [(settled: Bool, offer: ManagedModelSnapshot?)] = [
+            (false, nil), (false, offer), (true, offer), (false, offer), (true, offer)
+        ]
+        for step in steps {
+            let shown = PhoneModelPickerProjection.shownChip(settled: step.settled, picked: false, work: nil,
+                                                             cloud: live, remembered: cached)
+            XCTAssertEqual(PhoneModelPickerProjection.chipEffort(shown, offer: step.offer), .high,
+                           "settled \(step.settled), offer \(step.offer != nil)")
+        }
+
+        // A Work face keeps its own level through the same fallback.
+        let selection = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6-sol", effort: .low))
+        let work = PhoneModelPickerProjection.WorkFace(selection: selection, name: "GPT-6 Sol")
+        cache.remember(.work(work), effort: .low, accountID: "@me:example.test", principal: "agent-2")
+        let cachedWork = try XCTUnwrap(cache.chipFace(accountID: "@me:example.test", principal: "agent-2"))
+        for live in [work, nil] as [PhoneModelPickerProjection.WorkFace?] {
+            let shown = PhoneModelPickerProjection.shownChip(settled: false, picked: false, work: live,
+                                                             cloud: nil, remembered: cachedWork)
+            XCTAssertEqual(PhoneModelPickerProjection.chipEffort(shown, offer: nil), .low)
+        }
+    }
+
+    func testDestinationOnlyRefreshPreservesTheAtumLevelAndAChangedOfferUpdatesTheFace() throws {
+        typealias Picker = PhoneModelPickerProjection
+        let model = "nguyet-thuc"
+        let names = ManagedModelNames(cached: [model: "GPT-6 Luna"])
+        let destination = try destinationSnapshot(cloudSource: "atum", model: model)
+        let partial = try XCTUnwrap(Picker.chip(pick: nil, destination: destination, offer: nil, names: names))
+        let shown = try XCTUnwrap(Picker.shownChip(settled: true, picked: false, work: nil,
+                                                   cloud: partial, remembered: nil))
+        XCTAssertEqual(Picker.chipEffort(shown, offer: nil), .high)
+        let cached = Picker.shownChip(settled: false, picked: false, work: nil,
+                                      cloud: partial, remembered: shown, destinationIsRemembered: true)
+        XCTAssertEqual(Picker.chipEffort(cached, offer: nil), .high)
+        let offer = try readySnapshot(effort: "low")
+        let updated = try XCTUnwrap(Picker.chip(pick: nil, destination: destination, offer: offer, names: names))
+        XCTAssertEqual(updated.effort, .low)
+        XCTAssertNotEqual(updated, partial)
+        XCTAssertEqual(Picker.chipEffort(.cloud(partial), offer: offer), .low)
+    }
+
     func testThinkingReadsTheOffersDefaultWhenNoLevelWasSaved() throws {
         let thinking = try XCTUnwrap(PhoneModelPickerProjection.thinking(
             try readySnapshot(effort: nil, efforts: ["low", "high"])))
@@ -651,7 +712,7 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             PhoneModelPickerProjection.ChipPick(row: $0, destinationRevision: settled.revision, offerRevision: nil)
         }
         let face = PhoneModelPickerProjection.ChipFace(name: "GPT-6.1 Terra", source: .atum,
-                                                       model: ManagedModelLineup.hardAlias)
+                                                       model: ManagedModelLineup.hardAlias, effort: .high)
         let names = ManagedModelNames(cached: [ManagedModelLineup.hardAlias: "GPT-6.1 Terra"])
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: pick, destination: settled, offer: nil),
                      "no offer has named the Atum model yet: the chip waits")

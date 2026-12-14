@@ -858,6 +858,11 @@ public struct ConversationCore: Sendable {
         let fresh = Set(rows.lazy.filter { $0.item.isOwn && $0.item.isLocalEcho }.map(\.id)).subtracting(knownEchoIDs)
         knownEchoIDs.formUnion(fresh)
         handing.removeFirst(min(fresh.count, handing.count))
+        expireHanding(now: now)
+    }
+
+    /// Also called by the send grace wake if no further projection arrives.
+    public mutating func expireHanding(now: Date) {
         if let handingSince, now >= handingSince.addingTimeInterval(Self.handingGrace) { handing.removeAll() }
         if handing.isEmpty { handingSince = nil }
     }
