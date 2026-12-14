@@ -531,4 +531,32 @@ final class PersonHandleBindingTests: XCTestCase {
         XCTAssertEqual(HomeRowView.clockMinute(Date(timeIntervalSinceReferenceDate: 180)), 3)
         XCTAssertEqual(HomeRowView.clockMinute(Date(timeIntervalSinceReferenceDate: -0.5)), -1)
     }
+
+    /// REQ-CHATS-DISCOVER-FOOTER-01: the end-of-Chats Discover row shows in
+    /// the Personal space once the roster has loaded, chats or none.
+    func testDiscoverFooterShowsOnlyOnALoadedPersonalRoster() {
+        let populated = HomeRosterSections(rows: rows)
+        let assistantsOnly = HomeRosterSections(rows: [HomeRow(id: "!atum", kind: .atum, name: "Atum")])
+        let requestsOnly = HomeRosterSections(rows: [HomeRow(id: "!ask", kind: .invitation, name: "Ask")])
+        XCTAssertFalse(populated.chats.isEmpty)
+        XCTAssertTrue(assistantsOnly.chats.isEmpty)
+        XCTAssertTrue(requestsOnly.chats.isEmpty)
+
+        for sections in [populated, assistantsOnly, requestsOnly] {
+            for state in [HomeLoadState.ready, .empty] {
+                XCTAssertTrue(HomeDiscoverFooterPolicy.shows(isCompany: false, state: state, sections: sections))
+                XCTAssertFalse(HomeDiscoverFooterPolicy.shows(isCompany: true, state: state, sections: sections))
+            }
+            for state in [HomeLoadState.loading, .offline, .error] {
+                XCTAssertFalse(HomeDiscoverFooterPolicy.shows(isCompany: false, state: state, sections: sections))
+            }
+        }
+
+        // No roster at all: Home draws its empty state, not the list.
+        XCTAssertFalse(HomeDiscoverFooterPolicy.shows(isCompany: false, state: .ready,
+                                                      sections: HomeRosterSections(rows: [])))
+        // Rows hidden as upgraded predecessors leave nothing listed either.
+        XCTAssertFalse(HomeDiscoverFooterPolicy.shows(isCompany: false, state: .ready,
+                                                      sections: HomeRosterSections(rows: [rows[1]], hiding: [rows[1].roomID])))
+    }
 }
