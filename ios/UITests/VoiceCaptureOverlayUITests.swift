@@ -187,6 +187,10 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(disclosure.waitForExistence(timeout: 3))
         expectation(for: NSPredicate(format: "label CONTAINS 'OpenRouter'"), evaluatedWith: disclosure)
         waitForExpectations(timeout: 3)
+        let ai = element(app, "capture.attention.aiDisclosure")
+        XCTAssertTrue(ai.waitForExistence(timeout: 3))
+        XCTAssertTrue(ai.label.contains("OpenRouter"))
+        XCTAssertTrue(ai.label.contains("messages and files"))
         let allow = app.buttons["capture.attention.allowAndStart"]
         XCTAssertTrue(allow.waitForExistence(timeout: 3))
         XCTAssertEqual(allow.label, "Allow and start recording")

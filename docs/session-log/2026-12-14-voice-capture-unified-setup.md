@@ -20,9 +20,9 @@ a redirect to Settings › Voice capture for "Transcribe with OpenRouter?". Now 
 microphone, missing AI consent and missing transcription consent all show **one** screen in the
 same capture window: the obsidian Atum medallion, "Set up voice capture", one plain line, a quiet
 disclosure naming the exact provider ("…Audio is transcribed via OpenRouter and shared with your
-assistant's AI provider…"), and **Allow and start recording**. One tap writes AI consent,
-confirms that exact provider for that exact assistant, asks iOS for the microphone if needed, and
-starts recording on the same canvas. A denied microphone still gets its own Open Settings state.
+assistant's AI provider…"), and **Allow and start recording**. When this also enables account-wide
+AI, the same screen shows the existing AI consent body. One tap confirms the disclosed provider
+and assistant, records the AI choice, asks iOS for the microphone if needed, and starts recording on the same canvas. A denied microphone still gets its own Open Settings state.
 
 **Recorder.** Matches `recorder(o)`: glass "× Discard" and "Goes to <Agent> ▾" band; a 120 pt
 obsidian `AtumEclipseMark` medallion (the root bar's `AtumBrandTile.heroMedallion`, not a mic
@@ -45,8 +45,8 @@ behind the Discard confirmation, as the mockup's `discard` state.
   for it and, when a provider needs agreeing to, names it in place without granting. If the
   assistant or provider switched between preflight and tap, nothing is written and the new
   provider is named in place (`VoiceCaptureSetupResult.disclose`).
-- AI consent is written only on the Allow tap, after a disclosure that says audio is shared with
-  the assistant's AI provider.
+- Account-wide AI consent requires the existing AI disclosure covering OpenRouter, model
+  providers, messages, files and chats. A failed or mismatched check leaves that choice alone.
 
 ## Adopt-and-reuse
 
@@ -57,8 +57,7 @@ behind the Discard confirmation, as the mockup's `discard` state.
   `VoiceCaptureTranscriptionConsentCache`, `setAIProviderConsent`, `AVAudioApplication`.
 - Provider names: `LiveDesign.displayName(_:)`. Buttons: `AtumKitButtonStyle` (glass / primary /
   secondary / plain). Motion: `.motion(.quick, …)`. Open chat: the existing `captureChatRequest`.
-- New code is limited to the read-only preflight, the one-tap sequence, the two small result enums
-  and the views. `CaptureController` is unchanged: both `.microphoneUndetermined` and
+- Both `.microphoneUndetermined` and
   `.needsSetup` render the unified step, and one tap resolves both before `resumeAfterSetup`.
 
 ## Files
@@ -91,6 +90,32 @@ only), `ios/App/Debug/ScriptedCaptureHost.swift`, `ios/AppTests/VoiceCaptureSett
 ## Open device checks
 
 - Fresh install: one setup screen, provider named before Allow, one iOS microphone prompt, then
-  recording. Offline first launch: generic line, Allow names the provider in place, no grant.
+  recording. Offline first launch: generic line and retry, no grant.
 - The 120 pt medallion and rings in Light/Dark, Reduce Transparency, Increased Contrast, Reduce
   Motion, and at AX5 Dynamic Type (timer cap, no clipping).
+
+## Single-pass review and fix of ff6f55a6
+
+- The original Allow task read mutable preflight state after the tap. The button now captures
+  the rendered request. A tap on the generic line can surface a later result but cannot confirm
+  it. Each attention ID owns fresh view state. Dismissal, a new ID or a switch from personal
+  to company retires the old setup, and hiding the window cancels pending setup work.
+- The original tap enabled AI even if the provider changed or the check failed. That answer
+  can wake unrelated chat queues. Reuse `AIConsentText.text(design, .body)` on the same screen when needed
+  and call `setAIProviderConsent` only after the transcription decision succeeds. The setter
+  settles the current account and clears the pending prompt. Settings retains its AI gate.
+- Pass the live setup check through the existing Matrix `isCurrent` callback immediately before
+  dispatching a grant and again before caching or releasing holds. It checks cancellation,
+  account/session, attention, consent revision, personal scope and primary destination. An
+  already-dispatched account write cannot be recalled. A stale response cannot start capture.
+- Recheck after microphone permission, refresh Settings synchronously and carry the live
+  personal-space check through ActivityKit and the engine's existing `canStart` callback.
+  System starts retain their personal-capture exception. Delivery still checks both permissions
+  before upload and send.
+- Added regression cases for a stale consent answer, company switch during recorder startup,
+  and the account-wide disclosure. All 35 locked copy values match the original brief.
+- Focused Swift 6 simulator typechecks passed for the recorder, controller, copy, scripted host,
+  extracted AppRoot and LiveAppModel capture code, three AppTests files and both UI test files.
+  The focused app harness substitutes SDK boundaries and omits unrelated app code. One existing
+  unused-result warning remains in CaptureDeliveryTests. AppTests and UI tests require execution
+  on the build host. The device checks above remain open.

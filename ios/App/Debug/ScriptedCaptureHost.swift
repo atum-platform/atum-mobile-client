@@ -388,6 +388,8 @@ struct ScriptedCaptureHost: View {
                             // (REQ-VOICE-CAPTURE-MOCKUP-UX-01): the read-only
                             // check names OpenRouter, and only that shown
                             // provider is granted on Allow.
+                            needsAIConsent: !world.state.routingConsent,
+                            isCurrent: { world.attention?.id == attention.id },
                             preflightSetup: {
                                 world.state.routingConsent
                                     ? .allowed

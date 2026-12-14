@@ -11360,105 +11360,92 @@ final class LiveAppModel {
         aiConsentPromptRequested = false
     }
 
-    /// The unified first-time setup step's silent, read-only check
-    /// (REQ-VOICE-CAPTURE-MOCKUP-UX-01): which transcription provider the
-    /// primary assistant advertises right now, so the one setup screen can
-    /// name it before the owner taps Allow. Reads only: it never grants
-    /// transcription or AI consent, never releases a held recording, and
-    /// never asks the separate AI question. Any failure is `.unknown`, and
-    /// the screen keeps its generic line.
+    /// The same fence protects the Matrix write, its local effects, and the
+    /// handoff to the recorder. A session can outlive its setup window.
+    private func captureSetupIsCurrent(_ attentionID: UUID, owner: CaptureQueue.Owner,
+                                       primary: CaptureDestination) -> Bool {
+        guard !Task.isCancelled, !signOutInProgress, !rosterAccessWithdrawn,
+              case let .signedIn(account) = stage, account.matrixUserID == owner.account.userID,
+              currentCaptureOwner == owner, captureController?.attention?.id == attentionID,
+              capturePolicyDecision(for: .inApp).isAllowed else { return false }
+        return primaryCaptureDestination == primary
+    }
+
+    /// Read only. A local readiness mark suffices for microphone-only setup,
+    /// but never use it to enable account-wide AI sharing.
     func preflightCaptureSetup(attentionID: UUID) async -> VoiceCaptureSetupPreflight {
-        guard let owner = currentCaptureOwner, let controller = captureController,
-              controller.attention?.id == attentionID,
-              capturePolicyDecision(for: .inApp).isAllowed else { return .unknown }
-        syncPrimaryCaptureDestinationCache()
-        guard let primary = primaryCaptureDestination else { return .unknown }
-        if VoiceCaptureTranscriptionConsentCache.isGranted(userID: owner.account.userID,
-                                                           assistantUserID: primary.assistantUserID) {
-            return .allowed
-        }
+        guard capturePolicyDecision(for: .inApp).isAllowed, let owner = currentCaptureOwner,
+              let primary = primaryCaptureDestination,
+              captureSetupIsCurrent(attentionID, owner: owner, primary: primary) else { return .unknown }
+        if captureAccess == .ready(owner) { return .allowed }
+        guard let session = captureSession, session.owner == owner, session.isCurrent() else { return .unknown }
         do {
-            guard let request = try await readCaptureTranscriptionProvider(for: primary, owner: owner) else {
-                return .allowed
+            let room = try session.matrix.room(id: primary.roomID)
+            let decision = try await session.matrix.voiceNoteConsent(
+                room: room, assistantID: primary.assistantUserID, confirmed: nil,
+                isCurrent: { session.isCurrent() && self.captureSession === session
+                    && self.captureSetupIsCurrent(attentionID, owner: owner, primary: primary) }
+            )
+            guard captureSession === session, session.isCurrent(),
+                  captureSetupIsCurrent(attentionID, owner: owner, primary: primary) else { return .unknown }
+            switch decision {
+            case .allowed: return .allowed
+            case let .required(provider):
+                return .confirm(.init(assistantUserID: primary.assistantUserID, provider: provider))
+            case .unavailable: return .unknown
             }
-            return .confirm(request)
         } catch {
             return .unknown
         }
     }
 
-    /// The unified setup step's one "Allow and start recording" tap
-    /// (REQ-VOICE-CAPTURE-MOCKUP-UX-01): AI assistant consent, transcription
-    /// consent for exactly the (assistant, provider) on screen, the iOS
-    /// microphone prompt, then recording, in one sequence on the same canvas.
-    ///
-    /// App Store 5.1.1(i)/5.1.2(i): a transcription grant is written only for
-    /// the request the screen named (`shown`). When nothing was named yet, or
-    /// the assistant or its provider changed since, nothing at all is written
-    /// and the new request comes back for the screen to name in place.
-    func completeUnifiedCaptureSetup(attentionID: UUID,
-                                     shown: CaptureTranscriptionConsentRequest?) async -> VoiceCaptureSetupResult {
-        guard let owner = currentCaptureOwner, let controller = captureController,
-              controller.attention?.id == attentionID,
+    /// Only the disclosure captured by the rendered button authorizes a write.
+    /// A provider change, failed check or stale tap must not enable AI for the
+    /// entire account (including unrelated chat queues).
+    func completeUnifiedCaptureSetup(attentionID: UUID, shown: CaptureTranscriptionConsentRequest?,
+                                     disclosedAI: Bool) async -> VoiceCaptureSetupResult {
+        guard !Task.isCancelled, !signOutInProgress, let owner = currentCaptureOwner,
+              let controller = captureController, controller.attention?.id == attentionID,
               capturePolicyDecision(for: .inApp).isAllowed else { return .failed }
-        syncPrimaryCaptureDestinationCache()
         if captureRosterSettledWithoutCloudAssistant {
             await controller.resumeAfterSetup(attentionID: attentionID)
             return .started
         }
-        guard let primary = primaryCaptureDestination else { return .failed }
-        let userID = owner.account.userID
-        if !VoiceCaptureTranscriptionConsentCache.isGranted(userID: userID,
-                                                            assistantUserID: primary.assistantUserID) {
-            let bound = shown.flatMap { $0.assistantUserID == primary.assistantUserID ? $0 : nil }
-            if let bound {
-                // The screen named this provider: the tap agrees to it and to
-                // sharing with the assistant's AI provider.
-                if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
-                    setAIProviderConsent(.allowed)
+        guard let primary = primaryCaptureDestination,
+              captureSetupIsCurrent(attentionID, owner: owner, primary: primary),
+              disclosedAI || AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else { return .failed }
+        let revision = aiConsentRevision
+        if shown != nil || captureAccess != .ready(owner) {
+            do {
+                if let next = try await captureTranscriptionConsent(
+                    for: primary, owner: owner, confirming: shown, setupAttentionID: attentionID
+                ) {
+                    return .disclose(next)
                 }
-                do {
-                    if let next = try await captureTranscriptionConsent(for: primary, owner: owner,
-                                                                        confirming: bound) {
-                        return .disclose(next)
-                    }
-                } catch {
-                    return .failed
-                }
-            } else {
-                // Nothing (or someone else) was named: read only, and when a
-                // provider still needs agreeing to, write nothing and name it.
-                do {
-                    if let next = try await readCaptureTranscriptionProvider(for: primary, owner: owner) {
-                        return .disclose(next)
-                    }
-                    // The account already allows it (another device): record
-                    // that through the usual check, which needs AI consent.
-                    if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
-                        setAIProviderConsent(.allowed)
-                    }
-                    if let next = try await captureTranscriptionConsent(for: primary, owner: owner,
-                                                                        confirming: nil) {
-                        return .disclose(next)
-                    }
-                } catch {
-                    return .failed
-                }
+            } catch {
+                return .failed
             }
         }
-        guard currentCaptureOwner == owner, controller.attention?.id == attentionID,
-              capturePolicyDecision(for: .inApp).isAllowed else { return .failed }
+        guard captureSetupIsCurrent(attentionID, owner: owner, primary: primary),
+              aiConsentRevision == revision else { return .failed }
         if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
             setAIProviderConsent(.allowed)
         }
+        guard captureAccess == .ready(owner) else { return .failed }
         if AVAudioApplication.shared.recordPermission == .undetermined {
             _ = await AVAudioApplication.requestRecordPermission()
         }
-        guard currentCaptureOwner == owner, controller.attention?.id == attentionID,
-              capturePolicyDecision(for: .inApp).isAllowed else { return .failed }
-        await voiceCaptureSettings?.refresh()
-        // A denied microphone comes back as its own attention (Open Settings).
-        await controller.resumeAfterSetup(attentionID: attentionID)
+        guard captureSetupIsCurrent(attentionID, owner: owner, primary: primary),
+              captureAccess == .ready(owner) else { return .failed }
+        // Refresh synchronously while the setup still belongs to this account.
+        voiceCaptureSettings?.apply(captureSettingsState(owner: owner))
+        // Starting consumes the attention before ActivityKit and microphone
+        // startup can suspend. Keep checking A10 through the engine's canStart.
+        await controller.resumeAfterSetup(attentionID: attentionID) { [weak self] in
+            guard let self, !self.signOutInProgress, self.currentCaptureOwner == owner,
+                  self.capturePolicyDecision(for: .inApp).isAllowed else { return false }
+            return self.primaryCaptureDestination == primary
+        }
         return .started
     }
 
@@ -11469,38 +11456,6 @@ final class LiveAppModel {
         captureChatRequest = CaptureChatRequest(roomID: roomID)
     }
 
-    /// A read-only look at the assistant's live advertised transcription
-    /// provider (`VoiceNoteTranscription.decide` with nothing confirmed never
-    /// writes). Nil when the account already allows it. Unlike
-    /// `captureTranscriptionConsent` it neither requires nor asks for AI
-    /// consent, records nothing and releases no held recording, so the setup
-    /// screen can name the provider before the owner has agreed to anything.
-    private func readCaptureTranscriptionProvider(
-        for destination: CaptureDestination,
-        owner: CaptureQueue.Owner
-    ) async throws -> CaptureTranscriptionConsentRequest? {
-        guard currentCaptureOwner == owner,
-              let session = captureSession,
-              session.owner == owner,
-              session.isCurrent() else {
-            throw CancellationError()
-        }
-        let room = try session.matrix.room(id: destination.roomID)
-        let decision = try await session.matrix.voiceNoteConsent(
-            room: room,
-            assistantID: destination.assistantUserID,
-            confirmed: nil,
-            isCurrent: session.isCurrent
-        )
-        guard session.isCurrent(), currentCaptureOwner == owner else { throw CancellationError() }
-        switch decision {
-        case .allowed: return nil
-        case let .required(provider):
-            return .init(assistantUserID: destination.assistantUserID, provider: provider)
-        case .unavailable: throw VoiceNoteMatrixError.unavailable
-        }
-    }
-
     /// Capture's transcription consent in two deliberate steps
     /// (REQ-CAPTURE-DELIVERY-01); see `captureTranscriptionConsentStep`.
     /// Returns nil when the account allows `destination`'s current provider,
@@ -11508,7 +11463,8 @@ final class LiveAppModel {
     private func captureTranscriptionConsent(
         for destination: CaptureDestination,
         owner: CaptureQueue.Owner,
-        confirming: CaptureTranscriptionConsentRequest?
+        confirming: CaptureTranscriptionConsentRequest?,
+        setupAttentionID: UUID? = nil
     ) async throws -> CaptureTranscriptionConsentRequest? {
         guard currentCaptureOwner == owner,
               let session = captureSession,
@@ -11516,10 +11472,18 @@ final class LiveAppModel {
               session.isCurrent() else {
             throw CancellationError()
         }
-        guard AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else {
+        guard setupAttentionID != nil || AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else {
             requestAIProviderConsentPrompt()
             throw VoiceNoteMatrixError.unavailable
         }
+        let revision = aiConsentRevision
+        let isCurrent: @MainActor () -> Bool = {
+            guard session.isCurrent(), self.captureSession === session else { return false }
+            guard let setupAttentionID else { return true }
+            return self.aiConsentRevision == revision
+                && self.captureSetupIsCurrent(setupAttentionID, owner: owner, primary: destination)
+        }
+        guard isCurrent() else { throw CancellationError() }
         let room = try session.matrix.room(id: destination.roomID)
         let step: CaptureTranscriptionConsentStep
         do {
@@ -11529,23 +11493,30 @@ final class LiveAppModel {
                 userID: owner.account.userID,
                 queue: captureQueue,
                 primaryAssistantUserID: primaryCaptureDestination?.assistantUserID,
-                isCurrent: { session.isCurrent() },
+                isCurrent: isCurrent,
                 decide: { confirmed in
                     try await session.matrix.voiceNoteConsent(
                         room: room,
                         assistantID: destination.assistantUserID,
                         confirmed: confirmed,
-                        isCurrent: session.isCurrent
+                        isCurrent: isCurrent
                     )
                 }
             )
         } catch {
             // The readiness cache may have dropped a stale mark.
-            captureStateRevision &+= 1
+            if isCurrent() { captureStateRevision &+= 1 }
             throw error
         }
+        guard isCurrent() else { throw CancellationError() }
         captureStateRevision &+= 1
         switch step {
+        case .allowed(releasedHolds: false) where setupAttentionID != nil:
+            // An already-authorized new primary still needs its own tap.
+            guard let provider = VoiceCaptureTranscriptionConsentCache.grantedProvider(
+                userID: owner.account.userID, assistantUserID: destination.assistantUserID
+            ) else { throw VoiceNoteMatrixError.unavailable }
+            return .init(assistantUserID: destination.assistantUserID, provider: provider)
         case .allowed:
             session.checkedTranscriptionConsent = true
             session.checkedAssistantUserID = destination.assistantUserID

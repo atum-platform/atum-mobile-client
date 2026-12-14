@@ -752,6 +752,8 @@ struct VoiceCaptureAttentionOverlay: View {
         var allowMicrophone: (@MainActor () async -> Void)?
         /// Legacy single-shot setup (hosts without the unified step).
         var completeSetup: (@MainActor () async -> Bool)?
+        var needsAIConsent = false
+        var isCurrent: @MainActor () -> Bool = { true }
         /// Read-only provider check for the unified setup disclosure. Never grants.
         var preflightSetup: (@MainActor () async -> VoiceCaptureSetupPreflight)? = nil
         /// The unified Allow: grants only the request that was on screen
@@ -775,7 +777,8 @@ struct VoiceCaptureAttentionOverlay: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var medallionSide: CGFloat = 96
     @ScaledMetric(relativeTo: .largeTitle) private var badgeSide: CGFloat = 88
-    @State private var isBusy = false
+    @State private var actionTask: Task<Void, Never>?
+    private var isBusy: Bool { actionTask != nil }
     @State private var setupFailed = false
     /// The preflight's answer; nil while it is still checking.
     @State private var preflight: VoiceCaptureSetupPreflight?
@@ -810,9 +813,12 @@ struct VoiceCaptureAttentionOverlay: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("capture.attention")
         .task(id: attention.id) {
-            isBusy = false
-            setupFailed = false
             await runPreflight()
+        }
+        .onDisappear {
+            preflightTask?.cancel()
+            // Once the controller has consumed the attention, it owns startup.
+            if actions.isCurrent() { actionTask?.cancel() }
         }
     }
 
@@ -883,6 +889,19 @@ struct VoiceCaptureAttentionOverlay: View {
             case .microphoneUndetermined, .needsSetup:
                 if actions.completeUnifiedSetup != nil || actions.completeSetup != nil
                     || actions.allowMicrophone != nil {
+                    // Bind the action to what this render displayed. Reading
+                    // @State inside the later Task could authorize a provider
+                    // that arrived between the tap and the task running.
+                    let shown = shownRequest
+                    if actions.needsAIConsent {
+                        Text(AIConsentText.text(design, .body))
+                            .font(kit.font(.caption))
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 320)
+                            .accessibilityIdentifier("capture.attention.aiDisclosure")
+                    }
                     Text(disclosure)
                         .font(kit.font(.caption))
                         .foregroundStyle(atum.color(.soft, scheme: scheme))
@@ -892,7 +911,7 @@ struct VoiceCaptureAttentionOverlay: View {
                         .accessibilityIdentifier("capture.attention.disclosure")
                     asyncPrimaryButton(setupFailed ? copy.overlayTryAgain : copy.overlaySetupUnifiedAllowAndRecord,
                                        id: "capture.attention.allowAndStart") {
-                        await allowAndRecord()
+                        await allowAndRecord(shown: shown)
                     }
                 }
                 dismissButton(kind: .plain)
@@ -957,6 +976,7 @@ struct VoiceCaptureAttentionOverlay: View {
     }
 
     private func runPreflight() async {
+        guard !Task.isCancelled, !isBusy, actions.isCurrent() else { return }
         preflight = nil
         preflightTask = nil
         guard isUnifiedSetup, let check = actions.preflightSetup else {
@@ -966,32 +986,28 @@ struct VoiceCaptureAttentionOverlay: View {
         let task = Task { @MainActor in await check() }
         preflightTask = task
         let result = await task.value
-        guard !Task.isCancelled, preflightTask == task else { return }
+        guard !Task.isCancelled, actions.isCurrent(), preflightTask == task else { return }
         preflight = result
     }
 
     /// One tap: whatever the disclosure showed, then the microphone, then recording.
-    private func allowAndRecord() async {
+    private func allowAndRecord(shown: CaptureTranscriptionConsentRequest?) async {
         setupFailed = false
         if let unified = actions.completeUnifiedSetup {
-            var current = preflight
-            if current == nil, let task = preflightTask {
-                // Tapped before the check answered: finish it first. A provider
-                // the owner has not seen yet is named in place, never granted.
+            if shown == nil, let task = preflightTask {
                 let result = await task.value
-                preflight = result
+                guard !Task.isCancelled, actions.isCurrent(), preflightTask == task else { return }
                 if case .confirm = result {
+                    preflight = result
                     announceDisclosure()
                     return
                 }
-                current = result
             }
-            let shown: CaptureTranscriptionConsentRequest? = if case let .confirm(request) = current {
-                request
-            } else {
-                nil
-            }
-            switch await unified(shown) {
+            // A late read must never overwrite a newer disclosure from the tap.
+            preflightTask = nil
+            let result = await unified(shown)
+            guard !Task.isCancelled, actions.isCurrent() else { return }
+            switch result {
             case .started:
                 break
             case let .disclose(next):
@@ -1016,11 +1032,12 @@ struct VoiceCaptureAttentionOverlay: View {
     private func asyncPrimaryButton(_ title: String, id: String,
                                     action: @escaping @MainActor () async -> Void) -> some View {
         Button {
-            guard !isBusy else { return }
-            isBusy = true
-            Task {
+            guard !isBusy, actions.isCurrent() else { return }
+            actionTask = Task { @MainActor in
+                guard !Task.isCancelled, actions.isCurrent() else { return }
                 await action()
-                isBusy = false
+                guard !Task.isCancelled, actions.isCurrent() else { return }
+                actionTask = nil
             }
         } label: {
             HStack(spacing: kit.space(.s2)) {
