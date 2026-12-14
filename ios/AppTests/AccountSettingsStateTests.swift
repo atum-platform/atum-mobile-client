@@ -559,6 +559,55 @@ final class AccountSettingsStateTests: XCTestCase {
 /// Screens link hands off to Team Space or Discover and closes Settings.
 @MainActor
 final class SettingsRouteTests: XCTestCase {
+    func testSwitcherSettingsWaitsForItsOwnDismissalAndCurrentMembership() {
+        let router = Router()
+        router.setSpaceSwitchEnabled(true)
+        router.presentSpaceSwitcher()
+        let first = router.spaceSwitcherSheet.generation
+        XCTAssertFalse(router.openTeamSpaceSettingsFromSwitcher(
+            .people, companyID: "anka", observedGeneration: first, confirmedCompanyIDs: []))
+        XCTAssertEqual(router.spaceScope, .personal)
+        XCTAssertTrue(router.isSpaceSwitcherPresented)
+        XCTAssertTrue(router.openTeamSpaceSettingsFromSwitcher(
+            .people, companyID: "anka", observedGeneration: first, confirmedCompanyIDs: ["anka"]))
+        XCTAssertEqual(router.spaceScope, .company(id: "anka"))
+        XCTAssertNil(router.teamSpaceSettingsRequest)
+        router.accountSheetDismissed()
+        XCTAssertNil(router.teamSpaceSettingsRequest, "the wrong sheet cannot release the request")
+        router.spaceSwitcherDismissed(observedGeneration: first, confirmedCompanyIDs: [])
+        XCTAssertNil(router.teamSpaceSettingsRequest, "membership was lost during dismissal")
+        XCTAssertNil(router.pendingTeamSpaceSettings)
+        XCTAssertFalse(router.openTeamSpaceSettingsFromSwitcher(
+            .ai, companyID: "other", observedGeneration: first, confirmedCompanyIDs: ["other"]))
+
+        router.presentSpaceSwitcher()
+        let second = router.spaceSwitcherSheet.generation
+        XCTAssertFalse(router.openTeamSpaceSettingsFromSwitcher(
+            .ai, companyID: "other", observedGeneration: first, confirmedCompanyIDs: ["other"]))
+        XCTAssertTrue(router.openTeamSpaceSettingsFromSwitcher(
+            .people, companyID: "anka", observedGeneration: second, confirmedCompanyIDs: ["anka"]))
+        router.spaceSwitcherDismissed(observedGeneration: first, confirmedCompanyIDs: ["anka"])
+        XCTAssertNil(router.teamSpaceSettingsRequest)
+        router.spaceSwitcherDismissed(observedGeneration: second, confirmedCompanyIDs: ["anka"])
+        XCTAssertEqual(router.teamSpaceSettingsRequest?.companyID, "anka")
+        XCTAssertEqual(router.teamSpaceSettingsRequest?.tab, .people)
+    }
+
+    func testSwitcherSettingsDropsAfterNewNavigationOrAccountReset() {
+        for reset in [false, true] {
+            let router = Router()
+            router.setSpaceSwitchEnabled(true)
+            router.presentSpaceSwitcher()
+            let generation = router.spaceSwitcherSheet.generation
+            XCTAssertTrue(router.openTeamSpaceSettingsFromSwitcher(
+                .ai, companyID: "anka", observedGeneration: generation, confirmedCompanyIDs: ["anka"]))
+            if reset { router.resetAccountScope() } else { router.claimNavigation() }
+            router.spaceSwitcherDismissed(observedGeneration: generation, confirmedCompanyIDs: ["anka"])
+            XCTAssertNil(router.teamSpaceSettingsRequest)
+            XCTAssertNil(router.pendingTeamSpaceSettings)
+        }
+    }
+
     func testTheAccountFaceOpensTheIndexEveryTime() {
         let router = Router()
         router.presentSettings(entrance: .drive)

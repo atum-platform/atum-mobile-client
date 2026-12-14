@@ -24,13 +24,14 @@ public enum SpaceSwitcherHandoff: Equatable, Sendable {
     }
 
     /// Whether a company-settings hand-off may still open once the switcher
-    /// has dismissed: the shown scope still names that company and its chats
-    /// are on screen. A space change or navigation during the dismissal
+    /// has dismissed: the shown scope still names a confirmed company and its
+    /// chats are on screen. A space change or navigation during the dismissal
     /// animation drops it (the router also fences account and navigation
     /// generations on its `TeamSpaceSettingsIntent`).
-    public func armsTeamSpaceSettings(scopeCompanyID: String?, viewingCompanyChats: Bool) -> Bool {
+    public func armsTeamSpaceSettings(scopeCompanyID: String?, viewingCompanyChats: Bool,
+                                      confirmedCompanyIDs: Set<String>) -> Bool {
         guard let companyID, !companyID.isEmpty, viewingCompanyChats else { return false }
-        return scopeCompanyID == companyID
+        return scopeCompanyID == companyID && confirmedCompanyIDs.contains(companyID)
     }
 }
 

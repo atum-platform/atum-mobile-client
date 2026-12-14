@@ -37,10 +37,10 @@ the team list; the active row shown by a highlight instead of a checkmark.
     `RedesignPendingCopy`.
   - Invitations are unchanged and follow Team Spaces.
 - `ios/Sources/AtumChat/SpaceShellState.swift`: `SpaceSwitcherHandoff.teamSpaceSettings(companyID:)`,
-  plus `companyID` and the pure `armsTeamSpaceSettings(scopeCompanyID:viewingCompanyChats:)`
+  plus `companyID` and the pure `armsTeamSpaceSettings(scopeCompanyID:viewingCompanyChats:confirmedCompanyIDs:)`
   gate. Generation fencing is the existing `SpaceSwitcherSheetState` mechanism and is
   unchanged.
-- `ios/App/Chat/Stores/Router.swift`: `openTeamSpaceSettingsFromSwitcher(_:companyID:confirmedCompanyIDs:)`
+- `ios/App/Chat/Stores/Router.swift`: `openTeamSpaceSettingsFromSwitcher(_:companyID:observedGeneration:confirmedCompanyIDs:)`
   reuses Settings › Team Space's `TeamSpaceSettingsIntent` pipeline:
   1. The company must be confirmed, otherwise nothing happens (fail closed).
   2. `showTeamSpaceRoot` moves the scope to the company at its root.
@@ -99,6 +99,28 @@ the team list; the active row shown by a highlight instead of a checkmark.
 - `python3 scripts/public_guard.py --base origin/main --head HEAD`, after the commit.
 - `project.pbxproj` untouched. No new Swift files.
 - Not run: `xcodebuild`, App, UI and test targets, simulator, device.
+
+## Single-pass review of 3e091095
+
+The chevron captured membership at render time. During dismissal the directory can
+lose confirmation while the router still shows that company's scope. In particular,
+the membership observer only reconciles ready or hidden directories. A request armed
+in that gap could wait for a workspace and open later. The account sheet's dismissal
+could also consume the switcher's pending intent, and a late tap on a closed switcher
+could bypass dismissal entirely.
+
+The host now reads current membership both at tap and at dismissal. The router
+accepts a tap only from the presented generation, queues it using the existing
+sheet state, and tags the existing settings intent with that generation. Only a
+matching dismissal with confirmed membership may release it. A cancellation or
+reopening drops it. The account sheet only consumes its own intents.
+
+The SwiftPM gate test covers lost membership before scope reconciliation.
+`SettingsRouteTests` covers stale taps, wrong-sheet callbacks, re-presentation,
+lost membership, account reset and newer navigation. Focused Swift 6 simulator
+typechecking passed for the router, sheet, extracted host, dismissal binding and
+new test methods with stand-ins for SDK-dependent models. Design lint and the
+16 project and localization checks passed. Run the app tests on the build host.
 
 ## For the device pass
 

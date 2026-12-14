@@ -84,17 +84,25 @@ final class SpaceShellStateTests: XCTestCase {
         let handoff = SpaceSwitcherHandoff.teamSpaceSettings(companyID: "acme")
         XCTAssertEqual(handoff.companyID, "acme")
         XCTAssertNil(SpaceSwitcherHandoff.settings.companyID)
-        XCTAssertTrue(handoff.armsTeamSpaceSettings(scopeCompanyID: "acme", viewingCompanyChats: true))
-        XCTAssertFalse(handoff.armsTeamSpaceSettings(scopeCompanyID: "globex", viewingCompanyChats: true),
+        XCTAssertTrue(handoff.armsTeamSpaceSettings(scopeCompanyID: "acme", viewingCompanyChats: true,
+                                                   confirmedCompanyIDs: ["acme"]))
+        XCTAssertFalse(handoff.armsTeamSpaceSettings(scopeCompanyID: "acme", viewingCompanyChats: true,
+                                                    confirmedCompanyIDs: ["globex"]),
+                       "membership disappeared before the scope reconciled")
+        XCTAssertFalse(handoff.armsTeamSpaceSettings(scopeCompanyID: "globex", viewingCompanyChats: true,
+                                                    confirmedCompanyIDs: ["acme", "globex"]),
                        "the scope moved to another company while the switcher closed")
-        XCTAssertFalse(handoff.armsTeamSpaceSettings(scopeCompanyID: nil, viewingCompanyChats: true),
+        XCTAssertFalse(handoff.armsTeamSpaceSettings(scopeCompanyID: nil, viewingCompanyChats: true,
+                                                    confirmedCompanyIDs: ["acme"]),
                        "back in Personal")
-        XCTAssertFalse(handoff.armsTeamSpaceSettings(scopeCompanyID: "acme", viewingCompanyChats: false),
+        XCTAssertFalse(handoff.armsTeamSpaceSettings(scopeCompanyID: "acme", viewingCompanyChats: false,
+                                                    confirmedCompanyIDs: ["acme"]),
                        "another tab is showing")
         XCTAssertFalse(SpaceSwitcherHandoff.settings.armsTeamSpaceSettings(scopeCompanyID: "acme",
-                                                                           viewingCompanyChats: true))
+                                                                           viewingCompanyChats: true,
+                                                                           confirmedCompanyIDs: ["acme"]))
         XCTAssertFalse(SpaceSwitcherHandoff.teamSpaceSettings(companyID: "")
-            .armsTeamSpaceSettings(scopeCompanyID: "", viewingCompanyChats: true))
+            .armsTeamSpaceSettings(scopeCompanyID: "", viewingCompanyChats: true, confirmedCompanyIDs: [""]))
     }
 
     func testResetDuringDismissalMakesTheLateOnDismissInert() {

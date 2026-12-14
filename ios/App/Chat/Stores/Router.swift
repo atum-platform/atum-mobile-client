@@ -124,6 +124,8 @@ final class Router: RouterOpening {
         let companyID: String
         let accountGeneration: UInt64
         let navigationGeneration: UInt64
+        /// Nil for the account sheet. Only the originating sheet may arm this intent.
+        let switcherGeneration: UInt64?
     }
 
     /// How long Chats keeps its root covered while a restore intent can
@@ -282,11 +284,13 @@ final class Router: RouterOpening {
     func presentSpaceSwitcher() {
         guard spaceSwitchEnabled, !isAccountPresented else { return }
         isVoiceMarkChooserPresented = false
+        if pendingTeamSpaceSettings?.switcherGeneration != nil { pendingTeamSpaceSettings = nil }
         spaceSwitcherSheet.present()
     }
 
     /// Closes the switcher; a Settings hand-off already asked for is dropped.
     func dismissSpaceSwitcher() {
+        if pendingTeamSpaceSettings?.switcherGeneration != nil { pendingTeamSpaceSettings = nil }
         spaceSwitcherSheet.dismiss()
     }
 
@@ -295,10 +299,20 @@ final class Router: RouterOpening {
     /// row's settings request arms the company sheet on Team Space. A
     /// callback from an earlier sheet or account (`observedGeneration`)
     /// opens nothing.
-    func spaceSwitcherDismissed(observedGeneration: UInt64? = nil) {
+    func spaceSwitcherDismissed(observedGeneration: UInt64, confirmedCompanyIDs: Set<String>) {
         switch spaceSwitcherSheet.didDismiss(observedGeneration: observedGeneration) {
         case .settings?: isAccountPresented = true
-        case let handoff?: armTeamSpaceSettings(for: handoff)
+        case let handoff?:
+            guard let intent = pendingTeamSpaceSettings,
+                  intent.switcherGeneration == observedGeneration else { return }
+            pendingTeamSpaceSettings = nil
+            guard intent.companyID == handoff.companyID,
+                  intent.accountGeneration == accountScopeGeneration,
+                  intent.navigationGeneration == navigationGeneration,
+                  handoff.armsTeamSpaceSettings(scopeCompanyID: spaceScope.companyID,
+                                                viewingCompanyChats: isViewingCompanyChats,
+                                                confirmedCompanyIDs: confirmedCompanyIDs) else { return }
+            teamSpaceSettingsRequest = intent
         case nil: break
         }
     }
@@ -309,33 +323,21 @@ final class Router: RouterOpening {
     /// on `tab` once the switcher has dismissed, through the same
     /// `TeamSpaceSettingsIntent` hand-off (account and navigation generations,
     /// company match). An unconfirmed company fails closed: nothing moves.
+    @discardableResult
     func openTeamSpaceSettingsFromSwitcher(_ tab: CompanySettingsSection, companyID: String,
-                                           confirmedCompanyIDs: Set<String>) {
-        guard spaceSwitchEnabled, hasCompanyEntitlement, !companyID.isEmpty,
+                                           observedGeneration: UInt64, confirmedCompanyIDs: Set<String>) -> Bool {
+        guard spaceSwitcherSheet.isPresented, spaceSwitcherSheet.generation == observedGeneration,
+              spaceSwitchEnabled, hasCompanyEntitlement, !companyID.isEmpty,
               confirmedCompanyIDs.contains(companyID),
               showTeamSpaceRoot(companyID: companyID, confirmedCompanyIDs: confirmedCompanyIDs),
-              spaceScope.companyID == companyID else { return }
+              spaceScope.companyID == companyID else { return false }
         teamSpaceSettingsRequest = nil
         teamSpaceSettingsSerial &+= 1
         pendingTeamSpaceSettings = TeamSpaceSettingsIntent(
             serial: teamSpaceSettingsSerial, tab: tab, companyID: companyID,
-            accountGeneration: accountScopeGeneration, navigationGeneration: navigationGeneration)
-        let handoff = SpaceSwitcherHandoff.teamSpaceSettings(companyID: companyID)
-        if spaceSwitcherSheet.queue(handoff) { return }
-        armTeamSpaceSettings(for: handoff)
-    }
-
-    /// Arms the waiting company-sheet hand-off only while it is still current:
-    /// the same account, no navigation since, and that company's chats shown.
-    private func armTeamSpaceSettings(for handoff: SpaceSwitcherHandoff) {
-        guard let intent = pendingTeamSpaceSettings else { return }
-        pendingTeamSpaceSettings = nil
-        guard intent.companyID == handoff.companyID,
-              intent.accountGeneration == accountScopeGeneration,
-              intent.navigationGeneration == navigationGeneration,
-              handoff.armsTeamSpaceSettings(scopeCompanyID: spaceScope.companyID,
-                                            viewingCompanyChats: isViewingCompanyChats) else { return }
-        teamSpaceSettingsRequest = intent
+            accountGeneration: accountScopeGeneration, navigationGeneration: navigationGeneration,
+            switcherGeneration: observedGeneration)
+        return spaceSwitcherSheet.queue(.teamSpaceSettings(companyID: companyID))
     }
 
     /// RD-3: the voice mark's destination chooser (its hold, or VoiceOver's
@@ -401,14 +403,15 @@ final class Router: RouterOpening {
         teamSpaceSettingsSerial &+= 1
         pendingTeamSpaceSettings = TeamSpaceSettingsIntent(
             serial: teamSpaceSettingsSerial, tab: tab, companyID: companyID,
-            accountGeneration: accountScopeGeneration, navigationGeneration: navigationGeneration)
+            accountGeneration: accountScopeGeneration, navigationGeneration: navigationGeneration,
+            switcherGeneration: nil)
     }
 
     /// The Settings sheet finished dismissing (its `onDismiss`). A pending
     /// Team Space hand-off is armed only while it is still current: the same
     /// account, no navigation since, and Team Space still the selected surface.
     func accountSheetDismissed() {
-        guard let intent = pendingTeamSpaceSettings else { return }
+        guard let intent = pendingTeamSpaceSettings, intent.switcherGeneration == nil else { return }
         pendingTeamSpaceSettings = nil
         guard intent.accountGeneration == accountScopeGeneration,
               intent.navigationGeneration == navigationGeneration,

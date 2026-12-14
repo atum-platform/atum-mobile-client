@@ -1850,7 +1850,8 @@ private struct RootTabsHost: View {
         ), onDismiss: { [generation = router.spaceSwitcherSheet.generation] in
             // Sol R1 P1 #5: only this sheet's dismissal (same generation,
             // same account) may hand on to Settings.
-            router.spaceSwitcherDismissed(observedGeneration: generation)
+            router.spaceSwitcherDismissed(observedGeneration: generation,
+                                           confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs)
         }) {
             SpaceSwitcherHost(shell: shell, account: account)
         }
@@ -1933,6 +1934,7 @@ private struct SpaceSwitcherHost: View {
         let rooms = model.cachedProductRooms()
         let logos = workspace.logoURIs(from: rooms)
         let confirmed = workspace.confirmedCompanyIDs
+        let generation = router.spaceSwitcherSheet.generation
         let activeID = router.spaceScope.companyID
         let companies = workspace.switcherEntries(signals: workspace.roomSignals(from: rooms))
             .filter { confirmed.contains($0.id) }
@@ -1978,10 +1980,11 @@ private struct SpaceSwitcherHost: View {
                 },
                 openSettings: { router.presentAccount() },
                 openCompanySettings: { companyID, tab in
-                    router.openTeamSpaceSettingsFromSwitcher(
-                        tab, companyID: companyID, confirmedCompanyIDs: confirmed)
+                    guard router.openTeamSpaceSettingsFromSwitcher(
+                        tab, companyID: companyID, observedGeneration: generation,
+                        confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs) else { return }
                     // The chosen space is remembered as a row tap would (P1 #6).
-                    if router.spaceScope == .company(id: companyID), let accountID = model.accountScopeID {
+                    if let accountID = model.accountScopeID {
                         SpaceScopeMemory().save(router.spaceScope, accountID: accountID)
                     }
                 },
