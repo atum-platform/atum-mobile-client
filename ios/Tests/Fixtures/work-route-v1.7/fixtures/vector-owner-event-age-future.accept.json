@@ -1,0 +1,7 @@
+{
+  "caseId": "future",
+  "ageSeconds": -61,
+  "maxAgeSeconds": 900,
+  "skewSeconds": 60,
+  "expect": "owner_event_future"
+}

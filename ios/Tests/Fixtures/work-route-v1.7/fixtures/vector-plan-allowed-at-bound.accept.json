@@ -1,0 +1,13 @@
+{
+  "caseId": "allowed-at-bound",
+  "consent": "on",
+  "agentNamed": true,
+  "macNamed": true,
+  "snapshotAgeSeconds": 300,
+  "boundSeconds": 300,
+  "headRegressed": false,
+  "localSwitch": true,
+  "scheduled": false,
+  "alsoWhenScheduled": false,
+  "expect": "allowed"
+}

@@ -1,0 +1,11 @@
+{
+  "caseId": "oversize",
+  "failing": [
+    "body_size",
+    "body_json"
+  ],
+  "expect": {
+    "status": 413,
+    "type": "body_too_large"
+  }
+}

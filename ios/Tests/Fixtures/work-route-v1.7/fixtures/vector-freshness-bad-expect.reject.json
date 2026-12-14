@@ -1,0 +1,7 @@
+{
+  "caseId": "bad-expect",
+  "ageSeconds": 10,
+  "boundSeconds": 300,
+  "headRegressed": false,
+  "expect": "maybe"
+}

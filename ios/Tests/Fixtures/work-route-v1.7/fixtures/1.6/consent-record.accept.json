@@ -1,0 +1,13 @@
+{
+  "provider": "opencode-go",
+  "agents": [
+    "00000000-0000-4000-8000-0000000000a1"
+  ],
+  "devices": [
+    "00000000-0000-4000-8000-0000000000d1"
+  ],
+  "alsoWhenScheduled": false,
+  "state": "on",
+  "revision": 1,
+  "grantedAt": 110
+}

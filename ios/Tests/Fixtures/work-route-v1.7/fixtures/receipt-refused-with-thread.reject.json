@@ -1,0 +1,10 @@
+{
+  "agentPrincipal": "67000000-0000-4000-8000-000000000001",
+  "requestId": "wdXerh_MNHDw2Y71qqqc08",
+  "paramsHash": "71e5e375c569bf44b74b41e5ccbcd12f77bbfdecd65e217b9eadcb6500625801",
+  "createdAt": 1795000000000,
+  "updatedAt": 1795000000000,
+  "state": "refused",
+  "reason": "expired",
+  "threadId": "mcp:launch:98f33080c60eb98f11b20552ecba57d07b0da97bc6a907734222770c6f01ddec"
+}

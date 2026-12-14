@@ -1,0 +1,7 @@
+{
+  "caseId": "at-bound",
+  "ageSeconds": 300,
+  "boundSeconds": 300,
+  "headRegressed": false,
+  "expect": "fresh"
+}

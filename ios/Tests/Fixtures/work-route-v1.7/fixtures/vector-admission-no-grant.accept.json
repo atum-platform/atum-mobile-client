@@ -1,0 +1,11 @@
+{
+  "caseId": "no-grant",
+  "failing": [
+    "grant_present",
+    "grant_known"
+  ],
+  "expect": {
+    "status": 401,
+    "type": "no_grant"
+  }
+}

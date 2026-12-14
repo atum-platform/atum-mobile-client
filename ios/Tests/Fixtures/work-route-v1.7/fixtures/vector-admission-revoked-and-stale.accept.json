@@ -1,0 +1,11 @@
+{
+  "caseId": "revoked-and-stale",
+  "failing": [
+    "counters",
+    "entitlements_fresh"
+  ],
+  "expect": {
+    "status": 403,
+    "type": "revoked"
+  }
+}

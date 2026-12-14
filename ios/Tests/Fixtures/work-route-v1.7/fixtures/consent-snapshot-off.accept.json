@@ -1,0 +1,7 @@
+{
+  "provider": "codex",
+  "state": "off",
+  "revision": 5,
+  "agents": [],
+  "alsoWhenScheduled": false
+}

@@ -1,0 +1,21 @@
+{
+  "plans": [
+    {
+      "plan": "codex",
+      "machines": [
+        "00000000-0000-4000-8000-0000000000d1"
+      ],
+      "names": [
+        "MacBook"
+      ]
+    },
+    {
+      "plan": "claude",
+      "machines": []
+    },
+    {
+      "plan": "antigravity",
+      "machines": []
+    }
+  ]
+}

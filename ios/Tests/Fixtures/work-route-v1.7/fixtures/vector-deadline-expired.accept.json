@@ -1,0 +1,7 @@
+{
+  "caseId": "expired",
+  "notAfterMinusNowSeconds": -1,
+  "launchDeadlineSeconds": 120,
+  "skewSeconds": 60,
+  "expect": "expired"
+}

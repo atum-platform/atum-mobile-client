@@ -1,0 +1,32 @@
+{
+  "issuedAt": 1795000000000,
+  "consent": {
+    "provider": "codex",
+    "state": "on",
+    "agents": [
+      "67000000-0000-4000-8000-000000000001"
+    ],
+    "devices": [
+      "67000000-0000-4000-8000-0000000000d1"
+    ],
+    "alsoWhenScheduled": false,
+    "revision": 4,
+    "grantedAt": 1795000000000
+  },
+  "facts": [
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "provider": "codex",
+      "status": "connected",
+      "observedAt": 1794999999000,
+      "displayName": "Studio Mac"
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d2",
+      "provider": "codex",
+      "status": "stale",
+      "observedAt": 1794910000000,
+      "displayName": "MacBook Pro"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "plans": [
+    {
+      "plan": "codex",
+      "status": "connect",
+      "models": []
+    },
+    {
+      "plan": "claude",
+      "status": "connect",
+      "models": []
+    },
+    {
+      "plan": "antigravity",
+      "status": "connect",
+      "models": []
+    }
+  ]
+}

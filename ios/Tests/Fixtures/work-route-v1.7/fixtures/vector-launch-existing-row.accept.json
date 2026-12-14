@@ -1,0 +1,9 @@
+{
+  "caseId": "existing-row",
+  "rowExists": true,
+  "failing": [
+    "deadline_open",
+    "no_stop_owed"
+  ],
+  "expect": "answer_from_row"
+}

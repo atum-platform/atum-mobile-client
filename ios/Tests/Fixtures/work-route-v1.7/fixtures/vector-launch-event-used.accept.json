@@ -1,0 +1,11 @@
+{
+  "caseId": "event-used",
+  "rowExists": false,
+  "failing": [
+    "event_unused"
+  ],
+  "expect": {
+    "class": "refused",
+    "reason": "event_already_used"
+  }
+}

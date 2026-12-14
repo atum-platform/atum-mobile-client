@@ -1,0 +1,10 @@
+{
+  "caseId": "bad-assertion",
+  "failing": [
+    "assertion_valid"
+  ],
+  "expect": {
+    "status": 401,
+    "type": "bad_assertion"
+  }
+}

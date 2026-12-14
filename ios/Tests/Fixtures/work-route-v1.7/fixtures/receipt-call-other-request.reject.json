@@ -1,0 +1,30 @@
+{
+  "agentPrincipal": "67000000-0000-4000-8000-000000000001",
+  "requestId": "wdXerh_MNHDw2Y71qqqc08",
+  "paramsHash": "71e5e375c569bf44b74b41e5ccbcd12f77bbfdecd65e217b9eadcb6500625801",
+  "createdAt": 1795000000000,
+  "updatedAt": 1795000000000,
+  "state": "admitted",
+  "ownerEvent": "$tnJ1dlNX2bj-OcPDOitRG4pAeSFf2zoMMWIy5bEqsHs",
+  "notAfter": 1795000120000,
+  "call": {
+    "projectId": "project-reports",
+    "workspaceStrategy": {
+      "type": "root"
+    },
+    "modelSelection": {
+      "instanceId": "atum",
+      "model": "atum-default"
+    },
+    "message": "OWNER (verified, event $tnJ1dlNX2bj-OcPDOitRG4pAeSFf2zoMMWIy5bEqsHs):\nlist the PDFs in Reports\n\nASSISTANT (unverified):\nList the PDFs in the Reports folder and write their names to index.txt.",
+    "title": "List the PDFs in the Reports folder",
+    "clientRequestId": "j5KtpMNSH5SSmVjd8-BDeH"
+  },
+  "settingsFingerprint": "870ba9ecd1e5262a54ad315a435cf655ad228fa907e5a61c571d69aee6371a1f",
+  "t3SessionId": "session-a-7f3c",
+  "threadId": "mcp:launch:98f33080c60eb98f11b20552ecba57d07b0da97bc6a907734222770c6f01ddec",
+  "forwarded": false,
+  "forwardCount": 0,
+  "routeEpochAtAdmit": 3,
+  "agentGenerationAtAdmit": 2
+}

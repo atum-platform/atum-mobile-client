@@ -1,0 +1,13 @@
+{
+  "view": "v1:77777777-7777-4777-8777-777777777777:5:9:14:2b2e9f02cace8d8124ae7715280d1ed5ad2fabcaaee189fe97f5a75d5a4beaa3",
+  "items": [
+    {
+      "id": "msg_00",
+      "at": "2026-12-13T07:50:00Z",
+      "type": "message",
+      "role": "owner",
+      "text": "Earlier prompt."
+    }
+  ],
+  "history": null
+}

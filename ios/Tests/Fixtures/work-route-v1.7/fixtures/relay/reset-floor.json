@@ -1,0 +1,5 @@
+{
+  "room_id": "!dm:example.test",
+  "request_id": "relay_request_0000000001",
+  "floor_event_id": "$reset"
+}

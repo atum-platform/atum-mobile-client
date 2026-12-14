@@ -1,0 +1,12 @@
+{
+  "gateId": {
+    "deviceServiceId": "d1b1d4e3-8f72-4a1b-8d4c-3e5f7a9b1c2d",
+    "accountId": "d2b1d4e3-8f72-4a1b-8d4c-3e5f7a9b1c2d",
+    "routeEpoch": 1
+  },
+  "requestId": "relay_request_0000000001",
+  "class": "reset",
+  "receipt": "reset",
+  "epoch": 1,
+  "stopConfirmed": false
+}

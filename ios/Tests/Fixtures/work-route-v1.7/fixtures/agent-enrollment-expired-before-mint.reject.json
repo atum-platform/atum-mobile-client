@@ -1,0 +1,15 @@
+{
+  "workUrl": "https://work-7f3c2a1d.example.org/agent/mcp",
+  "gateId": {
+    "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+    "accountId": "67000000-0000-4000-8000-0000000000a1",
+    "routeEpoch": 3
+  },
+  "agentPrincipal": "67000000-0000-4000-8000-000000000001",
+  "accessClientId": "a1b2c3d4e5f60718.access",
+  "grant": "zIJ4U3OHw_5kEEeLZpDyBf92LzpvhmpkbuMEKumTkyY",
+  "agentGeneration": 2,
+  "mintedAt": 1794913600000,
+  "expiresAt": 1794913599999,
+  "launchDeadlineSeconds": 120
+}

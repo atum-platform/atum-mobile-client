@@ -1,0 +1,7 @@
+{
+  "caseId": "bad-expect",
+  "notAfterMinusNowSeconds": 10,
+  "launchDeadlineSeconds": 120,
+  "skewSeconds": 60,
+  "expect": "late"
+}

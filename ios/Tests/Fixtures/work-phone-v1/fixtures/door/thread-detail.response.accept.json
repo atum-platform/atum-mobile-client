@@ -1,0 +1,172 @@
+{
+  "view": "v1:77777777-7777-4777-8777-777777777777:5:9:14:2b2e9f02cace8d8124ae7715280d1ed5ad2fabcaaee189fe97f5a75d5a4beaa3",
+  "thread": {
+    "id": "thr_personal_01",
+    "title": "Fix flaky unit test in personal app",
+    "project": "personal-app",
+    "branch": "fix/unit-test",
+    "state": "needs_you",
+    "steps": 12,
+    "elapsedMs": 84000,
+    "updatedAt": "2026-12-13T08:00:00Z",
+    "diff": {
+      "files": 3,
+      "additions": 40,
+      "deletions": 9
+    },
+    "pending": {
+      "id": "req_cmd_01",
+      "kind": "approval",
+      "createdAt": "2026-12-13T07:59:30Z"
+    },
+    "pendingCount": 2
+  },
+  "items": [
+    {
+      "id": "msg_01",
+      "at": "2026-12-13T07:58:00Z",
+      "type": "message",
+      "role": "owner",
+      "text": "Fix the failing parser test."
+    },
+    {
+      "id": "msg_02",
+      "at": "2026-12-13T07:58:20Z",
+      "type": "message",
+      "role": "assistant",
+      "text": "Inspecting the working tree before editing."
+    },
+    {
+      "id": "wrk_01",
+      "at": "2026-12-13T07:58:40Z",
+      "type": "work",
+      "kind": "file_read",
+      "status": "done"
+    },
+    {
+      "id": "req_cmd_01",
+      "at": "2026-12-13T07:59:30Z",
+      "type": "request",
+      "kind": "approval",
+      "status": "pending",
+      "decision": null,
+      "resolver": null,
+      "delivery": null,
+      "evidence": {
+        "canonicalB64": "eyJ2IjoxLCJyZXF1ZXN0IjoicmVxX2NtZF8wMSIsInByb3ZpZGVyIjoiY29kZXgiLCJmb3JtIjoibGluZSIsImxpbmUiOiJnaXQgc3RhdHVzIC0tc2hvcnQiLCJhcmd2IjpudWxsLCJjd2QiOiIvVXNlcnMvb3duZXIvUHJvamVjdHMvcGVyc29uYWwtYXBwIiwidGltZW91dE1zIjpudWxsLCJiYWNrZ3JvdW5kIjpudWxsLCJyZWFzb24iOiJDaGVjayB3b3JraW5nIHRyZWUgYmVmb3JlIHJ1bm5pbmcgdGVzdHMifQ",
+        "sha256": "83d032f04711c67a7d22cfb9dc3b5303dc4c7d2304e8dd0bf0cf238ccb93257b"
+      },
+      "questions": null,
+      "remote": {
+        "allow": true,
+        "deny": true,
+        "answer": false,
+        "reason": null
+      }
+    },
+    {
+      "id": "req_file_02",
+      "at": "2026-12-13T07:59:45Z",
+      "type": "request",
+      "kind": "approval",
+      "status": "pending",
+      "decision": null,
+      "resolver": null,
+      "delivery": null,
+      "evidence": null,
+      "questions": null,
+      "remote": {
+        "allow": false,
+        "deny": true,
+        "answer": false,
+        "reason": "review_on_mac"
+      }
+    },
+    {
+      "id": "req_q_01",
+      "at": "2026-12-13T07:59:50Z",
+      "type": "request",
+      "kind": "question",
+      "status": "pending",
+      "decision": null,
+      "resolver": null,
+      "delivery": null,
+      "evidence": null,
+      "questions": [
+        {
+          "id": "q_targets",
+          "header": "Targets",
+          "prompt": "Which environments should be validated?",
+          "multiSelect": true,
+          "required": true,
+          "allowCustom": true,
+          "options": [
+            {
+              "index": 0,
+              "label": "Local",
+              "description": "Run local unit suite"
+            },
+            {
+              "index": 1,
+              "label": "Staging",
+              "description": "Run staging smoke checks"
+            }
+          ]
+        }
+      ],
+      "remote": {
+        "allow": false,
+        "deny": false,
+        "answer": true,
+        "reason": null
+      }
+    },
+    {
+      "id": "req_q_acp_02",
+      "at": "2026-12-13T07:59:55Z",
+      "type": "request",
+      "kind": "question",
+      "status": "pending",
+      "decision": null,
+      "resolver": null,
+      "delivery": null,
+      "evidence": null,
+      "questions": [
+        {
+          "id": "q_acp_form",
+          "header": "Deploy Matrix",
+          "prompt": "Select at least two regions",
+          "multiSelect": true,
+          "required": true,
+          "allowCustom": false,
+          "options": [
+            {
+              "index": 0,
+              "label": "us-east",
+              "description": "US East"
+            },
+            {
+              "index": 1,
+              "label": "eu-west",
+              "description": "EU West"
+            },
+            {
+              "index": 2,
+              "label": "ap-southeast",
+              "description": "AP Southeast"
+            }
+          ]
+        }
+      ],
+      "remote": {
+        "allow": false,
+        "deny": false,
+        "answer": false,
+        "reason": "review_on_mac"
+      }
+    }
+  ],
+  "history": "eyJiZWZvcmVTZXEiOjQwLCJjb250cmFjdCI6ImF0dW0ud29yay1waG9uZS8xIiwiZ3JhbnRHZW4iOjQsImtpbmQiOiJoaXN0b3J5IiwibWFjIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwicGhvbmUiOiI0NDQ0NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDQiLCJ0aHJlYWQiOiJ0aHJfcGVyc29uYWxfMDEiLCJ2aWV3Ijp7ImNoYWluRGlnZXN0IjoiMmIyZTlmMDJjYWNlOGQ4MTI0YWU3NzE1MjgwZDFlZDVhZDJmYWJjYWFlZTE4OWZlOTdmNWE3NWQ1YTRiZWFhMyIsInByb2Nlc3NFcG9jaCI6Ijc3Nzc3Nzc3LTc3NzctNDc3Ny04Nzc3LTc3Nzc3Nzc3Nzc3NyIsInJldiI6MTQsInNjb3BlR2VuIjo5LCJzZXR0aW5nc0dlbiI6NX19.uJuDq1_Cao3Pv9kOqwbg20xMdKozGQE-sC0PsSx5ko4",
+  "events": "eyJhZnRlclNlcSI6NjQsImNvbnRyYWN0IjoiYXR1bS53b3JrLXBob25lLzEiLCJncmFudEdlbiI6NCwia2luZCI6ImV2ZW50cyIsIm1hYyI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsInBob25lIjoiNDQ0NDQ0NDQtNDQ0NC00NDQ0LTg0NDQtNDQ0NDQ0NDQ0NDQ0IiwidGhyZWFkIjoidGhyX3BlcnNvbmFsXzAxIiwidmlldyI6eyJjaGFpbkRpZ2VzdCI6IjJiMmU5ZjAyY2FjZThkODEyNGFlNzcxNTI4MGQxZWQ1YWQyZmFiY2FhZWUxODlmZTk3ZjVhNzVkNWE0YmVhYTMiLCJwcm9jZXNzRXBvY2giOiI3Nzc3Nzc3Ny03Nzc3LTQ3NzctODc3Ny03Nzc3Nzc3Nzc3NzciLCJyZXYiOjE0LCJzY29wZUdlbiI6OSwic2V0dGluZ3NHZW4iOjV9fQ.gT-7IIeq6jA1ZqsfA0NE7mdu1P60sDLIEW4syHiC638",
+  "partial": true
+}

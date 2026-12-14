@@ -1,0 +1,12 @@
+{
+  "caseId": "balance-empty",
+  "rowExists": false,
+  "failing": [
+    "balance",
+    "owner_event_valid"
+  ],
+  "expect": {
+    "class": "refused",
+    "reason": "balance_empty"
+  }
+}

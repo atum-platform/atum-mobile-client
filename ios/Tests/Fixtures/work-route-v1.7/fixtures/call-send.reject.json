@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "send",
+    "arguments": {
+      "threadId": "mcp:launch:98f33080c60eb98f11b20552ecba57d07b0da97bc6a907734222770c6f01ddec",
+      "message": "hello"
+    }
+  }
+}

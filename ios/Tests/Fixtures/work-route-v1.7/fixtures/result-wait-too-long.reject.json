@@ -1,0 +1,20 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Still running."
+    }
+  ],
+  "structuredContent": {
+    "gateId": {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "accountId": "67000000-0000-4000-8000-0000000000a1",
+      "routeEpoch": 3
+    },
+    "threadId": "mcp:launch:98f33080c60eb98f11b20552ecba57d07b0da97bc6a907734222770c6f01ddec",
+    "class": "ok",
+    "status": "running",
+    "waitedMs": 180000
+  },
+  "isError": false
+}

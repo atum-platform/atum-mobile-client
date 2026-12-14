@@ -1,0 +1,7 @@
+{
+  "deviceServiceId": "11111111-1111-4111-8111-111111111111",
+  "purpose": "read",
+  "iat": 1797140000,
+  "nonce": "bm9uY2VfcmQ3X3Rlc3RfMDAx",
+  "sig": "NPNbW51jdrb3JiLN3iMpT3ed_J28vCLPx0na1gL_57A2aHOlQdd8lCVY_OX7HsLnwGyK_Stdy6DdJ_1qZ7SRQQ"
+}

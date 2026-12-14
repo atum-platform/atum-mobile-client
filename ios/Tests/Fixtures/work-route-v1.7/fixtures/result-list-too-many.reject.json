@@ -1,0 +1,524 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Many."
+    }
+  ],
+  "structuredContent": {
+    "gateId": {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "accountId": "67000000-0000-4000-8000-0000000000a1",
+      "routeEpoch": 3
+    },
+    "class": "ok",
+    "threads": [
+      {
+        "threadId": "thread-0",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-1",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-2",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-3",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-4",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-5",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-6",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-7",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-8",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-9",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-10",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-11",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-12",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-13",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-14",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-15",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-16",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-17",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-18",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-19",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-20",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-21",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-22",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-23",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-24",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-25",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-26",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-27",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-28",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-29",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-30",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-31",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-32",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-33",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-34",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-35",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-36",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-37",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-38",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-39",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-40",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-41",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-42",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-43",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-44",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-45",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-46",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-47",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-48",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-49",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-50",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-51",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-52",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-53",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-54",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-55",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-56",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-57",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-58",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-59",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-60",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-61",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-62",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-63",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-64",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-65",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-66",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-67",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-68",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-69",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-70",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-71",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-72",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-73",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-74",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-75",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-76",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-77",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-78",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-79",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-80",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-81",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-82",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-83",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-84",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-85",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-86",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-87",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-88",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-89",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-90",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-91",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-92",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-93",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-94",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-95",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-96",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-97",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-98",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-99",
+        "status": "idle",
+        "mine": false
+      },
+      {
+        "threadId": "thread-100",
+        "status": "idle",
+        "mine": false
+      }
+    ]
+  },
+  "isError": false
+}

@@ -1,0 +1,7 @@
+{
+  "caseId": "bad-counter",
+  "event": "switch_off",
+  "madeOn": "mac",
+  "scope": "route",
+  "counter": "generation"
+}

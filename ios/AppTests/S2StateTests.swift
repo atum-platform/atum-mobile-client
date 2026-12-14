@@ -171,6 +171,15 @@ final class S2StateTests: XCTestCase {
         XCTAssertNil(reopened)
     }
 
+    @MainActor
+    func testWorkGenerationIsFencedSynchronouslyBeforeSignOutCanSuspend() {
+        let model = LiveAppModel()
+        let generation = model.mobileWorkStore.accountGeneration
+        model.beginSignOutPreflight()
+        XCTAssertNotEqual(model.mobileWorkStore.accountGeneration, generation)
+        XCTAssertNil(model.mobileWorkStore.accountID)
+    }
+
     func testPersonalChatRestoreResumesAfterAbortedSignOut() {
         var session = PersonalChatRestoreSession()
         let installation = UUID()

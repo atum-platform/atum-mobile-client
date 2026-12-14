@@ -1,0 +1,10 @@
+{
+  "caseId": "send",
+  "failing": [
+    "tool_listed"
+  ],
+  "expect": {
+    "status": 403,
+    "type": "tool_not_allowed"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "caseId": "cookie",
+  "failing": [
+    "cookie"
+  ],
+  "expect": {
+    "status": 403,
+    "type": "cookie"
+  }
+}

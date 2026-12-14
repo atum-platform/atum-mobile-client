@@ -1,0 +1,7 @@
+{
+  "caseId": "too-old",
+  "ageSeconds": 901,
+  "maxAgeSeconds": 900,
+  "skewSeconds": 60,
+  "expect": "owner_event_too_old"
+}

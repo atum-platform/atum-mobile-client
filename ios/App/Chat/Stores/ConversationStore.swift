@@ -564,6 +564,7 @@ final class LiveConversationStore: ConversationStore {
     /// an abort still removes its request but leaves a disabled queue
     /// asleep. Nil: no fence (scripted hosts).
     @ObservationIgnored var aiConsentDispatch: (@MainActor (RoomContext) async -> AIProviderConsentDispatch)?
+    @ObservationIgnored var allowsOrdinarySend: NativeDispatchGate?
     /// This store's own room context, for the consent card's gate: a focused
     /// Team Space thread's company binding lives here, not in the room's.
     /// Observable through `contextRevision`.
@@ -831,6 +832,14 @@ final class LiveConversationStore: ConversationStore {
 
     /// B6: the draft clears in the same frame; the SDK queues the text.
     func send() {
+        send(memoryGate: nil)
+    }
+
+    func send(memoryGate: NativeDispatchGate?) {
+        // Detached text is normally queued with no authorization metadata.
+        // Keep a protected draft here until a timeline can accept it.
+        guard (memoryGate ?? allowsOrdinarySend)?() != false,
+              memoryGate == nil || core.isAttached else { return }
         if editTarget == nil, !mediaComposer.items.isEmpty {
             let capability = currentAttachmentCapability()
             if let refusal = mediaComposer.sendRefusal(for: capability) {
@@ -842,7 +851,7 @@ final class LiveConversationStore: ConversationStore {
                 typing?.messageSent()
                 sync()
                 enqueueAttachments(attachments, caption: payload.caption,
-                                   replyToEventID: payload.replyToEventID)
+                                   replyToEventID: payload.replyToEventID, memoryGate: memoryGate)
                 AtumDiagnostics.sendTapped(media: true, following: follow.isFollowing)
                 noteScrollReason(.send)
                 return
@@ -866,7 +875,7 @@ final class LiveConversationStore: ConversationStore {
         AtumDiagnostics.sendTapped(media: false, following: follow.isFollowing)
         noteScrollReason(.send)
         sync()
-        run(effects)
+        run(effects, memoryGate: memoryGate)
     }
 
     // MARK: Composer and row actions (the protocol's, and `ChatActions`')
@@ -1581,15 +1590,15 @@ final class LiveConversationStore: ConversationStore {
 
     // MARK: Effects
 
-    private func run(_ effects: [ConversationEffect]) {
-        for effect in effects { perform(effect) }
+    private func run(_ effects: [ConversationEffect], memoryGate: NativeDispatchGate? = nil) {
+        for effect in effects { perform(effect, memoryGate: memoryGate) }
         if !effects.isEmpty { sync() }
     }
 
-    private func perform(_ effect: ConversationEffect) {
+    private func perform(_ effect: ConversationEffect, memoryGate: NativeDispatchGate? = nil) {
         switch effect {
         case let .send(text, replyToEventID):
-            enqueueSend(text: text, replyToEventID: replyToEventID, isBotReply: false)
+            enqueueSend(text: text, replyToEventID: replyToEventID, isBotReply: false, memoryGate: memoryGate)
         case let .sendBotReply(text):
             enqueueSend(text: text, replyToEventID: nil, isBotReply: true)
         case let .edit(ref, text):
@@ -1601,6 +1610,10 @@ final class LiveConversationStore: ConversationStore {
             act("edit") { [weak self] controller in
                 if let fence, await fence(context) != .admit {
                     LiveFlowLog.send(outcome: "edit_consent_held", roomKind: context.kind.rawValue, roomID: roomID)
+                    self?.sendRefused(text, replyToEventID: nil, roomKind: context.kind.rawValue)
+                    return
+                }
+                guard (memoryGate ?? self?.allowsOrdinarySend)?() != false else {
                     self?.sendRefused(text, replyToEventID: nil, roomKind: context.kind.rawValue)
                     return
                 }
@@ -1673,7 +1686,8 @@ final class LiveConversationStore: ConversationStore {
     /// away (a session renewal) is held again in the core and goes out on
     /// the next timeline; one the SDK refused puts its text back in the
     /// composer (the hotfix rule), or in the room's draft after Back.
-    private func enqueueSend(text: String, replyToEventID: String?, isBotReply: Bool = false) {
+    private func enqueueSend(text: String, replyToEventID: String?, isBotReply: Bool = false,
+                             memoryGate: NativeDispatchGate? = nil) {
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
@@ -1700,7 +1714,7 @@ final class LiveConversationStore: ConversationStore {
                     sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
                     return
                 case .hold:
-                    guard !isClosed else {
+                    guard !isClosed, memoryGate == nil else {
                         sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
                         return
                     }
@@ -1716,6 +1730,11 @@ final class LiveConversationStore: ConversationStore {
                 LiveFlowLog.send(outcome: "bot_reply_audience_changed", roomKind: info.context.kind.rawValue, roomID: roomID)
                 core.sendRefused(text: text)
                 sync()
+                return
+            }
+            guard (memoryGate ?? allowsOrdinarySend)?() != false,
+                  memoryGate == nil || (controller ?? closingController) != nil else {
+                sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
                 return
             }
             guard let controller = controller ?? closingController else {
@@ -1734,7 +1753,7 @@ final class LiveConversationStore: ConversationStore {
                 LiveFlowLog.send(outcome: replyToEventID == nil ? "queued" : "queued_reply", roomKind: roomKind,
                                  roomID: roomID)
             } catch {
-                if !isClosed, self.controller !== controller {
+                if memoryGate == nil, !isClosed, self.controller !== controller {
                     sendLostTimeline(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
                 } else {
                     sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind, isBotReply: isBotReply)
@@ -1744,7 +1763,7 @@ final class LiveConversationStore: ConversationStore {
     }
 
     private func enqueueAttachments(_ attachments: [OutgoingChatAttachment],
-                                    caption: String?, replyToEventID: String?) {
+                                    caption: String?, replyToEventID: String?, memoryGate: NativeDispatchGate?) {
         localMediaDraft.append(attachments)
         let previous = sendTail
         let roomID = roomID
@@ -1775,6 +1794,7 @@ final class LiveConversationStore: ConversationStore {
             }
             for (index, attachment) in attachments.enumerated() {
                 do {
+                    guard (memoryGate ?? allowsOrdinarySend)?() != false else { throw CancellationError() }
                     try await controller.send(attachment: attachment,
                                               caption: index == 0 ? caption : nil,
                                               replyToEventID: index == 0 ? replyToEventID : nil)

@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "admitted",
+      "to": "stop_owed",
+      "event": "revocation_cutoff"
+    },
+    {
+      "from": "stop_owed",
+      "to": "settled_never_sent",
+      "event": "forwarded_mark_unset"
+    }
+  ]
+}

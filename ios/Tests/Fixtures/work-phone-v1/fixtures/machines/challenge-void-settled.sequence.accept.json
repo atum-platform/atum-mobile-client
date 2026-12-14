@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "live",
+      "to": "voided",
+      "event": "request_settled"
+    }
+  ]
+}

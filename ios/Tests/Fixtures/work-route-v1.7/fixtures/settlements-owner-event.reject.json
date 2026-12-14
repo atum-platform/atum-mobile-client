@@ -1,0 +1,18 @@
+{
+  "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+  "accountId": "67000000-0000-4000-8000-0000000000a1",
+  "routeEpoch": 4,
+  "reports": [
+    {
+      "agentPrincipal": "67000000-0000-4000-8000-000000000001",
+      "requestId": "wdXerh_MNHDw2Y71qqqc08",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "scope": "agent",
+      "outcome": "stopped",
+      "revocationId": 7,
+      "settledAt": 1795000000000,
+      "ownerEvent": "$abc"
+    }
+  ]
+}

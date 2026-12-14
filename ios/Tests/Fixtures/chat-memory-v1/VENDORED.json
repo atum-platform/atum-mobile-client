@@ -1,0 +1,12 @@
+{
+  "contract": "atum.chat-memory/1",
+  "source": "atum-platform/packages/protocol/src/chat-memory-fixtures.ts",
+  "sourceCommit": "5308de27b6d450bb9efda352bd009010e5681f62",
+  "sourceFiles": {
+    "packages/protocol/src/chat-memory.ts": "b8149f42f0c4805d4fe20b5cbb016bd3cd4b121308dda8fdad3a02062f97a868",
+    "packages/protocol/src/chat-memory-fixtures.ts": "f715946a49ea6458121cd768803608b3d1ed5cf81b608aa9bc48fd5a7407f321"
+  },
+  "fixtureCount": 51,
+  "positiveCount": 26,
+  "negativeCount": 25
+}

@@ -1,0 +1,13 @@
+{
+  "caseId": "consent-off",
+  "consent": "off",
+  "agentNamed": false,
+  "macNamed": false,
+  "snapshotAgeSeconds": 30,
+  "boundSeconds": 300,
+  "headRegressed": false,
+  "localSwitch": true,
+  "scheduled": false,
+  "alsoWhenScheduled": false,
+  "expect": "plan_consent_off"
+}
