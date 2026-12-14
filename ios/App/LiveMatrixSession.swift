@@ -923,6 +923,22 @@ final class LiveMatrixSession {
         }
     }
 
+    /// App Review 1.2 (W4 M3b): report a whole room, an outside visitor's chat,
+    /// to the homeserver's moderators. The reason is a fixed category token.
+    func reportRoom(roomID: String, reason: String) async -> Bool {
+        do {
+            try runtime.requireCurrent()
+            guard let room = try runtime.client.getRoom(roomId: roomID), room.membership() == .joined else {
+                throw LiveMatrixAdapterFailure.unavailable
+            }
+            try await room.reportRoom(reason: reason)
+            try runtime.requireCurrent()
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// Matrix ignore (`m.ignored_user_list`): their messages and invites stop
     /// reaching this account, and they are not told.
     func setIgnored(userID: String, ignored: Bool) async -> Bool {

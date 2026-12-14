@@ -570,6 +570,8 @@
 		F24C9D422229FB32E3A142D4 /* RootAccessory.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1D566DCF439FD943ABA1C84 /* RootAccessory.swift */; };
 		F2D20FA3C75A3E0CDF51EE0F /* HomeInvitePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 072D0D8ED85296A2BA3DE022 /* HomeInvitePreviewSheet.swift */; };
 		C11F8CB0502FCF46F6BDB09F /* PersonalContactsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33EC0CCB417680C1A6F549DD /* PersonalContactsViews.swift */; };
+		2561B4137CA6095DA5837498 /* AssistantReachabilityViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9686DC1E7C78006560D978BE /* AssistantReachabilityViews.swift */; };
+		60E5D2B0092CE6813F3161AB /* SingleContactPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47F90684503096245485A8CD /* SingleContactPicker.swift */; };
 		F31D6744AA9B6749C2DED8E1 /* AtumChat in Frameworks */ = {isa = PBXBuildFile; productRef = 9DE767EDC2D680ABD7D9EF68 /* AtumChat */; };
 		F3554B20CE1845FDB358EA2A /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 3321C10CB12E085D9D92FF11 /* InfoPlist.xcstrings */; };
 		F4E87FE2DDB5853BE9A5B8AD /* TeamSpaceDailyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27BE008882050F4882F2CB36 /* TeamSpaceDailyUITests.swift */; };
@@ -682,6 +684,8 @@
 		07144AC2790D4E9D81AC6041 /* TeamSpaceInviteUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamSpaceInviteUITests.swift; sourceTree = "<group>"; };
 		072D0D8ED85296A2BA3DE022 /* HomeInvitePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeInvitePreviewSheet.swift; sourceTree = "<group>"; };
 		33EC0CCB417680C1A6F549DD /* PersonalContactsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalContactsViews.swift; sourceTree = "<group>"; };
+		9686DC1E7C78006560D978BE /* AssistantReachabilityViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantReachabilityViews.swift; sourceTree = "<group>"; };
+		47F90684503096245485A8CD /* SingleContactPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleContactPicker.swift; sourceTree = "<group>"; };
 		07883BA671FC36B57E6FDB12 /* CaptureReceiptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureReceiptTests.swift; sourceTree = "<group>"; };
 		07EC06E748A415CB40DBEF79 /* ProviderMarks-NOTICE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "ProviderMarks-NOTICE.txt"; sourceTree = "<group>"; };
 		09F5B420669B97B6AEBF12B3 /* LiveSharedCollections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveSharedCollections.swift; sourceTree = "<group>"; };
@@ -1452,6 +1456,8 @@
 		0F1830E639E1BD43D7016297 /* Contacts */ = {
 			isa = PBXGroup;
 			children = (
+				9686DC1E7C78006560D978BE /* AssistantReachabilityViews.swift */,
+				47F90684503096245485A8CD /* SingleContactPicker.swift */,
 				33EC0CCB417680C1A6F549DD /* PersonalContactsViews.swift */,
 			);
 			path = Contacts;
@@ -3114,6 +3120,8 @@
 				EC3B135A6F9C1758CCC13A41 /* HomeGlobalSearch.swift in Sources */,
 				F2D20FA3C75A3E0CDF51EE0F /* HomeInvitePreviewSheet.swift in Sources */,
 				C11F8CB0502FCF46F6BDB09F /* PersonalContactsViews.swift in Sources */,
+				2561B4137CA6095DA5837498 /* AssistantReachabilityViews.swift in Sources */,
+				60E5D2B0092CE6813F3161AB /* SingleContactPicker.swift in Sources */,
 				BFF601B1CC716B683506A094 /* HomeScreen.swift in Sources */,
 				441E9981F3E3D96B3559216D /* HomeSearchController.swift in Sources */,
 				AD8BED77DAF216022F335544 /* HomeSearchLive.swift in Sources */,

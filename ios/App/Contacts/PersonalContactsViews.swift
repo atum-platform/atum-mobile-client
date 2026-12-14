@@ -7,8 +7,10 @@ import SwiftUI
 // Personal mode only. A contact is the owner's private note about one Atum
 // person: their own name for them, the relationship in their own words and a
 // private note. Nothing here reads Team Space roles, company membership,
-// guest or audience eligibility, or the device address book, and saving a
-// contact never creates a chat (Message does, through `openPerson`).
+// guest or audience eligibility, or the device address book (M2's system
+// picker hands back only the one email the person chooses, out of process:
+// `SingleContactPicker`), and saving a contact never creates a chat (Message
+// does, through `openPerson`).
 //
 // Every record is keyed by `contactId` / the subject's Matrix ID; names,
 // photos and @handles are display decoration fetched beside it.
@@ -35,6 +37,10 @@ struct PersonalContactsActions {
     /// Still that account scope: checked before every store call and after
     /// every `await`, so nothing runs against a rebound account.
     let isCurrent: @MainActor () -> Bool
+    /// W4 M3b: the owner's primary assistant, for Block / Unblock from the
+    /// assistant on a saved person's card. Nil hides it (no reach route, no
+    /// active primary assistant, Team Space).
+    var assistantReach: AssistantReachabilityContext? = nil
 }
 
 /// A one-to-one Personal chat's "Personal contact" (`ChatInfoActions`).
@@ -465,6 +471,8 @@ struct PersonalContactAddView: View {
                     .accessibilityIdentifier("contacts.add.query")
             }
             .listRowBackground(atum.color(.cell, scheme: scheme))
+            // M2 (OD-4): one person from the device's contacts, exact lookup only.
+            SingleContactPickerSection(design: design, actions: actions, open: pick)
             if searching {
                 Section { ProgressView().frame(maxWidth: .infinity) }
                     .listRowBackground(Color.clear)
@@ -595,6 +603,10 @@ struct PersonalContactDetailSheet: View {
                 aliasSection
                 relationshipSection
                 noteSection
+                if !isCreating, let reach = actions.assistantReach {
+                    PersonalContactAssistantReachSection(design: design, subject: request.subject,
+                                                         personName: displayName, context: reach)
+                }
                 if !isCreating { removeSection }
             }
             .scrollContentBackground(.hidden)
@@ -649,6 +661,10 @@ struct PersonalContactDetailSheet: View {
             art = await AtumAvatarArt.load(data: bytes, pixelSide: AtumAvatar.thumbnailPixelSide(for: avatarSize))
         }
         .requestingHandles([request.subject], from: actions.handles)
+        .task(id: "reach|" + request.subject + "|" + (actions.assistantReach?.taskKey ?? "")) {
+            guard let reach = actions.assistantReach, actions.isCurrent() else { return }
+            await PersonalContactAssistantReachSection.prepare(reach)
+        }
     }
 
     // MARK: Sections
