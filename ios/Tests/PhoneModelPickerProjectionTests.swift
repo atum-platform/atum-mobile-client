@@ -407,6 +407,25 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         }
     }
 
+    func testDestinationOnlyRefreshPreservesTheAtumLevelAndAChangedOfferUpdatesTheFace() throws {
+        typealias Picker = PhoneModelPickerProjection
+        let model = "nguyet-thuc"
+        let names = ManagedModelNames(cached: [model: "GPT-6 Luna"])
+        let destination = try destinationSnapshot(cloudSource: "atum", model: model)
+        let partial = try XCTUnwrap(Picker.chip(pick: nil, destination: destination, offer: nil, names: names))
+        let shown = try XCTUnwrap(Picker.shownChip(settled: true, picked: false, work: nil,
+                                                   cloud: partial, remembered: nil))
+        XCTAssertEqual(Picker.chipEffort(shown, offer: nil), .high)
+        let cached = Picker.shownChip(settled: false, picked: false, work: nil,
+                                      cloud: partial, remembered: shown, destinationIsRemembered: true)
+        XCTAssertEqual(Picker.chipEffort(cached, offer: nil), .high)
+        let offer = try readySnapshot(effort: "low")
+        let updated = try XCTUnwrap(Picker.chip(pick: nil, destination: destination, offer: offer, names: names))
+        XCTAssertEqual(updated.effort, .low)
+        XCTAssertNotEqual(updated, partial)
+        XCTAssertEqual(Picker.chipEffort(.cloud(partial), offer: offer), .low)
+    }
+
     func testThinkingReadsTheOffersDefaultWhenNoLevelWasSaved() throws {
         let thinking = try XCTUnwrap(PhoneModelPickerProjection.thinking(
             try readySnapshot(effort: nil, efforts: ["low", "high"])))
@@ -693,7 +712,7 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             PhoneModelPickerProjection.ChipPick(row: $0, destinationRevision: settled.revision, offerRevision: nil)
         }
         let face = PhoneModelPickerProjection.ChipFace(name: "GPT-6.1 Terra", source: .atum,
-                                                       model: ManagedModelLineup.hardAlias)
+                                                       model: ManagedModelLineup.hardAlias, effort: .high)
         let names = ManagedModelNames(cached: [ManagedModelLineup.hardAlias: "GPT-6.1 Terra"])
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: pick, destination: settled, offer: nil),
                      "no offer has named the Atum model yet: the chip waits")

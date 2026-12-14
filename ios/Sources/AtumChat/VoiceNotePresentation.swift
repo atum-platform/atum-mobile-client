@@ -160,7 +160,7 @@ public enum VoiceNotePresentation {
     /// takes the mic away for good. People chats, app chats and company
     /// views never wait here.
     public static func awaitingAnswer(_ rows: [ChatRow], context: RoomContext) -> Bool {
-        guard context.kind == .assistant, !context.companyView,
+        guard context.kind == .assistant, context.isJoined, !context.companyView,
               !rows.contains(where: \.showsNoAnswer) else { return false }
         return Delivery.awaitsAnswer(rows.map(\.item), context: context)
     }

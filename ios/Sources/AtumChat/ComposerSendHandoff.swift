@@ -1,52 +1,64 @@
 import Foundation
 
-/// Desktop's `sending` (which hides the voice-note mic) lasts from the tap
-/// until the server accepts the message. The phone clears the draft at the
-/// tap (B6), but the message's own row reaches the transcript only after the
-/// dispatch fence and the SDK's queue answer. Between the two nothing showed
-/// a send on its way, so the mic popped in for those frames and out again
-/// when the local echo landed (anti-blip, 2026-12-14).
-///
-/// This holds `sending` from the tap until the transcript shows the send's
-/// own row (its local echo or held row: an own, local, content row that was
-/// not there at the tap), or until the send gives up before reaching the SDK
-/// (refused, restored to the composer). Plain values; the store owns one.
-public struct ComposerSendHandoff: Equatable, Sendable {
-    /// Taps whose row has not appeared yet.
-    private var expected = 0
-    /// This device's own rows at the first pending tap.
-    private var baseline = Set<String>()
+/// Bridges the tap → transcript gap. The SDK queues sends in order, but
+/// publication can precede the return from send, skip an echo entirely, or
+/// replace one echo with a remote row before the next appears.
+public struct ComposerSendHandoff: Sendable {
+    private var pending = Set<UUID>()
+    private var dispatched = [UUID]()
+    private var seen = Set<String>()
+    private var rawEvents = [UUID: String]()
 
     public init() {}
 
-    /// A tap is still on its way to the transcript.
-    public var isPending: Bool { expected > 0 }
+    public var isPending: Bool { !pending.isEmpty }
 
-    /// The person sent something; `rows` is the transcript at the tap.
-    public mutating func began(rows: [ChatRow]) {
-        if expected == 0 { baseline = Self.ownLocalRowIDs(rows) }
-        expected += 1
+    /// Fence waits count as sending, but cannot consume an earlier echo.
+    public mutating func began() -> UUID {
+        let token = UUID()
+        pending.insert(token)
+        return token
     }
 
-    /// A new transcript reading: once as many new rows of mine have landed
-    /// as taps are pending, those rows' own delivery state takes over.
+    /// Called just before each SDK send, including each file of a batch.
+    public mutating func dispatch(_ token: UUID, rows: [ChatRow]) {
+        guard pending.contains(token) else { return }
+        if dispatched.isEmpty { seen = Self.localIDs(rows) }
+        dispatched.append(token)
+    }
+
+    /// Voice notes use sendRaw. They have an exact event ID, no local echo.
+    public mutating func sentRaw(eventID: String, rows: [ChatRow]) -> UUID {
+        let token = began()
+        rawEvents[token] = eventID
+        observe(rows)
+        return token
+    }
+
     public mutating func observe(_ rows: [ChatRow]) {
-        guard expected > 0 else { return }
-        if Self.ownLocalRowIDs(rows).subtracting(baseline).count >= expected { self = Self() }
-    }
-
-    /// The send never reached the SDK (refused, or its text went back to
-    /// the composer): it will draw no row of its own.
-    public mutating func abandoned() {
-        expected = max(0, expected - 1)
-        if expected == 0 { baseline = [] }
-    }
-
-    static func ownLocalRowIDs(_ rows: [ChatRow]) -> Set<String> {
-        var ids = Set<String>()
-        for row in rows where row.item.isOwn && row.item.isLocalEcho && row.item.kind.isEventContent {
-            ids.insert(row.item.id)
+        for (token, eventID) in rawEvents where rows.contains(where: { $0.item.eventID == eventID }) {
+            finish(token)
         }
-        return ids
+        guard !dispatched.isEmpty else { return }
+        let fresh = Self.localIDs(rows).subtracting(seen)
+        seen.formUnion(fresh)
+        for token in dispatched.prefix(fresh.count) { finish(token) }
+    }
+
+    public func contains(_ token: UUID) -> Bool { pending.contains(token) }
+
+    /// A refusal, timeout or late completion can release only its own send.
+    public mutating func finish(_ token: UUID) {
+        guard pending.remove(token) != nil else { return }
+        rawEvents[token] = nil
+        dispatched.removeAll { $0 == token }
+        if dispatched.isEmpty { seen.removeAll() }
+    }
+
+    private static func localIDs(_ rows: [ChatRow]) -> Set<String> {
+        Set(rows.lazy.filter {
+            $0.item.isOwn && $0.item.isLocalEcho && $0.item.kind.isEventContent
+                && !$0.id.hasPrefix(ConversationCore.heldRowPrefix)
+        }.map(\.id))
     }
 }

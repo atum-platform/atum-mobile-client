@@ -805,7 +805,10 @@ private struct ComposerModelChoiceButton: View {
         // T3's short name beside the mark ("Sonnet 5.5"); the full name stays
         // the label VoiceOver reads.
         let visibleName = shown.map { PhoneModelPickerCatalog.chipName($0, marked: warning == nil) }
-        HStack(spacing: design.kit.space(.s2)) {
+        // With three 44 pt controls a 375 pt row leaves 179 pt for the
+        // chip. Reclaim 20 pt from its gaps and insets as the type grows.
+        let gap = design.kit.space(dynamicTypeSize >= .xxLarge ? .s1 : .s2)
+        HStack(spacing: gap) {
             if let warning { warningGlyph(warning) }
             Button {
                 guard aiConsentAllowed else { return }
@@ -814,7 +817,7 @@ private struct ComposerModelChoiceButton: View {
                 }
                 presented = true
             } label: {
-                HStack(spacing: design.kit.space(.s2)) {
+                HStack(spacing: gap) {
                     if warning != nil {
                         EmptyView() // the glyph is `warningGlyph`, outside this button
                     } else if case let .work(face)? = shown {
@@ -832,22 +835,20 @@ private struct ComposerModelChoiceButton: View {
                             .foregroundStyle(atum.color(.ink, scheme: scheme))
                             .lineLimit(1)
                             .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.85)
+                            .frame(minWidth: summary != nil && !dynamicTypeSize.isAccessibilitySize
+                                   ? design.kit.phoneControlHeight(.regular) + design.kit.space(.s2) : nil,
+                                   alignment: .leading)
                             .layoutPriority(1)
                         // At accessibility sizes the name keeps the room: the level
                         // is not drawn there, and VoiceOver still reads it as the value.
                         if let summary, !dynamicTypeSize.isAccessibilitySize {
-                            // Anti-blip (2026-12-14): the level is offered its
-                            // width before the name. At priority 0 (under the
-                            // name's 1) it was the one view the controls row
-                            // squeezed out whenever the mic (52 pt with its
-                            // spacing) came beside Send, and it came back when
-                            // Stop took both places. The name (which scales,
-                            // then truncates) gives way first; no fixed size,
-                            // so a 375 pt row at xxxLarge still never overflows.
+                            // Keep the level when the mic returns, reserving
+                            // a readable prefix for the name above.
                             Text(verbatim: summary)
                                 .font(.caption)
                                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                                 .layoutPriority(2)
                         }
                     } else if coldFailed {
@@ -859,14 +860,15 @@ private struct ComposerModelChoiceButton: View {
                     }
                     Image(atum.symbol(.chevronDown))
                         .font(.caption2.weight(.semibold))
+                        .fixedSize()
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .accessibilityHidden(true)
                 }
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(atum.color(.soft, scheme: scheme))
                 // With a warning the glyph's own button holds the leading inset.
-                .padding(.leading, warning == nil ? design.kit.space(.s2) : 0)
-                .padding(.trailing, design.kit.space(.s2))
+                .padding(.leading, warning == nil ? gap : 0)
+                .padding(.trailing, gap)
                 .frame(minHeight: design.kit.phoneControlHeight(.regular))
                 .contentShape(RoundedRectangle(cornerRadius: design.kit.radius(.lg) - 2, style: .continuous)) // design-lint: allow: T3 rounded-xl (12 pt)
             }

@@ -77,7 +77,7 @@ extension LiveMatrixSession {
     }
 
     func sendVoiceNote(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, room: Room,
-                       verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool) async throws {
+                       verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool) async throws -> String {
         try await VoiceNoteMatrixSend.send(
             note, provider: provider, room: room, verifiedEncrypted: verifiedEncrypted,
             isCurrent: isCurrent, readEncryption: { try await self.voiceNoteEncryption(room) },
@@ -328,15 +328,16 @@ enum VoiceNoteMatrixSend {
     }
 
     @MainActor
+    @discardableResult
     static func send(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, room: Room,
                      verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool,
                      readEncryption: @MainActor () async throws -> Bool,
-                     upload: @MainActor (Data) async throws -> String) async throws {
+                     upload: @MainActor (Data) async throws -> String) async throws -> String {
         guard isCurrent(), room.membership() == .joined else { throw VoiceNoteMatrixError.unavailable }
         try Task.checkCancellation()
         let prepared = try prepare(note)
         let url = try await upload(prepared.ciphertext)
-        _ = try await send(prepared: prepared.descriptor, metadata: note.metadata, filename: note.filename,
+        return try await send(prepared: prepared.descriptor, metadata: note.metadata, filename: note.filename,
                            provider: provider, url: url, room: room, verifiedEncrypted: verifiedEncrypted,
                            isCurrent: isCurrent, readEncryption: readEncryption)
     }

@@ -42,12 +42,13 @@ mic (44 pt plus 8 pt spacing) came in beside Send. It came back when Stop took
 the place of both. This means cause 1 drove cause 2: every mic blip was also a
 blip of the thinking level.
 
-The data path was checked and ruled out as the cause. A background refresh can
-unsettle the reads: `LiveModelBootstrapStore.swift:1041` marks a missing Work
-selection `.loading`, so `shownChip` falls back to the durable cached face. That
-cached face carries the effort (`AgentModelChipSnapshot.chipShown`,
-`AgentModelBootstrapCache.swift:130`), and `chipEffort` returns the same level
-for the cached face and the live face. A new regression test pins this.
+The cached face already retains effort during a background Work read. A
+separate gap occurred when only the destination read and a cached model name
+were available. The newly resolved Atum face discarded the destination's
+level and could overwrite the rich cache. The face now carries the matching
+offer's level or, without that offer, the matching saved Atum choice's
+`managedEffort`. An effort-only change updates the face. No level is inferred
+from a name, another model, a subscription, or a fallback warning.
 
 ## Fix
 
@@ -59,15 +60,26 @@ for the cached face and the live face. A new regression test pins this.
   answers cannot take the mic away permanently. `showsStart` takes
   `awaitingAnswer`, and the store mirrors it as
   `LiveConversationStore.isAwaitingAnswer`.
-- `ComposerSendHandoff` (AtumChat) holds `sending` from the tap until the
-  send's own row appears in the transcript (a new own local or held row). It is
-  released early when the send never reaches the SDK: refused, restored, or
-  dropped. The store's `hasSendInFlight` is now
-  `sendInFlight(rows) || handoff.isPending`.
-- In the chip, the level Text gets `.layoutPriority(2)` (no fixed size), so the
-  name scales or truncates first. A 375 pt row at xxxLarge still never
-  overflows, and at accessibility sizes the level stays only in
-  `accessibilityValue`, as before.
+- A recent unanswered question on another device uses the same remaining
+  two-minute window. The store schedules the projector's deadline and ticks
+  it even without a new message. Hidden agent redactions leave that wake
+  intact. The quiet line releases a Stop latched through a typing lapse.
+  A confirmed or settled Stop keeps its disabled glyph until the terminal
+  notice, answer or quiet line. Live typing and live working lines defer B10.
+- `ComposerSendHandoff` tracks one token per text, reply or attachment.
+  Only dispatched tokens consume new SDK echoes in queue order. Held rows
+  independently carry the sending mark. Refusal or partial failure releases
+  just the affected tokens. A missing echo expires after the core's existing
+  five-second grace from queue acceptance, even without another publication.
+  Raw assistant voice notes match the exact returned event ID. Closing
+  clears the display state and leaves the existing send queue intact.
+- The chip reserves a 52 pt name prefix when the level is drawn, keeps the
+  chevron at intrinsic size and gives the level priority 2 with scaling.
+  At xxLarge and above it reduces inner gaps and insets to 4 pt. A 375 pt
+  composer with three 44 pt controls has 179 pt for the chip after 32 pt
+  of insets and four 8 pt gaps. This is a layout budget. Device rendering
+  remains to be confirmed. At accessibility sizes VoiceOver reads the level
+  through `accessibilityValue`.
 
 Invariants kept:
 - The mic is only ever beside Send.
@@ -83,19 +95,20 @@ mic leaves once and comes back once.
 
 ## Verification (Air, `swift test` in `ios/ios`)
 
-- New: `Tests/AtumChat/ComposerAntiBlipTests.swift` (7 tests). These replay a
+- The tests in `Tests/AtumChat/ComposerAntiBlipTests.swift` replay a
   whole turn (tap → echo → accept → typing → lapse → interim → working line →
   reply) through the store's and composer's decisions and assert exactly 2 mic
   toggles and 2 Stop toggles. They also assert that the pre-fix rule
   (`showedMicBeforeFix`) blipped at the tap and at the accept. Failed send,
   refused send, stopped turn, no-answer timeout and room-kind scoping are
-  covered too.
+  covered too, along with overlapping sends, missing echoes, partial media
+  failure, redacted progress, voice events, and the quiet wake after Stop.
 - New: `PhoneModelPickerProjectionTests.testTheChipLevelSurvivesCachedRefreshAndLiveFaces`.
-- Full package: 3,711 XCTests, 0 failures (AtumDesignTests 1906, AtumChatTests
-  1593, AtumDriveTests 102, AtumTelemetryTests 50, AtumRichTextTests 35,
-  AtumVoiceNoteTests 25).
-- App-target files (`Composer.swift`, `ConversationStore.swift`): syntax was
+- `PhoneModelPickerProjectionTests.testDestinationOnlyRefreshPreservesTheAtumLevelAndAChangedOfferUpdatesTheFace`
+  covers partial reads and level-only updates. Native API tests run under
+  `AtumDesignTests` in this package.
+- App-target files (`Composer.swift`, `ConversationStore.swift`, `VoiceNoteMatrix.swift`): syntax was
   checked with `swiftc -parse`. The full Xcode app build was **not** run on the
-  Air: only 2.4 GiB of disk was free, and the build needs the Matrix SDK
+  Air given the disk budget and the need for the Matrix SDK
   xcframework, so it belongs to the Mac mini per the two-Mac policy. The
   Xcode/CI build, or the mini, must confirm the App-target type-check.

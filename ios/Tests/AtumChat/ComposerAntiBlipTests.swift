@@ -33,9 +33,12 @@ final class ComposerAntiBlipTests: XCTestCase {
         }
 
         /// `send()`: the draft clears in the same frame and the handoff begins.
-        mutating func tapSend() {
+        @discardableResult
+        mutating func tapSend() -> UUID {
             draftHasText = false
-            handoff.began(rows: rows)
+            let token = handoff.began()
+            handoff.dispatch(token, rows: rows)
+            return token
         }
 
         var showsStop: Bool { stop.control(canSend: draftHasText) != .hidden }
@@ -141,9 +144,9 @@ final class ComposerAntiBlipTests: XCTestCase {
         var composer = Composer()
         composer.snapshot(history)
         composer.draftHasText = true
-        composer.tapSend()
+        let token = composer.tapSend()
         XCTAssertFalse(composer.showsMic)
-        composer.handoff.abandoned()
+        composer.handoff.finish(token)
         XCTAssertFalse(composer.handoff.isPending)
         XCTAssertTrue(composer.showsMic, "nothing is on its way: the mic is back")
     }
@@ -186,28 +189,135 @@ final class ComposerAntiBlipTests: XCTestCase {
         var company = F.assistantRoom()
         company.isCompanyPrivateCos = true
         XCTAssertFalse(P.awaitingAnswer(items.map { ChatRow(item: $0) }, context: company))
+        company.isCompanyPrivateCos = false
+        company.companyTurnScope = .channel(threadRoot: nil, binding: nil)
+        XCTAssertFalse(P.awaitingAnswer(items.map { ChatRow(item: $0) }, context: company))
+        var left = F.assistantRoom()
+        left.isJoined = false
+        XCTAssertFalse(P.awaitingAnswer(items.map { ChatRow(item: $0) }, context: left))
         XCTAssertTrue(P.awaitingAnswer(items.map { ChatRow(item: $0) }, context: F.assistantRoom()))
     }
 
     func testTheHandoffWaitsForEveryTapsRow() {
         var handoff = ComposerSendHandoff()
         let before = [ChatRow(item: echo("old", .sent(eventID: "$old")))]
-        handoff.began(rows: before)
-        handoff.began(rows: before)
+        let first = handoff.began()
+        let second = handoff.began()
+        handoff.dispatch(first, rows: before)
+        handoff.dispatch(second, rows: before)
         handoff.observe(before)
         XCTAssertTrue(handoff.isPending, "rows that were there at the tap are not this send's")
         handoff.observe(before + [ChatRow(item: echo("q1", .sent(eventID: "$q1")))])
         XCTAssertTrue(handoff.isPending, "the second tap has no row yet")
-        handoff.observe(before + [ChatRow(item: echo("q1", .sent(eventID: "$q1"))),
-                                  ChatRow(item: echo("q2", .sending()))])
+        handoff.finish(first)
+        XCTAssertTrue(handoff.contains(second), "a late error on the first send cannot cancel the second")
+        handoff.observe(before + [ChatRow(item: F.mine("q1")), ChatRow(item: echo("q2", .sending()))])
         XCTAssertFalse(handoff.isPending)
         // A remote message of mine from another device is never this tap's row.
-        handoff.began(rows: before)
+        let next = handoff.began()
+        handoff.dispatch(next, rows: before)
         handoff.observe(before + [ChatRow(item: F.mine("elsewhere"))])
         XCTAssertTrue(handoff.isPending)
-        handoff.abandoned()
+        handoff.finish(next)
         XCTAssertFalse(handoff.isPending)
-        handoff.abandoned()
+        handoff.finish(next)
         XCTAssertFalse(handoff.isPending, "never below zero")
+    }
+
+    func testRefusalAfterEarlierEchoNeedsNoFurtherSnapshot() {
+        var handoff = ComposerSendHandoff()
+        let first = handoff.began()
+        let second = handoff.began()
+        handoff.dispatch(first, rows: [])
+        handoff.observe([ChatRow(item: accepted("first"))])
+        XCTAssertTrue(handoff.contains(second))
+        handoff.finish(second)
+        XCTAssertFalse(handoff.isPending)
+    }
+
+    func testHeldRowsAndPartialAttachmentFailureCannotConsumeAnotherTap() {
+        var handoff = ComposerSendHandoff()
+        let files = (0..<3).map { _ in handoff.began() }
+        let text = handoff.began()
+        var held = echo("held", .sending())
+        held.id = ConversationCore.heldRowPrefix + "1"
+        handoff.dispatch(files[0], rows: [])
+        handoff.observe([ChatRow(item: held)])
+        XCTAssertTrue(handoff.contains(files[0]))
+        var file = echo("file", .sending())
+        file.kind = .file(name: "one")
+        handoff.observe([ChatRow(item: file)])
+        XCTAssertFalse(handoff.contains(files[0]))
+        handoff.dispatch(files[1], rows: [ChatRow(item: file)])
+        for token in files.dropFirst() { handoff.finish(token) }
+        XCTAssertTrue(handoff.contains(text))
+        handoff.dispatch(text, rows: [ChatRow(item: file)])
+        handoff.observe([ChatRow(item: file), ChatRow(item: accepted("text"))])
+        XCTAssertFalse(handoff.isPending)
+    }
+
+    func testMissedEchoGraceReleasesOnlyItsSendAndExpiresFlushedRowsWithoutAnotherDiff() {
+        var core = ConversationCore(context: F.assistantRoom(), history: .onScroll)
+        core.draft = "one"
+        _ = core.send(now: F.at(0))
+        _ = core.attached(now: F.at(0))
+        var handoff = ComposerSendHandoff()
+        let missed = handoff.began()
+        handoff.dispatch(missed, rows: core.snapshot.rows)
+        XCTAssertTrue(P.sendInFlight(core.snapshot.rows))
+        let next = handoff.began()
+        core.expireHanding(now: F.at(0).addingTimeInterval(ConversationCore.handingGrace))
+        handoff.finish(missed)
+        XCTAssertFalse(P.sendInFlight(core.snapshot.rows))
+        XCTAssertTrue(handoff.contains(next))
+        handoff.finish(next)
+        XCTAssertFalse(handoff.isPending)
+    }
+
+    func testRawVoiceNoteWaitsForItsExactEventEvenWhenSyncWinsTheRace() {
+        var handoff = ComposerSendHandoff()
+        let voice = ChatRow(item: F.mine("voice"))
+        _ = handoff.sentRaw(eventID: "$voice", rows: [ChatRow(item: F.mine("elsewhere"))])
+        XCTAssertTrue(handoff.isPending)
+        handoff.observe([voice])
+        XCTAssertFalse(handoff.isPending)
+        _ = handoff.sentRaw(eventID: "$voice", rows: [voice])
+        XCTAssertFalse(handoff.isPending)
+    }
+
+    func testRedactedAgentActivityCannotCancelTheOnlyQuietWake() throws {
+        let context = F.assistantRoom()
+        var projector = TimelineProjector(generation: 1, context: context)
+        var redaction = F.notice("progress", from: F.agent, "working", replyTo: "$q")
+        redaction.kind = .placeholder(.redacted)
+        let first = try projector.apply([.reset([F.mine("q"), redaction])], now: F.at(1))
+        XCTAssertTrue(P.awaitingAnswer(first.snapshot.rows, context: context))
+        let wake = try XCTUnwrap(first.nextNoAnswerChange)
+        XCTAssertEqual(wake, F.at(2))
+        XCTAssertFalse(P.awaitingAnswer(projector.project(now: wake).snapshot.rows, context: context))
+    }
+
+    func testQuietWakeReleasesLatchedStopAfterTypingAndUnansweredStopRequests() throws {
+        for result in [nil, AssistantTurnStopResult.stopped, .stopRequested, .completed] {
+            var composer = Composer()
+            let question = F.mine("other-device")
+            composer.snapshot([question], now: F.at(1))
+            XCTAssertFalse(composer.showsMic)
+            composer.snapshot([question], typing: true, now: F.at(1))
+            if let result {
+                let intent = try XCTUnwrap(composer.stop.beginStop(newRequestID: "r"))
+                composer.stop.resolve(result, for: intent)
+                composer.stop.settlePendingTurn(for: intent)
+            }
+            composer.snapshot([question], now: F.at(1))
+            XCTAssertTrue(composer.showsStop)
+            var projector = TimelineProjector(generation: 1, context: composer.context)
+            let first = try projector.apply([.reset([question])], now: F.at(1))
+            let deadline = try XCTUnwrap(first.nextNoAnswerChange)
+            XCTAssertEqual(deadline, F.at(2))
+            composer.snapshot([question], now: deadline)
+            XCTAssertFalse(composer.showsStop)
+            XCTAssertTrue(composer.showsMic)
+        }
     }
 }
