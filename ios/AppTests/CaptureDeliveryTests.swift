@@ -2024,6 +2024,35 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
 
     // MARK: Sol R1 regressions
 
+    /// A response that lands after dismissal must not mark setup ready or
+    /// release a held recording, even if the server reported an existing grant.
+    func testStaleConsentResponseDoesNotMarkReadyOrReleaseHolds() async throws {
+        let root = captureTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "CaptureSetup." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let queue = CaptureQueue(root: root)
+        let held = UUID()
+        _ = try seed(held, in: queue, attempts: 1, lastError: "transcriptionConsentRequired",
+                     journal: ["send": ["state": "pending", "attempts": 0]], target: assistantA)
+        var current = true
+        do {
+            _ = try await LiveAppModel.captureTranscriptionConsentStep(
+                for: assistantA, confirming: nil, userID: owner.account.userID, queue: queue,
+                primaryAssistantUserID: assistantA.assistantUserID, defaults: defaults,
+                isCurrent: { current }, decide: { confirmed in
+                    XCTAssertNil(confirmed)
+                    current = false
+                    return .allowed(.openrouter)
+                })
+            XCTFail("A stale setup must be cancelled")
+        } catch is CancellationError {}
+        XCTAssertFalse(VoiceCaptureTranscriptionConsentCache.isGranted(
+            userID: owner.account.userID, assistantUserID: assistantA.assistantUserID, defaults: defaults))
+        XCTAssertTrue(try item(held, queue).isHeld)
+    }
+
     /// P1: the confirmation is bound to the assistant whose profile was
     /// checked. Assistant A is checked (`openrouter`); the primary switches
     /// to assistant B, which also advertises `openrouter`, before the owner

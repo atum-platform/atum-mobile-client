@@ -615,6 +615,11 @@ struct ChatScreen: View {
                 get: { mediaPresenter.quickLookFile?.url },
                 set: { if $0 == nil { mediaPresenter.quickLookFile = nil } }
             ))
+            // REQ-COMPOSER-ATTACH-PASTE-FIX-01: the `+` menu's Photos and
+            // Files present from the screen, each on its own anchor, never
+            // from the composer inside `.safeAreaBar` (iOS 26 dropped them).
+            .modifier(ChatMediaPickers(presenter: mediaPresenter, mediaComposer: store.mediaComposer,
+                                       scope: attachmentCapability.scope))
             // REQ-APPLE-INTEGRATIONS-01 Wave 3: the Apple disclosure, confirm and picker sheets.
             .modifier(ApplePromptSheets(design: design, engine: appleEngine, presenter: applePresenter,
                                          roomID: store.roomID))

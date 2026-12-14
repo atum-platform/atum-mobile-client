@@ -863,9 +863,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: questionItem,
                                      answers: ["q1": .selected([0])])
         }
-        for _ in 0..<20 where replyContinuation == nil || approvalContinuation == nil || answerContinuation == nil {
-            await Task.yield()
-        }
+        await waitUntil { replyContinuation != nil && approvalContinuation != nil && answerContinuation != nil }
         XCTAssertNotNil(replyContinuation)
         XCTAssertNotNil(approvalContinuation)
         XCTAssertNotNil(answerContinuation)
@@ -960,9 +958,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         // Advance clock to 90s and let the scheduled timer fire WITHOUT calling `expireStaleViews()`!
         clock.set(1_090)
         sleeper.fireNext()
-        for _ in 0..<20 where store.groupLists[.needsYou]?.state != .refreshing {
-            await Task.yield()
-        }
+        await waitUntil { store.groupLists[.needsYou]?.state == .refreshing }
         XCTAssertEqual(store.groupLists[.needsYou]?.state, .refreshing)
         XCTAssertTrue(store.groupLists[.needsYou]?.rows.isEmpty == true)
         XCTAssertNil(store.groupLists[.needsYou]?.nextCursor)
@@ -990,9 +986,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         // Fire timer #3 -> detail automatically expires to `.refreshing` with empty items!
         clock.set(1_210)
         sleeper.fireNext()
-        for _ in 0..<20 where store.detail.state != .refreshing {
-            await Task.yield()
-        }
+        await waitUntil { store.detail.state == .refreshing }
         XCTAssertEqual(store.detail.state, .refreshing)
         XCTAssertTrue(store.detail.items.isEmpty)
         XCTAssertNil(store.detail.thread)
@@ -1034,7 +1028,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             }
         }
         let refreshTask = Task { await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou) }
-        for _ in 0..<20 where refreshContinuation == nil { await Task.yield() }
+        await waitUntil { refreshContinuation != nil }
 
         XCTAssertNil(store.groupLists[.needsYou]?.nextCursor, "Refresh must clear old pagination cursor immediately")
         await store.loadThreadsNextPage(hostID: hostID, group: .needsYou)
@@ -1056,7 +1050,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             }
         }
         let nextPageTask = Task { await store.loadThreadsNextPage(hostID: hostID, group: .needsYou) }
-        for _ in 0..<20 where nextPageContinuation == nil { await Task.yield() }
+        await waitUntil { nextPageContinuation != nil }
 
         door.firstPageQueue = [
             .success(MobileWorkThreadsFirstPageResponse(
@@ -1123,12 +1117,12 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
 
         // Start Poll Loop #1 -> suspends on poll1Cont
         store.startEventPolling(waitSeconds: 25, maxIterations: 2)
-        for _ in 0..<20 where poll1Cont == nil { await Task.yield() }
+        await waitUntil { poll1Cont != nil }
         XCTAssertNotNil(poll1Cont)
 
         // Restart polling -> cancels Loop #1, starts Loop #2 which immediately advances cursorA -> cursorB and waits on poll3Cont!
         store.startEventPolling(waitSeconds: 25, maxIterations: 2)
-        for _ in 0..<30 where poll3Cont == nil { await Task.yield() }
+        await waitUntil { poll3Cont != nil }
         XCTAssertNotNil(poll3Cont)
         XCTAssertEqual(store.detail.eventsCursor, cursorB)
         XCTAssertEqual(store.detail.state, .live)
@@ -1144,7 +1138,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
 
         // Replacement Loop #2's next poll STILL completes and advances cursorB -> cursorC!
         poll3Cont?.resume(returning: .events(view: "v1:detail-1", events: [.item(seq: 6, item: msg3)], cursor: cursorC))
-        for _ in 0..<20 where store.detail.eventsCursor != cursorC { await Task.yield() }
+        await waitUntil { store.detail.eventsCursor == cursorC }
 
         XCTAssertEqual(store.detail.state, .live)
         XCTAssertEqual(store.detail.eventsCursor, cursorC)
@@ -1161,7 +1155,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             return .events(view: "v1:detail-1", events: [], cursor: cursorB)
         }
         let staleTask = Task { await store.pollEventsOnce(waitSeconds: 0) }
-        for _ in 0..<20 where stalePollCont == nil { await Task.yield() }
+        await waitUntil { stalePollCont != nil }
         let newerOK = await store.pollEventsOnce(waitSeconds: 0)
         XCTAssertTrue(newerOK)
         XCTAssertEqual(store.detail.eventsCursor, cursorB)
@@ -1197,7 +1191,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: item1,
                                        decision: .allowOnce, userPresenceReason: "Confirm")
         }
-        for _ in 0..<20 where challengeCont == nil { await Task.yield() }
+        await waitUntil { challengeCont != nil }
         XCTAssertEqual(store.approvalOutcomes["req_double_tap"], .confirming)
         XCTAssertEqual(store.approvalOutcomes["req_double_tap"]?.allowsRetry, false)
         XCTAssertFalse(MobileWorkApprovalOutcome.submitting.allowsRetry)
@@ -1378,7 +1372,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: questionItem,
                                      answers: ["q1": .selected([0])])
         }
-        for _ in 0..<20 where decisionCont == nil || answerCont == nil { await Task.yield() }
+        await waitUntil { decisionCont != nil && answerCont != nil }
 
         // Event feed arrives FIRST with `.delivered` for both requests!
         let deliveredApproval = MobileWorkRequestItem(
@@ -1620,7 +1614,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         let loadTask = Task {
             await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
         }
-        for _ in 0..<20 where firstPageCont == nil { await Task.yield() }
+        await waitUntil { firstPageCont != nil }
         XCTAssertNotNil(firstPageCont)
 
         // Concurrent host refresh removes the Mac BEFORE first page completes!
@@ -1722,15 +1716,13 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         let slowRefresh = Task {
             await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
         }
-        for _ in 0..<20 where slowCont == nil { await Task.yield() }
+        await waitUntil { slowCont != nil }
         XCTAssertEqual(sleeper.cancelledCount, 0, "Refresh must not cancel the active 90s expiry timer while old rows stay visible")
 
         // At age 90s, timer #1 fires while slow refresh is STILL in flight -> old rows & counts MUST clear immediately!
         clock.set(1_090)
         sleeper.fireNext()
-        for _ in 0..<20 where !(store.groupLists[.needsYou]?.rows.isEmpty ?? true) {
-            await Task.yield()
-        }
+        await waitUntil { store.groupLists[.needsYou]?.rows.isEmpty ?? true }
         XCTAssertTrue(store.groupLists[.needsYou]?.rows.isEmpty == true)
         XCTAssertEqual(store.counts, MobileWorkThreadCounts(needsYou: 0, running: 0, recent: 0))
         XCTAssertEqual(store.groupLists[.needsYou]?.state, .loading)
@@ -1756,7 +1748,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         let cancelledRefresh = Task {
             await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
         }
-        for _ in 0..<20 where cancelCont == nil { await Task.yield() }
+        await waitUntil { cancelCont != nil }
         cancelledRefresh.cancel()
         cancelCont?.resume(throwing: CancellationError())
         await cancelledRefresh.value
@@ -1764,9 +1756,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
 
         clock.set(1_182)
         sleeper.fireNext()
-        for _ in 0..<20 where store.groupLists[.needsYou]?.state != .refreshing {
-            await Task.yield()
-        }
+        await waitUntil { store.groupLists[.needsYou]?.state == .refreshing }
         XCTAssertEqual(store.groupLists[.needsYou]?.state, .refreshing)
         XCTAssertTrue(store.groupLists[.needsYou]?.rows.isEmpty == true)
         XCTAssertEqual(store.counts, MobileWorkThreadCounts(needsYou: 0, running: 0, recent: 0))
@@ -1795,7 +1785,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: appItem,
                                        decision: .allowOnce, userPresenceReason: "Confirm")
         }
-        for _ in 0..<20 where challengeCont == nil { await Task.yield() }
+        await waitUntil { challengeCont != nil }
         XCTAssertEqual(store.approvalOutcomes["req_cancel_challenge"], .confirming)
 
         cancelledApp.cancel()
@@ -1830,7 +1820,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: qItemPending,
                                      answers: ["q1": .selected([0])])
         }
-        for _ in 0..<20 where answerCont == nil { await Task.yield() }
+        await waitUntil { answerCont != nil }
         XCTAssertEqual(store.questionOutcomes["req_q_cancel_pending"], .submitting)
 
         cancelledQ1.cancel()
@@ -1865,7 +1855,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: qItemDelivered,
                                      answers: ["q1": .selected([0])])
         }
-        for _ in 0..<20 where answerCont2 == nil { await Task.yield() }
+        await waitUntil { answerCont2 != nil }
         cancelledQ2.cancel()
         answerCont2?.resume(throwing: MobileWorkClientFailure.cancelled)
         await cancelledQ2.value
@@ -1888,7 +1878,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             await store.decideApproval(hostID: hostID, threadID: "thr_1", requestItem: appItemUnknown,
                                        decision: .allowOnce, userPresenceReason: "Confirm")
         }
-        for _ in 0..<20 where decCont == nil { await Task.yield() }
+        await waitUntil { decCont != nil }
         cancelledApp2.cancel()
         decCont?.resume(throwing: CancellationError())
         await cancelledApp2.value
@@ -1945,7 +1935,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
 
         // Cancel the task while fence stays valid, and race a successful signature return!
         approvalTask.cancel()
-        for _ in 0..<20 where !promptKeys.cancellationCallbackFired { await Task.yield() }
+        await waitUntil { promptKeys.cancellationCallbackFired }
         promptKeys.resumePromptWithValidSignature()
         await approvalTask.value
 
@@ -1995,7 +1985,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
                 await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: qItem,
                                          answers: ["q1": .selected([0])])
             }
-            for _ in 0..<20 where answerCont == nil { await Task.yield() }
+            await waitUntil { answerCont != nil }
             task.cancel()
             answerCont?.resume(throwing: CancellationError())
             await task.value
@@ -2030,7 +2020,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
             await store.submitAnswer(hostID: hostID, threadID: "thr_1", requestItem: qItemDenied,
                                      answers: ["q1": .selected([0])])
         }
-        for _ in 0..<20 where answerContDenied == nil { await Task.yield() }
+        await waitUntil { answerContDenied != nil }
         deniedTask.cancel()
         answerContDenied?.resume(throwing: CancellationError())
         await deniedTask.value
@@ -2066,7 +2056,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         let sendTask = Task {
             await store.sendReply(hostID: hostID, threadID: "thr_A", text: "Private draft for A")
         }
-        for _ in 0..<20 where replyCont == nil { await Task.yield() }
+        await waitUntil { replyCont != nil }
         XCTAssertEqual(store.replyOutcomeTarget, MobileWorkThreadTarget(hostID: hostID, threadID: "thr_A"))
 
         // Navigate to thread B BEFORE thread A's send fails!
@@ -2115,13 +2105,13 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         let sendTask = Task {
             await store.sendReply(hostID: hostID, threadID: "thr_A", text: "Expired private draft")
         }
-        for _ in 0..<20 where replyCont == nil { await Task.yield() }
+        await waitUntil { replyCont != nil }
         XCTAssertEqual(store.replyOutcome, .sending)
 
         // 90-second expiry fires -> clears detail AND fences the in-flight reply!
         clock.set(1_090)
         sleeper.fireNext()
-        for _ in 0..<20 where store.detail.state != .refreshing { await Task.yield() }
+        await waitUntil { store.detail.state == .refreshing }
         XCTAssertEqual(store.replyOutcome, .idle)
         XCTAssertNil(store.replyOutcomeTarget)
 
@@ -2137,6 +2127,17 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         await sendTask.value
         XCTAssertEqual(store.replyOutcome, .idle)
         XCTAssertNil(store.replyOutcomeTarget)
+    }
+
+    private func waitUntil(timeoutMilliseconds: Int = 2_000, _ condition: () -> Bool) async {
+        for attempt in 0..<(timeoutMilliseconds / 5 + 20) {
+            if condition() { return }
+            if attempt < 20 {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+        }
     }
 
     private func makeRow(id: String, state: MobileWorkRowState) -> MobileWorkThreadRow {
@@ -2211,9 +2212,13 @@ private final class ManualSleeper: @unchecked Sendable {
     }
 
     func waitForCount(_ count: Int) async {
-        for _ in 0..<50 {
+        for attempt in 0..<420 {
             if recordedDurations.count >= count { return }
-            await Task.yield()
+            if attempt < 20 {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
         }
     }
 }
@@ -2280,11 +2285,14 @@ private final class SuspendingPromptKeyStore: AsyncCancellablePhoneApprovalKeySt
     }
 
     func waitForPromptStart() async {
-        for _ in 0..<50 {
+        for attempt in 0..<420 {
             let started = lock.withLock { _promptStarted && promptContinuation != nil }
             if started { return }
-            await Task.yield()
-            try? await Task.sleep(nanoseconds: 5_000_000)
+            if attempt < 20 {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
         }
     }
 

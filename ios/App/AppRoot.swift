@@ -1600,6 +1600,14 @@ private struct CaptureOverlayHost: View {
 
     var body: some View {
         CaptureOverlayAnchor(request: request)
+            .onChange(of: router.spaceScope) { previous, current in
+                // Retire the personal setup ID even if the user returns to
+                // Personal before the outstanding profile read finishes.
+                guard !previous.isCompany, current.isCompany,
+                      let controller = model.captureController, let attention = controller.attention,
+                      attention.reason == .needsSetup || attention.reason == .microphoneUndetermined else { return }
+                controller.dismissAttention()
+            }
     }
 
     private var request: CaptureOverlayAnchor.Request? {
@@ -1611,6 +1619,7 @@ private struct CaptureOverlayHost: View {
             break
         }
         let scope = router.spaceScope
+        let needsAIConsent = !AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent)
         return .init(
             state: controller.state,
             attention: controller.attention,
@@ -1630,8 +1639,16 @@ private struct CaptureOverlayHost: View {
             onAllowMicrophone: { [weak model] attentionID in
                 await model?.allowCaptureMicrophoneInPlace(attentionID: attentionID)
             },
-            onCompleteSetup: { [weak model] attentionID in
-                await model?.completeCaptureSetupInPlace(attentionID: attentionID) ?? false
+            needsAIConsent: needsAIConsent,
+            onPreflightSetup: { [weak model] attentionID in
+                await model?.preflightCaptureSetup(attentionID: attentionID) ?? .unknown
+            },
+            onCompleteUnifiedSetup: { [weak model] attentionID, shown in
+                await model?.completeUnifiedCaptureSetup(attentionID: attentionID, shown: shown,
+                                                         disclosedAI: needsAIConsent) ?? .failed
+            },
+            onOpenChat: { [weak model] destination in
+                model?.openCaptureChat(roomID: destination.roomID)
             },
             onOpenVoiceCaptureSettings: { [weak model] in
                 model?.openVoiceCaptureSettings()
@@ -1925,7 +1942,8 @@ private struct RootTabsHost: View {
         ), onDismiss: { [generation = router.spaceSwitcherSheet.generation] in
             // Sol R1 P1 #5: only this sheet's dismissal (same generation,
             // same account) may hand on to Settings.
-            router.spaceSwitcherDismissed(observedGeneration: generation)
+            router.spaceSwitcherDismissed(observedGeneration: generation,
+                                           confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs)
         }) {
             SpaceSwitcherHost(shell: shell, account: account)
         }
@@ -2006,7 +2024,8 @@ private struct VoiceMarkDestinationObserver: View {
 
 /// RD-5: the avatar's space switcher, read only while it is up: Personal,
 /// the confirmed companies in the workspace's order, invitations, Create
-/// company and Settings.
+/// company and Settings. Each entity row's chevron opens that entity's
+/// settings (REQ-SPACE-SWITCHER-ENTITY-UX-01).
 private struct SpaceSwitcherHost: View {
     let shell: RootShell
     let account: LiveAccountSummary
@@ -2020,6 +2039,7 @@ private struct SpaceSwitcherHost: View {
         let rooms = model.cachedProductRooms()
         let logos = workspace.logoURIs(from: rooms)
         let confirmed = workspace.confirmedCompanyIDs
+        let generation = router.spaceSwitcherSheet.generation
         let activeID = router.spaceScope.companyID
         let companies = workspace.switcherEntries(signals: workspace.roomSignals(from: rooms))
             .filter { confirmed.contains($0.id) }
@@ -2027,7 +2047,11 @@ private struct SpaceSwitcherHost: View {
                 SpaceSwitcherPresentation.Company(
                     id: entry.id, title: entry.title, logoURI: logos[entry.id],
                     role: workspace.viewerRole(companyID: entry.id), badge: entry.badge,
-                    isActive: entry.id == activeID)
+                    isActive: entry.id == activeID,
+                    // The first company-sheet tab this member may open on the
+                    // phone, as Settings › Team Space offers (no dead chevron).
+                    settingsTab: AccountTeamSpaceSummary.make(
+                        companyName: entry.title, menu: workspace.menuAllowed(companyID: entry.id)).tabs.first)
             }
         SpaceSwitcherSheet(
             design: design,
@@ -2060,6 +2084,15 @@ private struct SpaceSwitcherHost: View {
                     }
                 },
                 openSettings: { router.presentAccount() },
+                openCompanySettings: { companyID, tab in
+                    guard router.openTeamSpaceSettingsFromSwitcher(
+                        tab, companyID: companyID, observedGeneration: generation,
+                        confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs) else { return }
+                    // The chosen space is remembered as a row tap would (P1 #6).
+                    if let accountID = model.accountScopeID {
+                        SpaceScopeMemory().save(router.spaceScope, accountID: accountID)
+                    }
+                },
                 acceptInvitation: { invitationID in
                     guard let roomID = await model.companyWorkspace.accept(invitationID: invitationID) else {
                         return false
@@ -2994,7 +3027,11 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
         let onSelectDestination: @MainActor (String) -> Void
         let onStartOrRevealFromApp: @MainActor () async -> Void
         let onAllowMicrophone: @MainActor (UUID) async -> Void
-        let onCompleteSetup: @MainActor (UUID) async -> Bool
+        let needsAIConsent: Bool
+        let onPreflightSetup: @MainActor (UUID) async -> VoiceCaptureSetupPreflight
+        let onCompleteUnifiedSetup: @MainActor (UUID, CaptureTranscriptionConsentRequest?) async
+            -> VoiceCaptureSetupResult
+        let onOpenChat: @MainActor (CaptureDestination) -> Void
         let onOpenVoiceCaptureSettings: @MainActor () -> Void
         let onOpenSystemSettings: @MainActor () -> Void
     }
@@ -3155,6 +3192,11 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                             request.controller.dismissCompleted()
                             onFinished()
                             request.onOpenVoiceCaptureSettings()
+                        },
+                        onOpenChat: { destination in
+                            request.controller.dismissCompleted()
+                            onFinished()
+                            request.onOpenChat(destination)
                         }
                     )
                 } else if let attention = request.controller.attention {
@@ -3165,8 +3207,13 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                             allowMicrophone: {
                                 await request.onAllowMicrophone(attention.id)
                             },
-                            completeSetup: {
-                                await request.onCompleteSetup(attention.id)
+                            needsAIConsent: request.needsAIConsent,
+                            isCurrent: { request.controller.attention?.id == attention.id },
+                            preflightSetup: {
+                                await request.onPreflightSetup(attention.id)
+                            },
+                            completeUnifiedSetup: { shown in
+                                await request.onCompleteUnifiedSetup(attention.id, shown)
                             },
                             recordNow: {
                                 await request.onStartOrRevealFromApp()
@@ -3175,16 +3222,19 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                                 request.onOpenSystemSettings()
                             },
                             dismiss: {
+                                guard request.controller.attention?.id == attention.id else { return }
                                 request.controller.dismissAttention()
                                 onDismissAttention()
                             },
                             openRecordings: {
+                                guard request.controller.attention?.id == attention.id else { return }
                                 request.controller.dismissAttention()
                                 onDismissAttention()
                                 request.onOpenVoiceCaptureSettings()
                             }
                         )
                     )
+                    .id(attention.id)
                 }
             }
             .atumDesign(request.design)

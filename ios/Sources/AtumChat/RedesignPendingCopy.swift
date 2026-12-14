@@ -10,6 +10,10 @@ import Foundation
 /// Personal, Member, Admin, Record now, Default, …) are reused there and are
 /// never duplicated here.
 ///
+/// REQ-SPACE-SWITCHER-ENTITY-UX-01 (14 Dec 2026) adds the entity picker's
+/// three Neon-locked keys (`spaceCreateNewTeam`, `spaceRowOpenSettingsLabel`,
+/// `spaceCompanyOpenSettingsLabel`) under the same PENDING-COPY rule.
+///
 /// Placeholders are named (`{count}`, `{sent}`, …) and filled in one pass,
 /// so a value that itself contains braces is never re-substituted. Every
 /// value is NFC-normalized, as locked.
@@ -52,6 +56,9 @@ public enum RedesignPendingCopy {
         case spaceSettingsRowSubtitle
         case spaceMembershipRevokedNotice
         case spaceMembershipRevokedFallback
+        case spaceCreateNewTeam
+        case spaceRowOpenSettingsLabel
+        case spaceCompanyOpenSettingsLabel
         case captureHardwarePersonalDestination
         case captureHardwarePersonalOnly
         case captureHardwareControlDescription
@@ -67,7 +74,7 @@ public enum RedesignPendingCopy {
             case .captureAccessorySendingCount, .captureAccessoryOfflineWaitingCount, .captureAccessoryHeldCount: ["count"]
             case .captureAccessoryByteProgress: ["sent", "total"]
             case .captureUploadNextTryInSeconds: ["seconds"]
-            case .spaceSwitchedToCompany, .spaceMembershipRevokedNotice: ["company"]
+            case .spaceSwitchedToCompany, .spaceMembershipRevokedNotice, .spaceCompanyOpenSettingsLabel: ["company"]
             case .spaceAvatarSwitchLabel: ["name"]
             default: []
             }
@@ -78,7 +85,7 @@ public enum RedesignPendingCopy {
 
     /// FNV-1a 64 of the locked table (key, locale, value in spec order), so a
     /// test proves the table still matches the lock byte for byte.
-    static let lockDigest: UInt64 = 0x53f58795d5b87773
+    static let lockDigest: UInt64 = 0xd0e988bab9c8212b
 
     /// The value in `locale` (English for a locale without a table), with each
     /// `{name}` replaced by `values[name]` in a single pass.
@@ -156,6 +163,9 @@ public enum RedesignPendingCopy {
             .spaceSettingsRowSubtitle: "Account, notifications, and app",
             .spaceMembershipRevokedNotice: "Returned to Personal. You no longer have access to {company}.",
             .spaceMembershipRevokedFallback: "Returned to Personal. That Team Space is no longer available.",
+            .spaceCreateNewTeam: "Create new team",
+            .spaceRowOpenSettingsLabel: "Account settings",
+            .spaceCompanyOpenSettingsLabel: "{company} settings",
             .captureHardwarePersonalDestination: "Personal · {destination}",
             .captureHardwarePersonalOnly: "Personal · Voice capture",
             .captureHardwareControlDescription: "Records to your Personal space",
@@ -198,6 +208,9 @@ public enum RedesignPendingCopy {
             .spaceSettingsRowSubtitle: "Tài khoản, thông báo và ứng dụng",
             .spaceMembershipRevokedNotice: "Đã quay lại Cá nhân. Bạn không còn quyền truy cập {company}.",
             .spaceMembershipRevokedFallback: "Đã quay lại Cá nhân. Không gian nhóm đó không còn khả dụng.",
+            .spaceCreateNewTeam: "Tạo nhóm mới",
+            .spaceRowOpenSettingsLabel: "Cài đặt tài khoản",
+            .spaceCompanyOpenSettingsLabel: "Cài đặt {company}",
             .captureHardwarePersonalDestination: "Cá nhân · {destination}",
             .captureHardwarePersonalOnly: "Cá nhân · Ghi âm nhanh",
             .captureHardwareControlDescription: "Ghi âm vào không gian Cá nhân",
@@ -240,6 +253,9 @@ public enum RedesignPendingCopy {
             .spaceSettingsRowSubtitle: "アカウント、通知、アプリ",
             .spaceMembershipRevokedNotice: "個人スペースに戻りました。{company}へのアクセス権がなくなりました。",
             .spaceMembershipRevokedFallback: "個人スペースに戻りました。そのチームスペースは利用できなくなりました。",
+            .spaceCreateNewTeam: "新しいチームを作成",
+            .spaceRowOpenSettingsLabel: "アカウント設定",
+            .spaceCompanyOpenSettingsLabel: "{company}の設定",
             .captureHardwarePersonalDestination: "個人 · {destination}",
             .captureHardwarePersonalOnly: "個人 · クイック録音",
             .captureHardwareControlDescription: "個人スペースに録音します",
@@ -282,6 +298,9 @@ public enum RedesignPendingCopy {
             .spaceSettingsRowSubtitle: "账号、通知与应用",
             .spaceMembershipRevokedNotice: "已回到个人空间。你已不再拥有 {company} 的访问权限。",
             .spaceMembershipRevokedFallback: "已回到个人空间。该团队空间已不可用。",
+            .spaceCreateNewTeam: "创建新团队",
+            .spaceRowOpenSettingsLabel: "账号设置",
+            .spaceCompanyOpenSettingsLabel: "{company} 设置",
             .captureHardwarePersonalDestination: "个人 · {destination}",
             .captureHardwarePersonalOnly: "个人 · 快速录音",
             .captureHardwareControlDescription: "录音保存至你的个人空间",
@@ -324,6 +343,9 @@ public enum RedesignPendingCopy {
             .spaceSettingsRowSubtitle: "帳號、通知與應用程式",
             .spaceMembershipRevokedNotice: "已回到個人空間。你已不再擁有 {company} 的存取權限。",
             .spaceMembershipRevokedFallback: "已回到個人空間。該團隊空間已無法使用。",
+            .spaceCreateNewTeam: "建立新團隊",
+            .spaceRowOpenSettingsLabel: "帳號設定",
+            .spaceCompanyOpenSettingsLabel: "{company} 設定",
             .captureHardwarePersonalDestination: "個人 · {destination}",
             .captureHardwarePersonalOnly: "個人 · 快速錄音",
             .captureHardwareControlDescription: "錄音儲存至你的個人空間",
