@@ -263,6 +263,10 @@ struct ChatInfoActions {
     /// REQ-AGENT-INCOGNITO-01: personal assistant room memory controls when
     /// `atum.chat-memory/1` is enforced; nil hides the section.
     var chatMemory: ChatMemoryScreenContext? = nil
+    /// REQ-CONTACT-MANAGEMENT-01: "Personal contact" in a one-to-one Personal
+    /// chat with a person (never an assistant, app, group or Team Space
+    /// room). Nil hides the section.
+    var personalContact: PersonalContactInfoActions? = nil
 }
 
 /// REQ-AGENT-INCOGNITO-01: account- and room-bound controller shared across
@@ -646,6 +650,11 @@ struct ChatInfoHome: View {
             Section { RoomPinsInfoRow(design: design, live: roomPins.live) }
                 .listRowBackground(rowBackground)
         }
+        if let contact = personalContactPeer {
+            PersonalContactChatInfoSection(design: design, peerUserID: contact.peerUserID,
+                                           peerName: contact.name, actions: contact.contacts,
+                                           rowBackground: rowBackground)
+        }
         if case .person = info.kind, let spaces = details?.teamSpaces, !spaces.isEmpty {
             teamSpacesSection(spaces)
         }
@@ -700,6 +709,17 @@ struct ChatInfoHome: View {
 
     private var memberLookup: [String: ChatInfoMember] {
         Dictionary(info.members.map { ($0.userID, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The person a one-to-one Personal chat is with, when the host offers
+    /// "Personal contact" and the panel agrees it is a person (not you, an
+    /// assistant or an app's bot).
+    private var personalContactPeer: (peerUserID: String, name: String, contacts: PersonalContactsActions)? {
+        guard case .person = info.kind, info.company == nil, !info.isNeutralFace,
+              let contact = actions.personalContact else { return nil }
+        let member = info.members.first { $0.userID == contact.peerUserID }
+        if let member, member.isAssistant || member.isApp || member.isCurrentUser { return nil }
+        return (contact.peerUserID, member?.name ?? info.title, contact.contacts)
     }
 
     /// "N members" opens the group's Members page inside the panel.

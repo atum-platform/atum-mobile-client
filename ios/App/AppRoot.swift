@@ -367,6 +367,50 @@ private struct RootShell {
                            request: { model.requestHandles(for: $0) })
     }
 
+    /// REQ-CONTACT-MANAGEMENT-01: Personal Contacts, only while the account's
+    /// Contacts answered and is on (nil hides every entry point). Search is
+    /// the existing people search; Message is the existing `openPerson`.
+    var personalContactsActions: PersonalContactsActions? {
+        guard model.personalContactsEntryVisible, model.liveMatrix != nil else { return nil }
+        let shell = self
+        let model = self.model
+        let generation = model.accountScopeGeneration
+        let owner = model.personalContacts.owner
+        let isCurrent: HomeSearchSources.IsCurrent = {
+            model.accountScopeGeneration == generation && model.personalContacts.owner == owner
+        }
+        return PersonalContactsActions(
+            store: model.personalContacts,
+            search: {
+                guard isCurrent() else { return nil }
+                return await shell.model.searchPeople($0)
+            },
+            profile: {
+                guard isCurrent() else { return nil }
+                return await shell.model.personalContactProfile($0)
+            },
+            message: {
+                guard isCurrent() else { return .startFailed }
+                return await shell.model.openPerson($0)
+            },
+            openRoom: {
+                guard isCurrent() else { return }
+                shell.requestRoomOpen($0, isCurrent: isCurrent)
+            },
+            loadMatrixThumbnail: {
+                guard isCurrent() else { return nil }
+                return await shell.model.avatarThumbnail(uri: $0, pixelSide: $1)
+            },
+            handles: PersonHandleLookup(
+                handle: { isCurrent() ? model.handle(for: $0) : nil },
+                request: {
+                    guard isCurrent() else { return }
+                    model.requestHandles(for: $0)
+                }),
+            accountGeneration: generation,
+            isCurrent: isCurrent)
+    }
+
     /// ML5 trust UI: one live runtime's verification, recovery key and
     /// Private readiness. Nil while no session is live hides every entry.
     var securityActions: SecurityActions? {
@@ -396,11 +440,13 @@ private struct RootShell {
         }
     }
 
-    func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil) {
+    func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil,
+                         isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) {
         let request = router.claimNavigation()
         Task {
-            guard request == router.navigationGeneration else { return }
-            _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany)
+            guard request == router.navigationGeneration, isCurrent() else { return }
+            _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany,
+                                       isCurrent: isCurrent)
         }
     }
 
@@ -560,8 +606,10 @@ private struct RootShell {
     }
 
     func openRoomAndRoute(_ roomID: String, stagedCold: Bool = false,
-                                  requiringCompany: String? = nil) async -> Bool {
-        await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany) == .opened
+                                  requiringCompany: String? = nil,
+                                  isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) async -> Bool {
+        await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany,
+                        isCurrent: isCurrent) == .opened
     }
 
     /// The company a tap started in must still be selected and own the room
@@ -2152,6 +2200,7 @@ private struct HomeTabHost: View {
         actions.rename = ChatRenameActions(request: { await model.renameRequest(roomID: $0) },
                                            save: { await model.rename($0, to: $1) })
         actions.handles = personHandles
+        actions.personalContacts = shell.personalContactsActions
         actions.blockablePeer = { model.blockablePeer(roomID: $0) }
         actions.blockedUserIDs = { await model.blockedUserIDs() }
         actions.setBlocked = { await model.setIgnored(userID: $0, ignored: $1) }
@@ -2362,7 +2411,13 @@ private struct TeamSpaceTabHost: View {
                 settingsRequestShown: { router.teamSpaceSettingsShown($0) },
                 channelAdmission: model.companyWorkspace.channelListHooks,
                 // RD-1b: Team Space's Preferences, Settings › Team Space.
-                openPreferences: { router.presentSettings(entrance: .teamSpace) }
+                openPreferences: { router.presentSettings(entrance: .teamSpace) },
+                peopleRoles: CompanyPeopleRolesActions(
+                    store: model.companyPeopleRoles,
+                    sync: { model.syncCompanyPeopleRoles() },
+                    prepare: { model.companyPeopleRolesScope(companyID: $0) },
+                    isCurrent: { model.isCompanyPeopleRolesScopeCurrent($0) },
+                    currentScope: { model.currentCompanyPeopleRolesScope(companyID: $0) })
             )
         )
         .navigationDestination(for: String.self) { roomID in
@@ -2729,7 +2784,10 @@ private struct LiveChatHost: View {
                     notifications: model.chatNotificationActions,
                     handles: personHandles,
                     groupThreads: groupThreads.panelThreads(roomID: roomID),
-                    roomPins: groupThreads.panelPins(roomID: roomID)
+                    roomPins: groupThreads.panelPins(roomID: roomID),
+                    personalContact: model.personalContactPeer(roomID: roomID).flatMap { peer in
+                        shell.personalContactsActions.map { PersonalContactInfoActions(peerUserID: peer, contacts: $0) }
+                    }
                 ),
                 appBot: model.appBotPresentation(roomID: roomID),
                 loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },

@@ -623,6 +623,25 @@ final class LiveAppModel {
     }
     func handle(for userID: String) -> String? { knownHandles[userID] }
 
+    /// REQ-CONTACT-MANAGEMENT-01: the account's personal contacts
+    /// (`atum.contacts/1`). Owner-private, Personal mode only; it never reads
+    /// the device address book and is wiped with the account.
+    @ObservationIgnored let personalContacts = PersonalContactsStore()
+    /// The store's state as the shell's entry points see it (observable).
+    private(set) var personalContactsStatus: PersonalContactsStoreStatus = .idle
+    /// The Contacts service has answered this account with something other
+    /// than "off" (`PersonalContactsStore.hasConfirmedAvailability`); a
+    /// transport failure before any answer never sets it (fail closed).
+    private(set) var personalContactsAvailabilityConfirmed = false
+    @ObservationIgnored private var personalContactsClient: NativeDomainClient?
+
+    /// Home, Start chat and a person chat's info show Contacts only after the
+    /// account has answered and Contacts is not off (`404 not_found`).
+    var personalContactsEntryVisible: Bool {
+        PersonalContactsListProjection.entryVisible(status: personalContactsStatus,
+                                                    availabilityConfirmed: personalContactsAvailabilityConfirmed)
+    }
+
     @ObservationIgnored private lazy var handleStore: VerifiedHandleStore = {
         let store = VerifiedHandleStore()
         store.onChange = { [weak self] in self?.knownHandles = $0 }
@@ -653,6 +672,45 @@ final class LiveAppModel {
         Task { @MainActor [weak self] in await self?.loadOwnHandle() }
     }
 
+    /// Binds the contacts store to this account and its domain client (a new
+    /// account wipes it; a renewed client keeps the book). Reads go through
+    /// `refreshPersonalContactsQuietly`: launch never waits on them, a `404`
+    /// hides every entry point, and a failed read keeps them (the list says so).
+    private func configurePersonalContacts() {
+        personalContacts.onChange = { [weak self] state in self?.personalContactsDidChange(state) }
+        guard let client = domainClient, let owner = context?.runtime.ticket.session.userID else {
+            personalContactsClient = nil
+            personalContacts.setAPI(nil)
+            return
+        }
+        guard personalContacts.owner != owner || personalContactsClient !== client else { return }
+        personalContactsClient = client
+        personalContacts.bind(owner: owner, api: client)
+        personalContactsDidChange(personalContacts.state)
+    }
+
+    /// Sign-in, a new domain client, launch, pull to refresh and every
+    /// foreground return: bind if needed, then one background read (the
+    /// store joins a read already in flight).
+    func refreshPersonalContactsQuietly() {
+        configurePersonalContacts()
+        guard let owner = personalContacts.owner else { return }
+        // Fenced on the account scope and owner it was asked for: a read that
+        // starts after sign-out or a switch never runs (the store also drops
+        // a late answer from a retired binding).
+        let generation = accountScopeGeneration
+        Task { @MainActor [weak self] in
+            guard let self, self.accountScopeGeneration == generation,
+                  self.personalContacts.owner == owner else { return }
+            await self.personalContacts.refresh()
+        }
+    }
+
+    private func personalContactsDidChange(_ state: PersonalContactsStore.State) {
+        personalContactsStatus = PersonalContactsEditing.status(state)
+        personalContactsAvailabilityConfirmed = personalContacts.hasConfirmedAvailability
+    }
+
     private var domainClient: NativeDomainClient? {
         didSet {
             let replaced: Bool
@@ -675,6 +733,8 @@ final class LiveAppModel {
             bindNativeDisplayReaders()
             configureHandleDirectory()
             resetMobileWorkStore()
+            refreshPersonalContactsQuietly()
+            syncCompanyPeopleRoles()
             rebindPhoneApprovals()
             rebindMobileWorkStore()
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
@@ -2290,6 +2350,35 @@ final class LiveAppModel {
             if person.handle == nil { person.handle = handle(for: person.id) }
             return person
         }
+    }
+
+    /// A saved contact's profile (name, photo) and verified handle, for the
+    /// Contacts list and card. Display only: contacts are keyed by Matrix ID.
+    func personalContactProfile(_ userID: String) async -> HomeGroupCandidate? {
+        guard let session = liveMatrix, var person = await session.personProfile(userID: userID),
+              liveMatrix === session, !Task.isCancelled else { return nil }
+        requestHandles(for: [userID])
+        if person.handle == nil { person.handle = handle(for: userID) }
+        return person
+    }
+
+    /// The other person of a one-to-one Personal chat, when the chat may show
+    /// "Personal contact": never an assistant, an app bot, a group, a Team
+    /// Space room or conversation, a private Chief of Staff, or yourself.
+    func personalContactPeer(roomID: String) -> String? {
+        guard personalContactsEntryVisible, let session = liveMatrix,
+              companyWorkspace.personalChatRestoreClassification(roomID) == .personal,
+              let room = session.rooms.first(where: { $0.roomID == roomID }),
+              // A cold room whose `m.room.create` has not arrived is not yet
+              // known to be Personal (`PersonalChatRestore`).
+              room.hasCreateState, room.isDirect, room.memberCount <= 2,
+              !TeamSpaceRoomType.isClaimed(room.roomType),
+              room.memberUserIDs.count == 1, let peer = room.memberUserIDs.first,
+              peer != context?.runtime.ticket.session.userID,
+              PersonalContactsContract.isValidMatrixUser(peer) else { return nil }
+        let nonPeople = Set((agentsRead.value?.agents.compactMap { $0.matrixUser?.rawValue } ?? [])
+            + (appsRead.value?.apps.compactMap { $0.bot?.userID.rawValue } ?? []))
+        return nonPeople.contains(peer) ? nil : peer
     }
 
     func openPerson(_ userID: String) async -> HomeAddFriendResult {
@@ -7426,6 +7515,7 @@ final class LiveAppModel {
             if let binding = assistantProjectionBinding(for: agent) { refreshAssistantPlace(binding) }
         }
         if let phoneApprovals { Task { await phoneApprovals.refresh() } }
+        refreshPersonalContactsQuietly()
         await refreshCompanyWorkspace()
         if let liveMatrix { acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
         await refreshAppBotPointers()
@@ -7466,6 +7556,8 @@ final class LiveAppModel {
             guard let self, let matrix = self.liveMatrix else { return false }
             return await matrix.acceptInvite(roomID: roomID, directoryConfirmedConversation: true)
         }
+        // Selection, list reads and leaves re-bind People & roles at once.
+        companyWorkspace.onActiveCompanyMayChange = { [weak self] in self?.syncCompanyPeopleRoles() }
         companyWorkspace.onLeft = { [weak self] rooms in
             guard let self else { return }
             self.companyLeftRooms = rooms
@@ -7489,6 +7581,7 @@ final class LiveAppModel {
         companyLeftRooms.removeAll()
         companyLeftToken &+= 1
         accountScopeGeneration &+= 1
+        syncCompanyPeopleRoles()
     }
 
     private func clearCompanyAccountScope() {
@@ -7503,6 +7596,7 @@ final class LiveAppModel {
         companyLeftRooms.removeAll()
         companyLeftToken &+= 1
         accountScopeGeneration &+= 1
+        syncCompanyPeopleRoles()
     }
 
     /// The non-E2EE line above the composer: company channels only, until
@@ -7571,7 +7665,81 @@ final class LiveAppModel {
     func refreshCompanyWorkspace() async {
         configureCompanyWorkspaceIfNeeded()
         await companyWorkspace.refresh()
+        // A refresh can change or remove the open company (left, removed).
+        syncCompanyPeopleRoles()
         await refreshCompanyNotesSelf()
+    }
+
+    // MARK: Team Space People & roles (REQ-CONTACT-MANAGEMENT-01 Slice 3B)
+
+    /// The open company's People & roles (`company-people-roles` v1): roles,
+    /// channel leads, job titles and reporting lines. Team Space only; bound to
+    /// (account scope, open company, domain client) by `syncCompanyPeopleRoles`.
+    @ObservationIgnored let companyPeopleRoles = CompanyPeopleRolesStore()
+    /// The client last handed to the store (nil after a rebind wiped it).
+    @ObservationIgnored private var companyPeopleRolesClient: NativeDomainClient?
+
+    /// Binds the People & roles store to this account scope, its domain client
+    /// and the open company. A new account (or sign-out) wipes it; a new
+    /// client retires in-flight work and keeps the roster; another or no open
+    /// company wipes it. Idempotent: called on every scope, client and company
+    /// change and before every People & roles read.
+    func syncCompanyPeopleRoles() {
+        if companyPeopleRoles.externalScopeCheck == nil {
+            // Checked by the store at every dispatch and adoption, so a read or
+            // save for a company the app has just left or switched away from
+            // (room routing, a leave) never goes out or lands, even before
+            // this re-bind runs.
+            companyPeopleRoles.externalScopeCheck = { [weak self] owner, companyID in
+                guard let self else { return false }
+                return self.companyAccountID == owner && self.companyPeopleRolesLiveCompanyID == companyID.rawValue
+            }
+        }
+        let owner = companyAccountID
+        if companyPeopleRoles.owner != owner {
+            companyPeopleRoles.bind(owner: owner)
+            companyPeopleRolesClient = nil
+        }
+        let client = owner == nil ? nil : domainClient
+        if companyPeopleRolesClient !== client {
+            companyPeopleRolesClient = client
+            companyPeopleRoles.setAPI(client)
+        }
+        companyPeopleRoles.selectCompany(owner == nil ? nil
+            : companyPeopleRolesLiveCompanyID.flatMap { try? NativeID($0) })
+    }
+
+    /// The open company for People & roles: none while a leave of it is in
+    /// flight or acknowledged (the company list refresh that drops it is
+    /// asynchronous).
+    private var companyPeopleRolesLiveCompanyID: String? {
+        CompanyPeopleRolesScope.liveCompanyID(activeCompanyID: companyWorkspace.activeCompanyID,
+                                              leaving: companyWorkspace.leavePending,
+                                              departed: companyWorkspace.departedCompanies)
+    }
+
+    /// The scope for `companyID` when the store is already bound to it as the
+    /// open company, without re-binding (safe while a view draws).
+    func currentCompanyPeopleRolesScope(companyID: String) -> CompanyPeopleRolesScope? {
+        guard companyAccountID != nil, companyPeopleRolesLiveCompanyID == companyID,
+              let id = companyPeopleRoles.activeCompanyID, id.rawValue == companyID,
+              companyPeopleRoles.owner == companyAccountID else { return nil }
+        return CompanyPeopleRolesScope(accountGeneration: accountScopeGeneration, companyID: id)
+    }
+
+    /// The fence for a People & roles sheet, read or save started now for
+    /// `companyID`: nil unless it is the open company of this account scope.
+    func companyPeopleRolesScope(companyID: String) -> CompanyPeopleRolesScope? {
+        syncCompanyPeopleRoles()
+        return currentCompanyPeopleRolesScope(companyID: companyID)
+    }
+
+    /// Still the account scope and open company `scope` was taken in (and
+    /// that company is not being left).
+    func isCompanyPeopleRolesScopeCurrent(_ scope: CompanyPeopleRolesScope) -> Bool {
+        scope.isCurrent(accountGeneration: accountScopeGeneration,
+                        activeCompanyID: companyPeopleRolesLiveCompanyID,
+                        storeCompanyID: companyPeopleRoles.activeCompanyID)
     }
 
     // MARK: Company notes to self ("You")
@@ -7724,6 +7892,7 @@ final class LiveAppModel {
 
         configureCompanyWorkspaceIfNeeded()
         Task { @MainActor [weak self] in await self?.loadOwnHandle() }
+        refreshPersonalContactsQuietly()
         async let matrixRefresh: Void = refreshMatrix()
         async let domainRefresh: Void = refreshDomainReads()
         async let recoveryRefresh: Void = refreshRecoveryState()
@@ -9095,6 +9264,7 @@ final class LiveAppModel {
         let fallback = LiveAccountSummary(matrixUserID: current.runtime.ticket.session.userID,
                                           displayName: profile?.displayName, avatarURL: profile?.avatarURL)
         handleStore.bind(owner: fallback.matrixUserID)
+        refreshPersonalContactsQuietly()
         ownerTimeZone.begin(accountID: fallback.matrixUserID)
         betaFeatureState.beginAccountScope(fallback.matrixUserID)
         if let betaFeatures { betaFeatureState.record(betaFeatures) }
@@ -9220,6 +9390,10 @@ final class LiveAppModel {
         rosterAccessWithdrawn = false
         stopAgentScreen()
         handleStore.bind(owner: nil)
+        personalContacts.signOut()
+        personalContactsClient = nil
+        personalContactsStatus = .idle
+        personalContactsAvailabilityConfirmed = false
         roomTurnStops.removeAll()
         cancelAppOnboarding()
         appCatalogRetryRefreshTask?.cancel()
