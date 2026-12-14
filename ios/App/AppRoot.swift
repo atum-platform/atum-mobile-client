@@ -2450,7 +2450,11 @@ private struct TeamSpaceTabHost: View {
                     sync: { model.syncCompanyPeopleRoles() },
                     prepare: { model.companyPeopleRolesScope(companyID: $0) },
                     isCurrent: { model.isCompanyPeopleRolesScopeCurrent($0) },
-                    currentScope: { model.currentCompanyPeopleRolesScope(companyID: $0) })
+                    currentScope: { model.currentCompanyPeopleRolesScope(companyID: $0) }),
+                botProfile: CompanyBotProfileActions(
+                    store: model.companyBotProfile,
+                    sync: { model.syncCompanyBotProfile() },
+                    uploadPortrait: { await model.uploadCompanyBotPortrait($0) })
             )
         )
         .navigationDestination(for: String.self) { roomID in

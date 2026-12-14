@@ -6821,7 +6821,9 @@ final class LiveAppModel {
         // Staff" in its header and composer (desktop #114).
         var privateCos: String?
         if case .privateCos = companyWorkspace.roomClassification(roomID), let design = companyWorkspace.copy?.design {
-            privateCos = DirectMessagesCopy(design: design).privateChiefOfStaff
+            // A named company bot is called by its owner-set name (M2b).
+            privateCos = companyWorkspace.botIdentity(roomID: roomID)
+                .name(fallback: DirectMessagesCopy(design: design).privateChiefOfStaff)
         }
         let title = privateCos ?? companyWorkspace.claim(roomID: roomID).map { claim in
             companyWorkspace.copy?.channelName(claim.displayName, isDefault: claim.isDefault)
@@ -6883,6 +6885,7 @@ final class LiveAppModel {
         let sessionEpoch = liveMatrix.sessionEpoch
         let localeIdentifier = appLanguage
         let roster = companyWorkspace.mentionRoster(roomID: roomID)
+        let bot = companyWorkspace.botIdentity(roomID: roomID)
         conversationMembersTask = Task { @MainActor [weak self, weak liveMatrix, weak store] in
             guard let self, let liveMatrix, let store,
                   let members = await liveMatrix.members(roomID: roomID, enrichRoster: true) else { return }
@@ -6907,9 +6910,9 @@ final class LiveAppModel {
             // Seen faces and the mention picker also use these profiles in rooms without a Members panel.
             self.conversationMembers = ordered
             self.requestHandles(for: ordered.map(\.userID))
-            store.setMentionCandidates(MentionRules.candidates(
+            store.setMentionCandidates(bot.decorate(MentionRules.candidates(
                 members: ordered.map { (userID: $0.userID, displayName: $0.displayName) },
-                roster: roster, ownUserID: ownUserID))
+                roster: roster, ownUserID: ownUserID)))
         }
     }
 
@@ -7707,6 +7710,70 @@ final class LiveAppModel {
         }
         companyPeopleRoles.selectCompany(owner == nil ? nil
             : companyPeopleRolesLiveCompanyID.flatMap { try? NativeID($0) })
+        syncCompanyBotProfile()
+    }
+
+    // MARK: Team Space company bot profile (REQ-TEAMSPACE-SLACK-UX-NAMED-BOT-01 M2b)
+
+    /// The open company's canonical bot profile (`atum.company-bot-profile/1`):
+    /// name, `@*_bot` handle, `mxc://` portrait, and for the owner only the
+    /// definition. Bound with People & roles to (account, domain client, open
+    /// company), so an account switch, sign-out, company switch or Personal
+    /// space wipes it before anything else can read it.
+    @ObservationIgnored let companyBotProfile = CompanyBotProfileStore()
+    /// The client last handed to the bot profile store (nil after a rebind wiped it).
+    @ObservationIgnored private var companyBotProfileClient: NativeDomainClient?
+
+    /// Binds the bot profile store like `syncCompanyPeopleRoles` (and is called
+    /// from it), then reads the open company's profile once when nothing is held.
+    func syncCompanyBotProfile() {
+        let store = companyBotProfile
+        if store.externalScopeCheck == nil {
+            store.externalScopeCheck = { [weak self] owner, companyID in
+                guard let self else { return false }
+                return self.companyAccountID == owner && self.companyPeopleRolesLiveCompanyID == companyID.rawValue
+            }
+            // Every state change (wipe included) re-projects the Team Space identity.
+            store.onChange = { [weak self] _ in self?.publishCompanyBotIdentity() }
+        }
+        let owner = companyAccountID
+        if store.accountID != owner {
+            store.bind(accountID: owner)
+            companyBotProfileClient = nil
+        }
+        let client = owner == nil ? nil : domainClient
+        if companyBotProfileClient !== client {
+            companyBotProfileClient = client
+            store.setAPI(client)
+        }
+        store.selectCompany(owner == nil ? nil : companyPeopleRolesLiveCompanyID.flatMap { try? NativeID($0) })
+        publishCompanyBotIdentity()
+        if store.state == .idle, store.companyID != nil, client != nil {
+            Task { @MainActor [weak store] in await store?.refresh() }
+        }
+    }
+
+    /// Hands the store's identity for its own company to the Team Space model;
+    /// every other company reads the legacy fallback.
+    private func publishCompanyBotIdentity() {
+        let companyID = companyBotProfile.companyID?.rawValue
+        companyWorkspace.setBotIdentity(CompanyBotIdentity.resolve(companyBotProfile.profile, companyID: companyID),
+                                        companyID: companyID)
+    }
+
+    /// A preset portrait's PNG, uploaded to this account's Matrix media. Only an
+    /// `mxc://` answer is returned; the profile write never carries anything else.
+    func uploadCompanyBotPortrait(_ png: Data) async -> String? {
+        guard let matrix = liveMatrix else { return nil }
+        do {
+            try matrix.runtime.requireCurrent()
+            let uri = try await matrix.runtime.client.uploadMedia(mimeType: "image/png", data: png,
+                                                                  progressWatcher: nil)
+            guard liveMatrix === matrix, CompanyBotProfileContract.isValidMxc(uri) else { return nil }
+            return uri
+        } catch {
+            return nil
+        }
     }
 
     /// The open company for People & roles: none while a leave of it is in

@@ -136,6 +136,9 @@ struct TeamSpaceActions {
     /// Team Space People & roles in the company overview (REQ-CONTACT-MANAGEMENT-01
     /// Slice 3B). Nil keeps the existing People list.
     var peopleRoles: CompanyPeopleRolesActions?
+    /// The company bot profile in the overview's AI section (M2b). Nil keeps the
+    /// legacy Chief of Staff card.
+    var botProfile: CompanyBotProfileActions?
 }
 
 /// Workplace is a separate mode from Personal Home. It reuses the existing
@@ -364,7 +367,8 @@ struct TeamSpaceScreen: View {
                                      marketplaceAvailable: presentation.marketplaceAvailable,
                                      loadMatrixThumbnail: actions.loadMatrixThumbnail,
                                      leave: { confirmsLeave = true },
-                                     peopleRoles: actions.peopleRoles)
+                                     peopleRoles: actions.peopleRoles,
+                                     botProfile: actions.botProfile)
                     .atumDesign(visual: atum)
             }
         }

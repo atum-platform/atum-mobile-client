@@ -200,6 +200,9 @@ struct CompanyOverviewSheet: View {
     /// Team Space People & roles (REQ-CONTACT-MANAGEMENT-01 Slice 3B). Nil, or
     /// the service off or not yet answered, keeps the existing People list.
     var peopleRoles: CompanyPeopleRolesActions? = nil
+    /// The company bot profile (REQ-TEAMSPACE-SLACK-UX-NAMED-BOT-01 M2b). Nil keeps
+    /// the legacy Chief of Staff card.
+    var botProfile: CompanyBotProfileActions? = nil
 
     @State private var chosenSection: CompanySettingsSection?
     @Environment(\.dismiss) private var dismiss
@@ -300,23 +303,13 @@ struct CompanyOverviewSheet: View {
                     }
                 }
 
-                if section == .ai, let chief = workspace.directMessages.chief {
-                    Section {
-                        HStack(spacing: 12) {
-                            MatrixFace(kind: .assistant, name: team.chiefOfStaff, matrixURI: nil, size: 28,
-                                       loadMatrixThumbnail: nil)
-                            Text(verbatim: DirectMessagesCopy(design: design).chiefOfStaff(platformName: chief.platformName))
-                            Spacer()
-                            Text(verbatim: DirectMessagesCopy(design: design).line(chief.status)
-                                 ?? design.text("shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosCopy.ready"))
-                                .font(.footnote)
-                                .foregroundStyle(atum.color(.soft, scheme: scheme))
-                        }
-                        .frame(minHeight: 44)
-                        .listRowBackground(atum.color(.cell, scheme: scheme))
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("company.overview.chief")
-                    }
+                // The company bot (M2b): its owner-set name, handle and portrait for
+                // everyone, the editor for the owner only; the legacy Chief of Staff
+                // card while the profile is off, denied or unread.
+                if section == .ai {
+                    CompanyBotProfileSection(design: design, companyID: workspace.id,
+                                             chief: workspace.directMessages.chief, actions: botProfile,
+                                             loadMatrixThumbnail: loadMatrixThumbnail)
                 }
 
                 // Desktop: one line under the AI status while the Marketplace is hidden.
@@ -367,6 +360,10 @@ struct CompanyOverviewSheet: View {
             guard menu.members, let peopleRoles, let scope = peopleRoles.prepare(workspace.id),
                   peopleRoles.isCurrent(scope) else { return }
             await peopleRoles.store.refresh()
+        }
+        // The bot profile answers before AI is opened (a failed read is asked again here).
+        .task(id: "bot." + workspace.id) {
+            await botProfile?.refresh()
         }
     }
 }

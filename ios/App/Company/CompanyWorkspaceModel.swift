@@ -79,6 +79,9 @@ struct ChiefOfStaffRowPresentation: Equatable {
     let platformName: String?
     var badge: Badge = .none
     var isMuted = false
+    /// The company bot's canonical identity (M2b): its owner-set name, handle and
+    /// portrait, or the legacy label while it is unnamed or the profile is off.
+    var bot: CompanyBotIdentity = .legacyFallback
 
     /// Ready (or bound) opens; not available and paused ask again; a served pair still
     /// setting up may be tapped too (it ensures, as on the desktop).
@@ -213,6 +216,11 @@ final class CompanyWorkspaceModel {
     private(set) var privateCosPlatformName: String?
     /// Company → the person's notes room for it, from Matrix create content (`CompanyNotesSelf`).
     private(set) var notesSelfRooms = [String: String]()
+    /// REQ-TEAMSPACE-SLACK-UX-NAMED-BOT-01 M2b: the open company's bot identity from
+    /// `CompanyBotProfileStore`, set by the root. One company at a time; every other
+    /// company (and every room outside it) reads the legacy fallback.
+    private(set) var botIdentityCompanyID: String?
+    private(set) var openCompanyBotIdentity: CompanyBotIdentity = .legacyFallback
 
     /// Set by the root: the production client, the Matrix presence the
     /// convergence asks about, and the existing chat's join.
@@ -784,6 +792,8 @@ final class CompanyWorkspaceModel {
         membersLoading.removeAll()
         prefs = CompanyLocalPrefs()
         prefsRevision &+= 1
+        botIdentityCompanyID = nil
+        openCompanyBotIdentity = .legacyFallback
         actionError = nil
         actionErrorCompany = nil
         leaveTracker = CompanyLeaveTracker(pending: nil)
@@ -1485,6 +1495,29 @@ final class CompanyWorkspaceModel {
                                           conversations: conversations)
     }
 
+    /// Adopts the bot profile store's identity for `companyID` (nil: no open company).
+    func setBotIdentity(_ identity: CompanyBotIdentity, companyID: String?) {
+        let next = companyID == nil ? CompanyBotIdentity.legacyFallback : identity
+        guard botIdentityCompanyID != companyID || openCompanyBotIdentity != next else { return }
+        botIdentityCompanyID = companyID
+        openCompanyBotIdentity = next
+    }
+
+    /// The bot identity for one company: the store's only when it is that company.
+    func botIdentity(companyID: String) -> CompanyBotIdentity {
+        botIdentityCompanyID == companyID ? openCompanyBotIdentity : .legacyFallback
+    }
+
+    /// The bot identity for a Team Space room (channel, private pair or
+    /// conversation) of the open company; any other room reads the fallback.
+    func botIdentity(roomID: String) -> CompanyBotIdentity {
+        guard let companyID = botIdentityCompanyID else { return .legacyFallback }
+        let roomCompany = roomDirectory.companyID(roomID: roomID)
+            ?? privateCosBindings.views.first(where: { $0.value.binding?.roomId == roomID })?.key
+            ?? conversations.claim(roomID: roomID)?.companyID
+        return roomCompany == companyID ? openCompanyBotIdentity : .legacyFallback
+    }
+
     /// Desktop: the row shows its honest state as soon as the company asks; with no
     /// private-CoS client at all there is no row.
     func chiefOfStaffRow(companyID: String, signals: CompanyRoomSignals = [:]) -> ChiefOfStaffRowPresentation? {
@@ -1497,6 +1530,7 @@ final class CompanyWorkspaceModel {
             status: CompanyPrivateCosRowProjection.status(state: state, discovery: discovery),
             roomID: roomID, platformName: privateCosPlatformName,
             badge: input.map(Badge.mark(for:)) ?? .none, isMuted: input?.isMuted ?? false,
+            bot: botIdentity(companyID: companyID),
             isServed: state != nil)
     }
 
@@ -1676,7 +1710,8 @@ final class CompanyWorkspaceModel {
             return (company, DirectMessagesCopy(design: copy.design).you)
         }
         if let company = privateCosBindings.views.first(where: { $0.value.binding?.roomId == roomID })?.key {
-            return (company, DirectMessagesCopy(design: copy.design).chiefOfStaff(platformName: privateCosPlatformName))
+            return (company, botIdentity(companyID: company)
+                .name(fallback: DirectMessagesCopy(design: copy.design).chiefOfStaff(platformName: privateCosPlatformName)))
         }
         return nil
     }
