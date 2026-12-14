@@ -456,7 +456,8 @@ struct VoiceNoteLedgeView: View {
 
 /// A sent or received `m.audio` voice note in the timeline (desktop
 /// `rich-row.tsx` `case 'voice'`): the player in the bubble, 288 pt at most
-/// (desktop `w-72`), with the row's time in its corner.
+/// (desktop `w-72`), with the row's time in its corner. V2b: under the
+/// player, past a hairline, the note's transcript (`VoiceTranscriptPresentation`).
 struct VoiceNoteBubble: View {
     let row: ChatRow
     let media: ChatMedia
@@ -465,11 +466,21 @@ struct VoiceNoteBubble: View {
     let shape: AnyShape
     let speech: RowSpeech
     var meta: AnyView? = nil
+    /// The folded `atum.voice-transcript/1` line; nil draws the bubble as before.
+    var transcript: VoiceTranscriptPresentation.Line? = nil
+    /// The row's face gutter and flat-run layout, for the transcript's fold.
+    var gutter: CGFloat = 0
+    var flat = false
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.chatMediaAccess) private var access
     @Environment(\.chatLocalMediaFiles) private var localMediaFiles
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.chatRowInteractions) private var interactions
+    /// Bumped by the transcript's fold toggle: the session's fold book is not observed.
+    @State private var foldTick = 0
 
     var body: some View {
         if let theme {
@@ -486,6 +497,7 @@ struct VoiceNoteBubble: View {
                 // under the row's ID, so the remote copy replacing the local
                 // echo (a new `media`) picks the same player up.
                 .id(media)
+                if let transcript { transcriptSection(transcript, design: design, ink: ink) }
                 if let meta { meta }
             }
             .foregroundStyle(ink)
@@ -502,6 +514,76 @@ struct VoiceNoteBubble: View {
             }
         }
     }
+
+    // MARK: Transcript (V2b)
+
+    /// A quiet hairline, then the transcript in literal plain text (never
+    /// Markdown or HTML, `spec/voice-transcript/v1`) or the muted
+    /// "Transcript unavailable" caption. A transcript longer than
+    /// `VoiceTranscriptPresentation.foldsAfterLines` shows its first
+    /// `collapsedLines` with the chat's Show more / Show less.
+    @ViewBuilder private func transcriptSection(_ line: VoiceTranscriptPresentation.Line,
+                                                design: LiveDesign, ink: Color) -> some View {
+        let kit = design.kit
+        VStack(alignment: .leading, spacing: kit.space(.s1)) {
+            Rectangle()
+                .fill(ink.opacity(Self.hairlineOpacity))
+                .frame(height: 1 / displayScale) // design-lint: allow hairline
+                .accessibilityHidden(true)
+            switch line {
+            case let .transcript(text):
+                transcriptText(text, design: design)
+            case .unavailable:
+                Text(verbatim: VoiceTranscriptPresentation.unavailableText(locale: design.locale) { key in
+                    design.copy.contains(key) ? design.text(key) : nil
+                })
+                .font(.caption)
+                .foregroundStyle(trailing ? ink.opacity(BubbleMeta.ownOpacity) : kit.color(.ink3, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier(AccessibilityID.voiceNoteTranscript(id: row.id))
+            }
+        }
+        .padding(.horizontal, kit.space(.s1))
+        .padding(.top, kit.space(.s1))
+        .padding(.bottom, meta == nil ? kit.space(.s1) : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func transcriptText(_ text: String, design: LiveDesign) -> some View {
+        let _ = foldTick
+        let foldID = VoiceTranscriptPresentation.foldID(rowID: row.id)
+        let folds = MessageFoldMeasure.transcriptFolds(text, width: transcriptWidth(design), size: dynamicTypeSize)
+        let folded = MessageFoldStore.session.isFolded(foldID, isLong: folds, isGrowing: false)
+        Text(verbatim: text)
+            .font(.subheadline)
+            .lineLimit(folded ? VoiceTranscriptPresentation.collapsedLines : nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // VoiceOver reads the whole transcript, folded or not.
+            .accessibilityLabel(Text(verbatim: text))
+            .accessibilityIdentifier(AccessibilityID.voiceNoteTranscript(id: row.id))
+        if folds {
+            MessageFoldToggle(rowID: foldID, folded: folded) {
+                // Show more: the transcript takes its hold before the row grows.
+                if folded { interactions.opening(row.id) }
+                MessageFoldStore.session.toggle(foldID, wasFolded: folded)
+                foldTick &+= 1
+                if !folded { interactions.folded(row.id) }
+            }
+        }
+    }
+
+    /// The transcript's wrap width: the bubble (288 pt at most, narrower in
+    /// a small window's group) less its padding and the section's inset.
+    private func transcriptWidth(_ design: LiveDesign) -> CGFloat {
+        let bubble = min(Self.width, MessageFoldMeasure.columnWidth(gutter: gutter, flat: flat))
+        return max(60, bubble - 2 * design.kit.space(.s2) - 2 * design.kit.space(.s1))
+    }
+
+    /// The divider's ink: the bubble's own text, faint, so it reads on the
+    /// own (ink) fill and on `surface` alike in light and dark.
+    private static let hairlineOpacity = 0.18
 
     private static func loader(media: ChatMedia, local: URL?,
                                access: ChatMediaAccess) -> @MainActor () async throws -> VoiceNotePlayable {

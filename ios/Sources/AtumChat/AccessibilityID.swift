@@ -56,6 +56,8 @@ public enum AccessibilityID {
     public static let voiceNoteConsentNotNow = "voiceNote.consent.notNow"
     /// A voice note's play button in the timeline.
     public static func voiceNoteBubble(id: String) -> String { "voiceNote.bubble." + id }
+    /// A voice note's inline transcript (or its unavailable caption), V2b.
+    public static func voiceNoteTranscript(id: String) -> String { "voiceNote.transcript." + id }
     public static func row(id: String) -> String { "row." + id }
 
     public static func noticeAction(id: String) -> String { "notice.action." + id }
