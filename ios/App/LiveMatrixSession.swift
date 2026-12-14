@@ -3720,3 +3720,49 @@ private final class LiveMatrixNoRedirect: NSObject, URLSessionTaskDelegate {
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async
         -> URLRequest? { nil }
 }
+
+// MARK: - Bot-room exit evidence (Plug-and-Play A5 `I-a5`)
+
+/// `exit(roomID:forget:)` is the one leave/forget the Delete chat / Leave
+/// group path may call, and only through `MobileRoomExitCoordinator`.
+extension LiveMatrixSession: MobileRoomExitSession {}
+
+extension LiveMatrixSession {
+    /// The room's own `io.atum.app_bot.dm` marker: the SDK's cached state
+    /// first, then one homeserver state read. Only a 404 proves absence; any
+    /// marker content, a failed read or another status never does.
+    func appBotMarkerState(roomID: String) async -> MobileBotRoomExitPolicy.MarkerState {
+        if let room = try? room(id: roomID),
+           let events = try? await room.stateEvents(
+               eventType: stateEventTypeFromString(s: MobileAppBotRoomPolicy.markerEventType)),
+           events.contains(where: { $0.stateKey.isEmpty }) {
+            return .present
+        }
+        do {
+            let path = try captureRoomPath(roomID) + "/state/" + MobileAppBotRoomPolicy.markerEventType
+            let (_, status) = try await authenticatedHomeserverRequest(path: path, timeout: 5)
+            switch status {
+            case 200: return .present
+            case 404: return .absent
+            default: return .loading
+            }
+        } catch {
+            return .loading
+        }
+    }
+
+    /// The room's members besides this account, read from the homeserver
+    /// (joined and invited). Nil when the read fails.
+    func loadedOtherMembers(roomID: String) async -> [String]? {
+        do {
+            try runtime.requireCurrent()
+            let room = try room(id: roomID)
+            let own = room.ownUserId()
+            let members = try await Self.cachedMembers(from: room, synchronize: true, includeInvited: true)
+            try runtime.requireCurrent()
+            return members.map(\.userID).filter { $0 != own }
+        } catch {
+            return nil
+        }
+    }
+}

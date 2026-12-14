@@ -1,4 +1,5 @@
 import AtumChat
+import AtumDesign
 import Foundation
 
 struct AppBotNoticeDisplay: Equatable, Sendable {
@@ -102,10 +103,11 @@ enum AppBotNoticeProjection {
 }
 
 extension AppBotMessage.Code {
-    var copyKey: ChatCopyKey {
+    /// The exported copy for a notice the copy lock did not change; nil for
+    /// the lock's codes, which read `AppBotNoticeCopy` instead.
+    var copyKey: ChatCopyKey? {
         switch self {
         case .needsSetup: .appBotNoticeNeedsSetup
-        case .needsIntake: .appBotNoticeNeedsIntake
         case .allowanceExhausted: .appBotNoticeAllowanceExhausted
         case .unverifiedSender: .appBotNoticeUnverifiedSender
         case .linkPending: .appBotNoticeLinkPending
@@ -119,17 +121,32 @@ extension AppBotMessage.Code {
         case .unsupportedContent: .appBotNoticeUnsupported
         case .messageTooLong: .appBotNoticeTooLong
         case .cannotRead: .appBotNoticeCannotRead
-        case .andyGroupDeclined: .appBotNoticeAndyGroupDeclined
         case .joined: .appBotNoticeJoined
-        case .nowGroup: .appBotNoticeNowGroup
-        case .andyLeaving: .appBotNoticeAndyLeaving
+        case .needsIntake, .andyGroupDeclined, .nowGroup, .andyLeaving,
+             .groupsUnavailable, .directOnlyLeaving: nil
         }
     }
 
-    var usesAppArgument: Bool {
-        switch self {
-        case .rateLimited, .andyGroupDeclined, .nowGroup, .andyLeaving: false
-        default: true
+    /// Every notice but `rate_limited` names the app (copy lock §3.4).
+    var usesAppArgument: Bool { self != .rateLimited }
+}
+
+/// A notice's line: the lock's codes from `AppBotNoticePendingCopy` (the
+/// export once it carries the lock), every other code from its export key.
+/// The app's display name is always a parameter; no app is named in Swift.
+@MainActor
+enum AppBotNoticeCopy {
+    static func text(_ design: LiveDesign, code: AppBotMessage.Code, appName: String) -> String {
+        if let pending = AppBotNoticePendingCopy.Key(code) {
+            // PENDING-COPY: src.matrix.mobile-copy.mobileChatCopy.appBot.notice.{now_group,needs_intake,
+            // groups_unavailable,direct_only_leaving,andy_group_declined,andy_leaving}
+            if AppBotNoticePendingCopy.exportIsCurrent(pending, contains: design.copy.contains,
+                                                       parameterKinds: design.copy.parameterKinds) {
+                return design.text(pending.exportKey, arguments: [.text(appName)])
+            }
+            return AppBotNoticePendingCopy.text(pending, locale: design.locale, app: appName)
         }
+        guard let key = code.copyKey else { return appName }
+        return ChatCopy.text(design, key, code.usesAppArgument ? [.text(appName)] : [])
     }
 }

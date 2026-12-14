@@ -96,9 +96,7 @@ struct NoticeRow: View {
         if display.message.code == .needsSetup, let onboarding = display.app.onboardingCopy {
             return onboarding.consent
         }
-        let arguments: [AtumCopy.Argument] = display.message.code.usesAppArgument
-            ? [.text(display.app.name)] : []
-        return ChatCopy.text(theme.design, display.message.code.copyKey, arguments)
+        return AppBotNoticeCopy.text(theme.design, code: display.message.code, appName: display.app.name)
     }
 
     private func actionLabel(_ action: AppBotMessage.Action,

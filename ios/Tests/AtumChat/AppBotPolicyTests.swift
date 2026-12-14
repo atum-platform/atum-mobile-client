@@ -41,10 +41,20 @@ final class AppBotPolicyTests: XCTestCase {
     }
 
     func testParsesEveryDesktopNoticeCodeAndNullAction() {
-        XCTAssertEqual(AppBotMessage.Code.allCases.count, 19)
+        XCTAssertEqual(AppBotMessage.Code.allCases.count, 21)
+        XCTAssertEqual(AppBotMessage.Code(rawValue: "groups_unavailable"), .groupsUnavailable)
+        XCTAssertEqual(AppBotMessage.Code(rawValue: "direct_only_leaving"), .directOnlyLeaving)
         for code in AppBotMessage.Code.allCases {
             XCTAssertEqual(parse(metadata(code: code.rawValue)), AppBotMessage(code: code, action: nil), code.rawValue)
         }
+    }
+
+    /// Plug-and-Play A5 `I-a7`: a code the reader does not know is not a bot
+    /// notice; the row keeps its ordinary text body.
+    func testUnknownNoticeCodeRendersAsOrdinaryText() {
+        XCTAssertNil(AppBotMessage.Code(rawValue: "brand_new_code"))
+        XCTAssertNil(parse(metadata(code: "brand_new_code")))
+        XCTAssertNil(AppBotNoticePendingCopy.Key(rawValue: "brand_new_code"))
     }
 
     func testParsesEachAllowlistedActionOnlyAtItsExactShape() {

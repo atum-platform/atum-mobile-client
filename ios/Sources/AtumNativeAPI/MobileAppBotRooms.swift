@@ -5,8 +5,11 @@ import Foundation
 /// create a fresh, empty room on the next open (0.19.3 diagnosis §2.1). The
 /// phone's "Delete chat" therefore only hides the room on this phone.
 public enum MobileAppBotRoomPolicy {
-    /// Official bot localparts, used when the server app catalog has not loaded.
-    /// The catalog's bot user IDs remain the primary source.
+    /// Official bot localparts: the permanent cold-start bootstrap (Plug-and-Play
+    /// A5 `I-a5`). It is never dropped when a catalog loads, because a catalog
+    /// may omit a bot, and it is frozen at these two values by a test. The
+    /// catalog's bot user IDs remain the primary source; for exits this set
+    /// only protects (`MobileBotRoomExitPolicy`).
     public static let officialBotLocalparts: Set<String> = ["app-moon", "app-andy"]
 
     public static func isAppBotUser(_ userID: String, catalogBotUserIDs: Set<String>) -> Bool {
@@ -76,6 +79,20 @@ public enum MobileAppBotRoomPolicy {
               pointer.v == 1,
               pointer.bot_user_id == botUserID,
               pointer.room_id.hasPrefix("!") else { return nil }
+        return pointer.room_id
+    }
+
+    /// The room any version-1 pointer names, whichever bot it is for. Used only
+    /// to protect a room from a destructive exit (`MobileBotRoomExitPolicy`),
+    /// never to open, route or create one.
+    public static func pointerNamedRoomID(contentJSON: String?) -> String? {
+        struct Pointer: Decodable {
+            let v: Int
+            let room_id: String
+        }
+        guard let data = contentJSON?.data(using: .utf8),
+              let pointer = try? JSONDecoder().decode(Pointer.self, from: data),
+              pointer.v == 1, pointer.room_id.hasPrefix("!") else { return nil }
         return pointer.room_id
     }
 

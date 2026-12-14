@@ -65,9 +65,14 @@ struct AppOnboardingCopy: Equatable, Sendable {
         return nil
     }
 
-    /// Only Moon's intake has labels in the export; any other app's fields use
-    /// the labels the provider sends, or a readable form of the field name.
-    private static func hasBirthIntakeCopy(_ slug: String) -> Bool { slug == "moon" }
+    /// Only a `LegacyContainedOnboarding` entry with birth intake copy (Moon)
+    /// has intake labels in the export, keyed by that frozen table and never
+    /// by the intake's field names (this copy is built before any intake
+    /// result exists). Any other app's fields use the labels the provider
+    /// declares at display time, or a readable form of the field name.
+    private static func hasBirthIntakeCopy(_ slug: String) -> Bool {
+        LegacyContainedOnboarding.hasBirthIntakeCopy(slug)
+    }
 
     /// The phone accepts this bundle only when the producer supplied every
     /// required key in every shipped locale. No inline translation fallback is

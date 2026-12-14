@@ -696,6 +696,18 @@ final class MatrixLiveRuntime {
         }
     }
 
+    /// The room an app's pointer names, whichever bot it is for, for exit
+    /// protection only (`MobileBotRoomExitPolicy`). Throws when the read
+    /// fails, so a failure is never taken for "no pointer".
+    func appBotPointerNamedRoomID(appID: String) async throws -> String? {
+        try requireCurrent()
+        let content = try await client.accountData(
+            eventType: MobileAppBotRoomPolicy.pointerEventType(appID: appID)
+        )
+        try requireCurrent()
+        return MobileAppBotRoomPolicy.pointerNamedRoomID(contentJSON: content)
+    }
+
     /// The person's explicit global app-shortcut preference from the same
     /// synchronized SDK account-data store the desktop writes. This is a
     /// cache read, not a network request: nil content means "no event" only
