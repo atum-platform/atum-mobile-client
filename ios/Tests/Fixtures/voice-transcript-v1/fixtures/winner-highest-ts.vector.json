@@ -1,0 +1,48 @@
+{
+  "description": "Retry emits a fresh m.reference event; highest origin_server_ts wins regardless of input order.",
+  "target_event_id": "$audio_voice_001",
+  "candidates": [
+    {
+      "type": "m.room.message",
+      "event_id": "$transcript_retry_ready",
+      "origin_server_ts": 1797228020000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "Voice transcript: Confirmed for Tuesday.",
+        "m.relates_to": {
+          "rel_type": "m.reference",
+          "event_id": "$audio_voice_001"
+        },
+        "io.atum.voice_transcript": {
+          "v": 1,
+          "status": "ready",
+          "text": "Confirmed for Tuesday."
+        }
+      }
+    },
+    {
+      "type": "m.room.message",
+      "event_id": "$transcript_initial_failed",
+      "origin_server_ts": 1797228010000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "Voice transcript unavailable.",
+        "m.relates_to": {
+          "rel_type": "m.reference",
+          "event_id": "$audio_voice_001"
+        },
+        "io.atum.voice_transcript": {
+          "v": 1,
+          "status": "failed"
+        }
+      }
+    }
+  ],
+  "expected_winner_event_id": "$transcript_retry_ready",
+  "expected_winner_status": "ready",
+  "expected_winner_text": "Confirmed for Tuesday.",
+  "expected_suppressed_event_ids": [
+    "$transcript_retry_ready",
+    "$transcript_initial_failed"
+  ]
+}
