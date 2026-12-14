@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://atumplatform.com/spec/drive-write/v1/schemas.json",
+  "TemplateConstants": {
+    "document": {
+      "extension": "md",
+      "version": "md-empty/1",
+      "byteLength": 1,
+      "hex": "0a",
+      "sha1": "adc83b19e793491b1c6ea0fd8b46cd9f32e592fc",
+      "checksum": "sha1 adc83b19e793491b1c6ea0fd8b46cd9f32e592fc"
+    },
+    "spreadsheet": {
+      "extension": "csv",
+      "version": "csv-empty/1",
+      "byteLength": 2,
+      "hex": "0d0a",
+      "sha1": "ba8ab5a0280b953aa97435ff8946cbcbb2755a27",
+      "checksum": "sha1 ba8ab5a0280b953aa97435ff8946cbcbb2755a27"
+    }
+  },
+  "CapabilityResponseSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "schemaVersion",
+      "contract",
+      "profiles",
+      "rollout",
+      "space",
+      "grants",
+      "templates",
+      "limits",
+      "quota",
+      "teamSpace"
+    ],
+    "properties": {
+      "schemaVersion": { "const": 1 },
+      "contract": { "const": "atum.drive-write/1" },
+      "profiles": {
+        "type": "array",
+        "items": { "const": "atum.mobile-drive/2" },
+        "minItems": 1,
+        "maxItems": 1,
+        "uniqueItems": true
+      },
+      "rollout": { "enum": ["on", "off"] },
+      "space": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "eligible", "id", "rootId"],
+        "properties": {
+          "kind": { "const": "personal" },
+          "eligible": { "type": "boolean" },
+          "id": { "type": "string", "minLength": 3, "maxLength": 512 },
+          "rootId": { "type": "string", "minLength": 5, "maxLength": 1024 }
+        }
+      },
+      "grants": {
+        "type": "array",
+        "uniqueItems": true,
+        "maxItems": 4,
+        "items": { "enum": ["upload", "document", "spreadsheet", "folder"] }
+      },
+      "templates": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document", "spreadsheet"],
+        "properties": {
+          "document": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["extension", "version"],
+            "properties": {
+              "extension": { "const": "md" },
+              "version": { "const": "md-empty/1" }
+            }
+          },
+          "spreadsheet": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["extension", "version"],
+            "properties": {
+              "extension": { "const": "csv" },
+              "version": { "const": "csv-empty/1" }
+            }
+          }
+        }
+      },
+      "limits": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["maxUploadBytes", "maxChunkBytes", "maxNameBytes", "maxLiveOperations"],
+        "properties": {
+          "maxUploadBytes": { "type": "integer", "minimum": 1, "maximum": 1099511627776 },
+          "maxChunkBytes": { "const": 16777216 },
+          "maxNameBytes": { "const": 255 },
+          "maxLiveOperations": { "const": 64 }
+        }
+      },
+      "quota": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state", "remainingBytes"],
+        "properties": {
+          "state": { "enum": ["finite", "unlimited", "unknown"] },
+          "remainingBytes": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "null" }
+            ]
+          }
+        }
+      },
+      "teamSpace": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["grants"],
+        "properties": {
+          "grants": { "type": "array", "maxItems": 0 }
+        }
+      }
+    }
+  },
+  "OperationRequestSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "parentId", "name", "byteLength", "mediaType", "onConflict", "checksum"],
+        "properties": {
+          "kind": { "const": "upload" },
+          "parentId": { "type": "string", "minLength": 5, "maxLength": 1024 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "byteLength": { "type": "integer", "minimum": 1, "maximum": 1073741824 },
+          "mediaType": { "type": "string", "minLength": 3, "maxLength": 128 },
+          "onConflict": { "const": "keep_both" },
+          "checksum": { "type": "string", "pattern": "^sha1 [0-9a-f]{40}$" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "parentId", "name", "onConflict"],
+        "properties": {
+          "kind": { "enum": ["document", "spreadsheet", "folder"] },
+          "parentId": { "type": "string", "minLength": 5, "maxLength": 1024 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "onConflict": { "const": "fail" }
+        }
+      }
+    ]
+  },
+  "OperationResponseSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "schemaVersion",
+      "operationKey",
+      "kind",
+      "version",
+      "state",
+      "phase",
+      "sealed",
+      "transfer",
+      "receipt",
+      "current",
+      "reason",
+      "retryAfterSeconds",
+      "resume"
+    ],
+    "properties": {
+      "schemaVersion": { "const": 1 },
+      "operationKey": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+      "kind": { "enum": ["upload", "document", "spreadsheet", "folder"] },
+      "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "state": { "enum": ["pending", "committed", "conflict", "failed", "unknown"] },
+      "phase": {
+        "enum": [
+          "opened",
+          "reserved",
+          "dispatched",
+          "uploading",
+          "finalizing",
+          "cancelling",
+          "committed",
+          "conflict",
+          "failed",
+          "unknown"
+        ]
+      },
+      "sealed": { "type": "boolean" },
+      "transfer": {
+        "anyOf": [
+          { "type": "null" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["offset", "length", "expiresAt"],
+            "properties": {
+              "offset": { "type": "integer", "minimum": 0, "maximum": 1073741824 },
+              "length": { "type": "integer", "minimum": 1, "maximum": 1073741824 },
+              "expiresAt": { "type": "string" }
+            }
+          }
+        ]
+      },
+      "receipt": {
+        "anyOf": [
+          { "type": "null" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "parentIdAtCreation", "size", "checksum", "publishedAt"],
+            "properties": {
+              "id": { "type": "string", "minLength": 5, "maxLength": 1024 },
+              "parentIdAtCreation": { "type": "string", "minLength": 5, "maxLength": 1024 },
+              "size": { "type": "integer", "minimum": 1, "maximum": 1073741824 },
+              "checksum": { "type": "string", "pattern": "^sha1 [0-9a-f]{40}$" },
+              "publishedAt": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "parentIdAtCreation", "createdAt"],
+            "properties": {
+              "id": { "type": "string", "minLength": 5, "maxLength": 1024 },
+              "parentIdAtCreation": { "type": "string", "minLength": 5, "maxLength": 1024 },
+              "createdAt": { "type": "string" }
+            }
+          }
+        ]
+      },
+      "current": {
+        "anyOf": [
+          { "type": "null" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["present", "inTrash", "name", "parentId", "etag", "size", "sameContentAsReceipt"],
+            "properties": {
+              "present": { "type": "boolean" },
+              "inTrash": { "type": "boolean" },
+              "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+              "parentId": { "type": "string", "minLength": 5, "maxLength": 1024 },
+              "etag": { "type": "string", "minLength": 1, "maxLength": 1024 },
+              "size": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "sameContentAsReceipt": { "anyOf": [{ "type": "boolean" }, { "type": "null" }] }
+            }
+          }
+        ]
+      },
+      "reason": { "anyOf": [{ "type": "null" }, { "type": "string", "minLength": 1, "maxLength": 64 }] },
+      "retryAfterSeconds": {
+        "anyOf": [
+          { "type": "null" },
+          { "type": "integer", "minimum": 1, "maximum": 3600 }
+        ]
+      },
+      "resume": { "anyOf": [{ "type": "null" }, { "const": "repost" }] }
+    }
+  },
+  "RefusalResponseSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schemaVersion", "error", "reason"],
+    "properties": {
+      "schemaVersion": { "const": 1 },
+      "error": { "type": "string", "pattern": "^drive_write_[45][0-9]{2}$" },
+      "reason": {
+        "enum": [
+          "invalid_request",
+          "invalid_name",
+          "invalid_chunk",
+          "invalid_operation_key",
+          "length_required",
+          "not_owner",
+          "write_denied",
+          "grant_disabled",
+          "rollout_withdrawn",
+          "route_not_allowed",
+          "operation_not_found",
+          "stale_parent",
+          "operation_key_reused",
+          "name_taken",
+          "too_large",
+          "too_many_operations",
+          "too_many_uploads",
+          "quota_exceeded",
+          "checksum_mismatch",
+          "provider_unqualified",
+          "provider_unavailable",
+          "drive_write_starting"
+        ]
+      }
+    }
+  }
+}

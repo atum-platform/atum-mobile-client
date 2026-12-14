@@ -1,0 +1,8 @@
+{
+  "source": "atum-platform/spec/drive-write/v1",
+  "sourceRevision": "5e9df6f0208b93066d03c65abbb80ff7a0dec8fc",
+  "contract": "atum.drive-write/1",
+  "digest": "177b45eae86ad7e2e2d85901d14635d111028d763adcd86b1638900caad063a2",
+  "sha256": "177b45eae86ad7e2e2d85901d14635d111028d763adcd86b1638900caad063a2",
+  "publicationStatus": "sanitised public pack; historical acceptance not applicable"
+}

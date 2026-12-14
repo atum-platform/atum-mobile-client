@@ -50,6 +50,8 @@ let package = Package(
                                 .copy("Fixtures/company-workspace-v1.2"),
                                 .copy("Fixtures/company-workspace-v1.3-capabilities"),
                                 .copy("Fixtures/mobile-drive-v1"),
+                                .copy("Fixtures/mobile-drive-v2"),
+                                .copy("Fixtures/drive-write-v1"),
                                 .copy("Fixtures/opencloud-drive-graph"),
                                 .copy("Fixtures/store-v1.1"), .copy("Fixtures/plan-readiness"),
                                 .copy("Fixtures/look-pack-v1"), .copy("Fixtures/look-pack-v1.3"),

@@ -7782,6 +7782,10 @@ final class LiveAppModel {
             self.retiredCaptureRoomCache.clearRetryCooldowns()
             self.reconcileRetiredCaptureRooms(rooms: matrix.rooms, matrix: matrix)
             self.conversation?.resumeAfterReconnect()
+            // RD-9: the network is back; Drive uploads paused offline resume
+            // once Drive confirms the connection for this same account.
+            let drive = self.drive
+            Task { @MainActor in await drive.networkRecovered() }
             let startingEpoch = matrix.sessionEpoch
             let startingUserID = self.context?.runtime.ticket.session.userID
             let openRoomID = self.conversation?.roomID
@@ -7807,6 +7811,10 @@ final class LiveAppModel {
         }
         matrix.onForegroundReturn = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
+            // RD-9: Drive uploads paused offline resume once Drive confirms
+            // the connection for this same account.
+            let drive = self.drive
+            Task { @MainActor in await drive.networkRecovered() }
             // REL-B2: another device may have answered meanwhile.
             Task { @MainActor [weak self] in
                 await self?.refreshDomainOnForeground()
@@ -8441,6 +8449,23 @@ final class LiveAppModel {
         if pending != true {
             try current.domainStore.quarantineActiveGeneration(revocations: oidcRevocations)
         }
+    }
+
+    /// Drive's "Sign in again" (Drive's state line and a failed upload row):
+    /// Drive's bearer is the account/domain grant, so when that grant is
+    /// what needs signing in again it is repaired here first. Returns `true`
+    /// only when OIDC domain reauthentication actually succeeded and issued a
+    /// fresh domain client for this same installation; otherwise the Drive
+    /// model does not requeue `.failed(.unauthenticated)` rows.
+    func renewDriveAccountGrant() async -> Bool {
+        guard domainRecoveryState == .reauthenticationRequired,
+              let beforeInstallation = context?.installation else { return false }
+        let beforeClient = domainClient
+        await reauthenticateDomain()
+        return context?.installation == beforeInstallation
+            && domainRecoveryState == .available
+            && domainClient != nil
+            && domainClient !== beforeClient
     }
 
     /// Repairs only the independent account/domain grant while the Matrix
@@ -9267,6 +9292,9 @@ final class LiveAppModel {
             storeCommerce.reset()
             domainClient = nil
             domainRecoveryState = state
+            if state == .reauthenticationRequired {
+                drive.requireReauthentication()
+            }
             if combined {
                 // A resource refusal can be retried with a successor. A
                 // refused MAS refresh leaves a definitive spending journal.
@@ -9458,6 +9486,7 @@ final class LiveAppModel {
         }
         drive.configure(
             accountID: current.runtime.ticket.session.userID,
+            installationGeneration: current.installation.generation,
             resume: { [weak self] in
                 guard let self else { throw DriveFailure.offline }
                 return try await self.driveAccess()
@@ -9550,7 +9579,10 @@ final class LiveAppModel {
             }
         }
         guard let domainClient else {
-            return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
+            let state: LiveDriveAccessState = domainRecoveryState == .reauthenticationRequired
+                ? .reauthenticationRequired
+                : .serviceUnavailable
+            return LiveDriveAccess(cache: session.cache, state: state)
         }
         if session.domainClient !== domainClient {
             session.client = nil
@@ -9588,18 +9620,30 @@ final class LiveAppModel {
             case .cancelled:
                 return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
             case .authenticationRefused:
-                return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
+                return LiveDriveAccess(
+                    cache: session.cache,
+                    state: domainRecoveryState == .reauthenticationRequired ? .reauthenticationRequired : .serviceUnavailable
+                )
             case let .http(http) where http.response.error == .unauthenticated:
-                return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
+                return LiveDriveAccess(
+                    cache: session.cache,
+                    state: domainRecoveryState == .reauthenticationRequired ? .reauthenticationRequired : .serviceUnavailable
+                )
             case let .http(http) where http.response.error == .denied:
                 return LiveDriveAccess(cache: session.cache, state: .denied)
             case let .http(http) where http.response.error == .rateLimited:
                 return LiveDriveAccess(cache: session.cache, state: .rateLimited)
             default:
-                return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
+                return LiveDriveAccess(
+                    cache: session.cache,
+                    state: domainRecoveryState == .reauthenticationRequired ? .reauthenticationRequired : .serviceUnavailable
+                )
             }
         } catch {
-            return LiveDriveAccess(cache: session.cache, state: .serviceUnavailable)
+            return LiveDriveAccess(
+                cache: session.cache,
+                state: domainRecoveryState == .reauthenticationRequired ? .reauthenticationRequired : .serviceUnavailable
+            )
         }
         guard driveSession === session,
               context?.installation == current.installation else {

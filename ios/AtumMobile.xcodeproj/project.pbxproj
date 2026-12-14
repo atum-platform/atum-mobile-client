@@ -183,6 +183,7 @@
 		512004AF2A207F6AD879422F /* ChatMediaComposerState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DAFA4735DF8852374AC6028 /* ChatMediaComposerState.swift */; };
 		51A492B2821D3D04BC48A87E /* WidgetEntries.swift in Sources */ = {isa = PBXBuildFile; fileRef = 763614B88CDAFF51C3D303C8 /* WidgetEntries.swift */; };
 		529AD914F586E18CEE466C9F /* AtumNativeAPI in Frameworks */ = {isa = PBXBuildFile; productRef = 9E0223F537C0CABA86197033 /* AtumNativeAPI */; };
+		531535A77D93C2C7E9FAA4DA /* DriveUploadQueueViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51346614DB80F129A1E1C536 /* DriveUploadQueueViews.swift */; };
 		5368026CA959E65E2AD1F1D5 /* CompanyCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2272F6429351CE1353BD78BA /* CompanyCopy.swift */; };
 		539C6229A0FD734258D70CD0 /* LiveProductModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78BFF456AD62464B3740F033 /* LiveProductModels.swift */; };
 		539F8030D829E6DCE07444C2 /* AtumChat in Frameworks */ = {isa = PBXBuildFile; productRef = A11FAD21BC34B24D23C4521F /* AtumChat */; };
@@ -299,6 +300,7 @@
 		82E415FD278E1C4315D44042 /* AccountAssistantRoster.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8632B2690FF34312634CFB22 /* AccountAssistantRoster.swift */; };
 		82F3441E3672D3338BABFD7B /* GroupTranscriptSDKTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6329E7B6C8D5EAB1A42E6C22 /* GroupTranscriptSDKTests.swift */; };
 		831358EA53B4524A8E47C07A /* ShareComposerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 634B1A21F342946105A99E10 /* ShareComposerModel.swift */; };
+		83D5FB87B8C97BF664305F96 /* DriveCreateSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54EE0C4157E5810D154B0747 /* DriveCreateSheet.swift */; };
 		8520208DF3525F63F028D5D7 /* ConversationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCB354FD4C25FE14B813C060 /* ConversationStore.swift */; };
 		8546C3C053A020291DCC0DEE /* HomeChatsWave3UITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBE9629462CF52B1DD824493 /* HomeChatsWave3UITests.swift */; };
 		8583A5B6E96D824C3CB66536 /* OutgoingShareSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BAF969F9D680A1D3226DEA9 /* OutgoingShareSuggestions.swift */; };
@@ -388,6 +390,7 @@
 		A92443644D4CB8985DCAAE96 /* RoomThreadsReads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DFC8CEF2EC5215382757DF5 /* RoomThreadsReads.swift */; };
 		A9349096C3467818875735DE /* ChatThreadChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51C2D9FC5D01277C21A2F680 /* ChatThreadChrome.swift */; };
 		A9408AD08F2984260BB299AC /* AtumTelemetry in Frameworks */ = {isa = PBXBuildFile; productRef = 7E13F0469082FE7028306F2C /* AtumTelemetry */; };
+		A97B35A265D016D6D749EBA7 /* DriveDocumentScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE5A163E1980951995B154BE /* DriveDocumentScanner.swift */; };
 		A9A2CE5AACC62AE441228074 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 532A5C0C8E12AE2379A7A5EA /* PrivacyInfo.xcprivacy */; };
 		AA01FB53E5597057CA3B0B67 /* AtumChat in Frameworks */ = {isa = PBXBuildFile; productRef = D4C780167971902080833E2F /* AtumChat */; };
 		AB04F912D2B46AC1968F4354 /* ConcurrencyExtras-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2EFA8574785BD123D4370DE8 /* ConcurrencyExtras-LICENSE.txt */; };
@@ -777,6 +780,8 @@
 		434D4AEA1F0B23ECF0B0C391 /* SwiftUIMath-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "SwiftUIMath-LICENSE.txt"; sourceTree = "<group>"; };
 		4415778D09370120022A7AEE /* StoreScriptedCommerce.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreScriptedCommerce.swift; sourceTree = "<group>"; };
 		445FBDF559131D1A2D1175FB /* ProtonAmountFormatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtonAmountFormatTests.swift; sourceTree = "<group>"; };
+		51346614DB80F129A1E1C536 /* DriveUploadQueueViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveUploadQueueViews.swift; sourceTree = "<group>"; };
+		54EE0C4157E5810D154B0747 /* DriveCreateSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveCreateSheet.swift; sourceTree = "<group>"; };
 		44C7ACCD9351E458DD81DBA2 /* AccountModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountModels.swift; sourceTree = "<group>"; };
 		457053C999D102B9988AEE06 /* PhoneApprovalLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneApprovalLive.swift; sourceTree = "<group>"; };
 		46165E50007C416E7E30E68A /* DeliveryLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeliveryLine.swift; sourceTree = "<group>"; };
@@ -1017,6 +1022,7 @@
 		BD76CF392ED3276C83E51583 /* ProtonAmountFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtonAmountFormat.swift; sourceTree = "<group>"; };
 		BDC4718E463BCD1234DA42AD /* KitBoardCaptureUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KitBoardCaptureUITests.swift; sourceTree = "<group>"; };
 		BDF280A03FF5F979336BAACB /* PhosphorSymbols.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhosphorSymbols.swift; sourceTree = "<group>"; };
+		BE5A163E1980951995B154BE /* DriveDocumentScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveDocumentScanner.swift; sourceTree = "<group>"; };
 		BE6DE12E46BAAAB930B372D2 /* ProviderMarks-SimpleIcons-CC0-1.0.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "ProviderMarks-SimpleIcons-CC0-1.0.txt"; sourceTree = "<group>"; };
 		BE819985B47DAAA1BD112438 /* AtumShareTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = AtumShareTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BF4FAC48D700C20DC183A8CD /* TypingRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypingRow.swift; sourceTree = "<group>"; };
@@ -2085,9 +2091,12 @@
 			isa = PBXGroup;
 			children = (
 				95162DC94949B7CE696D6BBD /* DriveCopy.swift */,
+				54EE0C4157E5810D154B0747 /* DriveCreateSheet.swift */,
+				BE5A163E1980951995B154BE /* DriveDocumentScanner.swift */,
 				B4070095863D7FD848599B46 /* DriveGalleryView.swift */,
 				D8AB92B8651062DA90212CDA /* DrivePendingCopy.swift */,
 				A097B829D58A185C0CB1C433 /* DriveScreen.swift */,
+				51346614DB80F129A1E1C536 /* DriveUploadQueueViews.swift */,
 			);
 			path = Drive;
 			sourceTree = "<group>";
@@ -3007,9 +3016,12 @@
 				75FC7DEC755FE6F8A2521357 /* DeviceVerificationPresenter.swift in Sources */,
 				DB34700CC01083C679DFB45E /* DeviceVerificationView.swift in Sources */,
 				47722B0DEC69D7BC9E36A537 /* DriveCopy.swift in Sources */,
+				83D5FB87B8C97BF664305F96 /* DriveCreateSheet.swift in Sources */,
+				A97B35A265D016D6D749EBA7 /* DriveDocumentScanner.swift in Sources */,
 				477B89EC4662BF835C056FA6 /* DriveGalleryView.swift in Sources */,
 				4C179CF4C3F8F81150843BAD /* DrivePendingCopy.swift in Sources */,
 				985969D82369B6DC93E57E0E /* DriveScreen.swift in Sources */,
+				531535A77D93C2C7E9FAA4DA /* DriveUploadQueueViews.swift in Sources */,
 				EC1636658B45F336E1D85CDE /* EmptyChatGreeting.swift in Sources */,
 				FC219E4BB30D60BB21ED7F2D /* FailedSendSheet.swift in Sources */,
 				93F9E550C1EF155FED22E640 /* FirstRunCards.swift in Sources */,

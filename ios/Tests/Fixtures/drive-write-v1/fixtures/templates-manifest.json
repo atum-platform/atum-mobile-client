@@ -1,0 +1,16 @@
+{
+  "document": {
+    "extension": "md",
+    "version": "md-empty/1",
+    "byteLength": 1,
+    "hex": "0a",
+    "checksum": "sha1 adc83b19e793491b1c6ea0fd8b46cd9f32e592fc"
+  },
+  "spreadsheet": {
+    "extension": "csv",
+    "version": "csv-empty/1",
+    "byteLength": 2,
+    "hex": "0d0a",
+    "checksum": "sha1 ba8ab5a0280b953aa97435ff8946cbcbb2755a27"
+  }
+}

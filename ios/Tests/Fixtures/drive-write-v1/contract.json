@@ -1,0 +1,867 @@
+{
+  "contract_id": "atum.drive-write",
+  "version": 1,
+  "status": "frozen",
+  "pack_files": [
+    "README.md",
+    "contract.json",
+    "fixtures/capability-leaks-subject.response.json",
+    "fixtures/capability-off-nonempty-grants.response.json",
+    "fixtures/capability-off.response.json",
+    "fixtures/capability-on.response.json",
+    "fixtures/capability-team-space-grant.response.json",
+    "fixtures/operation-committed-file.response.json",
+    "fixtures/operation-committed-folder.response.json",
+    "fixtures/operation-document.request.json",
+    "fixtures/operation-folder.request.json",
+    "fixtures/operation-lifecycle-illegal-unseal.sequence.json",
+    "fixtures/operation-lifecycle-sealed-upgrade.sequence.json",
+    "fixtures/operation-lifecycle-upload-commit.sequence.json",
+    "fixtures/operation-offset-exceeds-length.response.json",
+    "fixtures/operation-pending-uploading.response.json",
+    "fixtures/operation-receipt-etag-rejected.response.json",
+    "fixtures/operation-relocated-rejected.response.json",
+    "fixtures/operation-sealed-unknown.response.json",
+    "fixtures/operation-spreadsheet.request.json",
+    "fixtures/operation-unknown-field.request.json",
+    "fixtures/operation-upload-missing-checksum.request.json",
+    "fixtures/operation-upload-zero-length.request.json",
+    "fixtures/operation-upload.request.json",
+    "fixtures/refusal-rollout-withdrawn.response.json",
+    "fixtures/refusal-too-many-uploads.response.json",
+    "fixtures/templates-manifest.json",
+    "schemas.json"
+  ],
+  "require_reject_per_invariant": true,
+  "require_illegal_transition_per_machine": true,
+  "constants": {
+    "templates": {
+      "document": {
+        "extension": "md",
+        "version": "md-empty/1",
+        "byteLength": 1,
+        "hex": "0a",
+        "sha1": "adc83b19e793491b1c6ea0fd8b46cd9f32e592fc",
+        "checksum": "sha1 adc83b19e793491b1c6ea0fd8b46cd9f32e592fc"
+      },
+      "spreadsheet": {
+        "extension": "csv",
+        "version": "csv-empty/1",
+        "byteLength": 2,
+        "hex": "0d0a",
+        "sha1": "ba8ab5a0280b953aa97435ff8946cbcbb2755a27",
+        "checksum": "sha1 ba8ab5a0280b953aa97435ff8946cbcbb2755a27"
+      }
+    },
+    "limits": {
+      "maxUploadBytes": 1073741824,
+      "maxChunkBytes": 16777216,
+      "maxNameBytes": 255,
+      "maxLiveOperations": 64,
+      "maxUnclaimedIntents": 128,
+      "maxKeepBothSuffix": 50
+    }
+  },
+  "types": {
+    "uuid": {
+      "type": "string",
+      "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    },
+    "space_id": {
+      "type": "string",
+      "min": 3,
+      "max": 512,
+      "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[$][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    },
+    "node_id": {
+      "type": "string",
+      "min": 5,
+      "max": 1024,
+      "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[$][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    },
+    "iso_timestamp": {
+      "type": "string",
+      "min": 20,
+      "max": 32,
+      "pattern": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?Z"
+    },
+    "sha1_checksum": {
+      "type": "string",
+      "min": 45,
+      "max": 45,
+      "pattern": "sha1 [0-9a-f]{40}"
+    },
+    "leaf_name": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "normalization": "NFC",
+      "pattern": "[^/\\\\\\u0000-\\u001f\\u007f<>:\"|?*]+"
+    },
+    "media_type": {
+      "type": "string",
+      "min": 3,
+      "max": 128,
+      "pattern": "[A-Za-z0-9!#$&^_.+-]{1,64}/[A-Za-z0-9!#$&^_.+-]{1,63}"
+    },
+    "write_kind": {
+      "enum": [
+        "upload",
+        "document",
+        "spreadsheet",
+        "folder"
+      ]
+    },
+    "operation_state": {
+      "enum": [
+        "pending",
+        "committed",
+        "conflict",
+        "failed",
+        "unknown"
+      ]
+    },
+    "operation_phase": {
+      "enum": [
+        "opened",
+        "reserved",
+        "dispatched",
+        "uploading",
+        "finalizing",
+        "cancelling",
+        "committed",
+        "conflict",
+        "failed",
+        "unknown"
+      ]
+    },
+    "transfer_state": {
+      "type": "object",
+      "required": {
+        "offset": {
+          "type": "integer",
+          "min": 0,
+          "max": 1073741824
+        },
+        "length": {
+          "type": "integer",
+          "min": 1,
+          "max": 1073741824
+        },
+        "expiresAt": {
+          "ref": "iso_timestamp"
+        }
+      }
+    },
+    "file_receipt": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "node_id"
+        },
+        "parentIdAtCreation": {
+          "ref": "node_id"
+        },
+        "size": {
+          "type": "integer",
+          "min": 1,
+          "max": 1073741824
+        },
+        "checksum": {
+          "ref": "sha1_checksum"
+        },
+        "publishedAt": {
+          "ref": "iso_timestamp"
+        }
+      }
+    },
+    "folder_receipt": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "node_id"
+        },
+        "parentIdAtCreation": {
+          "ref": "node_id"
+        },
+        "createdAt": {
+          "ref": "iso_timestamp"
+        }
+      }
+    },
+    "current_observation": {
+      "type": "object",
+      "required": {
+        "present": {
+          "type": "boolean"
+        },
+        "inTrash": {
+          "type": "boolean"
+        },
+        "name": {
+          "ref": "leaf_name"
+        },
+        "parentId": {
+          "ref": "node_id"
+        },
+        "etag": {
+          "type": "string",
+          "min": 1,
+          "max": 1024
+        },
+        "size": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "sameContentAsReceipt": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "refusal_reason": {
+      "enum": [
+        "invalid_request",
+        "invalid_name",
+        "invalid_chunk",
+        "invalid_operation_key",
+        "length_required",
+        "not_owner",
+        "write_denied",
+        "grant_disabled",
+        "rollout_withdrawn",
+        "route_not_allowed",
+        "operation_not_found",
+        "stale_parent",
+        "operation_key_reused",
+        "name_taken",
+        "too_large",
+        "too_many_operations",
+        "too_many_uploads",
+        "quota_exceeded",
+        "checksum_mismatch",
+        "provider_unqualified",
+        "provider_unavailable",
+        "drive_write_starting"
+      ]
+    }
+  },
+  "directions": {
+    "client_to_ingress": {
+      "forbidden_fields": [
+        "subject",
+        "principal",
+        "owner",
+        "opencloudUserId",
+        "personalSpaceId",
+        "transferUrl",
+        "providerSessionId",
+        "templateVersion",
+        "suffixN",
+        "sealed",
+        "receipt",
+        "current",
+        "clientSecret",
+        "client_secret",
+        "accessToken",
+        "refreshToken"
+      ]
+    },
+    "ingress_to_client": {
+      "forbidden_fields": [
+        "subject",
+        "principal",
+        "owner",
+        "opencloudUserId",
+        "personalSpaceId",
+        "transferUrl",
+        "providerSessionId",
+        "clientSecret",
+        "client_secret",
+        "accessToken",
+        "refreshToken",
+        "rawError",
+        "stderr",
+        "relocated"
+      ]
+    }
+  },
+  "messages": {
+    "drive_write.capability.response": {
+      "direction": "ingress_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "contract": {
+            "const": "atum.drive-write/1"
+          },
+          "profiles": {
+            "type": "array",
+            "min": 1,
+            "max": 1,
+            "unique": true,
+            "items": {
+              "const": "atum.mobile-drive/2"
+            }
+          },
+          "rollout": {
+            "enum": [
+              "on",
+              "off"
+            ]
+          },
+          "space": {
+            "type": "object",
+            "required": {
+              "kind": {
+                "const": "personal"
+              },
+              "eligible": {
+                "type": "boolean"
+              },
+              "id": {
+                "ref": "space_id"
+              },
+              "rootId": {
+                "ref": "node_id"
+              }
+            }
+          },
+          "grants": {
+            "type": "array",
+            "min": 0,
+            "max": 4,
+            "unique": true,
+            "items": {
+              "ref": "write_kind"
+            }
+          },
+          "templates": {
+            "type": "object",
+            "required": {
+              "document": {
+                "type": "object",
+                "required": {
+                  "extension": {
+                    "const": "md"
+                  },
+                  "version": {
+                    "const": "md-empty/1"
+                  }
+                }
+              },
+              "spreadsheet": {
+                "type": "object",
+                "required": {
+                  "extension": {
+                    "const": "csv"
+                  },
+                  "version": {
+                    "const": "csv-empty/1"
+                  }
+                }
+              }
+            }
+          },
+          "limits": {
+            "type": "object",
+            "required": {
+              "maxUploadBytes": {
+                "type": "integer",
+                "min": 1,
+                "max": 1099511627776
+              },
+              "maxChunkBytes": {
+                "const": 16777216
+              },
+              "maxNameBytes": {
+                "const": 255
+              },
+              "maxLiveOperations": {
+                "const": 64
+              }
+            }
+          },
+          "quota": {
+            "type": "object",
+            "required": {
+              "state": {
+                "enum": [
+                  "finite",
+                  "unlimited",
+                  "unknown"
+                ]
+              },
+              "remainingBytes": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "min": 0,
+                    "max": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "teamSpace": {
+            "type": "object",
+            "required": {
+              "grants": {
+                "type": "array",
+                "min": 0,
+                "max": 0,
+                "items": {
+                  "ref": "write_kind"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "drive_write.upload.request": {
+      "direction": "client_to_ingress",
+      "schema": {
+        "type": "object",
+        "required": {
+          "kind": {
+            "const": "upload"
+          },
+          "parentId": {
+            "ref": "node_id"
+          },
+          "name": {
+            "ref": "leaf_name"
+          },
+          "byteLength": {
+            "type": "integer",
+            "min": 1,
+            "max": 1073741824
+          },
+          "mediaType": {
+            "ref": "media_type"
+          },
+          "onConflict": {
+            "const": "keep_both"
+          },
+          "checksum": {
+            "ref": "sha1_checksum"
+          }
+        }
+      }
+    },
+    "drive_write.non_upload.request": {
+      "direction": "client_to_ingress",
+      "schema": {
+        "type": "object",
+        "required": {
+          "kind": {
+            "enum": [
+              "document",
+              "spreadsheet",
+              "folder"
+            ]
+          },
+          "parentId": {
+            "ref": "node_id"
+          },
+          "name": {
+            "ref": "leaf_name"
+          },
+          "onConflict": {
+            "const": "fail"
+          }
+        }
+      }
+    },
+    "drive_write.operation.response": {
+      "direction": "ingress_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "operationKey": {
+            "ref": "uuid"
+          },
+          "kind": {
+            "ref": "write_kind"
+          },
+          "version": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "state": {
+            "ref": "operation_state"
+          },
+          "phase": {
+            "ref": "operation_phase"
+          },
+          "sealed": {
+            "type": "boolean"
+          },
+          "transfer": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "ref": "transfer_state"
+              }
+            ]
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "ref": "file_receipt"
+              },
+              {
+                "ref": "folder_receipt"
+              }
+            ]
+          },
+          "current": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "ref": "current_observation"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "min": 1,
+                "max": 64,
+                "pattern": "[a-z0-9_]+"
+              }
+            ]
+          },
+          "retryAfterSeconds": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "integer",
+                "min": 1,
+                "max": 3600
+              }
+            ]
+          },
+          "resume": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "const": "repost"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "drive_write.refusal.response": {
+      "direction": "ingress_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "error": {
+            "type": "string",
+            "min": 15,
+            "max": 15,
+            "pattern": "drive_write_[45][0-9]{2}"
+          },
+          "reason": {
+            "ref": "refusal_reason"
+          }
+        }
+      }
+    },
+    "drive_write.template_manifest": {
+      "direction": "ingress_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "document": {
+            "type": "object",
+            "required": {
+              "extension": {
+                "const": "md"
+              },
+              "version": {
+                "const": "md-empty/1"
+              },
+              "byteLength": {
+                "const": 1
+              },
+              "hex": {
+                "const": "0a"
+              },
+              "checksum": {
+                "const": "sha1 adc83b19e793491b1c6ea0fd8b46cd9f32e592fc"
+              }
+            }
+          },
+          "spreadsheet": {
+            "type": "object",
+            "required": {
+              "extension": {
+                "const": "csv"
+              },
+              "version": {
+                "const": "csv-empty/1"
+              },
+              "byteLength": {
+                "const": 2
+              },
+              "hex": {
+                "const": "0d0a"
+              },
+              "checksum": {
+                "const": "sha1 ba8ab5a0280b953aa97435ff8946cbcbb2755a27"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "invariants": [
+    {
+      "id": "rollout_off_grants_empty",
+      "message": "drive_write.capability.response",
+      "when": {
+        "path": "rollout",
+        "equals": "off"
+      },
+      "op": "array_length",
+      "left": "grants",
+      "exact": 0
+    },
+    {
+      "id": "transfer_offset_le_length",
+      "message": "drive_write.operation.response",
+      "op": "le",
+      "left": "transfer.offset",
+      "right": [
+        "transfer.length"
+      ],
+      "offset": 0
+    }
+  ],
+  "state_machines": {
+    "operation_lifecycle": {
+      "states": [
+        "opened",
+        "reserved",
+        "dispatched",
+        "uploading",
+        "finalizing",
+        "cancelling",
+        "committed",
+        "conflict",
+        "failed",
+        "unknown_sealed"
+      ],
+      "initial": [
+        "opened"
+      ],
+      "terminal": [
+        "committed",
+        "conflict",
+        "failed"
+      ],
+      "transitions": [
+        ["opened", "reserved", "claim"],
+        ["opened", "failed", "abandoned"],
+        ["opened", "failed", "claim_invalidated"],
+        ["reserved", "dispatched", "dispatch_folder"],
+        ["reserved", "uploading", "bind_upload"],
+        ["reserved", "conflict", "bind_conflict"],
+        ["reserved", "failed", "provider_unqualified"],
+        ["reserved", "failed", "abandoned"],
+        ["dispatched", "committed", "folder_proof"],
+        ["dispatched", "conflict", "mkcol_exists"],
+        ["dispatched", "failed", "mkcol_seam_refusal"],
+        ["dispatched", "unknown_sealed", "missing_echo_or_deadline"],
+        ["uploading", "finalizing", "advance_finalize"],
+        ["uploading", "cancelling", "advance_cancel"],
+        ["uploading", "failed", "upload_lost"],
+        ["uploading", "failed", "expired"],
+        ["cancelling", "failed", "cancel_confirmed"],
+        ["cancelling", "failed", "expired"],
+        ["finalizing", "committed", "publication_proof"],
+        ["finalizing", "conflict", "completing_exists"],
+        ["finalizing", "failed", "completing_refusal"],
+        ["finalizing", "unknown_sealed", "finalize_deadline_no_proof"],
+        ["unknown_sealed", "committed", "late_positive_proof"]
+      ]
+    }
+  },
+  "fixtures": [
+    {
+      "file": "fixtures/capability-leaks-subject.response.json",
+      "message": "drive_write.capability.response",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/capability-off-nonempty-grants.response.json",
+      "message": "drive_write.capability.response",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/capability-off.response.json",
+      "message": "drive_write.capability.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/capability-on.response.json",
+      "message": "drive_write.capability.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/capability-team-space-grant.response.json",
+      "message": "drive_write.capability.response",
+      "expect": "reject",
+      "violation": "bound"
+    },
+    {
+      "file": "fixtures/operation-committed-file.response.json",
+      "message": "drive_write.operation.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/operation-committed-folder.response.json",
+      "message": "drive_write.operation.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/operation-document.request.json",
+      "message": "drive_write.non_upload.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/operation-folder.request.json",
+      "message": "drive_write.non_upload.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/operation-lifecycle-illegal-unseal.sequence.json",
+      "machine": "operation_lifecycle",
+      "expect": "reject",
+      "violation": "transition"
+    },
+    {
+      "file": "fixtures/operation-lifecycle-sealed-upgrade.sequence.json",
+      "machine": "operation_lifecycle",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/operation-lifecycle-upload-commit.sequence.json",
+      "machine": "operation_lifecycle",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/operation-offset-exceeds-length.response.json",
+      "message": "drive_write.operation.response",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/operation-pending-uploading.response.json",
+      "message": "drive_write.operation.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/operation-receipt-etag-rejected.response.json",
+      "message": "drive_write.operation.response",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/operation-relocated-rejected.response.json",
+      "message": "drive_write.operation.response",
+      "expect": "reject",
+      "violation": "enum"
+    },
+    {
+      "file": "fixtures/operation-sealed-unknown.response.json",
+      "message": "drive_write.operation.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/operation-spreadsheet.request.json",
+      "message": "drive_write.non_upload.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/operation-unknown-field.request.json",
+      "message": "drive_write.non_upload.request",
+      "expect": "reject",
+      "violation": "unknown_field"
+    },
+    {
+      "file": "fixtures/operation-upload-missing-checksum.request.json",
+      "message": "drive_write.upload.request",
+      "expect": "reject",
+      "violation": "missing"
+    },
+    {
+      "file": "fixtures/operation-upload-zero-length.request.json",
+      "message": "drive_write.upload.request",
+      "expect": "reject",
+      "violation": "bound"
+    },
+    {
+      "file": "fixtures/operation-upload.request.json",
+      "message": "drive_write.upload.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/refusal-rollout-withdrawn.response.json",
+      "message": "drive_write.refusal.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/refusal-too-many-uploads.response.json",
+      "message": "drive_write.refusal.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/templates-manifest.json",
+      "message": "drive_write.template_manifest",
+      "expect": "accept"
+    }
+  ]
+}
