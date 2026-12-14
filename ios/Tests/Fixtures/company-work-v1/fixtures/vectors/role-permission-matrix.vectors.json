@@ -1,0 +1,2977 @@
+{
+  "profile": "atum.company-work.role-permission-matrix/1",
+  "approveInertInV1": true,
+  "gAcpAllowOnceEnabled": false,
+  "cases": [
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "designate_and_release_host",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "set_member_authority",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "change_project_audience",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "list_and_read_threads",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_desktop",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "diff_forbidden"
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "reply",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "deny_request",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "stop_run",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "host_only"
+    },
+    {
+      "callerId": "owner_on_project",
+      "caller": {
+        "id": "owner_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_in_v1"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "designate_and_release_host",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "set_member_authority",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "change_project_audience",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "list_and_read_threads",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_desktop",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "diff_forbidden"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "reply",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "deny_request",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "stop_run",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "host_only"
+    },
+    {
+      "callerId": "admin_on_project",
+      "caller": {
+        "id": "admin_on_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_in_v1"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "designate_and_release_host",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "set_member_authority",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "change_project_audience",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "list_and_read_threads",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_desktop",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "reply",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "deny_request",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "stop_run",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "host_only"
+    },
+    {
+      "callerId": "owner_off_project",
+      "caller": {
+        "id": "owner_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "owner",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_in_v1"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "designate_and_release_host",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "set_member_authority",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "change_project_audience",
+      "allowed": true,
+      "effectiveAuthority": null
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "list_and_read_threads",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_desktop",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "reply",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "deny_request",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "stop_run",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "host_only"
+    },
+    {
+      "callerId": "admin_off_project",
+      "caller": {
+        "id": "admin_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "admin",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_in_v1"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "designate_and_release_host",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "set_member_authority",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "change_project_audience",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": true,
+      "effectiveAuthority": "read"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "list_and_read_threads",
+      "allowed": true,
+      "effectiveAuthority": "read"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "read_diff_desktop",
+      "allowed": true,
+      "effectiveAuthority": "read"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "diff_forbidden"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "reply",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "deny_request",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "stop_run",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "host_only"
+    },
+    {
+      "callerId": "member_on_project_read",
+      "caller": {
+        "id": "member_on_project_read",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "read"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_in_v1"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "designate_and_release_host",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "set_member_authority",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "change_project_audience",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": true,
+      "effectiveAuthority": "reply"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "list_and_read_threads",
+      "allowed": true,
+      "effectiveAuthority": "reply"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_desktop",
+      "allowed": true,
+      "effectiveAuthority": "reply"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "diff_forbidden"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "reply",
+      "allowed": true,
+      "effectiveAuthority": "reply"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "deny_request",
+      "allowed": true,
+      "effectiveAuthority": "reply"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "stop_run",
+      "allowed": true,
+      "effectiveAuthority": "reply"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "host_only"
+    },
+    {
+      "callerId": "member_on_project_reply",
+      "caller": {
+        "id": "member_on_project_reply",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_in_v1"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "designate_and_release_host",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "set_member_authority",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "change_project_audience",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "list_and_read_threads",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "read_diff_desktop",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "diff_forbidden"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "reply",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "deny_request",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "stop_run",
+      "allowed": true,
+      "effectiveAuthority": "approve"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "host_only"
+    },
+    {
+      "callerId": "member_on_project_approve_inert",
+      "caller": {
+        "id": "member_on_project_approve_inert",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "approve"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_in_v1"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "designate_and_release_host",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "set_member_authority",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "change_project_audience",
+      "allowed": false,
+      "reason": "authority_denied"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "list_and_read_threads",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_desktop",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "reply",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "deny_request",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "stop_run",
+      "allowed": false,
+      "reason": "no_project"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "kind_not_enabled"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "host_only"
+    },
+    {
+      "callerId": "member_off_project",
+      "caller": {
+        "id": "member_off_project",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": false,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_in_v1"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "designate_and_release_host",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "set_member_authority",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "change_project_audience",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "list_and_read_threads",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_desktop",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "reply",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "deny_request",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "stop_run",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "invited_member",
+      "caller": {
+        "id": "invited_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "invited",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "designate_and_release_host",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "set_member_authority",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "change_project_audience",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "list_and_read_threads",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_desktop",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "reply",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "deny_request",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "stop_run",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "revoking_member",
+      "caller": {
+        "id": "revoking_member",
+        "principalKind": "human",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "revoking",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "configure_work_and_spend",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "designate_and_release_host",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "set_member_authority",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "change_project_audience",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "see_host_card_and_project",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "list_and_read_threads",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_desktop",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "read_diff_ios",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "reply",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "deny_request",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "stop_run",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "allow_once",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "answer_question",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "host_only_controls",
+      "allowed": false,
+      "reason": "not_member"
+    },
+    {
+      "callerId": "agent_principal",
+      "caller": {
+        "id": "agent_principal",
+        "principalKind": "agent",
+        "humanActive": true,
+        "companyOpen": true,
+        "membershipState": "active",
+        "role": "member",
+        "onProject": true,
+        "designationActive": true,
+        "workSwitchOn": true,
+        "memberAuthority": "reply"
+      },
+      "action": "create_remote_thread_or_project",
+      "allowed": false,
+      "reason": "not_member"
+    }
+  ]
+}

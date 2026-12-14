@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "active",
+      "to": "released",
+      "event": "owner_or_admin_release"
+    },
+    {
+      "from": "released",
+      "to": "erased",
+      "event": "confirmed_erase_receipt"
+    }
+  ]
+}
