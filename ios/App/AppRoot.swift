@@ -1918,7 +1918,8 @@ private struct VoiceMarkDestinationObserver: View {
 
 /// RD-5: the avatar's space switcher, read only while it is up: Personal,
 /// the confirmed companies in the workspace's order, invitations, Create
-/// company and Settings.
+/// company and Settings. Each entity row's chevron opens that entity's
+/// settings (REQ-SPACE-SWITCHER-ENTITY-UX-01).
 private struct SpaceSwitcherHost: View {
     let shell: RootShell
     let account: LiveAccountSummary
@@ -1939,7 +1940,11 @@ private struct SpaceSwitcherHost: View {
                 SpaceSwitcherPresentation.Company(
                     id: entry.id, title: entry.title, logoURI: logos[entry.id],
                     role: workspace.viewerRole(companyID: entry.id), badge: entry.badge,
-                    isActive: entry.id == activeID)
+                    isActive: entry.id == activeID,
+                    // The first company-sheet tab this member may open on the
+                    // phone, as Settings › Team Space offers (no dead chevron).
+                    settingsTab: AccountTeamSpaceSummary.make(
+                        companyName: entry.title, menu: workspace.menuAllowed(companyID: entry.id)).tabs.first)
             }
         SpaceSwitcherSheet(
             design: design,
@@ -1972,6 +1977,14 @@ private struct SpaceSwitcherHost: View {
                     }
                 },
                 openSettings: { router.presentAccount() },
+                openCompanySettings: { companyID, tab in
+                    router.openTeamSpaceSettingsFromSwitcher(
+                        tab, companyID: companyID, confirmedCompanyIDs: confirmed)
+                    // The chosen space is remembered as a row tap would (P1 #6).
+                    if router.spaceScope == .company(id: companyID), let accountID = model.accountScopeID {
+                        SpaceScopeMemory().save(router.spaceScope, accountID: accountID)
+                    }
+                },
                 acceptInvitation: { invitationID in
                     guard let roomID = await model.companyWorkspace.accept(invitationID: invitationID) else {
                         return false

@@ -42,6 +42,61 @@ final class SpaceShellStateTests: XCTestCase {
         XCTAssertEqual(state.phase, .closed)
     }
 
+    // MARK: Team Space settings hand-off (REQ-SPACE-SWITCHER-ENTITY-UX-01)
+
+    func testCompanySettingsWaitsForTheSwitchersOnDismiss() {
+        var state = SpaceSwitcherSheetState()
+        state.present()
+        let observed = state.generation
+        XCTAssertTrue(state.queue(.teamSpaceSettings(companyID: "acme")))
+        XCTAssertFalse(state.isPresented, "the switcher starts dismissing")
+        XCTAssertTrue(state.isActive, "the company sheet waits for onDismiss")
+        XCTAssertEqual(state.didDismiss(observedGeneration: observed), .teamSpaceSettings(companyID: "acme"))
+        XCTAssertNil(state.didDismiss(), "a second callback opens nothing")
+    }
+
+    func testLatestHandOffWinsBetweenSettingsAndACompany() {
+        var state = SpaceSwitcherSheetState()
+        state.present()
+        XCTAssertTrue(state.queue(.settings))
+        XCTAssertTrue(state.queue(.teamSpaceSettings(companyID: "acme")))
+        XCTAssertTrue(state.queue(.teamSpaceSettings(companyID: "globex")))
+        XCTAssertEqual(state.didDismiss(), .teamSpaceSettings(companyID: "globex"))
+    }
+
+    func testCompanySettingsHandOffIsFencedByGenerationAndReset() {
+        var state = SpaceSwitcherSheetState()
+        state.present()
+        let first = state.generation
+        XCTAssertTrue(state.queue(.teamSpaceSettings(companyID: "acme")))
+        state.present() // reopened before the first sheet finished animating out
+        XCTAssertNil(state.didDismiss(observedGeneration: first), "the old sheet's onDismiss is stale")
+        XCTAssertTrue(state.isPresented)
+
+        let second = state.generation
+        XCTAssertTrue(state.queue(.teamSpaceSettings(companyID: "acme")))
+        state.reset() // sign-out while animating out
+        XCTAssertNil(state.didDismiss(observedGeneration: second))
+        XCTAssertNil(state.didDismiss())
+    }
+
+    func testCompanySettingsArmOnlyForTheCompanyStillShown() {
+        let handoff = SpaceSwitcherHandoff.teamSpaceSettings(companyID: "acme")
+        XCTAssertEqual(handoff.companyID, "acme")
+        XCTAssertNil(SpaceSwitcherHandoff.settings.companyID)
+        XCTAssertTrue(handoff.armsTeamSpaceSettings(scopeCompanyID: "acme", viewingCompanyChats: true))
+        XCTAssertFalse(handoff.armsTeamSpaceSettings(scopeCompanyID: "globex", viewingCompanyChats: true),
+                       "the scope moved to another company while the switcher closed")
+        XCTAssertFalse(handoff.armsTeamSpaceSettings(scopeCompanyID: nil, viewingCompanyChats: true),
+                       "back in Personal")
+        XCTAssertFalse(handoff.armsTeamSpaceSettings(scopeCompanyID: "acme", viewingCompanyChats: false),
+                       "another tab is showing")
+        XCTAssertFalse(SpaceSwitcherHandoff.settings.armsTeamSpaceSettings(scopeCompanyID: "acme",
+                                                                           viewingCompanyChats: true))
+        XCTAssertFalse(SpaceSwitcherHandoff.teamSpaceSettings(companyID: "")
+            .armsTeamSpaceSettings(scopeCompanyID: "", viewingCompanyChats: true))
+    }
+
     func testResetDuringDismissalMakesTheLateOnDismissInert() {
         var state = SpaceSwitcherSheetState()
         state.present()

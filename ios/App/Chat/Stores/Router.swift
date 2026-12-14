@@ -291,13 +291,51 @@ final class Router: RouterOpening {
     }
 
     /// The switcher sheet finished dismissing: a Settings request made while
-    /// it was up presents now, so the two sheets never overlap. A callback
-    /// from an earlier sheet or account (`observedGeneration`) opens nothing.
+    /// it was up presents now, so the two sheets never overlap; a Team Space
+    /// row's settings request arms the company sheet on Team Space. A
+    /// callback from an earlier sheet or account (`observedGeneration`)
+    /// opens nothing.
     func spaceSwitcherDismissed(observedGeneration: UInt64? = nil) {
         switch spaceSwitcherSheet.didDismiss(observedGeneration: observedGeneration) {
         case .settings?: isAccountPresented = true
+        case let handoff?: armTeamSpaceSettings(for: handoff)
         case nil: break
         }
+    }
+
+    /// REQ-SPACE-SWITCHER-ENTITY-UX-01: a Team Space row's chevron in the
+    /// switcher. The scope moves to that confirmed company now (Team Space at
+    /// its root, as Settings › Team Space does), and its company sheet opens
+    /// on `tab` once the switcher has dismissed, through the same
+    /// `TeamSpaceSettingsIntent` hand-off (account and navigation generations,
+    /// company match). An unconfirmed company fails closed: nothing moves.
+    func openTeamSpaceSettingsFromSwitcher(_ tab: CompanySettingsSection, companyID: String,
+                                           confirmedCompanyIDs: Set<String>) {
+        guard spaceSwitchEnabled, hasCompanyEntitlement, !companyID.isEmpty,
+              confirmedCompanyIDs.contains(companyID),
+              showTeamSpaceRoot(companyID: companyID, confirmedCompanyIDs: confirmedCompanyIDs),
+              spaceScope.companyID == companyID else { return }
+        teamSpaceSettingsRequest = nil
+        teamSpaceSettingsSerial &+= 1
+        pendingTeamSpaceSettings = TeamSpaceSettingsIntent(
+            serial: teamSpaceSettingsSerial, tab: tab, companyID: companyID,
+            accountGeneration: accountScopeGeneration, navigationGeneration: navigationGeneration)
+        let handoff = SpaceSwitcherHandoff.teamSpaceSettings(companyID: companyID)
+        if spaceSwitcherSheet.queue(handoff) { return }
+        armTeamSpaceSettings(for: handoff)
+    }
+
+    /// Arms the waiting company-sheet hand-off only while it is still current:
+    /// the same account, no navigation since, and that company's chats shown.
+    private func armTeamSpaceSettings(for handoff: SpaceSwitcherHandoff) {
+        guard let intent = pendingTeamSpaceSettings else { return }
+        pendingTeamSpaceSettings = nil
+        guard intent.companyID == handoff.companyID,
+              intent.accountGeneration == accountScopeGeneration,
+              intent.navigationGeneration == navigationGeneration,
+              handoff.armsTeamSpaceSettings(scopeCompanyID: spaceScope.companyID,
+                                            viewingCompanyChats: isViewingCompanyChats) else { return }
+        teamSpaceSettingsRequest = intent
     }
 
     /// RD-3: the voice mark's destination chooser (its hold, or VoiceOver's
