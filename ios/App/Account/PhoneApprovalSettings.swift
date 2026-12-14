@@ -21,7 +21,9 @@ final class PhoneApprovalSettingsModel {
     private(set) var outcomeToken = 0
     /// Fence Work when a mutation begins, then re-read the registration
     /// whenever a refresh, enrolment or removal settles.
-    @ObservationIgnored var onRegistrationChanged: (@MainActor () -> Void)?
+    /// A routine refresh of the same registration must not erase an open
+    /// company thread or its draft. Mutations always retire the signer.
+    @ObservationIgnored var onRegistrationChanged: (@MainActor (_ changed: Bool) -> Void)?
 
     @ObservationIgnored private let lifecycle: PhoneApprovalLifecycle
     @ObservationIgnored private let identity: @MainActor () async -> PhoneApprovalMatrixIdentity?
@@ -51,21 +53,22 @@ final class PhoneApprovalSettingsModel {
         authentication = device().authentication
         guard busy == nil else { return }
         let next = await lifecycle.refresh(owner: owner)
+        let changed = status != next
         if busy == nil { status = next }
-        onRegistrationChanged?()
+        onRegistrationChanged?(changed)
     }
 
     func setUp(reason: String) async {
         guard busy == nil else { return }
         authentication = device().authentication
         busy = .settingUp
-        onRegistrationChanged?()
+        onRegistrationChanged?(true)
         failure = nil
         removeFailed = false
         defer {
             busy = nil
             outcomeToken &+= 1
-            onRegistrationChanged?()
+            onRegistrationChanged?(true)
         }
         guard let identity = await identity() else {
             failure = .generic
@@ -83,13 +86,13 @@ final class PhoneApprovalSettingsModel {
     func remove() async {
         guard busy == nil else { return }
         busy = .removing
-        onRegistrationChanged?()
+        onRegistrationChanged?(true)
         failure = nil
         removeFailed = false
         defer {
             busy = nil
             outcomeToken &+= 1
-            onRegistrationChanged?()
+            onRegistrationChanged?(true)
         }
         do { status = try await lifecycle.remove(owner: owner) } catch {
             // Not recorded: nothing changed. Keys remain: off, deletion retried.

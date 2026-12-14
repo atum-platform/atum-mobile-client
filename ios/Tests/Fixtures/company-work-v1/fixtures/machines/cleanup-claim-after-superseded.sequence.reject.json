@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "pending",
+      "to": "superseded",
+      "event": "resume_or_erase_supersedes_seal"
+    },
+    {
+      "from": "superseded",
+      "to": "claimed",
+      "event": "claim_recorded"
+    }
+  ]
+}

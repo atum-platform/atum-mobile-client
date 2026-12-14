@@ -1,0 +1,15 @@
+{
+  "msgtype": "m.notice",
+  "body": "Voice transcript fallback",
+  "format": "org.matrix.custom.html",
+  "formatted_body": "<p>No HTML allowed</p>",
+  "m.relates_to": {
+    "rel_type": "m.reference",
+    "event_id": "$audio_voice_001"
+  },
+  "io.atum.voice_transcript": {
+    "v": 1,
+    "status": "ready",
+    "text": "Plain text only"
+  }
+}

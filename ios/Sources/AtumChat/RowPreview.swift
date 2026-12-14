@@ -80,15 +80,18 @@ public enum RowPreview {
             /// the roster's second line either.
             let fallbackNotice: Bool
             let workProtocolHidden: Bool
+            let voiceTranscriptHidden: Bool
             let isLocalEcho: Bool
 
             public init(preview: LatestEvent, redactedJSON: String?, fallbackNotice: Bool = false,
-                        workProtocolHidden: Bool = false, backingEventIDs: Set<String> = [],
+                        workProtocolHidden: Bool = false, voiceTranscriptHidden: Bool = false,
+                        backingEventIDs: Set<String> = [],
                         isLocalEcho: Bool = false) {
                 entry = .init(preview, backingEventIDs: backingEventIDs, isLocalEcho: isLocalEcho)
                 self.redactedJSON = redactedJSON
                 self.fallbackNotice = fallbackNotice
                 self.workProtocolHidden = workProtocolHidden
+                self.voiceTranscriptHidden = voiceTranscriptHidden
                 self.isLocalEcho = isLocalEcho
             }
 
@@ -103,6 +106,7 @@ public enum RowPreview {
                           workProtocolHidden: WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
                               || WorkProtocolFilter.isHiddenFirstRunGreetingSeed(json: originalJSON,
                                                                                  isOwn: preview.isOwn),
+                          voiceTranscriptHidden: WorkProtocolFilter.isHiddenVoiceTranscriptEvent(json: originalJSON),
                           backingEventIDs: backingEventIDs, isLocalEcho: isLocalEcho)
             }
 
@@ -113,7 +117,8 @@ public enum RowPreview {
 
             /// Hidden from the transcript: the roster steps back past it.
             var hiddenFromTranscript: Bool {
-                clearedWorkingLine || fallbackNotice || workProtocolHidden || preview.isHiddenFirstRunGreetingSeed
+                clearedWorkingLine || fallbackNotice || workProtocolHidden || voiceTranscriptHidden
+                    || preview.isHiddenFirstRunGreetingSeed
             }
 
             var isDisplayable: Bool { !hiddenFromTranscript && preview.isDisplayable }

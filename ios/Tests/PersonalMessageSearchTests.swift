@@ -39,6 +39,20 @@ final class PersonalMessageSearchTests: XCTestCase {
         XCTAssertFalse(result.coverage.truncated)
     }
 
+    func testVoiceTranscriptOwnKeySuppressesMalformedTextWithoutDroppingSearchPage() async throws {
+        let harness = Harness(rooms: [room("people", false)])
+        var hits = [[String: Any]]()
+        for payload: Any in [NSNull(), ["v": 2], ["v": 1, "extra": 2]] as [Any] {
+            var raw = try XCTUnwrap(event("people", "$hidden")["result"] as? [String: Any])
+            raw["content"] = ["msgtype": "m.text", "body": "invoice", "m.relates_to": 42,
+                              "io.atum.voice_transcript": payload]
+            hits.append(["result": raw])
+        }
+        harness.transport.pages = [response(hits + [event("people", "$visible")])]
+        let page = try await harness.provider.search("invoice", isCurrent: { true })
+        XCTAssertEqual(page.results.map(\.id.eventID), ["$visible"])
+    }
+
     func testEmptyAndUnknownScopeAreNeverSent() async throws {
         let harness = Harness(rooms: [room("unknown", nil), room("private", true)])
         let answer = try await harness.provider.search("invoice", isCurrent: { true })

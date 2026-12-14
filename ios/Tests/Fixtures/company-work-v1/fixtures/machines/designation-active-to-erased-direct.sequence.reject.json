@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "active",
+      "to": "erased",
+      "event": "confirmed_erase_receipt"
+    }
+  ]
+}

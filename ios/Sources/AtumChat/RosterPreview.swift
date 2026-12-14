@@ -68,6 +68,9 @@ public struct RosterPreview: Equatable, Sendable {
         public let redactedIDs: Set<String>
         public var reachesStart: Bool
         fileprivate let select: @Sendable (Set<String>, Set<String>) -> Selection
+        /// Only the incoming unread suffix counts. Older loaded sidecars must
+        /// never erase a badge earned by a more recent visible message.
+        public let suppressedUnread: @Sendable (_ unread: UInt64) -> UInt64
 
         public init(candidates: [RowPreview.LatestEvent.Candidate] = [],
                     redactedIDs: Set<String> = [], reachesStart: Bool = false) {
@@ -85,6 +88,18 @@ public struct RosterPreview: Equatable, Sendable {
                                      candidate: @escaping @Sendable (Event) -> RowPreview.LatestEvent.Candidate?) {
             self.redactedIDs = redactedIDs
             self.reachesStart = reachesStart
+            suppressedUnread = { unread in
+                var remaining = unread
+                var hidden: UInt64 = 0
+                for event in events.reversed() {
+                    guard remaining > 0 else { break }
+                    guard !isLocalEcho(event), let item = candidate(event), !item.preview.isOwn,
+                          item.preview.content != .redacted else { continue }
+                    if item.voiceTranscriptHidden { hidden += 1 }
+                    remaining -= 1
+                }
+                return hidden
+            }
             select = { ignored, redactions in
                 var selection = Selection()
                 for event in events.reversed() {
@@ -121,6 +136,7 @@ public struct RosterPreview: Equatable, Sendable {
         public let isRetained: Bool
         public let needsBackfill: Bool
         public var latestWasDeliveryNotice = false
+        public var suppressedUnread: UInt64 = 0
         public var preview: RowPreview.LatestEvent { entry?.preview ?? .init() }
     }
 
