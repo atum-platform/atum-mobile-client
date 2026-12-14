@@ -1,0 +1,29 @@
+{
+  "companyId": "c1111111-1111-4111-8111-111111111111",
+  "contract": "atum.company-work/1",
+  "workEnabled": true,
+  "allowOnce": false,
+  "callerRole": "member",
+  "callerAuthority": "reply",
+  "projectAccess": "on_project",
+  "spend": {
+    "state": "on",
+    "fundingEnabled": true,
+    "payerStopped": false
+  },
+  "host": {
+    "designationId": "c3333333-3333-4333-8333-333333333333",
+    "designationEpoch": 2,
+    "agen": 5,
+    "homeId": "c4444444-4444-4444-8444-444444444444",
+    "companyProjectId": "c2222222-2222-4222-8222-222222222222",
+    "projectName": "Settlement",
+    "state": "active",
+    "suspendReason": null,
+    "eraseAuthorized": false,
+    "memberAuthority": "reply",
+    "lastSyncAt": "2026-12-14T00:59:50Z",
+    "online": true,
+    "endpoint": "https://cw-host-a.work-tunnel.atum.test"
+  }
+}

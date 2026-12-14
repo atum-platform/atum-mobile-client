@@ -594,6 +594,9 @@
 		80F8570F67FFDBB6D315670C /* ChatMemoryCopyResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FDDCCAF53AE25DF07D8E09A /* ChatMemoryCopyResolver.swift */; };
 		8C67EE7721BA70199FAD88E3 /* ChatMemorySendGuardViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2C3EED9AE575A4ECC46B55C /* ChatMemorySendGuardViews.swift */; };
 		C603A9F2C3A740B734E3ECD0 /* ChatMemorySettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EE09D42D5D2E9BE4D92C730 /* ChatMemorySettingsSheet.swift */; };
+		C69545F9EC0FD55442C3DF5A /* CompanyWorkCopyResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4653909E2AF4D5AF31966ADC /* CompanyWorkCopyResolver.swift */; };
+		D6F2CD975D3AA023CB98781B /* CompanyWorkRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0874A939E4C5F251B61C5CBA /* CompanyWorkRootView.swift */; };
+		1804D6A4C73E368638A39D98 /* CompanyWorkThreadDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB93509665ECA5A72DD88239 /* CompanyWorkThreadDetailView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1175,6 +1178,9 @@
 		3FDDCCAF53AE25DF07D8E09A /* ChatMemoryCopyResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMemoryCopyResolver.swift; sourceTree = "<group>"; };
 		C2C3EED9AE575A4ECC46B55C /* ChatMemorySendGuardViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMemorySendGuardViews.swift; sourceTree = "<group>"; };
 		3EE09D42D5D2E9BE4D92C730 /* ChatMemorySettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMemorySettingsSheet.swift; sourceTree = "<group>"; };
+		4653909E2AF4D5AF31966ADC /* CompanyWorkCopyResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyWorkCopyResolver.swift; sourceTree = "<group>"; };
+		0874A939E4C5F251B61C5CBA /* CompanyWorkRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyWorkRootView.swift; sourceTree = "<group>"; };
+		AB93509665ECA5A72DD88239 /* CompanyWorkThreadDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyWorkThreadDetailView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1712,6 +1718,7 @@
 				1CB83672AB6615D835276CFE /* Chat */,
 				5C801C0EA00363703C7B4148 /* ChatMemory */,
 				BB2E81865AC473182271AD5A /* Company */,
+				FF6567587D148488E271FB00 /* CompanyWork */,
 				0F1830E639E1BD43D7016297 /* Contacts */,
 				9BF1386E9E57D0E6524246E3 /* Debug */,
 				196444A7339AA2130B711755 /* DesignSystem */,
@@ -1948,6 +1955,16 @@
 				4153F41AF91421FA8E68CFE1 /* WorkThreadDetailView.swift */,
 			);
 			path = Work;
+			sourceTree = "<group>";
+		};
+		FF6567587D148488E271FB00 /* CompanyWork */ = {
+			isa = PBXGroup;
+			children = (
+				4653909E2AF4D5AF31966ADC /* CompanyWorkCopyResolver.swift */,
+				0874A939E4C5F251B61C5CBA /* CompanyWorkRootView.swift */,
+				AB93509665ECA5A72DD88239 /* CompanyWorkThreadDetailView.swift */,
+			);
+			path = CompanyWork;
 			sourceTree = "<group>";
 		};
 		9823AFC11BE0D3C9C5F60C34 /* VoiceNotes */ = {
@@ -3245,6 +3262,9 @@
 				48B1FC4946EAD5304A1889A4 /* WorkCopyResolver.swift in Sources */,
 				177452C820F4D93AF703A281 /* WorkTabRootView.swift in Sources */,
 				1E944CA7F42EB60A94ED07DF /* WorkThreadDetailView.swift in Sources */,
+				C69545F9EC0FD55442C3DF5A /* CompanyWorkCopyResolver.swift in Sources */,
+				D6F2CD975D3AA023CB98781B /* CompanyWorkRootView.swift in Sources */,
+				1804D6A4C73E368638A39D98 /* CompanyWorkThreadDetailView.swift in Sources */,
 				65A715CD0B9DDC7F9585B768 /* WorkingLineRow.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

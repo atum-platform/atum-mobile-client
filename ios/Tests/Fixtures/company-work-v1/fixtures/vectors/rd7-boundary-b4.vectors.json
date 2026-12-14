@@ -1,0 +1,61 @@
+{
+  "profile": "atum.company-work.rd7-boundary-b4/1",
+  "amendmentR4_1": "Confirmed seal NEVER releases custody or clears B1; confirmed erase discharges earlier superseded/historical obligations for that home and clears B1.",
+  "amendmentR4_2": "work_floor_read is exempt from company rollout and entitlement gating while Unit 2 is installed.",
+  "rolloutExemptOperations": [
+    "work_floor_read",
+    "company_work_cleanup_claim",
+    "company_work_cleanup_receipt",
+    "company_work_cleanup_status"
+  ],
+  "b4Fixtures": [
+    {
+      "boundaryId": "B4-company-host",
+      "rd7Rule": "C1",
+      "deviceServiceId": "c5555555-5555-4555-8555-555555555551",
+      "environmentId": "c7777777-7777-4777-8777-777777777777",
+      "projectId": "proj_company_01",
+      "workspaceDigest": "314bad806a3bc9cbd784813b44dad789636e62aa109db005256cd9743e1e6b3b",
+      "designationState": "released",
+      "confirmedSealOnly": true,
+      "classificationRecord": {
+        "classification": "restricted",
+        "basis": "company_host"
+      },
+      "rd7PlatformMintRefusal": {
+        "status": 403,
+        "body": {
+          "error": "host_restricted"
+        }
+      },
+      "rd7DoorRefusal": {
+        "status": 404,
+        "body": {
+          "error": "not_available"
+        }
+      },
+      "personalScopeAdmitted": false
+    },
+    {
+      "boundaryId": "B4-claimed-project",
+      "rd7Rule": "C3",
+      "deviceServiceId": "c5555555-5555-4555-8555-555555555553",
+      "environmentId": "c7777777-7777-4777-8777-777777777777",
+      "projectId": "proj_company_01",
+      "workspaceDigest": "314bad806a3bc9cbd784813b44dad789636e62aa109db005256cd9743e1e6b3b",
+      "companyId": "c1111111-1111-4111-8111-111111111111",
+      "companyProjectId": "c2222222-2222-4222-8222-222222222222",
+      "classificationRecord": {
+        "classification": "company",
+        "basis": "company_claim"
+      },
+      "rd7DoorRefusal": {
+        "status": 404,
+        "body": {
+          "error": "not_available"
+        }
+      },
+      "personalScopeAdmitted": false
+    }
+  ]
+}

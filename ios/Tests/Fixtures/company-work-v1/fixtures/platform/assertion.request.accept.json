@@ -1,0 +1,13 @@
+{
+  "body": {
+    "company": "c1111111-1111-4111-8111-111111111111",
+    "designation": "c3333333-3333-4333-8333-333333333333",
+    "client": {
+      "id": "c6666666-6666-4666-8666-666666666661",
+      "epoch": 4
+    },
+    "iat": 1797200000,
+    "nonce": "Y3dfbm9uY2VfbWludF8wMDAx"
+  },
+  "sig": "yM0TCeV9h5tFaSZAiK3Vv-_z5j52pOXL6uY4LiGihaJXM5thYgjfYlYIUxikZ1WwInFAIGIORonF8wlTWIaLcQ"
+}
