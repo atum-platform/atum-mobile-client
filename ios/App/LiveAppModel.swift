@@ -447,6 +447,8 @@ final class LiveAppModel {
                 // The outgoing client cannot be paired with the new context.
                 // publishSignedIn and the new domain client activate Work.
                 resetMobileWorkStore()
+                // Only a newly bound client may serve the next account.
+                clearChatMemoryAccountScope()
             }
         }
     }
@@ -676,6 +678,7 @@ final class LiveAppModel {
             rebindPhoneApprovals()
             rebindMobileWorkStore()
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
+            syncChatMemoryScope(clientReplaced: true)
             assistantTurnStopUnavailable.removeAll()
             modelOffers.removeAll()
             modelDestinations.removeAll()
@@ -693,6 +696,89 @@ final class LiveAppModel {
     @ObservationIgnored private var modelDestinations = [NativeID: ManagedModelPickerState<ManagedModelDestinationSnapshot>]()
     @ObservationIgnored private let workModelPickers = NSHashTable<PhoneModelPickerWorkSelection>.weakObjects()
     private let modelBootstrapStore = LiveModelBootstrapStore()
+    /// REQ-AGENT-INCOGNITO-01: account-scoped "Pause memory for this chat" store
+    /// backed by the active `NativeDomainClient`. Cleared on every sign-out,
+    /// teardown, and account switch so cross-account state can never bleed.
+    @ObservationIgnored private let chatMemoryBridge = ChatMemoryDomainBridge()
+    @ObservationIgnored private(set) lazy var chatMemoryStore = ChatMemoryStore(client: chatMemoryBridge)
+    @ObservationIgnored private var chatMemoryControllers = [ChatMemoryRoomKey: ChatMemoryRoomController]()
+
+    private func syncChatMemoryScope(clientReplaced: Bool = false) {
+        guard !signOutInProgress,
+              let accountID = context?.runtime.ticket.session.userID,
+              !accountID.isEmpty else {
+            clearChatMemoryAccountScope()
+            return
+        }
+        if chatMemoryStore.activeAccountID != accountID {
+            clearChatMemoryAccountScope()
+            guard domainClient != nil else { return }
+            chatMemoryStore.beginAccountScope(accountID)
+        } else if clientReplaced {
+            chatMemoryStore.invalidateTransport()
+            chatMemoryControllers.removeAll()
+        }
+        chatMemoryBridge.bind(domainClient: domainClient)
+    }
+
+    private func clearChatMemoryAccountScope() {
+        chatMemoryBridge.bind(domainClient: nil)
+        chatMemoryStore.clearAccountScope()
+        chatMemoryControllers.removeAll()
+    }
+
+    private func refreshChatMemoryIfBound() async {
+        guard chatMemoryStore.activeAccountID != nil, chatMemoryBridge.isBound,
+              chatMemoryStore.needsListRefresh else { return }
+        _ = await chatMemoryStore.refreshAll()
+    }
+
+    func reauthenticateChatMemory() {
+        Task {
+            if stage == .recoveryRequired {
+                await signInAgain()
+            } else {
+                await reauthenticateDomain()
+            }
+        }
+    }
+
+    /// REQ-AGENT-INCOGNITO-01: personal assistant room controller bound strictly
+    /// to `(accountID, canonicalRoomID)`. Returns `nil` for human DMs, groups,
+    /// app bots, company channels/conversations, Chief of Staff, and Notes rooms.
+    func chatMemoryContext(roomID: String) -> ChatMemoryScreenContext? {
+        guard !signOutInProgress,
+              let accountID = context?.runtime.ticket.session.userID,
+              !accountID.isEmpty,
+              chatMemoryStore.activeAccountID == accountID,
+              domainClient != nil || chatMemoryStore.requiresProtectedSendAuthorization(roomID: roomID),
+              ChatMemoryContract.isCanonicalRoomID(roomID),
+              admitsWorkConsent(roomID: roomID),
+              let store = conversation,
+              store.ownUserID == accountID,
+              store.roomID == roomID,
+              store.kind == .assistant,
+              store.admitsWorkConsent else {
+            return nil
+        }
+        let key = ChatMemoryRoomKey(accountID: accountID, roomID: roomID)
+        let controller: ChatMemoryRoomController
+        if let existing = chatMemoryControllers[key] {
+            controller = existing
+        } else {
+            let created = ChatMemoryRoomController(store: chatMemoryStore, accountID: accountID, roomID: roomID)
+            chatMemoryControllers[key] = created
+            controller = created
+        }
+        return ChatMemoryScreenContext(controller: controller, isCurrent: { [weak self, weak store] in
+            guard let self, let store, !self.signOutInProgress, self.conversation === store,
+                  store.admitsWorkConsent, self.admitsWorkConsent(roomID: roomID),
+                  self.presentationBotDMClaim(roomID: roomID) != .claimed else { return false }
+            return controller.isBound
+        }) { [weak self] in
+            self?.reauthenticateChatMemory()
+        }
+    }
     /// REQ-NF4B-COMPANION-BRIDGES-01: whether this account has a Mac linked,
     /// from the shared, account-scoped bootstrap store (`.unknown` until a
     /// complete, verified read or while offline; `.unknown` again after
@@ -1372,10 +1458,12 @@ final class LiveAppModel {
         }
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
+        clearChatMemoryAccountScope()
         defer {
             if let domainClient, let accountID = context?.runtime.ticket.session.userID {
                 applePurchases.bind(accountID: accountID, api: domainClient)
             }
+            syncChatMemoryScope()
         }
         retireDisplayScopes(clear: false, clearNative: true)
         if usesLiveAccountCleanup { await withdrawDrive(current, reason: .signOut) }
@@ -1598,6 +1686,7 @@ final class LiveAppModel {
             ownerTimeZone.end(clearStoredValue: true)
             clearAssistantLifecycle()
             clearCompanyAccountScope()
+            clearChatMemoryAccountScope()
             launchFailureOutcome = nil
             holdsRecoveryKey = false
             recoveryKeySavedOnThisPhone = false
@@ -4516,6 +4605,9 @@ final class LiveAppModel {
         guard let destination = voiceNoteDestination(for: store) else { return nil }
         if let engine = store.voiceNoteEngine { return engine }
         let accountGeneration = appAccountGeneration
+        // The same recording can return for transcription consent or retry.
+        // An intervening GET may already have moved the room back to included.
+        var protectedRecording: (url: URL, generation: Int64?)?
         let engine = VoiceNoteEngine(
             canStart: { [weak self, weak store] in
                 guard let self, let store else { return false }
@@ -4537,14 +4629,35 @@ final class LiveAppModel {
                 let room = try matrix.room(id: store.roomID)
                 let provider: VoiceNoteProvider?
                 let verifiedEncrypted: Bool
+                let memoryGate: NativeDispatchGate?
                 switch destination {
                 case .people:
+                    memoryGate = nil
                     let nonPeople = self.knownAgentAndBotUserIDs
                     try await matrix.requireVoiceNotePeopleRoom(room, knownNonPeople: nonPeople)
                     verifiedEncrypted = try await matrix.voiceNoteEncryption(room)
                     guard self.knownAgentAndBotUserIDs == nonPeople else { throw VoiceNoteMatrixError.unavailable }
                     provider = nil
                 case let .assistant(userID):
+                    let memory = self.chatMemoryStore
+                    let epoch = memory.accountEpoch
+                    let key = ChatMemoryRoomKey(accountID: store.ownUserID, roomID: store.roomID)
+                    guard self.context?.runtime.ticket.session.userID == key.accountID else {
+                        throw VoiceNoteMatrixError.unavailable
+                    }
+                    if protectedRecording?.url != draft.preview.url { protectedRecording = nil }
+                    if memory.requiresProtectedSendAuthorization(roomID: key.roomID) {
+                        if protectedRecording?.generation == nil {
+                            let generation = memory.isComposerHeld(roomID: key.roomID)
+                                || memory.pendingReplay(for: key.roomID) != nil
+                                ? nil : memory.roomSnapshot(for: key.roomID)?.generation
+                            protectedRecording = (draft.preview.url, generation)
+                        }
+                    }
+                    guard !memory.isComposerHeld(roomID: key.roomID),
+                          memory.pendingReplay(for: key.roomID) == nil else {
+                        throw VoiceNoteMatrixError.unavailable
+                    }
                     let consent = try await Self.assistantVoiceNoteConsent(admitsDispatch: {
                         await self.aiConsentAdmitsDispatch(roomID: store.roomID, context: store.aiConsentContext)
                     }, isCurrent: {
@@ -4559,10 +4672,24 @@ final class LiveAppModel {
                     case let .allowed(value): provider = value
                     }
                     verifiedEncrypted = try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: userID)
+                    guard isCurrent(), memory.accountEpoch == epoch else { throw VoiceNoteMatrixError.unavailable }
+                    if let recording = protectedRecording {
+                        guard memory.activeAccountID == key.accountID, let intended = recording.generation,
+                              case .allow = await memory.authorizeProtectedSend(
+                                  roomID: key.roomID, intendedGeneration: intended) else {
+                            throw VoiceNoteMatrixError.unavailable
+                        }
+                        memoryGate = memory.releaseStillCurrent(for: key)
+                    } else {
+                        memoryGate = store.allowsOrdinarySend
+                    }
                 }
-                guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
+                guard isCurrent(), memoryGate?() != false else { throw VoiceNoteMatrixError.unavailable }
                 try await store.sendVoiceNote(note, provider: provider, verifiedEncrypted: verifiedEncrypted,
-                                              room: room, matrix: matrix, isCurrent: isCurrent)
+                                              room: room, matrix: matrix) {
+                    isCurrent() && memoryGate?() != false
+                }
+                protectedRecording = nil
                 return .sent
             }
         )
@@ -8014,6 +8141,7 @@ final class LiveAppModel {
         context = nil
         domainClient = nil
         clearCompanyAccountScope()
+        clearChatMemoryAccountScope()
         ownerTimeZone.end(clearStoredValue: false)
         routineSnapshots.removeAll()
         sdkMatrixRetryRequiresSignIn = combined
@@ -9111,6 +9239,7 @@ final class LiveAppModel {
         openRoomLook = .default
         roomLookWrites.removeAll()
         lookAssets.endAccountScope()
+        clearChatMemoryAccountScope()
         appCatalogRefresh.begin()
         appWorkspaceReads.reset()
         appShortcuts.removeAll()
@@ -10746,6 +10875,7 @@ final class LiveAppModel {
         } ?? false
         async let rosterRefresh = refreshAgentRoster(using: domainClient)
         async let modelBootstrapWarm: Void = modelBootstrapStore.warmAccount()
+        async let chatMemoryRefresh: Void = refreshChatMemoryIfBound()
         async let appsResponse = readApps(using: domainClient)
         async let officialAccountsResponse = readOfficialAccounts(if: readOfficial,
                                                                   using: domainClient)
@@ -10754,10 +10884,10 @@ final class LiveAppModel {
         async let walletResponse = readWallet(using: domainClient)
         let lifecycleGeneration = assistantLifecycleGeneration
         async let lifecycleCapability = readAssistantLifecycleCapability(using: domainClient)
-        let (_, _, appsResult, officialAccountsResult, storeCatalogResult,
+        let (_, _, _, appsResult, officialAccountsResult, storeCatalogResult,
              walletResult, lifecycleResult) = await (
-            rosterRefresh, modelBootstrapWarm, appsResponse, officialAccountsResponse, storeCatalogResponse,
-            walletResponse, lifecycleCapability
+            rosterRefresh, modelBootstrapWarm, chatMemoryRefresh, appsResponse, officialAccountsResponse,
+            storeCatalogResponse, walletResponse, lifecycleCapability
         )
         guard self.domainClient === domainClient, context?.runtime === current.runtime,
               nativeDisplay.generation == displayGeneration, !Task.isCancelled, !signOutInProgress else {
@@ -12717,6 +12847,7 @@ final class LiveAppModel {
         ModelNameMemory.clear(accountID: accountID)
         bindWidgetPublisher(nil)
         modelBootstrapStore.reset(clearDurableCache: true, accountID: accountID)
+        clearChatMemoryAccountScope()
         WorkStartupReads.shared.reset()
         await shareIntake.clearAccount()
         await AvatarDiskCache().removeAll()
@@ -13023,6 +13154,12 @@ final class LiveAppModel {
 
     /// Wires a chat store into the dispatch fence and the held-send retry.
     func registerAIConsentFence(_ store: LiveConversationStore, roomID: String) {
+        store.allowsOrdinarySend = { [weak self, weak store] in
+            guard let self, let store, !self.signOutInProgress else { return false }
+            guard store.admitsWorkConsent else { return true }
+            return self.context?.runtime.ticket.session.userID == store.ownUserID
+                && !self.chatMemoryStore.requiresProtectedSendAuthorization(roomID: roomID)
+        }
         store.aiConsentDispatch = { [weak self] context in
             await self?.aiConsentDispatch(roomID: roomID, context: context) ?? .restore
         }

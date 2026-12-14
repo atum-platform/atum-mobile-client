@@ -82,6 +82,8 @@ public struct AgentsRead: Sendable {
     private static let driveAccountURL = DriveContract.accountURL
     /// REL-DEL: atum.account-deletion/1 native routes (GET status, POST request).
     private static let accountDeletionURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/account/deletion")!
+    /// REQ-AGENT-INCOGNITO-01: atum.chat-memory/1 native routes (GET list/room, PUT toggle).
+    private static let chatMemoryURL = ChatMemoryContract.endpointURL
     /// The Shell's host routes for an agent's desk (W4-E3, desktop #51).
     private static let hostDeskURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.deskPath)!
     private static let hostControlURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.controlPath)!
@@ -2571,6 +2573,42 @@ public struct AgentsRead: Sendable {
         return (second.status, second.headers, second.body)
     }
 
+    /// Owner-authenticated transport for `atum.chat-memory/1` (`GET`/`PUT /api/matrix/v1/chat-memory`).
+    /// Reuses single-flight 401 refresh, ephemeral cookie-free URLSession, redirect refusal,
+    /// same-origin URL validation, and `NativeDispatchGate` cancellation safety.
+    func performChatMemoryRequest(url: URL, method: String, body: Data?,
+                                  isCurrent: @escaping NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        guard ["GET", "PUT"].contains(method), url.path == Self.chatMemoryURL.path else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+        let nonJSONStatuses = Set([401]).union(500...599)
+        let firstToken = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        let first = try await perform(url: url, token: firstToken, method: method, body: body,
+                                      maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 1_048_576,
+                                      allowNonJSONStatuses: nonJSONStatuses,
+                                      dispatchGate: isCurrent, isCurrent: isCurrent)
+        try requireActiveTask()
+        guard first.status == 401 else {
+            return (first.status, first.headers, first.body)
+        }
+        let refreshedToken = try await authorize(rejecting: MatrixBearerRejection(accessToken: firstToken),
+                                                 isCurrent: isCurrent)
+        try requireActiveTask()
+        let second = try await perform(url: url, token: refreshedToken, method: method, body: body,
+                                       maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 1_048_576,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+        try requireActiveTask()
+        if second.status == 401, isCurrent() {
+            reportTerminalRejection(refreshedToken)
+        }
+        return (second.status, second.headers, second.body)
+    }
+
     private func perform(url: URL, token: String, method: String,
                          body: Data?, companyWire: CompanyWire? = nil, maximumRequestBodyBytes: Int,
                          maximumResponseBodyBytes: Int,
@@ -2794,7 +2832,7 @@ public struct AgentsRead: Sendable {
                             Self.inviteLinkPreviewURL.path, Self.inviteLinkRedeemURL.path,
                             Self.driveAccountURL.path, Self.privateCosCapabilityURL.path,
                             Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path,
-                            Self.accountDeletionURL.path]
+                            Self.accountDeletionURL.path, Self.chatMemoryURL.path]
         let storeRoot = Self.baseURL.path + "/store/"
         let storeTail = String(url.path.dropFirst(storeRoot.count))
         let storeParts = storeTail.split(separator: "/", omittingEmptySubsequences: false)
@@ -2862,6 +2900,11 @@ public struct AgentsRead: Sendable {
             guard query.count == 1, query[0].name == "assistantId", let value = query[0].value,
                   (try? NativeID(value)) != nil else { return false }
             return true
+        }
+        if url.path == Self.chatMemoryURL.path {
+            if query.isEmpty { return url.query == nil }
+            guard query.count == 1, query[0].name == "roomId", let value = query[0].value else { return false }
+            return ChatMemoryContract.isCanonicalRoomID(value)
         }
         guard url.path == Self.walletHistoryURL.path else { return url.query == nil }
         guard query.count <= 2, Set(query.map(\.name)).count == query.count,
