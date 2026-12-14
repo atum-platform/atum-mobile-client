@@ -711,9 +711,10 @@ final class S2StateTests: XCTestCase {
     func testPushRoutingAcceptsOnlyBoundedMatrixRoomIDs() {
         XCTAssertEqual(LivePushRouting.roomID(from: ["room_id": "!room:atum.test"]),
                        "!room:atum.test")
-        for value in ["", "room:atum.test", "!room", "!room :atum.test",
+        for value in ["", "room:atum.test", "!room", "!room :atum.test", "!:server", "!room:", "!a:\u{0}host",
                       "!" + String(repeating: "x", count: 260) + ":atum.test"] {
             XCTAssertNil(LivePushRouting.roomID(from: ["room_id": value]), value)
+            XCTAssertNil(LivePushRouting.roomID(from: [:], threadIdentifier: value), value)
         }
         XCTAssertNil(LivePushRouting.roomID(from: ["room_id": 4]))
         XCTAssertTrue(LivePushRouting.belongs(["room_id": "!room:atum.test"],
@@ -3464,6 +3465,16 @@ extension S2StateTests {
         XCTAssertEqual(routed, ["!new:atum.test"])
         XCTAssertNil(router.pendingDeepLinkRoomID)
         XCTAssertFalse(router.pendingDeepLinkRosterHoldExpired)
+
+        // Neither a failed renewal nor an unresolved invite/directory can
+        // keep owning navigation after the deadline, or authorize a room.
+        for ready in [false, true] {
+            router.holdDeepLink(roomID: "!pending:atum.test")
+            router.expirePendingDeepLinkRosterHold(roomID: "!pending:atum.test")
+            XCTAssertFalse(router.validatePendingDeepLink(sessionAndRosterAreReady: ready) { _ in .pending })
+            XCTAssertNil(router.pendingDeepLinkRoomID)
+            XCTAssertEqual(routed, ["!new:atum.test"])
+        }
 
         // A genuinely missing room clears once the bounded hold expires.
         synced = false

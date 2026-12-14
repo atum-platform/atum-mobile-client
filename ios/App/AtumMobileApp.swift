@@ -227,6 +227,9 @@ final class LiveScenePhaseRelay {
     }
 
     func deliverWillEnterForeground() {
+        // If the transition is interrupted, the next background event must
+        // reach observers even when SwiftUI skipped the inactive phase.
+        if phase == .background { deliver(.inactive) }
         for id in foregroundObservers.keys.sorted() {
             foregroundObservers[id]?()
         }

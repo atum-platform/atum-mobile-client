@@ -243,6 +243,9 @@ final class LiveAppModel {
     private(set) var liveMatrix: LiveMatrixSession? {
         didSet {
             guard oldValue !== liveMatrix else { return }
+            oldValue?.cancelPushRoomObservation()
+            roomCreation.attemptedInvites.removeAll()
+            roomCreation.loggedPersonInvites.removeAll()
             liveMatrix?.appleSources = bindAppleSources(for: liveMatrix)
             oldValue?.stopObservingRoomLook()
             // A replaced session's rows are never served from the memo.
@@ -425,12 +428,6 @@ final class LiveAppModel {
     @ObservationIgnored private var didRefreshDomainOnForegroundEntry = false
     @ObservationIgnored private var scenePhaseToken: LiveScenePhaseRelay.Token?
     @ObservationIgnored private var willEnterForegroundToken: LiveScenePhaseRelay.Token?
-    /// True after entering background or receiving a push tap for a room not yet
-    /// openable locally, until a fresh post-wake synced room publication settles.
-    /// Prevents stale pre-background `.synced` provenance from denying a push tap.
-    private(set) var pushAwaitsFreshSync = false
-    @ObservationIgnored private var pushSyncWaitSession: ObjectIdentifier?
-    @ObservationIgnored private var pushSyncWaitPublication: UInt64 = 0
     private(set) var activeAgentScreen: AgentScreen?
 
     private let marker: OIDCInstallationMarker
@@ -1899,69 +1896,37 @@ final class LiveAppModel {
     }
 
     var pushRoutingReady: Bool {
-        guard case .signedIn = stage, !isRenewingMatrixSession, let liveMatrix else { return false }
-        if liveMatrix.error == .currentSessionInvalid { return false }
-        if let current = context,
-           MobileMatrixSessionKeepAlivePolicy.isExpired(expiresAt: current.runtime.ticket.session.expiresAt, now: Date()),
-           !renewalRetry.custodyRefused {
-            return false
-        }
-        return !liveMatrix.isLoadingRooms && (liveMatrix.isReady || liveMatrix.error != nil)
-    }
-
-    /// The room list is the server's, not a cached snapshot or one a
-    /// reconnect/wake may be about to change. Until then a notification for a
-    /// room missing from the list stays held (`RoomPushDecision`), bounded
-    /// by `Router.pushRosterHold`.
-    var pushRosterSettled: Bool {
-        guard !isRenewingMatrixSession, !pushAwaitsFreshSync, let liveMatrix else { return false }
-        return liveMatrix.roomRosterProvenance == .synced && liveMatrix.error == nil
-    }
-
-    /// True when `roomID` is currently a Matrix invitation that is waiting for
-    /// `/agents` or `/apps` to settle or is auto-joining as a known assistant/bot.
-    func isPendingAutoJoinInvite(_ roomID: String) -> Bool {
-        guard let invite = liveMatrix?.invites.first(where: { $0.roomID == roomID }) else { return false }
-        if agentsRead.value == nil || appsRead.value == nil || isRefreshingDomainOnForeground {
-            return true
-        }
-        var known = catalogBotUserIDs
-        for agent in agentsRead.value?.agents ?? [] {
-            if let user = agent.matrixUser?.rawValue { known.insert(user) }
-        }
-        return MobileInvitePolicy.shouldAutoAccept(inviterID: invite.inviterID,
-                                                   knownAgentAndBotUserIDs: known,
-                                                   roomType: invite.roomType)
+        guard case .signedIn = stage, !isRenewingMatrixSession, !signOutInProgress,
+              !rosterAccessWithdrawn, let liveMatrix, let current = context,
+              liveMatrix.isReady, !liveMatrix.isLoadingRooms, !current.runtime.isPaused,
+              liveMatrix.error != .currentSessionInvalid else { return false }
+        return !MobileMatrixSessionKeepAlivePolicy.isExpired(
+            expiresAt: current.runtime.ticket.session.expiresAt, now: Date())
     }
 
     /// Element X parity: tapping a push banner wakes sync & keep-alive
     /// immediately and awaits room remote echo when the room is not yet
     /// openable locally, so a newly pushed chat is never dropped by stale
     /// pre-background roster state.
-    func prepareForPushRoomIntent(_ roomID: String) {
-        isSceneActive = true
+    func prepareForPushRoomIntent(_ roomID: String, fromTap: Bool = false) {
+        guard !signOutInProgress, case .signedIn = stage else { return }
+        if fromTap { isSceneActive = true }
+        guard isSceneActive else { return }
         wakeSessionKeepAlive()
+        guard let liveMatrix else { return }
+        guard pushRoutingReady else {
+            liveMatrix.lifecycle?.wakeSyncNow()
+            return
+        }
         if !canOpenPushedRoom(roomID) {
-            pushAwaitsFreshSync = true
-            pushSyncWaitSession = liveMatrix.map(ObjectIdentifier.init)
-            pushSyncWaitPublication = liveMatrix?.roomPublication ?? 0
-            liveMatrix?.wakeSyncForPushTap(roomID: roomID)
-            if case .signedIn = stage {
-                Task { @MainActor [weak self] in await self?.refreshDomainOnForeground() }
+            liveMatrix.wakeSyncForPushTap(roomID: roomID)
+            Task { @MainActor [weak self, weak liveMatrix] in
+                guard let self, let liveMatrix, self.liveMatrix === liveMatrix, self.isSceneActive else { return }
+                await self.refreshDomainOnForeground()
             }
         } else {
-            liveMatrix?.lifecycle?.wakeSyncNow()
-        }
-    }
-
-    private func clearPushSyncWaitIfSettled(matrix: LiveMatrixSession, recovered: Bool = false) {
-        guard pushAwaitsFreshSync, liveMatrix === matrix else { return }
-        let sessionChanged = pushSyncWaitSession != ObjectIdentifier(matrix)
-        let publicationAdvanced = matrix.roomPublication > pushSyncWaitPublication
-        if matrix.roomRosterProvenance == .synced && (sessionChanged || publicationAdvanced || recovered) {
-            pushAwaitsFreshSync = false
-            pushSyncWaitSession = nil
-            pushSyncWaitPublication = 0
+            liveMatrix.cancelPushRoomObservation()
+            liveMatrix.lifecycle?.wakeSyncNow()
         }
     }
 
@@ -1982,6 +1947,7 @@ final class LiveAppModel {
     func canOpenPushedRoom(_ roomID: String) -> Bool {
         // A Team Space room without current authority (revoked, or only claiming the type) never opens.
         !companyWorkspace.isWithheldTeamSpaceRoom(roomID)
+            && liveMatrix?.roomMembership(roomID) == .joined
             && productRooms().contains { $0.id == roomID && $0.canOpen && !$0.isInvitation }
     }
 
@@ -3484,11 +3450,14 @@ final class LiveAppModel {
         if let binding = assistantProjectionBinding(roomID: roomID) {
             return assistantProjections.place(for: binding.agent)
         }
-        guard case .signedIn = stage, !signOutInProgress,
+        guard case .signedIn = stage, !signOutInProgress, !rosterAccessWithdrawn,
+              agentsRead.value == nil || liveMatrix?.rooms.contains(where: { $0.roomID == roomID }) != true,
               let saved = savedChatList?.first(where: { $0.roomID == roomID }),
               let rawID = saved.assistantID, let rawPrincipal = saved.assistantPrincipal,
               let id = try? NativeID(rawID), let principal = try? NativeID(rawPrincipal) else { return nil }
-        return assistantProjections.place(forKey: NativeDisplayAssistantID(id: id, principal: principal))
+        let key = NativeDisplayAssistantID(id: id, principal: principal)
+        guard nativeDisplay.roster.entry?.value.contains(where: { $0.identity == key }) == true else { return nil }
+        return assistantProjections.place(forKey: key)
     }
 
     func loadAssistantPlace(roomID: String, refresh: Bool = false) async {
@@ -7424,10 +7393,15 @@ final class LiveAppModel {
     /// foreground domain refresh during the app-switch animation.
     func sceneWillEnterForeground() {
         isSceneActive = true
+        guard !signOutInProgress else { return }
         startSessionKeepAlive()
         if returningFromBackground, !didRefreshDomainOnForegroundEntry {
             didRefreshDomainOnForegroundEntry = true
-            Task { @MainActor [weak self] in await self?.refreshDomainOnForeground() }
+            let account = accountScopeGeneration
+            Task { @MainActor [weak self] in
+                guard let self, self.isSceneActive, self.accountScopeGeneration == account else { return }
+                await self.refreshDomainOnForeground()
+            }
         }
     }
 
@@ -7474,8 +7448,7 @@ final class LiveAppModel {
                 }
             }
             if let clients, let metadata { replayDomainQuarantine(clients: clients, metadata: metadata) }
-            // B30: agents, apps, store and wallet refresh on every return
-            // (the session's lifecycle asks too; one refresh runs).
+            // B30 fallback if the early UIKit notification was missed.
             if !alreadyRefreshedOnEntry {
                 Task { @MainActor [weak self] in await self?.refreshDomainOnForeground() }
             }
@@ -7513,9 +7486,7 @@ final class LiveAppModel {
         }
         returningFromBackground = true
         didRefreshDomainOnForegroundEntry = false
-        pushAwaitsFreshSync = true
-        pushSyncWaitSession = liveMatrix.map(ObjectIdentifier.init)
-        pushSyncWaitPublication = liveMatrix?.roomPublication ?? 0
+        liveMatrix?.cancelPushRoomObservation()
         // B13: nothing is marked read in the background.
         conversation?.bottomVisible = false
         keepAliveGeneration &+= 1
@@ -7695,9 +7666,11 @@ final class LiveAppModel {
     }
 
     /// Domain reads on foreground (B30), unless a full refresh is running.
-    /// The model and the session's lifecycle both ask on a return; one runs.
+    /// Foreground entry, push taps and auth recovery share one in-flight refresh.
     private func refreshDomainOnForeground() async {
-        guard case .signedIn = stage, !isRefreshingProduct, !isRefreshingDomainOnForeground else { return }
+        guard case .signedIn = stage, !signOutInProgress, !isRefreshingProduct,
+              !isRefreshingDomainOnForeground else { return }
+        let account = accountScopeGeneration
         let startingMatrix = liveMatrix
         let startingEpoch = startingMatrix?.sessionEpoch
         let startingUserID = context?.runtime.ticket.session.userID
@@ -7706,6 +7679,7 @@ final class LiveAppModel {
         async let domainReads: Void = refreshDomainReads()
         async let companyRefresh: Void = refreshCompanyWorkspace()
         _ = await (domainReads, companyRefresh)
+        guard account == accountScopeGeneration, !signOutInProgress, case .signedIn = stage else { return }
         if case .signedIn = stage,
            let startingMatrix, liveMatrix === startingMatrix,
            startingMatrix.sessionEpoch == startingEpoch,
@@ -7715,6 +7689,7 @@ final class LiveAppModel {
             let activePrincipal = conversation.flatMap { agentForRoom($0.roomID)?.principal }
             await modelBootstrapStore.recoverOnReconnect(activeAgentPrincipals: activePrincipal.map { [$0] } ?? [])
         }
+        guard account == accountScopeGeneration, !signOutInProgress, case .signedIn = stage else { return }
         for agent in agentsRead.value?.agents ?? [] where assistantProjections.didRequestPlace(for: agent) {
             if let binding = assistantProjectionBinding(for: agent) { refreshAssistantPlace(binding) }
         }
@@ -8439,7 +8414,6 @@ final class LiveAppModel {
             self.invalidateCachedRosterPreviews(using: matrix, rooms: rooms)
             if matrix.roomRosterProvenance == .synced {
                 self.roomPublicationRevision &+= 1
-                self.clearPushSyncWaitIfSettled(matrix: matrix)
                 if let accountID = self.context?.runtime.ticket.session.userID {
                     LastPersonalChatStore(matrixUserID: accountID).pruneExitedRooms(membership: matrix.roomMembership)
                 }
@@ -8528,7 +8502,6 @@ final class LiveAppModel {
         matrix.onSyncRecovered = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
             self.captureSyncObserved(matrix)
-            self.clearPushSyncWaitIfSettled(matrix: matrix, recovered: true)
             self.retiredCaptureRoomCache.clearRetryCooldowns()
             self.reconcileRetiredCaptureRooms(rooms: matrix.rooms, matrix: matrix)
             self.conversation?.resumeAfterReconnect()
@@ -8565,10 +8538,11 @@ final class LiveAppModel {
             // the connection for this same account.
             let drive = self.drive
             Task { @MainActor in await drive.networkRecovered() }
-            // REL-B2: another device may have answered meanwhile.
+            // The scene relay owns the domain refresh, even when it finishes
+            // before this lifecycle's active event. Only reconcile consent here.
             Task { @MainActor [weak self] in
-                await self?.refreshDomainOnForeground()
-                await self?.reconcileAIProviderConsent()
+                guard let self, self.liveMatrix === matrix, !self.signOutInProgress else { return }
+                await self.reconcileAIProviderConsent()
             }
         }
     }
@@ -8577,7 +8551,7 @@ final class LiveAppModel {
     /// is one of the owner's agents or a catalog bot; leave every other
     /// invite alone. Each invite is tried once per session.
     private func acceptKnownInvites(_ invites: [LiveMatrixInvite], session: LiveMatrixSession) {
-        guard liveMatrix === session, !invites.isEmpty else { return }
+        guard liveMatrix === session, !signOutInProgress, session.isReady, !invites.isEmpty else { return }
         var known = catalogBotUserIDs
         for agent in agentsRead.value?.agents ?? [] {
             if let user = agent.matrixUser?.rawValue { known.insert(user) }
@@ -8598,9 +8572,15 @@ final class LiveAppModel {
             }
             roomCreation.attemptedInvites.insert(invite.roomID)
             Task { @MainActor [weak self, weak session] in
-                guard let session else { return }
+                guard let self, let session, self.liveMatrix === session, !self.signOutInProgress else { return }
+                guard session.isReady, session.roomMembership(invite.roomID) == .invited,
+                      session.invites.contains(where: { $0.roomID == invite.roomID && $0.inviterID == invite.inviterID })
+                else {
+                    self.roomCreation.attemptedInvites.remove(invite.roomID)
+                    return
+                }
                 let joined = await session.acceptInvite(roomID: invite.roomID)
-                guard let self, self.liveMatrix === session else { return }
+                guard self.liveMatrix === session, !self.signOutInProgress else { return }
                 LiveFlowLog.roster(.invite, outcome: joined ? "auto_joined" : "join_failed",
                                    roomID: invite.roomID)
                 if !joined { self.roomCreation.attemptedInvites.remove(invite.roomID) }
@@ -10287,9 +10267,6 @@ final class LiveAppModel {
         lastLoggedRecoveryState = nil
         loggedAgentRoomChoices = [:]
         roomCreation.clear()
-        pushAwaitsFreshSync = false
-        pushSyncWaitSession = nil
-        pushSyncWaitPublication = 0
         didRefreshDomainOnForegroundEntry = false
         suppressedInvitationIDs = []
         invitationDeclinesAwaitingReplacement = []
@@ -11342,6 +11319,10 @@ final class LiveAppModel {
         var builtRuntime: MatrixLiveRuntime?
         do {
             let ticket = try current.sessionStore.resume(marker: marker)
+            guard ticket.session.userID == current.runtime.ticket.session.userID,
+                  ticket.session.deviceID == current.runtime.ticket.session.deviceID else {
+                return RenewalAttempt(result: .superseded)
+            }
             let reader = MatrixSessionReader(clients: clients, metadata: metadata)
             let runtime = try await MatrixLiveRuntime.resume(
                 ticket: ticket,
@@ -14951,6 +14932,7 @@ extension LiveAppModel {
 
     func beginSignOutPreflight() {
         signOutInProgress = true
+        liveMatrix?.cancelPushRoomObservation()
         resetMobileWorkStore()
         resetCompanyWorkForSignOut()
         lockedCaptureOwner = nil

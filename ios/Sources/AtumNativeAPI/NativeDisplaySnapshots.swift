@@ -123,11 +123,11 @@ public enum NativeDisplayPlace: String, Codable, Equatable, Sendable {
     public var displayProjection: AgentPlaceProjection {
         switch self {
         case .cloud: .cloud
-        case .macLaptop: .mac(name: nil, machine: .laptop, online: true)
-        case .macMini: .mac(name: nil, machine: .macMini, online: true)
-        case .macStudio: .mac(name: nil, machine: .macStudio, online: true)
-        case .mac: .mac(name: nil, machine: .desktop, online: true)
-        case .macs: .macs(online: true)
+        case .macLaptop: .mac(name: nil, machine: .laptop, online: nil)
+        case .macMini: .mac(name: nil, machine: .macMini, online: nil)
+        case .macStudio: .mac(name: nil, machine: .macStudio, online: nil)
+        case .mac: .mac(name: nil, machine: .desktop, online: nil)
+        case .macs: .macs(online: nil)
         }
     }
 }

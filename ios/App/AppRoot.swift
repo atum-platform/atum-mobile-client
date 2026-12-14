@@ -133,10 +133,11 @@ private struct CompanyWorkContextKey: Equatable {
     let departedCompanies: Set<String>
 }
 
-/// A held notification's roster hold restarts for a new room or readiness.
+/// One deadline per signed-in tap, including while renewal or directory reads run.
 private struct PushRosterHoldKey: Equatable {
     let roomID: String?
-    let ready: Bool
+    let intent: UInt64
+    let account: String?
 }
 
 /// The inputs a pending last-chat restore reads; a change retries it.
@@ -469,17 +470,21 @@ private struct RootShell {
                          isPushRoute: Bool = false,
                          isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) {
         let request = router.claimNavigation()
+        let account = model.accountScopeGeneration
         Task {
             guard request == router.navigationGeneration, isCurrent() else { return }
-            let result = await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany,
-                                         isCurrent: isCurrent)
-            if isPushRoute, result == .failed, request == router.navigationGeneration,
-               model.isRenewingMatrixSession || !model.pushRoutingReady {
-                // Token renewal or session teardown raced right after validation;
-                // re-hold the push intent so it opens cleanly once ready.
-                router.holdDeepLink(roomID: roomID, cold: false)
-                validatePendingPush()
+            if isPushRoute {
+                guard model.accountScopeGeneration == account, !model.signOutInProgress else { return }
+                // A renewal can start between validation and this task. Check
+                // before prepareRoot claims a new navigation generation.
+                guard model.pushRoutingReady, model.canOpenPushedRoom(roomID) else {
+                    router.holdDeepLink(roomID: roomID, cold: stagedCold)
+                    model.prepareForPushRoomIntent(roomID)
+                    return
+                }
             }
+            _ = await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany,
+                                isCurrent: isCurrent)
         }
     }
 
@@ -944,6 +949,7 @@ private struct RootShell {
 
     func handlePushRoomIntent(_ roomID: String) {
         dismissPresentationsForPushTap()
+        model.prepareForPushRoomIntent(roomID, fromTap: true)
         if router.activeRoomID == roomID {
             router.clearPendingDeepLink()
             model.scrollConversationToLatest()
@@ -952,7 +958,6 @@ private struct RootShell {
         }
         let isCold: Bool = if case .signedIn = model.stage { false } else { true }
         router.holdDeepLink(roomID: roomID, cold: isCold)
-        model.prepareForPushRoomIntent(roomID)
         validatePendingPush()
     }
 
@@ -1040,7 +1045,7 @@ private struct RootShell {
             canOpen: model.canOpenPushedRoom(roomID),
             destination: destination,
             awaitsDirectory: model.companyWorkspace.awaitsConversationDirectory(roomID) || awaitsCompanyMembership,
-            rosterSettled: rosterSettled && !model.isPendingAutoJoinInvite(roomID)
+            rosterSettled: rosterSettled
         )
     }
 
@@ -1049,11 +1054,14 @@ private struct RootShell {
         // company-typed DM is never classified before its claim is known
         // (a cold notification can validate before the classification task
         // has run).
-        if router.pendingDeepLinkRoomID != nil { reconcileRoomClassification() }
-        let rosterSettled = model.pushRosterSettled || router.pendingDeepLinkRosterHoldExpired
+        guard router.pendingDeepLinkRoomID != nil else { return }
+        reconcileRoomClassification()
+        // A sync recovery or another room's publication cannot prove this
+        // room is absent. Allow immediately, but wait for the tap deadline
+        // before denying a missing room or an invite still being joined.
         router.validatePendingDeepLink(
             sessionAndRosterAreReady: model.pushRoutingReady
-        ) { pendingRoomDecision($0, rosterSettled: rosterSettled) }
+        ) { pendingRoomDecision($0, rosterSettled: router.pendingDeepLinkRosterHoldExpired) }
     }
 }
 
@@ -1286,21 +1294,19 @@ struct AppRoot: View {
             .onChange(of: router.pushScreen, initial: true) { _, screen in
                 LiveRemoteNotificationRelay.shared.update(screen: screen)
             }
-            .onChange(of: model.pushRoutingReady) { _, _ in
+            .onChange(of: model.pushRoutingReady) { _, ready in
+                if ready, let roomID = router.pendingDeepLinkRoomID {
+                    model.prepareForPushRoomIntent(roomID)
+                }
                 shell.validatePendingPush()
                 routePendingWidget()
             }
-            // A held notification for a room the cached list lacked routes
-            // once the roster syncs or a reconnect/renewal completes.
-            .onChange(of: model.pushRosterSettled) { _, _ in shell.validatePendingPush() }
-            .onChange(of: model.isRenewingMatrixSession) { _, renewing in
-                if !renewing, router.pendingDeepLinkRoomID != nil { shell.validatePendingPush() }
-            }
-            // ...or is denied once `pushRosterHold` passes without it.
             .task(id: PushRosterHoldKey(roomID: router.pendingDeepLinkRoomID,
-                                        ready: model.pushRoutingReady)) {
-                guard let roomID = router.pendingDeepLinkRoomID, model.pushRoutingReady else { return }
+                                        intent: router.pushIntentGeneration, account: model.accountScopeID)) {
+                guard let roomID = router.pendingDeepLinkRoomID, model.accountScopeID != nil else { return }
+                let intent = router.pushIntentGeneration
                 do { try await Task.sleep(for: Router.pushRosterHold) } catch { return }
+                guard !Task.isCancelled, intent == router.pushIntentGeneration else { return }
                 router.expirePendingDeepLinkRosterHold(roomID: roomID)
                 shell.validatePendingPush()
             }

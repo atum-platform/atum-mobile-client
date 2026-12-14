@@ -155,6 +155,7 @@ final class SessionLifecyclePolicyTests: XCTestCase {
         XCTAssertEqual(stopped.handle(.backgroundGraceElapsed), [.stopSync, .endBackgroundTask])
         _ = stopped.handle(.syncState(.terminated, sessionIsCurrent: true))
         XCTAssertEqual(stopped.handle(.willEnterForeground(sessionIsCurrent: true)), [.startSync])
+        XCTAssertEqual(stopped.handle(.willEnterForeground(sessionIsCurrent: true)), [])
         XCTAssertEqual(stopped.handle(.scenePhase(.inactive, sessionIsCurrent: true)), [])
         XCTAssertEqual(stopped.handle(.scenePhase(.active, sessionIsCurrent: true)),
                        [.refreshDomainReads, .wakeSendQueues(.foreground)])
@@ -168,6 +169,14 @@ final class SessionLifecyclePolicyTests: XCTestCase {
                        [.cancelBackgroundStop, .endBackgroundTask])
         XCTAssertEqual(withinGrace.handle(.scenePhase(.active, sessionIsCurrent: true)),
                        [.refreshDomainReads, .wakeSendQueues(.foreground)])
+    }
+
+    func testInterruptedEarlyForegroundSchedulesAnotherBackgroundStop() {
+        var policy = Policy()
+        _ = policy.handle(.scenePhase(.background, sessionIsCurrent: true))
+        _ = policy.handle(.willEnterForeground(sessionIsCurrent: true))
+        _ = policy.handle(.scenePhase(.background, sessionIsCurrent: true))
+        XCTAssertEqual(policy.handle(.backgroundGraceElapsed), [.stopSync, .endBackgroundTask])
     }
 
     func testWillEnterForegroundWithExpiredSessionWaitsForCurrentSessionBeforeStartingSync() {

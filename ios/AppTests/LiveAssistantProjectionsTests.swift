@@ -122,13 +122,41 @@ import XCTest
         // Fresh cold-launch projections instance hydrates MacBook glyph synchronously on Frame 0.
         let cold = LiveAssistantProjections()
         cold.bindDisplayCache(snapshots, generation: generation)
-        XCTAssertEqual(cold.place(forKey: displayRow.identity), .mac(name: nil, machine: .laptop, online: true))
-        XCTAssertEqual(cold.place(for: assistant), .mac(name: nil, machine: .laptop, online: true))
+        XCTAssertEqual(cold.place(forKey: displayRow.identity), .mac(name: nil, machine: .laptop, online: nil))
+        XCTAssertEqual(cold.place(for: assistant), .mac(name: nil, machine: .laptop, online: nil))
 
         // Live read still executes (disk SWR never suppresses authoritative revalidation) and adopts real Cloud state.
         let client = makeClient(token: "cloud-owner")
         await cold.loadPlace(for: assistant, client: client, accountID: "@owner:example.com", isCurrent: { true })
         XCTAssertEqual(cold.place(for: assistant), .cloud)
+        XCTAssertEqual(cold.cachedPlace(for: displayRow.identity)?.value, .cloud)
+        await cold.loadPlace(for: assistant, client: makeClient(token: "withdrawn"),
+                             accountID: "@owner:example.com", isCurrent: { true }, refresh: true)
+        XCTAssertNil(cold.place(for: assistant))
+        XCTAssertNil(snapshots.place(for: displayRow.identity, in: generation))
+    }
+
+    func testDiskOnlyPlaceCannotReappearAfterRemovalOrRetirement() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let snapshots = NativeDisplaySnapshots(root: root)
+        let generation = snapshots.activate(.init(matrixUserID: "@owner:example.com", installationID: UUID()))
+        let row = try XCTUnwrap(NativeDisplayAssistant(agent()))
+        snapshots.saveRoster(.init(value: [row], observedAt: Date()), in: generation)
+        let projections = LiveAssistantProjections()
+        for retiring in [false, true] {
+            snapshots.setPlace(.init(value: .macMini, observedAt: Date()), for: row.identity, in: generation)
+            projections.bindDisplayCache(snapshots, generation: generation)
+            XCTAssertNotNil(projections.place(forKey: row.identity))
+            if retiring {
+                projections.retire()
+            } else {
+                projections.reconcileAssistants([])
+                XCTAssertNil(snapshots.place(for: row.identity, in: generation))
+            }
+            XCTAssertNil(projections.place(forKey: row.identity))
+            projections.retire()
+        }
     }
 
     private func makeClient(token: String) -> NativeDomainClient {
@@ -192,7 +220,11 @@ private final class AssistantProjectionProtocol: URLProtocol, @unchecked Sendabl
             response = (200, #"{"revision":2,"selection":null}"#)
         case "work_selection_read":
             response = (200, #"{"revision":1,"selection":{"provider":"atum-work","plan":"codex","model":"fixture-model"}}"#)
-        case "owner" where token == "Bearer move-owner" && operationCount > 1:
+        case "owner" where token == "Bearer withdrawn":
+            response = (403, #"{"error":"matrix_403"}"#)
+        case "owner":
+            let location = token == "Bearer move-owner" && operationCount > 1
+                ? Self.macHome : #"{"kind":"cloud"}"#
             response = (200, """
                 {"profile":"atum.agent-home/2.4","ownerUserId":"@owner:example.com","agentPrincipal":"\(Self.principal)",
                  "meta":{"requestId":"00000000-0000-4000-8000-f1d11edf5c5c","commandId":"00000000-0000-4000-8000-fbfe405ca65f",
@@ -200,7 +232,7 @@ private final class AssistantProjectionProtocol: URLProtocol, @unchecked Sendabl
                   "issuedAt":1800000000000,"expiresAt":1800000015000,"nonce":"\(String(repeating: "C", count: 43))",
                   "signature":"\(String(repeating: "B", count: 86))"},
                  "placement":{"ownerUserId":"@owner:example.com","agentPrincipal":"\(Self.principal)",
-                  "homeId":"00000000-0000-4000-8000-e8d95748107a","location":\(Self.macHome),"homeEpoch":4,"activeMove":null},
+                  "homeId":"00000000-0000-4000-8000-e8d95748107a","location":\(location),"homeEpoch":4,"activeMove":null},
                  "currentHomeReachability":{"state":"reachable","lastSeenAtPlatform":1800000000000},
                  "eligibleDevices":[{"deviceServiceId":"\(Self.homeDevice)","displayName":"Mac mini","eligibility":"ready"}],
                  "moveCapability":{"state":"available","profile":"atum.agent-home/2.4"},"observedAtPlatform":1800000000000}

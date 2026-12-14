@@ -70,7 +70,8 @@ final class LiveAssistantProjections {
 
     func reconcileAssistants(_ rows: [NativeDisplayAssistant]) {
         let active = Set(rows.map(\.identity))
-        for key in requestedPlaces.subtracting(active) { removeAssistant(key) }
+        // A cold row can disappear before its first network read starts.
+        for key in requestedPlaces.union(cachedPlaces.keys).subtracting(active) { removeAssistant(key) }
     }
 
     func removeAssistant(_ key: NativeDisplayAssistantID) {
@@ -78,9 +79,10 @@ final class LiveAssistantProjections {
         requestedPlaces.remove(key)
         workReadbackLedger.remove(key)
         committedMoves[key] = nil
-        places[key] = nil
+        setCachedPlace(nil, for: key)
         cachedPlaces[key] = nil
-        probedCachedPlaces.remove(key)
+        probedCachedPlaces.insert(key)
+        places[key] = nil
     }
 
     func didRequestPlace(for agent: AgentsResponse.Agent) -> Bool { requestedPlaces.contains(AgentKey(agent)) }
@@ -112,10 +114,10 @@ final class LiveAssistantProjections {
             }
             committedMoves[key] = move
             workReadbackLedger.clearPlace(for: key)
-            places[key] = nil
             cachedPlaces[key] = nil
             probedCachedPlaces.insert(key)
             setCachedPlace(nil, for: key)
+            places[key] = nil
             work = nil
         case nil:
             work = nil
@@ -129,7 +131,7 @@ final class LiveAssistantProjections {
         let read = Task { [weak self] in
             guard let self else { return }
             let place = await self.readPlace(for: agent, client: client, accountID: accountID,
-                                             isCurrent: isCurrent, confirmedWork: work)
+                                             isCurrent: isCurrent, confirmedWork: work, refresh: refresh)
             guard !Task.isCancelled else { return }
             self.placeReads[key] = nil
             guard isCurrent() else { return }
@@ -138,7 +140,7 @@ final class LiveAssistantProjections {
                 guard self.workReadbackLedger.adopt(place: projection, work: adoptedWork,
                                                     for: key, isCurrent: isCurrent) else { return }
                 if verified { self.setCachedPlace(.init(projection), for: key) }
-                self.cachedPlaces[key] = projection
+                self.cachedPlaces[key] = nil
                 self.probedCachedPlaces.insert(key)
                 self.places[key] = projection
             case .withdrawn:
@@ -165,9 +167,10 @@ final class LiveAssistantProjections {
         requestedPlaces.removeAll()
         workReadbackLedger.removeAll()
         committedMoves.removeAll()
-        places.removeAll()
+        displayCache = nil
         cachedPlaces.removeAll()
         probedCachedPlaces.removeAll()
+        places.removeAll()
     }
 
     private func setCachedPlace(_ place: NativeDisplayPlace?, for key: AgentKey) {
@@ -178,7 +181,7 @@ final class LiveAssistantProjections {
 
     private func readPlace(for agent: AgentsResponse.Agent, client: NativeDomainClient, accountID: String,
                            isCurrent: @escaping NativeDispatchGate,
-                           confirmedWork: WorkModelSelectionSnapshot?) async -> PlaceRead {
+                           confirmedWork: WorkModelSelectionSnapshot?, refresh: Bool) async -> PlaceRead {
         guard isCurrent(), !Task.isCancelled else { return .failed }
         let key = AgentKey(agent)
         let home: AgentHomeSnapshot?
@@ -186,6 +189,9 @@ final class LiveAssistantProjections {
             home = try await client.agentHome(agentPrincipal: agent.principal)
         } catch {
             if NativeDisplaySnapshots.wasWithdrawn(error) { return .withdrawn }
+            // A Work fallback without a home answer cannot supersede a
+            // verified Mac home on a transient owner-read failure.
+            if confirmedWork == nil, place(forKey: key) != nil { return .failed }
             home = nil
         }
         guard isCurrent(), !Task.isCancelled else { return .failed }
@@ -211,7 +217,7 @@ final class LiveAssistantProjections {
         if let confirmedWork {
             work = confirmedWork
         } else if let modelBootstrap {
-            work = await modelBootstrap.workSelection(for: agent.principal, force: false)
+            work = await modelBootstrap.workSelection(for: agent.principal, revalidate: refresh)
         } else {
             work = try? await client.workSelection(agentPrincipal: agent.principal, isCurrent: isCurrent)
         }
@@ -220,16 +226,16 @@ final class LiveAssistantProjections {
         let macs: [WorkPlanMachine]?
         if let selection = snapshot.selection {
             if let modelBootstrap {
-                macs = await modelBootstrap.planMachines(for: selection.plan, force: false)
+                macs = await modelBootstrap.planMachines(for: selection.plan, revalidate: refresh)
             } else {
                 macs = try? await client.workPlanMachines(plan: selection.plan, isCurrent: isCurrent)
             }
         } else {
             macs = []
         }
-        guard isCurrent(), !Task.isCancelled,
-              let place = AgentPlaceProjection.resolve(home: home, answering: answering, work: snapshot, macs: macs ?? [])
+        guard isCurrent(), !Task.isCancelled, let macs,
+              let place = AgentPlaceProjection.resolve(home: home, answering: answering, work: snapshot, macs: macs)
         else { return .failed }
-        return .resolved(place, verified: home != nil && macs != nil, work: snapshot)
+        return .resolved(place, verified: home != nil || confirmedWork != nil, work: snapshot)
     }
 }

@@ -8,10 +8,11 @@ enum LivePushRouting {
     /// routing fields. Refuse malformed/unbounded values again in the app: a
     /// notification tap is navigation intent, never room authority.
     static func validatedRoomID(_ candidate: String?) -> String? {
-        guard let value = candidate,
-              (3...255).contains(value.utf8.count), value.first == "!",
-              value.contains(":"), !value.contains(where: { $0.isWhitespace }) else { return nil }
-        return value
+        guard let value = candidate, value.utf8.count <= 255,
+              let separator = value.firstIndex(of: ":"),
+              value.distance(from: value.startIndex, to: separator) > 1,
+              value.index(after: separator) != value.endIndex else { return nil }
+        return try? MatrixRoomID(value).rawValue
     }
 
     static func roomID(from userInfo: [AnyHashable: Any]) -> String? {

@@ -103,14 +103,18 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
 
         case let .willEnterForeground(sessionIsCurrent):
             var actions: [Action] = []
+            // A return can be interrupted before SwiftUI delivers .inactive.
+            // A subsequent .background must then schedule a new grace period.
+            if phase == .background { phase = .inactive }
             if backgroundStopPending {
                 backgroundStopPending = false
                 actions += [.cancelBackgroundStop, .endBackgroundTask]
             }
-            if sessionIsCurrent, needsStartAfterBackgroundStop || syncState != .running {
+            if sessionIsCurrent, !startedSyncOnForegroundEntry,
+               needsStartAfterBackgroundStop || syncState != .running {
                 actions.append(.startSync)
                 needsStartAfterBackgroundStop = false
-                startedSyncOnForegroundEntry = true
+                startedSyncOnForegroundEntry = phase != .active
             }
             return actions
 

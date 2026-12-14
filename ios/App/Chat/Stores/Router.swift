@@ -758,13 +758,11 @@ final class Router: RouterOpening {
     @discardableResult
     func validatePendingDeepLink(sessionAndRosterAreReady: Bool,
                                  decision: (String) -> PendingRoomDecision) -> Bool {
-        guard sessionAndRosterAreReady, let roomID = pendingDeepLinkRoomID else { return false }
-        let result = decision(roomID)
-        guard result != .pending else { return false }
+        guard let roomID = pendingDeepLinkRoomID else { return false }
+        let result = sessionAndRosterAreReady ? decision(roomID) : .pending
+        guard result != .pending || pendingDeepLinkRosterHoldExpired else { return false }
         let wasCold = pendingDeepLinkIsCold
-        pendingDeepLinkRoomID = nil
-        pendingDeepLinkIsCold = false
-        pendingDeepLinkRosterHoldExpired = false
+        clearPendingDeepLink()
         guard result == .allow else { return false }
         if wasCold, let onValidatedColdRoom { onValidatedColdRoom(roomID) }
         else if let onValidatedRoom { onValidatedRoom(roomID) }

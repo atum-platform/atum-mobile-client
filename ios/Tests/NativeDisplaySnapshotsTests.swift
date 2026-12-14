@@ -228,7 +228,8 @@ final class NativeDisplaySnapshotsTests: XCTestCase {
         // MacBook projection encodes without device name/ID and restores `.laptop`.
         let macBook = NativeDisplayPlace(.mac(name: "Owner's MacBook Pro", machine: .laptop, online: true))
         XCTAssertEqual(macBook, .macLaptop)
-        XCTAssertEqual(macBook.displayProjection, .mac(name: nil, machine: .laptop, online: true))
+        XCTAssertEqual(macBook.displayProjection, .mac(name: nil, machine: .laptop, online: nil))
+        XCTAssertEqual(NativeDisplayPlace(.mac(name: nil, machine: .laptop, online: false)), macBook)
         store.setPlace(.init(value: macBook, observedAt: now), for: row.identity, in: generation)
 
         // Serialized disk payload contains no device name or PII.
@@ -243,12 +244,12 @@ final class NativeDisplaySnapshotsTests: XCTestCase {
         let relaunchedGen = relaunched.activate(scope)
         let restored = relaunched.place(for: row.identity, in: relaunchedGen)
         XCTAssertEqual(restored?.value, .macLaptop)
-        XCTAssertEqual(restored?.value.displayProjection, .mac(name: nil, machine: .laptop, online: true))
+        XCTAssertEqual(restored?.value.displayProjection, .mac(name: nil, machine: .laptop, online: nil))
 
         // Legacy `"mac"` raw value still decodes cleanly to `.mac` (`.desktop`).
         let legacyDecoded = try JSONDecoder().decode(NativeDisplayPlace.self, from: Data(#""mac""#.utf8))
         XCTAssertEqual(legacyDecoded, .mac)
-        XCTAssertEqual(legacyDecoded.displayProjection, .mac(name: nil, machine: .desktop, online: true))
+        XCTAssertEqual(legacyDecoded.displayProjection, .mac(name: nil, machine: .desktop, online: nil))
 
         now = now.addingTimeInterval(6 * 24 * 60 * 60)
         XCTAssertNil(relaunched.place(for: row.identity, in: relaunchedGen))
