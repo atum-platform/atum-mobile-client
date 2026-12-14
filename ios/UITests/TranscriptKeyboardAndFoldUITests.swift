@@ -82,7 +82,7 @@ final class TranscriptKeyboardAndFoldUITests: WS3UITestCase {
         let body = element(app, "message.body." + live)
         let typing = element(app, AccessibilityID.rowTyping)
         let transcript = element(app, AccessibilityID.transcript)
-        let input = app.textFields[AccessibilityID.composerField]
+        let input = app.textViews[AccessibilityID.composerField]
         let keyboard = app.keyboards.firstMatch
         let hasKeyboardFocus = NSPredicate(format: "hasKeyboardFocus == true")
         for _ in 0..<2 {

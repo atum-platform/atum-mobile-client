@@ -2,17 +2,18 @@ import XCTest
 @testable import AtumChat
 
 /// PENDING-COPY for redesign train T2: the 40 net-new keys locked on
-/// 13 Dec 2026 (`copy-ios-redesign-t2-20261213.md`), in all five locales,
+/// 13 Dec 2026 (`copy-ios-redesign-t2-20261213.md`) plus the space switcher
+/// entity picker's 3 (REQ-SPACE-SWITCHER-ENTITY-UX-01, 14 Dec 2026), in all five locales,
 /// NFC-normalized, with their named placeholders kept and the table byte for
 /// byte the lock.
 final class RedesignPendingCopyTests: XCTestCase {
     func testEveryKeyHasAllFiveLocalesNonEmptyAndNFC() {
-        XCTAssertEqual(RedesignPendingCopy.Key.allCases.count, 40)
+        XCTAssertEqual(RedesignPendingCopy.Key.allCases.count, 43)
         XCTAssertEqual(RedesignPendingCopy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
         var count = 0
         for locale in RedesignPendingCopy.locales {
             let table = RedesignPendingCopy.tables[locale] ?? [:]
-            XCTAssertEqual(table.count, 40, locale)
+            XCTAssertEqual(table.count, 43, locale)
             for key in RedesignPendingCopy.Key.allCases {
                 let value = table[key] ?? ""
                 XCTAssertFalse(value.isEmpty, "\(locale) \(key)")
@@ -26,7 +27,7 @@ final class RedesignPendingCopyTests: XCTestCase {
                 count += 1
             }
         }
-        XCTAssertEqual(count, 200)
+        XCTAssertEqual(count, 215)
     }
 
     func testTableMatchesTheLockByteForByte() {
@@ -57,6 +58,33 @@ final class RedesignPendingCopyTests: XCTestCase {
                        "Minh、スペースを切り替え")
         XCTAssertEqual(RedesignPendingCopy.Key.spaceSwitcherTitle.exportKey,
                        "src.matrix.mobile-redesign.copy.copies.spaceSwitcherTitle")
+    }
+
+    func testSpaceSwitcherEntityPickerKeysMatchTheLock() {
+        let expected: [String: [RedesignPendingCopy.Key: String]] = [
+            "en": [.spaceCreateNewTeam: "Create new team", .spaceRowOpenSettingsLabel: "Account settings",
+                   .spaceCompanyOpenSettingsLabel: "{company} settings"],
+            "vi": [.spaceCreateNewTeam: "Tạo nhóm mới", .spaceRowOpenSettingsLabel: "Cài đặt tài khoản",
+                   .spaceCompanyOpenSettingsLabel: "Cài đặt {company}"],
+            "ja": [.spaceCreateNewTeam: "新しいチームを作成", .spaceRowOpenSettingsLabel: "アカウント設定",
+                   .spaceCompanyOpenSettingsLabel: "{company}の設定"],
+            "zh": [.spaceCreateNewTeam: "创建新团队", .spaceRowOpenSettingsLabel: "账号设置",
+                   .spaceCompanyOpenSettingsLabel: "{company} 设置"],
+            "zh-Hant": [.spaceCreateNewTeam: "建立新團隊", .spaceRowOpenSettingsLabel: "帳號設定",
+                        .spaceCompanyOpenSettingsLabel: "{company} 設定"],
+        ]
+        for (locale, values) in expected {
+            for (key, value) in values {
+                XCTAssertEqual(RedesignPendingCopy.text(key, locale: locale), value, "\(locale) \(key)")
+            }
+        }
+        XCTAssertEqual(RedesignPendingCopy.Key.spaceCompanyOpenSettingsLabel.placeholders, ["company"])
+        XCTAssertEqual(RedesignPendingCopy.text(.spaceCompanyOpenSettingsLabel, locale: "ja",
+                                                values: ["company": "SKINEXA"]),
+                       "SKINEXAの設定")
+        XCTAssertEqual(RedesignPendingCopy.text(.spaceCompanyOpenSettingsLabel, locale: "vi",
+                                                values: ["company": "SKINEXA"]),
+                       "Cài đặt SKINEXA")
     }
 
     func testWorkIsNeverClaimedOutsideTheWithWorkKey() {

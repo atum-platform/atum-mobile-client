@@ -384,11 +384,29 @@ struct ScriptedCaptureHost: View {
                                 world.state.microphone = .allowed
                                 world.startScriptedRecording()
                             },
-                            completeSetup: {
-                                world.state.routingConsent = true
+                            // The unified first-time step, as live
+                            // (REQ-VOICE-CAPTURE-MOCKUP-UX-01): the read-only
+                            // check names OpenRouter, and only that shown
+                            // provider is granted on Allow.
+                            needsAIConsent: !world.state.routingConsent,
+                            isCurrent: { world.attention?.id == attention.id },
+                            preflightSetup: {
+                                world.state.routingConsent
+                                    ? .allowed
+                                    : .confirm(.init(assistantUserID: ScriptedCaptureWorld.raymond,
+                                                     provider: .openrouter))
+                            },
+                            completeUnifiedSetup: { shown in
+                                let named = CaptureTranscriptionConsentRequest(
+                                    assistantUserID: ScriptedCaptureWorld.raymond, provider: .openrouter)
+                                if !world.state.routingConsent {
+                                    guard shown == named else { return .disclose(named) }
+                                    world.state.routingConsent = true
+                                }
+                                world.state.microphone = .allowed
                                 world.state.room = .ready
                                 world.startScriptedRecording()
-                                return true
+                                return .started
                             },
                             recordNow: {
                                 world.startScriptedRecording()

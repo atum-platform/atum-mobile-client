@@ -329,6 +329,99 @@ final class MediaPolicyTests: XCTestCase {
         }
     }
 
+    /// REQ-COMPOSER-ATTACH-PASTE-FIX-01: a pasteboard holding only a photo
+    /// (a screenshot, a photo copied in Photos) or only a file (a Files item)
+    /// takes the media route, so the field offers Paste and the items reach
+    /// the tray, in a photos-and-files chat and in a photos-only one.
+    func testPasteRouteSendsImageOnlyAndFileOnlyPasteboardsToTheTray() {
+        let images: [[[String]]] = [
+            [[UTType.png.identifier]],
+            [[UTType.jpeg.identifier, UTType.heic.identifier]],
+            [["public.heic"]],
+            [[UTType.tiff.identifier, UTType.utf8PlainText.identifier]],
+        ]
+        let files: [[[String]]] = [
+            [[UTType.pdf.identifier]],
+            [[UTType.fileURL.identifier]],
+            [["org.xiph.ogg-audio", UTType.data.identifier]],
+            [[UTType.data.identifier]],
+            [[UTType.zip.identifier]],
+        ]
+        for scope: MediaAttachmentIntakeScope in [.all, .photosOnly] {
+            for items in images + files {
+                XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: items, accepts: true, scope: scope),
+                               .media, "\(scope) \(items)")
+            }
+            // `types(forItemSet:)` listed nothing but UIKit says it has an image.
+            XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: [], hasImages: true, accepts: true,
+                                                                  scope: scope), .media)
+            XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: [], accepts: true, scope: scope), .text)
+        }
+        // Staging follows the scope: every photo is admitted; a file only in
+        // a photos-and-files chat. A photos-only chat refuses a document
+        // (the tray's honest "photos only" line) and resolves a bare file URL.
+        for items in images {
+            let item = MediaAttachmentIntakePolicy.classify(typeIdentifiers: items[0])
+            XCTAssertTrue(MediaAttachmentIntakeScope.all.admits(item), "\(items)")
+            XCTAssertTrue(MediaAttachmentIntakeScope.photosOnly.admits(item), "\(items)")
+        }
+        for items in files {
+            let item = MediaAttachmentIntakePolicy.classify(typeIdentifiers: items[0])
+            XCTAssertTrue(MediaAttachmentIntakeScope.all.admits(item), "\(items)")
+            XCTAssertEqual(MediaAttachmentIntakeScope.photosOnly.admits(item),
+                           items[0] == [UTType.fileURL.identifier], "\(items)")
+        }
+    }
+
+    /// REQ-COMPOSER-ATTACH-PASTE-FIX-01: text, links and web clips paste into
+    /// the draft as before, and a mixed pasteboard with a photo goes to the tray.
+    func testPasteRouteLeavesTextOnlyPasteboardsToTheDraft() {
+        let texts: [[[String]]] = [
+            [[UTType.utf8PlainText.identifier]],
+            [[UTType.url.identifier, UTType.utf8PlainText.identifier]],
+            [[UTType.html.identifier, UTType.utf8PlainText.identifier]],
+            [[UTType.rtf.identifier], [UTType.plainText.identifier]],
+            [["com.apple.flat-rtfd", UTType.utf8PlainText.identifier]],
+        ]
+        for scope: MediaAttachmentIntakeScope in [.all, .photosOnly] {
+            for items in texts {
+                XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: items, hasImages: false,
+                                                                      accepts: true, scope: scope),
+                               .text, "\(scope) \(items)")
+            }
+            XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(
+                itemTypes: [[UTType.utf8PlainText.identifier], [UTType.png.identifier]], accepts: true, scope: scope),
+                           .media)
+        }
+    }
+
+    /// REQ-COMPOSER-ATTACH-PASTE-FIX-01: a closed chat, an edit, a picker or
+    /// sheet over the chat and the voice-note ledge each close the media
+    /// route (the `+`'s own gate), and a text-only room never opens it.
+    func testPasteRouteRefusesMediaWhileTheGateIsClosed() {
+        let photo = [[UTType.png.identifier]]
+        let file = [[UTType.pdf.identifier]]
+        let open = [false, false, false, false, false]
+        for index in open.indices {
+            var blocked = open
+            blocked[index] = true
+            let accepts = MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
+                attachmentsClosed: blocked[0], isEditing: blocked[1], aiConsentBlocked: blocked[2],
+                isCovered: blocked[3], isVoiceNoteLedgeShown: blocked[4])
+            for items in [photo, file] {
+                XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: items, hasImages: true,
+                                                                      accepts: accepts, scope: .all),
+                               .text, "guard \(index) \(items)")
+            }
+        }
+        XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(kind: .person, scope: .none,
+                                                                    isReadOnly: false, isComposerHidden: false))
+        for items in [photo, file] {
+            XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: items, hasImages: true,
+                                                                  accepts: true, scope: .none), .text)
+        }
+    }
+
     /// Slice 2: the drop overlay's pending words in every pinned locale.
     func testDropOverlayPendingCopyCoversEveryPinnedLocale() {
         XCTAssertEqual(Set(MediaDropPendingCopy.locales), ["en", "vi", "ja", "zh", "zh-Hant"])

@@ -234,6 +234,32 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertNotNil(controller.recordingID)
     }
 
+    func testCompanySwitchWhileSetupStartsCancelsBeforeRecording() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        fixture.access = .needsSetup
+        let gate = StartGate()
+        fixture.startGate = gate
+        let controller = fixture.controller()
+        _ = await controller.startOrRevealFromApp()
+        let attention = try XCTUnwrap(controller.attention)
+        fixture.access = .ready(fixture.owner)
+        var scope = SpaceScope.personal
+        let task = Task {
+            await controller.resumeAfterSetup(attentionID: attention.id) {
+                SpaceCapturePolicy.evaluate(scope: scope, entryPoint: .inApp).isAllowed
+            }
+        }
+        await gate.waitUntilEntered()
+        scope = .company(id: "acme")
+        await gate.release()
+        await task.value
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(fixture.recorder?.cancels, 1)
+        XCTAssertTrue(try fixture.queue.items(owner: fixture.owner).isEmpty)
+        XCTAssertTrue(fixture.queued.isEmpty)
+    }
+
     func testCancelDuringRecordingDiscardsLiveFileAndNeverQueues() async throws {
         let fixture = Fixture()
         defer { fixture.clean() }

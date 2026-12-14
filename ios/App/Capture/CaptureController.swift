@@ -223,9 +223,9 @@ final class CaptureController: VoiceCaptureControlling {
 
     /// Re-evaluates setup after an in-place step completes; starts recording
     /// only if the same attention request is still current and setup is ready.
-    func resumeAfterSetup(attentionID: UUID) async {
-        guard attention?.id == attentionID else { return }
-        _ = await startOrRevealFromApp()
+    func resumeAfterSetup(attentionID: UUID, canStart: @escaping @MainActor () -> Bool = { true }) async {
+        guard attention?.id == attentionID, canStart() else { return }
+        _ = await start(source: .inApp, requiresLiveActivity: false, canStart: canStart)
     }
 
     /// Persists a new destination for the active capture before updating the
@@ -547,7 +547,8 @@ final class CaptureController: VoiceCaptureControlling {
         work?.end()
     }
 
-    private func start(source: CaptureSource, requiresLiveActivity: Bool) async -> VoiceCaptureToggleOutcome {
+    private func start(source: CaptureSource, requiresLiveActivity: Bool,
+                       canStart: @escaping @MainActor () -> Bool = { true }) async -> VoiceCaptureToggleOutcome {
         let owner: CaptureQueue.Owner
         switch access() {
         case .signedOut:
@@ -582,7 +583,7 @@ final class CaptureController: VoiceCaptureControlling {
             unsettledActivity = nil
             await activity.end(unsettled.activity(.sending))
             guard case let .starting(reserved) = state, reserved.id == capture.id else { return .ignored }
-            guard access() == .ready(owner) else {
+            guard canStart(), access() == .ready(owner) else {
                 state = .idle
                 return .needsAttention
             }
@@ -636,7 +637,7 @@ final class CaptureController: VoiceCaptureControlling {
             }
         }
 
-        let recorder = makeRecording(url, { [weak self] in self?.access() == .ready(owner) },
+        let recorder = makeRecording(url, { [weak self] in canStart() && self?.access() == .ready(owner) },
                                      { [weak self] trigger in self?.systemStop(capture.id, trigger: trigger) })
         recorder.onLevel = { [weak self] level in
             guard let self, case let .recording(current) = self.state, current.id == capture.id else { return }
@@ -647,6 +648,10 @@ final class CaptureController: VoiceCaptureControlling {
         guard case let .starting(current) = state, current.id == capture.id else {
             recorder.onLevel = nil
             recorder.cancel()
+            return .ignored
+        }
+        guard canStart() else {
+            await cancel(captureID: capture.id)
             return .ignored
         }
         switch startResult {

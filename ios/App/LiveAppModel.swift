@@ -11801,36 +11801,100 @@ final class LiveAppModel {
         aiConsentPromptRequested = false
     }
 
-    func completeCaptureSetupInPlace(attentionID: UUID) async -> Bool {
-        guard let owner = currentCaptureOwner, let controller = captureController,
-              controller.attention?.id == attentionID, let settings = voiceCaptureSettings else {
-            return false
+    /// The same fence protects the Matrix write, its local effects, and the
+    /// handoff to the recorder. A session can outlive its setup window.
+    private func captureSetupIsCurrent(_ attentionID: UUID, owner: CaptureQueue.Owner,
+                                       primary: CaptureDestination) -> Bool {
+        guard !Task.isCancelled, !signOutInProgress, !rosterAccessWithdrawn,
+              case let .signedIn(account) = stage, account.matrixUserID == owner.account.userID,
+              currentCaptureOwner == owner, captureController?.attention?.id == attentionID,
+              capturePolicyDecision(for: .inApp).isAllowed else { return false }
+        return primaryCaptureDestination == primary
+    }
+
+    /// Read only. A local readiness mark suffices for microphone-only setup,
+    /// but never use it to enable account-wide AI sharing.
+    func preflightCaptureSetup(attentionID: UUID) async -> VoiceCaptureSetupPreflight {
+        guard capturePolicyDecision(for: .inApp).isAllowed, let owner = currentCaptureOwner,
+              let primary = primaryCaptureDestination,
+              captureSetupIsCurrent(attentionID, owner: owner, primary: primary) else { return .unknown }
+        if captureAccess == .ready(owner) { return .allowed }
+        guard let session = captureSession, session.owner == owner, session.isCurrent() else { return .unknown }
+        do {
+            let room = try session.matrix.room(id: primary.roomID)
+            let decision = try await session.matrix.voiceNoteConsent(
+                room: room, assistantID: primary.assistantUserID, confirmed: nil,
+                isCurrent: { session.isCurrent() && self.captureSession === session
+                    && self.captureSetupIsCurrent(attentionID, owner: owner, primary: primary) }
+            )
+            guard captureSession === session, session.isCurrent(),
+                  captureSetupIsCurrent(attentionID, owner: owner, primary: primary) else { return .unknown }
+            switch decision {
+            case .allowed: return .allowed
+            case let .required(provider):
+                return .confirm(.init(assistantUserID: primary.assistantUserID, provider: provider))
+            case .unavailable: return .unknown
+            }
+        } catch {
+            return .unknown
         }
-        guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
-        syncPrimaryCaptureDestinationCache()
+    }
+
+    /// Only the disclosure captured by the rendered button authorizes a write.
+    /// A provider change, failed check or stale tap must not enable AI for the
+    /// entire account (including unrelated chat queues).
+    func completeUnifiedCaptureSetup(attentionID: UUID, shown: CaptureTranscriptionConsentRequest?,
+                                     disclosedAI: Bool) async -> VoiceCaptureSetupResult {
+        guard !Task.isCancelled, !signOutInProgress, let owner = currentCaptureOwner,
+              let controller = captureController, controller.attention?.id == attentionID,
+              capturePolicyDecision(for: .inApp).isAllowed else { return .failed }
         if captureRosterSettledWithoutCloudAssistant {
-            guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
             await controller.resumeAfterSetup(attentionID: attentionID)
-            return true
+            return .started
         }
+        guard let primary = primaryCaptureDestination,
+              captureSetupIsCurrent(attentionID, owner: owner, primary: primary),
+              disclosedAI || AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else { return .failed }
+        let revision = aiConsentRevision
+        if shown != nil || captureAccess != .ready(owner) {
+            do {
+                if let next = try await captureTranscriptionConsent(
+                    for: primary, owner: owner, confirming: shown, setupAttentionID: attentionID
+                ) {
+                    return .disclose(next)
+                }
+            } catch {
+                return .failed
+            }
+        }
+        guard captureSetupIsCurrent(attentionID, owner: owner, primary: primary),
+              aiConsentRevision == revision else { return .failed }
         if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
-            controller.dismissAttention()
-            requestAIProviderConsentPrompt()
-            return true
+            setAIProviderConsent(.allowed)
         }
-        await settings.allowRouting()
-        guard currentCaptureOwner == owner, controller.attention?.id == attentionID else { return true }
-        guard capturePolicyDecision(for: .inApp).isAllowed else { return false }
-        if settings.lastActionFailed { return false }
-        // The owner has not agreed to this provider yet: never grant from the
-        // overlay. Voice capture settings names the provider and asks.
-        if settings.routingDisclosure != nil {
-            controller.dismissAttention()
-            openVoiceCaptureSettings()
-            return true
+        guard captureAccess == .ready(owner) else { return .failed }
+        if AVAudioApplication.shared.recordPermission == .undetermined {
+            _ = await AVAudioApplication.requestRecordPermission()
         }
-        await controller.resumeAfterSetup(attentionID: attentionID)
-        return true
+        guard captureSetupIsCurrent(attentionID, owner: owner, primary: primary),
+              captureAccess == .ready(owner) else { return .failed }
+        // Refresh synchronously while the setup still belongs to this account.
+        voiceCaptureSettings?.apply(captureSettingsState(owner: owner))
+        // Starting consumes the attention before ActivityKit and microphone
+        // startup can suspend. Keep checking A10 through the engine's canStart.
+        await controller.resumeAfterSetup(attentionID: attentionID) { [weak self] in
+            guard let self, !self.signOutInProgress, self.currentCaptureOwner == owner,
+                  self.capturePolicyDecision(for: .inApp).isAllowed else { return false }
+            return self.primaryCaptureDestination == primary
+        }
+        return .started
+    }
+
+    /// The recorder's "Open <Agent> chat" after a send: the same request the
+    /// Voice capture page's Open chat makes, for the capture's own assistant.
+    func openCaptureChat(roomID: String) {
+        guard currentCaptureOwner != nil, canOpenPushedRoom(roomID) else { return }
+        captureChatRequest = CaptureChatRequest(roomID: roomID)
     }
 
     /// Capture's transcription consent in two deliberate steps
@@ -11840,7 +11904,8 @@ final class LiveAppModel {
     private func captureTranscriptionConsent(
         for destination: CaptureDestination,
         owner: CaptureQueue.Owner,
-        confirming: CaptureTranscriptionConsentRequest?
+        confirming: CaptureTranscriptionConsentRequest?,
+        setupAttentionID: UUID? = nil
     ) async throws -> CaptureTranscriptionConsentRequest? {
         guard currentCaptureOwner == owner,
               let session = captureSession,
@@ -11848,10 +11913,18 @@ final class LiveAppModel {
               session.isCurrent() else {
             throw CancellationError()
         }
-        guard AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else {
+        guard setupAttentionID != nil || AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else {
             requestAIProviderConsentPrompt()
             throw VoiceNoteMatrixError.unavailable
         }
+        let revision = aiConsentRevision
+        let isCurrent: @MainActor () -> Bool = {
+            guard session.isCurrent(), self.captureSession === session else { return false }
+            guard let setupAttentionID else { return true }
+            return self.aiConsentRevision == revision
+                && self.captureSetupIsCurrent(setupAttentionID, owner: owner, primary: destination)
+        }
+        guard isCurrent() else { throw CancellationError() }
         let room = try session.matrix.room(id: destination.roomID)
         let step: CaptureTranscriptionConsentStep
         do {
@@ -11861,23 +11934,30 @@ final class LiveAppModel {
                 userID: owner.account.userID,
                 queue: captureQueue,
                 primaryAssistantUserID: primaryCaptureDestination?.assistantUserID,
-                isCurrent: { session.isCurrent() },
+                isCurrent: isCurrent,
                 decide: { confirmed in
                     try await session.matrix.voiceNoteConsent(
                         room: room,
                         assistantID: destination.assistantUserID,
                         confirmed: confirmed,
-                        isCurrent: session.isCurrent
+                        isCurrent: isCurrent
                     )
                 }
             )
         } catch {
             // The readiness cache may have dropped a stale mark.
-            captureStateRevision &+= 1
+            if isCurrent() { captureStateRevision &+= 1 }
             throw error
         }
+        guard isCurrent() else { throw CancellationError() }
         captureStateRevision &+= 1
         switch step {
+        case .allowed(releasedHolds: false) where setupAttentionID != nil:
+            // An already-authorized new primary still needs its own tap.
+            guard let provider = VoiceCaptureTranscriptionConsentCache.grantedProvider(
+                userID: owner.account.userID, assistantUserID: destination.assistantUserID
+            ) else { throw VoiceNoteMatrixError.unavailable }
+            return .init(assistantUserID: destination.assistantUserID, provider: provider)
         case .allowed:
             session.checkedTranscriptionConsent = true
             session.checkedAssistantUserID = destination.assistantUserID
