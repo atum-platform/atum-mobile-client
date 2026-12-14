@@ -200,6 +200,17 @@ struct ChatScreen: View {
         // W4-AH2: on a ground the chat column (not the bar) takes its tone.
         let look = lookContext?.shown(LookAppearance(scheme))
         let columnScheme = look?.ground.map { $0.tone.colorScheme } ?? scheme
+        let canvas = chatCanvas(theme: theme, actions: actions, covered: covered, members: members,
+                                header: header, roomFace: roomFace, look: look, columnScheme: columnScheme)
+        let withSheets = chatSheets(canvas, actions: actions)
+        let withWatchers = chatEventWatchers(withSheets, covered: covered)
+        chatPresentationCovers(withWatchers, theme: theme)
+    }
+
+    private func chatCanvas(theme: ChatTheme, actions: ChatActions, covered: Bool,
+                            members: [String: ChatInfoMember], header: ChatHeaderIdentity?,
+                            roomFace: ChatFace, look: ResolvedConversationLook?,
+                            columnScheme: ColorScheme) -> some View {
         TranscriptView(store: store, chrome: chrome, covered: covered, search: search,
                        availability: transcriptAvailability)
             .modifier(ChatLookScope(look: look))
@@ -274,126 +285,7 @@ struct ChatScreen: View {
             // (transcript or composer) go to the tray, by the `+`'s rules.
             .modifier(mediaDropTarget(covered: covered, scheme: columnScheme))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    if let thread {
-                        ChatThreadTitle(design: design, chrome: thread)
-                    } else if let info, let company = info.company {
-                        CompanyChannelTitle(design: design, title: company.channelName, topic: info.topic) {
-                            openPanel()
-                        }
-                    } else if let header {
-                        // One branch for the seed and the room info, so the
-                        // face keeps its photo while the info replaces the
-                        // seed (no blip, R16 lane C).
-                        ChatTitleCapsule(header: header, design: design,
-                                         loadMatrixThumbnail: loadMatrixThumbnail,
-                                         onOpen: info == nil ? nil : { openPanel() })
-                    } else {
-                        Text(verbatim: store.title)
-                            .font(.headline)
-                            .lineLimit(1)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                }
-                // Offline only: the mark is its own item, split from the "…"
-                // button by a fixed spacer, so iOS 26 does not fold it into
-                // that button's glass group (where it lost its identity).
-                if showsConnectionGlyph {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ConnectionGlyph(design: design)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                }
-                // HC-6: the chat's search (desktop's header magnifier), in
-                // personal chats. Company and conversation chats keep their
-                // own header (lane 2).
-                if let thread {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ChatThreadFollowButton(design: design, chrome: thread)
-                    }
-                }
-                if let memory = eligibleChatMemory, memory.controller.showsBadge {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ChatMemoryHeaderBadge(design: design, isShown: memory.controller.showsBadge) {
-                            openChatMemorySheet()
-                        }
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
-                if thread == nil, Self.offersSearch(info: info, conversation: conversationChat), !search.isOpen {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { openSearch() } label: {
-                            AtumVisualSystem(design: design).barIcon(.search)
-                        }
-                        .accessibilityLabel(ChatCopy.text(design, .searchChat))
-                        .accessibilityIdentifier("chat.search.open")
-                    }
-                }
-                // FlowPhone: a glass "…" on the trailing side opens the chat's
-                // info and actions. Company and conversation chats keep their
-                // own "…" menu below.
-                if info != nil, info?.company == nil, conversationChat == nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        if let memory = eligibleChatMemory, showsChatMemoryControls {
-                            Menu {
-                                Button(action: openPanel) {
-                                    Label { Text(verbatim: ChatCopy.text(design, .infoOpen)) } icon: {
-                                        Image(AtumVisualSystem(design: design).symbol(.info))
-                                    }
-                                }
-                                .accessibilityIdentifier("chat.more.info")
-                                Section {
-                                    ChatMemoryMenuActions(
-                                        design: design,
-                                        status: memory.controller.status,
-                                        pause: { beginChatMemoryConfirmation(excluded: true, memory: memory) },
-                                        resume: { beginChatMemoryConfirmation(excluded: false, memory: memory) },
-                                        openStatus: { openChatMemorySheet() }
-                                    )
-                                }
-                            } label: {
-                                AtumVisualSystem(design: design).barIcon(.moreHorizontal)
-                            }
-                            .accessibilityLabel(ChatCopy.text(design, .conversationOptions))
-                            .accessibilityIdentifier("chat.more")
-                        } else {
-                            Button { openPanel() } label: {
-                                AtumVisualSystem(design: design).barIcon(.moreHorizontal)
-                            }
-                            // Desktop's "…" (`conversation-menu.tsx`): the chat's
-                            // options, Background among them (W4-AH2).
-                            .accessibilityLabel(ChatCopy.text(design, .conversationOptions))
-                            .accessibilityIdentifier("chat.more")
-                        }
-                    }
-                }
-                if let conversation = conversationChat, conversation.canAddPeople || conversation.canHide {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        conversationMenu(conversation)
-                    }
-                }
-                // TS-9: the channel's people and its own "…" menu (no Leave on the
-                // 1.1 wire; Leave company is in the company menu, lane 2 D6).
-                if let info, let company = info.company {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        CompanyChannelMembersCapsule(design: design, company: company,
-                                                     loadMatrixThumbnail: loadMatrixThumbnail) {
-                            openPanel()
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        CompanyChannelMenu(design: design, info: info,
-                                           setPinned: infoActions.setPinned, setMuted: infoActions.setMuted,
-                                           openThreads: openThreads.map { open in { () -> Void in open(nil) } },
-                                           admission: infoActions.companyChannel?.admission,
-                                           loadMatrixThumbnail: loadMatrixThumbnail) {
-                            openPanel()
-                        }
-                    }
-                }
-            }
+            .toolbar { chatToolbar(header: header) }
             .toolbarVisibility(.hidden, for: .tabBar)
             // A company channel or conversation is Team Space: its faces are squircles (owner, 2026-12-01).
             .environment(\.atumAvatarSurface,
@@ -422,6 +314,131 @@ struct ChatScreen: View {
             .environment(\.chatFlatRuns, info?.company != nil || conversationChat != nil || teamSpaceChat
                          || thread?.flatRuns == true)
             .environment(\.chatNeutralPeerFace, neutralRoomFace)
+    }
+
+    @ToolbarContentBuilder private func chatToolbar(header: ChatHeaderIdentity?) -> some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            if let thread {
+                ChatThreadTitle(design: design, chrome: thread)
+            } else if let info, let company = info.company {
+                CompanyChannelTitle(design: design, title: company.channelName, topic: info.topic) {
+                    openPanel()
+                }
+            } else if let header {
+                // One branch for the seed and the room info, so the
+                // face keeps its photo while the info replaces the
+                // seed (no blip, R16 lane C).
+                ChatTitleCapsule(header: header, design: design,
+                                 loadMatrixThumbnail: loadMatrixThumbnail,
+                                 onOpen: info == nil ? nil : { openPanel() })
+            } else {
+                Text(verbatim: store.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+        // Offline only: the mark is its own item, split from the "…"
+        // button by a fixed spacer, so iOS 26 does not fold it into
+        // that button's glass group (where it lost its identity).
+        if showsConnectionGlyph {
+            ToolbarItem(placement: .topBarTrailing) {
+                ConnectionGlyph(design: design)
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        }
+        // HC-6: the chat's search (desktop's header magnifier), in
+        // personal chats. Company and conversation chats keep their
+        // own header (lane 2).
+        if let thread {
+            ToolbarItem(placement: .topBarTrailing) {
+                ChatThreadFollowButton(design: design, chrome: thread)
+            }
+        }
+        if let memory = eligibleChatMemory, memory.controller.showsBadge {
+            ToolbarItem(placement: .topBarTrailing) {
+                ChatMemoryHeaderBadge(design: design, isShown: memory.controller.showsBadge) {
+                    openChatMemorySheet()
+                }
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        if thread == nil, Self.offersSearch(info: info, conversation: conversationChat), !search.isOpen {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { openSearch() } label: {
+                    AtumVisualSystem(design: design).barIcon(.search)
+                }
+                .accessibilityLabel(ChatCopy.text(design, .searchChat))
+                .accessibilityIdentifier("chat.search.open")
+            }
+        }
+        // FlowPhone: a glass "…" on the trailing side opens the chat's
+        // info and actions. Company and conversation chats keep their
+        // own "…" menu below.
+        if info != nil, info?.company == nil, conversationChat == nil {
+            ToolbarItem(placement: .topBarTrailing) {
+                if let memory = eligibleChatMemory, showsChatMemoryControls {
+                    Menu {
+                        Button(action: openPanel) {
+                            Label { Text(verbatim: ChatCopy.text(design, .infoOpen)) } icon: {
+                                Image(AtumVisualSystem(design: design).symbol(.info))
+                            }
+                        }
+                        .accessibilityIdentifier("chat.more.info")
+                        Section {
+                            ChatMemoryMenuActions(
+                                design: design,
+                                status: memory.controller.status,
+                                pause: { beginChatMemoryConfirmation(excluded: true, memory: memory) },
+                                resume: { beginChatMemoryConfirmation(excluded: false, memory: memory) },
+                                openStatus: { openChatMemorySheet() }
+                            )
+                        }
+                    } label: {
+                        AtumVisualSystem(design: design).barIcon(.moreHorizontal)
+                    }
+                    .accessibilityLabel(ChatCopy.text(design, .conversationOptions))
+                    .accessibilityIdentifier("chat.more")
+                } else {
+                    Button { openPanel() } label: {
+                        AtumVisualSystem(design: design).barIcon(.moreHorizontal)
+                    }
+                    // Desktop's "…" (`conversation-menu.tsx`): the chat's
+                    // options, Background among them (W4-AH2).
+                    .accessibilityLabel(ChatCopy.text(design, .conversationOptions))
+                    .accessibilityIdentifier("chat.more")
+                }
+            }
+        }
+        if let conversation = conversationChat, conversation.canAddPeople || conversation.canHide {
+            ToolbarItem(placement: .topBarTrailing) {
+                conversationMenu(conversation)
+            }
+        }
+        // TS-9: the channel's people and its own "…" menu (no Leave on the
+        // 1.1 wire; Leave company is in the company menu, lane 2 D6).
+        if let info, let company = info.company {
+            ToolbarItem(placement: .topBarTrailing) {
+                CompanyChannelMembersCapsule(design: design, company: company,
+                                             loadMatrixThumbnail: loadMatrixThumbnail) {
+                    openPanel()
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                CompanyChannelMenu(design: design, info: info,
+                                   setPinned: infoActions.setPinned, setMuted: infoActions.setMuted,
+                                   openThreads: openThreads.map { open in { () -> Void in open(nil) } },
+                                   admission: infoActions.companyChannel?.admission,
+                                   loadMatrixThumbnail: loadMatrixThumbnail) {
+                    openPanel()
+                }
+            }
+        }
+    }
+
+    private func chatSheets<Content: View>(_ content: Content, actions: ChatActions) -> some View {
+        content
             // W4-AG2: Watch on the working line, and the agent's Screen.
             .modifier(AgentScreenHost(entry: agentScreen, design: design, name: info?.title ?? store.title,
                                       working: store.agentWorking,
@@ -513,6 +530,10 @@ struct ChatScreen: View {
                 ChatRowWatchers(store: store, catalog: appBotCatalog, appBotNoticeDisplays: $appBotNoticeDisplays,
                                 search: search)
             }
+    }
+
+    private func chatEventWatchers<Content: View>(_ content: Content, covered: Bool) -> some View {
+        content
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                 refreshToday()
             }
@@ -559,6 +580,10 @@ struct ChatScreen: View {
                 }
             }
             .onDisappear { store.setTurnStopAnnouncement(nil) }
+    }
+
+    private func chatPresentationCovers<Content: View>(_ content: Content, theme: ChatTheme) -> some View {
+        content
             .atumFullScreenCover(item: $links.presented) { page in
                 if links.isAppChat {
                     // REL-B4: an app's links never reach its checkout.
