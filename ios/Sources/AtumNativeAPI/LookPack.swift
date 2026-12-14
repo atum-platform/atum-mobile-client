@@ -313,11 +313,21 @@ public struct LookPack: Decodable, Equatable, Identifiable, Sendable {
     public struct Chat: Decodable, Equatable, Sendable {
         public let background: LookAppearances<LookGround>?
         public let tokens: LookChatTokens?
+        /// Optional dark-appearance sibling of `tokens` (`chat.tokens_dark`).
+        /// Absent, null or malformed degrades to nil without touching the rest.
+        public let tokensDark: LookChatTokens?
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
             background = c.lossyNullable("background")
             tokens = c.lossyNullable("tokens")
+            tokensDark = c.lossyNullable("tokens_dark")
+        }
+
+        /// The chat tokens for `appearance`: `tokens_dark` in dark when
+        /// declared, otherwise `tokens`.
+        public func tokens(for appearance: LookAppearance) -> LookChatTokens? {
+            appearance == .dark ? (tokensDark ?? tokens) : tokens
         }
     }
 
