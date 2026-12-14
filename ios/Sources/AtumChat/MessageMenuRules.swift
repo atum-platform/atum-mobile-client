@@ -147,7 +147,8 @@ public enum MessageMenuRules {
             if !isBotRoom, ChatItemRules.canReply(item) { items.append(.reply) }
             if threads, !isBotRoom, threadRootID(for: item) != nil { items.append(.replyInThread) }
         }
-        if hasText { items.append(.copy) }
+        // V2b: a voice note with a ready transcript copies the transcript.
+        if hasText || VoiceTranscriptPresentation.copyText(item) != nil { items.append(.copy) }
         if hasText, isAnswer(item, in: kind) { items.append(.selectText) }
         if !isBotRoom, let pins, let pinItem = pinItem(for: item, pins: pins) { items.append(pinItem) }
         if forward != nil, forwardEventID(for: item) != nil { items.append(.forward) }

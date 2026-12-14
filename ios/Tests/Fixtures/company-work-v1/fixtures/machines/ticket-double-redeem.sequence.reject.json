@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "issued",
+      "to": "redeemed",
+      "event": "online_redeem_committed"
+    },
+    {
+      "from": "redeemed",
+      "to": "redeemed",
+      "event": "online_redeem_committed"
+    }
+  ]
+}

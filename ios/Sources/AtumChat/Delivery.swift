@@ -230,7 +230,9 @@ public enum Delivery {
               let newest = items.lastIndex(where: { $0.isOwn && $0.threadRoot == nil && isMessageLike($0.kind) }),
               isSettledOwnMessage(items[newest]) else { return nil }
         let answered = items[(newest + 1)...].contains { item in
-            guard !item.isOwn, item.threadRoot == nil, item.kind.isEventContent, !item.interim else { return false }
+            guard !item.isOwn, item.threadRoot == nil, item.kind.isEventContent,
+                  !item.interim, !item.isSuppressedVoiceTranscript,
+                  item.voiceTranscriptNotice == nil else { return false }
             // The projector hides redacted agent activity. Counting its
             // tombstone as an answer here would cancel the only quiet wake
             // while the visible transcript still waits for a reply.

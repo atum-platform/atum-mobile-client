@@ -1,0 +1,105 @@
+{
+  "description": "Malformed, m.replace, extra-key, and future v2 transcript notices are ignored for winner selection while staying fail-closed suppressed; normal m.text is untouched.",
+  "target_event_id": "$audio_voice_001",
+  "candidates": [
+    {
+      "type": "m.room.message",
+      "event_id": "$valid_v1_ready",
+      "origin_server_ts": 1797228100000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "Voice transcript: Valid v1 transcript",
+        "m.relates_to": {
+          "rel_type": "m.reference",
+          "event_id": "$audio_voice_001"
+        },
+        "io.atum.voice_transcript": {
+          "v": 1,
+          "status": "ready",
+          "text": "Valid v1 transcript"
+        }
+      }
+    },
+    {
+      "type": "m.room.message",
+      "event_id": "$future_v2_notice",
+      "origin_server_ts": 1797228200000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "Future v2 transcript",
+        "m.relates_to": {
+          "rel_type": "m.reference",
+          "event_id": "$audio_voice_001"
+        },
+        "io.atum.voice_transcript": {
+          "v": 2,
+          "status": "ready",
+          "text": "Future v2 transcript"
+        }
+      }
+    },
+    {
+      "type": "m.room.message",
+      "event_id": "$illegal_m_replace_edit",
+      "origin_server_ts": 1797228300000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "* Edited transcript",
+        "m.relates_to": {
+          "rel_type": "m.replace",
+          "event_id": "$valid_v1_ready"
+        },
+        "m.new_content": {
+          "msgtype": "m.notice",
+          "body": "Edited transcript",
+          "io.atum.voice_transcript": {
+            "v": 1,
+            "status": "ready",
+            "text": "Edited transcript"
+          }
+        },
+        "io.atum.voice_transcript": {
+          "v": 1,
+          "status": "ready",
+          "text": "Edited transcript"
+        }
+      }
+    },
+    {
+      "type": "m.room.message",
+      "event_id": "$malformed_failed_with_text",
+      "origin_server_ts": 1797228400000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "Failed transcript",
+        "m.relates_to": {
+          "rel_type": "m.reference",
+          "event_id": "$audio_voice_001"
+        },
+        "io.atum.voice_transcript": {
+          "v": 1,
+          "status": "failed",
+          "text": "not allowed"
+        }
+      }
+    },
+    {
+      "type": "m.room.message",
+      "event_id": "$ordinary_chat_message",
+      "origin_server_ts": 1797228500000,
+      "content": {
+        "msgtype": "m.text",
+        "body": "Regular chat message after the voice note."
+      }
+    }
+  ],
+  "expected_winner_event_id": "$valid_v1_ready",
+  "expected_winner_status": "ready",
+  "expected_winner_text": "Valid v1 transcript",
+  "expected_suppressed_event_ids": [
+    "$valid_v1_ready",
+    "$future_v2_notice",
+    "$illegal_m_replace_edit",
+    "$malformed_failed_with_text"
+  ]
+}

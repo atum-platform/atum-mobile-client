@@ -1,0 +1,27 @@
+{
+  "boundaryId": "B4-company-host",
+  "rd7Rule": "C1",
+  "deviceServiceId": "c5555555-5555-4555-8555-555555555551",
+  "environmentId": "c7777777-7777-4777-8777-777777777777",
+  "projectId": "proj_company_01",
+  "workspaceDigest": "314bad806a3bc9cbd784813b44dad789636e62aa109db005256cd9743e1e6b3b",
+  "designationState": "released",
+  "confirmedSealOnly": true,
+  "classificationRecord": {
+    "classification": "restricted",
+    "basis": "company_host"
+  },
+  "rd7PlatformMintRefusal": {
+    "status": 403,
+    "body": {
+      "error": "host_restricted"
+    }
+  },
+  "rd7DoorRefusal": {
+    "status": 404,
+    "body": {
+      "error": "not_available"
+    }
+  },
+  "personalScopeAdmitted": false
+}

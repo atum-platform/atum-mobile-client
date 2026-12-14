@@ -1,0 +1,222 @@
+{
+  "profile": "atum.company-work.refusal-codes/1",
+  "platformAndGateway": [
+    {
+      "code": "capability_off",
+      "status": 403,
+      "surface": "platform"
+    },
+    {
+      "code": "contract_unsupported",
+      "status": 426,
+      "surface": "platform"
+    },
+    {
+      "code": "not_member",
+      "status": 403,
+      "surface": "platform"
+    },
+    {
+      "code": "no_project",
+      "status": 403,
+      "surface": "platform"
+    },
+    {
+      "code": "authority_denied",
+      "status": 403,
+      "surface": "platform"
+    },
+    {
+      "code": "kind_not_enabled",
+      "status": 403,
+      "surface": "platform"
+    },
+    {
+      "code": "host_unknown",
+      "status": 404,
+      "surface": "platform"
+    },
+    {
+      "code": "host_suspended",
+      "status": 403,
+      "surface": "platform"
+    },
+    {
+      "code": "host_released",
+      "status": 403,
+      "surface": "platform"
+    },
+    {
+      "code": "host_unavailable",
+      "status": 503,
+      "surface": "platform"
+    },
+    {
+      "code": "device_not_registered",
+      "status": 403,
+      "surface": "platform"
+    },
+    {
+      "code": "bad_signature",
+      "status": 400,
+      "surface": "platform"
+    },
+    {
+      "code": "bad_host_proof",
+      "status": 401,
+      "surface": "platform"
+    },
+    {
+      "code": "stale_binding",
+      "status": 409,
+      "surface": "platform"
+    },
+    {
+      "code": "resume_conflict",
+      "status": 409,
+      "surface": "platform"
+    },
+    {
+      "code": "erase_authorized",
+      "status": 409,
+      "surface": "platform"
+    },
+    {
+      "code": "cleanup_required",
+      "status": 409,
+      "surface": "platform"
+    },
+    {
+      "code": "cleanup_superseded",
+      "status": 409,
+      "surface": "platform"
+    },
+    {
+      "code": "grant_superseded",
+      "status": 401,
+      "surface": "gateway"
+    },
+    {
+      "code": "fresh_acceptance_required",
+      "status": 409,
+      "surface": "personal_work_floor"
+    },
+    {
+      "code": "funding_unavailable",
+      "status": 402,
+      "surface": "platform"
+    },
+    {
+      "code": "payer_stopped",
+      "status": 402,
+      "surface": "platform"
+    },
+    {
+      "code": "daily_limit",
+      "status": 429,
+      "surface": "platform"
+    },
+    {
+      "code": "ticket_void",
+      "status": 409,
+      "surface": "platform"
+    },
+    {
+      "code": "ticket_expired",
+      "status": 410,
+      "surface": "platform"
+    },
+    {
+      "code": "idempotency_conflict",
+      "status": 409,
+      "surface": "platform"
+    },
+    {
+      "code": "rate_limited",
+      "status": 429,
+      "surface": "platform"
+    },
+    {
+      "code": "unavailable",
+      "status": 503,
+      "surface": "platform"
+    }
+  ],
+  "door": [
+    {
+      "code": "authority_changed",
+      "status": 403,
+      "surface": "company_door"
+    },
+    {
+      "code": "authority_unavailable",
+      "status": 503,
+      "surface": "company_door"
+    },
+    {
+      "code": "not_available",
+      "status": 404,
+      "surface": "company_door"
+    },
+    {
+      "code": "cursor_stale",
+      "status": 409,
+      "surface": "company_door"
+    },
+    {
+      "code": "view_changed",
+      "status": 409,
+      "surface": "company_door"
+    },
+    {
+      "code": "visibility_unavailable",
+      "status": 503,
+      "surface": "company_door"
+    },
+    {
+      "code": "run_changed",
+      "status": 409,
+      "surface": "company_door"
+    },
+    {
+      "code": "already_resolved",
+      "status": 409,
+      "surface": "company_door"
+    },
+    {
+      "code": "queue_full",
+      "status": 429,
+      "surface": "company_door"
+    },
+    {
+      "code": "bad_signature",
+      "status": 400,
+      "surface": "company_door"
+    },
+    {
+      "code": "idempotency_conflict",
+      "status": 409,
+      "surface": "company_door"
+    },
+    {
+      "code": "body_too_large",
+      "status": 413,
+      "surface": "company_door"
+    },
+    {
+      "code": "contract_unsupported",
+      "status": 426,
+      "surface": "company_door"
+    },
+    {
+      "code": "diff_forbidden",
+      "status": 403,
+      "surface": "company_door"
+    },
+    {
+      "code": "unavailable",
+      "status": 503,
+      "surface": "company_door"
+    }
+  ]
+}

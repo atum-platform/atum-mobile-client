@@ -1,0 +1,14 @@
+{
+  "thread": "thr_company_01",
+  "ordinal": 1,
+  "view": "v1:cf999999-9999-4999-8999-999999999999:3:14:8:b0da70d0f9088df5ed4dc3a1b485cb1f7a04970c2be01eda809d0eb17dc40799",
+  "byteLength": 52,
+  "files": [
+    {
+      "path": "src/settlement.ts",
+      "additions": 2,
+      "deletions": 1
+    }
+  ],
+  "diffText": "--- a/src/settlement.ts\n+++ b/src/settlement.ts\n+ok\n"
+}

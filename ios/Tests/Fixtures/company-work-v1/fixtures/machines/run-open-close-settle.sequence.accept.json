@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "open",
+      "to": "closing",
+      "event": "close_or_expiry_or_fence"
+    },
+    {
+      "from": "closing",
+      "to": "settled",
+      "event": "all_calls_charged_or_call_deadline"
+    }
+  ]
+}

@@ -1126,10 +1126,13 @@ final class LiveConversationStore: ConversationStore {
         }
     }
 
-    /// B20 "Sao chép": the raw text, as sent.
+    /// B20 "Sao chép": the raw text, as sent; a voice note's ready
+    /// transcript as literal plain text (V2b).
     func copy(_ itemID: String) {
-        guard let body = core.row(itemID)?.item.body, !body.isEmpty else { return }
-        UIPasteboard.general.string = body
+        guard let item = core.row(itemID)?.item else { return }
+        let text = VoiceTranscriptPresentation.copyText(item) ?? item.body
+        guard !text.isEmpty else { return }
+        UIPasteboard.general.string = text
     }
 
     // MARK: Report (HC-2)

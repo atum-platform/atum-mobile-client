@@ -61,4 +61,12 @@ public enum WorkProtocolFilter {
               let body = content["body"] as? String else { return false }
         return isFirstRunGreetingSeed(body)
     }
+
+    /// Fail-closed suppression for `atum.voice-transcript/1` sidecar notices:
+    /// any event whose `content` object carries own key `"io.atum.voice_transcript"`
+    /// (including malformed or future `v > 1` payloads) is hidden from chat bubbles,
+    /// room-list previews, and unread counters.
+    public static func isHiddenVoiceTranscriptEvent(json: String?) -> Bool {
+        VoiceTranscriptContract.shouldSuppress(json: json)
+    }
 }
