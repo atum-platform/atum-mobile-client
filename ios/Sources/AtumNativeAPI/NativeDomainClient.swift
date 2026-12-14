@@ -2626,6 +2626,7 @@ public struct AgentsRead: Sendable {
               !isCompanyPeopleRolesPath(url.path) || (method == "GET" && body == nil),
               !isCompanyMemberDescriptionPath(url.path) || (method == "PATCH" && body != nil),
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
+              admitsAgentReachabilityMethod(path: url.path, method: method, body: body),
               appPathSuffix(url.path) != "bot/chips" || (method == "GET" && body == nil),
               appPathSuffix(url.path) != "bot/chips/dismiss" || method == "POST",
               Self.admitsAppManageMethod(suffix: appPathSuffix(url.path), method: method, body: body),
@@ -2776,6 +2777,49 @@ public struct AgentsRead: Sendable {
                                        maximumRequestBodyBytes: PersonalContactsContract.maximumRequestBodyBytes,
                                        maximumResponseBodyBytes: PersonalContactsContract.maximumResponseBodyBytes,
                                        isCurrent: isCurrent)
+            try requireActiveTask()
+            if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
+    }
+
+    /// Internal (not private) so `NativeDomainClient+AssistantReachability.swift`
+    /// reuses the exact bearer custody, 401 refresh, redirect refusal, and
+    /// fixed-route allowlist transport.
+    func assistantReachabilityHTTP(assistantID: NativeID,
+                                   subpath: String,
+                                   method: String,
+                                   body: Data?,
+                                   maximumRequestBodyBytes: Int,
+                                   isCurrent: @escaping NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        guard let url = URL(string: Self.baseURL.absoluteString + "/agents/" + assistantID.rawValue + "/" + subpath),
+              isAgentPath(url.path),
+              admitsAgentReachabilityMethod(path: url.path, method: method, body: body) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+        let nonJSONStatuses = Set([401, 404]).union(500...599)
+        let token = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(url: url, token: token, method: method, body: body,
+                                       maximumRequestBodyBytes: maximumRequestBodyBytes,
+                                       maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+        try requireActiveTask()
+        if result.status == 401 {
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                                isCurrent: isCurrent)
+            try requireActiveTask()
+            result = try await perform(url: url, token: refreshed, method: method, body: body,
+                                       maximumRequestBodyBytes: maximumRequestBodyBytes,
+                                       maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
             try requireActiveTask()
             if result.status == 401, isCurrent() {
                 reportTerminalRejection(refreshed)
@@ -3104,10 +3148,57 @@ public struct AgentsRead: Sendable {
         if parts[1] == "home" { return isAgentHomePath(Array(parts.dropFirst(2))) }
         if parts.count == 2 {
             return ["definition", "avatar", "presentation", "models", "model-choice",
-                    "model-destinations", "routines"].contains(parts[1])
+                    "model-destinations", "routines", "access-policy", "strangers"].contains(parts[1])
+        }
+        if parts.count == 3, parts[1] == "contacts" {
+            return ["blocks", "block", "unblock"].contains(parts[2])
+        }
+        if parts.count == 4, parts[1] == "strangers",
+           (try? NativeID(parts[2])) != nil,
+           ["approve", "block", "unblock"].contains(parts[3]) {
+            return true
         }
         return parts.count == 4 && parts[1] == "routines" && parts[3] == "runs"
             && (try? NativeID(parts[2])) != nil
+    }
+
+    /// Strict HTTP method & body gate for assistant access-policy, contact-block,
+    /// and strangers-to-bot routes (`REQ-AGENT-DEFAULT-REACHABILITY-01` Wave W4).
+    private func admitsAgentReachabilityMethod(path: String, method: String, body: Data?) -> Bool {
+        let prefix = Self.baseURL.path + "/agents/"
+        guard path.hasPrefix(prefix) else { return true }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, (try? NativeID(parts[0])) != nil else { return true }
+        if parts.count == 2 {
+            switch parts[1] {
+            case "access-policy":
+                return (method == "GET" && body == nil) || (method == "PUT" && body?.isEmpty == false)
+            case "strangers":
+                return method == "GET" && body == nil
+            default:
+                return true
+            }
+        }
+        if parts.count == 3, parts[1] == "contacts" {
+            switch parts[2] {
+            case "blocks":
+                return method == "GET" && body == nil
+            case "block", "unblock":
+                return method == "POST" && body?.isEmpty == false
+            default:
+                return true
+            }
+        }
+        if parts.count == 4, parts[1] == "strangers", (try? NativeID(parts[2])) != nil {
+            switch parts[3] {
+            case "approve", "block", "unblock":
+                return method == "POST" && body?.isEmpty == false
+            default:
+                return true
+            }
+        }
+        return true
     }
 
     /// `agents/{id}` with nothing after it: only the retire DELETE uses it.
