@@ -1,0 +1,68 @@
+{
+  "description": "Equal origin_server_ts breaks ties by event_id lexicographic descending in UTF-8/Unicode code point order ('$a' > '$Z' > '$9').",
+  "target_event_id": "$audio_voice_001",
+  "candidates": [
+    {
+      "type": "m.room.message",
+      "event_id": "$event_Z",
+      "origin_server_ts": 1797228050000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "Voice transcript: Uppercase Z",
+        "m.relates_to": {
+          "rel_type": "m.reference",
+          "event_id": "$audio_voice_001"
+        },
+        "io.atum.voice_transcript": {
+          "v": 1,
+          "status": "ready",
+          "text": "Uppercase Z"
+        }
+      }
+    },
+    {
+      "type": "m.room.message",
+      "event_id": "$event_9",
+      "origin_server_ts": 1797228050000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "Voice transcript: Digit 9",
+        "m.relates_to": {
+          "rel_type": "m.reference",
+          "event_id": "$audio_voice_001"
+        },
+        "io.atum.voice_transcript": {
+          "v": 1,
+          "status": "ready",
+          "text": "Digit 9"
+        }
+      }
+    },
+    {
+      "type": "m.room.message",
+      "event_id": "$event_a",
+      "origin_server_ts": 1797228050000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "Voice transcript: Lowercase a wins in UTF-8",
+        "m.relates_to": {
+          "rel_type": "m.reference",
+          "event_id": "$audio_voice_001"
+        },
+        "io.atum.voice_transcript": {
+          "v": 1,
+          "status": "ready",
+          "text": "Lowercase a wins in UTF-8"
+        }
+      }
+    }
+  ],
+  "expected_winner_event_id": "$event_a",
+  "expected_winner_status": "ready",
+  "expected_winner_text": "Lowercase a wins in UTF-8",
+  "expected_suppressed_event_ids": [
+    "$event_Z",
+    "$event_9",
+    "$event_a"
+  ]
+}

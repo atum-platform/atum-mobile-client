@@ -1,0 +1,31 @@
+{
+  "iss": "https://api.atum.test",
+  "aud": "atum-company-work:c5555555-5555-4555-8555-555555555551",
+  "sub": "mref_alice_company_work_test_00000000000001",
+  "iat": 1797200000,
+  "exp": 1797200061,
+  "jti": "cd111111-1111-4111-8111-111111111111",
+  "space": "company",
+  "purpose": "read",
+  "company": "c1111111-1111-4111-8111-111111111111",
+  "cgen": 41,
+  "inc": 3,
+  "host": {
+    "id": "c5555555-5555-4555-8555-555555555551",
+    "epoch": 3,
+    "link": 12
+  },
+  "designation": {
+    "id": "c3333333-3333-4333-8333-333333333333",
+    "epoch": 2,
+    "agen": 5
+  },
+  "env": "c7777777-7777-4777-8777-777777777777",
+  "authority": "reply",
+  "client": {
+    "kind": "desktop",
+    "id": "c6666666-6666-4666-8666-666666666661",
+    "epoch": 4,
+    "jkt": "VPD60sQ60IiTvwlEmzgIGGuBupnAP9AlE8En_UZCwOQ"
+  }
+}

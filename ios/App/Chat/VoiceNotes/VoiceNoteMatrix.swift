@@ -15,6 +15,37 @@ enum VoiceNoteMatrixError: Error {
 }
 
 extension LiveMatrixSession {
+    /// Reads only the assistant's MSC4133 provider profile and per-assistant
+    /// transcription grant, without repeating `requireVoiceNoteAssistantRoom`.
+    /// Used by `CaptureDelivery` so room verification and consent lookup run
+    /// in parallel instead of serially.
+    func voiceNoteTranscriptionConsentOnly(
+        room: Room,
+        assistantID: String,
+        isCurrent: @MainActor () -> Bool
+    ) async throws -> VoiceNoteTranscription.Decision {
+        let provider = try await voiceNoteProvider(assistantID: assistantID)
+        guard isCurrent(), room.membership() == .joined, room.activeMembersCount() == 2 else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        return try await VoiceNoteTranscription.decide(
+            assistantID: assistantID,
+            currentProvider: provider,
+            confirmed: nil,
+            read: { try await room.fetchGlobalAccountDataRaw(eventType: $0) },
+            writeGrant: { _ in throw VoiceNoteMatrixError.unavailable }
+        )
+    }
+
+    /// Session-cached homeserver max media upload size (eliminates a redundant
+    /// capability RTT on every queued voice capture upload).
+    func maxMediaUploadSize() async throws -> UInt64 {
+        if let cachedMaxMediaUploadSize { return cachedMaxMediaUploadSize }
+        let limit = try await runtime.client.getMaxMediaUploadSize()
+        cachedMaxMediaUploadSize = limit
+        return limit
+    }
+
     /// Reads the private-room proof and MSC4133 profile from the homeserver.
     /// Account data and all media/event operations stay inside the SDK.
     func voiceNoteConsent(room: Room, assistantID: String, confirmed: VoiceNoteProvider?,
@@ -108,12 +139,18 @@ extension LiveMatrixSession {
             let unstable_features: [String: Bool]?
         }
         guard let assistant = Self.pathSegment(assistantID) else { throw VoiceNoteMatrixError.unavailable }
-        let (data, status) = try await authenticatedHomeserverRequest(path: "/_matrix/client/versions")
-        guard status == 200 else { throw VoiceNoteMatrixError.unavailable }
-        let versions = try JSONDecoder().decode(Versions.self, from: data)
-        let stable = versions.versions.contains("v1.16") || versions.unstable_features?["uk.tcpip.msc4133.stable"] == true
-        guard stable || versions.unstable_features?["uk.tcpip.msc4133"] == true else { return nil }
-        let prefix = stable ? "/_matrix/client/v3" : "/_matrix/client/unstable/uk.tcpip.msc4133"
+        let prefix: String
+        if let cached = cachedMSC4133ProfilePrefix {
+            prefix = cached
+        } else {
+            let (data, status) = try await authenticatedHomeserverRequest(path: "/_matrix/client/versions")
+            guard status == 200 else { throw VoiceNoteMatrixError.unavailable }
+            let versions = try JSONDecoder().decode(Versions.self, from: data)
+            let stable = versions.versions.contains("v1.16") || versions.unstable_features?["uk.tcpip.msc4133.stable"] == true
+            guard stable || versions.unstable_features?["uk.tcpip.msc4133"] == true else { return nil }
+            prefix = stable ? "/_matrix/client/v3" : "/_matrix/client/unstable/uk.tcpip.msc4133"
+            cachedMSC4133ProfilePrefix = prefix
+        }
         let (profile, profileStatus) = try await authenticatedHomeserverRequest(path: prefix + "/profile/" + assistant)
         if profileStatus == 404 { return nil }
         guard profileStatus == 200,

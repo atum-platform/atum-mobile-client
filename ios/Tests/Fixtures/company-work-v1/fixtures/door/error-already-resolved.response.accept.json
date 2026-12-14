@@ -1,0 +1,8 @@
+{
+  "error": "already_resolved",
+  "decision": "deny",
+  "resolver": {
+    "ref": "mref_alice_company_work_test_00000000000001",
+    "role": "member"
+  }
+}

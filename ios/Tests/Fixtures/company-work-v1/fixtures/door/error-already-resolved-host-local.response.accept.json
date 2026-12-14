@@ -1,0 +1,7 @@
+{
+  "error": "already_resolved",
+  "decision": "allow_once",
+  "resolver": {
+    "via": "host_local"
+  }
+}

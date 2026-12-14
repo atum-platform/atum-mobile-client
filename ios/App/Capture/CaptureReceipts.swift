@@ -70,11 +70,24 @@ struct CaptureEventSend: Codable, Equatable, Sendable {
     private(set) var eventID: String?
     private(set) var attemptAt: Date?
     private(set) var attempts = 0
+    /// Local journal identity. The SDK's encrypted sendRaw chooses its own
+    /// transaction ID, so ambiguous sends still require history reconciliation.
+    private(set) var transactionID: String?
 
-    mutating func submitting(at date: Date) throws {
-        guard state == .pending, attempts < 2 else { throw CaptureQueue.Failure.invalidState }
+    static func transactionID(for captureID: UUID) -> String {
+        "atum.capture." + captureID.uuidString.lowercased()
+    }
+
+    mutating func submitting(at date: Date, transactionID: String? = nil) throws {
+        guard state == .pending, attempts < 2,
+              self.transactionID == nil || self.transactionID == transactionID else {
+            throw CaptureQueue.Failure.invalidState
+        }
         attempts += 1
         attemptAt = date
+        if let transactionID, !transactionID.isEmpty, self.transactionID == nil {
+            self.transactionID = transactionID
+        }
         state = .unconfirmed
     }
 

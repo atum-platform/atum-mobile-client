@@ -1,0 +1,9 @@
+{
+  "designationId": "c3333333-3333-4333-8333-333333333333",
+  "designationEpoch": 2,
+  "state": "abandoned",
+  "eraseAuthorized": true,
+  "transition": 2,
+  "cleanupKind": "erase",
+  "abandonedAt": "2026-12-14T01:06:00Z"
+}

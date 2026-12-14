@@ -1,0 +1,32 @@
+{
+  "view": "v1:cf999999-9999-4999-8999-999999999999:3:14:8:600926fb516f93fa3e10ffa799345f442491b0ad2fdf284bc194aa5e93e95d75",
+  "counts": {
+    "needs_you": 1,
+    "running": 1,
+    "recent": 2
+  },
+  "threads": [
+    {
+      "id": "thr_company_01",
+      "title": "Fix gateway hold settlement race",
+      "project": "atum-platform",
+      "branch": "feat/settlement-fix",
+      "state": "needs_you",
+      "steps": 4,
+      "elapsedMs": 18500,
+      "updatedAt": "2026-12-14T01:00:00Z",
+      "diff": {
+        "files": 3,
+        "additions": 94,
+        "deletions": 12
+      },
+      "pending": {
+        "id": "req_cw_01",
+        "kind": "approval",
+        "createdAt": "2026-12-14T00:59:55Z"
+      },
+      "pendingCount": 1
+    }
+  ],
+  "next": "eyJhY3RvclJlZiI6Im1yZWZfYWxpY2VfY29tcGFueV93b3JrX3Rlc3RfMDAwMDAwMDAwMDAwMDEiLCJjb21wYW55IjoiYzExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiY29udHJhY3QiOiJhdHVtLmNvbXBhbnktd29yay8xIiwiZGVzaWduYXRpb24iOnsiYWdlbiI6NSwiZXBvY2giOjIsImlkIjoiYzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIn0sImdyb3VwIjoibmVlZHNfeW91IiwiaG9zdCI6ImM1NTU1NTU1LTU1NTUtNDU1NS04NTU1LTU1NTU1NTU1NTU1MSIsImluYyI6Mywia2luZCI6Imxpc3QiLCJvZmZzZXQiOjMwLCJ2aWV3Ijp7ImNoYWluRGlnZXN0IjoiNjAwOTI2ZmI1MTZmOTNmYTNlMTBmZmE3OTkzNDVmNDQyNDkxYjBhZDJmZGYyODRiYzE5NGFhNWU5M2U5NWQ3NSIsInByb2Nlc3NFcG9jaCI6ImNmOTk5OTk5LTk5OTktNDk5OS04OTk5LTk5OTk5OTk5OTk5OSIsInJldiI6OCwic2NvcGVHZW4iOjE0LCJzZXR0aW5nc0dlbiI6M319.gmiERLOe0h7ihpFyzwRqdYpBeDfvkwndfzTbGruT61Q"
+}

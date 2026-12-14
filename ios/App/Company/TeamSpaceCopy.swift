@@ -61,6 +61,7 @@ struct TeamSpaceCopy {
         switch tab {
         case .chat: text(Self.board + "chat")
         case .board: text(Self.board + "board")
+        case .work: CompanyWorkCopyResolver(design: design).text(.navTitle)
         case .marketplace: text(Self.board + "marketplace")
         }
     }

@@ -81,6 +81,32 @@ class IOSProjectSourcesTests(unittest.TestCase):
             ("AtumMobile", path.name) for path in (APP / "Work").glob("*.swift")
         ])
 
+    def test_company_work_sources_belong_only_to_the_mobile_app(self):
+        objects = self.objects()
+        project = PROJECT.read_text()
+        refs = dict(re.findall(
+            r'([0-9A-F]{24}) /\* .*? \*/ = \{isa = PBXFileReference; [^\n]*?path = "?([^;"\n]+\.swift)"?;',
+            project,
+        ))
+        builds = dict(re.findall(
+            r"([0-9A-F]{24}) /\* .*? in Sources \*/ = \{isa = PBXBuildFile; fileRef = ([0-9A-F]{24})",
+            project,
+        ))
+        company_work = next(group for group in objects.values() if "path = CompanyWork;" in group)
+        company_work_ids = set(re.findall(r"([0-9A-F]{24}) /\* .*? \*/,", company_work))
+        memberships = []
+        for target in objects.values():
+            if "isa = PBXNativeTarget;" not in target:
+                continue
+            name = re.search(r"\bname = ([^;]+);", target)[1]
+            phase = re.search(r"([0-9A-F]{24}) /\* Sources \*/", target)[1]
+            for build in re.findall(r"([0-9A-F]{24}) /\* .*? in Sources \*/,", objects[phase]):
+                if builds.get(build) in company_work_ids:
+                    memberships.append((name, refs[builds[build]]))
+        self.assertCountEqual(memberships, [
+            ("AtumMobile", path.name) for path in (APP / "CompanyWork").glob("*.swift")
+        ])
+
     def test_app_sources_resolve_under_their_actual_groups(self):
         # A file can be in Sources but resolve under Products or another
         # unrelated group. Follow the generated group paths from App.

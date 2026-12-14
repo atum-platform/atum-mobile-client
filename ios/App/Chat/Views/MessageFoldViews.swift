@@ -119,12 +119,32 @@ enum MessageFoldMeasure {
     /// `gutter` points wide (`BubbleGeometry.maxWidth`), or of a flat run's
     /// text column.
     private static func textWidth(gutter: CGFloat, flat: Bool) -> CGFloat {
+        flat ? columnWidth(gutter: gutter, flat: true) : max(60, columnWidth(gutter: gutter, flat: false) - bubblePadding)
+    }
+
+    /// The widest bubble in this window with a face gutter `gutter` points
+    /// wide (`BubbleGeometry.maxWidth`), or a flat run's content column.
+    static func columnWidth(gutter: CGFloat, flat: Bool) -> CGFloat {
         let window = windowWidth()
         let row = window - 2 * ChatLayout.sideMargin
         if flat { return max(120, row - MessageBubbleRow.flatFace - MessageBubbleRow.flatGap) }
-        let bubble = BubbleGeometry.maxWidth(row: Double(row), gutter: Double(gutter),
-                                             margin: Double(ChatLayout.sideMargin))
-        return max(60, CGFloat(bubble) - bubblePadding)
+        return CGFloat(BubbleGeometry.maxWidth(row: Double(row), gutter: Double(gutter),
+                                               margin: Double(ChatLayout.sideMargin)))
+    }
+
+    /// Whether a voice note's transcript folds (V2b,
+    /// `VoiceTranscriptPresentation.folds`): `text` laid out in `.subheadline`
+    /// at `width`, measured before layout like a message body. Cached.
+    static func transcriptFolds(_ text: String, width: CGFloat, size: DynamicTypeSize) -> Bool {
+        let key = CacheKey(id: "#voice-transcript", body: text.hashValue, isOwn: true, width: Int(width),
+                           threshold: VoiceTranscriptPresentation.foldsAfterLines, size: size)
+        if let known = cache[key] { return known }
+        let line = font(.subheadline, size)
+        let height = textHeight(text, font: line, width: width)
+        let folds = VoiceTranscriptPresentation.folds(height: Double(height), lineHeight: Double(line.lineHeight))
+        if cache.count > 2_000 { cache.removeAll() }
+        cache[key] = folds
+        return folds
     }
 
     private struct CacheKey: Hashable {

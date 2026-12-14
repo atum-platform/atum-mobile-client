@@ -200,6 +200,26 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// notice: the notice's own event ID. Never drawn; `ReadPolicy` aims the
     /// read receipt at it, since the SDK counts the hidden notice as unread.
     public var foldedNoticeEventID: String? = nil
+    /// `atum.voice-transcript/1`: true when this event's `content` object carries
+    /// own key `"io.atum.voice_transcript"` (fail-closed suppression even for
+    /// malformed or unknown future `v > 1` payloads).
+    public var isSuppressedVoiceTranscript = false
+    /// Valid v1 voice transcript sidecar notice parsed from this buffer item.
+    /// Never rendered as its own row; folded by `Projection` onto the target
+    /// main-timeline `m.audio` / voice message row.
+    public var voiceTranscriptNotice: VoiceTranscriptNotice? {
+        get { storedVoiceTranscriptNotice?.value }
+        set { storedVoiceTranscriptNotice = newValue.map(TimelinePayload.init) }
+    }
+    private var storedVoiceTranscriptNotice: TimelinePayload<VoiceTranscriptNotice>?
+    /// Resolved `atum.voice-transcript/1` state attached to a main-timeline
+    /// `m.audio` / voice message row by `Projection`. `.ready` carries literal
+    /// plain text only (never Markdown or HTML).
+    public var voiceTranscript: VoiceTranscriptState? {
+        get { storedVoiceTranscript?.value }
+        set { storedVoiceTranscript = newValue.map(TimelinePayload.init) }
+    }
+    private var storedVoiceTranscript: TimelinePayload<VoiceTranscriptState>?
     /// Eligible plain-room URL from a settled text event. Loading is owned
     /// by the open chat and rechecks the SDK room before asking the server.
     public var linkPreviewURL: URL? = nil
@@ -364,10 +384,17 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
         return nil
     }
 
+    /// True when this row carries an `m.audio` / voice message payload eligible
+    /// for inline `atum.voice-transcript/1` attachment.
+    public var isAudioMessage: Bool {
+        guard let media else { return false }
+        return media.isVoice || media.nativeKind == .audio
+    }
+
     /// Counted by the jump pill (B4): content from anyone except this
-    /// device. Notices, virtual and synthetic rows never count.
+    /// device. Notices, suppressed voice transcripts, virtual and synthetic rows never count.
     public var countsAsNewMessage: Bool {
-        guard !isLocalEcho else { return false }
+        guard !isLocalEcho, !isSuppressedVoiceTranscript, voiceTranscriptNotice == nil else { return false }
         switch kind {
         case .message, .image, .file, .placeholder: return true
         default: return false
