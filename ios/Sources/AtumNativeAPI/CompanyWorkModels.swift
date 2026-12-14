@@ -1025,6 +1025,7 @@ public enum CompanyWorkRequestState: Equatable, Hashable, Sendable {
     case denyAvailable
     case reviewOnHost
     case readOnly
+    case committedUnknown
     case recordedDeliveryPending
     case delivered
     case deliveryFailed
@@ -1049,6 +1050,7 @@ public enum CompanyWorkFailureReason: Equatable, Hashable, Sendable {
 public enum CompanyWorkReplyState: Equatable, Hashable, Sendable {
     case idle
     case sending
+    case committedUnknown
     case started(messageID: NativeID, runID: String)
     case queued(position: Int?)
     case withdrawnBeforeStart

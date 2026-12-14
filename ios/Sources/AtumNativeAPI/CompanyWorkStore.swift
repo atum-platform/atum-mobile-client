@@ -96,6 +96,18 @@ public final class CompanyWorkStore: ObservableObject {
     private let clock: @Sendable () -> Date
     private let uuidGenerator: @Sendable () -> NativeID
 
+    private var capabilityRevision: UInt64 = 0
+    private var summaryRevision: UInt64 = 0
+    private var listRevision: UInt64 = 0
+    private var detailRevision: UInt64 = 0
+    private var listLoadedAt: Date?
+    private var detailLoadedAt: Date?
+    private var expiryTask: Task<Void, Never>?
+    private var draftRevisions: [String: UInt64] = [:]
+    private var pendingReplies: [String: CompanyWorkSignedTicketEnvelope<CompanyWorkReplyAction>] = [:]
+    private var pendingDenials: [String: CompanyWorkSignedTicketEnvelope<CompanyWorkDenyAction>] = [:]
+    private var denying: Set<String> = []
+
     public init(client: any CompanyWorkClientProtocol,
                 signer: any CompanyWorkSigner,
                 clock: @escaping @Sendable () -> Date = { Date() },
@@ -112,12 +124,23 @@ public final class CompanyWorkStore: ObservableObject {
 
     /// Effective expiry for the current rendered view: `min(viewLoadedAt + 90s, assertion.exp)`.
     public var effectiveViewExpiry: Date? {
-        guard let viewLoadedAt else { return nil }
-        let viewCap = viewLoadedAt.addingTimeInterval(CompanyWorkContract.viewMaxAgeSeconds)
-        if let assertion = activeAssertion {
-            return min(viewCap, assertion.expiresAtDate)
+        let cap = viewLoadedAt?.addingTimeInterval(CompanyWorkContract.viewMaxAgeSeconds)
+        return [cap, activeAssertion?.expiresAtDate].compactMap { $0 }.min()
+    }
+
+    // One assertion covers both views. Never renew it underneath rendered content.
+    // A sleeping task also retires an idle pane without relying on a refresh or UI tick.
+    private func scheduleExpiry() {
+        expiryTask?.cancel()
+        guard let expiry = effectiveViewExpiry else { return }
+        // At mint the protocol's maximum remaining lifetime is 60s + 30s
+        // future iat tolerance, so this timer also bounds every subsequent view.
+        let delay = min(CompanyWorkContract.viewMaxAgeSeconds, max(0, expiry.timeIntervalSince(clock())))
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.wipeRenderedContentAndDrafts(reason: .viewExpired)
         }
-        return viewCap
     }
 
     public var isViewExpired: Bool {
@@ -166,6 +189,11 @@ public final class CompanyWorkStore: ObservableObject {
     // MARK: - Draft Management (Memory-Only)
 
     public func updateReplyDraft(_ text: String, for threadID: String) {
+        guard !enforceViewFreshness(), activeAssertion != nil else { return }
+        if !text.utf8.elementsEqual(replyDraft(for: threadID).utf8) {
+            draftRevisions[threadID, default: 0] &+= 1
+            pendingReplies[threadID] = nil
+        }
         if text.isEmpty {
             replyDraftsByThread.removeValue(forKey: threadID)
         } else {
@@ -177,7 +205,8 @@ public final class CompanyWorkStore: ObservableObject {
     }
 
     public func replyDraft(for threadID: String) -> String {
-        replyDraftsByThread[threadID] ?? ""
+        guard !enforceViewFreshness() else { return "" }
+        return replyDraftsByThread[threadID] ?? ""
     }
 
     // MARK: - Capability Probe & Summary Entry (§10.4, §14)
@@ -188,24 +217,17 @@ public final class CompanyWorkStore: ObservableObject {
         if activeCompanyID != companyID {
             switchCompany(to: companyID)
         }
+        capabilityRevision &+= 1
+        let revision = capabilityRevision
         let gen = generation
-        do {
-            let fetched = try await client.fetchCapabilities()
-            guard gen == generation, activeCompanyID == companyID else { return }
-            capabilities = fetched
-            if !fetched.isEnabled(for: companyID) {
-                entryState = .hidden
-                hostCardState = nil
-                projectAccessState = nil
-                summary = nil
-            }
-        } catch {
-            guard gen == generation, activeCompanyID == companyID else { return }
-            capabilities = .empty
+        let fetched = (try? await client.fetchCapabilities()) ?? .empty
+        guard !Task.isCancelled, gen == generation, revision == capabilityRevision else { return }
+        capabilities = fetched
+        if !fetched.isEnabled(for: companyID) {
+            wipeAllMemory(reason: .accessRevoked, preserveActiveCompanyID: true, preserveCapabilities: true)
             entryState = .hidden
-            hostCardState = nil
-            projectAccessState = nil
-            summary = nil
+        } else if entryState == .hidden {
+            entryState = .loading
         }
     }
 
@@ -219,17 +241,21 @@ public final class CompanyWorkStore: ObservableObject {
             entryState = .hidden
             return
         }
+        enforceViewFreshness()
+        summaryRevision &+= 1
+        let revision = summaryRevision
         let gen = generation
         entryState = .loading
         do {
             let fetched = try await client.fetchWorkSummary(companyID: companyID)
-            guard gen == generation, activeCompanyID == companyID else { return }
+            guard !Task.isCancelled, gen == generation, revision == summaryRevision else { return }
             applySummary(fetched)
         } catch let error as CompanyWorkClientError {
-            guard gen == generation, activeCompanyID == companyID else { return }
+            guard !Task.isCancelled, gen == generation, revision == summaryRevision else { return }
             applySummaryError(error)
         } catch {
-            guard gen == generation, activeCompanyID == companyID else { return }
+            guard !Task.isCancelled, gen == generation, revision == summaryRevision else { return }
+            clearViews()
             entryState = .error
             projectAccessState = .error
             hostCardState = .unavailable
@@ -244,14 +270,15 @@ public final class CompanyWorkStore: ObservableObject {
             entryState = .hidden
             return
         }
+        enforceViewFreshness()
+        listRevision &+= 1
+        let revision = listRevision
+        let gen = generation
         let targetGroup = group ?? selectedGroup
+        if selectedGroup != targetGroup { clearList() }
         selectedGroup = targetGroup
-
-        guard let summary else {
-            await loadSummary(for: companyID)
-            guard self.summary != nil else { return }
-            return await loadThreads(group: targetGroup)
-        }
+        if summary == nil { await loadSummary(for: companyID) }
+        guard gen == generation, revision == listRevision, !Task.isCancelled, let summary else { return }
 
         if summary.projectAccess == .noneForYou {
             projectAccessState = .noneForYou
@@ -267,10 +294,10 @@ public final class CompanyWorkStore: ObservableObject {
             return
         }
 
-        guard host.state == .active else {
+        guard summary.workEnabled, host.state == .active, summary.callerAuthority != nil else {
             hostCardState = host.cardState
             threads = []
-            threadListState = host.state == .suspended ? .denied : .unavailable
+            threadListState = !summary.workEnabled || host.state == .suspended ? .denied : .unavailable
             return
         }
 
@@ -281,12 +308,13 @@ public final class CompanyWorkStore: ObservableObject {
             return
         }
 
-        let gen = generation
         threadListState = threads.isEmpty ? .loading : .refreshing
 
         do {
-            let assertion = try await ensureFreshAssertion(companyID: companyID, designationID: host.designationId)
-            guard gen == generation, activeCompanyID == companyID else { return }
+            let assertion = try await ensureFreshAssertion(companyID: companyID, host: host) {
+                revision == self.listRevision
+            }
+            guard isCurrent(gen), revision == listRevision else { return }
 
             let page = try await client.fetchThreads(
                 assertion: assertion,
@@ -294,42 +322,49 @@ public final class CompanyWorkStore: ObservableObject {
                 cursor: nil,
                 now: clock()
             )
-            guard gen == generation, activeCompanyID == companyID else { return }
+            guard isCurrent(gen), revision == listRevision else { return }
 
             if case let .first(firstPage) = page {
                 threadCounts = firstPage.counts
                 threads = firstPage.threads
                 threadsNextCursor = firstPage.next
                 threadsViewToken = firstPage.view
-                viewLoadedAt = clock()
+                listLoadedAt = clock()
+                updateViewAge()
                 threadListState = firstPage.threads.isEmpty ? .empty : .live
             }
         } catch let error as CompanyWorkClientError {
-            guard gen == generation, activeCompanyID == companyID else { return }
+            guard isCurrent(gen), revision == listRevision else { return }
+            clearList()
             applyThreadListError(error)
         } catch {
-            guard gen == generation, activeCompanyID == companyID else { return }
+            guard isCurrent(gen), revision == listRevision else { return }
+            clearViews()
             threadListState = .unavailable
         }
     }
 
     public func loadThreadDetail(threadID: String) async {
+        enforceViewFreshness()
         guard let companyID = activeCompanyID,
               capabilities.isEnabled(for: companyID),
-              let summary,
-              summary.projectAccess == .onProject,
-              let host = summary.host else {
+              let host = readableHost else {
             return
         }
 
         let gen = generation
+        detailRevision &+= 1
+        let revision = detailRevision
         let isSameThread = (activeThreadID == threadID && threadDetail != nil)
+        if !isSameThread { clearDetail() }
         activeThreadID = threadID
         threadDetailState = isSameThread ? .refreshing : .loading
 
         do {
-            let assertion = try await ensureFreshAssertion(companyID: companyID, designationID: host.designationId)
-            guard gen == generation, activeCompanyID == companyID, activeThreadID == threadID else { return }
+            let assertion = try await ensureFreshAssertion(companyID: companyID, host: host) {
+                revision == self.detailRevision
+            }
+            guard isCurrent(gen), revision == detailRevision else { return }
 
             let previousView = threadDetail?.view
             let detail = try await client.fetchThreadDetail(
@@ -338,10 +373,15 @@ public final class CompanyWorkStore: ObservableObject {
                 olderCursor: nil,
                 now: clock()
             )
-            guard gen == generation, activeCompanyID == companyID, activeThreadID == threadID else { return }
+            guard isCurrent(gen), revision == detailRevision else { return }
 
+            guard detail.row.id == threadID, detail.companyBinding.homeId == host.homeId,
+                  detail.companyBinding.designation == host.designationId else {
+                throw CompanyWorkClientError.invalidContractResponse(.invariant)
+            }
             threadDetail = detail
-            viewLoadedAt = clock()
+            detailLoadedAt = clock()
+            updateViewAge()
             if let previousView, previousView != detail.view {
                 threadDetailState = .replaced
             } else if detail.older != nil {
@@ -350,10 +390,12 @@ public final class CompanyWorkStore: ObservableObject {
                 threadDetailState = .live
             }
         } catch let error as CompanyWorkClientError {
-            guard gen == generation, activeCompanyID == companyID, activeThreadID == threadID else { return }
+            guard isCurrent(gen), revision == detailRevision else { return }
+            clearDetail()
             applyThreadDetailError(error)
         } catch {
-            guard gen == generation, activeCompanyID == companyID, activeThreadID == threadID else { return }
+            guard isCurrent(gen), revision == detailRevision else { return }
+            clearViews()
             threadDetailState = .unavailable
         }
     }
@@ -365,42 +407,39 @@ public final class CompanyWorkStore: ObservableObject {
     /// - Clears draft text on `.started` / `.queued`.
     /// - Fenced by `generation`: a failure arriving after background wipe CANNOT restore cleared drafts.
     public func sendReply(threadID: String) async {
-        guard let companyID = activeCompanyID,
-              capabilities.isEnabled(for: companyID),
-              let host = summary?.host else {
-            return
-        }
+        guard !Task.isCancelled, !enforceViewFreshness(), replyState != .sending,
+              let assertion = writableAssertion else { return }
         let draft = replyDraft(for: threadID)
         guard !draft.isEmpty else { return }
 
         let gen = generation
+        let revision = draftRevisions[threadID]
         replyState = .sending
-        let actionID = uuidGenerator()
-        let messageID = uuidGenerator()
-
+        defer {
+            if gen == generation, replyState == .sending { replyState = .idle }
+        }
         do {
-            let assertion = try await ensureFreshAssertion(companyID: companyID, designationID: host.designationId)
-            guard gen == generation, activeCompanyID == companyID else { return }
-
-            let envelope = try await client.issueReplyTicket(
-                context: assertion.bindingContext,
-                threadID: threadID,
-                messageID: messageID,
-                text: draft,
-                actionID: actionID,
-                signer: signer,
-                now: clock()
-            )
-            guard gen == generation, activeCompanyID == companyID else { return }
-
+            // A lost door response can follow a committed send. Retry the identical
+            // signed action until its draft changes or this authorization is wiped.
+            let envelope: CompanyWorkSignedTicketEnvelope<CompanyWorkReplyAction>
+            if let pending = pendingReplies[threadID] {
+                envelope = pending
+            } else {
+                envelope = try await client.issueReplyTicket(
+                    context: assertion.bindingContext, threadID: threadID, messageID: uuidGenerator(),
+                    text: draft, actionID: uuidGenerator(), signer: signer, now: clock()
+                )
+                guard isCurrent(gen), revision == draftRevisions[threadID] else { return }
+                pendingReplies[threadID] = envelope
+            }
             let response = try await client.submitReply(
                 assertion: assertion,
                 ticketEnvelope: envelope,
                 text: draft,
                 now: clock()
             )
-            guard gen == generation, activeCompanyID == companyID else { return }
-
+            guard isCurrent(gen), revision == draftRevisions[threadID] else { return }
+            pendingReplies[threadID] = nil
             replyDraftsByThread.removeValue(forKey: threadID)
             switch response {
             case let .recorded(state, recordedMessageID, runID, _):
@@ -415,15 +454,24 @@ public final class CompanyWorkStore: ObservableObject {
                     replyState = .queued(position: existingQueued + 1)
                 }
             case .prunedUnknown:
-                replyState = .started(messageID: messageID, runID: "unknown")
+                replyState = .committedUnknown
             }
         } catch let error as CompanyWorkClientError {
-            // Stale-response & post-wipe fence: NEVER restore a wiped draft!
-            guard gen == generation, activeCompanyID == companyID else { return }
-            applyReplyError(error, threadID: threadID, draft: draft)
+            guard isCurrent(gen) else { return }
+            if handleRefusal(error) {
+                if case let .platformRefusal(code, _, _) = error, code.isAuthorityRefusal {
+                    replyState = .refusedAuthority(code)
+                } else if case .doorRefusal(.authorityChanged, _, _) = error {
+                    replyState = .refusedAuthority(.authorityDenied)
+                }
+                return
+            }
+            guard revision == draftRevisions[threadID] else { return }
+            if case .doorRefusal(.queueFull, _, _) = error { pendingReplies[threadID] = nil }
+            applyReplyError(error, draft: draft)
         } catch {
-            guard gen == generation, activeCompanyID == companyID else { return }
-            replyDraftsByThread[threadID] = draft
+            guard isCurrent(gen), revision == draftRevisions[threadID] else { return }
+            clearViews()
             replyState = .failed(preservedDraft: draft, reason: .unavailable)
         }
     }
@@ -433,37 +481,31 @@ public final class CompanyWorkStore: ObservableObject {
                             requestID: String,
                             evidenceSha256: String? = nil,
                             roster: CompanyWorkRosterLookup = .unavailable) async {
-        guard let companyID = activeCompanyID,
-              capabilities.isEnabled(for: companyID),
-              let host = summary?.host else {
-            return
-        }
-
+        guard !Task.isCancelled, !enforceViewFreshness(), let assertion = writableAssertion,
+              denying.insert(requestID).inserted else { return }
         let gen = generation
-        let actionID = uuidGenerator()
-
+        defer { if gen == generation { denying.remove(requestID) } }
         do {
-            let assertion = try await ensureFreshAssertion(companyID: companyID, designationID: host.designationId)
-            guard gen == generation, activeCompanyID == companyID else { return }
-
-            let envelope = try await client.issueDenyTicket(
-                context: assertion.bindingContext,
-                threadID: threadID,
-                requestID: requestID,
-                evidenceSha256: evidenceSha256,
-                cause: .user,
-                actionID: actionID,
-                signer: signer,
-                now: clock()
-            )
-            guard gen == generation, activeCompanyID == companyID else { return }
-
+            let envelope: CompanyWorkSignedTicketEnvelope<CompanyWorkDenyAction>
+            if let pending = pendingDenials[requestID],
+               pending.action.thread == threadID, pending.action.evidenceSha256 == evidenceSha256 {
+                envelope = pending
+            } else {
+                envelope = try await client.issueDenyTicket(
+                    context: assertion.bindingContext, threadID: threadID, requestID: requestID,
+                    evidenceSha256: evidenceSha256, cause: .user, actionID: uuidGenerator(),
+                    signer: signer, now: clock()
+                )
+                guard isCurrent(gen) else { return }
+                pendingDenials[requestID] = envelope
+            }
             let response = try await client.submitDeny(
                 assertion: assertion,
                 ticketEnvelope: envelope,
                 now: clock()
             )
-            guard gen == generation, activeCompanyID == companyID else { return }
+            guard isCurrent(gen) else { return }
+            pendingDenials[requestID] = nil
 
             switch response {
             case .recorded(_, _, .pending):
@@ -473,10 +515,11 @@ public final class CompanyWorkStore: ObservableObject {
             case .recorded(_, _, .failed):
                 requestOverridesByID[requestID] = .deliveryFailed
             case .recorded(_, _, .unknown), .prunedUnknown:
-                requestOverridesByID[requestID] = .recordedDeliveryPending
+                requestOverridesByID[requestID] = .committedUnknown
             }
         } catch let CompanyWorkClientError.doorRefusal(.alreadyResolved, _, detail) {
-            guard gen == generation, activeCompanyID == companyID else { return }
+            guard isCurrent(gen) else { return }
+            pendingDenials[requestID] = nil
             if let detail {
                 requestOverridesByID[requestID] = resolveSettledRequestState(
                     decision: detail.decision,
@@ -489,16 +532,11 @@ public final class CompanyWorkStore: ObservableObject {
                 requestOverridesByID[requestID] = .resolverUnknown
             }
         } catch let error as CompanyWorkClientError {
-            guard gen == generation, activeCompanyID == companyID else { return }
-            if case .platformRefusal(let code, _, _) = error, code.isAuthorityRefusal {
-                handleAccessRevoked(code: code)
-            } else if case .doorRefusal(.authorityChanged, _, _) = error {
-                wipeRenderedContentAndDrafts(reason: .accessRevoked)
-                threadListState = .denied
-                threadDetailState = .withdrawn
-            }
+            guard isCurrent(gen) else { return }
+            handleRefusal(error)
         } catch {
-            guard gen == generation, activeCompanyID == companyID else { return }
+            guard isCurrent(gen) else { return }
+            clearViews()
         }
     }
 
@@ -570,27 +608,65 @@ public final class CompanyWorkStore: ObservableObject {
 
     // MARK: - Private State Transitions
 
-    private func ensureFreshAssertion(companyID: NativeID,
-                                      designationID: NativeID) async throws -> CompanyWorkValidatedReadAssertion {
+    private var readableHost: CompanyWorkHostCard? {
+        guard let summary, capabilities.isEnabled(for: summary.companyId), summary.workEnabled,
+              summary.projectAccess == .onProject, summary.callerAuthority != nil,
+              let host = summary.host, host.state == .active, host.online else { return nil }
+        return host
+    }
+
+    private var writableAssertion: CompanyWorkValidatedReadAssertion? {
+        guard readableHost != nil, summary?.callerAuthority?.canReplyOrDeny == true,
+              let assertion = activeAssertion, assertion.claims.authority.canReplyOrDeny else { return nil }
+        return assertion
+    }
+
+    private func isCurrent(_ gen: UInt64) -> Bool {
+        gen == generation && !enforceViewFreshness() && !Task.isCancelled
+    }
+
+    private func ensureFreshAssertion(companyID: NativeID, host: CompanyWorkHostCard,
+                                      stillSelected: () -> Bool) async throws -> CompanyWorkValidatedReadAssertion {
+        let gen = generation
         let now = clock()
-        if let current = activeAssertion,
-           current.claims.company == companyID,
-           current.claims.designation.id == designationID,
-           (try? current.requireFresh(at: now)) != nil {
+        if let current = activeAssertion {
+            try current.requireFresh(at: now)
             return current
         }
         let minted = try await client.mintReadAssertion(
             companyID: companyID,
-            designationID: designationID,
+            designationID: host.designationId,
             signer: signer,
             nonce: nil,
             now: now
         )
+        guard isCurrent(gen), stillSelected(), readableHost != nil else { throw CancellationError() }
+        try minted.requireFresh(at: clock())
+        guard minted.claims.designation.epoch == host.designationEpoch,
+              minted.claims.designation.agen == host.agen else {
+            throw CompanyWorkClientError.platformRefusal(code: .staleBinding, status: 409, minimumAcceptanceEpoch: nil)
+        }
+        // Concurrent list/detail mints share the first installed, still-live assertion.
+        if let current = activeAssertion { return current }
         activeAssertion = minted
+        scheduleExpiry()
         return minted
     }
 
     private func applySummary(_ fetched: CompanyWorkSummaryResponse) {
+        if let previous = summary,
+           previous.host?.designationId != fetched.host?.designationId ||
+           previous.host?.designationEpoch != fetched.host?.designationEpoch ||
+           previous.host?.agen != fetched.host?.agen || previous.host?.homeId != fetched.host?.homeId ||
+           previous.host?.endpoint != fetched.host?.endpoint || previous.callerAuthority != fetched.callerAuthority ||
+           !fetched.workEnabled || fetched.projectAccess != .onProject || fetched.host?.state != .active {
+            wipeRenderedContentAndDrafts(reason: .accessRevoked)
+        }
+        if fetched.host?.online == false {
+            clearViews()
+            threadListState = .offline
+            threadDetailState = .offline
+        }
         summary = fetched
         if !fetched.workEnabled {
             entryState = .workOff
@@ -601,6 +677,7 @@ public final class CompanyWorkStore: ObservableObject {
             return
         }
         if fetched.projectAccess == .noneForYou {
+            threadListState = .denied
             entryState = .hostListed
             projectAccessState = .noneForYou
             hostCardState = nil
@@ -617,196 +694,177 @@ public final class CompanyWorkStore: ObservableObject {
         projectAccessState = .onProject(projectID: host.companyProjectId, projectName: host.projectName)
     }
 
-    private func applySummaryError(_ error: CompanyWorkClientError) {
+    // All routes can revoke access. Process this before mapping an error to a
+    // particular pane so a refusal can never leave another pane or draft live.
+    @discardableResult
+    private func handleRefusal(_ error: CompanyWorkClientError) -> Bool {
+        let code: CompanyWorkPlatformRefusalCode
         switch error {
+        case .capabilityOff: code = .capabilityOff
+        case .unauthorized, .doorRefusal(.authorityChanged, _, _): code = .authorityDenied
+        case let .platformRefusal(reason, _, _) where reason.isAuthorityRefusal ||
+            reason == .hostUnknown || reason == .staleBinding:
+            code = reason
+        case .assertionExpired, .assertionNotYetValid:
+            wipeRenderedContentAndDrafts(reason: .viewExpired)
+            return true
+        case .doorRefusal(.notAvailable, _, _):
+            wipeRenderedContentAndDrafts(reason: .accessRevoked)
+            threadDetailState = .withdrawn
+            return true
+        case .offline:
+            clearViews()
+            threadListState = .offline
+            threadDetailState = .offline
+            hostCardState = .offline(lastSyncAt: summary?.host?.lastSyncAt)
+            return false
+        case .unavailable, .doorRefusal(.unavailable, _, _), .doorRefusal(.visibilityUnavailable, _, _),
+             .doorRefusal(.viewChanged, _, _), .doorRefusal(.cursorStale, _, _):
+            clearViews()
+            return false
+        default:
+            return false
+        }
+
+        wipeAllMemory(reason: .accessRevoked, preserveActiveCompanyID: true, preserveCapabilities: code != .capabilityOff)
+        threadListState = .denied
+        threadDetailState = .withdrawn
+        switch code {
         case .capabilityOff:
             entryState = .hidden
-            hostCardState = nil
-            projectAccessState = nil
-            summary = nil
-        case let .platformRefusal(code, _, _):
-            switch code {
-            case .capabilityOff:
-                entryState = .hidden
-            case .notMember, .authorityDenied, .deviceNotRegistered:
-                entryState = .denied
-                projectAccessState = .error
-            case .noProject:
-                entryState = .hostListed
-                projectAccessState = .noneForYou
-                hostCardState = nil
-            case .hostUnknown:
-                entryState = .noHost
-                hostCardState = nil
-            case .hostSuspended:
-                entryState = .workOff
-                hostCardState = .suspendedNeedsOwnerOrAdmin
-            case .hostReleased:
-                entryState = .hostListed
-                hostCardState = .releasedSealed
-            case .contractUnsupported:
-                entryState = .error
-                hostCardState = .needsWorkUpdate
-            case .hostUnavailable, .unavailable:
-                entryState = .error
-                hostCardState = .unavailable
-            default:
-                entryState = .error
-                hostCardState = .unavailable
-            }
-        case .offline:
-            entryState = .error
-            hostCardState = .offline(lastSyncAt: summary?.host?.lastSyncAt)
+        case .noProject:
+            entryState = .hostListed
+            projectAccessState = .noneForYou
+        case .hostUnknown:
+            entryState = .noHost
+        case .hostSuspended:
+            entryState = .workOff
+            hostCardState = .suspendedNeedsOwnerOrAdmin
+        case .hostReleased:
+            entryState = .hostListed
+            hostCardState = .releasedSealed
         default:
-            entryState = .error
+            entryState = .denied
+            projectAccessState = .error
+        }
+        return true
+    }
+
+    private func applySummaryError(_ error: CompanyWorkClientError) {
+        guard !handleRefusal(error) else { return }
+        if case .invalidContractResponse = error {
+            // An invalid summary (including allowOnce=true) cannot leave a
+            // previously authorized company usable behind the error state.
+            wipeAllMemory(reason: .accessRevoked, preserveActiveCompanyID: true, preserveCapabilities: false)
+        }
+        entryState = .error
+        if error == .offline { return }
+        clearViews()
+        if case .platformRefusal(.contractUnsupported, _, _) = error {
+            hostCardState = .needsWorkUpdate
+        } else {
             hostCardState = .unavailable
         }
     }
 
     private func applyThreadListError(_ error: CompanyWorkClientError) {
+        guard !handleRefusal(error), error != .offline else { return }
         switch error {
-        case .offline:
-            threadListState = .offline
-            hostCardState = .offline(lastSyncAt: summary?.host?.lastSyncAt)
-        case .capabilityOff:
-            wipeAllMemory(reason: .accessRevoked, preserveActiveCompanyID: true, preserveCapabilities: false)
-            entryState = .hidden
-        case let .platformRefusal(code, _, _):
-            if code == .noProject {
-                projectAccessState = .noneForYou
-                threads = []
-                threadListState = .denied
-            } else if code.isAuthorityRefusal {
-                handleAccessRevoked(code: code)
-            } else if code == .contractUnsupported {
-                hostCardState = .needsWorkUpdate
-                threadListState = .unavailable
-            } else {
-                threadListState = .unavailable
-            }
-        case let .doorRefusal(code, _, _):
-            switch code {
-            case .authorityChanged:
-                wipeRenderedContentAndDrafts(reason: .accessRevoked)
-                threadListState = .denied
-            case .contractUnsupported:
-                hostCardState = .needsWorkUpdate
-                threadListState = .unavailable
-            default:
-                threadListState = .unavailable
-            }
-        case .assertionExpired:
-            activeAssertion = nil
-            threadListState = .unavailable
-        default:
-            threadListState = .unavailable
+        case .platformRefusal(.contractUnsupported, _, _), .doorRefusal(.contractUnsupported, _, _):
+            hostCardState = .needsWorkUpdate
+        default: break
         }
+        threadListState = .unavailable
     }
 
     private func applyThreadDetailError(_ error: CompanyWorkClientError) {
-        switch error {
-        case .offline:
-            threadDetailState = .offline
-        case let .doorRefusal(code, _, _):
-            switch code {
-            case .notAvailable, .authorityChanged:
-                threadDetail = nil
-                threadDetailState = .withdrawn
-                if code == .authorityChanged {
-                    wipeRenderedContentAndDrafts(reason: .accessRevoked)
-                }
-            case .contractUnsupported:
-                hostCardState = .needsWorkUpdate
-                threadDetailState = .unavailable
-            default:
-                threadDetailState = .unavailable
-            }
-        case let .platformRefusal(code, _, _) where code.isAuthorityRefusal:
-            handleAccessRevoked(code: code)
-            threadDetailState = .withdrawn
-        default:
-            threadDetailState = .unavailable
+        guard !handleRefusal(error), error != .offline else { return }
+        if case .doorRefusal(.contractUnsupported, _, _) = error {
+            hostCardState = .needsWorkUpdate
         }
+        threadDetailState = .unavailable
     }
 
-    private func applyReplyError(_ error: CompanyWorkClientError, threadID: String, draft: String) {
+    private func applyReplyError(_ error: CompanyWorkClientError, draft: String) {
         // Recoverable errors preserve the reply draft (`failed (text kept)`).
         switch error {
         case .offline:
-            replyDraftsByThread[threadID] = draft
             replyState = .failed(preservedDraft: draft, reason: .offline)
         case .cancelled:
-            replyDraftsByThread[threadID] = draft
             replyState = .failed(preservedDraft: draft, reason: .cancelled)
         case .signerUnavailable:
-            replyDraftsByThread[threadID] = draft
             replyState = .failed(preservedDraft: draft, reason: .signerUnavailable)
         case .invalidReplyText:
-            replyDraftsByThread[threadID] = draft
             replyState = .failed(preservedDraft: draft, reason: .invalidReply)
         case let .platformRefusal(code, _, _):
-            replyDraftsByThread[threadID] = draft
             if code.isFundingRefusal {
                 replyState = .refusedFunding(code)
             } else if code.isAuthorityRefusal {
                 replyState = .refusedAuthority(code)
-                if code == .notMember || code == .noProject || code == .capabilityOff {
-                    handleAccessRevoked(code: code)
-                }
             } else if code == .rateLimited {
                 replyState = .failed(preservedDraft: draft, reason: .rateLimited)
             } else {
                 replyState = .failed(preservedDraft: draft, reason: .unavailable)
             }
         case let .doorRefusal(code, _, _):
-            replyDraftsByThread[threadID] = draft
             switch code {
             case .queueFull:
                 replyState = .queueFull
-            case .authorityChanged:
-                replyState = .refusedAuthority(.authorityDenied)
-                wipeRenderedContentAndDrafts(reason: .accessRevoked)
             case .idempotencyConflict, .runChanged, .viewChanged:
                 replyState = .failed(preservedDraft: draft, reason: .conflict)
             default:
                 replyState = .failed(preservedDraft: draft, reason: .unavailable)
             }
         case .reservedKindNotEnabled:
-            replyDraftsByThread[threadID] = draft
             replyState = .refusedAuthority(.kindNotEnabled)
         default:
-            replyDraftsByThread[threadID] = draft
             replyState = .failed(preservedDraft: draft, reason: .unavailable)
         }
     }
 
-    private func handleAccessRevoked(code: CompanyWorkPlatformRefusalCode) {
-        wipeRenderedContentAndDrafts(reason: .accessRevoked)
-        if code == .capabilityOff {
-            entryState = .hidden
-        } else if code == .noProject {
-            projectAccessState = .noneForYou
-            threadListState = .denied
-        } else {
-            entryState = .denied
-            threadListState = .denied
-        }
+    private func updateViewAge() {
+        viewLoadedAt = [listLoadedAt, detailLoadedAt].compactMap { $0 }.min()
+    }
+
+    private func clearList() {
+        listLoadedAt = nil
+        threads = []
+        threadCounts = nil
+        threadsNextCursor = nil
+        threadsViewToken = nil
+        updateViewAge()
+    }
+
+    private func clearDetail() {
+        detailLoadedAt = nil
+        threadDetail = nil
+        activeThreadID = nil
+        updateViewAge()
+    }
+
+    private func clearViews() {
+        listRevision &+= 1
+        detailRevision &+= 1
+        clearList()
+        clearDetail()
+        requestOverridesByID = [:]
+        threadListState = .unavailable
+        threadDetailState = .unavailable
     }
 
     private func wipeRenderedContentAndDrafts(reason: WipeReason) {
         generation &+= 1
         lastWipeReason = reason
+        expiryTask?.cancel()
+        expiryTask = nil
         activeAssertion = nil
-        viewLoadedAt = nil
-        threads = []
-        threadCounts = nil
-        threadsNextCursor = nil
-        threadsViewToken = nil
-        threadDetail = nil
-        activeThreadID = nil
+        clearViews()
+        draftRevisions = [:]
+        pendingReplies = [:]
+        pendingDenials = [:]
+        denying = []
         replyDraftsByThread = [:]
         replyState = .idle
-        requestOverridesByID = [:]
     }
 
     private func wipeAllMemory(reason: WipeReason,
@@ -816,12 +874,11 @@ public final class CompanyWorkStore: ObservableObject {
         summary = nil
         hostCardState = nil
         projectAccessState = nil
+        selectedGroup = .needsYou
+        entryState = .hidden
         threadListState = .loading
         threadDetailState = .loading
-        if !preserveCapabilities {
-            capabilities = .empty
-            entryState = .hidden
-        }
+        if !preserveCapabilities { capabilities = .empty }
         if !preserveActiveCompanyID {
             activeCompanyID = nil
         }

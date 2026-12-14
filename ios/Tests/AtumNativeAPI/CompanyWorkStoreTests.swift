@@ -187,7 +187,17 @@ final class CompanyWorkStoreTests: XCTestCase {
         XCTAssertEqual(store.replyDraft(for: "thr_01"), "Please check settlement")
         XCTAssertEqual(store.replyState, .failed(preservedDraft: "Please check settlement", reason: .offline))
 
+        // An ambiguous transport result may already have committed. The retry
+        // must present the identical envelope, even if the clock has advanced.
+        XCTAssertTrue(store.threads.isEmpty)
+        client.submitReplyHook = nil
+        await store.sendReply(threadID: "thr_01")
+        XCTAssertEqual(client.submittedReplies.count, 2)
+        XCTAssertEqual(client.submittedReplies.first, client.submittedReplies.last)
+        XCTAssertTrue(store.replyDraftsByThread.isEmpty)
+
         // 2. Funding refusal preserves draft text with distinct funding state
+        store.updateReplyDraft("Please check settlement", for: "thr_01")
         client.issueReplyError = .platformRefusal(code: .fundingUnavailable, status: 402, minimumAcceptanceEpoch: nil)
         await store.sendReply(threadID: "thr_01")
         XCTAssertEqual(store.replyDraft(for: "thr_01"), "Please check settlement")
@@ -208,6 +218,177 @@ final class CompanyWorkStoreTests: XCTestCase {
         await store.sendReply(threadID: "thr_01")
         XCTAssertEqual(store.replyDraft(for: "thr_01"), "")
         XCTAssertEqual(store.replyState, .queued(position: 1))
+    }
+
+    private func readyStore(_ client: MockCompanyWorkClient, clock: MutableTestClock? = nil) async throws -> CompanyWorkStore {
+        let now = Date(timeIntervalSince1970: 1_797_200_000)
+        client.capabilitiesResult = .success(try makeEnabledCapabilities(companyID: companyA))
+        client.summaryResult = .success(try makeSummary(companyID: companyA, state: .active, online: true))
+        client.threadsResult = .success(.first(try makeFirstPage(threads: [makeRow(id: "thr_01")])))
+        let store = CompanyWorkStore(client: client, signer: try makeSigner(), clock: { clock?.now ?? now })
+        await store.loadCapabilities(for: companyA)
+        await store.loadSummary(for: companyA)
+        return store
+    }
+
+    func testDetailDoesNotRenewListOrAcceptForeignHomeAndDenyStopsAtExpiry() async throws {
+        let clock = MutableTestClock(Date(timeIntervalSince1970: 1_797_200_000))
+        let client = MockCompanyWorkClient()
+        let store = try await readyStore(client, clock: clock)
+        await store.loadThreads()
+        let loaded = store.viewLoadedAt
+        let expiry = store.effectiveViewExpiry
+        clock.set(Date(timeIntervalSince1970: 1_797_200_030))
+        let row = try makeRow(id: "thr_01")
+        for home in [homeID, companyB] {
+            client.detailResult = .success(try CompanyWorkThreadDetailResponse(
+                view: "v1", companyBinding: .init(designation: designationID, homeId: home),
+                row: row, activeRunId: nil, items: [], older: nil,
+                events: "abcdefgh." + String(repeating: "a", count: 43)))
+            await store.loadThreadDetail(threadID: row.id)
+            XCTAssertEqual(store.threadDetail?.companyBinding.homeId, home == homeID ? homeID : nil)
+            XCTAssertEqual(store.viewLoadedAt, loaded)
+            XCTAssertEqual(store.effectiveViewExpiry, expiry)
+        }
+        await store.denyRequest(threadID: row.id, requestID: "req_01")
+        XCTAssertEqual(store.requestOverridesByID["req_01"], .recordedDeliveryPending)
+        clock.set(try XCTUnwrap(expiry))
+        await store.denyRequest(threadID: row.id, requestID: "req_02")
+        XCTAssertTrue(store.requestOverridesByID.isEmpty)
+        XCTAssertNil(store.activeAssertion)
+        XCTAssertEqual(client.mintCallCount, 1)
+    }
+
+    func testInvalidSummaryCannotLeaveTheOldGrantUsable() async throws {
+        let client = MockCompanyWorkClient()
+        let store = try await readyStore(client)
+        await store.loadThreads()
+        store.updateReplyDraft("old", for: "thr_01")
+        client.summaryResult = .failure(CompanyWorkClientError.invalidContractResponse(.invalidValue))
+        await store.loadSummary(for: companyA)
+        await store.sendReply(threadID: "thr_01")
+        XCTAssertNil(store.activeAssertion)
+        XCTAssertTrue(store.replyDraftsByThread.isEmpty)
+        XCTAssertTrue(client.submittedReplies.isEmpty)
+        XCTAssertFalse(store.capabilities.isEnabled(for: companyA))
+    }
+
+    func testLateMintCannotRepopulateAfterAccountSwitchOrCancellation() async throws {
+        for switchAccount in [true, false] {
+            let client = MockCompanyWorkClient()
+            let store = try await readyStore(client)
+            let gate = AsyncGate()
+            client.mintGate = gate
+            let load = Task { await store.loadThreads() }
+            await gate.waitUntilEntered()
+            if switchAccount { store.handleAccountSwitch() } else { load.cancel() }
+            await gate.release()
+            await load.value
+            XCTAssertNil(store.activeAssertion)
+            XCTAssertEqual(client.threadsCallCount, 0)
+            XCTAssertTrue(store.threads.isEmpty)
+        }
+    }
+
+    func testLateGroupRefreshCannotOverwriteNewerSelection() async throws {
+        let client = MockCompanyWorkClient()
+        let store = try await readyStore(client)
+        let gate = AsyncGate()
+        client.threadsGate = gate
+        let first = Task { await store.loadThreads(group: .recent) }
+        await gate.waitUntilEntered()
+        client.threadsGate = nil
+        client.threadsResult = .success(.first(try makeFirstPage(threads: [makeRow(id: "current")])))
+        await store.loadThreads(group: .running)
+        await gate.release()
+        await first.value
+        XCTAssertEqual(store.selectedGroup, .running)
+        XCTAssertEqual(store.threads.map(\.id), ["current"])
+    }
+
+    func testExpiredResponseAndReplyFailureAreDiscardedWithoutAnExplicitTick() async throws {
+        for sending in [false, true] {
+            let clock = MutableTestClock(Date(timeIntervalSince1970: 1_797_200_000))
+            let client = MockCompanyWorkClient()
+            let store = try await readyStore(client, clock: clock)
+            await store.loadThreads()
+            store.updateReplyDraft("private", for: "thr_01")
+            let gate = AsyncGate()
+            client.threadsGate = gate
+            client.submitReplyHook = {
+                await gate.wait()
+                throw CompanyWorkClientError.offline
+            }
+            let request = Task {
+                if sending { await store.sendReply(threadID: "thr_01") }
+                else { await store.loadThreads() }
+            }
+            await gate.waitUntilEntered()
+            clock.set(Date(timeIntervalSince1970: 1_797_200_060))
+            await gate.release()
+            await request.value
+            XCTAssertNil(store.activeAssertion)
+            XCTAssertTrue(store.threads.isEmpty)
+            XCTAssertTrue(store.replyDraftsByThread.isEmpty)
+            XCTAssertEqual(store.replyState, .idle)
+            XCTAssertEqual(store.lastWipeReason, .viewExpired)
+            store.updateReplyDraft("late binding", for: "thr_01")
+            XCTAssertTrue(store.replyDraftsByThread.isEmpty)
+        }
+    }
+
+    func testCapabilityAndMembershipLossRemoveViewsAndFenceRefresh() async throws {
+        for capabilityOff in [false, true] {
+            let client = MockCompanyWorkClient()
+            let store = try await readyStore(client)
+            await store.loadThreads()
+            store.updateReplyDraft("private", for: "thr_01")
+            let gate = AsyncGate()
+            client.threadsGate = gate
+            let refresh = Task { await store.loadThreads() }
+            await gate.waitUntilEntered()
+            if capabilityOff {
+                client.capabilitiesResult = .success(.empty)
+                await store.loadCapabilities(for: companyA)
+                XCTAssertEqual(store.entryState, .hidden)
+            } else {
+                client.summaryResult = .failure(CompanyWorkClientError.platformRefusal(
+                    code: .noProject, status: 403, minimumAcceptanceEpoch: nil))
+                await store.loadSummary(for: companyA)
+                XCTAssertEqual(store.projectAccessState, .noneForYou)
+            }
+            await gate.release()
+            await refresh.value
+            XCTAssertNil(store.summary)
+            XCTAssertNil(store.activeAssertion)
+            XCTAssertNil(store.threadCounts)
+            XCTAssertTrue(store.threads.isEmpty)
+            XCTAssertTrue(store.replyDraftsByThread.isEmpty)
+        }
+    }
+
+    func testDelayedSendNeverOverwritesSubsequentEditOrDoubleSubmits() async throws {
+        for success in [true, false] {
+            let client = MockCompanyWorkClient()
+            let store = try await readyStore(client)
+            await store.loadThreads()
+            store.updateReplyDraft("sent", for: "thr_01")
+            let gate = AsyncGate()
+            client.submitReplyHook = {
+                await gate.wait()
+                if success { return .prunedUnknown }
+                throw CompanyWorkClientError.offline
+            }
+            let send = Task { await store.sendReply(threadID: "thr_01") }
+            await gate.waitUntilEntered()
+            await store.sendReply(threadID: "thr_01")
+            store.updateReplyDraft("new draft", for: "thr_01")
+            await gate.release()
+            await send.value
+            XCTAssertEqual(client.submittedReplies.count, 1)
+            XCTAssertEqual(store.replyDraft(for: "thr_01"), "new draft")
+            XCTAssertEqual(store.replyState, .idle)
+        }
     }
 
     // MARK: - All Five Distinct States (empty, none_for_you, unavailable, offline, denied)
@@ -476,6 +657,9 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
     var summaryResult: Result<CompanyWorkSummaryResponse, Error> = .failure(CompanyWorkClientError.unavailable)
     var threadsResult: Result<CompanyWorkThreadsPage, Error> = .failure(CompanyWorkClientError.unavailable)
     var detailResult: Result<CompanyWorkThreadDetailResponse, Error> = .failure(CompanyWorkClientError.unavailable)
+    var mintGate: AsyncGate?
+    var threadsGate: AsyncGate?
+    var submittedReplies: [CompanyWorkSignedTicketEnvelope<CompanyWorkReplyAction>] = []
     var mintLifetimeSeconds: Int64 = 60
     var issueReplyError: CompanyWorkClientError?
     var submitReplyHook: (@Sendable () async throws -> CompanyWorkDoorReplyResponse)?
@@ -499,6 +683,7 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
                            nonce: String?,
                            now: Date) async throws -> CompanyWorkValidatedReadAssertion {
         mintCallCount += 1
+        await mintGate?.wait()
         let identity = try await signer.clientIdentity()
         let iat = Int64(floor(now.timeIntervalSince1970))
         let exp = iat + mintLifetimeSeconds
@@ -615,7 +800,9 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
                       now: Date) async throws -> CompanyWorkThreadsPage {
         try assertion.requireFresh(at: now)
         threadsCallCount += 1
-        return try threadsResult.get()
+        let result = threadsResult
+        await threadsGate?.wait()
+        return try result.get()
     }
 
     func fetchThreadDetail(assertion: CompanyWorkValidatedReadAssertion,
@@ -631,6 +818,7 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
                      text: String,
                      now: Date) async throws -> CompanyWorkDoorReplyResponse {
         try assertion.requireFresh(at: now)
+        submittedReplies.append(ticketEnvelope)
         if let submitReplyHook {
             return try await submitReplyHook()
         }

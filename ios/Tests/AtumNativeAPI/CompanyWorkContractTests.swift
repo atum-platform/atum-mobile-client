@@ -45,12 +45,12 @@ final class CompanyWorkContractTests: XCTestCase {
         XCTAssertNotNil(schemas["CompanyWorkCapabilitiesResponseSchema"])
         XCTAssertNotNil(schemas["CompanyWorkSummaryResponseSchema"])
 
-        // When all 171 pack files are present, verify exact length-prefixed pack digest.
-        let fm = FileManager.default
-        if packFiles.allSatisfy({ fm.fileExists(atPath: packRoot.appendingPathComponent($0).path) }) {
-            let computed = try Self.lengthPrefixedPackSHA256(packRoot: packRoot, packFiles: packFiles)
-            XCTAssertEqual(computed, pin)
-        }
+        // Public mobile subset excludes device operations and compact-token fixtures.
+        // Pin the included bytes too, so a missing file cannot disable verification.
+        let vendored = packFiles.filter { FileManager.default.fileExists(atPath: packRoot.appendingPathComponent($0).path) }
+        XCTAssertEqual(vendored.count, 126)
+        XCTAssertEqual(try Self.lengthPrefixedPackSHA256(packRoot: packRoot, packFiles: vendored),
+                       "5d442869464c9599f513376a62f35b96233f6ee9909c88c8af2937514f59dfab")
     }
 
     private static func lengthPrefixedPackSHA256(packRoot: URL, packFiles: [String]) throws -> String {
@@ -126,6 +126,14 @@ final class CompanyWorkContractTests: XCTestCase {
             fixtureData("fixtures/platform/assertion.request.accept.json")
         )
         XCTAssertEqual(mintReq.body.company.rawValue, "c1111111-1111-4111-8111-111111111111")
+        let vectors = try fixtureJSON("fixtures/vectors/canonical-actions.vectors.json")
+        let keys = try XCTUnwrap(vectors["publicKeys"] as? [String: [String: Any]])
+        let spki = try XCTUnwrap(keys["desktopIdentity"]?["spkiB64u"] as? String)
+        XCTAssertTrue(try CompanyWorkP256Verifier.verify(
+            signatureBase64URL: mintReq.sig,
+            preimage: CompanyWorkCanonicalAction.mintRequestPreimage(mintReq.body).bytes,
+            spkiDERBase64URL: spki
+        ))
 
         let replyReq = try CompanyWorkTicketIssueRequest.decode(
             fixtureData("fixtures/platform/ticket-reply.request.accept.json")
@@ -582,6 +590,54 @@ final class CompanyWorkContractTests: XCTestCase {
         }
         let recordedAfter = await transport.recordedRequests()
         XCTAssertEqual(recordedAfter.count, 2)
+    }
+
+    func testReplyCannotCrossDoorOriginsOrCarryPlatformCredentials() async throws {
+        let header = try fixtureJSON("fixtures/assertion/header.accept.json")
+        let read = try fixtureJSON("fixtures/assertion/read-claims.accept.json")
+        let claims = try fixtureJSON("fixtures/assertion/ticket-reply-claims.accept.json")
+        let act = try XCTUnwrap(claims["act"] as? [String: Any])
+        let req = try CompanyWorkTicketIssueRequest.decode(fixtureData("fixtures/platform/ticket-reply.request.accept.json"))
+        guard case let .reply(action, sig) = req else { return XCTFail("Expected reply") }
+        let origin = "https://cw-host-a.work-tunnel.atum.test"
+        let now = Date(timeIntervalSince1970: 1_797_200_000)
+        let mint: [String: Any] = [
+            "assertion": try Self.assembleCompactToken(header: header, payload: read),
+            "expiresAt": try XCTUnwrap(read["exp"]), "endpoint": origin
+        ]
+        let assertion = try CompanyWorkValidatedReadAssertion(
+            response: CompanyWorkMintResponse.decode(JSONSerialization.data(withJSONObject: mint)),
+            expectedCompanyID: action.company, expectedDesignationID: action.designation.id, now: now
+        )
+        let transport = RecordingHTTPTransport()
+        let client = CompanyWorkClient(transport: transport, bearerProvider: { throw CompanyWorkClientError.unauthorized })
+        await transport.enqueue(status: 200, body: try fixtureData("fixtures/door/reply-started.response.accept.json"))
+        for destination in ["https://other.test", origin] {
+            let json: [String: Any] = [
+                "ticket": try Self.assembleCompactToken(header: header, payload: claims),
+                "ticketId": try XCTUnwrap(act["ticket"]), "actionId": action.actionId.rawValue,
+                "kind": "Reply", "digest": try XCTUnwrap(act["digest"]),
+                "expiresAt": try XCTUnwrap(claims["exp"]), "stampedAt": try XCTUnwrap(claims["stampedAt"]),
+                "endpoint": destination
+            ]
+            let ticket = try CompanyWorkTicketIssueResponse.decode(JSONSerialization.data(withJSONObject: json))
+            let envelope = CompanyWorkSignedTicketEnvelope(action: action, signature: sig,
+                                                           preimageDigest: ticket.digest, ticketResponse: ticket)
+            do {
+                _ = try await client.submitReply(assertion: assertion, ticketEnvelope: envelope,
+                    text: "Please run pnpm test and share the summary.", now: now)
+                XCTAssertEqual(destination, origin)
+            } catch CompanyWorkClientError.invalidRequest {
+                XCTAssertNotEqual(destination, origin)
+            }
+        }
+        let requests = await transport.recordedRequests()
+        XCTAssertEqual(requests.count, 1)
+        let sent = try XCTUnwrap(requests.first)
+        XCTAssertEqual(sent.value(forHTTPHeaderField: "Authorization"), "AtumCompanyWork \(assertion.rawToken)")
+        XCTAssertFalse(sent.httpShouldHandleCookies)
+        XCTAssertEqual(sent.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+        XCTAssertEqual(sent.url?.host, assertion.endpointURL.host)
     }
 
     // MARK: - Dynamic Synthetic JWT Builders (Zero Literal JWTs in Source)

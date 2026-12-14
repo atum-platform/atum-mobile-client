@@ -394,6 +394,12 @@ public final class CompanyWorkClient: CompanyWorkClientProtocol, Sendable {
             throw CompanyWorkClientError.invalidContractResponse(.invalidValue)
         }
 
+        guard decoded.claims.client.kind == .ios,
+              decoded.claims.client.id == identity.deviceID,
+              decoded.claims.client.epoch == identity.enrollmentEpoch,
+              decoded.claims.client.jkt == identity.identityKeyID else {
+            throw CompanyWorkClientError.invalidContractResponse(.invariant)
+        }
         return try CompanyWorkValidatedReadAssertion(
             response: decoded,
             expectedCompanyID: companyID,
@@ -675,7 +681,7 @@ public final class CompanyWorkClient: CompanyWorkClientProtocol, Sendable {
         try checkDoorHTTPStatus(http.statusCode, data: data)
         do {
             let detail = try CompanyWorkThreadDetailResponse.decode(data)
-            guard detail.companyBinding.designation == assertion.claims.designation.id else {
+            guard detail.row.id == threadID, detail.companyBinding.designation == assertion.claims.designation.id else {
                 throw CompanyWorkClientError.invalidContractResponse(.invariant)
             }
             return detail
@@ -694,9 +700,13 @@ public final class CompanyWorkClient: CompanyWorkClientProtocol, Sendable {
                             text: String,
                             now: Date = Date()) async throws -> CompanyWorkDoorReplyResponse {
         try assertion.requireFresh(at: now)
-        guard ticketEnvelope.ticketResponse.kind == .reply else {
+        let ticket = ticketEnvelope.ticketResponse
+        guard ticket.kind == .reply,
+              ticket.actionId == ticketEnvelope.action.actionId,
+              try CompanyWorkCanonicalAction.replyPreimage(ticketEnvelope.action).sha256Hex == ticket.digest else {
             throw CompanyWorkClientError.invalidRequest
         }
+        try validateDoorTicket(ticket, assertion: assertion, now: now)
         let payloadData: Data
         do {
             let req = try CompanyWorkDoorReplyRequest(
@@ -731,9 +741,13 @@ public final class CompanyWorkClient: CompanyWorkClientProtocol, Sendable {
                            ticketEnvelope: CompanyWorkSignedTicketEnvelope<CompanyWorkDenyAction>,
                            now: Date = Date()) async throws -> CompanyWorkDoorDenyResponse {
         try assertion.requireFresh(at: now)
-        guard ticketEnvelope.ticketResponse.kind == .deny else {
+        let ticket = ticketEnvelope.ticketResponse
+        guard ticket.kind == .deny,
+              ticket.actionId == ticketEnvelope.action.actionId,
+              try CompanyWorkCanonicalAction.denyPreimage(ticketEnvelope.action).sha256Hex == ticket.digest else {
             throw CompanyWorkClientError.invalidRequest
         }
+        try validateDoorTicket(ticket, assertion: assertion, now: now)
         let payloadData: Data
         do {
             let req = try CompanyWorkDoorDenyRequest(
@@ -765,6 +779,21 @@ public final class CompanyWorkClient: CompanyWorkClientProtocol, Sendable {
     }
 
     // MARK: Private Transport Helpers
+
+    // Check the destination before disclosing a ticket or reply text. The door
+    // independently verifies the signatures and redeems the ticket online.
+    private func validateDoorTicket(_ ticket: CompanyWorkTicketIssueResponse,
+                                    assertion: CompanyWorkValidatedReadAssertion, now: Date) throws {
+        let read = assertion.claims
+        let action = ticket.claims
+        guard ticket.endpoint == assertion.endpointURL.absoluteString,
+              action.company == read.company, action.designation == read.designation,
+              action.host == read.host, action.env == read.env, action.inc == read.inc,
+              action.cgen == read.cgen, action.client == read.client, action.sub == read.sub,
+              read.authority.canReplyOrDeny, now.timeIntervalSince1970 < Double(action.exp) else {
+            throw CompanyWorkClientError.invalidRequest
+        }
+    }
 
     private func sendTicketIssueRequest(companyID: NativeID,
                                         bodyData: Data,
@@ -849,6 +878,7 @@ public final class CompanyWorkClient: CompanyWorkClientProtocol, Sendable {
 
     private func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
+            try Task.checkCancellation()
             let (data, http) = try await transport.send(request)
             guard data.count <= CompanyWorkContract.maximumResponseBytes else {
                 throw CompanyWorkClientError.invalidContractResponse(.invalidValue)
