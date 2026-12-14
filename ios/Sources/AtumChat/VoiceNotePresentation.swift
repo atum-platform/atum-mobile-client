@@ -141,10 +141,28 @@ public enum VoiceNotePresentation {
     /// without a voice-note transport (`available` false) draws no mic.
     /// `draftHasText` is `ComposerRules.canSend` of the draft (the store's
     /// mirror), so the composer never reads the draft for it.
+    ///
+    /// `awaitingAnswer` (anti-blip, 2026-12-14): in my assistant's chat the
+    /// turn a send starts is one state from the tap to the answer. Without
+    /// it the mic popped in when the server accepted the question and out
+    /// again when the agent's typing brought Stop, a few hundred ms later.
     public static func showsStart(available: Bool, draftHasText: Bool, hasAttachments: Bool, isEditing: Bool,
-                                  isReplying: Bool, showsTurnStop: Bool, sending: Bool) -> Bool {
+                                  isReplying: Bool, showsTurnStop: Bool, sending: Bool,
+                                  awaitingAnswer: Bool = false) -> Bool {
         available && !draftHasText && !hasAttachments && !isEditing && !isReplying
-            && !showsTurnStop && !sending
+            && !showsTurnStop && !sending && !awaitingAnswer
+    }
+
+    /// My assistant has not answered my newest question yet (B10's waiting
+    /// window, `Delivery.awaitsAnswer`) and the quiet no-answer line is not
+    /// showing. The line (desktop `cloudQuietMs`, 2 min, re-projected by the
+    /// store's own wake) ends the wait, so an agent that never answers never
+    /// takes the mic away for good. People chats, app chats and company
+    /// views never wait here.
+    public static func awaitingAnswer(_ rows: [ChatRow], context: RoomContext) -> Bool {
+        guard context.kind == .assistant, !context.companyView,
+              !rows.contains(where: \.showsNoAnswer) else { return false }
+        return Delivery.awaitsAnswer(rows.map(\.item), context: context)
     }
 
     /// Desktop's `sending` lasts from the tap until the server accepts the

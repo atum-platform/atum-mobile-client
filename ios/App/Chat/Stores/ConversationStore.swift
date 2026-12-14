@@ -187,8 +187,17 @@ final class LiveConversationStore: ConversationStore {
     let mediaComposer: ChatMediaComposerState
     var voiceNoteEngine: VoiceNoteEngine?
     /// R17 VN2: a message from this device is still on its way (desktop's
-    /// `sending`, which hides Record). Kept with the snapshot in `sync()`.
+    /// `sending`, which hides Record). Kept with the snapshot in `sync()`,
+    /// from the tap (`sendHandoff`) until the server accepts it.
     private(set) var hasSendInFlight = false
+    /// Anti-blip (2026-12-14): my assistant has not answered my newest
+    /// question yet (`VoiceNotePresentation.awaitingAnswer`), so the mic
+    /// stays away from the send to the answer instead of popping in between
+    /// the server's accept and the agent's first typing signal.
+    private(set) var isAwaitingAnswer = false
+    /// The tap → local echo gap that `sendInFlight(rows)` cannot see.
+    @ObservationIgnored private var sendHandoff = ComposerSendHandoff()
+    @ObservationIgnored private var rowsSendInFlight = false
 
     var allowsVoiceNoteComposer: Bool {
         !isClosed && info.threadRootID == nil && info.context.companyTurnScope == nil
@@ -1688,11 +1697,14 @@ final class LiveConversationStore: ConversationStore {
     /// composer (the hotfix rule), or in the room's draft after Back.
     private func enqueueSend(text: String, replyToEventID: String?, isBotReply: Bool = false,
                              memoryGate: NativeDispatchGate? = nil) {
+        beginSendHandoff()
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
         let fence = aiConsentDispatch
         sendTail = Task { @MainActor [self] in
+            var handedOff = false
+            defer { if !handedOff { endSendHandoff() } }
             await previous?.value
             if isBotReply && confirmedOneToOneBotUserID == nil {
                 LiveFlowLog.send(outcome: "bot_reply_audience_changed", roomKind: info.context.kind.rawValue, roomID: roomID)
@@ -1748,6 +1760,7 @@ final class LiveConversationStore: ConversationStore {
                                             room: RoomMentionRules.requested(in: text, scope: roomMentionScope))
             do {
                 try await controller.send(text: text, replyToEventID: replyToEventID, mentions: mentions)
+                handedOff = true
                 mentionPicks.delivered(text: text)
                 onMessageSent?()
                 LiveFlowLog.send(outcome: replyToEventID == nil ? "queued" : "queued_reply", roomKind: roomKind,
@@ -1765,12 +1778,15 @@ final class LiveConversationStore: ConversationStore {
     private func enqueueAttachments(_ attachments: [OutgoingChatAttachment],
                                     caption: String?, replyToEventID: String?, memoryGate: NativeDispatchGate?) {
         localMediaDraft.append(attachments)
+        beginSendHandoff()
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
         let fence = aiConsentDispatch
         let context = info.context
         sendTail = Task { @MainActor [self] in
+            var handedOff = false
+            defer { if !handedOff { endSendHandoff() } }
             await previous?.value
             if let fence {
                 switch await fence(context) {
@@ -1798,6 +1814,7 @@ final class LiveConversationStore: ConversationStore {
                     try await controller.send(attachment: attachment,
                                               caption: index == 0 ? caption : nil,
                                               replyToEventID: index == 0 ? replyToEventID : nil)
+                    handedOff = true
                 } catch {
                     restoreAttachments(Array(attachments[index...]),
                                        caption: index == 0 ? caption : nil,
@@ -1978,11 +1995,15 @@ final class LiveConversationStore: ConversationStore {
             }
             snapshot = next
             snapshotRevision &+= 1
-            let inFlight = VoiceNotePresentation.sendInFlight(next.rows)
-            if inFlight != hasSendInFlight { hasSendInFlight = inFlight }
+            rowsSendInFlight = VoiceNotePresentation.sendInFlight(next.rows)
+            sendHandoff.observe(next.rows)
+            let awaiting = kind == .assistant && !isClosed
+                && VoiceNotePresentation.awaitingAnswer(next.rows, context: info.context)
+            if awaiting != isAwaitingAnswer { isAwaitingAnswer = awaiting }
             refreshLatestAnswerFallback()
             refreshRowMirrors()
         }
+        refreshSendInFlight()
         publishFollow()
         publishScrollRequest()
         if core.pagination != pagination {
@@ -2004,6 +2025,23 @@ final class LiveConversationStore: ConversationStore {
         }
         if draftInputsChanged { draftDidChange() }
         if core.bottomVisible != bottomVisibleValue { bottomVisibleValue = core.bottomVisible }
+    }
+
+    private func refreshSendInFlight() {
+        let inFlight = rowsSendInFlight || sendHandoff.isPending
+        if inFlight != hasSendInFlight { hasSendInFlight = inFlight }
+    }
+
+    /// A send leaves the composer: `sending` holds until its row lands.
+    private func beginSendHandoff() {
+        sendHandoff.began(rows: snapshot.rows)
+        refreshSendInFlight()
+    }
+
+    /// The send drew no row of its own (refused, restored, dropped).
+    private func endSendHandoff() {
+        sendHandoff.abandoned()
+        refreshSendInFlight()
     }
 
     private func markProbes(_ snapshot: Snapshot) {

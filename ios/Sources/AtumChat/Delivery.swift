@@ -215,6 +215,14 @@ public enum Delivery {
         }
     }
 
+    /// B10's waiting window, with no clock: my newest message in my
+    /// assistant's chat is settled and nothing has answered it yet. The
+    /// composer reads it to keep the voice-note mic away while the turn it
+    /// started is still on its way (`VoiceNotePresentation.awaitingAnswer`).
+    public static func awaitsAnswer(_ items: [ChatItem], context: RoomContext) -> Bool {
+        unanswered(items, context: context) != nil
+    }
+
     /// My newest message in an assistant chat, settled and with no answer
     /// after it.
     private static func unanswered(_ items: [ChatItem], context: RoomContext) -> ChatItem? {

@@ -193,7 +193,8 @@ struct ChatComposer: View {
                                          isEditing: store.editTarget != nil,
                                          isReplying: store.replyTarget != nil,
                                          showsTurnStop: showsStopButton,
-                                         sending: store.hasSendInFlight)
+                                         sending: store.hasSendInFlight,
+                                         awaitingAnswer: store.isAwaitingAnswer)
     }
 
     /// What can hide the Bot API 1.3 chips strip (`AppBotChatChipsPolicy.stripVisible`).
@@ -835,10 +836,19 @@ private struct ComposerModelChoiceButton: View {
                         // At accessibility sizes the name keeps the room: the level
                         // is not drawn there, and VoiceOver still reads it as the value.
                         if let summary, !dynamicTypeSize.isAccessibilitySize {
+                            // Anti-blip (2026-12-14): the level is offered its
+                            // width before the name. At priority 0 (under the
+                            // name's 1) it was the one view the controls row
+                            // squeezed out whenever the mic (52 pt with its
+                            // spacing) came beside Send, and it came back when
+                            // Stop took both places. The name (which scales,
+                            // then truncates) gives way first; no fixed size,
+                            // so a 375 pt row at xxxLarge still never overflows.
                             Text(verbatim: summary)
                                 .font(.caption)
                                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                                 .lineLimit(1)
+                                .layoutPriority(2)
                         }
                     } else if coldFailed {
                         Image(atum.symbol(.alertCircle))
