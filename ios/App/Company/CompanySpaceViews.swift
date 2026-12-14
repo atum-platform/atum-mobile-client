@@ -363,7 +363,7 @@ struct CompanyOverviewSheet: View {
         }
         // The bot profile answers before AI is opened (a failed read is asked again here).
         .task(id: "bot." + workspace.id) {
-            await botProfile?.refresh()
+            await botProfile?.refresh(companyID: workspace.id)
         }
     }
 }

@@ -234,12 +234,15 @@ extension LiveAppModel {
         // chat, with its own context (a Team Space thread's agent binding).
         registerAIConsentFence(store, roomID: roomID)
         let roster = companyWorkspace.mentionRoster(roomID: roomID)
-        let bot = companyWorkspace.botIdentity(roomID: roomID)
-        Task { @MainActor [weak store, weak session] in
-            guard let session, let members = await session.members(roomID: roomID), let store else { return }
-            store.setMentionCandidates(bot.decorate(MentionRules.candidates(
+        bindCompanyBot(store, roomID: roomID)
+        let epoch = session.sessionEpoch
+        Task { @MainActor [weak self, weak store, weak session] in
+            guard let session, let members = await session.members(roomID: roomID),
+                  let store, !store.isClosed, !Task.isCancelled, self?.liveMatrix === session,
+                  session.sessionEpoch == epoch, session.roomMembership(roomID) == .joined else { return }
+            store.setMentionCandidates(MentionRules.candidates(
                 members: members.map { (userID: $0.userID, displayName: $0.displayName) },
-                roster: roster, ownUserID: own)))
+                roster: roster, ownUserID: own))
         }
         return store
     }

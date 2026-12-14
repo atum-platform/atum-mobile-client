@@ -1,3 +1,4 @@
+import AtumChat
 import Combine
 import Foundation
 
@@ -73,17 +74,23 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
     public var displayName: String?
     public var avatarMxc: CompanyBotAvatarPatch
     public var soul: String?
+    public var handle: String?
+    public var preset: CompanyBotProfilePresentation.PresetPortrait?
 
     public init(displayName: String? = nil,
                 avatarMxc: CompanyBotAvatarPatch = .unchanged,
-                soul: String? = nil) {
+                soul: String? = nil,
+                handle: String? = nil,
+                preset: CompanyBotProfilePresentation.PresetPortrait? = nil) {
         self.displayName = displayName
         self.avatarMxc = avatarMxc
         self.soul = soul
+        self.handle = handle
+        self.preset = preset
     }
 
     public var isEmpty: Bool {
-        displayName == nil && avatarMxc == .unchanged && soul == nil
+        displayName == nil && avatarMxc == .unchanged && soul == nil && handle == nil && preset == nil
     }
 }
 
@@ -148,15 +155,16 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
     private var handleCheckTask: Task<HandleCheckState, Never>?
     private let now: @Sendable () -> Date
 
-    public init(now: @escaping @Sendable () -> Date = Date.init) {
+    public init(now: @escaping @Sendable () -> Date = { Date() }) {
         self.now = now
     }
 
     /// True iff a profile is loaded for the active scope, the server authorized
     /// `canEdit == true` (current workspace owner), and no write denial revoked it.
     public var canEdit: Bool {
-        guard !writePermissionRevoked, let profile, profile.canEdit else { return false }
-        return true
+        guard !writePermissionRevoked, let profile, profile.enabled, profile.canEdit,
+              let accountID, let companyID, api != nil else { return false }
+        return externalScopeCheck?(accountID, companyID) ?? true
     }
 
     /// Owner-only bot definition. Always `nil` for non-owners or when write
@@ -190,16 +198,11 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
 
     /// Replace the API transport for the currently bound account.
     public func setAPI(_ api: (any CompanyBotProfileAPI)?) {
-        generation &+= 1
-        refreshNonce &+= 1
-        handleCheckNonce &+= 1
-        refreshTask?.cancel()
-        refreshTask = nil
-        handleCheckTask?.cancel()
-        handleCheckTask = nil
-        isSaving = false
+        invalidateRequests()
         self.api = accountID == nil ? nil : api
-        if state == .loading {
+        if api == nil {
+            clearLoadedData(nextState: .idle, error: nil)
+        } else if state == .loading {
             setState(profile.map { .loaded($0) } ?? .idle)
         }
     }
@@ -285,21 +288,20 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
             } catch {
                 guard scopeGate(), !Task.isCancelled else { return }
                 let failure = CompanyBotProfileFailure(error, now: self.now())
-                switch failure {
-                case .disabled:
-                    self.clearLoadedData(nextState: .disabled, error: nil)
-                case .forbidden:
-                    self.writePermissionRevoked = true
-                    self.clearLoadedData(nextState: .forbidden, error: .forbidden)
-                default:
-                    if let existing = self.profile {
-                        self.isStale = true
-                        self.lastError = failure
-                        self.setState(.loaded(existing))
-                    } else {
-                        self.lastError = failure
-                        self.setState(.failed(failure))
-                    }
+                if self.invalidateAccess(for: failure) { return }
+                if failure == .invalidResponse {
+                    // A malformed or foreign view cannot confirm the cached owner's role.
+                    self.invalidateRequests()
+                    self.clearLoadedData(nextState: .failed(failure), error: failure)
+                    return
+                }
+                if let existing = self.profile {
+                    self.isStale = true
+                    self.lastError = failure
+                    self.setState(.loaded(existing))
+                } else {
+                    self.lastError = failure
+                    self.setState(.failed(failure))
                 }
             }
         }
@@ -332,12 +334,7 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
               let currentAPI = api else {
             throw CompanyBotProfileFailure.unbound
         }
-        if let loaded = profile, !loaded.canEdit {
-            throw CompanyBotProfileFailure.forbidden
-        }
-        if writePermissionRevoked {
-            throw CompanyBotProfileFailure.forbidden
-        }
+        guard canEdit else { throw CompanyBotProfileFailure.forbidden }
         guard !isSaving else {
             throw CompanyBotProfileFailure.writeInProgress
         }
@@ -400,6 +397,13 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
                 lastError = .invalidResponse
                 throw CompanyBotProfileFailure.invalidResponse
             }
+            guard updated.enabled, updated.canEdit else {
+                adoptProfile(updated, preserveDraft: false, clearConflict: true, clearError: true)
+                throw CompanyBotProfileFailure.cancelled
+            }
+            guard updated.profileRevision >= highestProfileRevision else {
+                throw CompanyBotProfileFailure.revisionConflict
+            }
             adoptProfile(updated, preserveDraft: false, clearConflict: true, clearError: true)
             return updated
         } catch {
@@ -410,27 +414,13 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
             if failure == .revisionConflict {
                 hasConflictNeedingReview = true
                 lastError = .revisionConflict
-                // Refetch the authoritative latest revision while keeping `unsavedDraft` intact.
-                await refetchAfterConflict(expectedAccountID: expectedAccountID,
-                                           expectedCompanyID: expectedCompanyID,
-                                           epoch: epoch)
+                // A read started before the conflict cannot resolve it.
+                cancelRefresh()
+                await refresh()
+                guard scopeGate() else { throw CompanyBotProfileFailure.cancelled }
                 throw CompanyBotProfileFailure.revisionConflict
             }
-            if failure == .forbidden {
-                writePermissionRevoked = true
-                unsavedDraft = nil
-                hasConflictNeedingReview = false
-                lastError = .forbidden
-                refreshNonce &+= 1
-                refreshTask?.cancel()
-                refreshTask = nil
-                schedulePostDenialRefresh(epoch: epoch)
-                throw CompanyBotProfileFailure.forbidden
-            }
-            if failure == .disabled {
-                clearLoadedData(nextState: .disabled, error: nil)
-                throw CompanyBotProfileFailure.disabled
-            }
+            if invalidateAccess(for: failure) { throw failure }
             lastError = failure
             throw failure
         }
@@ -449,12 +439,7 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
               let currentAPI = api else {
             throw CompanyBotProfileFailure.unbound
         }
-        if let loaded = profile, !loaded.canEdit {
-            throw CompanyBotProfileFailure.forbidden
-        }
-        if writePermissionRevoked {
-            throw CompanyBotProfileFailure.forbidden
-        }
+        guard canEdit else { throw CompanyBotProfileFailure.forbidden }
         guard !isSaving else {
             throw CompanyBotProfileFailure.writeInProgress
         }
@@ -494,6 +479,12 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
             guard scopeGate(), !Task.isCancelled else {
                 throw CompanyBotProfileFailure.cancelled
             }
+            guard response.handle == rawHandle.drop(while: { $0 == "@" }).lowercased() else {
+                throw CompanyBotProfileFailure.invalidResponse
+            }
+            guard response.profileRevision >= highestProfileRevision else {
+                throw CompanyBotProfileFailure.conflict
+            }
             renameCooldownSeconds = nil
             renameCooldownUntil = nil
             lastError = nil
@@ -509,19 +500,11 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
                 renameCooldownSeconds = seconds
                 renameCooldownUntil = retryAt
                 lastError = failure
-            case .forbidden:
-                writePermissionRevoked = true
-                unsavedDraft = nil
-                hasConflictNeedingReview = false
-                lastError = .forbidden
-                refreshNonce &+= 1
-                refreshTask?.cancel()
-                refreshTask = nil
-                schedulePostDenialRefresh(epoch: epoch)
-            case .disabled:
-                clearLoadedData(nextState: .disabled, error: nil)
-            default:
+            case .handleUnavailable, .handleReserved:
+                clearHandleCheck()
                 lastError = failure
+            default:
+                if !invalidateAccess(for: failure) { lastError = failure }
             }
             throw failure
         }
@@ -536,14 +519,13 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
         _ rawHandle: String,
         debounceNanoseconds: UInt64 = 300_000_000
     ) -> Task<HandleCheckState, Never> {
-        handleCheckNonce &+= 1
-        handleCheckTask?.cancel()
-
+        clearHandleCheck()
+        let nonce = handleCheckNonce
         let task = Task { @MainActor [weak self] () -> HandleCheckState in
-            guard let self else { return .idle }
+            guard let self, !Task.isCancelled, nonce == self.handleCheckNonce else { return .idle }
             return await self.performHandleCheck(rawHandle,
                                                  debounceNanoseconds: debounceNanoseconds,
-                                                 expectedNonce: self.handleCheckNonce)
+                                                 expectedNonce: nonce)
         }
         handleCheckTask = task
         return task
@@ -574,12 +556,7 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
               let currentAPI = api else {
             return .idle
         }
-        if let loaded = profile, !loaded.canEdit {
-            return .failed(.forbidden)
-        }
-        if writePermissionRevoked {
-            return .failed(.forbidden)
-        }
+        guard canEdit else { return .failed(.forbidden) }
 
         let trimmed = rawHandle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -622,12 +599,16 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
                                                                       handle: trimmed,
                                                                       isCurrent: scopeGate)
             guard scopeGate(), !Task.isCancelled else { return handleCheckState }
+            let requested = trimmed.drop(while: { $0 == "@" }).lowercased()
+            guard !response.available || (response.code == nil && response.handle?.lowercased() == requested)
+            else { throw NativeDomainClientFailure.invalidResponse }
             let next: HandleCheckState = .result(response)
             handleCheckState = next
             return next
         } catch {
             guard scopeGate(), !Task.isCancelled else { return handleCheckState }
             let failure = CompanyBotProfileFailure(error, now: now())
+            if invalidateAccess(for: failure) { return .failed(failure) }
             let next: HandleCheckState = .failed(failure)
             handleCheckState = next
             return next
@@ -647,36 +628,52 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
         return try? CompanyBotHandleCheckResponse(handle: nil, available: false, code: code)
     }
 
-    private func refetchAfterConflict(expectedAccountID: String,
-                                      expectedCompanyID: NativeID,
-                                      epoch: UInt64) async {
-        guard let currentAPI = api else { return }
-        let scopeGate: NativeDispatchGate = { [weak self] in
-            guard let self else { return false }
-            return self.isCurrentScope(accountID: expectedAccountID, companyID: expectedCompanyID, epoch: epoch)
-        }
-        guard scopeGate(), !Task.isCancelled else { return }
-        do {
-            let latest = try await currentAPI.companyBotProfile(companyID: expectedCompanyID, isCurrent: scopeGate)
-            guard scopeGate(), !Task.isCancelled, latest.companyId == expectedCompanyID else { return }
-            adoptProfile(latest, preserveDraft: true, clearConflict: false, clearError: false)
-        } catch {
-            guard scopeGate(), !Task.isCancelled else { return }
-            isStale = true
-        }
+    private func cancelRefresh() {
+        refreshNonce &+= 1
+        refreshTask?.cancel()
+        refreshTask = nil
     }
 
-    private func schedulePostDenialRefresh(epoch: UInt64) {
-        Task { @MainActor [weak self] in
-            guard let self, self.generation == epoch else { return }
-            await self.refresh()
+    private func invalidateRequests() {
+        generation &+= 1
+        cancelRefresh()
+        clearHandleCheck()
+        isSaving = false
+    }
+
+    // Every endpoint can learn that this owner or company is no longer available.
+    // Retire all older responses before publishing the loss of access.
+    @discardableResult
+    private func invalidateAccess(for failure: CompanyBotProfileFailure) -> Bool {
+        let next: State
+        switch failure {
+        case .disabled: next = .disabled
+        case .forbidden: next = .forbidden
+        case .unauthenticated: next = .failed(failure)
+        default: return false
         }
+        invalidateRequests()
+        writePermissionRevoked = true
+        clearLoadedData(nextState: next, error: failure == .disabled ? nil : failure)
+        return true
     }
 
     private func adoptProfile(_ view: CompanyBotProfileView,
                               preserveDraft: Bool,
                               clearConflict: Bool,
                               clearError: Bool) {
+        guard view.enabled else {
+            invalidateAccess(for: .disabled)
+            return
+        }
+        // A role change does not advance the profile revision. Even an older
+        // member response must retire owner data and outstanding owner writes.
+        if !view.canEdit, canEdit {
+            invalidateRequests()
+            if view.profileRevision < highestProfileRevision {
+                clearLoadedData(nextState: .failed(.invalidResponse), error: .invalidResponse)
+            }
+        }
         // Monotonic profileRevision fence within the same scope.
         if view.profileRevision < highestProfileRevision {
             isStale = true
@@ -708,10 +705,7 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
     }
 
     private func adoptHandleWrite(_ response: CompanyBotHandleWriteResponse) {
-        if response.profileRevision < highestProfileRevision {
-            return
-        }
-        highestProfileRevision = max(highestProfileRevision, response.profileRevision)
+        highestProfileRevision = response.profileRevision
         guard let existing = profile else {
             isStale = true
             return
@@ -754,13 +748,7 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
     private func wipeForScopeChange(nextAccountID: String?,
                                     nextCompanyID: NativeID?,
                                     clearAPI: Bool) {
-        generation &+= 1
-        refreshNonce &+= 1
-        handleCheckNonce &+= 1
-        refreshTask?.cancel()
-        refreshTask = nil
-        handleCheckTask?.cancel()
-        handleCheckTask = nil
+        invalidateRequests()
         if clearAPI {
             api = nil
         }

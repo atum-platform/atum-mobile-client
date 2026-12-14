@@ -181,7 +181,11 @@ final class ConversationLocalMediaDraft {
 final class LiveConversationStore: ConversationStore {
     let roomID: String
     private(set) var kind: RoomKind
-    let title: String
+    private let originalTitle: String
+    @ObservationIgnored var companyBotProvider: (() -> CompanyBotIdentity)?
+    var companyBot: CompanyBotIdentity { companyBotProvider?() ?? .legacyFallback }
+    var privateBot: CompanyBotIdentity? { info.context.isCompanyPrivateCos ? companyBot : nil }
+    var title: String { privateBot?.displayName ?? originalTitle }
     let ownUserID: String
     private(set) var roomIsEncrypted: Bool?
     let mediaComposer: ChatMediaComposerState
@@ -336,7 +340,10 @@ final class LiveConversationStore: ConversationStore {
     /// the company roster's names in a company channel. Set by the app once
     /// the members are known; empty until then and in rooms that offer no
     /// mention picker.
-    private(set) var mentionCandidates = [MentionCandidate]()
+    private var roomCandidates = [MentionCandidate]()
+    // The profile and Matrix members can arrive in either order. Re-project
+    // from the original members on rename, demotion or scope teardown.
+    var mentionCandidates: [MentionCandidate] { companyBot.decorate(roomCandidates) }
     private(set) var canMentionRoom = false
     @ObservationIgnored private var roomMentionPowerTask: Task<Void, Never>?
     /// The picks of the draft being typed, and of each message on its way.
@@ -346,8 +353,8 @@ final class LiveConversationStore: ConversationStore {
     @ObservationIgnored private var mentionPicks = MentionLedger()
 
     func setMentionCandidates(_ candidates: [MentionCandidate]) {
-        guard candidates != mentionCandidates else { return }
-        mentionCandidates = candidates
+        guard candidates != roomCandidates else { return }
+        roomCandidates = candidates
     }
 
     /// The suggestions for the `@word` being typed at the end of the draft.
@@ -658,7 +665,7 @@ final class LiveConversationStore: ConversationStore {
          clock: @escaping @Sendable () -> Date = { Date() }) {
         roomID = info.roomID
         kind = info.context.kind
-        title = info.title
+        originalTitle = info.title
         ownUserID = info.context.ownUserID
         roomIsEncrypted = info.roomIsEncrypted
         agentUserIDs = info.context.agentUserIDs

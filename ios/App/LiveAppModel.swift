@@ -3221,14 +3221,16 @@ final class LiveAppModel {
                            isCurrentUser: member.userID == ownUserID,
                            isApp: appBots.contains(member.userID))
         }
+        let privateBot = conversation?.privateBot
         return ChatInfoPresentation(
-            roomID: roomID, title: room.title,
-            subtitle: room.isFounder ? founderSubtitle
-                : (kind == .assistant ? assistant?.title : nil),
+            roomID: roomID, title: privateBot == nil ? room.title : (conversation?.title ?? room.title),
+            subtitle: privateBot == nil ? (room.isFounder ? founderSubtitle
+                : (kind == .assistant ? assistant?.title : nil)) : privateBot?.displayHandle,
             kind: kind,
-            avatar: room.avatar, matrixAvatarURI: room.matrixAvatarURL,
-            avatarSHA256: room.avatarSHA256,
-            avatarCandidates: room.avatarCandidates,
+            avatar: privateBot == nil ? room.avatar : nil,
+            matrixAvatarURI: privateBot == nil ? room.matrixAvatarURL : privateBot?.avatarMxc,
+            avatarSHA256: privateBot == nil ? room.avatarSHA256 : nil,
+            avatarCandidates: privateBot == nil ? room.avatarCandidates : [],
             accent: Self.catalogAccent(room.appAccent),
             isPinned: room.isPinned, isMuted: room.isMuted,
             roomIsEncrypted: matrixRoom.isEncrypted != false,
@@ -6821,9 +6823,8 @@ final class LiveAppModel {
         // Staff" in its header and composer (desktop #114).
         var privateCos: String?
         if case .privateCos = companyWorkspace.roomClassification(roomID), let design = companyWorkspace.copy?.design {
-            // A named company bot is called by its owner-set name (M2b).
-            privateCos = companyWorkspace.botIdentity(roomID: roomID)
-                .name(fallback: DirectMessagesCopy(design: design).privateChiefOfStaff)
+            // Keep only the fallback here. The store resolves the current profile live.
+            privateCos = DirectMessagesCopy(design: design).privateChiefOfStaff
         }
         let title = privateCos ?? companyWorkspace.claim(roomID: roomID).map { claim in
             companyWorkspace.copy?.channelName(claim.displayName, isDefault: claim.isDefault)
@@ -6857,6 +6858,7 @@ final class LiveAppModel {
             guard let self, let store else { return .all }
             return self.chatAttachmentCapability(roomID: roomID, kind: store.kind)
         }
+        bindCompanyBot(store, roomID: roomID)
         registerAIConsentFence(store, roomID: roomID)
         if let reply = unsentReplies.removeValue(forKey: roomID) {
             store.restoreUnsent(.init(text: "", replyToEventID: reply))
@@ -6885,7 +6887,6 @@ final class LiveAppModel {
         let sessionEpoch = liveMatrix.sessionEpoch
         let localeIdentifier = appLanguage
         let roster = companyWorkspace.mentionRoster(roomID: roomID)
-        let bot = companyWorkspace.botIdentity(roomID: roomID)
         conversationMembersTask = Task { @MainActor [weak self, weak liveMatrix, weak store] in
             guard let self, let liveMatrix, let store,
                   let members = await liveMatrix.members(roomID: roomID, enrichRoster: true) else { return }
@@ -6910,9 +6911,9 @@ final class LiveAppModel {
             // Seen faces and the mention picker also use these profiles in rooms without a Members panel.
             self.conversationMembers = ordered
             self.requestHandles(for: ordered.map(\.userID))
-            store.setMentionCandidates(bot.decorate(MentionRules.candidates(
+            store.setMentionCandidates(MentionRules.candidates(
                 members: ordered.map { (userID: $0.userID, displayName: $0.displayName) },
-                roster: roster, ownUserID: ownUserID)))
+                roster: roster, ownUserID: ownUserID))
         }
     }
 
@@ -7560,6 +7561,7 @@ final class LiveAppModel {
             return await matrix.acceptInvite(roomID: roomID, directoryConfirmedConversation: true)
         }
         // Selection, list reads and leaves re-bind People & roles at once.
+        widgetRouter.onTeamSpaceChange = { [weak self] in self?.syncCompanyBotProfile() }
         companyWorkspace.onActiveCompanyMayChange = { [weak self] in self?.syncCompanyPeopleRoles() }
         companyWorkspace.onLeft = { [weak self] rooms in
             guard let self else { return }
@@ -7670,6 +7672,13 @@ final class LiveAppModel {
         await companyWorkspace.refresh()
         // A refresh can change or remove the open company (left, removed).
         syncCompanyPeopleRoles()
+        if companyBotProfile.profile != nil || companyBotProfile.isStale {
+            let generation = companyBotProfile.currentGeneration
+            Task { @MainActor [weak self] in
+                guard let self, self.companyBotProfile.currentGeneration == generation else { return }
+                await self.companyBotProfile.refresh()
+            }
+        }
         await refreshCompanyNotesSelf()
     }
 
@@ -7724,6 +7733,18 @@ final class LiveAppModel {
     /// The client last handed to the bot profile store (nil after a rebind wiped it).
     @ObservationIgnored private var companyBotProfileClient: NativeDomainClient?
 
+    private var botCompanyID: String? {
+        guard !signOutInProgress, !accountAccessFenced, !widgetRouter.hidesTeamSpace,
+              let companyID = companyPeopleRolesLiveCompanyID else { return nil }
+        if companyPeopleRoles.activeCompanyID?.rawValue == companyID, companyPeopleRoles.membershipDenied {
+            return nil
+        }
+        if widgetRouter.spaceSwitchEnabled {
+            return activeSpaceScope.companyID == companyID ? companyID : nil
+        }
+        return widgetRouter.selectedTab == .teamSpace ? companyID : nil
+    }
+
     /// Binds the bot profile store like `syncCompanyPeopleRoles` (and is called
     /// from it), then reads the open company's profile once when nothing is held.
     func syncCompanyBotProfile() {
@@ -7731,12 +7752,24 @@ final class LiveAppModel {
         if store.externalScopeCheck == nil {
             store.externalScopeCheck = { [weak self] owner, companyID in
                 guard let self else { return false }
-                return self.companyAccountID == owner && self.companyPeopleRolesLiveCompanyID == companyID.rawValue
+                return self.companyAccountID == owner && self.botCompanyID == companyID.rawValue
+            }
+            // People & roles can report removal or demotion before the next
+            // profile GET. Retire the old editor and any outstanding owner work.
+            companyPeopleRoles.onChange = { [weak self] state in
+                guard let self, self.companyPeopleRoles.owner == self.companyAccountID,
+                      self.companyPeopleRoles.activeCompanyID?.rawValue == self.companyPeopleRolesLiveCompanyID else { return }
+                if case let .loaded(company, viewer, _, _) = state,
+                   !self.companyPeopleRoles.isStale, viewer.role != .owner,
+                   self.companyBotProfile.companyID == company, self.companyBotProfile.canEdit {
+                    self.companyBotProfile.selectCompany(nil)
+                }
+                self.syncCompanyBotProfile()
             }
             // Every state change (wipe included) re-projects the Team Space identity.
             store.onChange = { [weak self] _ in self?.publishCompanyBotIdentity() }
         }
-        let owner = companyAccountID
+        let owner = signOutInProgress || accountAccessFenced ? nil : companyAccountID
         if store.accountID != owner {
             store.bind(accountID: owner)
             companyBotProfileClient = nil
@@ -7746,10 +7779,22 @@ final class LiveAppModel {
             companyBotProfileClient = client
             store.setAPI(client)
         }
-        store.selectCompany(owner == nil ? nil : companyPeopleRolesLiveCompanyID.flatMap { try? NativeID($0) })
+        store.selectCompany(owner == nil ? nil : botCompanyID.flatMap { try? NativeID($0) })
         publishCompanyBotIdentity()
         if store.state == .idle, store.companyID != nil, client != nil {
-            Task { @MainActor [weak store] in await store?.refresh() }
+            let generation = store.currentGeneration
+            Task { @MainActor [weak store] in
+                guard let store, store.currentGeneration == generation, store.state == .idle else { return }
+                await store.refresh()
+            }
+        }
+    }
+
+    func bindCompanyBot(_ store: LiveConversationStore, roomID: String) {
+        let account = accountScopeGeneration
+        store.companyBotProvider = { [weak self] in
+            guard let self, self.accountScopeGeneration == account else { return .legacyFallback }
+            return self.companyWorkspace.botIdentity(roomID: roomID)
         }
     }
 
@@ -7764,12 +7809,16 @@ final class LiveAppModel {
     /// A preset portrait's PNG, uploaded to this account's Matrix media. Only an
     /// `mxc://` answer is returned; the profile write never carries anything else.
     func uploadCompanyBotPortrait(_ png: Data) async -> String? {
-        guard let matrix = liveMatrix else { return nil }
+        guard let matrix = liveMatrix, companyBotProfile.canEdit else { return nil }
+        let generation = companyBotProfile.currentGeneration
+        let session = matrix.sessionEpoch
         do {
             try matrix.runtime.requireCurrent()
             let uri = try await matrix.runtime.client.uploadMedia(mimeType: "image/png", data: png,
                                                                   progressWatcher: nil)
-            guard liveMatrix === matrix, CompanyBotProfileContract.isValidMxc(uri) else { return nil }
+            guard !Task.isCancelled, liveMatrix === matrix, matrix.sessionEpoch == session,
+                  companyBotProfile.currentGeneration == generation, companyBotProfile.canEdit,
+                  CompanyBotProfileContract.isValidMxc(uri) else { return nil }
             return uri
         } catch {
             return nil
@@ -12865,6 +12914,7 @@ final class LiveAppModel {
             ?? CaptureOwnerCache.load(defaults: resolvedDefaults)?.account.generation
             ?? CaptureOwnerCache.activeGeneration(defaults: resolvedDefaults)
         accountAccessFenced = true
+        syncCompanyBotProfile()
         resetMobileWorkStore()
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: resolvedDefaults)
@@ -14570,6 +14620,7 @@ extension LiveAppModel {
 
     func beginSignOutPreflight() {
         signOutInProgress = true
+        syncCompanyBotProfile()
         resetMobileWorkStore()
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: captureDefaults)

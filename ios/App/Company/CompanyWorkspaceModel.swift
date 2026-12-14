@@ -80,7 +80,7 @@ struct ChiefOfStaffRowPresentation: Equatable {
     var badge: Badge = .none
     var isMuted = false
     /// The company bot's canonical identity (M2b): its owner-set name, handle and
-    /// portrait, or the legacy label while it is unnamed or the profile is off.
+    /// portrait, or the legacy label while the profile is unavailable.
     var bot: CompanyBotIdentity = .legacyFallback
 
     /// Ready (or bound) opens; not available and paused ask again; a served pair still
@@ -1511,11 +1511,9 @@ final class CompanyWorkspaceModel {
     /// The bot identity for a Team Space room (channel, private pair or
     /// conversation) of the open company; any other room reads the fallback.
     func botIdentity(roomID: String) -> CompanyBotIdentity {
-        guard let companyID = botIdentityCompanyID else { return .legacyFallback }
-        let roomCompany = roomDirectory.companyID(roomID: roomID)
-            ?? privateCosBindings.views.first(where: { $0.value.binding?.roomId == roomID })?.key
-            ?? conversations.claim(roomID: roomID)?.companyID
-        return roomCompany == companyID ? openCompanyBotIdentity : .legacyFallback
+        guard let company = botIdentityCompanyID, isSelected(companyID: company, owning: roomID),
+              !leavePending.contains(company), !departedCompanies.contains(company) else { return .legacyFallback }
+        return openCompanyBotIdentity
     }
 
     /// Desktop: the row shows its honest state as soon as the company asks; with no

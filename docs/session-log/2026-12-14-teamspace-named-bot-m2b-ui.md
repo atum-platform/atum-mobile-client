@@ -6,9 +6,9 @@ Built by Claude Opus 5.5 (UI/UX authority). Committed locally only: no push, PR 
 ## What changed
 
 - **Display rules** (`ios/Sources/AtumNativeAPI/CompanyBotProfileDisplay.swift`, pure Foundation):
-  - `CompanyBotIdentity.resolve(profile, companyID:)` returns the owner-set name, the
-    `@*_bot` handle (only once it is assigned) and the `mxc://` portrait. If the profile
-    is missing, disabled, for another company or unnamed, it returns `.legacyFallback`,
+  - `CompanyBotIdentity.resolve(profile, companyID:)` returns the server's effective name,
+    the assigned `@*_bot` handle and the `mxc://` portrait. If the profile
+    is missing, disabled or for another company, it returns `.legacyFallback`,
     and the caller keeps its existing "Chief of Staff" label and generic face.
   - `decorate(_:)` gives the bot's mention candidate (matched on `agentUserId`) its name
     and handle. It never adds a candidate.
@@ -67,11 +67,31 @@ Built by Claude Opus 5.5 (UI/UX authority). Committed locally only: no push, PR 
 - Not done here, per the Plan's M2 scope: choosing a custom photo (crop and upload), the
   DM intro, hiding legacy welcomes, notification titles, and per-send mention-ledger
   identity.
-- The brief said to fall back to the legacy label when the bot is unnamed. The Plan
-  (§5.5 acceptance 9) prefers the computed default name. This build follows the brief.
-  Revisit when the copy ban on "Chief of Staff" in upgraded surfaces is enforced.
 
-## Verification
+## M2 review and fixes
+
+The server supplies a localized default even when `isNamed` is false. Keep that flag
+for the editor nudge and show the effective name everywhere. The chat header reads
+room info as well as the conversation title, so both use the current private bot.
+Channel and thread pickers decorate original room members when drawn, including
+when the profile arrives after the roster. Pending handles remain private.
+
+The router now signals actual space changes synchronously. The workspace's last
+selected company can outlive the switch to Personal. Account teardown, loss of
+membership, owner demotion and definitive refusals invalidate outstanding operations
+and clear owner data. An editor checks its opening generation across portrait upload
+and both writes. A reopened draft keeps the handle and preset and repeats availability
+validation. A conflict uses a fresh GET with the same refusal handling as an ordinary
+read. The changed-field write remains a POST under the frozen v1 contract.
+
+Regression cases cover suspended saves, checks and reads, denial during conflict
+recovery, disabled payloads, server defaults and draft restoration. Recheck the
+filtered package suite, all App sources with Swift 6 parse, simulator typechecking,
+project and Python checks, design lint and the public guard on the local commit.
+The simulator typecheck uses temporary Matrix and Textual declarations. A full
+linked build and device interaction still belong to the Mac build lane.
+
+## Original builder verification
 
 - `swift test --package-path ios --filter 'CompanyBotProfile|CompanySpacePolicy'` passed:
   40 AtumDesignTests tests (17 new in `CompanyBotProfileDisplayTests`) and 7 AtumChat

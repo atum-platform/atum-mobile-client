@@ -17,6 +17,7 @@ final class CompanyBotProfileDisplayTests: XCTestCase {
                       handleState: CompanyBotHandleState = .assigned,
                       avatar: String? = "mxc://atumplatform.com/abcDEF123",
                       owner: Bool = true,
+                      enabled: Bool = true,
                       revision: Int64 = 3,
                       agentState: CompanyBotAgentState = .ready,
                       soul: String = "Help the team clearly.") throws -> CompanyBotProfileView {
@@ -32,7 +33,7 @@ final class CompanyBotProfileDisplayTests: XCTestCase {
             profileRevision: revision,
             definitionRevision: 2,
             canEdit: owner,
-            enabled: true,
+            enabled: enabled,
             agentState: agentState,
             agentUserId: Self.agent,
             definition: owner
@@ -55,14 +56,32 @@ final class CompanyBotProfileDisplayTests: XCTestCase {
         XCTAssertNil(identity.stateKey)
     }
 
-    func testUnnamedBotKeepsLegacyLabel() throws {
+    func testUnnamedBotUsesServerDefaultWithoutSuppressingNamingNudge() throws {
         let identity = CompanyBotIdentity.resolve(try view(named: false, displayName: "Skinexa Assistant",
                                                            handle: nil, handleState: .unset, avatar: nil),
                                                   companyID: Self.companyA)
         XCTAssertFalse(identity.isNamed)
-        XCTAssertEqual(identity.name(fallback: "Chief of Staff"), "Chief of Staff")
+        XCTAssertEqual(identity.name(fallback: "Chief of Staff"), "Skinexa Assistant")
+        let raw = MentionCandidate(userID: Self.agent, name: "Chief of Staff", handle: "old_bot")
+        XCTAssertEqual(identity.decorate([raw]), [MentionCandidate(userID: Self.agent, name: "Skinexa Assistant")])
         XCTAssertNil(identity.displayHandle)
         XCTAssertNil(identity.avatarMxc)
+    }
+
+    @MainActor
+    func testDisabledPayloadHidesIdentityAndOwnerData() async throws {
+        let disabled = try view(enabled: false)
+        XCTAssertEqual(CompanyBotIdentity.resolve(disabled, companyID: Self.companyA), .legacyFallback)
+        let api = DisplayFakeAPI()
+        api.profile = disabled
+        let store = CompanyBotProfileStore()
+        store.bind(accountID: "account", api: api)
+        store.selectCompany(disabled.companyId)
+        await store.refresh()
+        XCTAssertEqual(store.state, .disabled)
+        XCTAssertNil(store.profile)
+        XCTAssertFalse(store.canEdit)
+        XCTAssertEqual(CompanyBotEditorAccess.resolve(store, companyID: Self.companyA), .hidden)
     }
 
     func testMissingOrForeignProfileIsLegacyFallback() throws {
@@ -75,6 +94,8 @@ final class CompanyBotProfileDisplayTests: XCTestCase {
         let identity = CompanyBotIdentity.resolve(try view(handleState: .pending, agentState: .preparing),
                                                   companyID: Self.companyA)
         XCTAssertNil(identity.displayHandle)
+        let raw = MentionCandidate(userID: Self.agent, name: "Bot", handle: "evelyn_bot")
+        XCTAssertNil(identity.decorate([raw]).first?.handle)
         XCTAssertEqual(identity.pendingHandle, "@evelyn_bot")
         XCTAssertEqual(identity.stateKey, .stateSettingUp)
     }
@@ -303,6 +324,23 @@ final class CompanyBotProfileDisplayTests: XCTestCase {
         XCTAssertEqual(draft.baseline.profileRevision, 5)
         draft.rebase(onto: try view(companyID: Self.companyB, revision: 9))
         XCTAssertEqual(draft.baseline.companyID, Self.companyA)
+    }
+
+    func testReopenPreservesHandleAndPresetButRequiresNewAvailabilityAndUpload() throws {
+        let preset = CompanyBotProfilePresentation.presetPortraits[0]
+        var draft = CompanyBotProfileEditorDraft(profile: try view())
+        draft.handle = "@Nova_bot"
+        draft.portrait = .preset(preset)
+        var reopened = CompanyBotProfileEditorDraft(profile: try view(revision: 4))
+        reopened.apply(draft.storeDraft)
+        XCTAssertEqual(reopened.handle, "@Nova_bot")
+        XCTAssertEqual(reopened.portrait, .preset(preset))
+        XCTAssertFalse(reopened.canSave(check: .idle, cooldownUntil: nil, now: Date(), isSaving: false))
+        XCTAssertNil(reopened.portrait.patch(uploadedMxc: "https://example.invalid/portrait"))
+        XCTAssertNil(reopened.profileWrite(avatarPatch: .set("https://example.invalid/portrait")))
+        XCTAssertNil(reopened.profileWrite(avatarPatch: .unchanged))
+        XCTAssertEqual(reopened.portrait.patch(uploadedMxc: "mxc://example.invalid/retry"),
+                       .set("mxc://example.invalid/retry"))
     }
 
     func testStoreDraftRoundTripsThroughApply() throws {

@@ -5,9 +5,7 @@ import Foundation
 // gating and draft rules over the M2a `atum.company-bot-profile/1` read model.
 // No SwiftUI or UIKit: the app's Team Space views and `LiveAppModel` read these.
 
-/// How Team Space draws the company bot: the canonical owner-set identity when the
-/// profile answered for this company and names the bot, else the caller's existing
-/// label and generic assistant face (`.legacyFallback`).
+/// Team Space uses the server's effective name, including its localized default.
 public struct CompanyBotIdentity: Equatable, Sendable {
     public enum Source: Equatable, Sendable {
         /// The profile answered for the company asked about.
@@ -17,7 +15,8 @@ public struct CompanyBotIdentity: Equatable, Sendable {
     }
 
     public let source: Source
-    /// The owner-set name; nil while the bot is unnamed or the profile is absent.
+    /// Customization status is independent of the effective name.
+    public let isNamed: Bool
     public let displayName: String?
     /// `@<handle>` only once the handle is assigned (a pending hold is not mentionable).
     public let displayHandle: String?
@@ -35,12 +34,14 @@ public struct CompanyBotIdentity: Equatable, Sendable {
                 pendingHandle: String?,
                 avatarMxc: String?,
                 agentUserID: String?,
-                agentState: CompanyBotAgentState?) {
+                agentState: CompanyBotAgentState?,
+                isNamed: Bool? = nil) {
+        self.isNamed = isNamed ?? (displayName != nil)
         self.source = source
         self.displayName = displayName
         self.displayHandle = displayHandle
         self.pendingHandle = pendingHandle
-        self.avatarMxc = avatarMxc
+        self.avatarMxc = avatarMxc.flatMap { CompanyBotProfileContract.isValidMxc($0) ? $0 : nil }
         self.agentUserID = agentUserID
         self.agentState = agentState
     }
@@ -49,34 +50,24 @@ public struct CompanyBotIdentity: Equatable, Sendable {
         source: .legacyFallback, displayName: nil, displayHandle: nil, pendingHandle: nil,
         avatarMxc: nil, agentUserID: nil, agentState: nil)
 
-    /// True when the owner named the bot (the legacy label is not drawn).
-    public var isNamed: Bool { displayName != nil }
-
-    /// The name to draw: the owner-set name, else the caller's existing label.
     public func name(fallback: String) -> String { displayName ?? fallback }
 
     /// Resolves the identity for `companyID` from the store's loaded profile.
     /// A profile for any other company (or none) is the legacy fallback, so one
     /// company's bot never names another's.
     public static func resolve(_ profile: CompanyBotProfileView?, companyID: String?) -> CompanyBotIdentity {
-        guard let profile, let companyID, profile.companyId.rawValue == companyID else { return .legacyFallback }
-        let named: String?
-        if profile.isNamed {
-            let trimmed = profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-            named = trimmed.isEmpty ? nil : trimmed.precomposedStringWithCanonicalMapping
-        } else {
-            named = nil
-        }
+        guard let profile, profile.enabled, profile.companyId.rawValue == companyID else { return .legacyFallback }
+        let named = CompanyBotProfilePresentation.effectiveName(profileDisplayName: profile.displayName)
         let handle = CompanyBotProfilePresentation.effectiveHandle(profile.handle)
-        let avatar = profile.avatarMxc.flatMap { CompanyBotProfileContract.isValidMxc($0) ? $0 : nil }
         return CompanyBotIdentity(
             source: .profile,
             displayName: named,
             displayHandle: profile.handleState == .assigned ? handle : nil,
             pendingHandle: profile.handleState == .pending ? handle : nil,
-            avatarMxc: avatar,
+            avatarMxc: profile.avatarMxc,
             agentUserID: profile.agentUserId,
-            agentState: profile.agentState)
+            agentState: profile.agentState,
+            isNamed: profile.isNamed)
     }
 
     /// The bot's state line copy key, nil while ready (no line).
@@ -94,10 +85,10 @@ public struct CompanyBotIdentity: Equatable, Sendable {
     /// and `*_bot` handle. Nothing else changes, and nothing is added (only a
     /// member of the room can be mentioned).
     public func decorate(_ candidates: [MentionCandidate]) -> [MentionCandidate] {
-        guard source == .profile, let agentUserID, isNamed || displayHandle != nil else { return candidates }
+        guard source == .profile, let agentUserID, displayName != nil else { return candidates }
         return candidates.map { candidate in
             guard candidate.userID == agentUserID else { return candidate }
-            let handle = displayHandle.map { String($0.dropFirst()) } ?? candidate.handle
+            let handle = displayHandle.map { String($0.dropFirst()) }
             return MentionCandidate(userID: candidate.userID, name: displayName ?? candidate.name, handle: handle)
         }
     }
@@ -125,7 +116,7 @@ public enum CompanyBotEditorAccess: Equatable, Sendable {
         case .disabled, .forbidden, .idle: return .hidden
         case .loading, .loaded, .failed: break
         }
-        guard let profile, let companyID, profile.companyId.rawValue == companyID else { return .hidden }
+        guard let profile, profile.enabled, profile.companyId.rawValue == companyID else { return .hidden }
         return canEdit && profile.canEdit && profile.definition != nil ? .owner : .readOnly
     }
 }
@@ -257,7 +248,7 @@ public struct CompanyBotProfileEditorDraft: Equatable, Sendable {
                                   now: Date) -> Bool {
         guard handleChanged, case let .valid(normalized, _) = handleValidation else { return false }
         if let cooldownUntil, cooldownUntil > now { return false }
-        guard case let .result(response) = check, response.available,
+        guard case let .result(response) = check, response.available, response.code == nil,
               response.handle.map({ $0.lowercased() }) == normalized else { return false }
         return true
     }
@@ -325,6 +316,9 @@ public struct CompanyBotProfileEditorDraft: Equatable, Sendable {
 
     public func profileWrite(avatarPatch: CompanyBotAvatarPatch) -> ProfileWrite? {
         guard profileChanged else { return nil }
+        if case .preset = portrait {
+            guard case let .set(uri) = avatarPatch, CompanyBotProfileContract.isValidMxc(uri) else { return nil }
+        }
         var name: String?
         if let nameValidation {
             guard case let .valid(normalized) = nameValidation else { return nil }
@@ -347,9 +341,11 @@ public struct CompanyBotProfileEditorDraft: Equatable, Sendable {
 
     /// The store's conflict-preserving snapshot of this draft.
     public var storeDraft: CompanyBotProfileDraft? {
-        let draft = CompanyBotProfileDraft(displayName: nameChanged ? displayName : nil,
+        var draft = CompanyBotProfileDraft(displayName: nameChanged ? displayName : nil,
                                            avatarMxc: portrait == .clear && portraitChanged ? .clear : .unchanged,
-                                           soul: soulChanged ? soul : nil)
+                                           soul: soulChanged ? soul : nil,
+                                           handle: handleChanged ? handle : nil)
+        if case let .preset(preset) = portrait { draft.preset = preset }
         return draft.isEmpty ? nil : draft
     }
 
@@ -359,6 +355,8 @@ public struct CompanyBotProfileEditorDraft: Equatable, Sendable {
         guard let preserved else { return }
         if let name = preserved.displayName { displayName = name }
         if let soul = preserved.soul { self.soul = soul }
+        if let handle = preserved.handle { self.handle = handle }
+        if let preset = preserved.preset { portrait = .preset(preset) }
         if preserved.avatarMxc == .clear { portrait = .clear }
     }
 

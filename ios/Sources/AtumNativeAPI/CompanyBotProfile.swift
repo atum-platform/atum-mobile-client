@@ -958,14 +958,15 @@ public enum CompanyBotProfileWireError: Error, Equatable, Sendable {
     public static func decode(status: Int,
                               headers: [String: String],
                               body: Data) throws -> CompanyBotProfileWireError {
+        // A refusal is authoritative even if a proxy returns HTML or a malformed envelope.
+        switch status {
+        case 401: return .unauthenticated
+        case 403: return .forbidden
+        case 404: return .disabled
+        default: break
+        }
         if !body.isEmpty, let json = try? JSONSerialization.jsonObject(with: body, options: .fragmentsAllowed) {
             try CompanyBotProfileWire.rejectForbiddenFields(in: json, direction: .platformToNative)
-        }
-
-        // Older servers without `/bot-profile` may answer 404 with non-JSON or
-        // a legacy error body. Always fail closed to `.disabled`.
-        if status == 404 {
-            return .disabled
         }
 
         // First try the canonical v1 structured error envelope.
@@ -977,17 +978,11 @@ public enum CompanyBotProfileWireError: Error, Equatable, Sendable {
         if let legacy = try? CompanyBotProfileWire.decodePlatformToNative(LegacyShellErrorEnvelope.self, from: body) {
             switch (status, legacy.error) {
             case (400, "invalid"): return .invalid
-            case (401, "unauthenticated"): return .unauthenticated
-            case (403, "denied"), (403, "forbidden"): return .forbidden
             case (409, "conflict"): return .conflict
             case (503, "unavailable"): return .unavailable
             default: break
             }
         }
-
-        // Fail closed for definitive authorization/session refusals.
-        if status == 403 { return .forbidden }
-        if status == 401 { return .unauthenticated }
 
         throw ContractViolation.statusMismatch
     }
@@ -998,8 +993,6 @@ public enum CompanyBotProfileWireError: Error, Equatable, Sendable {
         switch (status, payload.code) {
         case (400, .invalid): return .invalid
         case (400, .nameReserved): return .nameReserved
-        case (403, .denied): return .forbidden
-        case (404, .notFound): return .disabled
         case (409, .conflict): return .conflict
         case (409, .revisionConflict): return .revisionConflict
         case (409, .handleUnavailable): return .handleUnavailable

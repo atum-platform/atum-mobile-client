@@ -397,6 +397,16 @@ final class CompanyBotProfileTests: XCTestCase {
             XCTAssertEqual(error, .forbidden)
         }
 
+        CompanyBotProfileURLProtocol.state.handler = { _ in
+            (403, ["Content-Type": "text/html"], Data("Denied".utf8))
+        }
+        do {
+            _ = try await client.checkCompanyBotHandle(companyID: companyID, handle: "example_bot")
+            XCTFail("A non-JSON refusal must still revoke access")
+        } catch let error as CompanyBotProfileWireError {
+            XCTAssertEqual(error, .forbidden)
+        }
+
         // 429 rename_too_soon -> `.renameTooSoon(retryAfterSeconds: 2592000)`
         let renameTooSoonData = try packData("fixtures/error-rename-too-soon.response.json")
         CompanyBotProfileURLProtocol.state.handler = { _ in
@@ -643,14 +653,14 @@ final class CompanyBotProfileTests: XCTestCase {
         // Start a slow refresh for company A.
         let refreshTask = Task { await store.refresh() }
         await waitUntil { resumeSlowFetch != nil }
-        XCTAssertNotNil(resumeSlowFetch)
+        let suspendedFetch = try XCTUnwrap(resumeSlowFetch)
         XCTAssertEqual(store.state, .loading)
 
         // Switch to company B before company A responds -> wipes and fences A!
         store.selectCompany(companyB)
         XCTAssertEqual(store.state, .idle)
         XCTAssertNil(store.profile)
-        resumeSlowFetch?.resume(returning: viewA)
+        suspendedFetch.resume(returning: viewA)
         await refreshTask.value
 
         // Late company A response MUST be discarded.
@@ -717,11 +727,11 @@ final class CompanyBotProfileTests: XCTestCase {
         store.selectCompany(companyID)
 
         // Single-flight refresh: two concurrent calls result in 1 network fetch.
-        let r1 = Task { await store.refresh() }
-        let r2 = Task { await store.refresh() }
-        await waitUntil { resumeFetch != nil }
-        XCTAssertNotNil(resumeFetch)
-        resumeFetch?.resume(returning: ownerView)
+        var entered = 0
+        let r1 = Task { entered += 1; await store.refresh() }
+        let r2 = Task { entered += 1; await store.refresh() }
+        await waitUntil { entered == 2 && resumeFetch != nil }
+        try XCTUnwrap(resumeFetch).resume(returning: ownerView)
         await r1.value
         await r2.value
         XCTAssertEqual(fakeAPI.fetchCount, 1)
@@ -738,14 +748,14 @@ final class CompanyBotProfileTests: XCTestCase {
         // Fenced handle check: second check supersedes slow first check.
         let slowTask = store.scheduleHandleCheck("@slow_bot", debounceNanoseconds: 0)
         await waitUntil { firstCheckContinuation != nil }
-        XCTAssertNotNil(firstCheckContinuation)
+        let suspendedCheck = try XCTUnwrap(firstCheckContinuation)
         let fastResult = await store.checkHandle("@evelyn_bot")
         XCTAssertEqual(
             fastResult,
             .result(try CompanyBotHandleCheckResponse(handle: "evelyn_bot", available: true, code: nil))
         )
         // Complete the stale slow check late: MUST NOT overwrite `evelyn_bot` result!
-        firstCheckContinuation?.resume(returning: try CompanyBotHandleCheckResponse(
+        suspendedCheck.resume(returning: try CompanyBotHandleCheckResponse(
             handle: "slow_bot",
             available: false,
             code: .aliasUnavailable
@@ -757,17 +767,136 @@ final class CompanyBotProfileTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testDemotionRetiresSuspendedOwnerWriteAndHandleCheck() async throws {
+        let company = try NativeID(Self.skinexaCompanyID)
+        let owner = try makeOwnerView(companyID: company, displayName: "Before", profileRevision: 1)
+        let member = try CompanyBotProfileWire.decodePlatformToNative(
+            CompanyBotProfileView.self, from: packData("fixtures/profile-view-member.response.json"))
+        let api = FakeCompanyBotProfileAPI()
+        api.onFetch = { _ in owner }
+        let store = CompanyBotProfileStore()
+        store.bind(accountID: "account", api: api)
+        store.selectCompany(company)
+        await store.refresh()
+        var write: CheckedContinuation<CompanyBotProfileView, Error>?
+        var check: CheckedContinuation<CompanyBotHandleCheckResponse, Error>?
+        api.onWrite = { _, _ in try await withCheckedThrowingContinuation { write = $0 } }
+        api.onHandleCheck = { _, _ in try await withCheckedThrowingContinuation { check = $0 } }
+        let checking = store.scheduleHandleCheck("nova_bot", debounceNanoseconds: 0)
+        let saving = Task { try await store.saveProfile(displayName: "Nova") }
+        await waitUntil { write != nil && check != nil }
+        let suspendedWrite = try XCTUnwrap(write)
+        let suspendedCheck = try XCTUnwrap(check)
+        api.onFetch = { _ in member }
+        await store.refresh()
+        suspendedCheck.resume(returning: try CompanyBotHandleCheckResponse(handle: "nova_bot", available: true, code: nil))
+        suspendedWrite.resume(returning: try makeOwnerView(companyID: company, displayName: "Nova", profileRevision: 2))
+        _ = await checking.value
+        do {
+            _ = try await saving.value
+            XCTFail("A demoted owner cannot adopt a late save")
+        } catch let failure as CompanyBotProfileFailure { XCTAssertEqual(failure, .cancelled) }
+        XCTAssertEqual(store.state, .loaded(member))
+        XCTAssertNil(store.ownerDefinition)
+        XCTAssertNil(store.unsavedDraft)
+        XCTAssertFalse(store.isSaving)
+        XCTAssertEqual(store.handleCheckState, .idle)
+    }
+
+    @MainActor
+    func testDenialsInvalidateOwnerAcrossCheckSaveAndConflictRefetch() async throws {
+        let company = try NativeID(Self.skinexaCompanyID)
+        let owner = try makeOwnerView(companyID: company, displayName: "Before", profileRevision: 1)
+        let api = FakeCompanyBotProfileAPI()
+        let store = CompanyBotProfileStore()
+        store.bind(accountID: "account", api: api)
+        store.selectCompany(company)
+        api.onFetch = { _ in owner }
+        await store.refresh()
+        api.onHandleCheck = { _, _ in throw CompanyBotProfileWireError.forbidden }
+        _ = await store.checkHandle("nova_bot")
+        XCTAssertEqual(store.state, .forbidden)
+        XCTAssertNil(store.profile)
+        await store.refresh()
+        api.onHandleWrite = { _, _ in throw CompanyBotProfileWireError.disabled }
+        _ = try? await store.updateHandle("nova_bot")
+        XCTAssertEqual(store.state, .disabled)
+        XCTAssertNil(store.profile)
+        await store.refresh()
+        api.onWrite = { _, _ in throw CompanyBotProfileWireError.revisionConflict }
+        api.onFetch = { _ in throw CompanyBotProfileWireError.forbidden }
+        _ = try? await store.saveProfile(displayName: "Nova")
+        XCTAssertEqual(store.state, .forbidden)
+        XCTAssertNil(store.profile)
+        XCTAssertNil(store.unsavedDraft)
+        XCTAssertFalse(store.hasConflictNeedingReview)
+        _ = try? await store.saveProfile(expectedProfileRevision: 1, displayName: "Retry")
+        XCTAssertEqual(api.writeCount, 1)
+    }
+
+    @MainActor
+    func testLateReadCannotReopenEditorAfterWriteRefusal() async throws {
+        let company = try NativeID(Self.skinexaCompanyID)
+        let api = FakeCompanyBotProfileAPI()
+        let owner = try makeOwnerView(companyID: company, displayName: "Before", profileRevision: 1)
+        api.onFetch = { _ in owner }
+        let store = CompanyBotProfileStore()
+        store.bind(accountID: "account", api: api)
+        store.selectCompany(company)
+        await store.refresh()
+        var read: CheckedContinuation<CompanyBotProfileView, Error>?
+        api.onFetch = { _ in try await withCheckedThrowingContinuation { read = $0 } }
+        let reading = Task { await store.refresh() }
+        await waitUntil { read != nil }
+        let suspendedRead = try XCTUnwrap(read)
+        api.onWrite = { _, _ in throw CompanyBotProfileWireError.forbidden }
+        _ = try? await store.saveProfile(displayName: "Nova")
+        suspendedRead.resume(returning: owner)
+        await reading.value
+        XCTAssertEqual(store.state, .forbidden)
+        XCTAssertNil(store.profile)
+        XCTAssertNil(store.unsavedDraft)
+        XCTAssertFalse(store.canEdit)
+    }
+
+    @MainActor
+    func testReschedulingSameHandleSynchronouslyRetiresAvailability() async throws {
+        let company = try NativeID(Self.skinexaCompanyID)
+        let api = FakeCompanyBotProfileAPI()
+        let owner = try makeOwnerView(companyID: company, displayName: "Before", profileRevision: 1)
+        api.onFetch = { _ in owner }
+        api.onHandleCheck = { _, handle in
+            try CompanyBotHandleCheckResponse(handle: handle, available: true, code: nil)
+        }
+        let store = CompanyBotProfileStore()
+        store.bind(accountID: "account", api: api)
+        store.selectCompany(company)
+        await store.refresh()
+        _ = await store.checkHandle("nova_bot")
+        var draft = CompanyBotProfileEditorDraft(profile: owner)
+        draft.handle = "nova_bot"
+        XCTAssertTrue(draft.canSave(check: store.handleCheckState, cooldownUntil: nil, now: Date(), isSaving: false))
+        let superseded = store.scheduleHandleCheck("other_bot")
+        let current = store.scheduleHandleCheck("nova_bot")
+        XCTAssertFalse(draft.canSave(check: store.handleCheckState, cooldownUntil: nil, now: Date(), isSaving: false))
+        store.enterPersonalSpace()
+        store.selectCompany(company)
+        await store.refresh()
+        _ = await (superseded.value, current.value)
+        XCTAssertEqual(api.handleCheckCount, 1)
+        XCTAssertEqual(store.handleCheckState, .idle)
+    }
+
     // MARK: - Helpers
 
+    @MainActor
     private func waitUntil(timeoutMilliseconds: Int = 2_000, _ condition: () -> Bool) async {
-        for attempt in 0..<(timeoutMilliseconds / 5 + 20) {
-            if condition() { return }
-            if attempt < 20 {
-                await Task.yield()
-            } else {
-                try? await Task.sleep(nanoseconds: 5_000_000)
-            }
+        let deadline = ContinuousClock.now + .milliseconds(timeoutMilliseconds)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(nanoseconds: 1_000_000)
         }
+        XCTAssertTrue(condition(), "Timed out waiting for a test continuation")
     }
 
     private func makeOwnerView(companyID: NativeID,

@@ -2896,7 +2896,7 @@ public struct AgentsRead: Sendable {
         var result = try await perform(url: url, token: token, method: method, body: body,
                                        maximumRequestBodyBytes: maxRequestBytes,
                                        maximumResponseBodyBytes: CompanyBotProfileContract.maximumResponseBodyBytes,
-                                       allowNonJSONStatuses: [404],
+                                       allowNonJSONStatuses: [401, 403, 404],
                                        dispatchGate: isCurrent,
                                        isCurrent: isCurrent)
         try requireActiveTask()
@@ -2907,7 +2907,7 @@ public struct AgentsRead: Sendable {
             result = try await perform(url: url, token: refreshed, method: method, body: body,
                                        maximumRequestBodyBytes: maxRequestBytes,
                                        maximumResponseBodyBytes: CompanyBotProfileContract.maximumResponseBodyBytes,
-                                       allowNonJSONStatuses: [404],
+                                       allowNonJSONStatuses: [401, 403, 404],
                                        dispatchGate: isCurrent,
                                        isCurrent: isCurrent)
             try requireActiveTask()

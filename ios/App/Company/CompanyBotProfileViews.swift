@@ -21,15 +21,12 @@ struct CompanyBotProfileActions {
     /// Uploads a preset portrait's PNG to Matrix media; only an `mxc://` answer comes back.
     let uploadPortrait: @MainActor (Data) async -> String?
 
-    /// Binds, then reads the open company's profile when nothing (or only a
-    /// failure) is held. A disabled or denied answer is not asked again here.
+    /// An owner can be demoted without a change to the profile revision.
     @MainActor
-    func refresh() async {
+    func refresh(companyID: String) async {
         sync()
-        switch store.state {
-        case .idle, .failed: await store.refresh()
-        case .loading, .loaded, .disabled, .forbidden: break
-        }
+        guard store.companyID?.rawValue == companyID else { return }
+        await store.refresh()
     }
 }
 
@@ -301,7 +298,9 @@ struct CompanyBotProfileEditor: View {
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
 
     @State private var draft: CompanyBotProfileEditorDraft?
+    @State private var openedGeneration: UInt64?
     @State private var saving = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var failure: CompanyBotProfileFailure?
     @State private var savedTick = 0
     @Environment(\.dismiss) private var dismiss
@@ -319,7 +318,7 @@ struct CompanyBotProfileEditor: View {
 
     var body: some View {
         List {
-            if access == .owner, let binding = draftBinding {
+            if isCurrentEditor, let binding = draftBinding {
                 if store.hasConflictNeedingReview {
                     conflictBanner
                 }
@@ -339,6 +338,9 @@ struct CompanyBotProfileEditor: View {
                 }
             }
         }
+        .disabled(saving || store.isSaving)
+        .interactiveDismissDisabled(saving)
+        .navigationBarBackButtonHidden(saving)
         .phoneScreenName(copy.text(.namingNudgeAction))
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -357,21 +359,33 @@ struct CompanyBotProfileEditor: View {
         }
         .sensoryFeedback(.success, trigger: savedTick)
         .onAppear(perform: openDraft)
+        .task(id: scenePhase) {
+            guard scenePhase == .active, isCurrentEditor else { return }
+            await store.refresh()
+        }
         .onChange(of: store.profile) { _, profile in
-            guard let profile else { return }
-            if draft == nil { openDraft() } else { draft?.rebase(onto: profile) }
+            guard isCurrentEditor, let profile, !saving else { return }
+            draft?.rebase(onto: profile)
         }
-        .onChange(of: access) { _, next in
-            // Fail closed: owner access gone (denied, disabled, another company) closes the editor.
-            if next != .owner { dismiss() }
+        .onChange(of: isCurrentEditor) { _, current in
+            if !current { dismiss() }
         }
-        .onDisappear { store.clearHandleCheck() }
+        .onDisappear {
+            if isCurrentEditor { store.clearHandleCheck() }
+            openedGeneration = nil
+        }
         .accessibilityIdentifier("company.bot.editor")
     }
 
+    private var isCurrentEditor: Bool {
+        openedGeneration == store.currentGeneration && access == .owner
+            && draft?.baseline.companyID == companyID
+    }
+
     private var draftBinding: Binding<CompanyBotProfileEditorDraft>? {
-        guard draft != nil else { return nil }
-        return Binding(get: { draft! }, set: { next in
+        guard let previous = draft else { return nil }
+        return Binding(get: { draft ?? previous }, set: { next in
+            guard isCurrentEditor, !saving, !store.isSaving else { return }
             let handleMoved = next.handle != draft?.handle
             draft = next
             store.setUnsavedDraft(next.storeDraft)
@@ -380,16 +394,18 @@ struct CompanyBotProfileEditor: View {
     }
 
     private var canSave: Bool {
-        guard access == .owner, let draft else { return false }
+        guard isCurrentEditor, let draft else { return false }
         return draft.canSave(check: store.handleCheckState, cooldownUntil: store.renameCooldownUntil,
                              now: Date(), isSaving: saving || store.isSaving)
     }
 
     private func openDraft() {
-        guard draft == nil, access == .owner, let profile = store.profile else { return }
+        guard access == .owner, let profile = store.profile else { dismiss(); return }
+        openedGeneration = store.currentGeneration
         var opened = CompanyBotProfileEditorDraft(profile: profile)
         opened.apply(store.unsavedDraft)
         draft = opened
+        checkHandle(opened)
     }
 
     private func checkHandle(_ next: CompanyBotProfileEditorDraft) {
@@ -662,7 +678,7 @@ struct CompanyBotProfileEditor: View {
             avatarPatch = patch
         }
         // The upload awaited: still the owner of the same company?
-        guard access == .owner, draft?.baseline.companyID == current.baseline.companyID else { return }
+        guard isCurrentEditor, !Task.isCancelled else { return }
 
         store.setUnsavedDraft(current.storeDraft)
         do {
@@ -677,20 +693,26 @@ struct CompanyBotProfileEditor: View {
                                                 avatarMxc: write.avatarMxc,
                                                 definition: write.definition)
                 // The profile part is saved: the draft keeps only the handle edit.
-                if let profile = store.profile {
-                    var next = CompanyBotProfileEditorDraft(profile: profile)
-                    next.handle = current.handle
-                    draft = next
-                }
+                guard isCurrentEditor, let profile = store.profile else { return }
+                var next = CompanyBotProfileEditorDraft(profile: profile)
+                if current.handleChanged { next.handle = current.handle }
+                draft = next
+                store.setUnsavedDraft(next.storeDraft)
             }
-            if current.handleChanged, case let .valid(normalized, _) = current.handleValidation {
+            if let pending = draft, pending.handleChanged {
+                guard pending.handleSubmittable(check: store.handleCheckState,
+                                                cooldownUntil: store.renameCooldownUntil, now: Date()),
+                      case let .valid(normalized, _) = pending.handleValidation else { return }
                 _ = try await store.updateHandle(normalized)
+                guard isCurrentEditor else { return }
             }
             store.setUnsavedDraft(nil)
             store.clearHandleCheck()
             if let profile = store.profile { draft = CompanyBotProfileEditorDraft(profile: profile) }
             savedTick &+= 1
         } catch let error as CompanyBotProfileFailure {
+            guard isCurrentEditor else { return }
+            if let profile = store.profile { draft?.rebase(onto: profile) }
             failure = error
         } catch {
             failure = .transportUnavailable

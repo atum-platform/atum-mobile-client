@@ -269,8 +269,7 @@ struct ConversationSectionView: View {
     // MARK: Chief of Staff
 
     private func chiefRow(_ chief: ChiefOfStaffRowPresentation) -> some View {
-        // A named company bot is called by its owner-set name (M2b); the legacy
-        // label stays while it is unnamed or the profile is off.
+        // The server supplies the effective name even before customization.
         let name = chief.bot.name(fallback: dmCopy.privateChiefOfStaff)
         let retry = chief.status.offersRetry
         let line = openingChief && retry ? dmCopy.line(.settingUp) : dmCopy.line(chief.status)
@@ -290,7 +289,7 @@ struct ConversationSectionView: View {
             } label: {
                 HStack(spacing: 10) {
                     // An assistant: a circle, like every face but an app's.
-                    CompanyBotFace(identity: chief.bot, name: name, size: Self.faceSize,
+                    CompanyBotFace(identity: chief.bot, name: name, size: Self.faceSize, companyID: companyID,
                                    loadMatrixThumbnail: loadMatrixThumbnail)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(verbatim: name)

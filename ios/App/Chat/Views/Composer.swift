@@ -1536,7 +1536,10 @@ struct ComposerMentionPicker: View {
 
     @Environment(\.colorScheme) private var scheme
 
+    @Environment(\.chatLoadMatrixThumbnail) private var loadMatrixThumbnail
+
     var body: some View {
+        let bot = store.companyBot
         let suggestions = store.mentionSuggestions
         // Chat parity S14: the room row only with notify power (rechecked on
         // the pick and again at send), after the people, as desktop orders it.
@@ -1546,10 +1549,15 @@ struct ComposerMentionPicker: View {
                 ForEach(suggestions) { candidate in
                     Button { store.pickMention(candidate) } label: {
                         HStack(spacing: 10) {
-                            Image(design.symbol("UserCircle"))
-                                .font(.title3)
-                                .foregroundStyle(design.color("muted", scheme: scheme))
-                                .accessibilityHidden(true)
+                            if bot.agentUserID == candidate.userID {
+                                CompanyBotFace(identity: bot, name: candidate.name, size: 28,
+                                               loadMatrixThumbnail: loadMatrixThumbnail)
+                            } else {
+                                Image(design.symbol("UserCircle"))
+                                    .font(.title3)
+                                    .foregroundStyle(design.color("muted", scheme: scheme))
+                                    .accessibilityHidden(true)
+                            }
                             Text(verbatim: candidate.name)
                                 .font(.body)
                                 .foregroundStyle(design.color("ink", scheme: scheme))
