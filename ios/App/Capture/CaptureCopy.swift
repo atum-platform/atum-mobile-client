@@ -160,6 +160,23 @@ struct CaptureCopy {
     var overlayFailedOpenVoiceCapture: String { CaptureOverlayExtraCopy.text("overlay.failed.openVoiceCapture", locale: design.locale) }
     var overlayTryAgain: String { CaptureOverlayExtraCopy.text("overlay.tryAgain", locale: design.locale) }
     var overlayAnnouncementThirtySeconds: String { CaptureOverlayExtraCopy.text("overlay.announcement.thirtySeconds", locale: design.locale) }
+    // Unified first-time setup and recorder instruction (REQ-VOICE-CAPTURE-MOCKUP-UX-01, Neon-locked).
+    var overlaySetupUnifiedTitle: String { CaptureOverlayExtraCopy.text("overlay.setup.unified.title", locale: design.locale) }
+    var overlaySetupUnifiedBody: String { CaptureOverlayExtraCopy.text("overlay.setup.unified.body", locale: design.locale) }
+    var overlaySetupUnifiedDisclosureGeneric: String {
+        CaptureOverlayExtraCopy.text("overlay.setup.unified.disclosure.generic", locale: design.locale)
+    }
+    var overlaySetupUnifiedAllowAndRecord: String {
+        CaptureOverlayExtraCopy.text("overlay.setup.unified.allowAndRecord", locale: design.locale)
+    }
+    var overlayInstructionTapAnywhere: String { CaptureOverlayExtraCopy.text("overlay.instruction.tapAnywhere", locale: design.locale) }
+    var overlayInstructionWarning30: String { CaptureOverlayExtraCopy.text("overlay.instruction.warning30", locale: design.locale) }
+
+    /// The setup step's disclosure naming the exact transcription provider shown before Allow.
+    func overlaySetupUnifiedDisclosure(provider: String) -> String {
+        CaptureOverlayExtraCopy.text("overlay.setup.unified.disclosure", locale: design.locale,
+                                     arguments: ["provider": provider])
+    }
 
     // MARK: Hermes-native destination chip, setup & settings copy (5 locales)
 
@@ -1028,6 +1045,55 @@ enum CaptureOverlayExtraCopy {
             "ja": "許可して開始",
             "zh": "允许并开始",
             "zh-Hant": "允許並開始",
+        ],
+        "overlay.setup.unified.title": [
+            "en": "Set up voice capture",
+            "vi": "Thiết lập ghi âm nhanh",
+            "ja": "音声キャプチャを設定",
+            "zh": "设置语音速记",
+            "zh-Hant": "設定語音速記",
+        ],
+        "overlay.setup.unified.body": [
+            "en": "Record a voice note to your assistant with one tap. Your audio is transcribed and sent to your assistant so it can reply.",
+            "vi": "Ghi âm gửi trợ lý chỉ với một chạm. Giọng nói của bạn được chuyển thành văn bản và gửi đến trợ lý để phản hồi.",
+            "ja": "ワンタップでアシスタントに音声メモを録音できます。音声は文字起こしされ、返信のためにアシスタントへ送信されます。",
+            "zh": "轻点一下即可给助手录制语音速记。你的语音会被转成文字并发送给助手，以便为你回复。",
+            "zh-Hant": "輕點一下即可向助理錄製語音速記。你的語音會轉成文字並傳送給助理，以便為你回覆。",
+        ],
+        "overlay.setup.unified.disclosure": [
+            "en": "Uses your microphone. Audio is transcribed via {provider} and shared with your assistant’s AI provider. You can change this anytime in Settings.",
+            "vi": "Cần quyền micro. Âm thanh được chuyển thành văn bản qua {provider} và gửi đến nhà cung cấp AI của trợ lý. Bạn có thể thay đổi bất cứ lúc nào trong Cài đặt.",
+            "ja": "マイクを使用します。音声は{provider}で文字起こしされ、アシスタントのAIプロバイダーに共有されます。設定からいつでも変更できます。",
+            "zh": "需要使用麦克风。语音会通过 {provider} 转成文字，并共享给助手的 AI 提供商。你可以随时在“设置”中更改。",
+            "zh-Hant": "需要使用麥克風。語音會透過 {provider} 轉成文字，並與助理的 AI 供應商共享。你可以隨時在「設定」中更改。",
+        ],
+        "overlay.setup.unified.disclosure.generic": [
+            "en": "Uses your microphone. Audio is transcribed and shared with your assistant’s AI provider. You can change this anytime in Settings.",
+            "vi": "Cần quyền micro. Âm thanh được chuyển thành văn bản và gửi đến nhà cung cấp AI của trợ lý. Bạn có thể thay đổi bất cứ lúc nào trong Cài đặt.",
+            "ja": "マイクを使用します。音声は文字起こしされ、アシスタントのAIプロバイダーに共有されます。設定からいつでも変更できます。",
+            "zh": "需要使用麦克风。语音会被转成文字并共享给助手的 AI 提供商。你可以随时在“设置”中更改。",
+            "zh-Hant": "需要使用麥克風。語音會轉成文字並與助理的 AI 供應商共享。你可以隨時在「設定」中更改。",
+        ],
+        "overlay.setup.unified.allowAndRecord": [
+            "en": "Allow and start recording",
+            "vi": "Cho phép và bắt đầu ghi âm",
+            "ja": "許可して録音を開始",
+            "zh": "允许并开始录音",
+            "zh-Hant": "允許並開始錄音",
+        ],
+        "overlay.instruction.tapAnywhere": [
+            "en": "Tap anywhere to stop and send",
+            "vi": "Chạm bất kỳ đâu để dừng và gửi",
+            "ja": "画面のどこかをタップして停止・送信",
+            "zh": "轻点任意位置停止并发送",
+            "zh-Hant": "輕點任意位置停止並傳送",
+        ],
+        "overlay.instruction.warning30": [
+            "en": "Stops and sends at 30:00",
+            "vi": "Tự động dừng và gửi ở 30:00",
+            "ja": "30:00で自動的に停止・送信されます",
+            "zh": "将在 30:00 自动停止并发送",
+            "zh-Hant": "將於 30:00 自動停止並傳送",
         ],
         "overlay.setup.liveActivities": [
             "en": "Turn on Live Activities to record from the Action button or Lock Screen.",

@@ -1600,6 +1600,14 @@ private struct CaptureOverlayHost: View {
 
     var body: some View {
         CaptureOverlayAnchor(request: request)
+            .onChange(of: router.spaceScope) { previous, current in
+                // Retire the personal setup ID even if the user returns to
+                // Personal before the outstanding profile read finishes.
+                guard !previous.isCompany, current.isCompany,
+                      let controller = model.captureController, let attention = controller.attention,
+                      attention.reason == .needsSetup || attention.reason == .microphoneUndetermined else { return }
+                controller.dismissAttention()
+            }
     }
 
     private var request: CaptureOverlayAnchor.Request? {
@@ -1611,6 +1619,7 @@ private struct CaptureOverlayHost: View {
             break
         }
         let scope = router.spaceScope
+        let needsAIConsent = !AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent)
         return .init(
             state: controller.state,
             attention: controller.attention,
@@ -1630,8 +1639,16 @@ private struct CaptureOverlayHost: View {
             onAllowMicrophone: { [weak model] attentionID in
                 await model?.allowCaptureMicrophoneInPlace(attentionID: attentionID)
             },
-            onCompleteSetup: { [weak model] attentionID in
-                await model?.completeCaptureSetupInPlace(attentionID: attentionID) ?? false
+            needsAIConsent: needsAIConsent,
+            onPreflightSetup: { [weak model] attentionID in
+                await model?.preflightCaptureSetup(attentionID: attentionID) ?? .unknown
+            },
+            onCompleteUnifiedSetup: { [weak model] attentionID, shown in
+                await model?.completeUnifiedCaptureSetup(attentionID: attentionID, shown: shown,
+                                                         disclosedAI: needsAIConsent) ?? .failed
+            },
+            onOpenChat: { [weak model] destination in
+                model?.openCaptureChat(roomID: destination.roomID)
             },
             onOpenVoiceCaptureSettings: { [weak model] in
                 model?.openVoiceCaptureSettings()
@@ -3010,7 +3027,11 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
         let onSelectDestination: @MainActor (String) -> Void
         let onStartOrRevealFromApp: @MainActor () async -> Void
         let onAllowMicrophone: @MainActor (UUID) async -> Void
-        let onCompleteSetup: @MainActor (UUID) async -> Bool
+        let needsAIConsent: Bool
+        let onPreflightSetup: @MainActor (UUID) async -> VoiceCaptureSetupPreflight
+        let onCompleteUnifiedSetup: @MainActor (UUID, CaptureTranscriptionConsentRequest?) async
+            -> VoiceCaptureSetupResult
+        let onOpenChat: @MainActor (CaptureDestination) -> Void
         let onOpenVoiceCaptureSettings: @MainActor () -> Void
         let onOpenSystemSettings: @MainActor () -> Void
     }
@@ -3171,6 +3192,11 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                             request.controller.dismissCompleted()
                             onFinished()
                             request.onOpenVoiceCaptureSettings()
+                        },
+                        onOpenChat: { destination in
+                            request.controller.dismissCompleted()
+                            onFinished()
+                            request.onOpenChat(destination)
                         }
                     )
                 } else if let attention = request.controller.attention {
@@ -3181,8 +3207,13 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                             allowMicrophone: {
                                 await request.onAllowMicrophone(attention.id)
                             },
-                            completeSetup: {
-                                await request.onCompleteSetup(attention.id)
+                            needsAIConsent: request.needsAIConsent,
+                            isCurrent: { request.controller.attention?.id == attention.id },
+                            preflightSetup: {
+                                await request.onPreflightSetup(attention.id)
+                            },
+                            completeUnifiedSetup: { shown in
+                                await request.onCompleteUnifiedSetup(attention.id, shown)
                             },
                             recordNow: {
                                 await request.onStartOrRevealFromApp()
@@ -3191,16 +3222,19 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                                 request.onOpenSystemSettings()
                             },
                             dismiss: {
+                                guard request.controller.attention?.id == attention.id else { return }
                                 request.controller.dismissAttention()
                                 onDismissAttention()
                             },
                             openRecordings: {
+                                guard request.controller.attention?.id == attention.id else { return }
                                 request.controller.dismissAttention()
                                 onDismissAttention()
                                 request.onOpenVoiceCaptureSettings()
                             }
                         )
                     )
+                    .id(attention.id)
                 }
             }
             .atumDesign(request.design)
