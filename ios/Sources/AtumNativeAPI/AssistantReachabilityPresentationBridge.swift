@@ -155,3 +155,31 @@ public extension AssistantReachabilityStore {
         return AssistantReachabilityPresentation.groupStrangers(items)
     }
 }
+
+public extension PublicAgentStartFailure {
+    /// Maps a typed contact-assistant initiator failure onto a locked,
+    /// non-technical 5-locale copy key. Returns `nil` for `.cancelled`
+    /// (caller dismissed or account scope changed).
+    var copyKey: ContactAssistantInitiatorCopy.Key? {
+        switch self {
+        case .cancelled:
+            return nil
+        case .unauthorized:
+            return .errorSignInRequired
+        case .notAllowed:
+            return .errorNotAllowed
+        case .noAssistantAvailable:
+            return .errorNoAssistantAvailable
+        case .rateLimited:
+            return .errorRateLimited
+        case .invalidOwnerMxid, .unavailable, .network, .malformed:
+            return .errorUnavailable
+        }
+    }
+
+    /// Resolves the localized non-technical refusal message for UI display,
+    /// returning `nil` when `.cancelled`.
+    func localizedMessage(locale: String) -> String? {
+        copyKey.map { ContactAssistantInitiatorCopy.text($0, locale: locale) }
+    }
+}

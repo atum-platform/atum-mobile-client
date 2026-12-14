@@ -86,6 +86,8 @@ public struct AgentsRead: Sendable {
     private static let chatMemoryURL = ChatMemoryContract.endpointURL
     /// REQ-CONTACT-MANAGEMENT-01: atum.contacts/1 personal contacts routes.
     private static let personalContactsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/contacts")!
+    /// REQ-A-TALKS-TO-B-BOT-INITIATOR-01: POST /api/matrix/v1/public-agents/start.
+    private static let publicAgentsStartURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/public-agents/start")!
     /// The Shell's host routes for an agent's desk (W4-E3, desktop #51).
     private static let hostDeskURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.deskPath)!
     private static let hostControlURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.controlPath)!
@@ -2629,6 +2631,7 @@ public struct AgentsRead: Sendable {
                   || (url.path.hasSuffix("/work") ? (method == "GET" && body == nil) : (method == "POST" && body != nil)),
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
               admitsAgentReachabilityMethod(path: url.path, method: method, body: body),
+              admitsPublicAgentStartMethod(path: url.path, method: method, body: body),
               appPathSuffix(url.path) != "bot/chips" || (method == "GET" && body == nil),
               appPathSuffix(url.path) != "bot/chips/dismiss" || method == "POST",
               Self.admitsAppManageMethod(suffix: appPathSuffix(url.path), method: method, body: body),
@@ -2828,6 +2831,48 @@ public struct AgentsRead: Sendable {
             try requireActiveTask()
             result = try await perform(url: url, token: refreshed, method: method, body: body,
                                        maximumRequestBodyBytes: maximumRequestBodyBytes,
+                                       maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+            try requireActiveTask()
+            if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
+    }
+
+    /// Internal (not private) so `NativeDomainClient+AssistantReachability.swift`
+    /// reuses the exact bearer custody, single-flight 401 refresh, redirect
+    /// refusal, and fixed-route allowlist transport for
+    /// `POST /api/matrix/v1/public-agents/start`.
+    func publicAgentStartHTTP(body: Data,
+                              isCurrent: @escaping NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        let url = Self.publicAgentsStartURL
+        guard !body.isEmpty,
+              body.count <= AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes,
+              admitsPublicAgentStartRequest(url: url, method: "POST", body: body) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+        let nonJSONStatuses = Set([401, 403, 404, 429]).union(500...599)
+        let token = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(url: url, token: token, method: "POST", body: body,
+                                       maximumRequestBodyBytes: AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes,
+                                       maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+        try requireActiveTask()
+        if result.status == 401 {
+            guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                                isCurrent: isCurrent)
+            try requireActiveTask()
+            result = try await perform(url: url, token: refreshed, method: "POST", body: body,
+                                       maximumRequestBodyBytes: AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes,
                                        maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
                                        allowNonJSONStatuses: nonJSONStatuses,
                                        dispatchGate: isCurrent, isCurrent: isCurrent)
@@ -3054,7 +3099,8 @@ public struct AgentsRead: Sendable {
                             Self.inviteLinkPreviewURL.path, Self.inviteLinkRedeemURL.path,
                             Self.driveAccountURL.path, Self.privateCosCapabilityURL.path,
                             Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path,
-                            Self.accountDeletionURL.path, Self.chatMemoryURL.path, Self.personalContactsURL.path]
+                            Self.accountDeletionURL.path, Self.chatMemoryURL.path, Self.personalContactsURL.path,
+                            Self.publicAgentsStartURL.path]
         let storeRoot = Self.baseURL.path + "/store/"
         let storeTail = String(url.path.dropFirst(storeRoot.count))
         let storeParts = storeTail.split(separator: "/", omittingEmptySubsequences: false)
@@ -3298,6 +3344,21 @@ public struct AgentsRead: Sendable {
             }
         }
         return true
+    }
+
+    /// Strict HTTP method & body gate for `POST /api/matrix/v1/public-agents/start`
+    /// (`REQ-A-TALKS-TO-B-BOT-INITIATOR-01`).
+    func admitsPublicAgentStartMethod(path: String, method: String, body: Data?) -> Bool {
+        guard path == Self.publicAgentsStartURL.path else { return true }
+        return method == "POST" && body?.isEmpty == false
+    }
+
+    /// Combined URL, path, query, method, and body allowlist gate for
+    /// `POST /api/matrix/v1/public-agents/start`.
+    func admitsPublicAgentStartRequest(url: URL, method: String, body: Data?) -> Bool {
+        isApprovedURL(url)
+            && url.path == Self.publicAgentsStartURL.path
+            && admitsPublicAgentStartMethod(path: url.path, method: method, body: body)
     }
 
     /// `agents/{id}` with nothing after it: only the retire DELETE uses it.

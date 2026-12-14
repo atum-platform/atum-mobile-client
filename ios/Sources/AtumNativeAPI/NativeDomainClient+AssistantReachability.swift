@@ -14,10 +14,26 @@ import Foundation
 //   POST /agents/{assistantId}/strangers/{sessionId}/approve
 //   POST /agents/{assistantId}/strangers/{sessionId}/block
 //   POST /agents/{assistantId}/strangers/{sessionId}/unblock
+//   POST /public-agents/start
 //
 // All path IDs (`assistantId`, `sessionId`) are strictly validated as lowercase
 // UUIDs with zero path separators or percent-encoded traversal before URL
 // construction. No query parameters are ever emitted.
+
+/// Initiator API for starting a direct chat with a contact's assistant
+/// (`REQ-A-TALKS-TO-B-BOT-INITIATOR-01`, `POST /api/matrix/v1/public-agents/start`).
+@MainActor public protocol PublicAgentStartAPI {
+    func startContactAssistant(ownerMxid: String,
+                               introNote: String?,
+                               isCurrent: @escaping NativeDispatchGate) async -> PublicAgentStartResult
+}
+
+public extension PublicAgentStartAPI {
+    func startContactAssistant(ownerMxid: String,
+                               isCurrent: @escaping NativeDispatchGate = { true }) async -> PublicAgentStartResult {
+        await startContactAssistant(ownerMxid: ownerMxid, introNote: nil, isCurrent: isCurrent)
+    }
+}
 
 @MainActor public protocol AssistantReachabilityAPI {
     func readAssistantAccessPolicy(assistantID: NativeID) async throws -> AssistantAccessPolicy
@@ -300,6 +316,67 @@ extension NativeDomainClient: AssistantReachabilityAPI {
             throw wireError
         } catch {
             throw NativeDomainClientFailure.invalidResponse
+        }
+    }
+}
+
+extension NativeDomainClient: PublicAgentStartAPI {
+    /// Starts (or reuses) a direct chat with a contact's assistant via
+    /// `POST /api/matrix/v1/public-agents/start`.
+    ///
+    /// Fails closed before touching the network if `isCurrent()` is false or
+    /// `ownerMxid` is not a valid human Matrix MXID. Maps every HTTP refusal,
+    /// transport error, redirect refusal, and malformed payload onto a
+    /// privacy-preserving `PublicAgentStartFailure`.
+    public func startContactAssistant(ownerMxid: String,
+                                      introNote: String? = nil,
+                                      isCurrent: @escaping NativeDispatchGate = { true }) async -> PublicAgentStartResult {
+        guard !Task.isCancelled, isCurrent() else {
+            return .failed(.cancelled)
+        }
+        let request: PublicAgentStartRequest
+        let body: Data
+        do {
+            request = try PublicAgentStartRequest(ownerMxid: ownerMxid, introNote: introNote)
+            body = try encodeReachabilityBody(
+                request,
+                maxBytes: AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes
+            )
+        } catch {
+            return .failed(.invalidOwnerMxid)
+        }
+
+        do {
+            let result = try await publicAgentStartHTTP(body: body, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else {
+                return .failed(.cancelled)
+            }
+            guard result.status == 200 else {
+                return .failed(PublicAgentStartFailure.fromHTTPStatus(result.status, headers: result.headers))
+            }
+            do {
+                let decoded = try AssistantReachabilityWire.decode(PublicAgentStartResponse.self, from: result.body)
+                return .started(decoded)
+            } catch {
+                return .failed(.malformed)
+            }
+        } catch let failure as NativeDomainClientFailure {
+            switch failure {
+            case .cancelled:
+                return .failed(.cancelled)
+            case .authenticationRefused:
+                return .failed(.unauthorized)
+            case .transportUnavailable:
+                return .failed(.network)
+            case .invalidRequest:
+                return .failed(.invalidOwnerMxid)
+            case .invalidResponse, .responseTooLarge, .redirectRefused, .http, .assistantName:
+                return .failed(.malformed)
+            }
+        } catch is CancellationError, is NativeDispatchBlocked {
+            return .failed(.cancelled)
+        } catch {
+            return .failed(.unavailable)
         }
     }
 }

@@ -23,8 +23,10 @@ public enum AssistantReachabilityContract {
 
     public static let maxPublicBioScalars = 4_000
     public static let maxPublicGreetingScalars = 500
+    public static let maxIntroNoteScalars = 500
 
     public static let maximumPolicyRequestBodyBytes = 16_384
+    public static let maximumPublicAgentStartRequestBodyBytes = 8_192
     public static let maximumActionRequestBodyBytes = 4_096
     public static let maximumResponseBodyBytes = 1_048_576
 
@@ -1187,6 +1189,200 @@ public struct AssistantStrangerUnblockResponse: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Contact Assistant Initiator Wire Models (`POST /api/matrix/v1/public-agents/start`)
+
+public enum PublicAgentStartState: String, Codable, Equatable, Hashable, Sendable {
+    case active
+    case preparing
+}
+
+/// Request body for `POST /api/matrix/v1/public-agents/start` targeting a contact's
+/// assistant by human Matrix MXID (`ownerMxid`).
+///
+/// Server enforces `assertAllowedKeys(body, ["handle", "agentMxid", "ownerMxid", "introNote"])`
+/// and `selectorCount === 1`. `introNote` is omitted from JSON when `nil`.
+public struct PublicAgentStartRequest: Codable, Equatable, Hashable, Sendable {
+    public let ownerMxid: String
+    public let introNote: String?
+
+    public init(ownerMxid: String, introNote: String? = nil) throws {
+        self.ownerMxid = try AssistantReachabilityContract.validateHumanMXID(ownerMxid)
+        self.introNote = try AssistantReachabilityContract.validateBoundedOptionalText(
+            introNote,
+            maxScalars: AssistantReachabilityContract.maxIntroNoteScalars
+        )
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self)
+        try c.closed(["ownerMxid", "introNote"])
+        let rawOwner: String = try c.value("ownerMxid")
+        let rawNote: String? = c.contains(Field("introNote")) ? try c.nullable("introNote") : nil
+        try self.init(ownerMxid: rawOwner, introNote: rawNote)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.encode(ownerMxid, forKey: Field("ownerMxid"))
+        if let introNote {
+            try c.encode(introNote, forKey: Field("introNote"))
+        }
+    }
+}
+
+public struct PublicAgentStartAttribution: Codable, Equatable, Hashable, Sendable {
+    public let ownerMxid: String
+    public let ownerDisplayName: String
+    public let assistantDisplayName: String
+    public let kind: String
+
+    public init(ownerMxid: String,
+                ownerDisplayName: String,
+                assistantDisplayName: String,
+                kind: String = "assistant") throws {
+        self.ownerMxid = try AssistantReachabilityContract.validateHumanMXID(ownerMxid)
+        let trimmedOwner = ownerDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedAssistant = assistantDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedOwner.isEmpty, trimmedOwner.unicodeScalars.count <= 256,
+              !trimmedAssistant.isEmpty, trimmedAssistant.unicodeScalars.count <= 256,
+              kind == "assistant" else {
+            throw ContractViolation.invalidValue
+        }
+        self.ownerDisplayName = trimmedOwner
+        self.assistantDisplayName = trimmedAssistant
+        self.kind = kind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.openFields()
+        try self.init(
+            ownerMxid: try c.value("ownerMxid"),
+            ownerDisplayName: try c.value("ownerDisplayName"),
+            assistantDisplayName: try c.value("assistantDisplayName"),
+            kind: try c.value("kind")
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.encode(ownerMxid, forKey: Field("ownerMxid"))
+        try c.encode(ownerDisplayName, forKey: Field("ownerDisplayName"))
+        try c.encode(assistantDisplayName, forKey: Field("assistantDisplayName"))
+        try c.encode(kind, forKey: Field("kind"))
+    }
+}
+
+public struct PublicAgentStartResponse: Codable, Equatable, Hashable, Sendable {
+    public let room: String
+    public let state: PublicAgentStartState
+    public let sessionId: String?
+    public let attribution: PublicAgentStartAttribution
+    public let reused: Bool
+
+    public init(room: String,
+                state: PublicAgentStartState,
+                sessionId: String? = nil,
+                attribution: PublicAgentStartAttribution,
+                reused: Bool = false) throws {
+        self.room = try AssistantReachabilityContract.validateRoomID(room)
+        if let sessionId {
+            let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  trimmed == sessionId,
+                  trimmed.unicodeScalars.count <= 128,
+                  !trimmed.contains(where: \.isWhitespace) else {
+                throw ContractViolation.invalidValue
+            }
+            self.sessionId = trimmed
+        } else {
+            self.sessionId = nil
+        }
+        self.state = state
+        self.attribution = attribution
+        self.reused = reused
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.openFields()
+        let rawRoom: String = try c.value("room")
+        let decodedState: PublicAgentStartState = try c.value("state")
+        let decodedSessionId: String? = try c.decodeIfPresent(String.self, forKey: Field("sessionId"))
+        let decodedAttribution: PublicAgentStartAttribution = try c.value("attribution")
+        let decodedReused: Bool = try c.decodeIfPresent(Bool.self, forKey: Field("reused")) ?? false
+        try self.init(
+            room: rawRoom,
+            state: decodedState,
+            sessionId: decodedSessionId,
+            attribution: decodedAttribution,
+            reused: decodedReused
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.encode(room, forKey: Field("room"))
+        try c.encode(state, forKey: Field("state"))
+        try c.encodeNullable(sessionId, forKey: Field("sessionId"))
+        try c.encode(attribution, forKey: Field("attribution"))
+        try c.encode(reused, forKey: Field("reused"))
+    }
+}
+
+/// Fail-closed, privacy-preserving failure for `POST /api/matrix/v1/public-agents/start`.
+/// Intentionally omits raw server bodies, MXIDs, room IDs, internal error codes, and
+/// credentials from `description` / `debugDescription`.
+public enum PublicAgentStartFailure: Error, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    case invalidOwnerMxid
+    case cancelled
+    case unauthorized
+    case notAllowed
+    case noAssistantAvailable
+    case rateLimited(retryAfterSeconds: Int?)
+    case unavailable
+    case network
+    case malformed
+
+    public var description: String {
+        switch self {
+        case .invalidOwnerMxid: return "PublicAgentStartFailure.invalidOwnerMxid"
+        case .cancelled: return "PublicAgentStartFailure.cancelled"
+        case .unauthorized: return "PublicAgentStartFailure.unauthorized"
+        case .notAllowed: return "PublicAgentStartFailure.notAllowed"
+        case .noAssistantAvailable: return "PublicAgentStartFailure.noAssistantAvailable"
+        case .rateLimited: return "PublicAgentStartFailure.rateLimited"
+        case .unavailable: return "PublicAgentStartFailure.unavailable"
+        case .network: return "PublicAgentStartFailure.network"
+        case .malformed: return "PublicAgentStartFailure.malformed"
+        }
+    }
+
+    public var debugDescription: String { description }
+
+    public static func fromHTTPStatus(_ status: Int, headers: [String: String] = [:]) -> PublicAgentStartFailure {
+        switch status {
+        case 401:
+            return .unauthorized
+        case 403:
+            return .notAllowed
+        case 404:
+            return .noAssistantAvailable
+        case 409:
+            return .unavailable
+        case 429:
+            return .rateLimited(retryAfterSeconds: AssistantReachabilityWireError.parseRetryAfter(headers))
+        case 500...599:
+            return .unavailable
+        default:
+            return .malformed
+        }
+    }
+}
+
+public enum PublicAgentStartResult: Equatable, Sendable {
+    case started(PublicAgentStartResponse)
+    case failed(PublicAgentStartFailure)
+}
+
 // MARK: - Typed Wire Error / Refusal Envelope
 
 /// Typed wire-level refusal for assistant reachability, contact blocks, and
@@ -1336,7 +1532,7 @@ public enum AssistantReachabilityWireError: Error, Equatable, Sendable, CustomSt
         }
     }
 
-    private static func parseRetryAfter(_ headers: [String: String]) -> Int? {
+    static func parseRetryAfter(_ headers: [String: String]) -> Int? {
         guard let raw = headers.first(where: { $0.key.caseInsensitiveCompare("Retry-After") == .orderedSame })?.value
             .trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty,
