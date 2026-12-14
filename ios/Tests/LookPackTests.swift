@@ -320,6 +320,17 @@ final class LookPackTests: XCTestCase {
         XCTAssertEqual(restored, original)
     }
 
+    func testCachedChatOmitsUnavailableDarkTokens() throws {
+        for tokensDark: Any? in [nil, NSNull(), "malformed"] {
+            let data = try JSONEncoder().encode(moon(tokensDark: tokensDark))
+            let pack = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let chat = try XCTUnwrap(pack["chat"] as? [String: Any])
+            XCTAssertNil(chat["tokens_dark"])
+            XCTAssertNotNil(chat["tokens"] as? [String: Any])
+            XCTAssertNotNil(chat["background"] as? [String: Any])
+        }
+    }
+
     func testMalformedTokensDarkDropsOnlyTokensDark() throws {
         let original = try LookFixtures.decode(LookPack.self, LookFixtures.object())
         var badFont = Self.darkTokens
