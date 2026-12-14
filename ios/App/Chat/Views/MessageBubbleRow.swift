@@ -303,8 +303,11 @@ struct MessageBubbleRow: View {
             // R17 VN2: a voice note plays in its bubble (desktop
             // `rich-row.tsx` `case 'voice'`), sent or received.
             if let media = row.item.media {
+                // V2b: its transcript inline under the player.
                 VoiceNoteBubble(row: row, media: media, trailing: trailing, fill: fill, shape: AnyShape(shape),
-                                speech: speech, meta: showsMeta ? AnyView(BubbleMeta(row: row)) : nil)
+                                speech: speech, meta: showsMeta ? AnyView(BubbleMeta(row: row)) : nil,
+                                transcript: VoiceTranscriptPresentation.line(for: row.item),
+                                gutter: avatarSlot, flat: flat)
             }
         case let .file(name):
             // Kit file card (STYLE §10): `surface` with `shadow-1` on either
@@ -314,10 +317,19 @@ struct MessageBubbleRow: View {
                 // Desktop `MatrixFileCard`: the time sits at the far end of
                 // the card's second (kind or size) line, as Telegram draws a
                 // file.
-                MediaFileContent(row: row, fill: .clear,
-                                 tileFill: kit.color(.fillQuiet, scheme: scheme),
-                                 shape: AnyShape(shape), roomTitle: roomTitle, roomKind: kind,
-                                 meta: showsMeta ? AnyView(BubbleMeta(row: row)) : nil)
+                VStack(alignment: .leading, spacing: 0) {
+                    MediaFileContent(row: row, fill: .clear,
+                                     tileFill: kit.color(.fillQuiet, scheme: scheme),
+                                     shape: AnyShape(shape), roomTitle: roomTitle, roomKind: kind,
+                                     meta: showsMeta ? AnyView(BubbleMeta(row: row)) : nil)
+                    if let line = VoiceTranscriptPresentation.line(for: row.item) {
+                        VoiceTranscriptSection(row: row, line: line, design: theme.design,
+                                               ink: theme.color("ink", scheme), trailing: false,
+                                               gutter: avatarSlot, flat: flat, hasMeta: false)
+                            .padding(.horizontal, kit.space(.s2))
+                            .frame(maxWidth: VoiceNoteBubble.width)
+                    }
+                }
                 .background(card, in: shape)
                 .atumKitElevation(.one, in: shape)
             } else {

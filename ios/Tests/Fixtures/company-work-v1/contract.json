@@ -1,0 +1,6185 @@
+{
+  "contract_id": "atum.company-work",
+  "version": 1,
+  "status": "frozen",
+  "row": "REQ-SPACE-WORK-SPLIT-01 Phase 2 — Shared Company T3 Work (Rev 4 + §20 R4-1/R4-2 + Binding Gate G-ACP HOLD AllowOnce)",
+  "pack_files": [
+    "README.md",
+    "contract.json",
+    "fixtures/assertion/header-wrong-typ.reject.json",
+    "fixtures/assertion/header.accept.json",
+    "fixtures/assertion/read-claims-aud-mismatch.reject.json",
+    "fixtures/assertion/read-claims-leaked-principal.reject.json",
+    "fixtures/assertion/read-claims-overlong-61s.reject.json",
+    "fixtures/assertion/read-claims-personal-space.reject.json",
+    "fixtures/assertion/read-claims.accept.json",
+    "fixtures/assertion/ticket-actor-authority-mismatch.reject.json",
+    "fixtures/assertion/ticket-actor-ref-mismatch.reject.json",
+    "fixtures/assertion/ticket-allow-once-reserved.reject.json",
+    "fixtures/assertion/ticket-answer-reserved.reject.json",
+    "fixtures/assertion/ticket-aud-mismatch.reject.json",
+    "fixtures/assertion/ticket-cnf-jkt-mismatch.reject.json",
+    "fixtures/assertion/ticket-deny-claims.accept.json",
+    "fixtures/assertion/ticket-lifetime-not-120s.reject.json",
+    "fixtures/assertion/ticket-read-only.reject.json",
+    "fixtures/assertion/ticket-reply-claims.accept.json",
+    "fixtures/assertion/ticket-stop-claims.accept.json",
+    "fixtures/boundary/b4-company-host-admitted.reject.json",
+    "fixtures/boundary/b4-rd7-refuses-claimed-project.accept.json",
+    "fixtures/boundary/b4-rd7-refuses-company-host.accept.json",
+    "fixtures/device/cleanup-claim-erase.request.accept.json",
+    "fixtures/device/cleanup-claim-erase.response.accept.json",
+    "fixtures/device/cleanup-claim-seal.request.accept.json",
+    "fixtures/device/cleanup-claim-seal.response.accept.json",
+    "fixtures/device/cleanup-receipt-erase.request.accept.json",
+    "fixtures/device/cleanup-receipt-erase.response.accept.json",
+    "fixtures/device/cleanup-receipt-kind-result-mismatch.request.reject.json",
+    "fixtures/device/cleanup-receipt-seal-releases-custody.response.reject.json",
+    "fixtures/device/cleanup-receipt-seal.request.accept.json",
+    "fixtures/device/cleanup-receipt-seal.response.accept.json",
+    "fixtures/device/cleanup-status-erase-required.response.accept.json",
+    "fixtures/device/cleanup-status-none.response.accept.json",
+    "fixtures/device/cleanup-status-resumable.response.accept.json",
+    "fixtures/device/cleanup-status.request.accept.json",
+    "fixtures/device/floor-read.request.accept.json",
+    "fixtures/device/floor-read.response.accept.json",
+    "fixtures/device/host-designate-first.request.accept.json",
+    "fixtures/device/host-designate-resume.request.accept.json",
+    "fixtures/device/host-designate.response.accept.json",
+    "fixtures/device/host-statement-set-overlong.request.reject.json",
+    "fixtures/device/host-statement-set-ttl-mismatch.request.reject.json",
+    "fixtures/device/host-statement-set.request.accept.json",
+    "fixtures/device/host-statement-set.response.accept.json",
+    "fixtures/device/host-sync.request.accept.json",
+    "fixtures/device/host-sync.response.accept.json",
+    "fixtures/device/run-close-settled.response.accept.json",
+    "fixtures/device/run-close.request.accept.json",
+    "fixtures/device/run-open-active.response.accept.json",
+    "fixtures/device/run-open-terminal.response.accept.json",
+    "fixtures/device/run-open.request.accept.json",
+    "fixtures/device/ticket-redeem.request.accept.json",
+    "fixtures/device/ticket-redeem.response.accept.json",
+    "fixtures/device/ticket-settle.request.accept.json",
+    "fixtures/device/ticket-settle.response.accept.json",
+    "fixtures/door/cursor-events.payload.accept.json",
+    "fixtures/door/cursor-history.payload.accept.json",
+    "fixtures/door/cursor-list.payload.accept.json",
+    "fixtures/door/deny-bad-lifetime.request.reject.json",
+    "fixtures/door/deny.request.accept.json",
+    "fixtures/door/deny.response.accept.json",
+    "fixtures/door/diff.response.accept.json",
+    "fixtures/door/error-already-resolved-host-local.response.accept.json",
+    "fixtures/door/error-already-resolved-unknown.response.accept.json",
+    "fixtures/door/error-already-resolved.response.accept.json",
+    "fixtures/door/error-authority-changed.response.accept.json",
+    "fixtures/door/error-authority-unavailable.response.accept.json",
+    "fixtures/door/error-bad-signature.response.accept.json",
+    "fixtures/door/error-body-too-large.response.accept.json",
+    "fixtures/door/error-contract-unsupported.response.accept.json",
+    "fixtures/door/error-cursor-stale.response.accept.json",
+    "fixtures/door/error-diff-forbidden.response.accept.json",
+    "fixtures/door/error-idempotency-conflict.response.accept.json",
+    "fixtures/door/error-not-available.response.accept.json",
+    "fixtures/door/error-queue-full.response.accept.json",
+    "fixtures/door/error-run-changed.response.accept.json",
+    "fixtures/door/error-unavailable.response.accept.json",
+    "fixtures/door/error-view-changed.response.accept.json",
+    "fixtures/door/error-visibility-unavailable.response.accept.json",
+    "fixtures/door/reply-bad-lifetime.request.reject.json",
+    "fixtures/door/reply-forbidden-mode.request.reject.json",
+    "fixtures/door/reply-pruned-unknown.response.accept.json",
+    "fixtures/door/reply-queued.response.accept.json",
+    "fixtures/door/reply-started.response.accept.json",
+    "fixtures/door/reply.request.accept.json",
+    "fixtures/door/status.response.accept.json",
+    "fixtures/door/stop-bad-lifetime.request.reject.json",
+    "fixtures/door/stop.request.accept.json",
+    "fixtures/door/stop.response.accept.json",
+    "fixtures/door/thread-detail-allow-enabled.response.reject.json",
+    "fixtures/door/thread-detail.response.accept.json",
+    "fixtures/door/threads-first-page.response.accept.json",
+    "fixtures/door/threads-forbidden-if-view.query.reject.json",
+    "fixtures/door/threads-forbidden-unchanged.response.reject.json",
+    "fixtures/door/threads-next-page.response.accept.json",
+    "fixtures/door/threads.query.accept.json",
+    "fixtures/machines/cleanup-claim-after-superseded.sequence.reject.json",
+    "fixtures/machines/cleanup-claim-confirm.sequence.accept.json",
+    "fixtures/machines/designation-active-to-erased-direct.sequence.reject.json",
+    "fixtures/machines/designation-release-erase.sequence.accept.json",
+    "fixtures/machines/designation-resume-after-erased.sequence.reject.json",
+    "fixtures/machines/run-open-close-settle.sequence.accept.json",
+    "fixtures/machines/run-reopen-settled.sequence.reject.json",
+    "fixtures/machines/ticket-double-redeem.sequence.reject.json",
+    "fixtures/machines/ticket-single-use-redeem.sequence.accept.json",
+    "fixtures/platform/actions-erased-ref.response.reject.json",
+    "fixtures/platform/actions.response.accept.json",
+    "fixtures/platform/assertion.request.accept.json",
+    "fixtures/platform/assertion.response.accept.json",
+    "fixtures/platform/capabilities-allow-once-true.response.reject.json",
+    "fixtures/platform/capabilities-enabled.response.accept.json",
+    "fixtures/platform/capabilities-flag-off.response.accept.json",
+    "fixtures/platform/error-authority-denied.response.accept.json",
+    "fixtures/platform/error-bad-host-proof.response.accept.json",
+    "fixtures/platform/error-bad-signature.response.accept.json",
+    "fixtures/platform/error-capability-off.response.accept.json",
+    "fixtures/platform/error-cleanup-required.response.accept.json",
+    "fixtures/platform/error-cleanup-superseded.response.accept.json",
+    "fixtures/platform/error-contract-unsupported.response.accept.json",
+    "fixtures/platform/error-daily-limit.response.accept.json",
+    "fixtures/platform/error-device-not-registered.response.accept.json",
+    "fixtures/platform/error-erase-authorized.response.accept.json",
+    "fixtures/platform/error-fresh-acceptance-missing-details.response.reject.json",
+    "fixtures/platform/error-fresh-acceptance-required.response.accept.json",
+    "fixtures/platform/error-funding-unavailable.response.accept.json",
+    "fixtures/platform/error-grant-superseded.response.accept.json",
+    "fixtures/platform/error-host-released.response.accept.json",
+    "fixtures/platform/error-host-suspended.response.accept.json",
+    "fixtures/platform/error-host-unavailable.response.accept.json",
+    "fixtures/platform/error-host-unknown.response.accept.json",
+    "fixtures/platform/error-idempotency-conflict.response.accept.json",
+    "fixtures/platform/error-kind-not-enabled.response.accept.json",
+    "fixtures/platform/error-no-project.response.accept.json",
+    "fixtures/platform/error-not-member.response.accept.json",
+    "fixtures/platform/error-payer-stopped.response.accept.json",
+    "fixtures/platform/error-rate-limited.response.accept.json",
+    "fixtures/platform/error-resume-conflict.response.accept.json",
+    "fixtures/platform/error-stale-binding.response.accept.json",
+    "fixtures/platform/error-ticket-expired.response.accept.json",
+    "fixtures/platform/error-ticket-void.response.accept.json",
+    "fixtures/platform/error-unavailable.response.accept.json",
+    "fixtures/platform/host-abandon.request.accept.json",
+    "fixtures/platform/host-abandon.response.accept.json",
+    "fixtures/platform/host-authority.request.accept.json",
+    "fixtures/platform/host-authority.response.accept.json",
+    "fixtures/platform/host-erase.request.accept.json",
+    "fixtures/platform/host-erase.response.accept.json",
+    "fixtures/platform/host-release.response.accept.json",
+    "fixtures/platform/jwks.response.accept.json",
+    "fixtures/platform/settings.request.accept.json",
+    "fixtures/platform/settings.response.accept.json",
+    "fixtures/platform/ticket-allow-once-reserved.request.reject.json",
+    "fixtures/platform/ticket-answer-reserved.request.reject.json",
+    "fixtures/platform/ticket-bad-lifetime.request.reject.json",
+    "fixtures/platform/ticket-deny.request.accept.json",
+    "fixtures/platform/ticket-reply.request.accept.json",
+    "fixtures/platform/ticket-reply.response.accept.json",
+    "fixtures/platform/ticket-stop.request.accept.json",
+    "fixtures/platform/work-summary-member-none-for-you.response.accept.json",
+    "fixtures/platform/work-summary-member-spend.response.reject.json",
+    "fixtures/platform/work-summary-off-project-host.response.reject.json",
+    "fixtures/platform/work-summary-owner.response.accept.json",
+    "fixtures/vectors/assertion-ticket-conformance.vectors.json",
+    "fixtures/vectors/canonical-actions.vectors.json",
+    "fixtures/vectors/host-proof.vectors.json",
+    "fixtures/vectors/rd7-boundary-b4.vectors.json",
+    "fixtures/vectors/refusal-codes.vectors.json",
+    "fixtures/vectors/role-permission-matrix.vectors.json",
+    "schemas.json"
+  ],
+  "require_reject_per_invariant": true,
+  "require_illegal_transition_per_machine": true,
+  "parameters": {
+    "contract_header": "x-atum-company-work-contract",
+    "contract_header_value": "1",
+    "capability_header": "Atum-Company-Work",
+    "capability_header_value": "1",
+    "floor_header": "Atum-Work-Floor",
+    "floor_header_value": "1",
+    "auth_scheme": "AtumCompanyWork",
+    "assertion_typ": "atum-company-work+jwt",
+    "door_prefix": "/atum/company/v1",
+    "g_acp_verdict": "HOLD_ALLOW_ONCE",
+    "allow_once_enabled": false,
+    "answer_enabled": false,
+    "assertion_lifetime_max_seconds": 60,
+    "read_clock_skew_past_exp_seconds": 0,
+    "read_iat_future_skew_max_seconds": 30,
+    "ticket_lifetime_seconds": 120,
+    "host_statement_ttl_ms": 900000,
+    "host_sync_cadence_seconds": 30,
+    "host_sync_freshness_max_seconds": 90,
+    "reply_text_max_utf8_bytes": 16384,
+    "diff_max_bytes": 1048576,
+    "queue_max_per_thread": 8,
+    "queue_max_per_actor": 3,
+    "run_deadline_seconds": 86400,
+    "run_call_grace_seconds": 600,
+    "action_ledger_retention_days": 180,
+    "max_hosts_per_company_v1": 1,
+    "max_projects_per_host_v1": 1
+  },
+  "directions": {
+    "client_to_platform": {
+      "from": "teammate_client",
+      "to": "platform",
+      "forbidden_fields": [
+        "principal",
+        "actorPrincipal",
+        "role",
+        "clientKind",
+        "work_relay",
+        "privateKey",
+        "providerKey"
+      ]
+    },
+    "platform_to_client": {
+      "from": "platform",
+      "to": "teammate_client",
+      "forbidden_fields": [
+        "principal",
+        "actorPrincipal",
+        "privateKey",
+        "providerKey",
+        "work_relay"
+      ]
+    },
+    "host_to_platform": {
+      "from": "designated_host",
+      "to": "platform",
+      "forbidden_fields": [
+        "workspacePath",
+        "threadContent",
+        "transcript",
+        "accountBearer",
+        "providerKey",
+        "privateKey"
+      ]
+    },
+    "platform_to_host": {
+      "from": "platform",
+      "to": "designated_host",
+      "forbidden_fields": [
+        "privateKey",
+        "providerKey",
+        "accountBearer"
+      ]
+    },
+    "client_to_door_query": {
+      "from": "teammate_client",
+      "to": "company_door",
+      "forbidden_fields": [
+        "ifView",
+        "unchanged",
+        "mode",
+        "model",
+        "runtimeMode",
+        "attachments"
+      ]
+    },
+    "client_to_door_mutation": {
+      "from": "teammate_client",
+      "to": "company_door",
+      "forbidden_fields": [
+        "ifView",
+        "unchanged",
+        "mode",
+        "model",
+        "runtimeMode",
+        "attachments",
+        "acceptForSession",
+        "acceptAlways"
+      ]
+    },
+    "door_to_client": {
+      "from": "company_door",
+      "to": "teammate_client",
+      "forbidden_fields": [
+        "unchanged",
+        "principal",
+        "actorPrincipal",
+        "privateKey",
+        "accountBearer",
+        "toolPayload"
+      ]
+    },
+    "internal_door": {
+      "from": "company_door",
+      "to": "company_door",
+      "forbidden_fields": [
+        "ifView",
+        "unchanged",
+        "principal"
+      ]
+    },
+    "boundary_fixture": {
+      "from": "contract_pack",
+      "to": "all_homes",
+      "forbidden_fields": [
+        "privateKey",
+        "pkcs8",
+        "seed"
+      ]
+    },
+    "conformance_vector": {
+      "from": "contract_pack",
+      "to": "all_homes",
+      "forbidden_fields": [
+        "privateKey",
+        "pkcs8",
+        "seed"
+      ]
+    }
+  },
+  "types": {
+    "uuid": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    },
+    "sha256": {
+      "type": "string",
+      "min": 64,
+      "max": 64,
+      "pattern": "[0-9a-f]{64}"
+    },
+    "base64url": {
+      "type": "string",
+      "min": 1,
+      "max": 8192,
+      "pattern": "[A-Za-z0-9_-]+"
+    },
+    "member_ref": {
+      "type": "string",
+      "min": 43,
+      "max": 43,
+      "pattern": "[A-Za-z0-9_-]{43}"
+    },
+    "key_id": {
+      "type": "string",
+      "min": 43,
+      "max": 43,
+      "pattern": "[A-Za-z0-9_-]{43}"
+    },
+    "signature64": {
+      "type": "string",
+      "min": 86,
+      "max": 86,
+      "pattern": "[A-Za-z0-9_-]{85}[AQgw]"
+    },
+    "p256_sig": {
+      "type": "string",
+      "min": 86,
+      "max": 86,
+      "pattern": "[A-Za-z0-9_-]{85}[AQgw]"
+    },
+    "grant_token": {
+      "type": "string",
+      "min": 43,
+      "max": 43,
+      "pattern": "[A-Za-z0-9_-]{43}"
+    },
+    "nonce": {
+      "type": "string",
+      "min": 16,
+      "max": 128,
+      "pattern": "[A-Za-z0-9_-]{16,128}"
+    },
+    "rfc3339": {
+      "type": "string",
+      "min": 20,
+      "max": 27,
+      "pattern": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z"
+    },
+    "https_origin": {
+      "type": "string",
+      "min": 10,
+      "max": 270,
+      "pattern": "https://[a-z0-9][a-z0-9.-]{0,251}[a-z0-9](:[0-9]{1,5})?"
+    },
+    "opaque_id": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[A-Za-z0-9:._-]{1,256}"
+    },
+    "view_token": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[A-Za-z0-9._:-]{1,256}"
+    },
+    "cursor_token": {
+      "type": "string",
+      "min": 52,
+      "max": 2092,
+      "pattern": "[A-Za-z0-9_-]{8,2048}\\.[A-Za-z0-9_-]{43}"
+    },
+    "jwt_compact": {
+      "type": "string",
+      "min": 108,
+      "max": 12376,
+      "pattern": "[A-Za-z0-9_-]{10,4096}\\.[A-Za-z0-9_-]{10,8192}\\.[A-Za-z0-9_-]{85}[AQgw]"
+    },
+    "pem": {
+      "type": "string",
+      "min": 64,
+      "max": 4096,
+      "pattern": "-----BEGIN PUBLIC KEY-----\\n[A-Za-z0-9+/=\\n]+\\n-----END PUBLIC KEY-----"
+    },
+    "role": {
+      "enum": [
+        "owner",
+        "admin",
+        "member"
+      ]
+    },
+    "authority": {
+      "enum": [
+        "read",
+        "reply",
+        "approve"
+      ]
+    },
+    "client_kind": {
+      "enum": [
+        "desktop",
+        "ios"
+      ]
+    },
+    "enabled_action_kind": {
+      "enum": [
+        "Reply",
+        "Deny",
+        "Stop"
+      ]
+    },
+    "all_action_kind": {
+      "enum": [
+        "Reply",
+        "Deny",
+        "Stop",
+        "AllowOnce",
+        "Answer"
+      ]
+    },
+    "designation_state": {
+      "enum": [
+        "active",
+        "suspended",
+        "released",
+        "abandoned",
+        "erased"
+      ]
+    },
+    "suspend_reason": {
+      "enum": [
+        "work_off",
+        "custodian_lost",
+        "company_closed"
+      ]
+    },
+    "ticket_state": {
+      "enum": [
+        "issued",
+        "redeemed",
+        "abandoned",
+        "refused",
+        "void",
+        "expired"
+      ]
+    },
+    "funding_state": {
+      "enum": [
+        "available",
+        "unavailable",
+        "at_limit"
+      ]
+    },
+    "spend_state": {
+      "enum": [
+        "on",
+        "off",
+        "low_balance",
+        "daily_limit_reached",
+        "payer_stopped"
+      ]
+    },
+    "host_proof_op": {
+      "enum": [
+        "company_work_host_statement_set",
+        "company_work_host_sync",
+        "company_work_ticket_redeem",
+        "company_work_ticket_settle",
+        "company_work_run_open",
+        "company_work_run_close"
+      ]
+    },
+    "host_reported_outcome": {
+      "enum": [
+        "started",
+        "queued",
+        "denied",
+        "stopped",
+        "already_resolved",
+        "not_executed",
+        "failed",
+        "unknown"
+      ]
+    },
+    "platform_simple_refusal_code": {
+      "enum": [
+        "capability_off",
+        "contract_unsupported",
+        "not_member",
+        "no_project",
+        "authority_denied",
+        "kind_not_enabled",
+        "host_unknown",
+        "host_suspended",
+        "host_released",
+        "host_unavailable",
+        "device_not_registered",
+        "bad_signature",
+        "bad_host_proof",
+        "stale_binding",
+        "resume_conflict",
+        "erase_authorized",
+        "cleanup_required",
+        "cleanup_superseded",
+        "grant_superseded",
+        "funding_unavailable",
+        "payer_stopped",
+        "daily_limit",
+        "ticket_void",
+        "ticket_expired",
+        "idempotency_conflict",
+        "rate_limited",
+        "unavailable"
+      ]
+    },
+    "door_simple_refusal_code": {
+      "enum": [
+        "authority_changed",
+        "authority_unavailable",
+        "not_available",
+        "cursor_stale",
+        "view_changed",
+        "visibility_unavailable",
+        "run_changed",
+        "queue_full",
+        "bad_signature",
+        "idempotency_conflict",
+        "body_too_large",
+        "contract_unsupported",
+        "diff_forbidden",
+        "unavailable"
+      ]
+    },
+    "designation_ref": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "uuid"
+        },
+        "epoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "agen": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "designation_epoch_ref": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "uuid"
+        },
+        "epoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "host_ref": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "uuid"
+        },
+        "epoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "link": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "ec_p256_jwk": {
+      "type": "object",
+      "required": {
+        "kty": {
+          "const": "EC"
+        },
+        "crv": {
+          "const": "P-256"
+        },
+        "x": {
+          "ref": "key_id"
+        },
+        "y": {
+          "ref": "key_id"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "jwt_client": {
+      "type": "object",
+      "required": {
+        "kind": {
+          "ref": "client_kind"
+        },
+        "id": {
+          "ref": "uuid"
+        },
+        "epoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "jkt": {
+          "ref": "key_id"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "action_identity_client": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "uuid"
+        },
+        "epoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "keyPurpose": {
+          "const": "identity"
+        },
+        "jkt": {
+          "ref": "key_id"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "action_approval_client": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "uuid"
+        },
+        "epoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "keyPurpose": {
+          "const": "approval"
+        },
+        "jkt": {
+          "ref": "key_id"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "reply_action": {
+      "type": "object",
+      "required": {
+        "actionId": {
+          "ref": "uuid"
+        },
+        "company": {
+          "ref": "uuid"
+        },
+        "designation": {
+          "ref": "designation_ref"
+        },
+        "host": {
+          "ref": "host_ref"
+        },
+        "env": {
+          "ref": "uuid"
+        },
+        "cgen": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "inc": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "client": {
+          "ref": "action_identity_client"
+        },
+        "thread": {
+          "ref": "opaque_id"
+        },
+        "messageId": {
+          "ref": "uuid"
+        },
+        "textSha256": {
+          "ref": "sha256"
+        },
+        "iat": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "exp": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "deny_action": {
+      "type": "object",
+      "required": {
+        "actionId": {
+          "ref": "uuid"
+        },
+        "company": {
+          "ref": "uuid"
+        },
+        "designation": {
+          "ref": "designation_ref"
+        },
+        "host": {
+          "ref": "host_ref"
+        },
+        "env": {
+          "ref": "uuid"
+        },
+        "cgen": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "inc": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "client": {
+          "ref": "action_identity_client"
+        },
+        "thread": {
+          "ref": "opaque_id"
+        },
+        "request": {
+          "ref": "opaque_id"
+        },
+        "evidenceSha256": {
+          "anyOf": [
+            {
+              "ref": "sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cause": {
+          "anyOf": [
+            {
+              "enum": [
+                "user",
+                "prompt_cancelled"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "iat": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "exp": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "stop_action": {
+      "type": "object",
+      "required": {
+        "actionId": {
+          "ref": "uuid"
+        },
+        "company": {
+          "ref": "uuid"
+        },
+        "designation": {
+          "ref": "designation_ref"
+        },
+        "host": {
+          "ref": "host_ref"
+        },
+        "env": {
+          "ref": "uuid"
+        },
+        "cgen": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "inc": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "client": {
+          "ref": "action_identity_client"
+        },
+        "thread": {
+          "ref": "opaque_id"
+        },
+        "run": {
+          "ref": "opaque_id"
+        },
+        "iat": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "exp": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "host_proof_payload": {
+      "type": "object",
+      "required": {
+        "op": {
+          "ref": "host_proof_op"
+        },
+        "deviceServiceId": {
+          "ref": "uuid"
+        },
+        "enrollmentEpoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "designation": {
+          "ref": "designation_epoch_ref"
+        },
+        "linkEpoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "bodySha256": {
+          "ref": "sha256"
+        },
+        "nonce": {
+          "ref": "nonce"
+        },
+        "iat": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "host_proof_envelope": {
+      "type": "object",
+      "required": {
+        "proof": {
+          "ref": "host_proof_payload"
+        },
+        "signature": {
+          "ref": "p256_sig"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "actor_stamp": {
+      "type": "object",
+      "required": {
+        "ref": {
+          "anyOf": [
+            {
+              "ref": "member_ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "ref": "role"
+        },
+        "authority": {
+          "ref": "authority"
+        },
+        "via": {
+          "ref": "client_kind"
+        },
+        "ticket": {
+          "ref": "uuid"
+        },
+        "stampedAt": {
+          "ref": "rfc3339"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "resolver": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": {
+            "ref": {
+              "anyOf": [
+                {
+                  "ref": "member_ref"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "role": {
+              "ref": "role"
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        {
+          "type": "object",
+          "required": {
+            "via": {
+              "const": "host_local"
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        {
+          "const": "unknown"
+        }
+      ]
+    },
+    "view_revision": {
+      "type": "object",
+      "required": {
+        "processEpoch": {
+          "ref": "uuid"
+        },
+        "settingsGen": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "scopeGen": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "chainDigest": {
+          "ref": "sha256"
+        },
+        "rev": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "row_diff": {
+      "type": "object",
+      "required": {
+        "files": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "additions": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "deletions": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "row_pending": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "opaque_id"
+        },
+        "kind": {
+          "enum": [
+            "approval",
+            "question"
+          ]
+        },
+        "createdAt": {
+          "ref": "rfc3339"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "row": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "opaque_id"
+            },
+            "title": {
+              "type": "string",
+              "min": 0,
+              "max": 512
+            },
+            "project": {
+              "type": "string",
+              "min": 1,
+              "max": 256
+            },
+            "branch": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "min": 1,
+                  "max": 256
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "const": "needs_you"
+            },
+            "steps": {
+              "type": "integer",
+              "min": 0,
+              "max": 9007199254740991
+            },
+            "elapsedMs": {
+              "type": "integer",
+              "min": 0,
+              "max": 9007199254740991
+            },
+            "updatedAt": {
+              "ref": "rfc3339"
+            },
+            "diff": {
+              "anyOf": [
+                {
+                  "ref": "row_diff"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pending": {
+              "ref": "row_pending"
+            },
+            "pendingCount": {
+              "type": "integer",
+              "min": 1,
+              "max": 9007199254740991
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "opaque_id"
+            },
+            "title": {
+              "type": "string",
+              "min": 0,
+              "max": 512
+            },
+            "project": {
+              "type": "string",
+              "min": 1,
+              "max": 256
+            },
+            "branch": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "min": 1,
+                  "max": 256
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "enum": [
+                "running",
+                "failed",
+                "idle"
+              ]
+            },
+            "steps": {
+              "type": "integer",
+              "min": 0,
+              "max": 9007199254740991
+            },
+            "elapsedMs": {
+              "type": "integer",
+              "min": 0,
+              "max": 9007199254740991
+            },
+            "updatedAt": {
+              "ref": "rfc3339"
+            },
+            "diff": {
+              "anyOf": [
+                {
+                  "ref": "row_diff"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pending": {
+              "type": "null"
+            },
+            "pendingCount": {
+              "const": 0
+            }
+          },
+          "optional": {},
+          "additional": false
+        }
+      ]
+    },
+    "item_message": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "opaque_id"
+            },
+            "at": {
+              "ref": "rfc3339"
+            },
+            "type": {
+              "const": "message"
+            },
+            "role": {
+              "enum": [
+                "owner",
+                "assistant"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "min": 0,
+              "max": 65536
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "opaque_id"
+            },
+            "at": {
+              "ref": "rfc3339"
+            },
+            "type": {
+              "const": "message"
+            },
+            "role": {
+              "const": "member"
+            },
+            "actor": {
+              "ref": "actor_stamp"
+            },
+            "text": {
+              "type": "string",
+              "min": 0,
+              "max": 65536
+            }
+          },
+          "optional": {},
+          "additional": false
+        }
+      ]
+    },
+    "item_queued_reply": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "opaque_id"
+        },
+        "at": {
+          "ref": "rfc3339"
+        },
+        "type": {
+          "const": "queued_reply"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "withdrawn"
+          ]
+        },
+        "actor": {
+          "ref": "actor_stamp"
+        },
+        "text": {
+          "type": "string",
+          "min": 0,
+          "max": 16384
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "item_work": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "opaque_id"
+        },
+        "at": {
+          "ref": "rfc3339"
+        },
+        "type": {
+          "const": "work"
+        },
+        "kind": {
+          "enum": [
+            "command",
+            "file_change",
+            "file_read",
+            "search",
+            "tool",
+            "plan",
+            "subagent",
+            "other"
+          ]
+        },
+        "status": {
+          "enum": [
+            "running",
+            "done",
+            "failed"
+          ]
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "item_request": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "opaque_id"
+            },
+            "at": {
+              "ref": "rfc3339"
+            },
+            "type": {
+              "const": "request"
+            },
+            "kind": {
+              "const": "approval"
+            },
+            "status": {
+              "const": "pending"
+            },
+            "decision": {
+              "type": "null"
+            },
+            "resolver": {
+              "type": "null"
+            },
+            "delivery": {
+              "type": "null"
+            },
+            "remote": {
+              "type": "object",
+              "required": {
+                "allow": {
+                  "const": false
+                },
+                "deny": {
+                  "const": true
+                },
+                "answer": {
+                  "const": false
+                },
+                "reason": {
+                  "const": "review_on_host"
+                }
+              },
+              "optional": {},
+              "additional": false
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "opaque_id"
+            },
+            "at": {
+              "ref": "rfc3339"
+            },
+            "type": {
+              "const": "request"
+            },
+            "kind": {
+              "const": "approval"
+            },
+            "status": {
+              "const": "pending"
+            },
+            "decision": {
+              "type": "null"
+            },
+            "resolver": {
+              "type": "null"
+            },
+            "delivery": {
+              "type": "null"
+            },
+            "remote": {
+              "type": "object",
+              "required": {
+                "allow": {
+                  "const": false
+                },
+                "deny": {
+                  "const": false
+                },
+                "answer": {
+                  "const": false
+                },
+                "reason": {
+                  "const": "not_granted"
+                }
+              },
+              "optional": {},
+              "additional": false
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "opaque_id"
+            },
+            "at": {
+              "ref": "rfc3339"
+            },
+            "type": {
+              "const": "request"
+            },
+            "kind": {
+              "const": "question"
+            },
+            "status": {
+              "const": "pending"
+            },
+            "decision": {
+              "type": "null"
+            },
+            "resolver": {
+              "type": "null"
+            },
+            "delivery": {
+              "type": "null"
+            },
+            "remote": {
+              "type": "object",
+              "required": {
+                "allow": {
+                  "const": false
+                },
+                "deny": {
+                  "const": false
+                },
+                "answer": {
+                  "const": false
+                },
+                "reason": {
+                  "const": "review_on_host"
+                }
+              },
+              "optional": {},
+              "additional": false
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "opaque_id"
+            },
+            "at": {
+              "ref": "rfc3339"
+            },
+            "type": {
+              "const": "request"
+            },
+            "kind": {
+              "enum": [
+                "approval",
+                "question"
+              ]
+            },
+            "status": {
+              "enum": [
+                "resolved",
+                "expired",
+                "cancelled"
+              ]
+            },
+            "decision": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "allow_once",
+                    "deny",
+                    "other"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "resolver": {
+              "anyOf": [
+                {
+                  "ref": "resolver"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "delivery": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "pending",
+                    "delivered",
+                    "failed",
+                    "unknown"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "remote": {
+              "type": "object",
+              "required": {
+                "allow": {
+                  "const": false
+                },
+                "deny": {
+                  "const": false
+                },
+                "answer": {
+                  "const": false
+                },
+                "reason": {
+                  "type": "null"
+                }
+              },
+              "optional": {},
+              "additional": false
+            }
+          },
+          "optional": {},
+          "additional": false
+        }
+      ]
+    },
+    "item": {
+      "anyOf": [
+        {
+          "ref": "item_message"
+        },
+        {
+          "ref": "item_queued_reply"
+        },
+        {
+          "ref": "item_work"
+        },
+        {
+          "ref": "item_request"
+        }
+      ]
+    },
+    "accepted_pruned_unknown": {
+      "type": "object",
+      "required": {
+        "outcome": {
+          "const": "unknown"
+        },
+        "committed": {
+          "const": true
+        },
+        "reason": {
+          "const": "events_pruned"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "capability_entry": {
+      "type": "object",
+      "required": {
+        "contract": {
+          "const": "atum.company-work/1"
+        },
+        "entitled": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "allowOnce": {
+          "const": false
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "designate_payload": {
+      "type": "object",
+      "required": {
+        "requestId": {
+          "ref": "uuid"
+        },
+        "company": {
+          "ref": "uuid"
+        },
+        "companyProject": {
+          "ref": "uuid"
+        },
+        "deviceServiceId": {
+          "ref": "uuid"
+        },
+        "enrollmentEpoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "environmentId": {
+          "ref": "uuid"
+        },
+        "environmentKeySha256": {
+          "ref": "sha256"
+        },
+        "workProjectId": {
+          "ref": "opaque_id"
+        },
+        "workspaceDigest": {
+          "ref": "sha256"
+        },
+        "rootDigest": {
+          "ref": "sha256"
+        },
+        "homeId": {
+          "ref": "uuid"
+        },
+        "resume": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": {
+                "designation": {
+                  "ref": "uuid"
+                }
+              },
+              "optional": {},
+              "additional": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "custodyAttestation": {
+          "const": "dedicated_account_single_project"
+        },
+        "nonce": {
+          "ref": "nonce"
+        },
+        "iat": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "host_statement": {
+      "type": "object",
+      "required": {
+        "deviceServiceId": {
+          "ref": "uuid"
+        },
+        "enrollmentEpoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "company": {
+          "ref": "uuid"
+        },
+        "designation": {
+          "ref": "designation_epoch_ref"
+        },
+        "linkEpoch": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "environmentId": {
+          "ref": "uuid"
+        },
+        "environmentKeyPem": {
+          "ref": "pem"
+        },
+        "endpoint": {
+          "ref": "https_origin"
+        },
+        "doorContract": {
+          "const": "atum.company-work/1"
+        },
+        "homeId": {
+          "ref": "uuid"
+        },
+        "rootDigest": {
+          "ref": "sha256"
+        },
+        "profileDigest": {
+          "ref": "sha256"
+        },
+        "custodyAttestation": {
+          "const": "dedicated_account_single_project"
+        },
+        "issuedAt": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        "expiresAt": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "cleanup_claim_payload": {
+      "type": "object",
+      "required": {
+        "homeId": {
+          "ref": "uuid"
+        },
+        "designation": {
+          "ref": "uuid"
+        },
+        "transition": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        },
+        "kind": {
+          "enum": [
+            "seal",
+            "erase"
+          ]
+        },
+        "claimant": {
+          "type": "object",
+          "required": {
+            "deviceServiceId": {
+              "ref": "uuid"
+            },
+            "enrollmentEpoch": {
+              "type": "integer",
+              "min": 1,
+              "max": 9007199254740991
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        "nonce": {
+          "ref": "nonce"
+        },
+        "iat": {
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "cleanup_receipt_payload": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": {
+            "claimId": {
+              "ref": "uuid"
+            },
+            "homeId": {
+              "ref": "uuid"
+            },
+            "designation": {
+              "ref": "uuid"
+            },
+            "transition": {
+              "type": "integer",
+              "min": 1,
+              "max": 9007199254740991
+            },
+            "kind": {
+              "const": "seal"
+            },
+            "result": {
+              "const": "sealed"
+            },
+            "digest": {
+              "ref": "sha256"
+            },
+            "iat": {
+              "type": "integer",
+              "min": 0,
+              "max": 9007199254740991
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        {
+          "type": "object",
+          "required": {
+            "claimId": {
+              "ref": "uuid"
+            },
+            "homeId": {
+              "ref": "uuid"
+            },
+            "designation": {
+              "ref": "uuid"
+            },
+            "transition": {
+              "type": "integer",
+              "min": 1,
+              "max": 9007199254740991
+            },
+            "kind": {
+              "const": "erase"
+            },
+            "result": {
+              "const": "erased"
+            },
+            "digest": {
+              "ref": "sha256"
+            },
+            "iat": {
+              "type": "integer",
+              "min": 0,
+              "max": 9007199254740991
+            }
+          },
+          "optional": {},
+          "additional": false
+        }
+      ]
+    },
+    "summary_host": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": {
+            "designationId": {
+              "ref": "uuid"
+            },
+            "designationEpoch": {
+              "type": "integer",
+              "min": 1,
+              "max": 9007199254740991
+            },
+            "agen": {
+              "type": "integer",
+              "min": 0,
+              "max": 9007199254740991
+            },
+            "homeId": {
+              "ref": "uuid"
+            },
+            "companyProjectId": {
+              "ref": "uuid"
+            },
+            "projectName": {
+              "type": "string",
+              "min": 1,
+              "max": 256
+            },
+            "state": {
+              "ref": "designation_state"
+            },
+            "suspendReason": {
+              "anyOf": [
+                {
+                  "ref": "suspend_reason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "eraseAuthorized": {
+              "type": "boolean"
+            },
+            "memberAuthority": {
+              "ref": "authority"
+            },
+            "lastSyncAt": {
+              "anyOf": [
+                {
+                  "ref": "rfc3339"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "online": {
+              "type": "boolean"
+            },
+            "endpoint": {
+              "anyOf": [
+                {
+                  "ref": "https_origin"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "summary_spend": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": {
+            "state": {
+              "ref": "spend_state"
+            },
+            "fundingEnabled": {
+              "type": "boolean"
+            },
+            "payerStopped": {
+              "type": "boolean"
+            }
+          },
+          "optional": {},
+          "additional": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "messages": {
+    "platform.capabilities.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "companies": {
+            "type": "object",
+            "required": {},
+            "optional": {},
+            "additional": {
+              "ref": "capability_entry"
+            },
+            "additionalKeys": {
+              "ref": "uuid"
+            }
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.work_summary.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "companyId": {
+                "ref": "uuid"
+              },
+              "contract": {
+                "const": "atum.company-work/1"
+              },
+              "workEnabled": {
+                "type": "boolean"
+              },
+              "allowOnce": {
+                "const": false
+              },
+              "callerRole": {
+                "enum": [
+                  "owner",
+                  "admin"
+                ]
+              },
+              "callerAuthority": {
+                "anyOf": [
+                  {
+                    "ref": "authority"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "projectAccess": {
+                "const": "on_project"
+              },
+              "spend": {
+                "ref": "summary_spend"
+              },
+              "host": {
+                "ref": "summary_host"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "companyId": {
+                "ref": "uuid"
+              },
+              "contract": {
+                "const": "atum.company-work/1"
+              },
+              "workEnabled": {
+                "type": "boolean"
+              },
+              "allowOnce": {
+                "const": false
+              },
+              "callerRole": {
+                "const": "member"
+              },
+              "callerAuthority": {
+                "anyOf": [
+                  {
+                    "ref": "authority"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "projectAccess": {
+                "const": "on_project"
+              },
+              "spend": {
+                "type": "null"
+              },
+              "host": {
+                "ref": "summary_host"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "companyId": {
+                "ref": "uuid"
+              },
+              "contract": {
+                "const": "atum.company-work/1"
+              },
+              "workEnabled": {
+                "type": "boolean"
+              },
+              "allowOnce": {
+                "const": false
+              },
+              "callerRole": {
+                "enum": [
+                  "owner",
+                  "admin"
+                ]
+              },
+              "callerAuthority": {
+                "type": "null"
+              },
+              "projectAccess": {
+                "const": "none_for_you"
+              },
+              "spend": {
+                "ref": "summary_spend"
+              },
+              "host": {
+                "type": "null"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "companyId": {
+                "ref": "uuid"
+              },
+              "contract": {
+                "const": "atum.company-work/1"
+              },
+              "workEnabled": {
+                "type": "boolean"
+              },
+              "allowOnce": {
+                "const": false
+              },
+              "callerRole": {
+                "const": "member"
+              },
+              "callerAuthority": {
+                "type": "null"
+              },
+              "projectAccess": {
+                "const": "none_for_you"
+              },
+              "spend": {
+                "type": "null"
+              },
+              "host": {
+                "type": "null"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "platform.settings.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.settings.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "companyId": {
+            "ref": "uuid"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "setAt": {
+            "ref": "rfc3339"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.host_authority.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "memberAuthority": {
+            "ref": "authority"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.host_authority.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "designationId": {
+            "ref": "uuid"
+          },
+          "designationEpoch": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "agen": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "memberAuthority": {
+            "ref": "authority"
+          },
+          "updatedAt": {
+            "ref": "rfc3339"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.host_release.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "designationId": {
+            "ref": "uuid"
+          },
+          "designationEpoch": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "state": {
+            "const": "released"
+          },
+          "transition": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "cleanupKind": {
+            "const": "seal"
+          },
+          "releasedAt": {
+            "ref": "rfc3339"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.host_abandon.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "designationId": {
+            "ref": "uuid"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.host_abandon.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "designationId": {
+            "ref": "uuid"
+          },
+          "designationEpoch": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "state": {
+            "const": "abandoned"
+          },
+          "eraseAuthorized": {
+            "const": true
+          },
+          "transition": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "cleanupKind": {
+            "const": "erase"
+          },
+          "abandonedAt": {
+            "ref": "rfc3339"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.host_erase.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "designationId": {
+            "ref": "uuid"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.host_erase.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "designationId": {
+            "ref": "uuid"
+          },
+          "designationEpoch": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "state": {
+            "enum": [
+              "released",
+              "suspended"
+            ]
+          },
+          "eraseAuthorized": {
+            "const": true
+          },
+          "eraseAuthorizedAt": {
+            "ref": "rfc3339"
+          },
+          "transition": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "cleanupKind": {
+            "const": "erase"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.assertion.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "body": {
+            "type": "object",
+            "required": {
+              "company": {
+                "ref": "uuid"
+              },
+              "designation": {
+                "ref": "uuid"
+              },
+              "client": {
+                "type": "object",
+                "required": {
+                  "id": {
+                    "ref": "uuid"
+                  },
+                  "epoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "iat": {
+                "type": "integer",
+                "min": 0,
+                "max": 9007199254740991
+              },
+              "nonce": {
+                "ref": "nonce"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          "sig": {
+            "ref": "p256_sig"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.assertion.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "assertion": {
+            "ref": "jwt_compact"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "endpoint": {
+            "ref": "https_origin"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.ticket.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "kind": {
+                "const": "Reply"
+              },
+              "action": {
+                "ref": "reply_action"
+              },
+              "sig": {
+                "ref": "p256_sig"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "kind": {
+                "const": "Deny"
+              },
+              "action": {
+                "ref": "deny_action"
+              },
+              "sig": {
+                "ref": "p256_sig"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "kind": {
+                "const": "Stop"
+              },
+              "action": {
+                "ref": "stop_action"
+              },
+              "sig": {
+                "ref": "p256_sig"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "platform.ticket.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "ticket": {
+            "ref": "jwt_compact"
+          },
+          "ticketId": {
+            "ref": "uuid"
+          },
+          "actionId": {
+            "ref": "uuid"
+          },
+          "kind": {
+            "ref": "enabled_action_kind"
+          },
+          "digest": {
+            "ref": "sha256"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "stampedAt": {
+            "ref": "rfc3339"
+          },
+          "endpoint": {
+            "ref": "https_origin"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.actions.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "companyId": {
+            "ref": "uuid"
+          },
+          "thread": {
+            "ref": "opaque_id"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": {
+                    "ticketId": {
+                      "ref": "uuid"
+                    },
+                    "actionId": {
+                      "ref": "uuid"
+                    },
+                    "kind": {
+                      "ref": "enabled_action_kind"
+                    },
+                    "actorRef": {
+                      "type": "null"
+                    },
+                    "actorErased": {
+                      "const": true
+                    },
+                    "role": {
+                      "ref": "role"
+                    },
+                    "authority": {
+                      "ref": "authority"
+                    },
+                    "clientKind": {
+                      "ref": "client_kind"
+                    },
+                    "state": {
+                      "ref": "ticket_state"
+                    },
+                    "issuedAt": {
+                      "ref": "rfc3339"
+                    },
+                    "redeemedAt": {
+                      "anyOf": [
+                        {
+                          "ref": "rfc3339"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "settledAt": {
+                      "anyOf": [
+                        {
+                          "ref": "rfc3339"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "hostReportedOutcome": {
+                      "anyOf": [
+                        {
+                          "ref": "host_reported_outcome"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "hostReportedAt": {
+                      "anyOf": [
+                        {
+                          "ref": "rfc3339"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "optional": {},
+                  "additional": false
+                },
+                {
+                  "type": "object",
+                  "required": {
+                    "ticketId": {
+                      "ref": "uuid"
+                    },
+                    "actionId": {
+                      "ref": "uuid"
+                    },
+                    "kind": {
+                      "ref": "enabled_action_kind"
+                    },
+                    "actorRef": {
+                      "ref": "member_ref"
+                    },
+                    "actorErased": {
+                      "const": false
+                    },
+                    "role": {
+                      "ref": "role"
+                    },
+                    "authority": {
+                      "ref": "authority"
+                    },
+                    "clientKind": {
+                      "ref": "client_kind"
+                    },
+                    "state": {
+                      "ref": "ticket_state"
+                    },
+                    "issuedAt": {
+                      "ref": "rfc3339"
+                    },
+                    "redeemedAt": {
+                      "anyOf": [
+                        {
+                          "ref": "rfc3339"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "settledAt": {
+                      "anyOf": [
+                        {
+                          "ref": "rfc3339"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "hostReportedOutcome": {
+                      "anyOf": [
+                        {
+                          "ref": "host_reported_outcome"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "hostReportedAt": {
+                      "anyOf": [
+                        {
+                          "ref": "rfc3339"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "optional": {},
+                  "additional": false
+                }
+              ]
+            },
+            "min": 0,
+            "max": 200
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.jwks.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": {
+                "kty": {
+                  "const": "OKP"
+                },
+                "crv": {
+                  "const": "Ed25519"
+                },
+                "x": {
+                  "ref": "key_id"
+                },
+                "kid": {
+                  "ref": "key_id"
+                },
+                "alg": {
+                  "const": "EdDSA"
+                },
+                "use": {
+                  "const": "sig"
+                }
+              },
+              "optional": {},
+              "additional": false
+            },
+            "min": 1,
+            "max": 8
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "platform.error.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "error": {
+                "const": "fresh_acceptance_required"
+              },
+              "details": {
+                "type": "object",
+                "required": {
+                  "reason": {
+                    "const": "fresh_acceptance_required"
+                  },
+                  "minimumAcceptanceEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  }
+                },
+                "optional": {},
+                "additional": false
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "error": {
+                "ref": "platform_simple_refusal_code"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "assertion.header": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "alg": {
+            "const": "EdDSA"
+          },
+          "typ": {
+            "const": "atum-company-work+jwt"
+          },
+          "kid": {
+            "ref": "key_id"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "assertion.read_claims": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "iss": {
+            "ref": "https_origin"
+          },
+          "aud": {
+            "type": "string",
+            "min": 54,
+            "max": 54,
+            "pattern": "atum-company-work:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+          },
+          "sub": {
+            "ref": "member_ref"
+          },
+          "iat": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "exp": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "jti": {
+            "ref": "uuid"
+          },
+          "space": {
+            "const": "company"
+          },
+          "purpose": {
+            "const": "read"
+          },
+          "company": {
+            "ref": "uuid"
+          },
+          "cgen": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "inc": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "host": {
+            "ref": "host_ref"
+          },
+          "designation": {
+            "ref": "designation_ref"
+          },
+          "env": {
+            "ref": "uuid"
+          },
+          "authority": {
+            "ref": "authority"
+          },
+          "client": {
+            "ref": "jwt_client"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "assertion.ticket_claims": {
+      "direction": "platform_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "iss": {
+            "ref": "https_origin"
+          },
+          "aud": {
+            "type": "string",
+            "min": 54,
+            "max": 54,
+            "pattern": "atum-company-work:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+          },
+          "sub": {
+            "ref": "member_ref"
+          },
+          "iat": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "exp": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "jti": {
+            "ref": "uuid"
+          },
+          "space": {
+            "const": "company"
+          },
+          "purpose": {
+            "ref": "enabled_action_kind"
+          },
+          "company": {
+            "ref": "uuid"
+          },
+          "cgen": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "inc": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "host": {
+            "ref": "host_ref"
+          },
+          "designation": {
+            "ref": "designation_ref"
+          },
+          "env": {
+            "ref": "uuid"
+          },
+          "authority": {
+            "enum": [
+              "reply",
+              "approve"
+            ]
+          },
+          "client": {
+            "ref": "jwt_client"
+          },
+          "act": {
+            "type": "object",
+            "required": {
+              "ticket": {
+                "ref": "uuid"
+              },
+              "actionId": {
+                "ref": "uuid"
+              },
+              "digest": {
+                "ref": "sha256"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          "actor": {
+            "type": "object",
+            "required": {
+              "ref": {
+                "ref": "member_ref"
+              },
+              "role": {
+                "ref": "role"
+              },
+              "authority": {
+                "enum": [
+                  "reply",
+                  "approve"
+                ]
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          "cnf": {
+            "type": "object",
+            "required": {
+              "purpose": {
+                "const": "identity"
+              },
+              "jkt": {
+                "ref": "key_id"
+              },
+              "jwk": {
+                "ref": "ec_p256_jwk"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          "stampedAt": {
+            "ref": "rfc3339"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.floor_read.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "deviceServiceId": {
+            "ref": "uuid"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.floor_read.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "type": "object",
+        "required": {
+          "deviceServiceId": {
+            "ref": "uuid"
+          },
+          "routeEpoch": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "minimumAcceptanceEpoch": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "acceptance": {
+            "enum": [
+              "none",
+              "current"
+            ]
+          },
+          "cutoffPending": {
+            "type": "boolean"
+          },
+          "companyHost": {
+            "type": "boolean"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.host_designate.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "request": {
+            "ref": "designate_payload"
+          },
+          "signature": {
+            "ref": "p256_sig"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.host_designate.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "type": "object",
+        "required": {
+          "designation": {
+            "type": "object",
+            "required": {
+              "id": {
+                "ref": "uuid"
+              },
+              "epoch": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "agen": {
+                "type": "integer",
+                "min": 0,
+                "max": 9007199254740991
+              },
+              "homeId": {
+                "ref": "uuid"
+              },
+              "company": {
+                "ref": "uuid"
+              },
+              "companyProject": {
+                "ref": "uuid"
+              },
+              "state": {
+                "const": "active"
+              },
+              "memberAuthority": {
+                "ref": "authority"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          "resumed": {
+            "type": "boolean"
+          },
+          "recordedAt": {
+            "ref": "rfc3339"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.host_statement_set.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "statement": {
+            "ref": "host_statement"
+          },
+          "ttlMs": {
+            "type": "integer",
+            "min": 1,
+            "max": 900000
+          },
+          "signature": {
+            "ref": "p256_sig"
+          },
+          "environmentSig": {
+            "ref": "signature64"
+          },
+          "hostProof": {
+            "type": "object",
+            "required": {
+              "proof": {
+                "type": "object",
+                "required": {
+                  "op": {
+                    "const": "company_work_host_statement_set"
+                  },
+                  "deviceServiceId": {
+                    "ref": "uuid"
+                  },
+                  "enrollmentEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "designation": {
+                    "ref": "designation_epoch_ref"
+                  },
+                  "linkEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "bodySha256": {
+                    "ref": "sha256"
+                  },
+                  "nonce": {
+                    "ref": "nonce"
+                  },
+                  "iat": {
+                    "type": "integer",
+                    "min": 0,
+                    "max": 9007199254740991
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "signature": {
+                "ref": "p256_sig"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.host_statement_set.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "type": "object",
+        "required": {
+          "designationId": {
+            "ref": "uuid"
+          },
+          "designationEpoch": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "deviceServiceId": {
+            "ref": "uuid"
+          },
+          "enrollmentEpoch": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "environmentId": {
+            "ref": "uuid"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "recordedAt": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.host_sync.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "linkEpoch": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "lastAppliedSeq": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "hostProof": {
+            "type": "object",
+            "required": {
+              "proof": {
+                "type": "object",
+                "required": {
+                  "op": {
+                    "const": "company_work_host_sync"
+                  },
+                  "deviceServiceId": {
+                    "ref": "uuid"
+                  },
+                  "enrollmentEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "designation": {
+                    "ref": "designation_epoch_ref"
+                  },
+                  "linkEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "bodySha256": {
+                    "ref": "sha256"
+                  },
+                  "nonce": {
+                    "ref": "nonce"
+                  },
+                  "iat": {
+                    "type": "integer",
+                    "min": 0,
+                    "max": 9007199254740991
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "signature": {
+                "ref": "p256_sig"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.host_sync.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "type": "object",
+        "required": {
+          "designation": {
+            "type": "object",
+            "required": {
+              "id": {
+                "ref": "uuid"
+              },
+              "epoch": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "state": {
+                "ref": "designation_state"
+              },
+              "suspendReason": {
+                "anyOf": [
+                  {
+                    "ref": "suspend_reason"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          "agen": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "switchRevision": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          },
+          "fundingState": {
+            "ref": "funding_state"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": {
+                    "seq": {
+                      "type": "integer",
+                      "min": 1,
+                      "max": 9007199254740991
+                    },
+                    "kind": {
+                      "const": "authority_changed"
+                    },
+                    "memberRef": {
+                      "type": "null"
+                    },
+                    "at": {
+                      "ref": "rfc3339"
+                    }
+                  },
+                  "optional": {},
+                  "additional": false
+                },
+                {
+                  "type": "object",
+                  "required": {
+                    "seq": {
+                      "type": "integer",
+                      "min": 1,
+                      "max": 9007199254740991
+                    },
+                    "kind": {
+                      "const": "member_erased"
+                    },
+                    "memberRef": {
+                      "ref": "member_ref"
+                    },
+                    "at": {
+                      "ref": "rfc3339"
+                    }
+                  },
+                  "optional": {},
+                  "additional": false
+                }
+              ]
+            },
+            "min": 0,
+            "max": 128
+          },
+          "serverTime": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.ticket_redeem.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "ticketId": {
+            "ref": "uuid"
+          },
+          "actionDigest": {
+            "ref": "sha256"
+          },
+          "recover": {
+            "type": "boolean"
+          },
+          "hostProof": {
+            "type": "object",
+            "required": {
+              "proof": {
+                "type": "object",
+                "required": {
+                  "op": {
+                    "const": "company_work_ticket_redeem"
+                  },
+                  "deviceServiceId": {
+                    "ref": "uuid"
+                  },
+                  "enrollmentEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "designation": {
+                    "ref": "designation_epoch_ref"
+                  },
+                  "linkEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "bodySha256": {
+                    "ref": "sha256"
+                  },
+                  "nonce": {
+                    "ref": "nonce"
+                  },
+                  "iat": {
+                    "type": "integer",
+                    "min": 0,
+                    "max": 9007199254740991
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "signature": {
+                "ref": "p256_sig"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.ticket_redeem.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "type": "object",
+        "required": {
+          "outcome": {
+            "enum": [
+              "redeemed",
+              "go",
+              "abandoned"
+            ]
+          },
+          "ticketId": {
+            "ref": "uuid"
+          },
+          "actionId": {
+            "ref": "uuid"
+          },
+          "kind": {
+            "ref": "enabled_action_kind"
+          },
+          "actor": {
+            "type": "object",
+            "required": {
+              "ref": {
+                "ref": "member_ref"
+              },
+              "role": {
+                "ref": "role"
+              },
+              "authority": {
+                "enum": [
+                  "reply",
+                  "approve"
+                ]
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          "redeemedAt": {
+            "ref": "rfc3339"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.ticket_settle.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "ticketId": {
+            "ref": "uuid"
+          },
+          "hostReportedOutcome": {
+            "ref": "host_reported_outcome"
+          },
+          "hostReportedAt": {
+            "ref": "rfc3339"
+          },
+          "hostProof": {
+            "type": "object",
+            "required": {
+              "proof": {
+                "type": "object",
+                "required": {
+                  "op": {
+                    "const": "company_work_ticket_settle"
+                  },
+                  "deviceServiceId": {
+                    "ref": "uuid"
+                  },
+                  "enrollmentEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "designation": {
+                    "ref": "designation_epoch_ref"
+                  },
+                  "linkEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "bodySha256": {
+                    "ref": "sha256"
+                  },
+                  "nonce": {
+                    "ref": "nonce"
+                  },
+                  "iat": {
+                    "type": "integer",
+                    "min": 0,
+                    "max": 9007199254740991
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "signature": {
+                "ref": "p256_sig"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.ticket_settle.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "type": "object",
+        "required": {
+          "ticketId": {
+            "ref": "uuid"
+          },
+          "settled": {
+            "const": true
+          },
+          "settledAt": {
+            "ref": "rfc3339"
+          },
+          "hostReportedOutcome": {
+            "ref": "host_reported_outcome"
+          },
+          "hostReportedAt": {
+            "ref": "rfc3339"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.run_open.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "thread": {
+            "ref": "opaque_id"
+          },
+          "run": {
+            "ref": "opaque_id"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": {
+                  "kind": {
+                    "const": "ticket"
+                  },
+                  "ticketId": {
+                    "ref": "uuid"
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              {
+                "type": "object",
+                "required": {
+                  "kind": {
+                    "const": "host_local"
+                  }
+                },
+                "optional": {},
+                "additional": false
+              }
+            ]
+          },
+          "ceilingMicroProtons": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "hostProof": {
+            "type": "object",
+            "required": {
+              "proof": {
+                "type": "object",
+                "required": {
+                  "op": {
+                    "const": "company_work_run_open"
+                  },
+                  "deviceServiceId": {
+                    "ref": "uuid"
+                  },
+                  "enrollmentEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "designation": {
+                    "ref": "designation_epoch_ref"
+                  },
+                  "linkEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "bodySha256": {
+                    "ref": "sha256"
+                  },
+                  "nonce": {
+                    "ref": "nonce"
+                  },
+                  "iat": {
+                    "type": "integer",
+                    "min": 0,
+                    "max": 9007199254740991
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "signature": {
+                "ref": "p256_sig"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.run_open.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "reservationId": {
+                "ref": "uuid"
+              },
+              "ceilingMicroProtons": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "state": {
+                "const": "open"
+              },
+              "grant": {
+                "ref": "grant_token"
+              },
+              "grantGeneration": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "expiresAt": {
+                "ref": "rfc3339"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "reservationId": {
+                "ref": "uuid"
+              },
+              "ceilingMicroProtons": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "state": {
+                "enum": [
+                  "closing",
+                  "settled",
+                  "superseded"
+                ]
+              },
+              "grant": {
+                "type": "null"
+              },
+              "grantGeneration": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "expiresAt": {
+                "ref": "rfc3339"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "device.run_close.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "reservationId": {
+            "ref": "uuid"
+          },
+          "reason": {
+            "enum": [
+              "completed",
+              "stopped",
+              "failed",
+              "withdrawn",
+              "host_shutdown"
+            ]
+          },
+          "hostProof": {
+            "type": "object",
+            "required": {
+              "proof": {
+                "type": "object",
+                "required": {
+                  "op": {
+                    "const": "company_work_run_close"
+                  },
+                  "deviceServiceId": {
+                    "ref": "uuid"
+                  },
+                  "enrollmentEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "designation": {
+                    "ref": "designation_epoch_ref"
+                  },
+                  "linkEpoch": {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  "bodySha256": {
+                    "ref": "sha256"
+                  },
+                  "nonce": {
+                    "ref": "nonce"
+                  },
+                  "iat": {
+                    "type": "integer",
+                    "min": 0,
+                    "max": 9007199254740991
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "signature": {
+                "ref": "p256_sig"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.run_close.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "reservationId": {
+                "ref": "uuid"
+              },
+              "state": {
+                "const": "closing"
+              },
+              "callDeadline": {
+                "ref": "rfc3339"
+              },
+              "chargedMicroProtons": {
+                "type": "null"
+              },
+              "releasedMicroProtons": {
+                "type": "null"
+              },
+              "settledAt": {
+                "type": "null"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "reservationId": {
+                "ref": "uuid"
+              },
+              "state": {
+                "const": "settled"
+              },
+              "callDeadline": {
+                "ref": "rfc3339"
+              },
+              "chargedMicroProtons": {
+                "type": "integer",
+                "min": 0,
+                "max": 9007199254740991
+              },
+              "releasedMicroProtons": {
+                "type": "integer",
+                "min": 0,
+                "max": 9007199254740991
+              },
+              "settledAt": {
+                "ref": "rfc3339"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "device.cleanup_claim.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "claim": {
+            "ref": "cleanup_claim_payload"
+          },
+          "signature": {
+            "ref": "p256_sig"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.cleanup_claim.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "claimId": {
+                "ref": "uuid"
+              },
+              "homeId": {
+                "ref": "uuid"
+              },
+              "designation": {
+                "ref": "uuid"
+              },
+              "transition": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "kind": {
+                "const": "seal"
+              },
+              "eraseAuthorized": {
+                "const": false
+              },
+              "state": {
+                "const": "claimed"
+              },
+              "claimedAt": {
+                "ref": "rfc3339"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "claimId": {
+                "ref": "uuid"
+              },
+              "homeId": {
+                "ref": "uuid"
+              },
+              "designation": {
+                "ref": "uuid"
+              },
+              "transition": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "kind": {
+                "const": "erase"
+              },
+              "eraseAuthorized": {
+                "const": true
+              },
+              "state": {
+                "const": "claimed"
+              },
+              "claimedAt": {
+                "ref": "rfc3339"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "device.cleanup_receipt.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "receipt": {
+            "ref": "cleanup_receipt_payload"
+          },
+          "signature": {
+            "ref": "p256_sig"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.cleanup_receipt.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "claimId": {
+                "ref": "uuid"
+              },
+              "homeId": {
+                "ref": "uuid"
+              },
+              "designation": {
+                "ref": "uuid"
+              },
+              "transition": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "kind": {
+                "const": "seal"
+              },
+              "result": {
+                "const": "sealed"
+              },
+              "custodyReleased": {
+                "const": false
+              },
+              "dischargedTransitions": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "min": 1,
+                  "max": 9007199254740991
+                },
+                "min": 0,
+                "max": 0
+              },
+              "confirmedAt": {
+                "ref": "rfc3339"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "claimId": {
+                "ref": "uuid"
+              },
+              "homeId": {
+                "ref": "uuid"
+              },
+              "designation": {
+                "ref": "uuid"
+              },
+              "transition": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "kind": {
+                "const": "erase"
+              },
+              "result": {
+                "const": "erased"
+              },
+              "custodyReleased": {
+                "const": true
+              },
+              "dischargedTransitions": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "min": 1,
+                  "max": 9007199254740991
+                },
+                "min": 1,
+                "max": 9007199254740991,
+                "unique": true
+              },
+              "confirmedAt": {
+                "ref": "rfc3339"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "device.cleanup_status.request": {
+      "direction": "host_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "homeId": {
+            "ref": "uuid"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "device.cleanup_status.response": {
+      "direction": "platform_to_host",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "homeId": {
+                "ref": "uuid"
+              },
+              "status": {
+                "const": "resumable"
+              },
+              "pendingTransition": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "min": 1,
+                    "max": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pendingKind": {
+                "anyOf": [
+                  {
+                    "const": "seal"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "homeId": {
+                "ref": "uuid"
+              },
+              "status": {
+                "const": "erase_required"
+              },
+              "pendingTransition": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "pendingKind": {
+                "const": "erase"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "homeId": {
+                "ref": "uuid"
+              },
+              "status": {
+                "const": "none"
+              },
+              "pendingTransition": {
+                "type": "null"
+              },
+              "pendingKind": {
+                "type": "null"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "door.status.response": {
+      "direction": "door_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "contract": {
+            "const": "atum.company-work/1"
+          },
+          "company": {
+            "ref": "uuid"
+          },
+          "designation": {
+            "ref": "designation_ref"
+          },
+          "env": {
+            "ref": "uuid"
+          },
+          "view": {
+            "ref": "view_token"
+          },
+          "authority": {
+            "ref": "authority"
+          },
+          "allowOnce": {
+            "const": false
+          },
+          "serverTime": {
+            "type": "integer",
+            "min": 0,
+            "max": 9007199254740991
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "door.threads.query": {
+      "direction": "client_to_door_query",
+      "schema": {
+        "type": "object",
+        "required": {
+          "group": {
+            "enum": [
+              "needs_you",
+              "running",
+              "recent"
+            ]
+          }
+        },
+        "optional": {
+          "cursor": {
+            "ref": "cursor_token"
+          }
+        },
+        "additional": false
+      }
+    },
+    "door.threads.first_page.response": {
+      "direction": "door_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "view": {
+            "ref": "view_token"
+          },
+          "counts": {
+            "type": "object",
+            "required": {
+              "needs_you": {
+                "type": "integer",
+                "min": 0,
+                "max": 9007199254740991
+              },
+              "running": {
+                "type": "integer",
+                "min": 0,
+                "max": 9007199254740991
+              },
+              "recent": {
+                "type": "integer",
+                "min": 0,
+                "max": 9007199254740991
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "ref": "row"
+            },
+            "min": 0,
+            "max": 30
+          },
+          "next": {
+            "anyOf": [
+              {
+                "ref": "cursor_token"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "door.threads.next_page.response": {
+      "direction": "door_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "view": {
+            "ref": "view_token"
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "ref": "row"
+            },
+            "min": 0,
+            "max": 30
+          },
+          "next": {
+            "anyOf": [
+              {
+                "ref": "cursor_token"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "door.thread_detail.response": {
+      "direction": "door_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "view": {
+            "ref": "view_token"
+          },
+          "companyBinding": {
+            "type": "object",
+            "required": {
+              "designation": {
+                "ref": "uuid"
+              },
+              "homeId": {
+                "ref": "uuid"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          "row": {
+            "ref": "row"
+          },
+          "activeRunId": {
+            "anyOf": [
+              {
+                "ref": "opaque_id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "ref": "item"
+            },
+            "min": 0,
+            "max": 200
+          },
+          "older": {
+            "anyOf": [
+              {
+                "ref": "cursor_token"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "events": {
+            "ref": "cursor_token"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "door.diff.response": {
+      "direction": "door_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "thread": {
+            "ref": "opaque_id"
+          },
+          "ordinal": {
+            "type": "integer",
+            "min": 1,
+            "max": 9007199254740991
+          },
+          "view": {
+            "ref": "view_token"
+          },
+          "byteLength": {
+            "type": "integer",
+            "min": 0,
+            "max": 1048576
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": {
+                "path": {
+                  "type": "string",
+                  "min": 1,
+                  "max": 1024
+                },
+                "additions": {
+                  "type": "integer",
+                  "min": 0,
+                  "max": 9007199254740991
+                },
+                "deletions": {
+                  "type": "integer",
+                  "min": 0,
+                  "max": 9007199254740991
+                }
+              },
+              "optional": {},
+              "additional": false
+            },
+            "min": 0,
+            "max": 512
+          },
+          "diffText": {
+            "type": "string",
+            "min": 0,
+            "max": 1048576
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "door.cursor.payload": {
+      "direction": "internal_door",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "kind": {
+                "const": "list"
+              },
+              "contract": {
+                "const": "atum.company-work/1"
+              },
+              "company": {
+                "ref": "uuid"
+              },
+              "actorRef": {
+                "ref": "member_ref"
+              },
+              "inc": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "host": {
+                "ref": "uuid"
+              },
+              "designation": {
+                "ref": "designation_ref"
+              },
+              "view": {
+                "ref": "view_revision"
+              },
+              "group": {
+                "enum": [
+                  "needs_you",
+                  "running",
+                  "recent"
+                ]
+              },
+              "offset": {
+                "type": "integer",
+                "min": 0,
+                "max": 9007199254740991
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "kind": {
+                "const": "history"
+              },
+              "contract": {
+                "const": "atum.company-work/1"
+              },
+              "company": {
+                "ref": "uuid"
+              },
+              "actorRef": {
+                "ref": "member_ref"
+              },
+              "inc": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "host": {
+                "ref": "uuid"
+              },
+              "designation": {
+                "ref": "designation_ref"
+              },
+              "view": {
+                "ref": "view_revision"
+              },
+              "thread": {
+                "ref": "opaque_id"
+              },
+              "beforeSeq": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "kind": {
+                "const": "events"
+              },
+              "contract": {
+                "const": "atum.company-work/1"
+              },
+              "company": {
+                "ref": "uuid"
+              },
+              "actorRef": {
+                "ref": "member_ref"
+              },
+              "inc": {
+                "type": "integer",
+                "min": 1,
+                "max": 9007199254740991
+              },
+              "host": {
+                "ref": "uuid"
+              },
+              "designation": {
+                "ref": "designation_ref"
+              },
+              "view": {
+                "ref": "view_revision"
+              },
+              "thread": {
+                "ref": "opaque_id"
+              },
+              "afterSeq": {
+                "type": "integer",
+                "min": 0,
+                "max": 9007199254740991
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "door.reply.request": {
+      "direction": "client_to_door_mutation",
+      "schema": {
+        "type": "object",
+        "required": {
+          "ticket": {
+            "ref": "jwt_compact"
+          },
+          "action": {
+            "ref": "reply_action"
+          },
+          "sig": {
+            "ref": "p256_sig"
+          },
+          "text": {
+            "type": "string",
+            "min": 1,
+            "max": 16384
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "door.reply.response": {
+      "direction": "door_to_client",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "recorded": {
+                "type": "object",
+                "required": {
+                  "state": {
+                    "enum": [
+                      "started",
+                      "queued"
+                    ]
+                  },
+                  "messageId": {
+                    "ref": "uuid"
+                  },
+                  "runId": {
+                    "ref": "opaque_id"
+                  },
+                  "at": {
+                    "ref": "rfc3339"
+                  }
+                },
+                "optional": {},
+                "additional": false
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "ref": "accepted_pruned_unknown"
+          }
+        ]
+      }
+    },
+    "door.deny.request": {
+      "direction": "client_to_door_mutation",
+      "schema": {
+        "type": "object",
+        "required": {
+          "ticket": {
+            "ref": "jwt_compact"
+          },
+          "action": {
+            "ref": "deny_action"
+          },
+          "sig": {
+            "ref": "p256_sig"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "door.deny.response": {
+      "direction": "door_to_client",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "recorded": {
+                "type": "object",
+                "required": {
+                  "decision": {
+                    "const": "deny"
+                  },
+                  "request": {
+                    "ref": "opaque_id"
+                  },
+                  "at": {
+                    "ref": "rfc3339"
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "delivery": {
+                "const": "pending"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "ref": "accepted_pruned_unknown"
+          }
+        ]
+      }
+    },
+    "door.stop.request": {
+      "direction": "client_to_door_mutation",
+      "schema": {
+        "type": "object",
+        "required": {
+          "ticket": {
+            "ref": "jwt_compact"
+          },
+          "action": {
+            "ref": "stop_action"
+          },
+          "sig": {
+            "ref": "p256_sig"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "door.stop.response": {
+      "direction": "door_to_client",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "recorded": {
+                "type": "object",
+                "required": {
+                  "run": {
+                    "ref": "opaque_id"
+                  },
+                  "stopped": {
+                    "const": true
+                  },
+                  "at": {
+                    "ref": "rfc3339"
+                  }
+                },
+                "optional": {},
+                "additional": false
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "ref": "accepted_pruned_unknown"
+          }
+        ]
+      }
+    },
+    "door.error.response": {
+      "direction": "door_to_client",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "error": {
+                "const": "already_resolved"
+              },
+              "decision": {
+                "enum": [
+                  "allow_once",
+                  "deny",
+                  "other"
+                ]
+              },
+              "resolver": {
+                "ref": "resolver"
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "error": {
+                "ref": "door_simple_refusal_code"
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "boundary.rd7_refusal": {
+      "direction": "boundary_fixture",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "boundaryId": {
+                "const": "B4-company-host"
+              },
+              "rd7Rule": {
+                "const": "C1"
+              },
+              "deviceServiceId": {
+                "ref": "uuid"
+              },
+              "environmentId": {
+                "ref": "uuid"
+              },
+              "projectId": {
+                "ref": "opaque_id"
+              },
+              "workspaceDigest": {
+                "ref": "sha256"
+              },
+              "designationState": {
+                "enum": [
+                  "active",
+                  "suspended",
+                  "released",
+                  "abandoned"
+                ]
+              },
+              "confirmedSealOnly": {
+                "type": "boolean"
+              },
+              "classificationRecord": {
+                "type": "object",
+                "required": {
+                  "classification": {
+                    "const": "restricted"
+                  },
+                  "basis": {
+                    "const": "company_host"
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "rd7PlatformMintRefusal": {
+                "type": "object",
+                "required": {
+                  "status": {
+                    "const": 403
+                  },
+                  "body": {
+                    "type": "object",
+                    "required": {
+                      "error": {
+                        "const": "host_restricted"
+                      }
+                    },
+                    "optional": {},
+                    "additional": false
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "rd7DoorRefusal": {
+                "type": "object",
+                "required": {
+                  "status": {
+                    "const": 404
+                  },
+                  "body": {
+                    "type": "object",
+                    "required": {
+                      "error": {
+                        "const": "not_available"
+                      }
+                    },
+                    "optional": {},
+                    "additional": false
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "personalScopeAdmitted": {
+                "const": false
+              }
+            },
+            "optional": {},
+            "additional": false
+          },
+          {
+            "type": "object",
+            "required": {
+              "boundaryId": {
+                "const": "B4-claimed-project"
+              },
+              "rd7Rule": {
+                "const": "C3"
+              },
+              "deviceServiceId": {
+                "ref": "uuid"
+              },
+              "environmentId": {
+                "ref": "uuid"
+              },
+              "projectId": {
+                "ref": "opaque_id"
+              },
+              "workspaceDigest": {
+                "ref": "sha256"
+              },
+              "companyId": {
+                "ref": "uuid"
+              },
+              "companyProjectId": {
+                "ref": "uuid"
+              },
+              "classificationRecord": {
+                "type": "object",
+                "required": {
+                  "classification": {
+                    "const": "company"
+                  },
+                  "basis": {
+                    "const": "company_claim"
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "rd7DoorRefusal": {
+                "type": "object",
+                "required": {
+                  "status": {
+                    "const": 404
+                  },
+                  "body": {
+                    "type": "object",
+                    "required": {
+                      "error": {
+                        "const": "not_available"
+                      }
+                    },
+                    "optional": {},
+                    "additional": false
+                  }
+                },
+                "optional": {},
+                "additional": false
+              },
+              "personalScopeAdmitted": {
+                "const": false
+              }
+            },
+            "optional": {},
+            "additional": false
+          }
+        ]
+      }
+    },
+    "vector.generic": {
+      "direction": "conformance_vector",
+      "schema": {
+        "type": "object",
+        "required": {
+          "profile": {
+            "type": "string",
+            "min": 1,
+            "max": 128
+          }
+        },
+        "optional": {},
+        "additional": true
+      }
+    }
+  },
+  "invariants": [
+    {
+      "id": "ticket_actor_authority",
+      "message": "assertion.ticket_claims",
+      "op": "same",
+      "left": "actor.authority",
+      "right": "authority",
+      "required": true
+    },
+    {
+      "id": "door_reply_action_lifetime",
+      "message": "door.reply.request",
+      "op": "eq",
+      "left": "action.exp",
+      "right": [
+        "action.iat"
+      ],
+      "offset": 120,
+      "required": true
+    },
+    {
+      "id": "door_deny_action_lifetime",
+      "message": "door.deny.request",
+      "op": "eq",
+      "left": "action.exp",
+      "right": [
+        "action.iat"
+      ],
+      "offset": 120,
+      "required": true
+    },
+    {
+      "id": "door_stop_action_lifetime",
+      "message": "door.stop.request",
+      "op": "eq",
+      "left": "action.exp",
+      "right": [
+        "action.iat"
+      ],
+      "offset": 120,
+      "required": true
+    },
+    {
+      "id": "read_assertion_aud_matches_host",
+      "message": "assertion.read_claims",
+      "op": "prefixed_same",
+      "left": "aud",
+      "right": "host.id",
+      "prefix": "atum-company-work:",
+      "required": true
+    },
+    {
+      "id": "read_assertion_lifetime_bounds",
+      "message": "assertion.read_claims",
+      "op": "difference_bounds",
+      "left": "exp",
+      "right": "iat",
+      "min": 1,
+      "max": 60,
+      "required": true
+    },
+    {
+      "id": "ticket_aud_matches_host",
+      "message": "assertion.ticket_claims",
+      "op": "prefixed_same",
+      "left": "aud",
+      "right": "host.id",
+      "prefix": "atum-company-work:",
+      "required": true
+    },
+    {
+      "id": "ticket_lifetime_exact_120s",
+      "message": "assertion.ticket_claims",
+      "op": "eq",
+      "left": "exp",
+      "right": [
+        "iat"
+      ],
+      "offset": 120,
+      "required": true
+    },
+    {
+      "id": "ticket_cnf_jkt_matches_client",
+      "message": "assertion.ticket_claims",
+      "op": "same",
+      "left": "cnf.jkt",
+      "right": "client.jkt",
+      "required": true
+    },
+    {
+      "id": "ticket_actor_ref_matches_sub",
+      "message": "assertion.ticket_claims",
+      "op": "same",
+      "left": "actor.ref",
+      "right": "sub",
+      "required": true
+    },
+    {
+      "id": "ticket_request_action_lifetime_120s",
+      "message": "platform.ticket.request",
+      "op": "eq",
+      "left": "action.exp",
+      "right": [
+        "action.iat"
+      ],
+      "offset": 120,
+      "required": true
+    },
+    {
+      "id": "host_statement_lifetime_bounds",
+      "message": "device.host_statement_set.request",
+      "op": "difference_bounds",
+      "left": "statement.expiresAt",
+      "right": "statement.issuedAt",
+      "min": 1,
+      "max": 900000,
+      "required": true
+    },
+    {
+      "id": "host_statement_ttl_matches",
+      "message": "device.host_statement_set.request",
+      "op": "eq",
+      "left": "statement.expiresAt",
+      "right": [
+        "statement.issuedAt",
+        "ttlMs"
+      ],
+      "offset": 0,
+      "required": true
+    }
+  ],
+  "state_machines": {
+    "designation_lifecycle": {
+      "states": [
+        "active",
+        "suspended",
+        "released",
+        "abandoned",
+        "erased"
+      ],
+      "initial": [
+        "active"
+      ],
+      "terminal": [
+        "abandoned",
+        "erased"
+      ],
+      "transitions": [
+        [
+          "active",
+          "suspended",
+          "work_off_or_custodian_lost_or_company_closed"
+        ],
+        [
+          "active",
+          "released",
+          "owner_or_admin_release"
+        ],
+        [
+          "active",
+          "abandoned",
+          "owner_declare_lost"
+        ],
+        [
+          "suspended",
+          "active",
+          "work_on_or_resume_without_erase_auth"
+        ],
+        [
+          "suspended",
+          "abandoned",
+          "owner_declare_lost"
+        ],
+        [
+          "suspended",
+          "erased",
+          "confirmed_erase_receipt"
+        ],
+        [
+          "released",
+          "active",
+          "resume_without_erase_auth"
+        ],
+        [
+          "released",
+          "abandoned",
+          "owner_declare_lost"
+        ],
+        [
+          "released",
+          "erased",
+          "confirmed_erase_receipt"
+        ]
+      ]
+    },
+    "cleanup_obligation_lifecycle": {
+      "states": [
+        "pending",
+        "claimed",
+        "confirmed",
+        "superseded"
+      ],
+      "initial": [
+        "pending"
+      ],
+      "terminal": [
+        "confirmed",
+        "superseded"
+      ],
+      "transitions": [
+        [
+          "pending",
+          "claimed",
+          "claim_recorded"
+        ],
+        [
+          "pending",
+          "superseded",
+          "resume_or_erase_supersedes_seal"
+        ],
+        [
+          "claimed",
+          "confirmed",
+          "receipt_verified"
+        ],
+        [
+          "claimed",
+          "pending",
+          "claimant_deleted_s10"
+        ],
+        [
+          "claimed",
+          "superseded",
+          "resume_or_erase_supersedes_seal"
+        ]
+      ]
+    },
+    "ticket_lifecycle": {
+      "states": [
+        "issued",
+        "redeemed",
+        "abandoned",
+        "refused",
+        "void",
+        "expired"
+      ],
+      "initial": [
+        "issued"
+      ],
+      "terminal": [
+        "abandoned",
+        "refused",
+        "void",
+        "expired"
+      ],
+      "transitions": [
+        [
+          "issued",
+          "redeemed",
+          "online_redeem_committed"
+        ],
+        [
+          "issued",
+          "void",
+          "revocation_or_designation_exit"
+        ],
+        [
+          "issued",
+          "expired",
+          "ttl_120s_elapsed"
+        ],
+        [
+          "issued",
+          "refused",
+          "redeem_check_failed"
+        ],
+        [
+          "redeemed",
+          "abandoned",
+          "recovery_withdrawn_or_expired"
+        ]
+      ]
+    },
+    "run_lifecycle": {
+      "states": [
+        "open",
+        "closing",
+        "settled"
+      ],
+      "initial": [
+        "open"
+      ],
+      "terminal": [
+        "settled"
+      ],
+      "transitions": [
+        [
+          "open",
+          "closing",
+          "close_or_expiry_or_fence"
+        ],
+        [
+          "closing",
+          "settled",
+          "all_calls_charged_or_call_deadline"
+        ]
+      ]
+    }
+  },
+  "fixtures": [
+    {
+      "file": "fixtures/assertion/header-wrong-typ.reject.json",
+      "message": "assertion.header",
+      "expect": "reject",
+      "violation": "const"
+    },
+    {
+      "file": "fixtures/assertion/header.accept.json",
+      "message": "assertion.header",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/assertion/read-claims-aud-mismatch.reject.json",
+      "message": "assertion.read_claims",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/assertion/read-claims-leaked-principal.reject.json",
+      "message": "assertion.read_claims",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/assertion/read-claims-overlong-61s.reject.json",
+      "message": "assertion.read_claims",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/assertion/read-claims-personal-space.reject.json",
+      "message": "assertion.read_claims",
+      "expect": "reject",
+      "violation": "const"
+    },
+    {
+      "file": "fixtures/assertion/read-claims.accept.json",
+      "message": "assertion.read_claims",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/assertion/ticket-actor-authority-mismatch.reject.json",
+      "message": "assertion.ticket_claims",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/assertion/ticket-actor-ref-mismatch.reject.json",
+      "message": "assertion.ticket_claims",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/assertion/ticket-allow-once-reserved.reject.json",
+      "message": "assertion.ticket_claims",
+      "expect": "reject",
+      "violation": "enum"
+    },
+    {
+      "file": "fixtures/assertion/ticket-answer-reserved.reject.json",
+      "message": "assertion.ticket_claims",
+      "expect": "reject",
+      "violation": "enum"
+    },
+    {
+      "file": "fixtures/assertion/ticket-aud-mismatch.reject.json",
+      "message": "assertion.ticket_claims",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/assertion/ticket-cnf-jkt-mismatch.reject.json",
+      "message": "assertion.ticket_claims",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/assertion/ticket-deny-claims.accept.json",
+      "message": "assertion.ticket_claims",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/assertion/ticket-lifetime-not-120s.reject.json",
+      "message": "assertion.ticket_claims",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/assertion/ticket-read-only.reject.json",
+      "message": "assertion.ticket_claims",
+      "expect": "reject",
+      "violation": "enum"
+    },
+    {
+      "file": "fixtures/assertion/ticket-reply-claims.accept.json",
+      "message": "assertion.ticket_claims",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/assertion/ticket-stop-claims.accept.json",
+      "message": "assertion.ticket_claims",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/boundary/b4-company-host-admitted.reject.json",
+      "message": "boundary.rd7_refusal",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/boundary/b4-rd7-refuses-claimed-project.accept.json",
+      "message": "boundary.rd7_refusal",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/boundary/b4-rd7-refuses-company-host.accept.json",
+      "message": "boundary.rd7_refusal",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-claim-erase.request.accept.json",
+      "message": "device.cleanup_claim.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-claim-erase.response.accept.json",
+      "message": "device.cleanup_claim.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-claim-seal.request.accept.json",
+      "message": "device.cleanup_claim.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-claim-seal.response.accept.json",
+      "message": "device.cleanup_claim.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-receipt-erase.request.accept.json",
+      "message": "device.cleanup_receipt.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-receipt-erase.response.accept.json",
+      "message": "device.cleanup_receipt.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-receipt-kind-result-mismatch.request.reject.json",
+      "message": "device.cleanup_receipt.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/device/cleanup-receipt-seal-releases-custody.response.reject.json",
+      "message": "device.cleanup_receipt.response",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/device/cleanup-receipt-seal.request.accept.json",
+      "message": "device.cleanup_receipt.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-receipt-seal.response.accept.json",
+      "message": "device.cleanup_receipt.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-status-erase-required.response.accept.json",
+      "message": "device.cleanup_status.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-status-none.response.accept.json",
+      "message": "device.cleanup_status.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-status-resumable.response.accept.json",
+      "message": "device.cleanup_status.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/cleanup-status.request.accept.json",
+      "message": "device.cleanup_status.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/floor-read.request.accept.json",
+      "message": "device.floor_read.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/floor-read.response.accept.json",
+      "message": "device.floor_read.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/host-designate-first.request.accept.json",
+      "message": "device.host_designate.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/host-designate-resume.request.accept.json",
+      "message": "device.host_designate.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/host-designate.response.accept.json",
+      "message": "device.host_designate.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/host-statement-set-overlong.request.reject.json",
+      "message": "device.host_statement_set.request",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/device/host-statement-set-ttl-mismatch.request.reject.json",
+      "message": "device.host_statement_set.request",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/device/host-statement-set.request.accept.json",
+      "message": "device.host_statement_set.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/host-statement-set.response.accept.json",
+      "message": "device.host_statement_set.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/host-sync.request.accept.json",
+      "message": "device.host_sync.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/host-sync.response.accept.json",
+      "message": "device.host_sync.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/run-close-settled.response.accept.json",
+      "message": "device.run_close.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/run-close.request.accept.json",
+      "message": "device.run_close.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/run-open-active.response.accept.json",
+      "message": "device.run_open.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/run-open-terminal.response.accept.json",
+      "message": "device.run_open.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/run-open.request.accept.json",
+      "message": "device.run_open.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/ticket-redeem.request.accept.json",
+      "message": "device.ticket_redeem.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/ticket-redeem.response.accept.json",
+      "message": "device.ticket_redeem.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/ticket-settle.request.accept.json",
+      "message": "device.ticket_settle.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/device/ticket-settle.response.accept.json",
+      "message": "device.ticket_settle.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/cursor-events.payload.accept.json",
+      "message": "door.cursor.payload",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/cursor-history.payload.accept.json",
+      "message": "door.cursor.payload",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/cursor-list.payload.accept.json",
+      "message": "door.cursor.payload",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/deny-bad-lifetime.request.reject.json",
+      "message": "door.deny.request",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/door/deny.request.accept.json",
+      "message": "door.deny.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/deny.response.accept.json",
+      "message": "door.deny.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/diff.response.accept.json",
+      "message": "door.diff.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-already-resolved-host-local.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-already-resolved-unknown.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-already-resolved.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-authority-changed.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-authority-unavailable.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-bad-signature.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-body-too-large.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-contract-unsupported.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-cursor-stale.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-diff-forbidden.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-idempotency-conflict.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-not-available.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-queue-full.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-run-changed.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-unavailable.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-view-changed.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/error-visibility-unavailable.response.accept.json",
+      "message": "door.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/reply-bad-lifetime.request.reject.json",
+      "message": "door.reply.request",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/door/reply-forbidden-mode.request.reject.json",
+      "message": "door.reply.request",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/door/reply-pruned-unknown.response.accept.json",
+      "message": "door.reply.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/reply-queued.response.accept.json",
+      "message": "door.reply.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/reply-started.response.accept.json",
+      "message": "door.reply.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/reply.request.accept.json",
+      "message": "door.reply.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/status.response.accept.json",
+      "message": "door.status.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/stop-bad-lifetime.request.reject.json",
+      "message": "door.stop.request",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/door/stop.request.accept.json",
+      "message": "door.stop.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/stop.response.accept.json",
+      "message": "door.stop.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/thread-detail-allow-enabled.response.reject.json",
+      "message": "door.thread_detail.response",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/door/thread-detail.response.accept.json",
+      "message": "door.thread_detail.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/threads-first-page.response.accept.json",
+      "message": "door.threads.first_page.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/threads-forbidden-if-view.query.reject.json",
+      "message": "door.threads.query",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/door/threads-forbidden-unchanged.response.reject.json",
+      "message": "door.threads.first_page.response",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/door/threads-next-page.response.accept.json",
+      "message": "door.threads.next_page.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/door/threads.query.accept.json",
+      "message": "door.threads.query",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/machines/cleanup-claim-after-superseded.sequence.reject.json",
+      "machine": "cleanup_obligation_lifecycle",
+      "expect": "reject",
+      "violation": "transition"
+    },
+    {
+      "file": "fixtures/machines/cleanup-claim-confirm.sequence.accept.json",
+      "machine": "cleanup_obligation_lifecycle",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/machines/designation-active-to-erased-direct.sequence.reject.json",
+      "machine": "designation_lifecycle",
+      "expect": "reject",
+      "violation": "transition"
+    },
+    {
+      "file": "fixtures/machines/designation-release-erase.sequence.accept.json",
+      "machine": "designation_lifecycle",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/machines/designation-resume-after-erased.sequence.reject.json",
+      "machine": "designation_lifecycle",
+      "expect": "reject",
+      "violation": "transition"
+    },
+    {
+      "file": "fixtures/machines/run-open-close-settle.sequence.accept.json",
+      "machine": "run_lifecycle",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/machines/run-reopen-settled.sequence.reject.json",
+      "machine": "run_lifecycle",
+      "expect": "reject",
+      "violation": "transition"
+    },
+    {
+      "file": "fixtures/machines/ticket-double-redeem.sequence.reject.json",
+      "machine": "ticket_lifecycle",
+      "expect": "reject",
+      "violation": "transition"
+    },
+    {
+      "file": "fixtures/machines/ticket-single-use-redeem.sequence.accept.json",
+      "machine": "ticket_lifecycle",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/actions-erased-ref.response.reject.json",
+      "message": "platform.actions.response",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/platform/actions.response.accept.json",
+      "message": "platform.actions.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/assertion.request.accept.json",
+      "message": "platform.assertion.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/assertion.response.accept.json",
+      "message": "platform.assertion.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/capabilities-allow-once-true.response.reject.json",
+      "message": "platform.capabilities.response",
+      "expect": "reject",
+      "violation": "const"
+    },
+    {
+      "file": "fixtures/platform/capabilities-enabled.response.accept.json",
+      "message": "platform.capabilities.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/capabilities-flag-off.response.accept.json",
+      "message": "platform.capabilities.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-authority-denied.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-bad-host-proof.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-bad-signature.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-capability-off.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-cleanup-required.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-cleanup-superseded.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-contract-unsupported.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-daily-limit.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-device-not-registered.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-erase-authorized.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-fresh-acceptance-missing-details.response.reject.json",
+      "message": "platform.error.response",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/platform/error-fresh-acceptance-required.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-funding-unavailable.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-grant-superseded.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-host-released.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-host-suspended.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-host-unavailable.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-host-unknown.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-idempotency-conflict.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-kind-not-enabled.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-no-project.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-not-member.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-payer-stopped.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-rate-limited.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-resume-conflict.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-stale-binding.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-ticket-expired.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-ticket-void.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/error-unavailable.response.accept.json",
+      "message": "platform.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/host-abandon.request.accept.json",
+      "message": "platform.host_abandon.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/host-abandon.response.accept.json",
+      "message": "platform.host_abandon.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/host-authority.request.accept.json",
+      "message": "platform.host_authority.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/host-authority.response.accept.json",
+      "message": "platform.host_authority.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/host-erase.request.accept.json",
+      "message": "platform.host_erase.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/host-erase.response.accept.json",
+      "message": "platform.host_erase.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/host-release.response.accept.json",
+      "message": "platform.host_release.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/jwks.response.accept.json",
+      "message": "platform.jwks.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/settings.request.accept.json",
+      "message": "platform.settings.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/settings.response.accept.json",
+      "message": "platform.settings.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/ticket-allow-once-reserved.request.reject.json",
+      "message": "platform.ticket.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/platform/ticket-answer-reserved.request.reject.json",
+      "message": "platform.ticket.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/platform/ticket-bad-lifetime.request.reject.json",
+      "message": "platform.ticket.request",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/platform/ticket-deny.request.accept.json",
+      "message": "platform.ticket.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/ticket-reply.request.accept.json",
+      "message": "platform.ticket.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/ticket-reply.response.accept.json",
+      "message": "platform.ticket.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/ticket-stop.request.accept.json",
+      "message": "platform.ticket.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/work-summary-member-none-for-you.response.accept.json",
+      "message": "platform.work_summary.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/platform/work-summary-member-spend.response.reject.json",
+      "message": "platform.work_summary.response",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/platform/work-summary-off-project-host.response.reject.json",
+      "message": "platform.work_summary.response",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/platform/work-summary-owner.response.accept.json",
+      "message": "platform.work_summary.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/vectors/assertion-ticket-conformance.vectors.json",
+      "message": "vector.generic",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/vectors/canonical-actions.vectors.json",
+      "message": "vector.generic",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/vectors/host-proof.vectors.json",
+      "message": "vector.generic",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/vectors/rd7-boundary-b4.vectors.json",
+      "message": "vector.generic",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/vectors/refusal-codes.vectors.json",
+      "message": "vector.generic",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/vectors/role-permission-matrix.vectors.json",
+      "message": "vector.generic",
+      "expect": "accept"
+    }
+  ]
+}

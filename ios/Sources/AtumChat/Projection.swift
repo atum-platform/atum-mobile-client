@@ -205,6 +205,7 @@ public enum Projection {
         // stays, for the read receipt (`ChatItem.foldedNoticeEventID`).
         var visible = shownItems
         visible.removeAll { item in
+            if item.isSuppressedVoiceTranscript || item.voiceTranscriptNotice != nil { return false }
             if context.showsGroupThreads, item.isGroupThreadReply { return true }
             // Every transient event leaves the transcript, including older live
             // lines from legacy publishers. Only the selected line feeds the footer.
@@ -217,6 +218,7 @@ public enum Projection {
             case .notice, .message, .image, .file, .placeholder: return false
             }
         }
+        visible = VoiceTranscriptContract.fold(visible, allBufferItems: shownItems)
         visible = ChatSubscriptionFallback.fold(visible)
         // Two items can share a display ID for a moment (an echo and its
         // remote copy, or two dividers of one day while the SDK moves them;

@@ -107,6 +107,7 @@ final class LiveAppModel {
     @ObservationIgnored private var captureWorkRequested = false
     /// Pairs each owner "Try now" with the one pass that served it.
     @ObservationIgnored private var captureWake: Task<Void, Never>?
+    @ObservationIgnored private let captureConnectivityMonitor = CaptureConnectivityMonitor()
     @ObservationIgnored private let captureNotificationStop = CaptureNotificationStop()
     private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
     private(set) var selectedCaptureAssistantUserID: String?
@@ -209,6 +210,33 @@ final class LiveAppModel {
         let phoneEpoch: Int64
         let keyNamespace: String
     }
+
+    @MainActor
+    private final class CompanyWorkLiveBinding {
+        let clientBridge = CompanyWorkScopedClient()
+        let signerBridge = CompanyWorkLiveSigner()
+        let store: CompanyWorkStore
+
+        init() {
+            store = CompanyWorkStore(client: clientBridge, signer: signerBridge)
+        }
+    }
+
+    /// Team Space › Work (`atum.company-work/1`, Mobile M1c): strictly
+    /// memory-only, default-OFF/hidden store owned by `LiveAppModel` and
+    /// wired to `NativeDomainClient` + `SecureEnclavePhoneKeyStore`.
+    @ObservationIgnored private let companyWorkBinding = CompanyWorkLiveBinding()
+    @ObservationIgnored private var companyWorkConfigured = false
+    @ObservationIgnored private(set) var companyWorkClient: CompanyWorkClient?
+    @ObservationIgnored private var companyWorkDomainClient: NativeDomainClient?
+    @ObservationIgnored private var companyWorkBoundAccountID: String?
+    @ObservationIgnored private var companyWorkShellCompanyProvider: (@MainActor () -> String?)?
+    @ObservationIgnored private var companyWorkCapabilityTask: Task<Void, Never>?
+    @ObservationIgnored private var companyWorkCapabilityGeneration: UInt64 = 0
+    @ObservationIgnored private var companyWorkProbedCompanyID: NativeID?
+    @ObservationIgnored private var companyWorkProbedClientID: ObjectIdentifier?
+
+    var companyWorkStore: CompanyWorkStore { companyWorkBinding.store }
     /// REQ-APPLE-INTEGRATIONS-01 Wave 3 (default off): the iPhone's Apple
     /// sources engine. S4u reads `appleSources.state` and `.prompts`.
     let appleSources = AppleSourcesEngine()
@@ -426,6 +454,7 @@ final class LiveAppModel {
             let nextAccountID = context?.runtime.ticket.session.userID
             let accountChanged = previousAccountID != nextAccountID
             if accountChanged {
+                assistantReachabilityBinder.teardown()
                 if widgetRouter.spaceScope.isCompany {
                     widgetRouter.selectSpace(.personal)
                 }
@@ -447,6 +476,7 @@ final class LiveAppModel {
                 // The outgoing client cannot be paired with the new context.
                 // publishSignedIn and the new domain client activate Work.
                 resetMobileWorkStore()
+                resetCompanyWorkForAccountSwitch()
                 // Only a newly bound client may serve the next account.
                 clearChatMemoryAccountScope()
             }
@@ -737,8 +767,14 @@ final class LiveAppModel {
             syncCompanyPeopleRoles()
             rebindPhoneApprovals()
             rebindMobileWorkStore()
+            resetCompanyWorkForAccountSwitch()
+            syncCompanyWork(probeCapabilities: true)
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
             syncChatMemoryScope(clientReplaced: true)
+            // W4 M3b: another owner (or none) wipes reach state; the same owner
+            // on a renewed client keeps snapshots and retires in-flight reads.
+            assistantReachabilityBinder.accountChanged(owner: context?.runtime.ticket.session.userID,
+                                                       client: domainClient)
             assistantTurnStopUnavailable.removeAll()
             modelOffers.removeAll()
             modelDestinations.removeAll()
@@ -801,6 +837,73 @@ final class LiveAppModel {
                 await reauthenticateDomain()
             }
         }
+    }
+
+    /// REQ-AGENT-DEFAULT-REACHABILITY-01 W4 M3b: the owner's assistant reach,
+    /// access policy, blocks and outside visitors. One store, bound lazily to
+    /// one of the owner's own active assistants at a time, wiped on sign-out,
+    /// revocation and account switch (`invalidateAppAccount`, `domainClient`).
+    @ObservationIgnored let assistantReachabilityBinder = AssistantReachabilityBinder()
+
+    /// The owner's own active assistant in a Personal room: never a person,
+    /// group, app, Team Space room or conversation, Chief of Staff or Notes.
+    func assistantReachabilityContext(roomID: String) -> AssistantReachabilityContext? {
+        guard let principal = reachAssistantPrincipal(roomID: roomID) else { return nil }
+        return assistantReachabilityContext(principal: principal, roomID: roomID)
+    }
+
+    private func reachAssistantPrincipal(roomID: String) -> NativeID? {
+        guard !signOutInProgress, let conversation, conversation.roomID == roomID,
+              conversation.ownUserID == context?.runtime.ticket.session.userID,
+              conversation.kind == .assistant, conversation.admitsWorkConsent,
+              companyWorkspace.personalChatRestoreClassification(roomID) == .personal,
+              presentationBotDMClaim(roomID: roomID) != .claimed,
+              let room = liveMatrix?.rooms.first(where: { $0.roomID == roomID }),
+              room.hasCreateState, !TeamSpaceRoomType.isClaimed(room.roomType) else { return nil }
+        return agentForRoom(roomID).flatMap(AssistantReachabilityContract.routePrincipal(for:))
+    }
+
+    /// The owner's primary (default) assistant, for Block / Unblock on a
+    /// saved person's card.
+    func primaryAssistantReachabilityContext() -> AssistantReachabilityContext? {
+        guard !signOutInProgress,
+              let agent = agentsRead.value?.agents.first(where: { $0.isDefault }),
+              let principal = AssistantReachabilityContract.routePrincipal(for: agent)
+        else { return nil }
+        return assistantReachabilityContext(principal: principal)
+    }
+
+    private func assistantReachabilityContext(principal: NativeID, roomID: String? = nil) -> AssistantReachabilityContext? {
+        guard let client = domainClient, let session = liveMatrix, let owner = context?.runtime.ticket.session.userID,
+              !owner.isEmpty else { return nil }
+        let generation = accountScopeGeneration
+        let binder = assistantReachabilityBinder
+        // Same account scope, client and owner, and the assistant is still
+        // one of the owner's active assistants.
+        let accountCurrent: @MainActor () -> Bool = { [weak self, weak session] in
+            guard let self, !self.signOutInProgress, self.accountScopeGeneration == generation,
+                  self.domainClient === client, self.context?.runtime.ticket.session.userID == owner else {
+                return false
+            }
+            guard let session, self.liveMatrix === session else { return false }
+            if let roomID { return self.reachAssistantPrincipal(roomID: roomID) == principal }
+            return self.agentsRead.value?.agents.contains { $0.principal == principal && $0.isDefault && $0.status == .active } == true
+        }
+        return AssistantReachabilityContext(
+            store: binder.store,
+            assistantID: principal,
+            accountGeneration: generation,
+            clientID: ObjectIdentifier(client),
+            sessionID: ObjectIdentifier(session),
+            activate: {
+                guard accountCurrent() else { return false }
+                let bound = binder.activate(owner: owner, assistantID: principal, client: client)
+                if bound { binder.store.setSafetyHandler(LiveAssistantSafetyHandler(session: session, isCurrent: accountCurrent)) }
+                return bound
+            },
+            // Eligibility is checked before the first activation, when the store has no owner.
+            isCurrent: accountCurrent,
+            bound: { accountCurrent() && binder.isBound(owner: owner, assistantID: principal, client: client) })
     }
 
     /// REQ-AGENT-INCOGNITO-01: personal assistant room controller bound strictly
@@ -1419,6 +1522,7 @@ final class LiveAppModel {
             if !deletingAccount, !startedPhoneCleanup, context?.installation == installation,
                !signOutInProgress, case .signedIn = stage {
                 rebindMobileWorkStore()
+                syncCompanyWork(probeCapabilities: true, forceReprobe: true)
             }
         }
         _ = await matrixRenewal.joinIfRunning()
@@ -7375,13 +7479,16 @@ final class LiveAppModel {
         replayPendingOIDCRevocations()
         scheduleArchivedSDKExchangeRecovery()
         isSceneActive = true
+        let companyWorkExpired = companyWorkStore.enforceViewFreshness()
         shareIntake.setForeground(true)
         activeAgentScreen?.resume()
         startSessionKeepAlive()
+        let returnedFromBackground = returningFromBackground
         if returningFromBackground {
             returningFromBackground = false
             if let session = captureSession, session.isCurrent() {
                 session.delivery.resumeStatusPolling()
+                _ = session.delivery.recoverStuckUploads()
                 if session.roomUnavailable {
                     session.roomUnavailable = false
                     session.checkedRegistration = false
@@ -7394,6 +7501,7 @@ final class LiveAppModel {
             // The network may be back: an open chat stops backing off.
             conversation?.resumeAfterReconnect()
         }
+        syncCompanyWork(probeCapabilities: true, forceReprobe: returnedFromBackground || companyWorkExpired)
         wakeCaptureWork()
         retryLaunchOnForeground()
     }
@@ -7403,6 +7511,7 @@ final class LiveAppModel {
     func sceneEnteredBackground() {
         isSceneActive = false
         mobileWorkStore.handleEnterBackground()
+        handleCompanyWorkDidEnterBackground()
         flushChatListSnapshot()
         captureWake?.cancel()
         captureWake = nil
@@ -7664,8 +7773,11 @@ final class LiveAppModel {
             guard let self, let matrix = self.liveMatrix else { return false }
             return await matrix.acceptInvite(roomID: roomID, directoryConfirmedConversation: true)
         }
-        // Selection, list reads and leaves re-bind People & roles at once.
-        companyWorkspace.onActiveCompanyMayChange = { [weak self] in self?.syncCompanyPeopleRoles() }
+        // Selection, list reads and leaves re-bind People & roles and Company Work at once.
+        companyWorkspace.onActiveCompanyMayChange = { [weak self] in
+            self?.syncCompanyPeopleRoles()
+            self?.syncCompanyWork(probeCapabilities: true)
+        }
         companyWorkspace.onLeft = { [weak self] rooms in
             guard let self else { return }
             self.companyLeftRooms = rooms
@@ -7690,6 +7802,8 @@ final class LiveAppModel {
         companyLeftToken &+= 1
         accountScopeGeneration &+= 1
         syncCompanyPeopleRoles()
+        resetCompanyWorkForAccountSwitch()
+        syncCompanyWork(probeCapabilities: true)
     }
 
     private func clearCompanyAccountScope() {
@@ -7705,6 +7819,7 @@ final class LiveAppModel {
         companyLeftToken &+= 1
         accountScopeGeneration &+= 1
         syncCompanyPeopleRoles()
+        resetCompanyWorkForSignOut()
     }
 
     /// The non-E2EE line above the composer: company channels only, until
@@ -7775,6 +7890,7 @@ final class LiveAppModel {
         await companyWorkspace.refresh()
         // A refresh can change or remove the open company (left, removed).
         syncCompanyPeopleRoles()
+        syncCompanyWork(probeCapabilities: true, forceReprobe: true)
         await refreshCompanyNotesSelf()
     }
 
@@ -7848,6 +7964,213 @@ final class LiveAppModel {
         scope.isCurrent(accountGeneration: accountScopeGeneration,
                         activeCompanyID: companyPeopleRolesLiveCompanyID,
                         storeCompanyID: companyPeopleRoles.activeCompanyID)
+    }
+
+    // MARK: Team Space › Work (`atum.company-work/1`, Mobile M1c)
+
+    private func configureCompanyWorkIfNeeded() {
+        guard !companyWorkConfigured else { return }
+        companyWorkConfigured = true
+        companyWorkBinding.clientBridge.provider = { [weak self] in
+            guard let self, self.companyWorkScopeIsCurrent else { return nil }
+            return self.companyWorkClient
+        }
+        companyWorkBinding.signerBridge.credentialsProvider = { [weak self] in
+            await self?.resolveCompanyWorkSignerCredentials()
+        }
+    }
+
+    /// Registers the shell router's active Team Space company reader (nil in
+    /// Personal space or when Team Space is hidden) so `companyWorkStore`
+    /// switches companies and wipes memory immediately on space changes.
+    func bindCompanyWorkContextProvider(_ provider: @escaping @MainActor () -> String?) {
+        companyWorkShellCompanyProvider = provider
+        syncCompanyWork(probeCapabilities: true)
+    }
+
+    /// Active Team Space company eligible for Company Work, or `nil` in Personal
+    /// space, while signed out/fenced, or while leaving/departed from the company.
+    private var companyWorkLiveCompanyID: String? {
+        guard !signOutInProgress, !accountAccessFenced,
+              case let .signedIn(account) = stage, let context,
+              appAccountInstallationID == context.installation.id,
+              account.matrixUserID == context.runtime.ticket.session.userID,
+              companyAccountID == account.matrixUserID,
+              domainClient != nil else { return nil }
+        let raw = companyWorkShellCompanyProvider?()
+        return CompanyPeopleRolesScope.liveCompanyID(
+            activeCompanyID: raw,
+            leaving: companyWorkspace.leavePending,
+            departed: companyWorkspace.departedCompanies
+        )
+    }
+
+    private var companyWorkScopeIsCurrent: Bool {
+        guard isSceneActive, let companyID = companyWorkStore.activeCompanyID else { return false }
+        return companyID.rawValue == companyWorkLiveCompanyID
+    }
+
+    /// Actor attribution roster for `companyID` (§6.6): `.loaded(members)` only
+    /// when the company snapshot loaded cleanly; `.unavailable` on failed or
+    /// absent reads so UI renders "Unknown member", never "Former member".
+    func companyWorkRoster(companyID: String) -> CompanyWorkRosterLookup {
+        guard !companyWorkspace.isSnapshotStale(companyID: companyID),
+              let snapshot = companyWorkspace.snapshotsByCompany[companyID] else {
+            return .unavailable
+        }
+        return .loaded(snapshot.members)
+    }
+
+    func syncCompanyWork(probeCapabilities: Bool, forceReprobe: Bool = false) {
+        configureCompanyWorkIfNeeded()
+        let owner = (!signOutInProgress && !accountAccessFenced) ? companyAccountID : nil
+        let client = (owner != nil) ? domainClient : nil
+        var clientChanged = false
+        if let client, let owner {
+            if companyWorkDomainClient !== client || companyWorkBoundAccountID != owner {
+                companyWorkDomainClient = client
+                companyWorkBoundAccountID = owner
+                companyWorkClient = CompanyWorkClient(
+                    domainClient: client,
+                    isOffline: { [weak self] in self?.accountConnection == .offline },
+                    isCurrent: { [weak self] in
+                        guard let self else { return false }
+                        return self.companyWorkScopeIsCurrent
+                            && self.domainClient === client
+                            && self.companyAccountID == owner
+                    }
+                )
+                clientChanged = true
+            }
+        } else {
+            if companyWorkClient != nil { clientChanged = true }
+            companyWorkDomainClient = nil
+            companyWorkBoundAccountID = nil
+            companyWorkClient = nil
+        }
+
+        let targetCompanyID: NativeID? = (client != nil)
+            ? companyWorkLiveCompanyID.flatMap { try? NativeID($0) }
+            : nil
+        let previousCompanyID = companyWorkStore.activeCompanyID
+        if previousCompanyID != targetCompanyID {
+            companyWorkCapabilityGeneration &+= 1
+            companyWorkCapabilityTask?.cancel()
+            companyWorkCapabilityTask = nil
+            companyWorkProbedCompanyID = nil
+            companyWorkProbedClientID = nil
+            companyWorkStore.switchCompany(to: targetCompanyID)
+        }
+
+        guard let targetCompanyID, let client, isSceneActive else { return }
+        let clientID = ObjectIdentifier(client)
+        let alreadyProbed = !forceReprobe && !clientChanged
+            && companyWorkProbedCompanyID == targetCompanyID
+            && companyWorkProbedClientID == clientID
+        guard probeCapabilities, !alreadyProbed else { return }
+
+        companyWorkProbedCompanyID = targetCompanyID
+        companyWorkProbedClientID = clientID
+        companyWorkCapabilityGeneration &+= 1
+        let generation = companyWorkCapabilityGeneration
+        companyWorkCapabilityTask?.cancel()
+        companyWorkCapabilityTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.companyWorkStore.loadCapabilities(for: targetCompanyID)
+            guard !Task.isCancelled, self.companyWorkCapabilityGeneration == generation else { return }
+        }
+    }
+
+    private func handleCompanyWorkDidEnterBackground() {
+        companyWorkCapabilityGeneration &+= 1
+        companyWorkCapabilityTask?.cancel()
+        companyWorkCapabilityTask = nil
+        companyWorkProbedCompanyID = nil
+        companyWorkProbedClientID = nil
+        companyWorkStore.handleDidEnterBackground()
+    }
+
+    private func resetCompanyWorkForAccountSwitch() {
+        companyWorkCapabilityGeneration &+= 1
+        companyWorkCapabilityTask?.cancel()
+        companyWorkCapabilityTask = nil
+        companyWorkProbedCompanyID = nil
+        companyWorkProbedClientID = nil
+        companyWorkDomainClient = nil
+        companyWorkBoundAccountID = nil
+        companyWorkClient = nil
+        companyWorkStore.handleAccountSwitch()
+    }
+
+    private func resetCompanyWorkForSignOut() {
+        companyWorkCapabilityGeneration &+= 1
+        companyWorkCapabilityTask?.cancel()
+        companyWorkCapabilityTask = nil
+        companyWorkProbedCompanyID = nil
+        companyWorkProbedClientID = nil
+        companyWorkDomainClient = nil
+        companyWorkBoundAccountID = nil
+        companyWorkClient = nil
+        companyWorkStore.handleSignOut()
+    }
+
+    private func handleCompanyWorkPhoneApprovalChanged() {
+        // Any enrollment change, removal, or active setup/removal mutation
+        // immediately invalidates in-memory read assertions and reply drafts.
+        companyWorkStore.invalidateSignerSession()
+    }
+
+    /// Resolves active, verified phone-approval credentials for Team Space › Work
+    /// (`MintRequest`, `Reply`, `Deny` — strictly `.identity` key only). Fails
+    /// closed (`nil`) if phone approval is not enrolled/verified, busy, fenced,
+    /// signing out, in Personal space, or missing the Secure Enclave identity key.
+    private func resolveCompanyWorkSignerCredentials() async -> CompanyWorkPhoneApprovalCredentials? {
+        guard isSceneActive, !Task.isCancelled, !signOutInProgress, !accountAccessFenced,
+              case let .signedIn(account) = stage,
+              let current = context,
+              appAccountInstallationID == current.installation.id,
+              account.matrixUserID == current.runtime.ticket.session.userID,
+              let owner = companyAccountID, owner == account.matrixUserID,
+              let activeCompanyID = companyWorkStore.activeCompanyID,
+              activeCompanyID.rawValue == companyWorkLiveCompanyID,
+              let approvals = phoneApprovals,
+              approvals.owner == owner,
+              approvals.busy == nil,
+              case .on = approvals.status else {
+            return nil
+        }
+        let installation = current.installation
+        let generation = companyWorkStore.generation
+        let registration = await PhoneApprovalLive.registration(owner: owner)
+        guard isSceneActive, !Task.isCancelled, companyWorkStore.generation == generation,
+              !signOutInProgress, !accountAccessFenced,
+              case let .signedIn(stillActive) = stage,
+              stillActive.matrixUserID == owner,
+              appAccountInstallationID == installation.id,
+              context?.installation == installation,
+              context?.runtime.ticket.session.userID == owner,
+              companyAccountID == owner,
+              companyWorkStore.activeCompanyID == activeCompanyID,
+              activeCompanyID.rawValue == companyWorkLiveCompanyID,
+              let currentApprovals = phoneApprovals, currentApprovals === approvals,
+              currentApprovals.owner == owner,
+              currentApprovals.busy == nil,
+              case let .on(since) = currentApprovals.status,
+              let registration,
+              registration.owner == owner, registration.since == since,
+              let deviceID = try? NativeID(registration.deviceServiceId.uuidString.lowercased()) else {
+            return nil
+        }
+        let keyStore = SecureEnclavePhoneKeyStore(namespace: registration.namespace)
+        guard keyStore.exists(.identity), let publicKey = try? keyStore.publicKey(.identity),
+              PhoneEnrollment.keyID(spki: publicKey) == registration.identityKeyId else {
+            return nil
+        }
+        return CompanyWorkPhoneApprovalCredentials(
+            deviceID: deviceID,
+            enrollmentEpoch: registration.enrollmentEpoch,
+            keyStore: keyStore
+        )
     }
 
     // MARK: Company notes to self ("You")
@@ -9383,6 +9706,7 @@ final class LiveAppModel {
             accountAccessFenced = false
         }
         rebindMobileWorkStore()
+        syncCompanyWork(probeCapabilities: true)
         lockedCaptureOwner = nil
         launchFailureOutcome = nil
         renewalRetry = MobileSessionContinuityPolicy.RenewalRetry()
@@ -9502,6 +9826,7 @@ final class LiveAppModel {
         personalContactsClient = nil
         personalContactsStatus = .idle
         personalContactsAvailabilityConfirmed = false
+        assistantReachabilityBinder.teardown()
         roomTurnStops.removeAll()
         cancelAppOnboarding()
         appCatalogRetryRefreshTask?.cancel()
@@ -9531,6 +9856,7 @@ final class LiveAppModel {
         officialAccountsCadence.activate(nil)
         resetFounderState()
         resetMobileWorkStore()
+        resetCompanyWorkForSignOut()
     }
 
     private enum ProductReadResult<Value: Sendable>: Sendable {
@@ -9553,9 +9879,10 @@ final class LiveAppModel {
             phoneApprovals = nil
             return
         }
-        model.onRegistrationChanged = { [weak self, weak model] in
+        model.onRegistrationChanged = { [weak self, weak model] changed in
             guard let self, let model, self.phoneApprovals === model else { return }
             self.rebindMobileWorkStore()
+            if changed { self.handleCompanyWorkPhoneApprovalChanged() }
         }
         phoneApprovals = model
         Task { await model.refresh() }
@@ -11727,6 +12054,9 @@ final class LiveAppModel {
         if captureController?.activeCapture != nil {
             guard captureController?.selectDestination(destination) == true else { return }
         }
+        if selectedCaptureAssistantUserID != destination.assistantUserID {
+            captureSession?.delivery.invalidatePreflightCache()
+        }
         selectedCaptureAssistantUserID = destination.assistantUserID
     }
 
@@ -12332,10 +12662,21 @@ final class LiveAppModel {
             voiceCaptureSettings = makeCaptureSettings(owner: owner)
         }
         captureStateRevision &+= 1
+        captureConnectivityMonitor.start { [weak self] in
+            self?.handleCaptureConnectivityRestored()
+        }
+        wakeCaptureWork()
+    }
+
+    private func handleCaptureConnectivityRestored() {
+        guard let session = captureSession, session.isCurrent() else { return }
+        _ = session.delivery.prepareForConnectivityRecovery()
         wakeCaptureWork()
     }
 
     private func retireCaptureWork() {
+        captureConnectivityMonitor.stop()
+        captureSession?.delivery.invalidatePreflightCache()
         lockedCaptureOwner = nil
         captureWake?.cancel()
         captureWake = nil
@@ -12826,6 +13167,8 @@ final class LiveAppModel {
         }
         let passes = session.manualPasses
         let task = Task { [weak self] in
+            let backgroundAssertion = LiveBackgroundAssertion(name: "atum.capture-delivery")
+            defer { backgroundAssertion.end() }
             var success = false
             // Cancelled, expired or retired: a queued tap this worker never
             // served is answered as failed, not consumed by a later wake.
@@ -12920,6 +13263,7 @@ final class LiveAppModel {
             ?? CaptureOwnerCache.activeGeneration(defaults: resolvedDefaults)
         accountAccessFenced = true
         resetMobileWorkStore()
+        resetCompanyWorkForSignOut()
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: resolvedDefaults)
         if let knownGeneration {
@@ -12985,6 +13329,7 @@ final class LiveAppModel {
         if usesLiveAccountCleanup {
             mobileWorkStore.wipeForAccountDeletion(owner: owner, vault: SecureEnclavePhoneKeyVault())
         }
+        resetCompanyWorkForSignOut()
     }
 
     func signOutAfterAccountDeletion(owner: String) async -> AccountSignOutResult {
@@ -13277,6 +13622,7 @@ final class LiveAppModel {
         aiConsentSettledAccount = account.matrixUserID
         aiConsentPromptRequested = false
         aiConsentRevision &+= 1
+        captureSession?.delivery.invalidatePreflightCache()
         LiveFlowLog.session(.aiProviderConsent, outcome: choice.rawValue)
         aiConsentInputsChanged(answerChanged: true)
         // An Allow wakes the session's queues once a server read confirms it.
@@ -13372,6 +13718,7 @@ final class LiveAppModel {
             let changed = aiConsentStore.choice(accountID: accountID) != adopt.choice
             aiConsentStore.store(adopt, accountID: accountID)
             aiConsentRevision &+= 1
+            captureSession?.delivery.invalidatePreflightCache()
             LiveFlowLog.session(.aiProviderConsent, outcome: "account_adopted")
             if changed { aiConsentInputsChanged(answerChanged: true) }
         }
@@ -14625,6 +14972,7 @@ extension LiveAppModel {
     func beginSignOutPreflight() {
         signOutInProgress = true
         resetMobileWorkStore()
+        resetCompanyWorkForSignOut()
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: captureDefaults)
         cancelRetiredCaptureProbes(clearInFlight: true)

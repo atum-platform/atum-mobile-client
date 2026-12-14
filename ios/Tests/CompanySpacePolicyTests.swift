@@ -12,11 +12,17 @@ final class CompanySpacePolicyTests: XCTestCase {
     func testTabsAreChatAndBoardThenMarketplaceWhenTheStoreAnswers() {
         XCTAssertEqual(CompanySpaceTabs.ids(marketplaceAvailable: false), [.chat, .board])
         XCTAssertEqual(CompanySpaceTabs.ids(marketplaceAvailable: true), [.chat, .board, .marketplace])
+        XCTAssertEqual(CompanySpaceTabs.ids(marketplaceAvailable: false, workAvailable: true), [.chat, .board, .work])
+        XCTAssertEqual(CompanySpaceTabs.ids(marketplaceAvailable: true, workAvailable: true),
+                       [.chat, .board, .work, .marketplace])
     }
 
     func testARememberedPageThatIsGoneOpensChat() {
         XCTAssertEqual(CompanySpaceTabs.effective(.marketplace, marketplaceAvailable: false), .chat)
         XCTAssertEqual(CompanySpaceTabs.effective(.marketplace, marketplaceAvailable: true), .marketplace)
+        XCTAssertEqual(CompanySpaceTabs.effective(.work, marketplaceAvailable: false), .chat)
+        XCTAssertEqual(CompanySpaceTabs.effective(.work, marketplaceAvailable: false, workAvailable: false), .chat)
+        XCTAssertEqual(CompanySpaceTabs.effective(.work, marketplaceAvailable: false, workAvailable: true), .work)
         XCTAssertEqual(CompanySpaceTabs.effective(.board, marketplaceAvailable: false), .board)
         XCTAssertEqual(CompanySpaceTabs.effective(nil, marketplaceAvailable: true), .chat)
     }

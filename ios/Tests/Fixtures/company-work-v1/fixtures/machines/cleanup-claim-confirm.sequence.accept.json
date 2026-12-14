@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "pending",
+      "to": "claimed",
+      "event": "claim_recorded"
+    },
+    {
+      "from": "claimed",
+      "to": "confirmed",
+      "event": "receipt_verified"
+    }
+  ]
+}

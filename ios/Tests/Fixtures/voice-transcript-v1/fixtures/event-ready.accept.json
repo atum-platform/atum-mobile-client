@@ -1,0 +1,20 @@
+{
+  "type": "m.room.message",
+  "event_id": "$transcript_notice_001",
+  "room_id": "!voiceRoom001:matrix.atum.example",
+  "sender": "@alice:matrix.atum.example",
+  "origin_server_ts": 1797228000000,
+  "content": {
+    "msgtype": "m.notice",
+    "body": "Voice transcript: Meeting moved to 3pm.",
+    "m.relates_to": {
+      "rel_type": "m.reference",
+      "event_id": "$audio_voice_001"
+    },
+    "io.atum.voice_transcript": {
+      "v": 1,
+      "status": "ready",
+      "text": "Meeting moved to 3pm."
+    }
+  }
+}

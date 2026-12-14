@@ -443,6 +443,10 @@ struct VoiceCaptureOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // V2b: Stop releases straight into `.sending`, which settles in place
+        // to `.sent` or `.needsAction`; the badge, words and pill ease across
+        // instead of snapping the re-centred stack.
+        .motion(.quick, value: result)
     }
 
     private func finishedBody(result: CaptureActivityState.Phase, hasLocalCopy: Bool, fillsHeight: Bool) -> some View {

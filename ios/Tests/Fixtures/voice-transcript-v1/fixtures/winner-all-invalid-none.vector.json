@@ -1,0 +1,44 @@
+{
+  "description": "When only unknown v2 or malformed candidates exist, no winner is selected and all remain suppressed.",
+  "target_event_id": "$audio_voice_001",
+  "candidates": [
+    {
+      "type": "m.room.message",
+      "event_id": "$only_v2_candidate",
+      "origin_server_ts": 1797228600000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "Future v2 transcript",
+        "m.relates_to": {
+          "rel_type": "m.reference",
+          "event_id": "$audio_voice_001"
+        },
+        "io.atum.voice_transcript": {
+          "v": 2,
+          "status": "ready",
+          "text": "Future v2 transcript"
+        }
+      }
+    },
+    {
+      "type": "m.room.message",
+      "event_id": "$only_malformed_null_payload",
+      "origin_server_ts": 1797228605000,
+      "content": {
+        "msgtype": "m.notice",
+        "body": "Corrupt transcript",
+        "m.relates_to": {
+          "rel_type": "m.reference",
+          "event_id": "$audio_voice_001"
+        },
+        "io.atum.voice_transcript": null
+      }
+    }
+  ],
+  "expected_winner_event_id": null,
+  "expected_winner_status": null,
+  "expected_suppressed_event_ids": [
+    "$only_v2_candidate",
+    "$only_malformed_null_payload"
+  ]
+}
