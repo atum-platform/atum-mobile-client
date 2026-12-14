@@ -1,15 +1,13 @@
 import AtumChat
+import AtumDesign
 import AtumNativeAPI
 import Foundation
 
 /// Team Space › Work words (Mobile `M1b`): the pinned export first, then the locked
 /// five-locale PENDING-COPY (`CompanyWorkPendingCopy`), with no wording change when the
 /// next pin carries `src.matrix.company-work-copy.copies.*`. Same seam as `RedesignCopy`
-/// (`ios/App/Shell/RedesignCopy.swift:12`): arguments go to the export as words, so a
-/// number stays a number where the export declares one (`LiveDesign.text(_:words:)`).
-///
-/// The export wins only when it carries the key with the arity the lock declares, so a
-/// mismatched pin can never stop the app in `LiveDesign.text`'s precondition.
+/// (`ios/App/Shell/RedesignCopy.swift:12`). Use the throwing AtumCopy lookup so a
+/// missing locale or mismatched parameter kind falls back without a precondition failure.
 @MainActor
 struct CompanyWorkCopyResolver {
     typealias Key = CompanyWorkPendingCopy.Key
@@ -24,9 +22,17 @@ struct CompanyWorkCopyResolver {
     func text(_ key: Key, arguments: [Argument]) -> String {
         let exportKey = key.exportKey
         if design.copy.contains(exportKey),
-           design.copy.parameterKinds(exportKey)?.count == key.arguments.count,
+           design.copy.parameterKinds(exportKey) == key.arguments.map({ $0 == .number ? "number" : "string" }),
            arguments.count == key.arguments.count {
-            return design.text(exportKey, words: arguments.map(\.word))
+            let typed: [AtumCopy.Argument] = arguments.map {
+                switch $0 {
+                case let .number(value): .number(value)
+                case let .text(value): .text(value)
+                }
+            }
+            if let value = try? design.copy.text(exportKey, locale: design.locale, arguments: typed) {
+                return value
+            }
         }
         return CompanyWorkPendingCopy.text(key, locale: design.locale, arguments: arguments)
     }

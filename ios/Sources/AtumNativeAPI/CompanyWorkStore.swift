@@ -74,6 +74,7 @@ public final class CompanyWorkStore: ObservableObject {
 
     // §14 Reply & Request States (memory-only drafts)
     @Published public private(set) var replyDraftsByThread: [String: String] = [:]
+    @Published public private(set) var replyThreadID: String?
     @Published public private(set) var replyState: CompanyWorkReplyState = .idle
     @Published public private(set) var requestOverridesByID: [String: CompanyWorkRequestState] = [:]
 
@@ -199,7 +200,7 @@ public final class CompanyWorkStore: ObservableObject {
         } else {
             replyDraftsByThread[threadID] = text
         }
-        if case .failed = replyState {
+        if replyThreadID == threadID, case .failed = replyState {
             replyState = .idle
         }
     }
@@ -414,6 +415,7 @@ public final class CompanyWorkStore: ObservableObject {
 
         let gen = generation
         let revision = draftRevisions[threadID]
+        replyThreadID = threadID
         replyState = .sending
         defer {
             if gen == generation, replyState == .sending { replyState = .idle }
@@ -479,9 +481,22 @@ public final class CompanyWorkStore: ObservableObject {
     /// Sends a `Deny` for a pending approval request (`Mobile M1 v1`).
     public func denyRequest(threadID: String,
                             requestID: String,
+                            generation expectedGeneration: UInt64,
+                            view expectedView: String,
                             evidenceSha256: String? = nil,
                             roster: CompanyWorkRosterLookup = .unavailable) async {
-        guard !Task.isCancelled, !enforceViewFreshness(), let assertion = writableAssertion,
+        // A refresh or navigation can replace the confirmed detail both before the
+        // button's Task starts and while signing / issuing the ticket.
+        func stillOffered() -> Bool {
+            guard isCurrent(expectedGeneration), activeThreadID == threadID,
+                  threadDetailState != .refreshing, let detail = threadDetail,
+                  detail.row.id == threadID, detail.view == expectedView else { return false }
+            return detail.items.contains { item in
+                guard case let .request(request) = item, request.id == requestID else { return false }
+                return requestState(for: request, roster: roster) == .denyAvailable
+            }
+        }
+        guard stillOffered(), let assertion = writableAssertion,
               denying.insert(requestID).inserted else { return }
         let gen = generation
         defer { if gen == generation { denying.remove(requestID) } }
@@ -496,7 +511,7 @@ public final class CompanyWorkStore: ObservableObject {
                     evidenceSha256: evidenceSha256, cause: .user, actionID: uuidGenerator(),
                     signer: signer, now: clock()
                 )
-                guard isCurrent(gen) else { return }
+                guard stillOffered() else { return }
                 pendingDenials[requestID] = envelope
             }
             let response = try await client.submitDeny(
@@ -864,6 +879,7 @@ public final class CompanyWorkStore: ObservableObject {
         pendingDenials = [:]
         denying = []
         replyDraftsByThread = [:]
+        replyThreadID = nil
         replyState = .idle
     }
 

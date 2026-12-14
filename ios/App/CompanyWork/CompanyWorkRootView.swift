@@ -38,9 +38,8 @@ struct CompanyWorkRootView: View {
     private var kit: AtumKit { design.kit }
 
     var body: some View {
-        content
+        ZStack { content }
             .atumDesign(design)
-            .navigationTitle(Text(verbatim: copy.text(.navTitle)))
             .task(id: companyID) { await start() }
             .onChange(of: store.generation) { _, _ in
                 viewExpired = store.lastWipeReason == .viewExpired
@@ -49,11 +48,17 @@ struct CompanyWorkRootView: View {
                 switch phase {
                 case .background:
                     // RD-7 §10 foreground rule: nothing stays in memory in the background.
-                    store.handleDidEnterBackground()
+                    if store.activeCompanyID == companyID {
+                        store.handleDidEnterBackground()
+                    }
                     reloadOnActive = true
                 case .active where reloadOnActive:
                     reloadOnActive = false
-                    Task { await start() }
+                    let generation = store.generation
+                    Task {
+                        guard store.generation == generation, store.activeCompanyID == companyID else { return }
+                        await start()
+                    }
                 default:
                     break
                 }
@@ -61,16 +66,16 @@ struct CompanyWorkRootView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if store.entryState == .hidden {
+        if store.entryState == .hidden || store.activeCompanyID != companyID {
             // Capability off (or not yet confirmed): render nothing, announce nothing.
-            Color.clear
-                .accessibilityHidden(true)
+            EmptyView()
         } else {
             List {
                 CompanyWorkHeaderSection(copy: copy)
                 entrySections
             }
             .listStyle(.insetGrouped)
+            .navigationTitle(Text(verbatim: copy.text(.navTitle)))
             .refreshable { await reload() }
             .accessibilityIdentifier("company.work.root")
         }
@@ -105,6 +110,9 @@ struct CompanyWorkRootView: View {
             if store.hostCardState == .needsWorkUpdate {
                 noticeSection(.entryUpdateRequiredTitle, .entryUpdateRequiredBody, glyph: .info,
                               tone: .warning, id: "company.work.entry.updateRequired")
+            } else if case .offline = store.hostCardState {
+                noticeSection(.errorNetworkOffline, .entryErrorBody, glyph: .cloudOff,
+                              tone: .warning, retry: true, id: "company.work.entry.offline")
             } else {
                 noticeSection(.entryErrorTitle, .entryErrorBody, glyph: .alertCircle, tone: .danger,
                               retry: true, id: "company.work.entry.error")
@@ -117,7 +125,7 @@ struct CompanyWorkRootView: View {
                 hostCardSection
             }
             if case .onProject = store.projectAccessState {
-                CompanyWorkThreadListSection(design: design, store: store, roster: roster,
+                CompanyWorkThreadListSection(design: design, store: store, companyID: companyID, roster: roster,
                                              viewExpired: viewExpired, reload: reload,
                                              selectGroup: selectGroup)
             }
@@ -232,22 +240,37 @@ struct CompanyWorkRootView: View {
 
     /// First open, a company switch, or a return from the background (which wiped memory).
     private func start() async {
+        guard !Task.isCancelled else { return }
+        store.switchCompany(to: companyID)
+        guard scenePhase != .background else {
+            reloadOnActive = true
+            return
+        }
         autoSelectedGroup = false
+        let generation = store.generation
         await store.loadCapabilities(for: companyID)
-        guard store.entryState != .hidden else { return }
+        guard store.generation == generation, store.entryState != .hidden else { return }
         await reload()
     }
 
     /// Pull to refresh, Try again and Refresh: the summary, then the list when it can load.
     private func reload() async {
+        guard isCurrentCompany else { return }
         viewExpired = false
         await store.loadSummary(for: companyID)
-        guard store.entryState == .hostListed, case .onProject = store.projectAccessState else { return }
+        guard isCurrentCompany, store.entryState == .hostListed, case .onProject = store.projectAccessState else { return }
+        let generation = store.generation
         await store.loadThreads(group: store.selectedGroup)
+        guard isCurrentCompany, store.generation == generation else { return }
         await autoSelectGroupIfNeeded()
     }
 
+    private var isCurrentCompany: Bool {
+        !Task.isCancelled && scenePhase != .background && store.activeCompanyID == companyID && store.entryState != .hidden
+    }
+
     private func selectGroup(_ group: CompanyWorkThreadGroup) async {
+        guard isCurrentCompany else { return }
         autoSelectedGroup = true
         viewExpired = false
         await store.loadThreads(group: group)
@@ -348,6 +371,7 @@ private struct CompanyWorkHostStatusRow: View {
 private struct CompanyWorkThreadListSection: View {
     let design: LiveDesign
     @ObservedObject var store: CompanyWorkStore
+    let companyID: NativeID
     let roster: CompanyWorkRosterLookup
     let viewExpired: Bool
     let reload: () async -> Void
@@ -380,7 +404,7 @@ private struct CompanyWorkThreadListSection: View {
     }
 
     @ViewBuilder private var stateRows: some View {
-        if viewExpired, store.threads.isEmpty {
+        if viewExpired, store.threadListState == .unavailable {
             CompanyWorkExpiredRow(copy: copy, refresh: reload)
         } else {
             switch store.threadListState {
@@ -402,9 +426,9 @@ private struct CompanyWorkThreadListSection: View {
                 }
             case .live, .refreshing:
                 ForEach(store.threads) { row in
+                    let threadID = row.id
                     NavigationLink {
-                        CompanyWorkThreadDetailView(design: design, store: store, threadID: row.id,
-                                                    title: row.title.isEmpty ? row.project : row.title,
+                        CompanyWorkThreadDetailView(design: design, store: store, companyID: companyID, threadID: threadID,
                                                     roster: roster)
                     } label: {
                         CompanyWorkThreadRowView(copy: copy, row: row)
@@ -503,9 +527,9 @@ private struct CompanyWorkThreadListSection: View {
     private var groupLabels: [CompanyWorkThreadGroup: String]? {
         let needsYou = "shared.matrix-settings-revamp-copy.copies.assistantNeedsYou"
         let recent = "src.matrix.thread-copy.copy.recent"
-        guard design.copy.contains(needsYou), design.copy.contains(recent) else { return nil }
-        return [.needsYou: design.text(needsYou), .running: copy.text(.threadStatusRunning),
-                .recent: design.text(recent)]
+        guard let needsYouLabel = try? design.copy.text(needsYou, locale: design.locale),
+              let recentLabel = try? design.copy.text(recent, locale: design.locale) else { return nil }
+        return [.needsYou: needsYouLabel, .running: copy.text(.threadStatusRunning), .recent: recentLabel]
     }
 
     static func count(_ counts: CompanyWorkThreadCounts, _ group: CompanyWorkThreadGroup) -> Int {

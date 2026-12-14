@@ -81,3 +81,25 @@ project registration are `M1c` (after RD-7 lands on `main`).
   `store.entryState != .hidden`; the roster is `.loaded(snapshot.members)` or `.unavailable`.
 - Device pass: AX5 and VoiceOver on the list, request cards and composer; Light/Dark; reduce transparency
   (the composer falls back to the opaque glass colour).
+
+## Single-pass review of `03733db5`
+
+- The hidden root now renders `EmptyView` without a navigation title. The detail title comes only from
+  the current company's loaded detail. A pushed detail also observes backgrounding, clears the store
+  and returns to the root on a scope wipe. This prevents a retained row title or an old thread reload
+  after losing access. A summary transport outage uses the locked offline copy.
+- The UI captures the generation and view at render time. `CompanyWorkStore.denyRequest` now requires
+  both values and checks the pending request and thread before issuing the ticket and again before
+  submission. A gated test replaces the view during issuance and checks that there is no submission.
+- Composer bindings and send callbacks are scoped to their generation and thread. Both the summary
+  and active assertion must permit writes. A late send cannot reload a different visible thread or
+  display its result there. Recoverable failures keep the draft until a wipe.
+- Reused throwing `AtumCopy.text` with typed arguments so a missing localization or mismatched export
+  falls back to the lock. Compared all 148 × 5 values directly to the locked Markdown, including NFC
+  and positional placeholders. No copy changes.
+- Local checks include 67 passing cases under the CompanyWork filter, nine copy-pin tests, focused
+  Swift 6 simulator checks for the app files and store, design lint and public guard. Package dependencies
+  use the package language mode. Forcing the entire native API into Swift 6 separately hits the existing
+  concurrency diagnostic at `MASHTTP.swift:79`. Focused checks use the real PeopleNameWords declaration
+  and a temporary Bundle.module accessor for resource lookup. Project registration and device checks
+  remain with M1c.

@@ -13,9 +13,8 @@ import SwiftUI
 struct CompanyWorkThreadDetailView: View {
     let design: LiveDesign
     @ObservedObject var store: CompanyWorkStore
+    let companyID: NativeID
     let threadID: String
-    /// The row's title, shown while the thread loads or after its contents are cleared.
-    let title: String
     let roster: CompanyWorkRosterLookup
 
     /// A Deny the person has opened but not yet confirmed, bound to the request, the thread,
@@ -32,7 +31,8 @@ struct CompanyWorkThreadDetailView: View {
     @State private var denying: Set<String> = []
     @State private var staleDeny = false
     @State private var viewExpired = false
-    @State private var reloadWhenListed = false
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
 
     private var copy: CompanyWorkCopyResolver { CompanyWorkCopyResolver(design: design) }
@@ -40,7 +40,8 @@ struct CompanyWorkThreadDetailView: View {
 
     /// The rendered detail, only when it is this thread's.
     private var detail: CompanyWorkThreadDetailResponse? {
-        guard store.activeThreadID == threadID, let detail = store.threadDetail, detail.row.id == threadID else {
+        guard store.activeCompanyID == companyID, store.activeThreadID == threadID,
+              let detail = store.threadDetail, detail.row.id == threadID else {
             return nil
         }
         return detail
@@ -48,7 +49,10 @@ struct CompanyWorkThreadDetailView: View {
 
     private var viewerMemberRef: String? { store.activeAssertion?.claims.sub }
 
-    private var canReplyOrDeny: Bool { store.summary?.callerAuthority?.canReplyOrDeny == true }
+    private var canReplyOrDeny: Bool {
+        store.summary?.callerAuthority?.canReplyOrDeny == true &&
+        store.activeAssertion?.claims.authority.canReplyOrDeny == true
+    }
 
     var body: some View {
         ScrollView {
@@ -61,20 +65,23 @@ struct CompanyWorkThreadDetailView: View {
         .refreshable { await load() }
         .safeAreaInset(edge: .bottom) { composer }
         .atumDesign(design)
-        .navigationTitle(Text(verbatim: detail.map { $0.row.title.isEmpty ? $0.row.project : $0.row.title } ?? title))
+        .navigationTitle(Text(verbatim: detail.map { $0.row.title.isEmpty ? $0.row.project : $0.row.title }
+                              ?? (store.entryState == .hidden ? "" : copy.text(.navTitle))))
         .navigationBarTitleDisplayMode(.inline)
         .task(id: threadID) { await load() }
+        .onChange(of: scenePhase) { _, phase in
+            // The pushed destination may be the only visible scene observer.
+            if phase == .background, store.activeCompanyID == companyID, store.entryState != .hidden {
+                store.handleDidEnterBackground()
+            }
+        }
         .onChange(of: store.generation) { _, _ in
             viewExpired = store.lastWipeReason == .viewExpired
-            if store.lastWipeReason == .backgrounded { reloadWhenListed = true }
-            // A Deny asked under an older generation can never be confirmed.
             pendingDeny = nil
-        }
-        .onChange(of: store.entryState) { _, state in
-            // After a background wipe the root reloads the summary; then this thread reloads.
-            guard state == .hostListed, reloadWhenListed else { return }
-            reloadWhenListed = false
-            Task { await load() }
+            denying.removeAll()
+            if store.activeCompanyID != companyID || store.entryState != .hostListed || store.summary == nil {
+                dismiss()
+            }
         }
         .confirmationDialog(copy.text(.requestDenyConfirmTitle),
                             isPresented: Binding(get: { pendingDeny != nil }, set: { if !$0 { pendingDeny = nil } }),
@@ -100,7 +107,9 @@ struct CompanyWorkThreadDetailView: View {
     // MARK: §14 Thread detail states
 
     @ViewBuilder private var stateContent: some View {
-        if viewExpired, detail == nil {
+        if store.entryState == .hidden || store.activeCompanyID != companyID {
+            EmptyView()
+        } else if viewExpired, detail == nil {
             CompanyWorkExpiredRow(copy: copy) { await load() }
         } else {
             switch store.threadDetailState {
@@ -167,6 +176,8 @@ struct CompanyWorkThreadDetailView: View {
     }
 
     @ViewBuilder private func items(_ detail: CompanyWorkThreadDetailResponse) -> some View {
+        let generation = store.generation
+        let view = detail.view
         let queuedIDs = detail.items.compactMap { item -> String? in
             if case let .queuedReply(id, _, .queued, _, _) = item { return id }
             return nil
@@ -192,7 +203,7 @@ struct CompanyWorkThreadDetailView: View {
                 ) {
                     staleDeny = false
                     pendingDeny = DenyConfirmation(threadID: threadID, requestID: request.id,
-                                                   generation: store.generation, view: detail.view)
+                                                   generation: generation, view: view)
                 }
                 .accessibilityIdentifier("company.work.request." + request.id)
             }
@@ -202,24 +213,31 @@ struct CompanyWorkThreadDetailView: View {
     // MARK: Reply composer (§14 Reply)
 
     @ViewBuilder private var composer: some View {
-        if detail != nil, store.threadDetailState != .loading {
-            CompanyWorkComposer(copy: copy, store: store, threadID: threadID, canReply: canReplyOrDeny,
-                                runActive: detail?.activeRunId != nil) {
-                await send()
+        if let detail, store.threadDetailState != .loading {
+            let generation = store.generation
+            CompanyWorkComposer(copy: copy, store: store, threadID: threadID, generation: generation,
+                                canReply: canReplyOrDeny, runActive: detail.activeRunId != nil) {
+                await send(generation: generation)
             }
+            .id(generation)
         }
     }
 
     // MARK: Actions
 
     private func load() async {
+        guard !Task.isCancelled, scenePhase != .background, store.activeCompanyID == companyID,
+              store.entryState == .hostListed else { return }
         viewExpired = false
         staleDeny = false
+        pendingDeny = nil
         await store.loadThreadDetail(threadID: threadID)
     }
 
-    private func send() async {
+    private func send(generation: UInt64) async {
+        guard store.generation == generation, detail != nil, canReplyOrDeny, scenePhase != .background else { return }
         await store.sendReply(threadID: threadID)
+        guard store.generation == generation, store.replyThreadID == threadID, detail != nil else { return }
         switch store.replyState {
         case .started, .queued, .committedUnknown:
             // Show the recorded reply (or settle an unknown outcome) from the host's view.
@@ -234,23 +252,20 @@ struct CompanyWorkThreadDetailView: View {
     /// person is told to refresh.
     private func confirmDeny(_ confirmation: DenyConfirmation) {
         pendingDeny = nil
-        guard confirmation.generation == store.generation,
-              confirmation.threadID == threadID,
-              let detail, detail.view == confirmation.view,
-              let request = detail.items.lazy.compactMap({ item -> CompanyWorkRequestItem? in
-                  if case let .request(request) = item, request.id == confirmation.requestID { return request }
-                  return nil
-              }).first,
-              store.requestState(for: request, viewerMemberRef: viewerMemberRef, roster: roster) == .denyAvailable
-        else {
+        guard scenePhase != .background, canReplyOrDeny, confirmation.generation == store.generation,
+              confirmation.threadID == threadID, detail?.view == confirmation.view else {
             staleDeny = true
             return
         }
         denying.insert(confirmation.requestID)
         Task {
             await store.denyRequest(threadID: confirmation.threadID, requestID: confirmation.requestID,
-                                    roster: roster)
+                                    generation: confirmation.generation, view: confirmation.view, roster: roster)
+            guard store.generation == confirmation.generation else { return }
             denying.remove(confirmation.requestID)
+            if store.requestOverridesByID[confirmation.requestID] == nil {
+                staleDeny = true
+            }
         }
     }
 
@@ -598,6 +613,7 @@ private struct CompanyWorkComposer: View {
     let copy: CompanyWorkCopyResolver
     @ObservedObject var store: CompanyWorkStore
     let threadID: String
+    let generation: UInt64
     let canReply: Bool
     let runActive: Bool
     let send: () async -> Void
@@ -605,8 +621,11 @@ private struct CompanyWorkComposer: View {
     @Environment(\.colorScheme) private var scheme
 
     private var draft: Binding<String> {
-        Binding(get: { store.replyDraftsByThread[threadID] ?? "" },
-                set: { store.updateReplyDraft($0, for: threadID) })
+        Binding(get: { store.generation == generation ? store.replyDraftsByThread[threadID] ?? "" : "" },
+                set: { text in
+                    guard store.generation == generation, store.activeThreadID == threadID else { return }
+                    store.updateReplyDraft(text, for: threadID)
+                })
     }
 
     private var isSending: Bool { store.replyState == .sending }
@@ -674,6 +693,7 @@ private struct CompanyWorkComposer: View {
     private var kit: AtumKit { copy.design.kit }
 
     private var statusText: (id: String, text: String, tone: CompanyWorkTone)? {
+        guard store.replyThreadID == threadID else { return nil }
         switch store.replyState {
         case .idle, .committedUnknown:
             // Unknown outcome: the send path reloads the thread, which shows the reply if it landed.

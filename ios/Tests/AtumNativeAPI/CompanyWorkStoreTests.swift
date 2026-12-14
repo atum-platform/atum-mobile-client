@@ -185,6 +185,9 @@ final class CompanyWorkStoreTests: XCTestCase {
         client.submitReplyHook = { throw CompanyWorkClientError.offline }
         await store.sendReply(threadID: "thr_01")
         XCTAssertEqual(store.replyDraft(for: "thr_01"), "Please check settlement")
+        XCTAssertEqual(store.replyThreadID, "thr_01")
+        store.updateReplyDraft("other thread", for: "thr_02")
+        store.updateReplyDraft("", for: "thr_02")
         XCTAssertEqual(store.replyState, .failed(preservedDraft: "Please check settlement", reason: .offline))
 
         // An ambiguous transport result may already have committed. The retry
@@ -218,6 +221,9 @@ final class CompanyWorkStoreTests: XCTestCase {
         await store.sendReply(threadID: "thr_01")
         XCTAssertEqual(store.replyDraft(for: "thr_01"), "")
         XCTAssertEqual(store.replyState, .queued(position: 1))
+        store.handleDidEnterBackground()
+        XCTAssertNil(store.replyThreadID)
+        XCTAssertEqual(store.replyState, .idle)
     }
 
     private func readyStore(_ client: MockCompanyWorkClient, clock: MutableTestClock? = nil) async throws -> CompanyWorkStore {
@@ -250,13 +256,61 @@ final class CompanyWorkStoreTests: XCTestCase {
             XCTAssertEqual(store.viewLoadedAt, loaded)
             XCTAssertEqual(store.effectiveViewExpiry, expiry)
         }
-        await store.denyRequest(threadID: row.id, requestID: "req_01")
+        await store.denyRequest(threadID: row.id, requestID: "req_01", generation: store.generation, view: "v1")
+        XCTAssertTrue(store.requestOverridesByID.isEmpty, "No Deny after a foreign detail was rejected")
+        client.detailResult = .success(try pendingDetail(view: "v1"))
+        await store.loadThreadDetail(threadID: row.id)
+        await store.denyRequest(threadID: row.id, requestID: "req_01", generation: store.generation, view: "v1")
         XCTAssertEqual(store.requestOverridesByID["req_01"], .recordedDeliveryPending)
         clock.set(try XCTUnwrap(expiry))
-        await store.denyRequest(threadID: row.id, requestID: "req_02")
+        await store.denyRequest(threadID: row.id, requestID: "req_02", generation: store.generation, view: "v1")
         XCTAssertTrue(store.requestOverridesByID.isEmpty)
         XCTAssertNil(store.activeAssertion)
         XCTAssertEqual(client.mintCallCount, 1)
+    }
+
+    private func pendingDetail(view: String) throws -> CompanyWorkThreadDetailResponse {
+        let request = try CompanyWorkRequestItem(
+            id: "req_01", at: "2026-12-14T01:00:00Z", kind: .approval, status: .pending,
+            decision: nil, resolver: nil, delivery: nil,
+            remote: try CompanyWorkRequestRemoteControls(deny: true, reason: .reviewOnHost))
+        return try CompanyWorkThreadDetailResponse(
+            view: view, companyBinding: .init(designation: designationID, homeId: homeID),
+            row: makeRow(id: "thr_01"), activeRunId: nil, items: [.request(request)], older: nil,
+            events: "abcdefgh." + String(repeating: "a", count: 43))
+    }
+
+    func testDenyRequiresCurrentConfirmationBeforeAndAfterTicketIssue() async throws {
+        let client = MockCompanyWorkClient()
+        let store = try await readyStore(client)
+        client.detailResult = .success(try pendingDetail(view: "v1"))
+        await store.loadThreadDetail(threadID: "thr_01")
+        let generation = store.generation
+        await store.denyRequest(threadID: "thr_02", requestID: "req_01", generation: generation, view: "v1")
+        await store.denyRequest(threadID: "thr_01", requestID: "req_02", generation: generation, view: "v1")
+        await store.denyRequest(threadID: "thr_01", requestID: "req_01", generation: generation, view: "v2")
+        XCTAssertEqual(client.denyIssueCount, 0)
+
+        let gate = AsyncGate()
+        client.denyIssueGate = gate
+        let deny = Task {
+            await store.denyRequest(threadID: "thr_01", requestID: "req_01", generation: generation, view: "v1")
+        }
+        await gate.waitUntilEntered()
+        client.detailResult = .success(try pendingDetail(view: "v2"))
+        await store.loadThreadDetail(threadID: "thr_01")
+        await gate.release()
+        await deny.value
+        XCTAssertEqual(client.denySubmitCount, 0)
+        XCTAssertTrue(store.requestOverridesByID.isEmpty)
+
+        store.handleDidEnterBackground()
+        await store.loadSummary(for: companyA)
+        await store.loadThreadDetail(threadID: "thr_01")
+        XCTAssertEqual(store.threadDetail?.view, "v2")
+        await store.denyRequest(threadID: "thr_01", requestID: "req_01", generation: generation, view: "v2")
+        XCTAssertEqual(client.denyIssueCount, 1)
+        XCTAssertEqual(client.denySubmitCount, 0)
     }
 
     func testInvalidSummaryCannotLeaveTheOldGrantUsable() async throws {
@@ -659,6 +713,9 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
     var detailResult: Result<CompanyWorkThreadDetailResponse, Error> = .failure(CompanyWorkClientError.unavailable)
     var mintGate: AsyncGate?
     var threadsGate: AsyncGate?
+    var denyIssueGate: AsyncGate?
+    var denyIssueCount = 0
+    var denySubmitCount = 0
     var submittedReplies: [CompanyWorkSignedTicketEnvelope<CompanyWorkReplyAction>] = []
     var mintLifetimeSeconds: Int64 = 60
     var issueReplyError: CompanyWorkClientError?
@@ -755,6 +812,8 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
                          actionID: NativeID,
                          signer: any CompanyWorkSigner,
                          now: Date) async throws -> CompanyWorkSignedTicketEnvelope<CompanyWorkDenyAction> {
+        denyIssueCount += 1
+        await denyIssueGate?.wait()
         let identity = try await signer.clientIdentity()
         let iat = Int64(floor(now.timeIntervalSince1970))
         let exp = iat + CompanyWorkContract.ticketLifetimeSeconds
@@ -829,6 +888,7 @@ private final class MockCompanyWorkClient: CompanyWorkClientProtocol, @unchecked
                     ticketEnvelope: CompanyWorkSignedTicketEnvelope<CompanyWorkDenyAction>,
                     now: Date) async throws -> CompanyWorkDoorDenyResponse {
         try assertion.requireFresh(at: now)
+        denySubmitCount += 1
         return .recorded(request: ticketEnvelope.action.request, at: "2026-12-14T01:00:04Z", delivery: .pending)
     }
 
