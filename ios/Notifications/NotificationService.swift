@@ -60,8 +60,11 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             }
             let communication = await CommunicationNotification.apply(face, to: rich, log: Self.log)
             if communication != nil { Self.logCommunication(face) }
-            // The intent update returns new content; keep a cold invite quiet.
-            let final = communication.map { Self.keepingInterruption(of: rich, on: $0) } ?? rich
+            // The intent update returns new content; keep a cold invite quiet
+            // and guarantee routing identifiers survive `updating(from:)`.
+            let final = communication.map {
+                Self.preservingRouting(of: rich, on: Self.keepingInterruption(of: rich, on: $0))
+            } ?? rich
             return NotificationSnapshot(CaptureQueuedCategory.applying(captureID, to: final))
         }
     }
@@ -160,6 +163,27 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
               updated.interruptionLevel != .passive || updated.sound != nil,
               let content = updated.mutableCopy() as? UNMutableNotificationContent else { return updated }
         apply(.passive, to: content)
+        return content
+    }
+
+    /// Re-applies `source`'s validated routing identifiers (`room_id`,
+    /// `event_id`, `threadIdentifier`) if the communication-intent update
+    /// dropped or rewrote them.
+    static func preservingRouting(of source: UNNotificationContent,
+                                  on updated: UNNotificationContent) -> UNNotificationContent {
+        let sourceRoomID = source.userInfo["room_id"] as? String
+        let sourceEventID = source.userInfo["event_id"] as? String
+        let sourceThreadID = source.threadIdentifier
+        let needsRoom = sourceRoomID != nil && (updated.userInfo["room_id"] as? String) != sourceRoomID
+        let needsEvent = sourceEventID != nil && (updated.userInfo["event_id"] as? String) != sourceEventID
+        let needsThread = !sourceThreadID.isEmpty && updated.threadIdentifier != sourceThreadID
+        guard needsRoom || needsEvent || needsThread,
+              let content = updated.mutableCopy() as? UNMutableNotificationContent else { return updated }
+        var userInfo = content.userInfo
+        if let sourceRoomID { userInfo["room_id"] = sourceRoomID }
+        if let sourceEventID { userInfo["event_id"] = sourceEventID }
+        content.userInfo = userInfo
+        if !sourceThreadID.isEmpty { content.threadIdentifier = sourceThreadID }
         return content
     }
 

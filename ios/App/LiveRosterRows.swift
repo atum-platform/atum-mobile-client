@@ -562,6 +562,9 @@ final class RoomCreationRetryController {
 @MainActor
 final class RoomCreationSessionState {
     var attemptedInvites = Set<String>()
+    /// Invites already logged as `"left_for_person"` (log deduplication only;
+    /// never blocks auto-accept once a newer `/agents` or `/apps` read arrives).
+    var loggedPersonInvites = Set<String>()
     /// Bounded retry gate for people DMs, keyed by user ID.
     let direct = RoomCreationRetryController()
     /// Bounded retry gate for groups, keyed by group fingerprint.
@@ -595,7 +598,7 @@ final class RoomCreationSessionState {
     private(set) var generation: UInt64 = 0
 
     var isEmpty: Bool {
-        attemptedInvites.isEmpty && direct.gate.entries.isEmpty && group.gate.entries.isEmpty
+        attemptedInvites.isEmpty && loggedPersonInvites.isEmpty && direct.gate.entries.isEmpty && group.gate.entries.isEmpty
             && appBot.gate.entries.isEmpty && createdAppBotChats.isEmpty
             && attemptedAppBotChatTargets.isEmpty && confirmedCreatedAppBotRooms.isEmpty
             && recordedAppBotChatRecords.isEmpty && dispatchedAppBotChatTargets.isEmpty
@@ -659,6 +662,7 @@ final class RoomCreationSessionState {
     func clear() {
         generation &+= 1
         attemptedInvites = []
+        loggedPersonInvites = []
         direct.reset()
         group.reset()
         appBot.reset()

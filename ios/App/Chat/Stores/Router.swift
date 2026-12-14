@@ -776,13 +776,11 @@ final class Router: RouterOpening {
     @discardableResult
     func validatePendingDeepLink(sessionAndRosterAreReady: Bool,
                                  decision: (String) -> PendingRoomDecision) -> Bool {
-        guard sessionAndRosterAreReady, let roomID = pendingDeepLinkRoomID else { return false }
-        let result = decision(roomID)
-        guard result != .pending else { return false }
+        guard let roomID = pendingDeepLinkRoomID else { return false }
+        let result = sessionAndRosterAreReady ? decision(roomID) : .pending
+        guard result != .pending || pendingDeepLinkRosterHoldExpired else { return false }
         let wasCold = pendingDeepLinkIsCold
-        pendingDeepLinkRoomID = nil
-        pendingDeepLinkIsCold = false
-        pendingDeepLinkRosterHoldExpired = false
+        clearPendingDeepLink()
         guard result == .allow else { return false }
         if wasCold, let onValidatedColdRoom { onValidatedColdRoom(roomID) }
         else if let onValidatedRoom { onValidatedRoom(roomID) }
@@ -807,7 +805,16 @@ final class Router: RouterOpening {
     /// against the resumed account. The scope then reopens its last chat
     /// unless a notification already owns the route.
     func applyAccountScope(replacesAccount: Bool) {
-        if replacesAccount { resetAccountScope() } else { claimNavigation(preservingWidget: true) }
+        if replacesAccount {
+            resetAccountScope()
+        } else if pendingDeepLinkRoomID == nil && latestPushIntentRoomID == nil {
+            claimNavigation(preservingWidget: true)
+        } else {
+            // Keep `navigationGeneration` intact so an already-validated cold
+            // notification `requestRoomOpen` is never cancelled by initial
+            // account-scope setup.
+            chatRestoreIntent = nil
+        }
         // RD-5 (Sol R1 P1 #6): the account's saved space may be restored
         // once, and only while nothing has navigated since this point.
         spaceRestoreEpoch &+= 1
