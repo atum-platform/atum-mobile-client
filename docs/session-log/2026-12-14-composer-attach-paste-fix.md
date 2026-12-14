@@ -114,7 +114,7 @@ superview walker.
 | `xcrun swiftc -typecheck -swift-version 6 -target arm64-apple-ios26.0-simulator`, against an emitted `AtumChat` module: the real `ChatMediaPresentation.swift` (`ChatMediaPickers`, `ComposerTextView`, handler), the real `ComposerField` / `ComposerTextEditor` lifted from `Composer.swift`, and call sites that mirror `ChatScreen` / `ChatComposer`, with app-only types stubbed | PASS, no warnings in the changed code |
 | `python3 scripts/design_lint.py` | OK. No new raw values; `Composer.swift` padding stays at 12, under its baseline of 13 |
 | `python3 -m unittest tests/test_ios_project_sources.py tests/test_info_plist_localization.py` | PASS (16 tests) |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | See the lane report |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS (exit 0, no leaks) |
 | `project.pbxproj` | Untouched. No new Swift files |
 | Full app build, AppTests, UI tests | **Not run locally** (MacBook Air policy). The hosted app build and UI shards must cover `ComposerAndMenuUITests`, `TranscriptKeyboardAndFoldUITests`, `TeamSpaceDailyUITests` (`@` pick) and `VoiceNoteUITests` |
 
