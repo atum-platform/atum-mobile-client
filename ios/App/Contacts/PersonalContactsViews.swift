@@ -624,6 +624,24 @@ struct PersonalContactDetailSheet: View {
     private var subject: NativeMatrixUser? { try? NativeMatrixUser(request.subject) }
 
     var body: some View {
+        cardNavigation
+            .onChange(of: store.state) { _, state in
+                if state == .unavailable { finish(.unavailable) }
+            }
+            .onChange(of: actions.accountGeneration) { _, _ in finish(.closed) }
+            // A late assistant answer never lands on another person or a closed card.
+            .onChange(of: request.subject) { _, _ in cancelAssistant() }
+            .onChange(of: offersAssistant) { _, offered in
+                if !offered { cancelAssistant() }
+            }
+            .onDisappear { cancelAssistant() }
+            .task(id: request.subject) { await loadProfile() }
+            .task(id: profile?.avatarURL) { await loadAvatar() }
+            .requestingHandles([request.subject], from: actions.handles)
+            .task(id: reachTaskID) { await prepareAssistantReach() }
+    }
+
+    private var cardNavigation: some View {
         NavigationStack {
             Form {
                 headerSection
@@ -673,35 +691,31 @@ struct PersonalContactDetailSheet: View {
         } message: {
             Text(verbatim: copy(.removeConfirmBody))
         }
-        .onChange(of: store.state) { _, state in
-            if state == .unavailable { finish(.unavailable) }
-        }
-        .onChange(of: actions.accountGeneration) { _, _ in finish(.closed) }
-        // A late assistant answer never lands on another person or a closed card.
-        .onChange(of: request.subject) { _, _ in cancelAssistant() }
-        .onChange(of: offersAssistant) { _, offered in
-            if !offered { cancelAssistant() }
-        }
-        .onDisappear { cancelAssistant() }
-        .task(id: request.subject) {
-            // The card's header always reads the person's own profile.
-            guard actions.isCurrent() else { return }
-            let fresh = await actions.profile(request.subject)
-            guard actions.isCurrent(), let fresh else { return }
-            profile = fresh
-        }
-        .task(id: profile?.avatarURL) {
-            art = nil
-            guard let uri = profile?.avatarURL, let load = actions.loadMatrixThumbnail,
-                  let bytes = await load(uri, AtumAvatar.thumbnailPixelSide(for: avatarSize)),
-                  !Task.isCancelled else { return }
-            art = await AtumAvatarArt.load(data: bytes, pixelSide: AtumAvatar.thumbnailPixelSide(for: avatarSize))
-        }
-        .requestingHandles([request.subject], from: actions.handles)
-        .task(id: "reach|" + request.subject + "|" + (actions.assistantReach?.taskKey ?? "")) {
-            guard let reach = actions.assistantReach, actions.isCurrent() else { return }
-            await PersonalContactAssistantReachSection.prepare(reach)
-        }
+    }
+
+    private var reachTaskID: String {
+        "reach|" + request.subject + "|" + (actions.assistantReach?.taskKey ?? "")
+    }
+
+    private func loadProfile() async {
+        // The card's header always reads the person's own profile.
+        guard actions.isCurrent() else { return }
+        let fresh = await actions.profile(request.subject)
+        guard actions.isCurrent(), let fresh else { return }
+        profile = fresh
+    }
+
+    private func loadAvatar() async {
+        art = nil
+        guard let uri = profile?.avatarURL, let load = actions.loadMatrixThumbnail,
+              let bytes = await load(uri, AtumAvatar.thumbnailPixelSide(for: avatarSize)),
+              !Task.isCancelled else { return }
+        art = await AtumAvatarArt.load(data: bytes, pixelSide: AtumAvatar.thumbnailPixelSide(for: avatarSize))
+    }
+
+    private func prepareAssistantReach() async {
+        guard let reach = actions.assistantReach, actions.isCurrent() else { return }
+        await PersonalContactAssistantReachSection.prepare(reach)
     }
 
     // MARK: Sections
