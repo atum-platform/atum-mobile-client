@@ -70,6 +70,14 @@ public enum VoiceTranscriptContract {
         return shouldSuppress(eventObject: object)
     }
 
+    /// The SDK can expose the decrypted event in either representation.
+    /// A malformed original still suppresses the event and cannot be repaired by an edit.
+    public static func sidecarJSON(original: String?, latest: String?) -> String? {
+        if shouldSuppress(json: original) { return original }
+        if original != latest, shouldSuppress(json: latest) { return latest }
+        return nil
+    }
+
     // MARK: - Strict v1 Parsing
 
     public static func parsePayload(data: Data) -> VoiceTranscriptPayload? {

@@ -146,8 +146,8 @@ final class CaptureController: VoiceCaptureControlling {
     private var pendingSystemStop: StopTrigger?
     private var cutoff: Task<Void, Never>?
     private var backgroundWork: CaptureBackgroundWork?
-    /// A capture whose Live Activity stays open as `.sending` past the 8 s
-    /// window so a late acknowledgement or hold can still settle it.
+    /// A capture whose Live Activity stays open after Stop so a late
+    /// acknowledgement or hold can still settle it.
     private var unsettledActivity: Capture?
 
     init(queue: CaptureQueue, activity: any CaptureActivityDriving,
@@ -366,8 +366,6 @@ final class CaptureController: VoiceCaptureControlling {
             if hasActivity { await activity.update(capture.activity(.saving)) }
         }
         let result = await recorder.stop()
-        await saving.value
-
         var earlyPhase: CaptureActivityState.Phase?
         switch result {
         case let .encoded(metadata):
@@ -402,6 +400,9 @@ final class CaptureController: VoiceCaptureControlling {
             }
         }
 
+        // Commit the recording before waiting on ActivityKit. No delivery
+        // callback may release the controller while the recorder is stopping.
+        await saving.value
         guard case let .saving(current) = state, current.id == capture.id else {
             if liveActivityID == capture.id {
                 liveActivityID = nil
@@ -479,10 +480,7 @@ final class CaptureController: VoiceCaptureControlling {
     }
 
     private func settle(_ captureID: UUID, phase: CaptureActivityState.Phase) async {
-        if case let .saving(capture) = state, capture.id == captureID {
-            await complete(capture, phase: phase)
-            return
-        }
+        // Stop owns .saving and reads the committed manifest before completing.
         // Late: upgrade the visible completion and the still-open activity in place.
         if case let .completed(capture, shown) = state, capture.id == captureID,
            shown == .sending || shown == .savedOnPhone || (shown == .needsAction && phase == .sent) {

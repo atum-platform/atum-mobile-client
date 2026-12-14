@@ -413,8 +413,6 @@ final class CaptureDelivery {
         }
 
         struct Entry: Equatable {
-            let provider: VoiceNoteProvider
-            let verifiedEncrypted: Bool
             let consentRevision: UInt64
             let verifiedAt: Date
         }
@@ -447,8 +445,6 @@ final class CaptureDelivery {
         mutating func store(
             owner: CaptureQueue.Owner,
             target: CaptureDestination,
-            provider: VoiceNoteProvider,
-            verifiedEncrypted: Bool,
             consentRevision: UInt64,
             now: Date
         ) {
@@ -459,8 +455,6 @@ final class CaptureDelivery {
                 assistantUserID: target.assistantUserID
             )
             entries[key] = Entry(
-                provider: provider,
-                verifiedEncrypted: verifiedEncrypted,
                 consentRevision: consentRevision,
                 verifiedAt: now
             )
@@ -658,7 +652,10 @@ final class CaptureDelivery {
                         room: room,
                         verifiedEncrypted: verifiedEncrypted,
                         isCurrent: isCurrent,
-                        readEncryption: { verifiedEncrypted },
+                        readEncryption: {
+                            guard room.activeMembersCount() == 2 else { throw Failure.roomChanged }
+                            return verifiedEncrypted
+                        },
                         willSubmit: willSubmit
                     )
                 },
@@ -802,6 +799,7 @@ final class CaptureDelivery {
                     logDeliveryItem("item_waiting", code: deferral ?? "deferred")
                 }
             } catch Failure.admission {
+                preflightCache.invalidate()
                 try requireCurrent()
                 logDeliveryItem("item_waiting", code: "admission")
             } catch {
@@ -973,6 +971,27 @@ final class CaptureDelivery {
         if let firstFailure { throw firstFailure }
     }
 
+    private func verifyDestination(_ target: CaptureDestination, using ops: AssistantDeliveryOperations,
+                                   revision: UInt64) async throws -> VoiceNoteProvider {
+        async let decision = ops.checkTranscriptionConsent(target)
+        async let room = ops.verifyAssistantRoom(target)
+        let provider: VoiceNoteProvider
+        let consent = try await decision
+        try requireCurrent()
+        guard ops.consentRevision() == revision else { throw Failure.admission }
+        switch consent {
+        case let .allowed(value): provider = value
+        case .required: throw Failure.transcriptionConsentRequired
+        case .unavailable: throw Failure.transcriptionUnavailable
+        }
+        // The encrypted file key lives inside m.audio. A cleartext room would
+        // expose that key to the homeserver even with a v2 attachment.
+        guard try await room else { throw Failure.roomChanged }
+        try requireCurrent()
+        guard ops.consentRevision() == revision else { throw Failure.admission }
+        return provider
+    }
+
     private func deliver(_ item: CaptureQueue.Item, using assistantOps: AssistantDeliveryOperations,
                          syncObservedAt: Date?, ignoreBackoff: Bool = false) async throws {
         let files = try queue.files(id: item.id, owner: item.owner)
@@ -985,6 +1004,7 @@ final class CaptureDelivery {
         let target: CaptureDestination
         switch try await assistantOps.resolveTarget(item) {
         case .pendingHydration:
+            preflightCache.invalidate(roomID: item.targetRoomID)
             return
         case .unavailable:
             throw Failure.roomChanged
@@ -1010,54 +1030,12 @@ final class CaptureDelivery {
             return
         }
 
-        // Collapse serial preflight RTTs: reuse a fresh verified cache entry for
-        // this exact (owner, destination, consentRevision), or fetch transcription
-        // consent and assistant room verification in parallel on cold cache / "Try now".
-        let provider: VoiceNoteProvider
-        let verifiedEncrypted: Bool
-        if !ignoreBackoff,
-           let cached = preflightCache.lookup(
-               owner: owner,
-               target: target,
-               consentRevision: consentRev,
-               now: now()
-           ) {
-            provider = cached.provider
-            verifiedEncrypted = cached.verifiedEncrypted
-        } else {
-            let checkConsent = assistantOps.checkTranscriptionConsent
-            let verifyRoom = assistantOps.verifyAssistantRoom
-            async let consentCheck = checkConsent(target)
-            async let roomCheck = verifyRoom(target)
-            let decision = try await consentCheck
-            let encrypted: Bool
-            switch decision {
-            case let .allowed(value):
-                encrypted = try await roomCheck
-                provider = value
-                verifiedEncrypted = encrypted
-            case .required:
-                preflightCache.invalidate(roomID: target.roomID)
-                _ = try? await roomCheck
-                throw Failure.transcriptionConsentRequired
-            case .unavailable:
-                preflightCache.invalidate(roomID: target.roomID)
-                _ = try? await roomCheck
-                throw Failure.transcriptionUnavailable
-            }
-            try requireCurrent()
-            guard assistantOps.consentRevision() == consentRev else {
-                preflightCache.invalidate()
-                return
-            }
-            preflightCache.store(
-                owner: owner,
-                target: target,
-                provider: provider,
-                verifiedEncrypted: verifiedEncrypted,
-                consentRevision: consentRev,
-                now: now()
-            )
+        // A warm proof may only expedite the opaque ciphertext upload.
+        // The key-bearing message always requires fresh proofs after upload.
+        if progress.mxc == nil, ignoreBackoff || preflightCache.lookup(
+            owner: owner, target: target, consentRevision: consentRev, now: now()
+        ) == nil {
+            _ = try await verifyDestination(target, using: assistantOps, revision: consentRev)
         }
         progress.nextAttemptAt = nil
         progress.roomID = target.roomID
@@ -1078,6 +1056,11 @@ final class CaptureDelivery {
                 return
             }
             try queue.updateDelivery(id: item.id, owner: item.owner) { $0.state = .uploading }
+            defer {
+                if isCurrent(), queue.item(id: item.id, owner: item.owner)?.state == .uploading {
+                    _ = try? queue.updateDelivery(id: item.id, owner: item.owner) { $0.state = .queued }
+                }
+            }
             let attempt = CaptureUploadAttempt(recordingID: item.id, attempt: item.attempts + 1)
             let attemptID = beginLiveUpload(attempt)
             defer { endLiveUpload(attemptID: attemptID) }
@@ -1086,19 +1069,22 @@ final class CaptureDelivery {
             let shouldPrefetchBoundary = progress.send.state == .pending && progress.boundary == nil
             let fetchLatestEvent = assistantOps.latestEvent
             async let boundaryPrefetch: String? = shouldPrefetchBoundary
-                ? (try? await fetchLatestEvent(target.roomID))
+                ? try await fetchLatestEvent(target.roomID)
                 : nil
             let url = try await assistantOps.upload(prepared.ciphertext, target, item.id, attemptID) { [weak self] progress in
                 self?.recordLiveUploadProgress(progress, attempt: attempt, attemptID: attemptID)
             }
-            let prefetchedBoundary = await boundaryPrefetch
             endLiveUpload(attemptID: attemptID)
             try requireCurrent()
             progress.mxc = url
+            // Keep the MXC even when the concurrent history read fails.
+            try CaptureProtectedFiles.write(progress, at: file)
+            let prefetchedBoundary = try await boundaryPrefetch
+            try requireCurrent()
             if let prefetchedBoundary, progress.boundary == nil {
                 progress.boundary = prefetchedBoundary
+                try CaptureProtectedFiles.write(progress, at: file)
             }
-            try CaptureProtectedFiles.write(progress, at: file)
         }
         guard let url = progress.mxc else { throw CaptureQueue.Failure.invalidState }
 
@@ -1110,8 +1096,7 @@ final class CaptureDelivery {
             try CaptureProtectedFiles.write(progress, at: file)
         }
         if progress.send.state == .pending {
-            // Re-verify AI consent & revision fence right before submission so a
-            // withdrawal during upload can never release the send (0 network RTTs).
+            // A grant, membership or selected assistant can change during upload.
             guard assistantOps.consentRevision() == consentRev,
                   await assistantOps.admitsAIConsent(target.roomID) else {
                 preflightCache.invalidate()
@@ -1131,13 +1116,28 @@ final class CaptureDelivery {
                     return
                 }
             }
+            let provider = try await verifyDestination(target, using: assistantOps, revision: consentRev)
+            switch try await assistantOps.resolveTarget(item) {
+            case .pendingHydration: throw Failure.admission
+            case .unavailable: throw Failure.roomChanged
+            case let .resolved(current):
+                guard current.roomID == target.roomID,
+                      current.assistantUserID == target.assistantUserID else { throw Failure.roomChanged }
+            }
+            try requireCurrent()
+            guard assistantOps.consentRevision() == consentRev else { throw Failure.admission }
+            preflightCache.store(owner: owner, target: target, consentRevision: consentRev, now: now())
             let transactionID = CaptureEventSend.transactionID(for: item.id)
             let eventID = try await assistantOps.sendVoiceNote(
-                note, prepared.descriptor, provider, url, target, verifiedEncrypted,
+                note, prepared.descriptor, provider, url, target, true,
                 CaptureEventContent(item: item)
             ) {
                 try self.requireCurrent()
                 guard assistantOps.consentRevision() == consentRev else { throw Failure.admission }
+                guard let current = self.queue.item(id: item.id, owner: item.owner),
+                      Self.isRetryable(current), current.targetRoomID == item.targetRoomID,
+                      current.targetAssistantUserID == item.targetAssistantUserID else { throw Failure.roomChanged }
+                guard try self.readProgress(file) == progress else { throw Failure.admission }
                 try progress.send.submitting(at: self.now(), transactionID: transactionID)
                 try CaptureProtectedFiles.write(progress, at: file)
             }
@@ -1472,7 +1472,11 @@ final class CaptureDelivery {
 
         // Fresh proofs for the destination the owner will see: joined room and both consents.
         let consentRevision = assistantOps.consentRevision()
-        do { _ = try await assistantOps.verifyAssistantRoom(destination) }
+        do {
+            guard try await assistantOps.verifyAssistantRoom(destination) else {
+                return result(.blocked(.assistantUnavailable))
+            }
+        }
         catch { try requireCurrent(); return checking(.roomCheckFailed) }
         try requireCurrent()
         guard await assistantOps.admitsAIConsent(destination.roomID) else {

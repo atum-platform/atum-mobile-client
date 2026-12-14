@@ -510,6 +510,9 @@ final class CaptureControllerTests: XCTestCase {
         let id = try XCTUnwrap(controller.recordingID)
         let stopTask = Task { await controller.stopAndSend(captureID: id, trigger: .actionButton) }
         await stopGate.waitUntilEntered()
+        await controller.intakeAccepted(captureID: id)
+        await controller.deliveryHeld(captureID: id)
+        XCTAssertTrue(fixture.queued.isEmpty)
         XCTAssertEqual(controller.intentPrecheck, .ignore)
         XCTAssertEqual(controller.inFlightCaptureOwner, fixture.owner)
 

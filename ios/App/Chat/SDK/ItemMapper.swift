@@ -95,12 +95,11 @@ final class ItemMapper {
         let content = Self.content(event.content)
         let relations = ChatItem.relations(event.content)
         let hiddenPlaintext = isHiddenPlaintext(event, content: content)
-        let originalJSON = Self.originalOrLatestJson(for: event, isEdited: content.isEdited)
-        let latestJSON = content.isEdited ? event.lazyProvider.latestJson() : originalJSON
-        let voiceTranscriptJSON = originalJSON ?? latestJSON ?? event.lazyProvider.debugInfo().originalJson
-        let hiddenVoiceTranscript = VoiceTranscriptContract.shouldSuppress(json: originalJSON)
-            || VoiceTranscriptContract.shouldSuppress(json: latestJSON)
-            || VoiceTranscriptContract.shouldSuppress(json: voiceTranscriptJSON)
+        let latestJSON = event.lazyProvider.latestJson()
+        let original = event.lazyProvider.debugInfo().originalJson
+        let originalJSON = content.isEdited ? original : latestJSON ?? original
+        let voiceTranscriptJSON = VoiceTranscriptContract.sidecarJSON(original: original, latest: latestJSON)
+        let hiddenVoiceTranscript = voiceTranscriptJSON != nil
         let hiddenWorkProtocol = WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
         let hiddenFirstRunGreeting = event.isOwn
             && ((content.kind == .message && Self.isTextMessage(event.content)
@@ -192,17 +191,17 @@ final class ItemMapper {
             item.subscriptionFallback = ChatSubscriptionFallback.parse(json: originalJSON)
         }
         // The projection folds it away; the chat shows its card above the composer.
-        item.workConsentPrompt = consentMapping.prompt
-        item.macCompanionPrompt = macCompanionMapping.prompt
+        item.workConsentPrompt = hiddenVoiceTranscript ? nil : consentMapping.prompt
+        item.macCompanionPrompt = hiddenVoiceTranscript ? nil : macCompanionMapping.prompt
         // atum.voice-transcript/1: fail-closed suppression for any event carrying
         // `io.atum.voice_transcript`, and strict v1 parsing for timeline attachment.
         if hiddenVoiceTranscript {
             item.isSuppressedVoiceTranscript = true
-            if !hiddenPlaintext {
+            if !hiddenPlaintext, !content.isEdited || voiceTranscriptJSON == original {
                 item.voiceTranscriptNotice = VoiceTranscriptContract.parseEvent(
                     json: voiceTranscriptJSON,
                     fallbackEventID: item.eventID,
-                    fallbackOriginServerTS: Int64(event.timestamp)
+                    fallbackOriginServerTS: Int64(exactly: event.timestamp)
                 )
             }
         }
@@ -221,11 +220,6 @@ final class ItemMapper {
                           isTokenParked: Self.isTokenParked(event.localSendState),
                           isHiddenPlaintext: hiddenPlaintext,
                           sendFailureClass: event.isOwn ? Self.sendFailureClass(event.localSendState) : nil)
-    }
-
-    /// Protocol metadata describes the sent event, even when an edit changes its body.
-    static func originalOrLatestJson(for event: EventTimelineItem, isEdited: Bool) -> String? {
-        isEdited ? event.lazyProvider.debugInfo().originalJson : event.lazyProvider.latestJson()
     }
 
     private func threadSummary(_ native: ThreadSummary?) -> ChatThreadSummary? {

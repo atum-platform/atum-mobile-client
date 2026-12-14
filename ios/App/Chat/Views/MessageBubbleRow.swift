@@ -317,10 +317,19 @@ struct MessageBubbleRow: View {
                 // Desktop `MatrixFileCard`: the time sits at the far end of
                 // the card's second (kind or size) line, as Telegram draws a
                 // file.
-                MediaFileContent(row: row, fill: .clear,
-                                 tileFill: kit.color(.fillQuiet, scheme: scheme),
-                                 shape: AnyShape(shape), roomTitle: roomTitle, roomKind: kind,
-                                 meta: showsMeta ? AnyView(BubbleMeta(row: row)) : nil)
+                VStack(alignment: .leading, spacing: 0) {
+                    MediaFileContent(row: row, fill: .clear,
+                                     tileFill: kit.color(.fillQuiet, scheme: scheme),
+                                     shape: AnyShape(shape), roomTitle: roomTitle, roomKind: kind,
+                                     meta: showsMeta ? AnyView(BubbleMeta(row: row)) : nil)
+                    if let line = VoiceTranscriptPresentation.line(for: row.item) {
+                        VoiceTranscriptSection(row: row, line: line, design: theme.design,
+                                               ink: theme.color("ink", scheme), trailing: false,
+                                               gutter: avatarSlot, flat: flat, hasMeta: false)
+                            .padding(.horizontal, kit.space(.s2))
+                            .frame(maxWidth: VoiceNoteBubble.width)
+                    }
+                }
                 .background(card, in: shape)
                 .atumKitElevation(.one, in: shape)
             } else {

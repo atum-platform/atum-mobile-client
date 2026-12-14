@@ -200,10 +200,16 @@ private struct WirePage: Decodable {
 
             init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
+                hasVoiceTranscript = container.contains(.voiceTranscript)
+                if hasVoiceTranscript {
+                    msgtype = nil
+                    body = nil
+                    relation = nil
+                    return
+                }
                 msgtype = try container.decodeIfPresent(String.self, forKey: .msgtype)
                 body = try container.decodeIfPresent(String.self, forKey: .body)
                 relation = try container.decodeIfPresent(Relation.self, forKey: .relation)
-                hasVoiceTranscript = container.contains(.voiceTranscript)
             }
         }
 

@@ -193,7 +193,7 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
         for item in items {
             if item.isOwn { folded.append(item); continue }
             if item.isFoldedNotice {
-                if let eventID = item.eventID,
+                if let eventID = item.foldedNoticeEventID ?? item.eventID,
                    let host = folded.lastIndex(where: { $0.kind.isEventContent }) {
                     folded[host].foldedNoticeEventID = eventID
                 }

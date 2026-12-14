@@ -11608,6 +11608,9 @@ final class LiveAppModel {
         if captureController?.activeCapture != nil {
             guard captureController?.selectDestination(destination) == true else { return }
         }
+        if selectedCaptureAssistantUserID != destination.assistantUserID {
+            captureSession?.delivery.invalidatePreflightCache()
+        }
         selectedCaptureAssistantUserID = destination.assistantUserID
     }
 
@@ -12227,6 +12230,7 @@ final class LiveAppModel {
 
     private func retireCaptureWork() {
         captureConnectivityMonitor.stop()
+        captureSession?.delivery.invalidatePreflightCache()
         lockedCaptureOwner = nil
         captureWake?.cancel()
         captureWake = nil

@@ -29,9 +29,9 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
     /// Server time of the latest event, used only to bring back a hidden room
     /// when a newer message arrives.
     var latestTimestamp: UInt64?
-    let unreadCount: UInt64
-    let notificationCount: UInt64
-    let highlightCount: UInt64
+    var unreadCount: UInt64
+    var notificationCount: UInt64
+    var highlightCount: UInt64
     let isMarkedUnread: Bool
     let isFavourite: Bool
     let isMuted: Bool
@@ -87,6 +87,13 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
         previewIdentity = result.entry?.identity
         localPreviewFallbackState = result.entry?.isLocalEcho == true ? result.stateWithoutLocalEcho : nil
         latestWasDeliveryNotice = result.latestWasDeliveryNotice
+        if result.suppressedUnread > 0 {
+            unreadCount -= min(unreadCount, result.suppressedUnread)
+            // Ordinary m.notice is non-notifying. Preserve real notifications
+            // while bounding badges by the remaining visible unread events.
+            notificationCount = min(notificationCount, unreadCount)
+            highlightCount = min(highlightCount, unreadCount)
+        }
     }
 
     private mutating func setRosterPreview(_ preview: RowPreview.LatestEvent) {
@@ -3058,7 +3065,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
 
     private func resolvePreview(for id: String) {
         guard let room = rooms[id], let watch = previewWatches[id],
-              case let .joined(_, native)? = fence.values[id] else { return }
+              case let .joined(value, native)? = fence.values[id] else { return }
         guard room.membership() == .joined else {
             removePreview(for: id)
             return
@@ -3067,8 +3074,9 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         if openWindow?.reachesStart == true { watch.reachedStartFromOpen = true }
         var window = watch.window ?? .init()
         window.reachesStart = window.reachesStart || watch.reachedStartFromOpen
-        let result = previews.resolve(roomID: id, joined: true, window: window,
+        var result = previews.resolve(roomID: id, joined: true, window: window,
                                       openWindow: openWindow, native: native)
+        result.suppressedUnread = (watch.window ?? openWindow)?.suppressedUnread(value.unreadCount) ?? 0
         resolutions[id] = result
         backfill.update(roomID: id, needsBackfill: result.needsBackfill && watch.timeline != nil,
                         now: Self.monotonicMilliseconds)
@@ -3286,7 +3294,9 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                        let timeline = try? await room.timelineWithConfiguration(configuration: rosterTimelineConfiguration),
                        let items = await RosterTimelineSnapshot.read(timeline) {
                         let window = rosterPreview(from: items)
-                        row.applyRosterPreview(policy.resolve(roomID: info.id, joined: true, window: window, native: native))
+                        var result = policy.resolve(roomID: info.id, joined: true, window: window, native: native)
+                        result.suppressedUnread = window.suppressedUnread(row.unreadCount)
+                        row.applyRosterPreview(result)
                     }
                     guard room.membership() == .joined, !Task.isCancelled else { return nil }
                     return (index, (row, policy.retainedEntry(for: info.id)))
@@ -3444,14 +3454,11 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         func summary(timestamp: Timestamp, sender: String, own: Bool, profile: ProfileDetails,
                      content: TimelineItemContent, state: RowPreview.SendState, local: Bool)
             -> RosterPreview.NativeSummary {
+            // Any message-like payload can carry a malformed sidecar, even a
+            // sticker or poll. The typed native summary omits extension keys.
             let requiresRawValidation: Bool
-            if case let .msgLike(message) = content, case .message = message.kind {
-                // A standard m.room.message can still carry an Atum-only
-                // learning marker, a subscription fallback notice, or an edit.
-                requiresRawValidation = true
-            } else {
-                requiresRawValidation = false
-            }
+            if case .msgLike = content { requiresRawValidation = true }
+            else { requiresRawValidation = false }
             let preview = RowPreview.LatestEvent(
                 text: text(from: content), content: previewContent(from: content),
                 senderID: sender, senderName: senderName(from: profile, userID: sender),
@@ -3510,8 +3517,10 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             guard content != .none else { return nil }
 
             let edited = ItemMapper.content(event.content).isEdited
-            let debug = edited ? event.lazyProvider.debugInfo() : nil
-            let originalJSON = debug?.originalJson ?? event.lazyProvider.latestJson()
+            let debug = event.lazyProvider.debugInfo()
+            let latestJSON = event.lazyProvider.latestJson()
+            let originalJSON = VoiceTranscriptContract.sidecarJSON(original: debug.originalJson, latest: latestJSON)
+                ?? debug.originalJson ?? latestJSON
             let sendState: RowPreview.SendState = switch event.localSendState {
             case .notSentYet: .sending
             case .sendingFailed: .cannotBeSent
@@ -3525,7 +3534,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                     sendState: sendState, timestamp: UInt64(event.timestamp)),
                 originalJSON: originalJSON,
                 backingEventIDs: RosterPreview.backingEventIDs(originalID: rosterEventID(event),
-                                                               latestEditJSON: debug?.latestEditJson),
+                                                               latestEditJSON: edited ? debug.latestEditJson : nil),
                 isLocalEcho: !event.isRemote
             )
         }

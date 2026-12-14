@@ -491,7 +491,7 @@ final class CaptureHermesDeliveryTests: XCTestCase {
             },
             admitsAIConsent: { _ in true },
             checkTranscriptionConsent: { _ in .allowed(.openai) },
-            verifyAssistantRoom: { $0.roomID == self.primary.roomID ? false : true },
+            verifyAssistantRoom: { _ in true },
             upload: { _, target in
                 let token = target.name.lowercased().replacingOccurrences(of: " ", with: "_")
                 return "mxc://test/\(token)Media"
@@ -514,7 +514,7 @@ final class CaptureHermesDeliveryTests: XCTestCase {
         let primarySent = try XCTUnwrap(byID[primaryID])
         XCTAssertEqual(primarySent.0, primary)
         XCTAssertEqual(primarySent.1, .openai)
-        XCTAssertEqual(primarySent.2, false)
+        XCTAssertTrue(primarySent.2)
         let secondarySent = try XCTUnwrap(byID[secondaryID])
         XCTAssertEqual(secondarySent.0, secondary)
         XCTAssertEqual(secondarySent.1, .openai)
@@ -536,7 +536,7 @@ final class CaptureHermesDeliveryTests: XCTestCase {
         }
     }
 
-    func testReconcilePreventsDuplicateSendAfterCrashMidSendInPlaintextAssistantRoom() async throws {
+    func testReconcileRecognizesLegacyPlaintextHistoryWithoutResending() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let queue = CaptureQueue(root: root)
@@ -574,7 +574,7 @@ final class CaptureHermesDeliveryTests: XCTestCase {
             resolveTarget: { _ in .resolved(self.primary) },
             admitsAIConsent: { _ in true },
             checkTranscriptionConsent: { _ in .allowed(.groq) },
-            verifyAssistantRoom: { _ in false },
+            verifyAssistantRoom: { _ in true },
             upload: { _, _ in
                 uploads += 1
                 return "mxc://test/media1"
@@ -631,7 +631,7 @@ final class CaptureHermesDeliveryTests: XCTestCase {
             resolveTarget: { _ in .resolved(self.secondary) },
             admitsAIConsent: { _ in true },
             checkTranscriptionConsent: { _ in consented ? .allowed(.openai) : .required(.openai) },
-            verifyAssistantRoom: { _ in false },
+            verifyAssistantRoom: { _ in true },
             upload: { _, _ in
                 uploads += 1
                 return "mxc://test/media2"
@@ -681,7 +681,7 @@ final class CaptureHermesDeliveryTests: XCTestCase {
             resolveTarget: { _ in .resolved(self.primary) },
             admitsAIConsent: { _ in aiAllowed },
             checkTranscriptionConsent: { _ in .allowed(.openai) },
-            verifyAssistantRoom: { _ in false },
+            verifyAssistantRoom: { _ in true },
             upload: { _, _ in
                 uploads += 1
                 return "mxc://test/media3"
@@ -725,7 +725,7 @@ final class CaptureHermesDeliveryTests: XCTestCase {
             resolveTarget: { _ in resolution },
             admitsAIConsent: { _ in true },
             checkTranscriptionConsent: { _ in .allowed(.openai) },
-            verifyAssistantRoom: { _ in false },
+            verifyAssistantRoom: { _ in true },
             upload: { _, _ in "mxc://test/media4" },
             latestEvent: { _ in "$anchor" },
             sendVoiceNote: { _, _, _, _, _, _, _, willSubmit in
@@ -2327,6 +2327,9 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
         XCTAssertNoThrow(try CaptureManualPasses.Outcome.completed.check())
     }
 
+}
+
+extension CaptureHermesDeliveryTests {
     // MARK: - V2a Pipeline Speed, Caching, Connectivity Drain & Idempotency
 
     func testVerifiedDestinationAndConsentPreflightCacheCollapsesRepeatedRTTs() async throws {
@@ -2378,11 +2381,11 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
                                        isCurrent: { true }, now: { date })
         try await delivery.deliverToAssistant(syncObservedAt: date)
 
-        // 2 voice notes to the same verified destination: only 1 cold preflight pair (not 4+ serial calls!).
+        // Two clips share one cold preflight. Each gets its own final checks.
         XCTAssertEqual(sends, 2)
         XCTAssertEqual(uploads, 2)
-        XCTAssertEqual(consentChecks, 1, "Second clip must reuse fresh cached consent decision")
-        XCTAssertEqual(roomChecks, 1, "Second clip must reuse fresh cached room verification")
+        XCTAssertEqual(consentChecks, 3, "The key-bearing message must always check consent")
+        XCTAssertEqual(roomChecks, 3, "Only the upload preflight may reuse the room proof")
         XCTAssertEqual(latestLookups, 2, "Each clip fetches its reconcile boundary in parallel with upload")
 
         // After TTL expiry (300 s), the next clip re-verifies preflight cleanly.
@@ -2390,8 +2393,8 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
         _ = try enqueue(thirdID, in: queue, target: primary)
         try await delivery.deliverToAssistant(syncObservedAt: date)
         XCTAssertEqual(sends, 3)
-        XCTAssertEqual(consentChecks, 2, "Expired cache entry must re-verify consent")
-        XCTAssertEqual(roomChecks, 2, "Expired cache entry must re-verify room")
+        XCTAssertEqual(consentChecks, 5, "Expired cache entry must re-verify consent")
+        XCTAssertEqual(roomChecks, 5, "Expired cache entry must re-verify room")
     }
 
     func testPreflightCacheInvalidatesOnConsentRevocationDestinationChangeAndAccountSwitch() async throws {
@@ -2434,22 +2437,22 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
         // 1. Prime cache for primary destination.
         _ = try enqueue(UUID(), in: queue, target: primary)
         try await delivery.deliverToAssistant(syncObservedAt: start)
-        XCTAssertEqual(consentChecks, 1)
-        XCTAssertEqual(roomChecks, 1)
+        XCTAssertEqual(consentChecks, 2)
+        XCTAssertEqual(roomChecks, 2)
 
         // 2. Consent revision bump invalidates cached consent/room immediately.
         revision += 1
         _ = try enqueue(UUID(), in: queue, target: primary)
         try await delivery.deliverToAssistant(syncObservedAt: start)
-        XCTAssertEqual(consentChecks, 2, "Consent revision bump must bypass cache")
-        XCTAssertEqual(roomChecks, 2)
+        XCTAssertEqual(consentChecks, 4, "Consent revision bump must bypass cache")
+        XCTAssertEqual(roomChecks, 4)
 
         // 3. Explicit invalidation (e.g. revocation or settings change) forces fresh check.
         delivery.invalidatePreflightCache()
         _ = try enqueue(UUID(), in: queue, target: primary)
         try await delivery.deliverToAssistant(syncObservedAt: start)
-        XCTAssertEqual(consentChecks, 3)
-        XCTAssertEqual(roomChecks, 3)
+        XCTAssertEqual(consentChecks, 6)
+        XCTAssertEqual(roomChecks, 6)
 
         // 4. Switching destination uses separate cache key -> fresh preflight.
         let multiDelivery = CaptureDelivery(
@@ -2475,8 +2478,8 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
         _ = try enqueue(UUID(), in: queue, target: primary)
         _ = try enqueue(UUID(), in: queue, target: secondary)
         try await multiDelivery.deliverToAssistant(syncObservedAt: start)
-        XCTAssertEqual(consentChecks, 5, "Different destinations must each verify independently")
-        XCTAssertEqual(roomChecks, 5)
+        XCTAssertEqual(consentChecks, 10, "Different destinations must each verify independently")
+        XCTAssertEqual(roomChecks, 10)
 
         // 5. Account switch creates a fresh CaptureDelivery for the new owner (never shares cache).
         let otherOwner = CaptureQueue.Owner(
@@ -2489,19 +2492,95 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
                                             timeZone: .gmt, source: .inApp,
                                             targetAssistantUserID: primary.assistantUserID,
                                             targetRoomID: primary.roomID)
-        try writeCaptureCAF(to: otherCAF, frames: 48_000)
-        let otherMeta = try VoiceNoteAudio.finishStreaming(
-            source: otherCAF,
-            maximumMilliseconds: VoiceCaptureFormat.maximumMilliseconds,
-            output: otherCAF.deletingPathExtension().appendingPathExtension("ogg")
-        )
-        try otherQueue.enqueue(otherID, metadata: otherMeta)
+        try Data([1]).write(to: otherCAF)
+        try CaptureContractFixture.oggHeader.write(to: otherQueue.files(id: otherID, owner: otherOwner).ogg)
+        try otherQueue.markEncoding(otherID)
+        try otherQueue.enqueue(otherID, metadata: XCTUnwrap(VoiceNoteMetadata(duration: 1_500, waveform: [12, 24])))
         let otherDelivery = CaptureDelivery(queue: otherQueue, root: root, owner: otherOwner,
                                             assistantOperations: makeOps(target: primary),
                                             isCurrent: { true }, now: { self.start })
         try await otherDelivery.deliverToAssistant(syncObservedAt: start)
-        XCTAssertEqual(consentChecks, 6, "Account switch must never reuse previous account cache")
-        XCTAssertEqual(roomChecks, 6)
+        XCTAssertEqual(consentChecks, 12, "Account switch must never reuse previous account cache")
+        XCTAssertEqual(roomChecks, 12)
+    }
+
+    func testKeyBearingMessageRequiresFreshRoomConsentAndTargetAfterUpload() async throws {
+        enum Change: CaseIterable { case cleartext, revoked, lostAccess, changedTarget }
+        for change in Change.allCases {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let queue = CaptureQueue(root: root)
+            let id = UUID()
+            let files = try enqueue(id, in: queue, target: primary)
+            var uploaded = false
+            let ops = CaptureDelivery.AssistantDeliveryOperations(
+                resolveTarget: { _ in
+                    .resolved(uploaded && change == .changedTarget ? self.secondary : self.primary)
+                },
+                admitsAIConsent: { _ in true },
+                checkTranscriptionConsent: { _ in
+                    uploaded && change == .revoked ? .required(.openai) : .allowed(.openai)
+                },
+                verifyAssistantRoom: { _ in
+                    if uploaded && change == .lostAccess { throw VoiceNoteMatrixError.unavailable }
+                    return change != .cleartext
+                },
+                upload: { bytes, _ in
+                    XCTAssertNotEqual(bytes, CaptureContractFixture.oggHeader)
+                    uploaded = true
+                    return "mxc://test/opaque"
+                },
+                latestEvent: { _ in "$anchor" },
+                sendVoiceNote: { _, _, _, _, _, _, _, _ in
+                    XCTFail("Must not submit after \(change)")
+                    return "$never"
+                },
+                reconcile: { _, _, _ in .absent }
+            )
+            let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                           isCurrent: { true }, now: { self.start })
+            try await delivery.deliverToAssistant(syncObservedAt: start)
+            let item = try XCTUnwrap(queue.item(id: id, owner: owner))
+            XCTAssertEqual(uploaded, change != .cleartext)
+            XCTAssertNil(item.eventID)
+            XCTAssertEqual(item.state, .queued)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path))
+            if change == .revoked { XCTAssertEqual(item.lastError, "transcriptionConsentRequired") }
+            if change == .changedTarget || change == .cleartext { XCTAssertEqual(item.lastError, "roomChanged") }
+        }
+    }
+
+    func testWarmCacheCannotAuthorizeAnotherClipAfterRemoteRevocation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        var allowed = true
+        var sends = 0
+        let ops = CaptureDelivery.AssistantDeliveryOperations(
+            resolveTarget: { _ in .resolved(self.primary) },
+            admitsAIConsent: { _ in true },
+            consentRevision: { 1 },
+            checkTranscriptionConsent: { _ in allowed ? .allowed(.openai) : .required(.openai) },
+            verifyAssistantRoom: { _ in true },
+            upload: { _, _ in "mxc://test/opaque" },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, _, _, _, submit in
+                try submit()
+                sends += 1
+                return "$ack"
+            },
+            reconcile: { _, _, _ in .absent })
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                       isCurrent: { true }, now: { self.start })
+        _ = try enqueue(UUID(), in: queue, target: primary)
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        XCTAssertEqual(sends, 1)
+        allowed = false
+        let id = UUID()
+        _ = try enqueue(id, in: queue, target: primary)
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        XCTAssertEqual(sends, 1)
+        XCTAssertEqual(queue.item(id: id, owner: owner)?.lastError, "transcriptionConsentRequired")
     }
 
     func testConnectivityRecoveryMonitorDrainsOutboxClearsStuckUploadsAndPreservesHolds() async throws {
@@ -2596,6 +2675,12 @@ final class CaptureOpenRouterUpgradeTests: XCTestCase {
         let files = try enqueue(clipID, in: queue, target: primary)
         let expectedTxnID = CaptureEventSend.transactionID(for: clipID)
         XCTAssertEqual(expectedTxnID, "atum.capture.\(clipID.uuidString.lowercased())")
+        var budget = CaptureEventSend()
+        try budget.submitting(at: start, transactionID: expectedTxnID)
+        try budget.reconcile(.absent)
+        XCTAssertThrowsError(try budget.submitting(at: start, transactionID: CaptureEventSend.transactionID(for: UUID())))
+        try budget.submitting(at: start, transactionID: expectedTxnID)
+        XCTAssertEqual(budget.attempts, 2)
 
         var date = start
         var sendAttempts = 0

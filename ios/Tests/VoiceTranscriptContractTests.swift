@@ -195,6 +195,37 @@ final class VoiceTranscriptContractTests: XCTestCase {
 
     // MARK: - 4. Timeline Projection Attachment, Suppression, Unread & Read Receipt Folding
 
+    func testSidecarSelectionChecksBothSDKRepresentationsAndKeepsMalformedOriginalHidden() throws {
+        let encrypted = #"{"type":"m.room.encrypted","content":{"ciphertext":"opaque"}}"#
+        let clear = String(decoding: try packFile("fixtures/event-ready.accept.json"), as: UTF8.self)
+        let malformed = #"{"content":{"msgtype":"m.text","io.atum.voice_transcript":null}}"#
+        for (original, latest) in [(clear, encrypted), (encrypted, clear)] {
+            let selected = VoiceTranscriptContract.sidecarJSON(original: original, latest: latest)
+            XCTAssertEqual(VoiceTranscriptContract.parseEvent(json: selected)?.targetEventID, "$audio_voice_001")
+        }
+        XCTAssertEqual(VoiceTranscriptContract.sidecarJSON(original: malformed, latest: clear), malformed)
+        XCTAssertEqual(VoiceTranscriptContract.sidecarJSON(original: encrypted, latest: malformed), malformed)
+        XCTAssertNil(VoiceTranscriptContract.sidecarJSON(original: encrypted, latest: nil))
+    }
+
+    func testAdjacentHiddenNoticesCarryLatestReceiptAndPlainAudioGetsLiteralCopy() throws {
+        let audio = ChatItem(id: "$audio_voice_001", kind: .file(name: "clip.ogg"),
+                             eventOrTransactionId: .event("$audio_voice_001"),
+                             media: ChatMedia(sourceHandle: "mxc://test/clip", nativeKind: .audio))
+        var fallback = ChatItem(id: "$fallback", kind: .notice, eventOrTransactionId: .event("$fallback"))
+        fallback.subscriptionFallback = .init(plan: .claude, reason: .offline, servedBy: "model")
+        var transcript = ChatItem(id: "$sidecar", kind: .roomState, eventOrTransactionId: .event("$sidecar"))
+        transcript.isSuppressedVoiceTranscript = true
+        transcript.voiceTranscriptNotice = try XCTUnwrap(VoiceTranscriptContract.parseEvent(
+            data: packFile("fixtures/event-ready.accept.json")))
+        let rows = Projection.rows([audio, fallback, transcript],
+                                   context: RoomContext(kind: .group, ownUserID: "@owner:test", isJoined: true))
+        let item = try XCTUnwrap(rows.first?.item)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(ReadPolicy.latestSettledEventID(in: [item]), "$sidecar")
+        XCTAssertEqual(VoiceTranscriptPresentation.copyText(item), transcript.voiceTranscriptNotice?.state.plainText)
+    }
+
     func testProjectionAttachesWinningTranscriptAndSuppressesAllSidecarsFromTimelineAndUnread() throws {
         let context = RoomContext(kind: .assistant, ownUserID: "@owner:test",
                                   agentUserIDs: ["@assistant:test"], isJoined: true)
@@ -364,6 +395,12 @@ final class VoiceTranscriptContractTests: XCTestCase {
         // Full RosterPreview resolution walkback
         var roster = RosterPreview()
         let window = RosterPreview.Window(candidates: candidates, reachesStart: true)
+        XCTAssertEqual(window.suppressedUnread(0), 0)
+        XCTAssertEqual(window.suppressedUnread(1), 1)
+        XCTAssertEqual(window.suppressedUnread(2), 2)
+        let visible = RowPreview.LatestEvent.Candidate(preview: .init(content: .text("new")),
+                                                       originalJSON: nil, backingEventIDs: ["$visible"])
+        XCTAssertEqual(RosterPreview.Window(candidates: candidates + [visible]).suppressedUnread(1), 0)
         let native = RosterPreview.NativeSummary(
             candidate: .init(preview: futureV2Notice, originalJSON: nil, backingEventIDs: []),
             requiresRawValidation: true

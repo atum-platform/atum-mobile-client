@@ -476,12 +476,6 @@ struct VoiceNoteBubble: View {
     @Environment(\.chatMediaAccess) private var access
     @Environment(\.chatLocalMediaFiles) private var localMediaFiles
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.chatRowInteractions) private var interactions
-    /// Bumped by the transcript's fold toggle: the session's fold book is not observed.
-    @State private var foldTick = 0
-
     var body: some View {
         if let theme {
             let design = theme.design
@@ -497,7 +491,10 @@ struct VoiceNoteBubble: View {
                 // under the row's ID, so the remote copy replacing the local
                 // echo (a new `media`) picks the same player up.
                 .id(media)
-                if let transcript { transcriptSection(transcript, design: design, ink: ink) }
+                if let transcript {
+                    VoiceTranscriptSection(row: row, line: transcript, design: design, ink: ink,
+                                           trailing: trailing, gutter: gutter, flat: flat, hasMeta: meta != nil)
+                }
                 if let meta { meta }
             }
             .foregroundStyle(ink)
@@ -515,15 +512,40 @@ struct VoiceNoteBubble: View {
         }
     }
 
-    // MARK: Transcript (V2b)
+    private static func loader(media: ChatMedia, local: URL?,
+                               access: ChatMediaAccess) -> @MainActor () async throws -> VoiceNotePlayable {
+        {
+            if let local, FileManager.default.fileExists(atPath: local.path) {
+                return try await VoiceNotePlayable.media(LiveMediaFile(scriptedURL: local))
+            }
+            guard let file = await access.file(media) else { throw VoiceNotePlaybackError.unavailable }
+            return try await VoiceNotePlayable.media(file)
+        }
+    }
 
-    /// A quiet hairline, then the transcript in literal plain text (never
-    /// Markdown or HTML, `spec/voice-transcript/v1`) or the muted
-    /// "Transcript unavailable" caption. A transcript longer than
-    /// `VoiceTranscriptPresentation.foldsAfterLines` shows its first
-    /// `collapsedLines` with the chat's Show more / Show less.
-    @ViewBuilder private func transcriptSection(_ line: VoiceTranscriptPresentation.Line,
-                                                design: LiveDesign, ink: Color) -> some View {
+    /// Desktop `w-72`.
+    static let width: CGFloat = 288
+}
+
+/// Plain m.audio keeps its file controls and shares the voice bubble's literal transcript.
+struct VoiceTranscriptSection: View {
+    let row: ChatRow
+    let line: VoiceTranscriptPresentation.Line
+    let design: LiveDesign
+    let ink: Color
+    let trailing: Bool
+    let gutter: CGFloat
+    let flat: Bool
+    let hasMeta: Bool
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.chatRowInteractions) private var interactions
+    /// Bumped by the transcript's fold toggle: the session's fold book is not observed.
+    @State private var foldTick = 0
+
+    var body: some View {
         let kit = design.kit
         VStack(alignment: .leading, spacing: kit.space(.s1)) {
             Rectangle()
@@ -546,7 +568,7 @@ struct VoiceNoteBubble: View {
         }
         .padding(.horizontal, kit.space(.s1))
         .padding(.top, kit.space(.s1))
-        .padding(.bottom, meta == nil ? kit.space(.s1) : 0)
+        .padding(.bottom, hasMeta ? 0 : kit.space(.s1))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -577,25 +599,11 @@ struct VoiceNoteBubble: View {
     /// The transcript's wrap width: the bubble (288 pt at most, narrower in
     /// a small window's group) less its padding and the section's inset.
     private func transcriptWidth(_ design: LiveDesign) -> CGFloat {
-        let bubble = min(Self.width, MessageFoldMeasure.columnWidth(gutter: gutter, flat: flat))
+        let bubble = min(VoiceNoteBubble.width, MessageFoldMeasure.columnWidth(gutter: gutter, flat: flat))
         return max(60, bubble - 2 * design.kit.space(.s2) - 2 * design.kit.space(.s1))
     }
 
     /// The divider's ink: the bubble's own text, faint, so it reads on the
     /// own (ink) fill and on `surface` alike in light and dark.
     private static let hairlineOpacity = 0.18
-
-    private static func loader(media: ChatMedia, local: URL?,
-                               access: ChatMediaAccess) -> @MainActor () async throws -> VoiceNotePlayable {
-        {
-            if let local, FileManager.default.fileExists(atPath: local.path) {
-                return try await VoiceNotePlayable.media(LiveMediaFile(scriptedURL: local))
-            }
-            guard let file = await access.file(media) else { throw VoiceNotePlaybackError.unavailable }
-            return try await VoiceNotePlayable.media(file)
-        }
-    }
-
-    /// Desktop `w-72`.
-    static let width: CGFloat = 288
 }
