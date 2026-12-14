@@ -1,0 +1,7 @@
+{
+  "caseId": "at-bound",
+  "ageSeconds": 900,
+  "maxAgeSeconds": 900,
+  "skewSeconds": 60,
+  "expect": "ok"
+}

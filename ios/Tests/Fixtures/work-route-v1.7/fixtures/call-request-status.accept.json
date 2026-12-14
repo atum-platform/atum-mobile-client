@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": "probe-1",
+  "method": "tools/call",
+  "params": {
+    "name": "request",
+    "arguments": {
+      "requestId": "wdXerh_MNHDw2Y71qqqc08",
+      "action": "status"
+    }
+  }
+}

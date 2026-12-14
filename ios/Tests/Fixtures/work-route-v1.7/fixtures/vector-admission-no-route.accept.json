@@ -1,0 +1,10 @@
+{
+  "caseId": "no-route",
+  "failing": [
+    "path"
+  ],
+  "expect": {
+    "status": 404,
+    "type": "no_route"
+  }
+}

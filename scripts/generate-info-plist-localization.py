@@ -25,6 +25,19 @@ FACE_ID_PENDING = {
     "zh-Hant": "Atum 使用 Face ID，確保只有你能核准助理請求執行的操作。",
 }
 
+# RD-9 Drive scan (copy lock 2026-12-13, Neon): PENDING-COPY. The export key is
+# locked but not pinned yet; until the export carries it, the locked five
+# locales below are projected. They mirror `DriveCreatePendingCopy.cameraUsage`
+# (tests/test_info_plist_localization.py keeps the two byte for byte equal).
+CAMERA_COPY_KEY = "src.matrix.mobile-drive-create.copy.copies.cameraUsage"
+CAMERA_PENDING = {
+    "en": "Atum uses the camera to scan documents and save them to Atum Drive.",
+    "ja": "Atum は、書類をスキャンして Atum Drive に保存するためにカメラを使用します。",
+    "vi": "Atum dùng camera để quét tài liệu và lưu vào Atum Drive.",
+    "zh": "Atum 会使用相机扫描文档并将其保存到 Atum Drive。",
+    "zh-Hant": "Atum 會使用相機掃描文件並將其儲存到 Atum Drive。",
+}
+
 # REQ-APPLE-INTEGRATIONS-01 Wave 3 (S4u): PENDING-COPY. Neon's locked C0
 # section A purpose strings (2026-12-13), mirrored in
 # AppleSourcesPendingCopy.purposeStrings. Each export key wins once the export
@@ -74,6 +87,7 @@ def projected_catalog(source: dict) -> dict:
         "NSMicrophoneUsageDescription": source["strings"][MICROPHONE_COPY_KEY],
     }
     strings["NSFaceIDUsageDescription"] = source["strings"].get(FACE_ID_COPY_KEY) or pending_entry(FACE_ID_PENDING)
+    strings["NSCameraUsageDescription"] = source["strings"].get(CAMERA_COPY_KEY) or pending_entry(CAMERA_PENDING)
     for plist_key, (copy_key, pending) in APPLE_PENDING.items():
         strings[plist_key] = source["strings"].get(copy_key) or pending_entry(pending)
     return {

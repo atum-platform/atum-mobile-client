@@ -1,0 +1,13 @@
+{
+  "caseId": "bad",
+  "consent": "on",
+  "agentNamed": true,
+  "macNamed": true,
+  "snapshotAgeSeconds": 0,
+  "boundSeconds": 300,
+  "headRegressed": false,
+  "localSwitch": true,
+  "scheduled": false,
+  "alsoWhenScheduled": false,
+  "expect": "plan_not_connected"
+}

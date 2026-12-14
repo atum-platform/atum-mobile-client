@@ -1,0 +1,10 @@
+{
+  "caseId": "get",
+  "failing": [
+    "method"
+  ],
+  "expect": {
+    "status": 405,
+    "type": "method_not_allowed"
+  }
+}

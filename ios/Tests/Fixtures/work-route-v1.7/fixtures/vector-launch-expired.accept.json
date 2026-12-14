@@ -1,0 +1,12 @@
+{
+  "caseId": "expired",
+  "rowExists": false,
+  "failing": [
+    "deadline_open",
+    "owner_event_valid"
+  ],
+  "expect": {
+    "class": "refused",
+    "reason": "expired"
+  }
+}

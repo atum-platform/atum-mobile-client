@@ -99,6 +99,7 @@ final class Router: RouterOpening {
         case drive
         case store
         case teamSpace
+        case work
     }
     /// Store destinations live on `storePath`, so a shelf route that resets
     /// the path also leaves them (#101).
@@ -162,10 +163,20 @@ final class Router: RouterOpening {
     /// bottom tab. Defaults to `false` so existing behavior is unchanged until
     /// RD-5 UI is mounted.
     private(set) var spaceSwitchEnabled = false
+    /// RD-7: whether the personal Work destination is gated on for the active
+    /// account. Defaults to `false`; strictly personal-only and mutually
+    /// exclusive with the legacy Team Space tab (A3 / REQ-SPACE-WORK-SPLIT-01).
+    private(set) var workTabEnabled = false
     var homePath = NavigationPath()
     var drivePath = NavigationPath()
     var storePath = NavigationPath()
     var teamSpacePath = NavigationPath()
+    var workPath = NavigationPath()
+
+    /// Whether the personal Work tab may be selected right now.
+    var allowsWorkTabSelection: Bool {
+        workTabEnabled && !showsTeamSpaceTab && spaceScope == .personal
+    }
 
     /// Decision A9: whether the signed-in account has company access, independent
     /// of whether the `.teamSpace` bottom tab is shown.
@@ -585,6 +596,7 @@ final class Router: RouterOpening {
     /// publish a nil room that closes the newly opened conversation.
     func beginRoomSwitch(to tab: Tab) {
         guard tab != .teamSpace || spaceRouting.allowsTeamSpaceTabSelection else { return }
+        guard tab != .work || allowsWorkTabSelection else { return }
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
@@ -653,7 +665,7 @@ final class Router: RouterOpening {
             return homeRoomID.map { .chat(roomID: $0) } ?? .homeRoot
         case .teamSpace:
             return teamSpaceRoomID.map { .chat(roomID: $0) } ?? .other
-        case .drive, .store:
+        case .drive, .store, .work:
             return .other
         }
     }
@@ -668,7 +680,7 @@ final class Router: RouterOpening {
             if spaceSwitchEnabled, spaceScope.isCompany { return activeScopedCompanyRoomID }
             return homeRoomID
         case .teamSpace: return teamSpaceRoomID
-        case .drive, .store: return nil
+        case .drive, .store, .work: return nil
         }
     }
 
@@ -804,6 +816,7 @@ final class Router: RouterOpening {
         drivePath = NavigationPath()
         storePath = NavigationPath()
         teamSpacePath = NavigationPath()
+        workPath = NavigationPath()
         homeRoomID = nil
         teamSpaceRoomID = nil
         retainedCompanyID = nil
@@ -911,6 +924,7 @@ final class Router: RouterOpening {
     /// scroll-to-top affordance.
     func select(tab: Tab) {
         guard tab != .teamSpace || spaceRouting.allowsTeamSpaceTabSelection else { return }
+        guard tab != .work || allowsWorkTabSelection else { return }
         claimNavigation()
         guard selectedTab == tab else {
             selectedTab = tab
@@ -944,6 +958,9 @@ final class Router: RouterOpening {
                 teamSpaceRoomID = nil
                 retainedCompanyID = nil
             }
+        case .work:
+            guard !workPath.isEmpty else { return }
+            workPath = NavigationPath()
         }
     }
 
@@ -958,7 +975,7 @@ final class Router: RouterOpening {
             if spaceSwitchEnabled, spaceScope.isCompany { return activeScopedCompanyRoomID }
             return homeRoomID
         case .teamSpace: return teamSpaceRoomID
-        case .drive, .store: return nil
+        case .drive, .store, .work: return nil
         }
     }
 
@@ -1052,7 +1069,14 @@ final class Router: RouterOpening {
     func setTeamSpaceHidden(_ hidden: Bool) {
         guard hidesTeamSpace != hidden else { return }
         hidesTeamSpace = hidden
-        guard hidden else { return }
+        guard hidden else {
+            if selectedTab == .work && !allowsWorkTabSelection {
+                workPath = NavigationPath()
+                claimNavigation()
+                selectedTab = .home
+            }
+            return
+        }
         clearCompanyNavigationAndReturnToPersonal()
     }
 
@@ -1075,6 +1099,25 @@ final class Router: RouterOpening {
             if spaceScope.isCompany {
                 spaceScope = .personal
             }
+            if selectedTab == .work && !allowsWorkTabSelection {
+                workPath = NavigationPath()
+                claimNavigation()
+                selectedTab = .home
+            }
+        }
+    }
+
+    /// RD-7 / REQ-SPACE-WORK-SPLIT-01: enables or disables the personal Work
+    /// tab. Disabling it clears any pushed Work thread and returns from `.work`
+    /// to Personal Chats.
+    func setWorkTabEnabled(_ enabled: Bool) {
+        guard workTabEnabled != enabled else { return }
+        workTabEnabled = enabled
+        guard !enabled || !allowsWorkTabSelection else { return }
+        workPath = NavigationPath()
+        if selectedTab == .work {
+            claimNavigation()
+            selectedTab = .home
         }
     }
 
@@ -1118,6 +1161,7 @@ final class Router: RouterOpening {
         hasActivePresentation = false
         spaceScope = resolved
         if resolved.isCompany {
+            workPath = NavigationPath()
             selectedTab = .home
         }
     }

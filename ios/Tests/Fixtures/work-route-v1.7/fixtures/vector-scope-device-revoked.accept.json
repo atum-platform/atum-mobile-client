@@ -1,0 +1,7 @@
+{
+  "caseId": "device-revoked",
+  "event": "device_revoked",
+  "madeOn": "platform",
+  "scope": "route",
+  "counter": "routeEpoch"
+}

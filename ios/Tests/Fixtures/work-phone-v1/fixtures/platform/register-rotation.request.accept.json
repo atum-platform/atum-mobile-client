@@ -1,0 +1,16 @@
+{
+  "body": {
+    "phoneId": "44444444-4444-4444-8444-444444444444",
+    "displayName": "Minh iPhone 16 Pro",
+    "identityKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+    "approvalKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+    "epoch": 2,
+    "issuedAt": 1797140060000,
+    "previousApprovalKid": "ccJ0Utfu9Pns1HbAIuMRia_BT7ACC2agc3adILcsWdE"
+  },
+  "sigs": {
+    "identity": "igzQfu488_8EcpGkxL6tVb5QZla3yIjV8b7Yf1ysAokspG9PjgfJofYdHGbnV_4LYCBSZECEdPhiedLOihNMqg",
+    "approval": "BOfT4b2LDpPydw2OVfkOgsABT5U_HwPkkJLFlw0h2W1F1X0RgEUfvRc4_kofr6B4sgZKfKwcgxNFQJhsjbBMdw",
+    "previousApproval": "xSrxo6GXh_16vKDL5YVl-PkTsgovIFFYUTy27d3a4uLXyvbk5zW_3-d-d46EUmRYKtgx48dJ8TPOjv9eeSKOzQ"
+  }
+}

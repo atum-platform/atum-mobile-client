@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "operationKey": "11111111-1111-4111-8111-111111111111",
+  "kind": "upload",
+  "version": 7,
+  "state": "committed",
+  "phase": "committed",
+  "sealed": false,
+  "transfer": null,
+  "receipt": {
+    "id": "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a!22222222-2222-4222-8222-222222222222",
+    "parentIdAtCreation": "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a!aaaaaaaa-0000-4000-8000-00000000000a",
+    "size": 3482113,
+    "checksum": "sha1 2fd4e1c67a2d28fced849ee1bb76e7391b93eb12",
+    "publishedAt": "2026-12-13T18:05:12Z",
+    "etag": "\"must-never-be-in-receipt\""
+  },
+  "current": null,
+  "reason": null,
+  "retryAfterSeconds": null,
+  "resume": null
+}

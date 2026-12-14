@@ -1,0 +1,7 @@
+{
+  "caseId": "work-off",
+  "event": "work_off",
+  "madeOn": "mac",
+  "scope": "route",
+  "counter": "routeEpoch"
+}

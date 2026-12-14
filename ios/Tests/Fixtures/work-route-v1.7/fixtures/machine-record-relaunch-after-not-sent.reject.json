@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "from": "created",
+      "to": "dispatching",
+      "event": "single_winner_claim"
+    },
+    {
+      "from": "dispatching",
+      "to": "not_sent",
+      "event": "probe_no_status_answer"
+    },
+    {
+      "from": "not_sent",
+      "to": "dispatching",
+      "event": "single_winner_claim"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Two threads."
+    }
+  ],
+  "structuredContent": {
+    "gateId": {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "accountId": "67000000-0000-4000-8000-0000000000a1",
+      "routeEpoch": 3
+    },
+    "class": "ok",
+    "threads": [
+      {
+        "threadId": "mcp:launch:98f33080c60eb98f11b20552ecba57d07b0da97bc6a907734222770c6f01ddec",
+        "status": "running",
+        "mine": true,
+        "title": "List the PDFs"
+      },
+      {
+        "threadId": "thread-owner-1",
+        "status": "idle",
+        "mine": false
+      }
+    ]
+  },
+  "isError": false
+}

@@ -1,0 +1,8 @@
+{
+  "caseId": "no-consent",
+  "consented": false,
+  "connected": true,
+  "consentRevision": 4,
+  "appliedRevision": 4,
+  "expect": "hold_consent"
+}

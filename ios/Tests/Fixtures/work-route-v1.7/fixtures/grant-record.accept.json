@@ -1,0 +1,10 @@
+{
+  "grantHash": "50a52e492adaf2fd2279f1a49af809cb6ffe65a83e0acb7745ad25678f30fb90",
+  "accountId": "67000000-0000-4000-8000-0000000000a1",
+  "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+  "agentPrincipal": "67000000-0000-4000-8000-000000000001",
+  "routeEpoch": 3,
+  "agentGeneration": 2,
+  "mintedAt": 1794913600000,
+  "expiresAt": 1797505600000
+}

@@ -1,0 +1,7 @@
+{
+  "caseId": "too-long",
+  "notAfterMinusNowSeconds": 181,
+  "launchDeadlineSeconds": 120,
+  "skewSeconds": 60,
+  "expect": "deadline_too_long"
+}

@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "live",
+      "to": "expired",
+      "event": "ttl_elapsed"
+    }
+  ]
+}

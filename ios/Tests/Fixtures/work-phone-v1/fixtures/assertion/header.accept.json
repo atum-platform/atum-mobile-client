@@ -1,0 +1,5 @@
+{
+  "alg": "EdDSA",
+  "typ": "atum-work-phone+jwt",
+  "kid": "nC1_C2mLE4kKGK03OxTBx0cNdLUJtkctNLhx-IIa7R0"
+}

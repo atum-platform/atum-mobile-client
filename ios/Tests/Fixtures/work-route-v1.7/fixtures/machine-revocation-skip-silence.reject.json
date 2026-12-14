@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "cutoff",
+      "to": "drained",
+      "event": "drain_forwarded_calls"
+    }
+  ]
+}

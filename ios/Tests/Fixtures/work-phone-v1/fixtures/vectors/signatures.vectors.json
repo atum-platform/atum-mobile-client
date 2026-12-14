@@ -1,0 +1,367 @@
+{
+  "profile": "atum.work-phone.signatures/1",
+  "testOnly": true,
+  "userPresencePolicy": {
+    "allowOnceKey": "approval",
+    "denyKey": "identity",
+    "requiresUserPresence": true,
+    "acceptsBiometricsOrPasscode": true,
+    "faceIdOnly": false
+  },
+  "publicKeys": {
+    "phoneIdentity": {
+      "spkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+      "kid": "scLgfb2QRcs5x75BckAor8ZFx5T4nq7gpmuY5zF3Btc"
+    },
+    "phoneApproval": {
+      "spkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+      "kid": "ulJn8g_puOKXQhxeTwbhGKExvEDeTjpaZJOcduo6On8"
+    },
+    "phonePrevApproval": {
+      "spkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEjRAtQjXjV8Y99_fShAOigWwciLf87aeIHqXNC1DY-Rs2rD-xj3z6yigAhep2gVT-n3vLQmnpTLt_XNmhRS8oEg",
+      "kid": "ccJ0Utfu9Pns1HbAIuMRia_BT7ACC2agc3adILcsWdE"
+    },
+    "macIdentity": {
+      "spkiB64u": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmDzlXuK-SLcU7ObTYaZJT5gGwYXwmGPwQsHZYp3sL14j-lhIia_BwYynY0e_5GS_I8joWZK2_51YpM1t4Zhllg",
+      "kid": "WolJFaiaotBh6t31dP7ZzOdD08H7ZfMHAbztRvOaAIc"
+    },
+    "envEd25519": {
+      "spkiB64u": "MCowBQYDK2VwAyEAXxX475IFLp4urzUhoqxoPhIdJ5pqAdwxupcABZfPCfE",
+      "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXxX475IFLp4urzUhoqxoPhIdJ5pqAdwxupcABZfPCfE=\n-----END PUBLIC KEY-----",
+      "kid": "PeBGmD1aP_QTAfDAPOEObvdoGQxOh9DgwltX7epmuR4"
+    },
+    "assertionEd25519": {
+      "spkiB64u": "MCowBQYDK2VwAyEAmwisxEwg7X00bnBlMXE_DiuZe-IWIzPOphFLQ8jX0Cw",
+      "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAmwisxEwg7X00bnBlMXE/DiuZe+IWIzPOphFLQ8jX0Cw=\n-----END PUBLIC KEY-----",
+      "jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "mwisxEwg7X00bnBlMXE_DiuZe-IWIzPOphFLQ8jX0Cw",
+        "kid": "nC1_C2mLE4kKGK03OxTBx0cNdLUJtkctNLhx-IIa7R0",
+        "alg": "EdDSA",
+        "use": "sig"
+      },
+      "kid": "nC1_C2mLE4kKGK03OxTBx0cNdLUJtkctNLhx-IIa7R0"
+    }
+  },
+  "cases": [
+    {
+      "id": "register-identity",
+      "domain": "RegisterPhone",
+      "keyName": "phoneIdentity",
+      "payload": {
+        "phoneId": "44444444-4444-4444-8444-444444444444",
+        "displayName": "Minh iPhone 16 Pro",
+        "identityKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+        "approvalKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+        "epoch": 1,
+        "issuedAt": 1797140000000
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000RegisterPhone\u0000{\"approvalKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA\",\"displayName\":\"Minh iPhone 16 Pro\",\"epoch\":1,\"identityKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA\",\"issuedAt\":1797140000000,\"phoneId\":\"44444444-4444-4444-8444-444444444444\"}",
+      "signedBytesSha256": "1c5bb51a929df6058ea6e2b254d38353fef7ee372b4fe99e20e18fb6a33896d5",
+      "sig": "ObkHwh-sqO0lFTZWgngW3fRXKu5BHSfua644QJPjMuCCxQLG0JjTr-QPXE41bXD_avTVpvAL-MiGSAA28d4psQ",
+      "tamperedSig": "OLkHwh-sqO0lFTZWgngW3fRXKu5BHSfua644QJPjMuCCxQLG0JjTr-QPXE41bXD_avTVpvAL-MiGSAA28d4psQ",
+      "expectValid": true
+    },
+    {
+      "id": "register-approval",
+      "domain": "RegisterPhone",
+      "keyName": "phoneApproval",
+      "payload": {
+        "phoneId": "44444444-4444-4444-8444-444444444444",
+        "displayName": "Minh iPhone 16 Pro",
+        "identityKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+        "approvalKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+        "epoch": 1,
+        "issuedAt": 1797140000000
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000RegisterPhone\u0000{\"approvalKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA\",\"displayName\":\"Minh iPhone 16 Pro\",\"epoch\":1,\"identityKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA\",\"issuedAt\":1797140000000,\"phoneId\":\"44444444-4444-4444-8444-444444444444\"}",
+      "signedBytesSha256": "1c5bb51a929df6058ea6e2b254d38353fef7ee372b4fe99e20e18fb6a33896d5",
+      "sig": "YJvJZuMgLtFkOIGg1OoyCTBlEhlb7HOU5n5RTaPzszlifFK5y9ws6AHv8UMfBray_8nkz1BI3DDVxO0N6n7-9w",
+      "tamperedSig": "YZvJZuMgLtFkOIGg1OoyCTBlEhlb7HOU5n5RTaPzszlifFK5y9ws6AHv8UMfBray_8nkz1BI3DDVxO0N6n7-9w",
+      "expectValid": true
+    },
+    {
+      "id": "register-rotation-prev",
+      "domain": "RegisterPhone",
+      "keyName": "phonePrevApproval",
+      "payload": {
+        "phoneId": "44444444-4444-4444-8444-444444444444",
+        "displayName": "Minh iPhone 16 Pro",
+        "identityKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+        "approvalKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+        "epoch": 2,
+        "issuedAt": 1797140060000,
+        "previousApprovalKid": "ccJ0Utfu9Pns1HbAIuMRia_BT7ACC2agc3adILcsWdE"
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000RegisterPhone\u0000{\"approvalKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA\",\"displayName\":\"Minh iPhone 16 Pro\",\"epoch\":2,\"identityKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA\",\"issuedAt\":1797140060000,\"phoneId\":\"44444444-4444-4444-8444-444444444444\",\"previousApprovalKid\":\"ccJ0Utfu9Pns1HbAIuMRia_BT7ACC2agc3adILcsWdE\"}",
+      "signedBytesSha256": "27a7e8b625f427376e8ce3923a4be0b0bc8816d89f001676e74e0f574171865d",
+      "sig": "xSrxo6GXh_16vKDL5YVl-PkTsgovIFFYUTy27d3a4uLXyvbk5zW_3-d-d46EUmRYKtgx48dJ8TPOjv9eeSKOzQ",
+      "tamperedSig": "xCrxo6GXh_16vKDL5YVl-PkTsgovIFFYUTy27d3a4uLXyvbk5zW_3-d-d46EUmRYKtgx48dJ8TPOjv9eeSKOzQ",
+      "expectValid": true
+    },
+    {
+      "id": "mint-request",
+      "domain": "MintRequest",
+      "keyName": "phoneIdentity",
+      "payload": {
+        "deviceServiceId": "11111111-1111-4111-8111-111111111111",
+        "iat": 1797140000,
+        "nonce": "bm9uY2VfcmQ3X3Rlc3RfMDAx",
+        "phoneId": "44444444-4444-4444-8444-444444444444",
+        "purpose": "read"
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000MintRequest\u0000{\"deviceServiceId\":\"11111111-1111-4111-8111-111111111111\",\"iat\":1797140000,\"nonce\":\"bm9uY2VfcmQ3X3Rlc3RfMDAx\",\"phoneId\":\"44444444-4444-4444-8444-444444444444\",\"purpose\":\"read\"}",
+      "signedBytesSha256": "251e0c2e60e1fefabb093d62d01b88840ab00d982f9dda835f340625047ffdd6",
+      "sig": "NPNbW51jdrb3JiLN3iMpT3ed_J28vCLPx0na1gL_57A2aHOlQdd8lCVY_OX7HsLnwGyK_Stdy6DdJ_1qZ7SRQQ",
+      "tamperedSig": "NfNbW51jdrb3JiLN3iMpT3ed_J28vCLPx0na1gL_57A2aHOlQdd8lCVY_OX7HsLnwGyK_Stdy6DdJ_1qZ7SRQQ",
+      "expectValid": true
+    },
+    {
+      "id": "host-statement",
+      "domain": "HostStatement",
+      "keyName": "macIdentity",
+      "payload": {
+        "deviceServiceId": "11111111-1111-4111-8111-111111111111",
+        "enrollmentEpoch": 3,
+        "routeEpoch": 7,
+        "owner": "22222222-2222-4222-8222-222222222222",
+        "environmentId": "33333333-3333-4333-8333-333333333333",
+        "environmentKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXxX475IFLp4urzUhoqxoPhIdJ5pqAdwxupcABZfPCfE=\n-----END PUBLIC KEY-----",
+        "endpoint": "https://mac-a.work-tunnel.atum.test",
+        "doorContract": "atum.work-phone/1",
+        "managed": false,
+        "grants": [
+          {
+            "phoneId": "44444444-4444-4444-8444-444444444444",
+            "phoneEpoch": 1,
+            "purpose": "read",
+            "generation": 4
+          },
+          {
+            "phoneId": "44444444-4444-4444-8444-444444444444",
+            "phoneEpoch": 1,
+            "purpose": "reply",
+            "generation": 4
+          },
+          {
+            "phoneId": "44444444-4444-4444-8444-444444444444",
+            "phoneEpoch": 1,
+            "purpose": "decide",
+            "generation": 4
+          }
+        ],
+        "classGen": 12,
+        "issuedAt": 1797140000000,
+        "expiresAt": 1797140900000
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000HostStatement\u0000{\"classGen\":12,\"deviceServiceId\":\"11111111-1111-4111-8111-111111111111\",\"doorContract\":\"atum.work-phone/1\",\"endpoint\":\"https://mac-a.work-tunnel.atum.test\",\"enrollmentEpoch\":3,\"environmentId\":\"33333333-3333-4333-8333-333333333333\",\"environmentKeyPem\":\"-----BEGIN PUBLIC KEY-----\\nMCowBQYDK2VwAyEAXxX475IFLp4urzUhoqxoPhIdJ5pqAdwxupcABZfPCfE=\\n-----END PUBLIC KEY-----\",\"expiresAt\":1797140900000,\"grants\":[{\"generation\":4,\"phoneEpoch\":1,\"phoneId\":\"44444444-4444-4444-8444-444444444444\",\"purpose\":\"read\"},{\"generation\":4,\"phoneEpoch\":1,\"phoneId\":\"44444444-4444-4444-8444-444444444444\",\"purpose\":\"reply\"},{\"generation\":4,\"phoneEpoch\":1,\"phoneId\":\"44444444-4444-4444-8444-444444444444\",\"purpose\":\"decide\"}],\"issuedAt\":1797140000000,\"managed\":false,\"owner\":\"22222222-2222-4222-8222-222222222222\",\"routeEpoch\":7}",
+      "signedBytesSha256": "28c162c7a80fef23593cf2a2498c16908049ce97b53f387916ba242d44f1e1f0",
+      "sig": "NPbz5vrNf4DP6Ot0yZ5iqZs3ENKb4pRi1iifVdwsgXpp6P7KSpzCo8d4MoD7ciygf2JnBmgWRHy36EosgM2RRg",
+      "tamperedSig": "Nfbz5vrNf4DP6Ot0yZ5iqZs3ENKb4pRi1iifVdwsgXpp6P7KSpzCo8d4MoD7ciygf2JnBmgWRHy36EosgM2RRg",
+      "expectValid": true,
+      "environmentSig": "-ldESOZvVOjYW2xJRjqwjZOrWeGCyIErQzKPpMqkxOozWq_ZCW-ZNUm_BQhnucvyuPWSpCXlSKs43kfNNY0DDw",
+      "tamperedEnvironmentSig": "-1dESOZvVOjYW2xJRjqwjZOrWeGCyIErQzKPpMqkxOozWq_ZCW-ZNUm_BQhnucvyuPWSpCXlSKs43kfNNY0DDw",
+      "environmentKeyName": "envEd25519"
+    },
+    {
+      "id": "project-attestation",
+      "domain": "ProjectAttestation",
+      "keyName": "macIdentity",
+      "payload": {
+        "deviceServiceId": "11111111-1111-4111-8111-111111111111",
+        "enrollmentEpoch": 3,
+        "owner": "22222222-2222-4222-8222-222222222222",
+        "environmentId": "33333333-3333-4333-8333-333333333333",
+        "projectId": "proj_personal_01",
+        "workspaceDigest": "7d8d80562be70a33f0b1bf96974b909ac0bd691824d71043938699ebc6d16704",
+        "managed": false,
+        "attestation": "owner_personal",
+        "attestedAt": 1797140000000
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000ProjectAttestation\u0000{\"attestation\":\"owner_personal\",\"attestedAt\":1797140000000,\"deviceServiceId\":\"11111111-1111-4111-8111-111111111111\",\"enrollmentEpoch\":3,\"environmentId\":\"33333333-3333-4333-8333-333333333333\",\"managed\":false,\"owner\":\"22222222-2222-4222-8222-222222222222\",\"projectId\":\"proj_personal_01\",\"workspaceDigest\":\"7d8d80562be70a33f0b1bf96974b909ac0bd691824d71043938699ebc6d16704\"}",
+      "signedBytesSha256": "d67a3e63c7e748c5ef3fbaf20478262a574ae736d23bfbdc59603ad3f8cfbd7d",
+      "sig": "yMYBdpgjxEnBzhzPAcPKHmBUg-jSLoQtQJf3Cj2qAu-gEgE3m_Sf3701eko_EJh6zTqxtOj_SNywLjQhe7_NIg",
+      "tamperedSig": "ycYBdpgjxEnBzhzPAcPKHmBUg-jSLoQtQJf3Cj2qAu-gEgE3m_Sf3701eko_EJh6zTqxtOj_SNywLjQhe7_NIg",
+      "expectValid": true
+    },
+    {
+      "id": "reply",
+      "domain": "Reply",
+      "keyName": "phoneIdentity",
+      "payload": {
+        "owner": "22222222-2222-4222-8222-222222222222",
+        "mac": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "epoch": 3,
+          "route": 7
+        },
+        "env": "33333333-3333-4333-8333-333333333333",
+        "phone": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "epoch": 1
+        },
+        "thread": "thr_personal_01",
+        "messageId": "55555555-5555-4555-8555-555555555555",
+        "textSha256": "451facc79d684fb30f8ebda926fef32f090b1ff5afea016d7af36fbc572a3461",
+        "iat": 1797140010
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000Reply\u0000{\"env\":\"33333333-3333-4333-8333-333333333333\",\"iat\":1797140010,\"mac\":{\"epoch\":3,\"id\":\"11111111-1111-4111-8111-111111111111\",\"route\":7},\"messageId\":\"55555555-5555-4555-8555-555555555555\",\"owner\":\"22222222-2222-4222-8222-222222222222\",\"phone\":{\"epoch\":1,\"id\":\"44444444-4444-4444-8444-444444444444\"},\"textSha256\":\"451facc79d684fb30f8ebda926fef32f090b1ff5afea016d7af36fbc572a3461\",\"thread\":\"thr_personal_01\"}",
+      "signedBytesSha256": "99ef5767d9c2eccd83e683f5c000b780916d6977173dc6a0ee0c59b0c33f4672",
+      "sig": "K5WLFWG9_v-S9Sbn9Jy_xPx4Oq9FNGlL69Y4Yfw6UVXKeMMsNoHQFrbZgHxIc2m9kQDH-LMf38AY2_dzlIwJ8A",
+      "tamperedSig": "KpWLFWG9_v-S9Sbn9Jy_xPx4Oq9FNGlL69Y4Yfw6UVXKeMMsNoHQFrbZgHxIc2m9kQDH-LMf38AY2_dzlIwJ8A",
+      "expectValid": true
+    },
+    {
+      "id": "answer",
+      "domain": "Answer",
+      "keyName": "phoneIdentity",
+      "payload": {
+        "owner": "22222222-2222-4222-8222-222222222222",
+        "mac": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "epoch": 3,
+          "route": 7
+        },
+        "env": "33333333-3333-4333-8333-333333333333",
+        "phone": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "epoch": 1
+        },
+        "thread": "thr_personal_01",
+        "request": "req_q_01",
+        "answersSha256": "4b0f3455f2cb30553ceed31ea55229fd6a400abb2db7c29e3ae95fa29058a2e3",
+        "iat": 1797140020
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000Answer\u0000{\"answersSha256\":\"4b0f3455f2cb30553ceed31ea55229fd6a400abb2db7c29e3ae95fa29058a2e3\",\"env\":\"33333333-3333-4333-8333-333333333333\",\"iat\":1797140020,\"mac\":{\"epoch\":3,\"id\":\"11111111-1111-4111-8111-111111111111\",\"route\":7},\"owner\":\"22222222-2222-4222-8222-222222222222\",\"phone\":{\"epoch\":1,\"id\":\"44444444-4444-4444-8444-444444444444\"},\"request\":\"req_q_01\",\"thread\":\"thr_personal_01\"}",
+      "signedBytesSha256": "f1e3e75b72d99ed646465fae59e5f83bc5c1c6069af9f4a55cd0bf9bff19ef1b",
+      "sig": "WdXnUreFmK8YGtccPA1W_0ZyL67c7wMM4fLDHCC-UxUDGdThSm9BkCESPmidrqTqu0I14tQ-jOH6HhbBu3pt7w",
+      "tamperedSig": "WNXnUreFmK8YGtccPA1W_0ZyL67c7wMM4fLDHCC-UxUDGdThSm9BkCESPmidrqTqu0I14tQ-jOH6HhbBu3pt7w",
+      "expectValid": true
+    },
+    {
+      "id": "decision-allow-approval-key",
+      "domain": "Decision",
+      "keyName": "phoneApproval",
+      "payload": {
+        "owner": "22222222-2222-4222-8222-222222222222",
+        "mac": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "epoch": 3,
+          "route": 7
+        },
+        "env": "33333333-3333-4333-8333-333333333333",
+        "phone": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "epoch": 1
+        },
+        "thread": "thr_personal_01",
+        "request": "req_cmd_01",
+        "challenge": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY",
+        "evidenceSha256": "83d032f04711c67a7d22cfb9dc3b5303dc4c7d2304e8dd0bf0cf238ccb93257b",
+        "decision": "allow_once",
+        "cause": "user",
+        "iat": 1797140030,
+        "exp": 1797140150
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000Decision\u0000{\"cause\":\"user\",\"challenge\":\"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY\",\"decision\":\"allow_once\",\"env\":\"33333333-3333-4333-8333-333333333333\",\"evidenceSha256\":\"83d032f04711c67a7d22cfb9dc3b5303dc4c7d2304e8dd0bf0cf238ccb93257b\",\"exp\":1797140150,\"iat\":1797140030,\"mac\":{\"epoch\":3,\"id\":\"11111111-1111-4111-8111-111111111111\",\"route\":7},\"owner\":\"22222222-2222-4222-8222-222222222222\",\"phone\":{\"epoch\":1,\"id\":\"44444444-4444-4444-8444-444444444444\"},\"request\":\"req_cmd_01\",\"thread\":\"thr_personal_01\"}",
+      "signedBytesSha256": "4739a410a29b3f0e7a3c55c18fcb071f424d4f51c1b41072ffc737e6fabe6fef",
+      "sig": "ZtkAUsUW58NRUyETaautwjVww4_XguynsYzL-oBsX9kBfUMP20zFps2AeZwtXNMTGwT1rxxgu3Y_euHHETBEPg",
+      "tamperedSig": "Z9kAUsUW58NRUyETaautwjVww4_XguynsYzL-oBsX9kBfUMP20zFps2AeZwtXNMTGwT1rxxgu3Y_euHHETBEPg",
+      "expectValid": true
+    },
+    {
+      "id": "decision-deny-evidence-identity-key",
+      "domain": "Decision",
+      "keyName": "phoneIdentity",
+      "payload": {
+        "owner": "22222222-2222-4222-8222-222222222222",
+        "mac": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "epoch": 3,
+          "route": 7
+        },
+        "env": "33333333-3333-4333-8333-333333333333",
+        "phone": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "epoch": 1
+        },
+        "thread": "thr_personal_01",
+        "request": "req_cmd_01",
+        "challenge": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY",
+        "evidenceSha256": "83d032f04711c67a7d22cfb9dc3b5303dc4c7d2304e8dd0bf0cf238ccb93257b",
+        "decision": "deny",
+        "cause": "user",
+        "iat": 1797140030,
+        "exp": 1797140150
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000Decision\u0000{\"cause\":\"user\",\"challenge\":\"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY\",\"decision\":\"deny\",\"env\":\"33333333-3333-4333-8333-333333333333\",\"evidenceSha256\":\"83d032f04711c67a7d22cfb9dc3b5303dc4c7d2304e8dd0bf0cf238ccb93257b\",\"exp\":1797140150,\"iat\":1797140030,\"mac\":{\"epoch\":3,\"id\":\"11111111-1111-4111-8111-111111111111\",\"route\":7},\"owner\":\"22222222-2222-4222-8222-222222222222\",\"phone\":{\"epoch\":1,\"id\":\"44444444-4444-4444-8444-444444444444\"},\"request\":\"req_cmd_01\",\"thread\":\"thr_personal_01\"}",
+      "signedBytesSha256": "4c83b080a852220176b50db44f1eb456c6755aeb5bb489cd30e93d4c1886077c",
+      "sig": "mKc2jc6vufCeAbBzVo-ll9X10YzTHu1AxvMdWqp4aWQAmo_Upjw9PVXid8hM9ti4xKEl_vtXOLLNj3FMuuR62Q",
+      "tamperedSig": "mac2jc6vufCeAbBzVo-ll9X10YzTHu1AxvMdWqp4aWQAmo_Upjw9PVXid8hM9ti4xKEl_vtXOLLNj3FMuuR62Q",
+      "expectValid": true
+    },
+    {
+      "id": "decision-deny-null-identity-key",
+      "domain": "Decision",
+      "keyName": "phoneIdentity",
+      "payload": {
+        "owner": "22222222-2222-4222-8222-222222222222",
+        "mac": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "epoch": 3,
+          "route": 7
+        },
+        "env": "33333333-3333-4333-8333-333333333333",
+        "phone": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "epoch": 1
+        },
+        "thread": "thr_personal_01",
+        "request": "req_file_02",
+        "challenge": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY",
+        "evidenceSha256": null,
+        "decision": "deny",
+        "cause": "user",
+        "iat": 1797140030,
+        "exp": 1797140150
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000Decision\u0000{\"cause\":\"user\",\"challenge\":\"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY\",\"decision\":\"deny\",\"env\":\"33333333-3333-4333-8333-333333333333\",\"evidenceSha256\":null,\"exp\":1797140150,\"iat\":1797140030,\"mac\":{\"epoch\":3,\"id\":\"11111111-1111-4111-8111-111111111111\",\"route\":7},\"owner\":\"22222222-2222-4222-8222-222222222222\",\"phone\":{\"epoch\":1,\"id\":\"44444444-4444-4444-8444-444444444444\"},\"request\":\"req_file_02\",\"thread\":\"thr_personal_01\"}",
+      "signedBytesSha256": "c97ee64bd1ea0b99d22d329faa75c0cb1ccc76ade7ba2b3c0988a6dd6c1b1b9e",
+      "sig": "vUTjV4NvAqDkrPxVy2h9vrhwro-Q_2JGUvp3baLXdf4POISa8wH1yhgx5QerJmvTiWSmseDBimzEj7NXj94iVg",
+      "tamperedSig": "vETjV4NvAqDkrPxVy2h9vrhwro-Q_2JGUvp3baLXdf4POISa8wH1yhgx5QerJmvTiWSmseDBimzEj7NXj94iVg",
+      "expectValid": true
+    },
+    {
+      "id": "decision-deny-cancelled-identity-key",
+      "domain": "Decision",
+      "keyName": "phoneIdentity",
+      "payload": {
+        "owner": "22222222-2222-4222-8222-222222222222",
+        "mac": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "epoch": 3,
+          "route": 7
+        },
+        "env": "33333333-3333-4333-8333-333333333333",
+        "phone": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "epoch": 1
+        },
+        "thread": "thr_personal_01",
+        "request": "req_cmd_01",
+        "challenge": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY",
+        "evidenceSha256": "83d032f04711c67a7d22cfb9dc3b5303dc4c7d2304e8dd0bf0cf238ccb93257b",
+        "decision": "deny",
+        "cause": "prompt_cancelled",
+        "iat": 1797140030,
+        "exp": 1797140150
+      },
+      "signedBytesUtf8": "atum.work-phone.v1\u0000Decision\u0000{\"cause\":\"prompt_cancelled\",\"challenge\":\"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY\",\"decision\":\"deny\",\"env\":\"33333333-3333-4333-8333-333333333333\",\"evidenceSha256\":\"83d032f04711c67a7d22cfb9dc3b5303dc4c7d2304e8dd0bf0cf238ccb93257b\",\"exp\":1797140150,\"iat\":1797140030,\"mac\":{\"epoch\":3,\"id\":\"11111111-1111-4111-8111-111111111111\",\"route\":7},\"owner\":\"22222222-2222-4222-8222-222222222222\",\"phone\":{\"epoch\":1,\"id\":\"44444444-4444-4444-8444-444444444444\"},\"request\":\"req_cmd_01\",\"thread\":\"thr_personal_01\"}",
+      "signedBytesSha256": "f7fe773fed96dfe472d329e1aba197a7b9cada6bfff14f4d7aeff23a7668b6ef",
+      "sig": "oQL_Xpmk3AshfmKy8xLoRB1ayj3px2wD53f35F0QhxZvcSuiA2CJJN31jXRRoX767vnHaFPAloSubTscEyjrcA",
+      "tamperedSig": "oAL_Xpmk3AshfmKy8xLoRB1ayj3px2wD53f35F0QhxZvcSuiA2CJJN31jXRRoX767vnHaFPAloSubTscEyjrcA",
+      "expectValid": true
+    }
+  ]
+}

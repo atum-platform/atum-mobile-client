@@ -55,6 +55,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Atum cho phép trợ lý xem lịch và thêm sự kiện chỉ khi bạn nhờ từ iPhone này.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Atum dùng camera để quét tài liệu và lưu vào Atum Drive.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Atum cho phép trợ lý tìm số điện thoại hoặc email của một người trong Danh bạ chỉ khi bạn nhờ từ iPhone này.</string>
 	<key>NSFaceIDUsageDescription</key>

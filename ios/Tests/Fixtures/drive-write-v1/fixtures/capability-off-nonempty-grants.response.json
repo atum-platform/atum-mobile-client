@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "contract": "atum.drive-write/1",
+  "profiles": [
+    "atum.mobile-drive/2"
+  ],
+  "rollout": "off",
+  "space": {
+    "kind": "personal",
+    "eligible": true,
+    "id": "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a",
+    "rootId": "1284d238-aa92-42ce-bdc4-0b0000009157$aaaaaaaa-0000-4000-8000-00000000000a!aaaaaaaa-0000-4000-8000-00000000000a"
+  },
+  "grants": [
+    "upload"
+  ],
+  "templates": {
+    "document": {
+      "extension": "md",
+      "version": "md-empty/1"
+    },
+    "spreadsheet": {
+      "extension": "csv",
+      "version": "csv-empty/1"
+    }
+  },
+  "limits": {
+    "maxUploadBytes": 1073741824,
+    "maxChunkBytes": 16777216,
+    "maxNameBytes": 255,
+    "maxLiveOperations": 64
+  },
+  "quota": {
+    "state": "finite",
+    "remainingBytes": 912345678
+  },
+  "teamSpace": {
+    "grants": []
+  }
+}

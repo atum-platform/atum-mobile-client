@@ -151,6 +151,8 @@ struct DiagnosticScreenReader: View {
             return .store
         case .drive:
             return .drive
+        case .work:
+            return .work
         }
     }
 }

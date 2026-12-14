@@ -1,0 +1,7 @@
+{
+  "caseId": "ok",
+  "ageSeconds": 30,
+  "maxAgeSeconds": 900,
+  "skewSeconds": 60,
+  "expect": "ok"
+}

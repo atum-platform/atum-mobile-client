@@ -1,0 +1,6 @@
+{
+  "projectId": "project-reports",
+  "task": "List the PDFs in the Reports folder and write their names to index.txt.",
+  "ownerEvent": "$tnJ1dlNX2bj-OcPDOitRG4pAeSFf2zoMMWIy5bEqsHs",
+  "paramsHash": "71e5e375c569bf44b74b41e5ccbcd12f77bbfdecd65e217b9eadcb6500625801"
+}

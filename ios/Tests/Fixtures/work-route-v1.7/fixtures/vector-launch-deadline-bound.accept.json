@@ -1,0 +1,11 @@
+{
+  "caseId": "deadline-bound",
+  "rowExists": false,
+  "failing": [
+    "deadline_bound"
+  ],
+  "expect": {
+    "class": "refused",
+    "reason": "deadline_too_long"
+  }
+}

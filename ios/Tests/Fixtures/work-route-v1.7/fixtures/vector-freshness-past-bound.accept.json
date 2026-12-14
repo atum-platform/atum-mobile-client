@@ -1,0 +1,7 @@
+{
+  "caseId": "past-bound",
+  "ageSeconds": 301,
+  "boundSeconds": 300,
+  "headRegressed": false,
+  "expect": "stale"
+}

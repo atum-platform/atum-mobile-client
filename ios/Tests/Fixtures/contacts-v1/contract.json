@@ -1,0 +1,725 @@
+{
+  "contract_id": "atum.contacts",
+  "version": 1,
+  "status": "frozen",
+  "row": "REQ-CONTACT-MANAGEMENT-01 Wave P1: personal contacts wire contract (atum.contacts/1)",
+  "providers": [
+    "apps/shell/src/lib/matrix-contacts.ts",
+    "apps/shell/src/app/api/matrix/v1/contacts/route.ts",
+    "apps/shell/src/app/api/matrix/v1/contacts/[contactId]/route.ts",
+    "supabase/migrations/0635_contacts_personal_v1.sql"
+  ],
+  "consumers": [
+    "Atum Desktop (Slices 1-2)",
+    "Atum iOS (Slices 1-2)"
+  ],
+  "pack_files": [
+    "README.md",
+    "contract.json",
+    "fixtures/conflict.book.current.json",
+    "fixtures/conflict.book.null.json",
+    "fixtures/conflict.contact.current.json",
+    "fixtures/conflict.missing-current.reject.json",
+    "fixtures/error.not-found.json",
+    "fixtures/error.subject-unavailable.json",
+    "fixtures/error.unavailable.json",
+    "fixtures/limit-reached.response.json",
+    "fixtures/limit-reached.wrong-limit.reject.json",
+    "fixtures/list.ok.empty.json",
+    "fixtures/list.ok.populated.json",
+    "fixtures/list.response.leaked-handle.reject.json",
+    "fixtures/list.response.leaked-principal.reject.json",
+    "fixtures/read.ok.json",
+    "fixtures/remove.request.json",
+    "fixtures/remove.request.zero-revision.reject.json",
+    "fixtures/remove.response.json",
+    "fixtures/save.request.121-emoji-alias.reject.json",
+    "fixtures/save.request.61-emoji-alias.json",
+    "fixtures/save.request.bad-version.reject.json",
+    "fixtures/save.request.bidi-alias.reject.json",
+    "fixtures/save.request.empty-alias.reject.json",
+    "fixtures/save.request.json",
+    "fixtures/save.request.minimal.json",
+    "fixtures/save.request.newline-alias.reject.json",
+    "fixtures/save.request.nfd-alias.reject.json",
+    "fixtures/save.request.replay-key.reject.json",
+    "fixtures/save.request.unknown-field.reject.json",
+    "fixtures/save.request.untrimmed-alias.reject.json",
+    "fixtures/save.request.whitespace-alias.reject.json",
+    "fixtures/save.response.json",
+    "fixtures/update.request.json",
+    "fixtures/update.request.no-fields.reject.json",
+    "fixtures/update.response.json"
+  ],
+  "routes": [
+    "GET /api/matrix/v1/contacts",
+    "GET /api/matrix/v1/contacts/{contactId}",
+    "POST /api/matrix/v1/contacts",
+    "PATCH /api/matrix/v1/contacts/{contactId}",
+    "DELETE /api/matrix/v1/contacts/{contactId}"
+  ],
+  "limits": {
+    "max_contacts": 500,
+    "alias_max_codepoints": 120,
+    "relationship_max_codepoints": 64,
+    "note_max_codepoints": 1000,
+    "note_max_utf8_bytes": 4000,
+    "writes_per_hour": 120,
+    "creates_per_hour": 60
+  },
+  "types": {
+    "uuid": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    },
+    "matrix_user": {
+      "type": "string",
+      "min": 4,
+      "max": 1024,
+      "pattern": "@[a-z0-9._=/-]{1,255}:[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?"
+    },
+    "iso_utc": {
+      "type": "string",
+      "min": 20,
+      "max": 27,
+      "pattern": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z"
+    },
+    "book_revision": {
+      "type": "integer",
+      "min": 0,
+      "max": 9007199254740991
+    },
+    "contact_revision": {
+      "type": "integer",
+      "min": 1,
+      "max": 9007199254740991
+    },
+    "subject_state": {
+      "enum": [
+        "active",
+        "unavailable"
+      ]
+    },
+    "save_subject": {
+      "type": "object",
+      "required": {
+        "matrixUser": {
+          "ref": "matrix_user"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "contact_subject": {
+      "type": "object",
+      "required": {
+        "matrixUser": {
+          "ref": "matrix_user"
+        },
+        "state": {
+          "ref": "subject_state"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "alias_text": {
+      "type": "string",
+      "min": 1,
+      "max": 120,
+      "normalization": "NFC",
+      "pattern": "[^ \\u0000-\\u001f\\u007f-\\u009f\\u00a0\\u061c\\u1680\\u2000-\\u200a\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u202f\\u205f\\u2066-\\u2069\\u3000]+(?: [^ \\u0000-\\u001f\\u007f-\\u009f\\u00a0\\u061c\\u1680\\u2000-\\u200a\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u202f\\u205f\\u2066-\\u2069\\u3000]+)*"
+    },
+    "nullable_alias": {
+      "anyOf": [
+        {
+          "ref": "alias_text"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "relationship_text": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "normalization": "NFC",
+      "pattern": "[^ \\u0000-\\u001f\\u007f-\\u009f\\u00a0\\u061c\\u1680\\u2000-\\u200a\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u202f\\u205f\\u2066-\\u2069\\u3000]+(?: [^ \\u0000-\\u001f\\u007f-\\u009f\\u00a0\\u061c\\u1680\\u2000-\\u200a\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u202f\\u205f\\u2066-\\u2069\\u3000]+)*"
+    },
+    "nullable_relationship": {
+      "anyOf": [
+        {
+          "ref": "relationship_text"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "note_text": {
+      "type": "string",
+      "min": 1,
+      "max": 1000,
+      "normalization": "NFC",
+      "pattern": "[^ \\u0000-\\u001f\\u007f-\\u009f\\u00a0\\u061c\\u1680\\u2000-\\u200a\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u202f\\u205f\\u2066-\\u2069\\u3000]+(?:(?: |\\n+)[^ \\u0000-\\u001f\\u007f-\\u009f\\u00a0\\u061c\\u1680\\u2000-\\u200a\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u202f\\u205f\\u2066-\\u2069\\u3000]+)*"
+    },
+    "nullable_note": {
+      "anyOf": [
+        {
+          "ref": "note_text"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "contact": {
+      "type": "object",
+      "required": {
+        "contactId": {
+          "ref": "uuid"
+        },
+        "subject": {
+          "ref": "contact_subject"
+        },
+        "alias": {
+          "ref": "nullable_alias"
+        },
+        "relationship": {
+          "ref": "nullable_relationship"
+        },
+        "note": {
+          "ref": "nullable_note"
+        },
+        "revision": {
+          "ref": "contact_revision"
+        },
+        "createdAt": {
+          "ref": "iso_utc"
+        },
+        "updatedAt": {
+          "ref": "iso_utc"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "nullable_contact": {
+      "anyOf": [
+        {
+          "ref": "contact"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "list_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "bookRevision": {
+          "ref": "book_revision"
+        },
+        "contacts": {
+          "type": "array",
+          "items": {
+            "ref": "contact"
+          },
+          "min": 0,
+          "max": 500
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "read_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "bookRevision": {
+          "ref": "book_revision"
+        },
+        "contact": {
+          "ref": "contact"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "save_request": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "expectedBookRevision": {
+          "ref": "book_revision"
+        },
+        "subject": {
+          "ref": "save_subject"
+        }
+      },
+      "optional": {
+        "alias": {
+          "ref": "nullable_alias"
+        },
+        "relationship": {
+          "ref": "nullable_relationship"
+        },
+        "note": {
+          "ref": "nullable_note"
+        }
+      },
+      "additional": false
+    },
+    "save_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "bookRevision": {
+          "ref": "book_revision"
+        },
+        "contact": {
+          "ref": "contact"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "update_request": {
+      "type": "object",
+      "minProperties": 3,
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "expectedRevision": {
+          "ref": "contact_revision"
+        }
+      },
+      "optional": {
+        "alias": {
+          "ref": "nullable_alias"
+        },
+        "relationship": {
+          "ref": "nullable_relationship"
+        },
+        "note": {
+          "ref": "nullable_note"
+        }
+      },
+      "additional": false
+    },
+    "update_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "bookRevision": {
+          "ref": "book_revision"
+        },
+        "contact": {
+          "ref": "contact"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "remove_request": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "expectedRevision": {
+          "ref": "contact_revision"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "remove_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "bookRevision": {
+          "ref": "book_revision"
+        },
+        "contactId": {
+          "ref": "uuid"
+        },
+        "removed": {
+          "const": true
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "conflict_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "error": {
+          "const": "conflict"
+        },
+        "scope": {
+          "enum": [
+            "book",
+            "contact"
+          ]
+        },
+        "current": {
+          "ref": "nullable_contact"
+        },
+        "bookRevision": {
+          "ref": "book_revision"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "limit_reached_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "error": {
+          "const": "limit_reached"
+        },
+        "limit": {
+          "const": 500
+        },
+        "bookRevision": {
+          "ref": "book_revision"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "error_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "error": {
+          "enum": [
+            "invalid",
+            "unauthenticated",
+            "denied",
+            "not_found",
+            "subject_unavailable",
+            "too_large",
+            "rate_limited",
+            "unavailable"
+          ]
+        }
+      },
+      "optional": {},
+      "additional": false
+    }
+  },
+  "directions": {
+    "client_to_platform": {
+      "from": "Atum desktop or iOS client (MAS human bearer)",
+      "to": "Atum platform personal contacts authority",
+      "forbidden_fields": [
+        "principal",
+        "principalId",
+        "owner",
+        "ownerPrincipal",
+        "subjectPrincipal",
+        "requestId",
+        "updatedVia"
+      ]
+    },
+    "platform_to_client": {
+      "from": "Atum platform personal contacts authority",
+      "to": "Atum desktop or iOS client",
+      "forbidden_fields": [
+        "principal",
+        "principalId",
+        "owner",
+        "ownerPrincipal",
+        "subjectPrincipal",
+        "handle",
+        "displayName",
+        "requestId",
+        "updatedVia"
+      ]
+    }
+  },
+  "messages": {
+    "contacts.list.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "ref": "list_response"
+      }
+    },
+    "contacts.read.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "ref": "read_response"
+      }
+    },
+    "contacts.save.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "ref": "save_request"
+      }
+    },
+    "contacts.save.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "ref": "save_response"
+      }
+    },
+    "contacts.update.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "ref": "update_request"
+      }
+    },
+    "contacts.update.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "ref": "update_response"
+      }
+    },
+    "contacts.remove.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "ref": "remove_request"
+      }
+    },
+    "contacts.remove.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "ref": "remove_response"
+      }
+    },
+    "contacts.conflict.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "ref": "conflict_response"
+      }
+    },
+    "contacts.limit_reached.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "ref": "limit_reached_response"
+      }
+    },
+    "contacts.error.response": {
+      "direction": "platform_to_client",
+      "schema": {
+        "ref": "error_response"
+      }
+    }
+  },
+  "invariants": [],
+  "fixtures": [
+    {
+      "file": "fixtures/list.ok.empty.json",
+      "message": "contacts.list.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/list.ok.populated.json",
+      "message": "contacts.list.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/read.ok.json",
+      "message": "contacts.read.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/save.request.json",
+      "message": "contacts.save.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/save.request.minimal.json",
+      "message": "contacts.save.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/save.request.61-emoji-alias.json",
+      "message": "contacts.save.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/save.response.json",
+      "message": "contacts.save.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/update.request.json",
+      "message": "contacts.update.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/update.response.json",
+      "message": "contacts.update.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/remove.request.json",
+      "message": "contacts.remove.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/remove.response.json",
+      "message": "contacts.remove.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/conflict.book.null.json",
+      "message": "contacts.conflict.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/conflict.book.current.json",
+      "message": "contacts.conflict.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/conflict.contact.current.json",
+      "message": "contacts.conflict.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/limit-reached.response.json",
+      "message": "contacts.limit_reached.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error.subject-unavailable.json",
+      "message": "contacts.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error.not-found.json",
+      "message": "contacts.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error.unavailable.json",
+      "message": "contacts.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/save.request.unknown-field.reject.json",
+      "message": "contacts.save.request",
+      "expect": "reject",
+      "violation": "unknown_field"
+    },
+    {
+      "file": "fixtures/save.request.bad-version.reject.json",
+      "message": "contacts.save.request",
+      "expect": "reject",
+      "violation": "const"
+    },
+    {
+      "file": "fixtures/save.request.replay-key.reject.json",
+      "message": "contacts.save.request",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/save.request.bidi-alias.reject.json",
+      "message": "contacts.save.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/save.request.newline-alias.reject.json",
+      "message": "contacts.save.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/save.request.empty-alias.reject.json",
+      "message": "contacts.save.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/save.request.whitespace-alias.reject.json",
+      "message": "contacts.save.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/save.request.untrimmed-alias.reject.json",
+      "message": "contacts.save.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/save.request.nfd-alias.reject.json",
+      "message": "contacts.save.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/save.request.121-emoji-alias.reject.json",
+      "message": "contacts.save.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/update.request.no-fields.reject.json",
+      "message": "contacts.update.request",
+      "expect": "reject",
+      "violation": "bound"
+    },
+    {
+      "file": "fixtures/remove.request.zero-revision.reject.json",
+      "message": "contacts.remove.request",
+      "expect": "reject",
+      "violation": "bound"
+    },
+    {
+      "file": "fixtures/list.response.leaked-principal.reject.json",
+      "message": "contacts.list.response",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/list.response.leaked-handle.reject.json",
+      "message": "contacts.list.response",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/conflict.missing-current.reject.json",
+      "message": "contacts.conflict.response",
+      "expect": "reject",
+      "violation": "missing"
+    },
+    {
+      "file": "fixtures/limit-reached.wrong-limit.reject.json",
+      "message": "contacts.limit_reached.response",
+      "expect": "reject",
+      "violation": "const"
+    }
+  ]
+}

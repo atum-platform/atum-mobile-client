@@ -20,7 +20,7 @@ settings:
   base:
     SWIFT_VERSION: '6.0'
     DEVELOPMENT_TEAM: 7D5FC62RXD
-    MARKETING_VERSION: 1.0.20
+    MARKETING_VERSION: 1.0.21
     CURRENT_PROJECT_VERSION: 1
 targets:
   AtumMobile:
@@ -47,6 +47,10 @@ targets:
         # each approval. Base-language (vi) text; InfoPlist.xcstrings carries
         # every locale (PENDING-COPY until the export has it).
         NSFaceIDUsageDescription: Atum dùng Face ID để chỉ bạn mới có thể cho phép những việc trợ lý xin làm.
+        # RD-9 Drive Scan document (VisionKit's document camera). Base-language
+        # (vi) text of the locked cameraUsage copy; InfoPlist.xcstrings carries
+        # every locale (PENDING-COPY until the export has it).
+        NSCameraUsageDescription: Atum dùng camera để quét tài liệu và lưu vào Atum Drive.
         # REQ-APPLE-INTEGRATIONS-01 Wave 3: Calendar, Reminders and Contacts on
         # this iPhone, asked only when the person turns a source on. Base (vi)
         # text of Neon's locked C0 section A; InfoPlist.xcstrings carries every

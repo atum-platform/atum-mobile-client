@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "void",
+      "to": "launched",
+      "event": "t3_reply_or_read"
+    }
+  ]
+}

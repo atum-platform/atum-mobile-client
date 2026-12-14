@@ -367,6 +367,50 @@ private struct RootShell {
                            request: { model.requestHandles(for: $0) })
     }
 
+    /// REQ-CONTACT-MANAGEMENT-01: Personal Contacts, only while the account's
+    /// Contacts answered and is on (nil hides every entry point). Search is
+    /// the existing people search; Message is the existing `openPerson`.
+    var personalContactsActions: PersonalContactsActions? {
+        guard model.personalContactsEntryVisible, model.liveMatrix != nil else { return nil }
+        let shell = self
+        let model = self.model
+        let generation = model.accountScopeGeneration
+        let owner = model.personalContacts.owner
+        let isCurrent: HomeSearchSources.IsCurrent = {
+            model.accountScopeGeneration == generation && model.personalContacts.owner == owner
+        }
+        return PersonalContactsActions(
+            store: model.personalContacts,
+            search: {
+                guard isCurrent() else { return nil }
+                return await shell.model.searchPeople($0)
+            },
+            profile: {
+                guard isCurrent() else { return nil }
+                return await shell.model.personalContactProfile($0)
+            },
+            message: {
+                guard isCurrent() else { return .startFailed }
+                return await shell.model.openPerson($0)
+            },
+            openRoom: {
+                guard isCurrent() else { return }
+                shell.requestRoomOpen($0, isCurrent: isCurrent)
+            },
+            loadMatrixThumbnail: {
+                guard isCurrent() else { return nil }
+                return await shell.model.avatarThumbnail(uri: $0, pixelSide: $1)
+            },
+            handles: PersonHandleLookup(
+                handle: { isCurrent() ? model.handle(for: $0) : nil },
+                request: {
+                    guard isCurrent() else { return }
+                    model.requestHandles(for: $0)
+                }),
+            accountGeneration: generation,
+            isCurrent: isCurrent)
+    }
+
     /// ML5 trust UI: one live runtime's verification, recovery key and
     /// Private readiness. Nil while no session is live hides every entry.
     var securityActions: SecurityActions? {
@@ -396,11 +440,13 @@ private struct RootShell {
         }
     }
 
-    func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil) {
+    func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil,
+                         isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) {
         let request = router.claimNavigation()
         Task {
-            guard request == router.navigationGeneration else { return }
-            _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany)
+            guard request == router.navigationGeneration, isCurrent() else { return }
+            _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany,
+                                       isCurrent: isCurrent)
         }
     }
 
@@ -560,8 +606,10 @@ private struct RootShell {
     }
 
     func openRoomAndRoute(_ roomID: String, stagedCold: Bool = false,
-                                  requiringCompany: String? = nil) async -> Bool {
-        await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany) == .opened
+                                  requiringCompany: String? = nil,
+                                  isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) async -> Bool {
+        await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany,
+                        isCurrent: isCurrent) == .opened
     }
 
     /// The company a tap started in must still be selected and own the room
@@ -1695,6 +1743,25 @@ private struct SignedInShell: View {
                 router.setSpaceSwitchEnabled(on)
                 if wasCompany, !router.spaceScope.isCompany { shell.reopenDisplayedRetainedRoom() }
             }
+            // RD-7 / REQ-SPACE-WORK-SPLIT-01: personal Work tab stays strictly
+            // dark until `RedesignGate` enables `.work`, and never appears in a
+            // company space or alongside the legacy Team Space tab.
+            .onChange(of: shell.redesignGate.drawsWorkTab(
+                teamSpaceTabShown: !shell.teamSpaceGate.isHidden && !router.spaceSwitchEnabled,
+                space: router.spaceScope.redesignSpace
+            ) && router.spaceScope == .personal, initial: true) { _, on in
+                router.setWorkTabEnabled(on)
+                if !on { model.mobileWorkStore.closeThread() }
+            }
+            // RD-7 D-3: propagate connectivity loss immediately so memory-only
+            // Work content and outcomes wipe as soon as the phone goes offline.
+            .onChange(of: model.accountConnection == .offline, initial: true) { _, offline in
+                model.mobileWorkStore.handleConnectivityChanged(isOffline: offline)
+            }
+            // A Work route carries the old phone's host and thread identifiers.
+            .onChange(of: model.mobileWorkStore.accountGeneration) { _, _ in
+                if !router.workPath.isEmpty { router.workPath = NavigationPath() }
+            }
             // RD-5 (Sol R1 P1 #6): the account's saved space, once per scope.
             .onChange(of: SpaceRestoreKey(
                 epoch: router.spaceRestoreEpoch,
@@ -1802,6 +1869,11 @@ private struct RootTabsHost: View {
 
     var body: some View {
         let gate = shell.redesignGate
+        let showsTeamSpaceTab = !shell.teamSpaceGate.isHidden && !router.spaceSwitchEnabled
+        // RD-7 / REQ-SPACE-WORK-SPLIT-01: strictly personal space and gated by
+        // `RedesignGate.drawsWorkTab` (default OFF in Release builds).
+        let showsWorkTab = gate.drawsWorkTab(teamSpaceTabShown: showsTeamSpaceTab, space: space)
+            && router.spaceScope == .personal
         // RD-4: the owner-bound Recordings state, personal space only.
         let capture = CaptureTransferAccessory(model: model.voiceCaptureHistory, design: design,
                                                personalSpace: !companyScope,
@@ -1830,15 +1902,19 @@ private struct RootTabsHost: View {
             openAccessory: { route in
                 // Settings › Voice capture, the Recordings list.
                 if route == .recordings { router.presentSettings(.legacy("voiceCapture")) }
-            }
+            },
+            showsWorkTab: showsWorkTab
         ) {
             HomeTabHost(shell: shell, account: account)
         } drive: {
-            DriveScreen(design: design, router: router, model: model.drive)
+            DriveScreen(design: design, router: router, model: model.drive,
+                        reauthenticate: { await model.renewDriveAccountGrant() })
         } store: {
             StoreTabHost(shell: shell)
         } teamSpace: {
             TeamSpaceTabHost(shell: shell)
+        } work: {
+            WorkTabHost(shell: shell)
         } account: {
             AccountSheetHost(shell: shell, account: account)
         }
@@ -1892,6 +1968,19 @@ private struct RootTabsHost: View {
             showsSwitchMark: member,
             loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
             open: { router.presentSpaceSwitcher() })
+    }
+}
+
+/// RD-7: the personal Work tab's root view, mounted only when
+/// `RedesignGate.drawsWorkTab` is enabled in personal space.
+private struct WorkTabHost: View {
+    let shell: RootShell
+
+    var body: some View {
+        WorkTabRootView(design: shell.design, store: shell.model.mobileWorkStore)
+            // Re-run bootstrap if the tab appeared before the async bind, or
+            // the client or phone changed while the tab was mounted.
+            .id(shell.model.mobileWorkStore.accountGeneration)
     }
 }
 
@@ -2111,6 +2200,7 @@ private struct HomeTabHost: View {
         actions.rename = ChatRenameActions(request: { await model.renameRequest(roomID: $0) },
                                            save: { await model.rename($0, to: $1) })
         actions.handles = personHandles
+        actions.personalContacts = shell.personalContactsActions
         actions.blockablePeer = { model.blockablePeer(roomID: $0) }
         actions.blockedUserIDs = { await model.blockedUserIDs() }
         actions.setBlocked = { await model.setIgnored(userID: $0, ignored: $1) }
@@ -2321,7 +2411,13 @@ private struct TeamSpaceTabHost: View {
                 settingsRequestShown: { router.teamSpaceSettingsShown($0) },
                 channelAdmission: model.companyWorkspace.channelListHooks,
                 // RD-1b: Team Space's Preferences, Settings › Team Space.
-                openPreferences: { router.presentSettings(entrance: .teamSpace) }
+                openPreferences: { router.presentSettings(entrance: .teamSpace) },
+                peopleRoles: CompanyPeopleRolesActions(
+                    store: model.companyPeopleRoles,
+                    sync: { model.syncCompanyPeopleRoles() },
+                    prepare: { model.companyPeopleRolesScope(companyID: $0) },
+                    isCurrent: { model.isCompanyPeopleRolesScopeCurrent($0) },
+                    currentScope: { model.currentCompanyPeopleRolesScope(companyID: $0) })
             )
         )
         .navigationDestination(for: String.self) { roomID in
@@ -2587,9 +2683,9 @@ private struct AccountSheetHost: View {
                 makeService: { model.accountDeletionService() },
                 // The server ended every session at acceptance; the recovery
                 // key belongs to an account that is going away.
-                signOut: { await model.signOutAfterAccountDeletion() },
+                signOut: { await model.signOutAfterAccountDeletion(owner: account.matrixUserID) },
                 open: { UIApplication.shared.open($0) },
-                onAccepted: { model.fenceCaptureAccessForRevokedOrDeletedAccount() }),
+                onAccepted: { model.accountDeletionAccepted(owner: account.matrixUserID) }),
             publicHandle: model.accountHandleActions()
         )
     }
@@ -2688,7 +2784,10 @@ private struct LiveChatHost: View {
                     notifications: model.chatNotificationActions,
                     handles: personHandles,
                     groupThreads: groupThreads.panelThreads(roomID: roomID),
-                    roomPins: groupThreads.panelPins(roomID: roomID)
+                    roomPins: groupThreads.panelPins(roomID: roomID),
+                    personalContact: model.personalContactPeer(roomID: roomID).flatMap { peer in
+                        shell.personalContactsActions.map { PersonalContactInfoActions(peerUserID: peer, contacts: $0) }
+                    }
                 ),
                 appBot: model.appBotPresentation(roomID: roomID),
                 loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },
@@ -2749,7 +2848,8 @@ private struct LiveChatHost: View {
                 // reaches it.
                 aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext)
                     ? { model.setAIProviderConsent(.allowed) } : nil,
-                macPairingPresence: model.macPairingPresence
+                macPairingPresence: model.macPairingPresence,
+                chatMemory: model.chatMemoryContext(roomID: roomID)
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))

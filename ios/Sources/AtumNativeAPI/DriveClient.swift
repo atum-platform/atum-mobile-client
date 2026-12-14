@@ -13,12 +13,156 @@ public extension DriveReading {
     }
 }
 
-/// The narrow read-only Graph/WebDAV client selected by
-/// `atum.mobile-drive/1`. It has no upload, mutation, sharing or public-link
-/// operation.
-@MainActor public final class DriveClient: DriveReading {
+/// Contracted `atum.drive-write/1` `/operations` writer for `drive.atumplatform.com`.
+/// All creates, uploads, reconciliations, and cancellations travel exclusively
+/// through `/atum/drive-write/v1/...` — zero stock DAV or `/data/` writes.
+@MainActor public protocol DriveWriting: AnyObject {
+    var writeServerOrigin: URL? { get }
+    /// What this account may create here (`atum.drive-write/1` §4.2).
+    /// Fails closed: any error or unknown answer is `.disabled`.
+    func readWriteCapability() async -> DriveWriteCapability
+    func createFolder(
+        driveID: String,
+        parentID: String,
+        parentPath: [String],
+        name: String,
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveCreatedItem
+    func createDocument(
+        driveID: String,
+        parentID: String,
+        parentPath: [String],
+        name: String,
+        kind: DriveNewFileKind,
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveCreatedItem
+    func uploadFile(
+        driveID: String,
+        parentID: String,
+        parentPath: [String],
+        fileURL: URL,
+        fileName: String,
+        contentType: String,
+        operationKey: String,
+        resumeExistingOperation: Bool,
+        onOperationAccepted: @escaping @MainActor (String, URL) throws -> Void,
+        progress: @escaping @Sendable (Int64, Int64) -> Void,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveUploadReceipt
+    func readOperation(
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveWriteOperationDocument
+    func cancelOperation(
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveWriteOperationDocument?
+}
+
+public extension DriveWriting {
+    var writeServerOrigin: URL? { nil }
+
+    /// A writer that does not read the server's capability grants nothing,
+    /// so an older server or an unconfigured double never enables `+`.
+    func readWriteCapability() async -> DriveWriteCapability { .disabled }
+
+    func readOperation(
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveWriteOperationDocument {
+        throw DriveWriteFailure.uploadNotFound
+    }
+
+    func readOperation(operationKey: String) async throws -> DriveWriteOperationDocument {
+        try await readOperation(operationKey: operationKey, isCurrent: { true })
+    }
+
+    func cancelOperation(
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveWriteOperationDocument? {
+        nil
+    }
+
+    func cancelOperation(operationKey: String) async throws -> DriveWriteOperationDocument? {
+        try await cancelOperation(operationKey: operationKey, isCurrent: { true })
+    }
+
+    func createFolder(
+        driveID: String,
+        parentID: String = DrivePage.rootParentID,
+        parentPath: [String] = [],
+        name: String,
+        operationKey: String = UUID().uuidString.lowercased()
+    ) async throws -> DriveCreatedItem {
+        try await createFolder(
+            driveID: driveID,
+            parentID: parentID,
+            parentPath: parentPath,
+            name: name,
+            operationKey: operationKey,
+            isCurrent: { true }
+        )
+    }
+
+    func createDocument(
+        driveID: String,
+        parentID: String = DrivePage.rootParentID,
+        parentPath: [String] = [],
+        name: String,
+        kind: DriveNewFileKind,
+        operationKey: String = UUID().uuidString.lowercased()
+    ) async throws -> DriveCreatedItem {
+        try await createDocument(
+            driveID: driveID,
+            parentID: parentID,
+            parentPath: parentPath,
+            name: name,
+            kind: kind,
+            operationKey: operationKey,
+            isCurrent: { true }
+        )
+    }
+
+    func uploadFile(
+        driveID: String,
+        parentID: String = DrivePage.rootParentID,
+        parentPath: [String] = [],
+        fileURL: URL,
+        fileName: String,
+        contentType: String,
+        operationKey: String = UUID().uuidString.lowercased(),
+        resumeExistingOperation: Bool = false,
+        onOperationAccepted: @escaping @MainActor (String, URL) throws -> Void = { _, _ in },
+        progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }
+    ) async throws -> DriveUploadReceipt {
+        try await uploadFile(
+            driveID: driveID,
+            parentID: parentID,
+            parentPath: parentPath,
+            fileURL: fileURL,
+            fileName: fileName,
+            contentType: contentType,
+            operationKey: operationKey,
+            resumeExistingOperation: resumeExistingOperation,
+            onOperationAccepted: onOperationAccepted,
+            progress: progress,
+            isCurrent: { true }
+        )
+    }
+}
+
+/// Graph/WebDAV reader (`atum.mobile-drive/1`) and contracted `/operations`
+/// writer (`atum.drive-write/1`) for `drive.atumplatform.com`.
+@MainActor public final class DriveClient: DriveReading, DriveWriting {
     typealias Authorization = @MainActor @Sendable (_ forceRefresh: Bool) async throws -> String
     private static let listingLimit = 500
+    static let defaultUploadChunkSize = 1_048_576
+    static let writeCapabilityPath = DriveWriteContract.capabilityPath
+    static let defaultSettlementPollAttempts = 8
+    static let defaultSettlementPollDelayNanoseconds: UInt64 = 150_000_000
 
     private var usesAccountGrant = false
     private let serverURL: URL
@@ -26,6 +170,10 @@ public extension DriveReading {
     private let onRepeatedRejection: @MainActor (String) -> Void
     private let protocolClasses: [URLProtocol.Type]?
     private let permitsTestHost: Bool
+    private let uploadChunkSize: Int
+    private let settlementPollAttempts: Int
+    private let settlementPollDelayNanoseconds: UInt64
+    private var cachedCapabilityDocument: DriveWriteCapabilityDocument?
 
     public init(serverURL: URL, refresh: OIDCGrantRefresh,
                 exchange: @escaping OIDCGrantRefresh.Exchange) throws {
@@ -40,6 +188,9 @@ public extension DriveReading {
         onRepeatedRejection = { _ in }
         protocolClasses = nil
         permitsTestHost = false
+        uploadChunkSize = Self.defaultUploadChunkSize
+        settlementPollAttempts = Self.defaultSettlementPollAttempts
+        settlementPollDelayNanoseconds = Self.defaultSettlementPollDelayNanoseconds
     }
 
     /// Shares the account client's single refresh chain and recovery observer.
@@ -48,7 +199,10 @@ public extension DriveReading {
     }
 
     init(serverURL: URL, domainClient: NativeDomainClient,
-         protocolClasses: [URLProtocol.Type]?) throws {
+         protocolClasses: [URLProtocol.Type]?,
+         uploadChunkSize: Int = DriveClient.defaultUploadChunkSize,
+         settlementPollAttempts: Int = DriveClient.defaultSettlementPollAttempts,
+         settlementPollDelayNanoseconds: UInt64 = DriveClient.defaultSettlementPollDelayNanoseconds) throws {
         try Self.validateServer(serverURL, permitsTestHost: protocolClasses != nil)
         self.serverURL = serverURL
         authorization = { try await domainClient.authorize(rejecting: $0) }
@@ -56,16 +210,25 @@ public extension DriveReading {
         self.protocolClasses = protocolClasses
         permitsTestHost = protocolClasses != nil
         usesAccountGrant = true
+        self.uploadChunkSize = max(1, min(uploadChunkSize, DriveWriteContract.maxChunkBytes))
+        self.settlementPollAttempts = max(1, settlementPollAttempts)
+        self.settlementPollDelayNanoseconds = settlementPollDelayNanoseconds
     }
 
     init(serverURL: URL, testAuthorization: @escaping Authorization,
-         protocolClasses: [URLProtocol.Type]) throws {
+         protocolClasses: [URLProtocol.Type],
+         uploadChunkSize: Int = DriveClient.defaultUploadChunkSize,
+         settlementPollAttempts: Int = DriveClient.defaultSettlementPollAttempts,
+         settlementPollDelayNanoseconds: UInt64 = 1_000_000) throws {
         try Self.validateServer(serverURL, permitsTestHost: true)
         self.serverURL = serverURL
         authorization = { try await testAuthorization($0 != nil) }
         onRepeatedRejection = { _ in }
         self.protocolClasses = protocolClasses
         permitsTestHost = true
+        self.uploadChunkSize = max(1, min(uploadChunkSize, DriveWriteContract.maxChunkBytes))
+        self.settlementPollAttempts = max(1, settlementPollAttempts)
+        self.settlementPollDelayNanoseconds = settlementPollDelayNanoseconds
     }
 
     public func personalDrive() async throws -> DriveSpace {
@@ -360,6 +523,7 @@ public extension DriveReading {
         guard sameOrigin(url), url.user == nil, url.password == nil, url.fragment == nil else {
             return false
         }
+        if url.path == Self.writeCapabilityPath { return url.query == nil }
         return url.path.hasPrefix("/graph/v1.0/") || url.path.hasPrefix("/dav/spaces/")
     }
 
@@ -401,10 +565,1024 @@ public extension DriveReading {
         headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
 
-    private static func retryAfter(_ headers: [String: String]) -> Int? {
+    private static func nonEmptyHeader(_ name: String, in headers: [String: String]) -> String? {
+        guard let value = header(name, in: headers)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    private static func retryAfter(_ headers: [String: String], maximum: Int = 300) -> Int? {
         guard let value = header("retry-after", in: headers),
-              let seconds = Int(value), (1...300).contains(seconds) else { return nil }
+              let seconds = Int(value), (1...maximum).contains(seconds) else { return nil }
         return seconds
+    }
+
+    // MARK: - DriveWriting (`atum.drive-write/1` `/operations` Transport)
+
+    public var writeServerOrigin: URL? { serverURL }
+
+    /// Every write path in `DriveClient` executes exclusively through the
+    /// contracted `atum.drive-write/1` `/operations` and `/transfer` routes and
+    /// stays 100% fail-closed behind `GET /atum/drive-write/v1/capability`.
+    /// Zero stock DAV (`MKCOL`, `PUT`, `PROPFIND`) or `/data/` writes remain.
+    public nonisolated static let contractedWriteTransportAvailable = true
+
+    public func readWriteCapability() async -> DriveWriteCapability {
+        guard Self.contractedWriteTransportAvailable else { return .disabled }
+        return await fetchWriteCapability()
+    }
+
+    /// `GET /atum/drive-write/v1/capability` with the Drive bearer (one
+    /// refresh on `401`) over the no-redirect transport. Only a `200` whose
+    /// body passes strict `DriveWriteCapabilityDocument.decode` enables
+    /// anything; `403 route_not_allowed` (stock / engine absent), `404`,
+    /// `401`, `5xx`, `rollout: "off"`, forbidden fields, unknown fields,
+    /// non-empty `teamSpace.grants`, a transport error, or a redirect all
+    /// fail closed to `.disabled`.
+    public func fetchWriteCapability() async -> DriveWriteCapability {
+        do {
+            let url = try endpoint(path: Self.writeCapabilityPath)
+            let token = try await bearer()
+            var reply = try await response(url, token: token, maximumBodyBytes: 65_536)
+            if reply.status == 401 {
+                let refreshed = try await bearer(rejecting: MatrixBearerRejection(accessToken: token))
+                reply = try await response(url, token: refreshed, maximumBodyBytes: 65_536)
+                if reply.status == 401 { onRepeatedRejection(refreshed) }
+            }
+            guard reply.status == 200 else {
+                cachedCapabilityDocument = nil
+                return .disabled
+            }
+            let document = try DriveWriteCapabilityDocument.decode(reply.body)
+            let capability = document.toCapability()
+            cachedCapabilityDocument = capability.isSupported ? document : nil
+            return capability
+        } catch {
+            cachedCapabilityDocument = nil
+            return .disabled
+        }
+    }
+
+    public func createFolder(
+        driveID: String,
+        parentID: String,
+        parentPath: [String],
+        name: String,
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveCreatedItem {
+        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+        let validatedKey = try validateOperationKey(operationKey)
+        let validatedPath = try DrivePathValidation.validatePath(parentPath)
+        let validatedName = try DrivePathValidation.validateSegment(name)
+        let resolvedParentID = try resolvePersonalParentID(driveID: driveID, parentID: parentID)
+
+        let requestModel = DriveWriteOperationRequest.nonUpload(
+            kind: .folder,
+            parentID: resolvedParentID,
+            name: validatedName
+        )
+        let bodyData: Data
+        do {
+            bodyData = try requestModel.encode()
+        } catch {
+            throw DriveWriteFailure.invalidRequest
+        }
+
+        let initial = try await postOperation(
+            operationKey: validatedKey,
+            body: bodyData,
+            expectedKind: .folder,
+            isCurrent: isCurrent
+        )
+        let settled = try await settleNonUploadOperation(
+            initial: initial,
+            operationKey: validatedKey,
+            repostBody: bodyData,
+            expectedKind: .folder,
+            isCurrent: isCurrent
+        )
+        guard case let .folder(receipt) = settled.receipt,
+              receipt.parentIDAtCreation == resolvedParentID else {
+            throw DriveWriteFailure.invalidResponse
+        }
+        return DriveCreatedItem(
+            id: receipt.id,
+            operationKey: validatedKey,
+            driveID: driveID,
+            parentIDAtCreation: receipt.parentIDAtCreation,
+            parentPath: validatedPath,
+            name: settled.current?.name ?? validatedName,
+            kind: .folder,
+            webDavURL: nil,
+            etag: settled.current?.etag,
+            contentType: nil,
+            size: 0,
+            checksum: nil,
+            publishedAt: receipt.createdAt
+        )
+    }
+
+    public func createDocument(
+        driveID: String,
+        parentID: String,
+        parentPath: [String],
+        name: String,
+        kind: DriveNewFileKind,
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveCreatedItem {
+        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+        let validatedKey = try validateOperationKey(operationKey)
+        let validatedPath = try DrivePathValidation.validatePath(parentPath)
+        let validatedRawName = try DrivePathValidation.validateSegment(name)
+        let normalizedName = try DrivePathValidation.validateSegment(kind.normalizedFileName(from: validatedRawName))
+        let resolvedParentID = try resolvePersonalParentID(driveID: driveID, parentID: parentID)
+        let template = DriveWriteContract.template(for: kind)
+        let nonUploadKind: DriveWriteOperationRequest.NonUploadKind = kind == .spreadsheet ? .spreadsheet : .document
+        let expectedGrant: DriveWriteGrant = kind == .spreadsheet ? .spreadsheet : .document
+
+        let requestModel = DriveWriteOperationRequest.nonUpload(
+            kind: nonUploadKind,
+            parentID: resolvedParentID,
+            name: normalizedName
+        )
+        let bodyData: Data
+        do {
+            bodyData = try requestModel.encode()
+        } catch {
+            throw DriveWriteFailure.invalidRequest
+        }
+
+        let initial = try await postOperation(
+            operationKey: validatedKey,
+            body: bodyData,
+            expectedKind: expectedGrant,
+            isCurrent: isCurrent
+        )
+        let settled = try await settleNonUploadOperation(
+            initial: initial,
+            operationKey: validatedKey,
+            repostBody: bodyData,
+            expectedKind: expectedGrant,
+            isCurrent: isCurrent
+        )
+        guard case let .file(receipt) = settled.receipt,
+              receipt.parentIDAtCreation == resolvedParentID,
+              receipt.size == template.byteLength,
+              receipt.checksum == template.checksum else {
+            throw DriveWriteFailure.invalidResponse
+        }
+        return DriveCreatedItem(
+            id: receipt.id,
+            operationKey: validatedKey,
+            driveID: driveID,
+            parentIDAtCreation: receipt.parentIDAtCreation,
+            parentPath: validatedPath,
+            name: settled.current?.name ?? normalizedName,
+            kind: .file,
+            webDavURL: nil,
+            etag: settled.current?.etag,
+            contentType: template.mediaType,
+            size: receipt.size,
+            checksum: receipt.checksum,
+            publishedAt: receipt.publishedAt
+        )
+    }
+
+    public func uploadFile(
+        driveID: String,
+        parentID: String,
+        parentPath: [String],
+        fileURL: URL,
+        fileName: String,
+        contentType: String,
+        operationKey: String,
+        resumeExistingOperation: Bool,
+        onOperationAccepted: @escaping @MainActor (String, URL) throws -> Void,
+        progress: @escaping @Sendable (Int64, Int64) -> Void,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveUploadReceipt {
+        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+        let validatedKey = try validateOperationKey(operationKey)
+        let validatedPath = try DrivePathValidation.validatePath(parentPath)
+        let validatedName = try DrivePathValidation.validateSegment(fileName)
+        let resolvedParentID = try resolvePersonalParentID(driveID: driveID, parentID: parentID)
+        let effectiveMediaType = DriveWriteContract.isMediaType(contentType)
+            ? contentType : "application/octet-stream"
+
+        let totalBytes = try readableFileLength(at: fileURL)
+        guard totalBytes >= 1 else {
+            throw DriveWriteFailure.invalidRequest
+        }
+        let maxBytes = cachedCapabilityDocument?.limits.maxUploadBytes ?? DriveWriteContract.maxUploadBytes
+        if totalBytes > maxBytes {
+            throw DriveWriteFailure.fileTooLarge(limitBytes: maxBytes)
+        }
+        let checksum = try await DriveWriteContract.computeSHA1Checksum(ofFileAt: fileURL)
+        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+
+        let requestModel = DriveWriteOperationRequest.upload(
+            parentID: resolvedParentID,
+            name: validatedName,
+            byteLength: totalBytes,
+            mediaType: effectiveMediaType,
+            checksum: checksum
+        )
+        let requestBody: Data
+        do {
+            requestBody = try requestModel.encode()
+        } catch {
+            throw DriveWriteFailure.invalidRequest
+        }
+
+        let transferURL = try operationTransferURL(key: validatedKey)
+        var existing: DriveWriteOperationDocument?
+        if resumeExistingOperation {
+            do {
+                let doc = try await readOperation(operationKey: validatedKey, isCurrent: isCurrent)
+                guard doc.operationKey == validatedKey, doc.kind == .upload else {
+                    throw DriveWriteFailure.invalidResponse
+                }
+                if doc.state != .pending || doc.resume != "repost" {
+                    existing = doc
+                }
+            } catch DriveWriteFailure.uploadNotFound {
+                // The journal precedes POST. If it never arrived, create with the same key.
+            }
+        }
+        let currentDoc: DriveWriteOperationDocument
+        if let existing {
+            currentDoc = existing
+        } else {
+            currentDoc = try await postOperation(
+                operationKey: validatedKey,
+                body: requestBody,
+                expectedKind: .upload,
+                isCurrent: isCurrent
+            )
+            guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+            do {
+                try onOperationAccepted(validatedKey, transferURL)
+            } catch {
+                _ = try? await cancelOperation(operationKey: validatedKey, isCurrent: isCurrent)
+                throw error
+            }
+        }
+
+        if let committed = try verifyOrThrowTerminalUpload(
+            currentDoc,
+            driveID: driveID,
+            expectedParentID: resolvedParentID,
+            parentPath: validatedPath,
+            fallbackFileName: validatedName,
+            contentType: effectiveMediaType,
+            totalBytes: totalBytes,
+            checksum: checksum,
+            transferURL: transferURL
+        ) {
+            progress(totalBytes, totalBytes)
+            return committed
+        }
+
+        var offset: Int64
+        if currentDoc.state == .unknown || currentDoc.phase == .finalizing || currentDoc.phase == .cancelling {
+            // A stale transfer offset cannot authorize more bytes during settlement.
+            offset = totalBytes
+        } else if let transfer = currentDoc.transfer {
+            guard transfer.length == totalBytes, (0...totalBytes).contains(transfer.offset) else {
+                throw DriveWriteFailure.invalidResponse
+            }
+            offset = transfer.offset
+            progress(offset, totalBytes)
+        } else {
+            throw DriveWriteFailure.invalidResponse
+        }
+
+        if offset < totalBytes {
+            let handle: FileHandle
+            do {
+                handle = try FileHandle(forReadingFrom: fileURL)
+            } catch {
+                throw DriveWriteFailure.fileUnreadable
+            }
+            defer { try? handle.close() }
+
+            let effectiveChunkLimit = min(
+                uploadChunkSize,
+                cachedCapabilityDocument?.limits.maxChunkBytes ?? DriveWriteContract.maxChunkBytes
+            )
+            var conflictRetries = 0
+
+            while offset < totalBytes {
+                guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+                let remaining = totalBytes - offset
+                let chunkCount = Int(min(Int64(effectiveChunkLimit), remaining))
+                let chunk: Data
+                do {
+                    try handle.seek(toOffset: UInt64(offset))
+                    guard let readData = try handle.read(upToCount: chunkCount),
+                          readData.count == chunkCount else {
+                        throw DriveWriteFailure.fileUnreadable
+                    }
+                    chunk = readData
+                } catch let failure as DriveWriteFailure {
+                    throw failure
+                } catch {
+                    throw DriveWriteFailure.fileUnreadable
+                }
+
+                let patchOffset = offset
+                let response = try await sendWrite(isCurrent: isCurrent) { token in
+                    var request = try makeTransferRequest(
+                        url: transferURL,
+                        method: "PATCH",
+                        token: token,
+                        body: chunk
+                    )
+                    request.setValue("1.0.0", forHTTPHeaderField: "Tus-Resumable")
+                    request.setValue(String(patchOffset), forHTTPHeaderField: "Upload-Offset")
+                    request.setValue("application/offset+octet-stream", forHTTPHeaderField: "Content-Type")
+                    request.setValue(String(chunk.count), forHTTPHeaderField: "Content-Length")
+                    return request
+                }
+
+                if response.status == 204 {
+                    let expected = patchOffset + Int64(chunk.count)
+                    guard let rawOffset = Self.header("upload-offset", in: response.headers),
+                          let acknowledged = Int64(rawOffset),
+                          acknowledged == expected else {
+                        throw DriveWriteFailure.invalidResponse
+                    }
+                    offset = acknowledged
+                    conflictRetries = 0
+                    progress(offset, totalBytes)
+                    continue
+                }
+
+                if response.status == 409 {
+                    // Case 1: CAS conflict returning the winning OperationDocument.
+                    if let doc = try? DriveWriteOperationDocument.decode(response.body) {
+                        guard doc.operationKey == validatedKey, doc.kind == .upload else {
+                            throw DriveWriteFailure.invalidResponse
+                        }
+                        if let committed = try verifyOrThrowTerminalUpload(
+                            doc,
+                            driveID: driveID,
+                            expectedParentID: resolvedParentID,
+                            parentPath: validatedPath,
+                            fallbackFileName: validatedName,
+                            contentType: effectiveMediaType,
+                            totalBytes: totalBytes,
+                            checksum: checksum,
+                            transferURL: transferURL
+                        ) {
+                            progress(totalBytes, totalBytes)
+                            return committed
+                        }
+                        if doc.state == .unknown || doc.phase == .finalizing || doc.phase == .cancelling {
+                            break
+                        }
+                        if let transfer = doc.transfer,
+                           transfer.length == totalBytes,
+                           (0...totalBytes).contains(transfer.offset) {
+                            offset = transfer.offset
+                            progress(offset, totalBytes)
+                            if offset == totalBytes {
+                                break
+                            }
+                            if conflictRetries < 2 {
+                                conflictRetries += 1
+                                continue
+                            }
+                        }
+                        throw DriveWriteFailure.invalidResponse
+                    }
+
+                    // Case 2: Refusal envelope (`name_taken` vs `invalid_chunk` / `invalid_request` reconciliation).
+                    if let refusal = try? DriveWriteRefusalDocument.decode(response.body) {
+                        if refusal.reason == .nameTaken {
+                            throw DriveWriteFailure.alreadyExists
+                        }
+                        if refusal.reason == .invalidChunk || refusal.reason == .invalidRequest {
+                            let reconciled = try await readOperation(operationKey: validatedKey, isCurrent: isCurrent)
+                            guard reconciled.operationKey == validatedKey, reconciled.kind == .upload else {
+                                throw DriveWriteFailure.invalidResponse
+                            }
+                            if let committed = try verifyOrThrowTerminalUpload(
+                                reconciled,
+                                driveID: driveID,
+                                expectedParentID: resolvedParentID,
+                                parentPath: validatedPath,
+                                fallbackFileName: validatedName,
+                                contentType: effectiveMediaType,
+                                totalBytes: totalBytes,
+                                checksum: checksum,
+                                transferURL: transferURL
+                            ) {
+                                progress(totalBytes, totalBytes)
+                                return committed
+                            }
+                            if reconciled.state == .unknown
+                                || reconciled.phase == .finalizing
+                                || reconciled.phase == .cancelling {
+                                break
+                            }
+                            if let transfer = reconciled.transfer {
+                                guard transfer.length == totalBytes,
+                                      (0...totalBytes).contains(transfer.offset) else {
+                                    throw DriveWriteFailure.invalidResponse
+                                }
+                                offset = transfer.offset
+                                progress(offset, totalBytes)
+                                if offset == totalBytes {
+                                    break
+                                }
+                                if refusal.reason == .invalidChunk, conflictRetries < 2 {
+                                    conflictRetries += 1
+                                    continue
+                                }
+                            }
+                        }
+                        throw mapRefusal(refusal, headers: response.headers)
+                    }
+                    throw DriveWriteFailure.invalidResponse
+                }
+
+                throw writeFailure(response, operationContext: true)
+            }
+        }
+
+        // All bytes sent (or finalizing): settle via `GET /atum/drive-write/v1/operations/{key}`
+        // until the provider publication proof commits or reaches a terminal/sealed state.
+        return try await settleUploadOperation(
+            operationKey: validatedKey,
+            driveID: driveID,
+            expectedParentID: resolvedParentID,
+            parentPath: validatedPath,
+            fallbackFileName: validatedName,
+            contentType: effectiveMediaType,
+            totalBytes: totalBytes,
+            checksum: checksum,
+            transferURL: transferURL,
+            isCurrent: isCurrent
+        )
+    }
+
+    public func readOperation(
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveWriteOperationDocument {
+        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+        let validatedKey = try validateOperationKey(operationKey)
+        let url = try operationURL(key: validatedKey)
+        let response = try await sendWrite(isCurrent: isCurrent) { token in
+            var request = try makeOperationRequest(url: url, method: "GET", token: token)
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            return request
+        }
+        guard response.status == 200 else {
+            throw writeFailure(response, operationContext: true)
+        }
+        do {
+            let doc = try DriveWriteOperationDocument.decode(response.body)
+            guard doc.operationKey == validatedKey else { throw DriveWriteFailure.invalidResponse }
+            return doc
+        } catch let failure as DriveWriteFailure {
+            throw failure
+        } catch {
+            throw DriveWriteFailure.invalidResponse
+        }
+    }
+
+    public func cancelOperation(
+        operationKey: String,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveWriteOperationDocument? {
+        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+        let validatedKey = try validateOperationKey(operationKey)
+        let url = try operationURL(key: validatedKey)
+        let response = try await sendWrite(isCurrent: isCurrent) { token in
+            var request = try makeOperationRequest(url: url, method: "DELETE", token: token)
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            return request
+        }
+        if response.status == 404 {
+            return nil
+        }
+        guard response.status == 200 else {
+            throw writeFailure(response, operationContext: true)
+        }
+        do {
+            let doc = try DriveWriteOperationDocument.decode(response.body)
+            guard doc.operationKey == validatedKey else { throw DriveWriteFailure.invalidResponse }
+            return doc
+        } catch let failure as DriveWriteFailure {
+            throw failure
+        } catch {
+            throw DriveWriteFailure.invalidResponse
+        }
+    }
+
+    private func postOperation(
+        operationKey: String,
+        body: Data,
+        expectedKind: DriveWriteGrant,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveWriteOperationDocument {
+        let url = try operationsCollectionURL()
+        let response = try await sendWrite(isCurrent: isCurrent) { token in
+            var request = try makeOperationRequest(url: url, method: "POST", token: token, body: body)
+            request.setValue(operationKey, forHTTPHeaderField: "Atum-Operation-Key")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue(String(body.count), forHTTPHeaderField: "Content-Length")
+            return request
+        }
+        guard [200, 201, 202].contains(response.status) else {
+            throw writeFailure(response, operationContext: false)
+        }
+        do {
+            let doc = try DriveWriteOperationDocument.decode(response.body)
+            guard doc.operationKey == operationKey, doc.kind == expectedKind else {
+                throw DriveWriteFailure.invalidResponse
+            }
+            return doc
+        } catch let failure as DriveWriteFailure {
+            throw failure
+        } catch {
+            throw DriveWriteFailure.invalidResponse
+        }
+    }
+
+    private func settleNonUploadOperation(
+        initial: DriveWriteOperationDocument,
+        operationKey: String,
+        repostBody: Data,
+        expectedKind: DriveWriteGrant,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveWriteOperationDocument {
+        var doc = initial
+        var reposted = false
+        for attempt in 0..<settlementPollAttempts {
+            switch doc.state {
+            case .committed:
+                return doc
+            case .conflict:
+                throw DriveWriteFailure.alreadyExists
+            case .failed:
+                throw mapOperationFailureReason(doc.reason)
+            case .unknown:
+                if doc.sealed {
+                    throw DriveWriteFailure.publicationUnconfirmed
+                }
+                if attempt + 1 >= settlementPollAttempts {
+                    throw DriveWriteFailure.settlementPending(retryAfter: doc.retryAfterSeconds)
+                }
+                if settlementPollDelayNanoseconds > 0 {
+                    try await Task.sleep(nanoseconds: settlementPollDelayNanoseconds)
+                }
+                guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+                doc = try await readOperation(operationKey: operationKey, isCurrent: isCurrent)
+                guard doc.kind == expectedKind else { throw DriveWriteFailure.invalidResponse }
+            case .pending:
+                if attempt + 1 >= settlementPollAttempts {
+                    throw DriveWriteFailure.settlementPending(retryAfter: doc.retryAfterSeconds)
+                }
+                if doc.resume == "repost", !reposted {
+                    reposted = true
+                    doc = try await postOperation(
+                        operationKey: operationKey,
+                        body: repostBody,
+                        expectedKind: expectedKind,
+                        isCurrent: isCurrent
+                    )
+                } else {
+                    if settlementPollDelayNanoseconds > 0 {
+                        try await Task.sleep(nanoseconds: settlementPollDelayNanoseconds)
+                    }
+                    guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+                    doc = try await readOperation(operationKey: operationKey, isCurrent: isCurrent)
+                    guard doc.kind == expectedKind else { throw DriveWriteFailure.invalidResponse }
+                }
+            }
+        }
+        throw DriveWriteFailure.settlementPending(retryAfter: doc.retryAfterSeconds)
+    }
+
+    private func settleUploadOperation(
+        operationKey: String,
+        driveID: String,
+        expectedParentID: String,
+        parentPath: [String],
+        fallbackFileName: String,
+        contentType: String,
+        totalBytes: Int64,
+        checksum: String,
+        transferURL: URL,
+        isCurrent: @escaping NativeDispatchGate
+    ) async throws -> DriveUploadReceipt {
+        var lastRetryAfter: Int?
+        for attempt in 0..<settlementPollAttempts {
+            guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+            let doc = try await readOperation(operationKey: operationKey, isCurrent: isCurrent)
+            guard doc.operationKey == operationKey, doc.kind == .upload else {
+                throw DriveWriteFailure.invalidResponse
+            }
+            if let committed = try verifyOrThrowTerminalUpload(
+                doc,
+                driveID: driveID,
+                expectedParentID: expectedParentID,
+                parentPath: parentPath,
+                fallbackFileName: fallbackFileName,
+                contentType: contentType,
+                totalBytes: totalBytes,
+                checksum: checksum,
+                transferURL: transferURL
+            ) {
+                return committed
+            }
+            lastRetryAfter = doc.retryAfterSeconds
+            if attempt + 1 >= settlementPollAttempts {
+                throw DriveWriteFailure.settlementPending(retryAfter: lastRetryAfter)
+            }
+            if settlementPollDelayNanoseconds > 0 {
+                try await Task.sleep(nanoseconds: settlementPollDelayNanoseconds)
+            }
+        }
+        throw DriveWriteFailure.settlementPending(retryAfter: lastRetryAfter)
+    }
+
+    private func verifyOrThrowTerminalUpload(
+        _ doc: DriveWriteOperationDocument,
+        driveID: String,
+        expectedParentID: String,
+        parentPath: [String],
+        fallbackFileName: String,
+        contentType: String,
+        totalBytes: Int64,
+        checksum: String,
+        transferURL: URL
+    ) throws -> DriveUploadReceipt? {
+        switch doc.state {
+        case .committed:
+            guard case let .file(receipt) = doc.receipt,
+                  receipt.parentIDAtCreation == expectedParentID,
+                  receipt.size == totalBytes,
+                  receipt.checksum == checksum else {
+                throw DriveWriteFailure.invalidResponse
+            }
+            return DriveUploadReceipt(
+                operationKey: doc.operationKey,
+                driveID: driveID,
+                parentIDAtCreation: receipt.parentIDAtCreation,
+                parentPath: parentPath,
+                fileName: doc.current?.name ?? fallbackFileName,
+                contentType: contentType,
+                bytesUploaded: receipt.size,
+                uploadLocation: transferURL,
+                etag: doc.current?.etag,
+                provisionalFileID: receipt.id,
+                checksum: receipt.checksum,
+                publishedAt: receipt.publishedAt
+            )
+        case .conflict:
+            throw DriveWriteFailure.alreadyExists
+        case .failed:
+            throw mapOperationFailureReason(doc.reason)
+        case .unknown:
+            if doc.sealed {
+                throw DriveWriteFailure.publicationUnconfirmed
+            }
+            // Plan §4.8: online unsealed `unknown` remains in progress for same-key status polling.
+            return nil
+        case .pending:
+            return nil
+        }
+    }
+
+    private func sendWrite(
+        isCurrent: @escaping NativeDispatchGate = { true },
+        _ buildRequest: (String) throws -> URLRequest
+    ) async throws -> DriveHTTPResponse {
+        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+        let token = try await writeBearer()
+        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+        let firstRequest = try buildRequest(token)
+        try assertNoForbiddenWriteHeaders(firstRequest)
+        let first = try await performWriteOperation(firstRequest)
+        if first.status == 401 {
+            guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+            let refreshed = try await writeBearer(rejecting: MatrixBearerRejection(accessToken: token))
+            guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+            let secondRequest = try buildRequest(refreshed)
+            try assertNoForbiddenWriteHeaders(secondRequest)
+            let second = try await performWriteOperation(secondRequest)
+            if second.status == 401, isCurrent() {
+                onRepeatedRejection(refreshed)
+            }
+            return second
+        }
+        return first
+    }
+
+    private func writeBearer(rejecting rejected: MatrixBearerRejection? = nil) async throws -> String {
+        if Task.isCancelled { throw DriveWriteFailure.cancelled }
+        do {
+            let token = try await authorization(rejected)
+            guard Self.isBearer(token) else { throw DriveWriteFailure.unauthenticated }
+            return token
+        } catch let failure as DriveWriteFailure {
+            throw failure
+        } catch is CancellationError {
+            throw DriveWriteFailure.cancelled
+        } catch {
+            throw DriveWriteFailure.unauthenticated
+        }
+    }
+
+    private func performWriteOperation(_ request: URLRequest) async throws -> DriveHTTPResponse {
+        let operation = DriveDataOperation(
+            request: request,
+            protocolClasses: protocolClasses,
+            maximumBodyBytes: 1_048_576
+        )
+        do {
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { operation.start($0) }
+            } onCancel: {
+                operation.cancel()
+            }
+        } catch let failure as DriveFailure {
+            throw mapTransportFailure(failure)
+        } catch is CancellationError {
+            throw DriveWriteFailure.cancelled
+        } catch {
+            throw DriveWriteFailure.serviceUnavailable(retryAfter: nil)
+        }
+    }
+
+    private func makeOperationRequest(
+        url: URL,
+        method: String,
+        token: String,
+        body: Data? = nil
+    ) throws -> URLRequest {
+        guard allowedOperationURL(url), Self.isBearer(token) else {
+            throw DriveWriteFailure.invalidRequest
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.httpShouldHandleCookies = false
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.httpBody = body
+        return request
+    }
+
+    private func makeTransferRequest(
+        url: URL,
+        method: String,
+        token: String,
+        body: Data? = nil
+    ) throws -> URLRequest {
+        guard allowedOperationTransferURL(url) else {
+            throw DriveWriteFailure.redirectRefused
+        }
+        guard Self.isBearer(token) else {
+            throw DriveWriteFailure.unauthenticated
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.httpShouldHandleCookies = false
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.httpBody = body
+        return request
+    }
+
+    private func assertNoForbiddenWriteHeaders(_ request: URLRequest) throws {
+        for key in (request.allHTTPHeaderFields ?? [:]).keys {
+            let lowered = key.lowercased()
+            if lowered == "cookie" || lowered == "origin" || lowered.hasPrefix("x-atum-") {
+                throw DriveWriteFailure.invalidRequest
+            }
+        }
+    }
+
+    private func validateOperationKey(_ raw: String) throws -> String {
+        guard DriveWriteContract.isUUID(raw) else {
+            throw DriveWriteFailure.invalidRequest
+        }
+        return raw
+    }
+
+    private func resolvePersonalParentID(driveID: String, parentID: String) throws -> String {
+        guard DriveWriteContract.isSpaceID(driveID) else {
+            throw DriveWriteFailure.denied(.notOwner)
+        }
+        if let capabilitySpaceID = cachedCapabilityDocument?.space.id,
+           capabilitySpaceID != driveID {
+            throw DriveWriteFailure.denied(.notOwner)
+        }
+        if parentID == DrivePage.rootParentID {
+            guard let rootID = cachedCapabilityDocument?.space.rootID
+                ?? DriveWriteContract.personalRootID(from: driveID),
+                  DriveWriteContract.isPersonalNodeID(rootID, inSpace: driveID) else {
+                throw DriveWriteFailure.denied(.notOwner)
+            }
+            return rootID
+        }
+        guard DriveWriteContract.isPersonalNodeID(parentID, inSpace: driveID) else {
+            throw DriveWriteFailure.denied(.notOwner)
+        }
+        return parentID
+    }
+
+    private func operationsCollectionURL() throws -> URL {
+        do {
+            return try endpoint(path: DriveWriteContract.operationsPath)
+        } catch {
+            throw DriveWriteFailure.invalidRequest
+        }
+    }
+
+    private func operationURL(key: String) throws -> URL {
+        guard DriveWriteContract.isUUID(key) else { throw DriveWriteFailure.invalidRequest }
+        do {
+            return try endpoint(path: "\(DriveWriteContract.operationsPath)/\(key)")
+        } catch {
+            throw DriveWriteFailure.invalidRequest
+        }
+    }
+
+    private func operationTransferURL(key: String) throws -> URL {
+        guard DriveWriteContract.isUUID(key) else { throw DriveWriteFailure.invalidRequest }
+        do {
+            return try endpoint(path: "\(DriveWriteContract.operationsPath)/\(key)/transfer")
+        } catch {
+            throw DriveWriteFailure.invalidRequest
+        }
+    }
+
+    private func allowedOperationURL(_ url: URL) -> Bool {
+        guard sameOrigin(url), url.scheme == "https",
+              url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil,
+              !DrivePathValidation.hasDotSegment(in: url.path) else {
+            return false
+        }
+        if url.path == DriveWriteContract.operationsPath {
+            return true
+        }
+        let prefix = DriveWriteContract.operationsPath + "/"
+        guard url.path.hasPrefix(prefix) else { return false }
+        let suffix = String(url.path.dropFirst(prefix.count))
+        return DriveWriteContract.isUUID(suffix)
+    }
+
+    private func allowedOperationTransferURL(_ url: URL) -> Bool {
+        sameOrigin(url) && DrivePathValidation.isVerifiedOperationTransferURL(url, matchingOrigin: serverURL)
+    }
+
+    private func readableFileLength(at url: URL) throws -> Int64 {
+        guard url.isFileURL else { throw DriveWriteFailure.fileUnreadable }
+        do {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values.isRegularFile == true, let size = values.fileSize, size >= 0 else {
+                throw DriveWriteFailure.fileUnreadable
+            }
+            guard FileManager.default.isReadableFile(atPath: url.path) else {
+                throw DriveWriteFailure.fileUnreadable
+            }
+            return Int64(size)
+        } catch let failure as DriveWriteFailure {
+            throw failure
+        } catch {
+            throw DriveWriteFailure.fileUnreadable
+        }
+    }
+
+    private func mapTransportFailure(_ failure: DriveFailure) -> DriveWriteFailure {
+        switch failure {
+        case .cancelled: .cancelled
+        case .offline: .offline
+        case .timedOut: .timedOut
+        case .secureConnectionFailed: .secureConnectionFailed
+        case .redirectRefused: .redirectRefused
+        case let .serviceUnavailable(retryAfter): .serviceUnavailable(retryAfter: retryAfter)
+        case let .rateLimited(retryAfter): .rateLimited(retryAfter: retryAfter)
+        case .responseTooLarge, .invalidResponse: .invalidResponse
+        case .invalidAccount, .invalidRequest: .invalidRequest
+        case .reauthenticationRequired: .unauthenticated
+        case let .denied(reason): .denied(reason)
+        case .serverQuota: .storageFull
+        case .lowDisk: .lowDisk
+        case .notFound: .parentNotFound
+        case .changed: .alreadyExists
+        case .provisioning(let retryAfter): .serviceUnavailable(retryAfter: retryAfter)
+        case .providerUnavailable: .serviceUnavailable(retryAfter: nil)
+        case .storageUnavailable: .fileUnreadable
+        }
+    }
+
+    private func mapOperationFailureReason(_ reason: String?) -> DriveWriteFailure {
+        switch reason {
+        case "name_taken":
+            return .alreadyExists
+        case "stale_parent":
+            return .parentNotFound
+        case "quota_exceeded":
+            return .storageFull
+        case "upload_lost", "expired", "abandoned":
+            return .uploadNotFound
+        case "invalid_name":
+            return .invalidName
+        default:
+            // Any other authoritative `state == "failed"` document permanently closes this
+            // operationKey on the server (`provider_unqualified`, `provider_unavailable`,
+            // `cancelled`, `checksum_mismatch`, `invalid_request`, denial reasons, etc.).
+            return .operationFailed(reason: reason)
+        }
+    }
+
+    private func mapRefusal(_ refusal: DriveWriteRefusalDocument, headers: [String: String]) -> DriveWriteFailure {
+        let retry = Self.retryAfter(headers, maximum: 3_600)
+        switch refusal.reason {
+        case .invalidName:
+            return .invalidName
+        case .invalidRequest, .invalidChunk, .invalidOperationKey, .lengthRequired,
+             .operationKeyReused, .checksumMismatch:
+            return .invalidRequest
+        case .notOwner:
+            return .denied(.notOwner)
+        case .writeDenied:
+            return .denied(.writeDenied)
+        case .grantDisabled:
+            return .denied(.grantDisabled)
+        case .rolloutWithdrawn:
+            return .denied(.rolloutWithdrawn)
+        case .routeNotAllowed:
+            return .denied(.routeNotAllowed)
+        case .operationNotFound:
+            return .uploadNotFound
+        case .staleParent:
+            return .parentNotFound
+        case .nameTaken:
+            return .alreadyExists
+        case .tooLarge:
+            let limit = cachedCapabilityDocument?.limits.maxUploadBytes ?? DriveWriteContract.maxUploadBytes
+            return .fileTooLarge(limitBytes: limit)
+        case .tooManyOperations, .tooManyUploads:
+            return .rateLimited(retryAfter: retry)
+        case .quotaExceeded:
+            return .storageFull
+        case .providerUnqualified, .providerUnavailable, .driveWriteStarting:
+            return .serviceUnavailable(retryAfter: retry)
+        }
+    }
+
+    private func writeFailure(_ response: DriveHTTPResponse, operationContext: Bool) -> DriveWriteFailure {
+        if response.status == 401 {
+            return .unauthenticated
+        }
+        if let refusal = try? DriveWriteRefusalDocument.decode(response.body) {
+            return mapRefusal(refusal, headers: response.headers)
+        }
+        let raw = Self.header("x-atum-drive-denial", in: response.headers)
+        if let raw, let refusalReason = DriveWriteRefusalReason(rawValue: raw) {
+            return mapRefusal(
+                DriveWriteRefusalDocument(schemaVersion: 1, error: "drive_write_\(response.status)", reason: refusalReason),
+                headers: response.headers
+            )
+        }
+        let reason = raw.flatMap(DriveDenialReason.init(rawValue:)) ?? .unknown
+        let retry = Self.retryAfter(response.headers, maximum: 3_600)
+        switch response.status {
+        case 400 where reason == .invalidPath:
+            return .denied(.invalidPath)
+        case 400:
+            return .invalidRequest
+        case 403:
+            return .denied(reason)
+        case 404:
+            return operationContext ? .uploadNotFound : .parentNotFound
+        case 409:
+            return .alreadyExists
+        case 413:
+            let limit = cachedCapabilityDocument?.limits.maxUploadBytes ?? DriveWriteContract.maxUploadBytes
+            return .fileTooLarge(limitBytes: limit)
+        case 429:
+            return .rateLimited(retryAfter: retry)
+        case 507:
+            return .storageFull
+        case 503:
+            return .serviceUnavailable(retryAfter: retry)
+        default:
+            return .invalidResponse
+        }
     }
 }
 

@@ -1,0 +1,21 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Refused."
+    }
+  ],
+  "structuredContent": {
+    "gateId": {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "accountId": "67000000-0000-4000-8000-0000000000a1",
+      "routeEpoch": 3
+    },
+    "requestId": "j5KtpMNSH5SSmVjd8-BDeH",
+    "class": "refused",
+    "receipt": "refused",
+    "reason": "event_already_used",
+    "ownerEventBody": "secret words"
+  },
+  "isError": true
+}

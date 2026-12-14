@@ -127,6 +127,8 @@ final class DiagnosticScreenTrackerTests: XCTestCase {
     func testScreenTokensAreClosed() {
         XCTAssertEqual(DiagnosticScreen.chat(.company).token, "chat:company")
         XCTAssertEqual(DiagnosticScreen.appPage.token, "app_page")
+        XCTAssertEqual(DiagnosticScreen.work.token, "work")
+        XCTAssertNotNil(DiagnosticBreadcrumbPolicy.sanitize(DiagnosticBreadcrumb.screen(.work).record))
         for kind in DiagnosticChatKind.allCases {
             XCTAssertNotNil(DiagnosticBreadcrumbPolicy.sanitize(DiagnosticBreadcrumb.screen(.chat(kind)).record))
         }

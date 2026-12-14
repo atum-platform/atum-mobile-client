@@ -1,0 +1,369 @@
+{
+  "contract_id": "atum.mobile-native-api",
+  "version": "1.6",
+  "status": "frozen",
+  "pack_files": [
+    "README.md",
+    "contract.json",
+    "fixtures/me/browser.b3-header-absent-flag-on.accept.json",
+    "fixtures/me/browser.b3-header-absent.accept.json",
+    "fixtures/me/browser.b3-header-present-flag-off.accept.json",
+    "fixtures/me/browser.b3-header-present-flag-on.accept.json",
+    "fixtures/me/browser.with-beta-features.reject.json",
+    "fixtures/me/browser.with-capabilities.reject.json",
+    "fixtures/me/native.b1-header-absent-flag-off.accept.json",
+    "fixtures/me/native.b2-header-absent-flag-on.accept.json",
+    "fixtures/me/native.b4-header-absent-public.accept.json",
+    "fixtures/me/native.b5-header-absent-audience-failed.accept.json",
+    "fixtures/me/native.b5-header-present-audience-failed.accept.json",
+    "fixtures/me/native.b6-header-present-flag-off.accept.json",
+    "fixtures/me/native.header-present-enabled-entitled.accept.json",
+    "fixtures/me/native.header-present-enabled-not-entitled.accept.json",
+    "fixtures/me/native.header-present-enabled-public-entitled.accept.json",
+    "fixtures/me/native.leaked-company-work.reject.json",
+    "fixtures/me/native.wrong-contract-version.reject.json",
+    "fixtures/vectors/me-byte-identity-b1-b6.vectors.json"
+  ],
+  "base": {
+    "contract": "atum.mobile-native-api/1.5",
+    "path": "spec/mobile-native-api/v1.5",
+    "sha256": "cac60389eaf22085b8b96350676c25c6d1aea30a4e822a673fbb22f4cc49f9cd",
+    "rule": "additive amendment: /1 through /1.5 remain unchanged; adds header-gated capabilities block on non-browser GET /me (x-atum-capabilities: 1) and admits the four /api/matrix/v1/work/phone/* routes for ios_domain and ios_combined"
+  },
+  "dependencies": [
+    {
+      "contract": "atum.work-phone/1",
+      "path": "spec/work-phone/v1",
+      "sha256": "d7ff6fe32498c238c5065bfb44c9dc7631a5ef53ef8326a699080718816e1729"
+    }
+  ],
+  "row": "RD-7 Work on iPhone — P-0 /me capability negotiation & P-1 phone route admission",
+  "amendments": [
+    {
+      "id": "me-capabilities-header-gated",
+      "change": "GET /api/matrix/v1/me with header x-atum-capabilities: 1 on the non-browser branch adds capabilities: { revision, account: { work_relay? }, companies: {} }. Header present always yields capabilities (account: {} when flag off or audience lookup fails); header absent never yields it; browser branch never yields betaFeatures or capabilities with or without the header. Audience lookup failure keeps betaFeatures: false and the existing note and omits work_relay."
+    },
+    {
+      "id": "work-phone-ios-admission",
+      "change": "Admits POST /api/matrix/v1/work/phone/registration, DELETE /api/matrix/v1/work/phone/registration/{phoneId}, GET /api/matrix/v1/work/phone/{phoneId}/hosts, and POST /api/matrix/v1/work/phone/{phoneId}/assertion to configured ios_domain and ios_combined clients under unchanged /1, /1.3, and /1.5 MAS introspection, no-cookie, no-Origin, no-store, and budget rules, requiring x-atum-work-phone-contract: 1."
+    },
+    {
+      "id": "app-review-freeze-byte-identity",
+      "change": "Freezes B-1 through B-6 byte-identity comparison vectors proving zero wire change when x-atum-capabilities: 1 is absent or on the browser branch."
+    }
+  ],
+  "directions": {
+    "platform_to_native": {
+      "from": "platform",
+      "to": "native_client",
+      "forbidden_fields": [
+        "company_work",
+        "pairwise_subject",
+        "installation_id",
+        "link_epoch"
+      ]
+    },
+    "platform_to_browser": {
+      "from": "platform",
+      "to": "browser_client",
+      "forbidden_fields": [
+        "capabilities",
+        "betaFeatures",
+        "company_work"
+      ]
+    },
+    "conformance_vector": {
+      "from": "contract_pack",
+      "to": "all_homes",
+      "forbidden_fields": [
+        "company_work"
+      ]
+    }
+  },
+  "types": {
+    "uuid": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    },
+    "sha256": {
+      "type": "string",
+      "min": 64,
+      "max": 64,
+      "pattern": "[0-9a-f]{64}"
+    },
+    "work_relay_capability": {
+      "type": "object",
+      "required": {
+        "contract": {
+          "const": "atum.work-phone/1"
+        },
+        "entitled": {
+          "type": "boolean"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "me_capabilities": {
+      "type": "object",
+      "required": {
+        "revision": {
+          "type": "string",
+          "min": 1,
+          "max": 128,
+          "pattern": "[A-Za-z0-9._:-]{1,128}"
+        },
+        "account": {
+          "type": "object",
+          "required": {},
+          "optional": {
+            "work_relay": {
+              "ref": "work_relay_capability"
+            }
+          },
+          "additional": false
+        },
+        "companies": {
+          "type": "object",
+          "required": {},
+          "optional": {},
+          "additional": false
+        }
+      },
+      "optional": {},
+      "additional": false
+    }
+  },
+  "messages": {
+    "me.native.response": {
+      "direction": "platform_to_native",
+      "schema": {
+        "type": "object",
+        "required": {
+          "issuer": {
+            "type": "string",
+            "min": 1,
+            "max": 512
+          },
+          "subject": {
+            "type": "string",
+            "min": 1,
+            "max": 256
+          },
+          "principal": {
+            "ref": "uuid"
+          },
+          "betaFeatures": {
+            "type": "boolean"
+          }
+        },
+        "optional": {
+          "capabilities": {
+            "ref": "me_capabilities"
+          }
+        },
+        "additional": false
+      }
+    },
+    "me.browser.response": {
+      "direction": "platform_to_browser",
+      "schema": {
+        "type": "object",
+        "required": {
+          "issuer": {
+            "type": "string",
+            "min": 1,
+            "max": 512
+          },
+          "subject": {
+            "type": "string",
+            "min": 1,
+            "max": 256
+          },
+          "principal": {
+            "ref": "uuid"
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    },
+    "vector.me_byte_identity": {
+      "direction": "conformance_vector",
+      "schema": {
+        "type": "object",
+        "required": {
+          "profile": {
+            "const": "atum.mobile-native-api.me-byte-identity/1.6"
+          },
+          "cases": {
+            "type": "array",
+            "min": 8,
+            "max": 32,
+            "items": {
+              "type": "object",
+              "required": {
+                "id": {
+                  "type": "string",
+                  "min": 1,
+                  "max": 64,
+                  "pattern": "[A-Za-z0-9_-]{1,64}"
+                },
+                "caller": {
+                  "enum": [
+                    "native",
+                    "browser"
+                  ]
+                },
+                "capabilitiesHeaderPresent": {
+                  "type": "boolean"
+                },
+                "flagEnabled": {
+                  "type": "boolean"
+                },
+                "audience": {
+                  "enum": [
+                    "internal",
+                    "public",
+                    "lookup_failed"
+                  ]
+                },
+                "targetAudience": {
+                  "enum": [
+                    "internal",
+                    "public"
+                  ]
+                },
+                "body": {
+                  "type": "object",
+                  "required": {},
+                  "optional": {},
+                  "additional": true
+                },
+                "compactJsonSha256": {
+                  "ref": "sha256"
+                },
+                "byteIdenticalTo": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "min": 1,
+                      "max": 64
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "optional": {},
+              "additional": false
+            }
+          }
+        },
+        "optional": {},
+        "additional": false
+      }
+    }
+  },
+  "invariants": [],
+  "state_machines": {},
+  "fixtures": [
+    {
+      "file": "fixtures/me/browser.b3-header-absent-flag-on.accept.json",
+      "message": "me.browser.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/browser.b3-header-absent.accept.json",
+      "message": "me.browser.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/browser.b3-header-present-flag-off.accept.json",
+      "message": "me.browser.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/browser.b3-header-present-flag-on.accept.json",
+      "message": "me.browser.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/browser.with-beta-features.reject.json",
+      "message": "me.browser.response",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/me/browser.with-capabilities.reject.json",
+      "message": "me.browser.response",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/me/native.b1-header-absent-flag-off.accept.json",
+      "message": "me.native.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/native.b2-header-absent-flag-on.accept.json",
+      "message": "me.native.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/native.b4-header-absent-public.accept.json",
+      "message": "me.native.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/native.b5-header-absent-audience-failed.accept.json",
+      "message": "me.native.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/native.b5-header-present-audience-failed.accept.json",
+      "message": "me.native.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/native.b6-header-present-flag-off.accept.json",
+      "message": "me.native.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/native.header-present-enabled-entitled.accept.json",
+      "message": "me.native.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/native.header-present-enabled-not-entitled.accept.json",
+      "message": "me.native.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/native.header-present-enabled-public-entitled.accept.json",
+      "message": "me.native.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/me/native.leaked-company-work.reject.json",
+      "message": "me.native.response",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/me/native.wrong-contract-version.reject.json",
+      "message": "me.native.response",
+      "expect": "reject",
+      "violation": "const"
+    },
+    {
+      "file": "fixtures/vectors/me-byte-identity-b1-b6.vectors.json",
+      "message": "vector.me_byte_identity",
+      "expect": "accept"
+    }
+  ]
+}

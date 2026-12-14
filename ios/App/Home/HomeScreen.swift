@@ -547,6 +547,10 @@ struct HomeActions {
     /// never a join. Nil falls back to `joinInvitation` / `declineInvitation`
     /// behind the same preview (`invitePreviewActions(for:)`).
     var invitePreview: HomeInvitePreviewActions?
+    /// REQ-CONTACT-MANAGEMENT-01: Personal Contacts. Nil (Contacts off for
+    /// this account, not answered yet, or no live session) hides the header
+    /// button and Start chat's row: no dead button, no error banner.
+    var personalContacts: PersonalContactsActions?
 
     init(openRoom: @escaping (String) -> Void,
          joinInvitation: ((String) async -> Bool)? = nil,
@@ -656,6 +660,7 @@ struct HomeScreen: View {
     @FocusState private var searchFocused: Bool
     @State private var accountArt: AtumAvatarArt?
     @State private var startChatPresented = false
+    @State private var contactsPresented = false
     @State private var founderDraftPresented = false
     @State private var showsDelayedLoadingMark = false
     /// R16 lane C: the list has been live for at least one update.
@@ -746,8 +751,22 @@ struct HomeScreen: View {
                                onOpenFounderDraft: {
                                    startChatPresented = false
                                    founderDraftPresented = true
+                               },
+                               onOpenContacts: {
+                                   startChatPresented = false
+                                   contactsPresented = true
                                }) {
                 startChatPresented = false
+            }
+        }
+        .atumSheet(isPresented: $contactsPresented) {
+            if let contacts = actions.personalContacts {
+                PersonalContactsListView(design: design, actions: contacts) {
+                    contactsPresented = false
+                }
+            } else {
+                // Contacts switched off while the sheet was on its way.
+                Color.clear.onAppear { contactsPresented = false }
             }
         }
         .atumSheet(item: $appCard) { card in
@@ -849,6 +868,7 @@ struct HomeScreen: View {
             invitePreview = nil
             appCard = nil
             founderDraftPresented = false
+            contactsPresented = false
             // A chat pushed from search keeps the search for Back; a routed chat
             // (a notification) returns to Chats, not to an old search.
             if searchPresented && !openingFromSearch { endSearch() }
@@ -881,7 +901,7 @@ struct HomeScreen: View {
                           leave: "src.matrix.chat-copy.copies.leaveBody"))
         }
         .onChange(of: pendingDeleteRoomID != nil || startChatPresented || founderDraftPresented
-                  || invitePreview != nil, initial: true) { _, active in
+                  || invitePreview != nil || contactsPresented, initial: true) { _, active in
             onPresentationChanged(active)
         }
         .onDisappear { onPresentationChanged(false) }
@@ -982,6 +1002,7 @@ struct HomeScreen: View {
                 HStack(spacing: 10) {
                     accountButton
                     Spacer(minLength: 0)
+                    contactsButton
                     preferencesButton
                     createButton
                 }
@@ -990,6 +1011,7 @@ struct HomeScreen: View {
                 if !accessible { accountButton }
                 searchTrigger
                 if !accessible {
+                    contactsButton
                     preferencesButton
                     createButton
                 }
@@ -1141,6 +1163,25 @@ struct HomeScreen: View {
             .modifier(LiveGlass(design: design, radius: 22))
             .accessibilityLabel(copy(.startChat))
             .accessibilityIdentifier("home.create")
+        }
+    }
+
+    /// REQ-CONTACT-MANAGEMENT-01: Contacts, the glass circle beside the plus.
+    /// Shown only while the account's Contacts answered and is on.
+    @ViewBuilder private var contactsButton: some View {
+        if actions.personalContacts != nil {
+            Button { contactsPresented = true } label: {
+                Image(atum.symbol(.user))
+                    .font(.title3.weight(.light))
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(atum.color(.ink, scheme: scheme))
+            .modifier(LiveGlass(design: design, radius: 22))
+            .accessibilityLabel(Text(verbatim: PersonalContactsCopy.text(.title, design: design)))
+            .accessibilityIdentifier("home.contacts")
         }
     }
 
@@ -2036,6 +2077,8 @@ private struct HomeStartChatSheet: View {
     let rows: [HomeRow]
     let actions: HomeActions
     let onOpenFounderDraft: () -> Void
+    /// REQ-CONTACT-MANAGEMENT-01: closes this sheet and opens Contacts.
+    var onOpenContacts: () -> Void = {}
     let dismiss: () -> Void
 
     /// A pushed screen (Add friend with the typed @name, New group).
@@ -2050,6 +2093,11 @@ private struct HomeStartChatSheet: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                // REQ-CONTACT-MANAGEMENT-01: Contacts first, beside the
+                // creation actions, while not searching.
+                if !isSearching, actions.personalContacts != nil {
+                    Section { contactsRow }
+                }
                 // Desktop `start-chat.tsx`: Assistants · People (people, then
                 // groups, then an inline "New group") · Apps.
                 section(.assistants, rows: assistants)
@@ -2186,6 +2234,28 @@ private struct HomeStartChatSheet: View {
             .frame(minHeight: 44)
         }
         .accessibilityIdentifier("home.startChat.newGroup")
+    }
+
+    private var contactsRow: some View {
+        Button {
+            close()
+            onOpenContacts()
+        } label: {
+            HStack(spacing: atum.kit.space(.s3)) {
+                Image(atum.symbol(.user))
+                    .font(.body)
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .frame(width: 36, height: 36)
+                    .background(atum.kitColor(.fillQuiet, scheme: scheme), in: Circle())
+                    .accessibilityHidden(true)
+                Text(verbatim: PersonalContactsCopy.text(.title, design: design))
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("home.startChat.contacts")
     }
 
     /// "Find @x on Atum": an @name goes to Add friend, already searching; a
@@ -3916,7 +3986,7 @@ private enum StartChatCopyKey: String {
 
 /// The existing Kit face and text stack, shared by discovery and group pickers.
 /// Handles stay here; chat names and messages never consume this enrichment.
-private struct HomeDiscoveryPersonRow: View {
+struct HomeDiscoveryPersonRow: View {
     let design: LiveDesign
     let person: HomeGroupCandidate
     let load: ((String, Int) async -> Data?)?

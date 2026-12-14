@@ -1,0 +1,589 @@
+{
+  "settlements": [
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq000",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq001",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq002",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq003",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq004",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq005",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq006",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq007",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq008",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq009",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq010",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq011",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq012",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq013",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq014",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq015",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq016",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq017",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq018",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq019",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq020",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq021",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq022",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq023",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq024",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq025",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq026",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq027",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq028",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq029",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq030",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq031",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq032",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq033",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq034",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq035",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq036",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq037",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq038",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq039",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq040",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq041",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq042",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq043",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq044",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq045",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq046",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq047",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq048",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq049",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq050",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq051",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq052",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq053",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq054",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq055",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq056",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq057",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq058",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq059",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq060",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq061",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq062",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq063",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqq064",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000
+    }
+  ]
+}

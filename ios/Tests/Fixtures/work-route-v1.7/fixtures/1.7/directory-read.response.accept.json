@@ -1,0 +1,15 @@
+{
+  "phones": [
+    {
+      "phoneId": "44444444-4444-4444-8444-444444444444",
+      "displayName": "Minh iPhone 16 Pro",
+      "identityKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdJATs1NYc29EwRgZEA_qD2Z4c0XdNeoqDIn_WVOk_DCctLan4HKgMjNff6QNvdPM7Yzgs1S5m1itznHwPF4yJA",
+      "identityKeyId": "scLgfb2QRcs5x75BckAor8ZFx5T4nq7gpmuY5zF3Btc",
+      "approvalKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPZp5koan_0K5l48vcTHOP-0pi31uBft3BNCiDOOp9hXpXsos-m7rD4A1hMEaGtJMqNtABRb-qOKVdmkGBboFdA",
+      "approvalKeyId": "ulJn8g_puOKXQhxeTwbhGKExvEDeTjpaZJOcduo6On8",
+      "epoch": 1,
+      "state": "active",
+      "registeredAt": "2026-12-13T08:00:00Z"
+    }
+  ]
+}

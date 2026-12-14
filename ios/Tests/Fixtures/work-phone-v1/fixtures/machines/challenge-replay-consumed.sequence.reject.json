@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "live",
+      "to": "consumed",
+      "event": "decision_recorded"
+    },
+    {
+      "from": "consumed",
+      "to": "consumed",
+      "event": "decision_recorded"
+    }
+  ]
+}

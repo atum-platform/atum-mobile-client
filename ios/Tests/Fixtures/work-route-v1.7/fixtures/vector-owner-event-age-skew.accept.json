@@ -1,0 +1,7 @@
+{
+  "caseId": "within-skew",
+  "ageSeconds": -60,
+  "maxAgeSeconds": 900,
+  "skewSeconds": 60,
+  "expect": "ok"
+}
