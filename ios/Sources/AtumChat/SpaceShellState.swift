@@ -10,7 +10,29 @@ import Foundation
 /// Both sheets present from the shell root, so the next one may only present
 /// from the switcher's `onDismiss`.
 public enum SpaceSwitcherHandoff: Equatable, Sendable {
+    /// Personal: the account's Settings (the personal row's chevron).
     case settings
+    /// A Team Space row's chevron: that company's settings sheet, armed on
+    /// Team Space only once the switcher has dismissed, and only while the
+    /// scope still names `companyID` (REQ-SPACE-SWITCHER-ENTITY-UX-01).
+    case teamSpaceSettings(companyID: String)
+
+    /// The company whose settings wait, if any.
+    public var companyID: String? {
+        if case let .teamSpaceSettings(companyID) = self { return companyID }
+        return nil
+    }
+
+    /// Whether a company-settings hand-off may still open once the switcher
+    /// has dismissed: the shown scope still names a confirmed company and its
+    /// chats are on screen. A space change or navigation during the dismissal
+    /// animation drops it (the router also fences account and navigation
+    /// generations on its `TeamSpaceSettingsIntent`).
+    public func armsTeamSpaceSettings(scopeCompanyID: String?, viewingCompanyChats: Bool,
+                                      confirmedCompanyIDs: Set<String>) -> Bool {
+        guard let companyID, !companyID.isEmpty, viewingCompanyChats else { return false }
+        return scopeCompanyID == companyID && confirmedCompanyIDs.contains(companyID)
+    }
 }
 
 /// The space switcher sheet's life: closed, up, or animating out with at most
