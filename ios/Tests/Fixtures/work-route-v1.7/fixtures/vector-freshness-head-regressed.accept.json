@@ -1,0 +1,7 @@
+{
+  "caseId": "head-regressed",
+  "ageSeconds": 10,
+  "boundSeconds": 300,
+  "headRegressed": true,
+  "expect": "stale"
+}

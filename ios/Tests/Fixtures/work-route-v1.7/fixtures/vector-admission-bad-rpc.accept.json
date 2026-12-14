@@ -1,0 +1,10 @@
+{
+  "caseId": "bad-rpc",
+  "failing": [
+    "rpc_method"
+  ],
+  "expect": {
+    "status": 400,
+    "type": "bad_request"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "caseId": "provider-not-ready",
+  "rowExists": false,
+  "failing": [
+    "provider_ready",
+    "balance"
+  ],
+  "expect": {
+    "class": "unavailable",
+    "reason": "provider_not_ready"
+  }
+}

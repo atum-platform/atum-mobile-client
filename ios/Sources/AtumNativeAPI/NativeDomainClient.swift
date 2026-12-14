@@ -82,6 +82,10 @@ public struct AgentsRead: Sendable {
     private static let driveAccountURL = DriveContract.accountURL
     /// REL-DEL: atum.account-deletion/1 native routes (GET status, POST request).
     private static let accountDeletionURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/account/deletion")!
+    /// REQ-AGENT-INCOGNITO-01: atum.chat-memory/1 native routes (GET list/room, PUT toggle).
+    private static let chatMemoryURL = ChatMemoryContract.endpointURL
+    /// REQ-CONTACT-MANAGEMENT-01: atum.contacts/1 personal contacts routes.
+    private static let personalContactsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/contacts")!
     /// The Shell's host routes for an agent's desk (W4-E3, desktop #51).
     private static let hostDeskURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.deskPath)!
     private static let hostControlURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.controlPath)!
@@ -210,6 +214,29 @@ public struct AgentsRead: Sendable {
         let me = try decode(OIDCMe.self, data: result.body)
         try account.reconcile(me)
         return me
+    }
+
+    /// RD-7 P-0 (`atum.mobile-native-api/1.6`): reads `/me` with
+    /// `x-atum-capabilities: 1`, reconciles against `account` when provided,
+    /// and decodes the header-gated `capabilities` block fail-closed.
+    public func meWithWorkCapabilities(
+        for account: OIDCRestoredAccount? = nil,
+        dispatchGate: @escaping NativeDispatchGate = { true }
+    ) async throws -> MobileWorkNativeMeResponse {
+        let result = try await response(
+            url: MASHTTP.domainMeURL, method: "GET", body: nil,
+            maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144,
+            extraHeaders: [MobileWorkContract.capabilitiesHeader: MobileWorkContract.capabilitiesHeaderValue],
+            reportsAuthenticationFailure: false,
+            retriesUnauthenticated: false,
+            dispatchGate: dispatchGate
+        )
+        if let account {
+            let oidcMe = try decode(OIDCMe.self, data: result.body)
+            try account.reconcile(oidcMe)
+        }
+        do { return try MobileWorkNativeMeResponse.decode(result.body) }
+        catch { throw NativeDomainClientFailure.invalidResponse }
     }
 
     public func appleProducts() async throws -> AppleProductsResponse {
@@ -2502,6 +2529,88 @@ public struct AgentsRead: Sendable {
         return result
     }
 
+    /// Fixed-origin, no-redirect, single-flight-401-refresh transport for RD-7
+    /// P-1 phone routes (`/api/matrix/v1/work/phone/*`), enforcing `dispatchGate`
+    /// before both initial dispatch and 401 replay.
+    func workPhoneResponse(
+        url: URL, method: String, body: Data?,
+        maximumRequestBodyBytes: Int = 65_536,
+        maximumResponseBodyBytes: Int = 262_144,
+        dispatchGate: @escaping NativeDispatchGate = { true }
+    ) async throws -> (status: Int, headers: [String: String], body: Data) {
+        do { try Task.checkCancellation() }
+        catch { throw NativeDomainClientFailure.cancelled }
+        guard dispatchGate() else { throw NativeDispatchBlocked() }
+        let headers = [MobileWorkContract.workPhoneHeader: MobileWorkContract.workPhoneHeaderValue]
+        let firstToken = try await authorize(isCurrent: dispatchGate)
+        try requireActiveTask()
+        let first = try await perform(
+            url: url, token: firstToken, method: method, body: body,
+            maximumRequestBodyBytes: maximumRequestBodyBytes,
+            maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: headers,
+            dispatchGate: dispatchGate, isCurrent: dispatchGate
+        )
+        try requireActiveTask()
+        if first.status != 401 {
+            return (first.status, first.headers, first.body)
+        }
+        guard dispatchGate() else { throw NativeDispatchBlocked() }
+        let refreshedToken = try await authorize(
+            rejecting: MatrixBearerRejection(accessToken: firstToken),
+            isCurrent: dispatchGate
+        )
+        try requireActiveTask()
+        let second = try await perform(
+            url: url, token: refreshedToken, method: method, body: body,
+            maximumRequestBodyBytes: maximumRequestBodyBytes,
+            maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: headers,
+            dispatchGate: dispatchGate, isCurrent: dispatchGate
+        )
+        try requireActiveTask()
+        if second.status == 401, dispatchGate() {
+            reportTerminalRejection(refreshedToken)
+        }
+        return (second.status, second.headers, second.body)
+    }
+
+    /// Owner-authenticated transport for `atum.chat-memory/1` (`GET`/`PUT /api/matrix/v1/chat-memory`).
+    /// Reuses single-flight 401 refresh, ephemeral cookie-free URLSession, redirect refusal,
+    /// same-origin URL validation, and `NativeDispatchGate` cancellation safety.
+    func performChatMemoryRequest(url: URL, method: String, body: Data?,
+                                  isCurrent: @escaping NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        guard ["GET", "PUT"].contains(method), url.path == Self.chatMemoryURL.path else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+        let nonJSONStatuses = Set([401]).union(500...599)
+        let firstToken = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        let first = try await perform(url: url, token: firstToken, method: method, body: body,
+                                      maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 1_048_576,
+                                      allowNonJSONStatuses: nonJSONStatuses,
+                                      dispatchGate: isCurrent, isCurrent: isCurrent)
+        try requireActiveTask()
+        guard first.status == 401 else {
+            return (first.status, first.headers, first.body)
+        }
+        let refreshedToken = try await authorize(rejecting: MatrixBearerRejection(accessToken: firstToken),
+                                                 isCurrent: isCurrent)
+        try requireActiveTask()
+        let second = try await perform(url: url, token: refreshedToken, method: method, body: body,
+                                       maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 1_048_576,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+        try requireActiveTask()
+        if second.status == 401, isCurrent() {
+            reportTerminalRejection(refreshedToken)
+        }
+        return (second.status, second.headers, second.body)
+    }
+
     private func perform(url: URL, token: String, method: String,
                          body: Data?, companyWire: CompanyWire? = nil, maximumRequestBodyBytes: Int,
                          maximumResponseBodyBytes: Int,
@@ -2510,7 +2619,12 @@ public struct AgentsRead: Sendable {
                          canSend: DeskSendCheck? = nil,
                          dispatchGate: NativeDispatchGate? = nil,
                          isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
-        guard isApprovedURL(url), isBearerToken(token), ["DELETE", "GET", "POST", "PUT"].contains(method),
+        guard isApprovedURL(url), isBearerToken(token), ["DELETE", "GET", "PATCH", "POST", "PUT"].contains(method),
+              method != "PATCH" || isPersonalContactItemPath(url.path) || isCompanyMemberDescriptionPath(url.path),
+              url.path != Self.personalContactsURL.path || ["GET", "POST"].contains(method),
+              !isPersonalContactItemPath(url.path) || ["GET", "PATCH", "DELETE"].contains(method),
+              !isCompanyPeopleRolesPath(url.path) || (method == "GET" && body == nil),
+              !isCompanyMemberDescriptionPath(url.path) || (method == "PATCH" && body != nil),
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
               appPathSuffix(url.path) != "bot/chips" || (method == "GET" && body == nil),
               appPathSuffix(url.path) != "bot/chips/dismiss" || method == "POST",
@@ -2588,6 +2702,13 @@ public struct AgentsRead: Sendable {
                       return method == "GET" && url.path == Self.agentModelBootstrapURL.path
                           && Self.isValidETagHeader(value)
                   }
+                  if name == MobileWorkContract.capabilitiesHeader {
+                      return method == "GET" && url.path == MASHTTP.domainMeURL.path
+                          && value == MobileWorkContract.capabilitiesHeaderValue
+                  }
+                  if name == MobileWorkContract.workPhoneHeader {
+                      return isWorkPhonePath(url.path) && value == MobileWorkContract.workPhoneHeaderValue
+                  }
                   return name == AgentHomeContract.wireHeader && value == AgentHomeContract.wireVersion
               })
         else { throw NativeDomainClientFailure.invalidRequest }
@@ -2624,11 +2745,98 @@ public struct AgentsRead: Sendable {
         }
     }
 
+    /// Internal (not private) so `NativeDomainClient+PersonalContacts.swift` reuses
+    /// the exact bearer custody, 401 refresh, and fixed-route transport.
+    func personalContactsHTTP(contactId: NativeID?, method: String, body: Data?,
+                              isCurrent: NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        let url: URL
+        if let contactId {
+            guard let itemURL = URL(string: Self.personalContactsURL.absoluteString + "/" + contactId.rawValue),
+                  isPersonalContactItemPath(itemURL.path) else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            url = itemURL
+        } else {
+            url = Self.personalContactsURL
+        }
+        try requireActiveTask()
+        let token = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(url: url, token: token, method: method, body: body,
+                                       maximumRequestBodyBytes: PersonalContactsContract.maximumRequestBodyBytes,
+                                       maximumResponseBodyBytes: PersonalContactsContract.maximumResponseBodyBytes,
+                                       isCurrent: isCurrent)
+        try requireActiveTask()
+        if result.status == 401 {
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                                isCurrent: isCurrent)
+            try requireActiveTask()
+            result = try await perform(url: url, token: refreshed, method: method, body: body,
+                                       maximumRequestBodyBytes: PersonalContactsContract.maximumRequestBodyBytes,
+                                       maximumResponseBodyBytes: PersonalContactsContract.maximumResponseBodyBytes,
+                                       isCurrent: isCurrent)
+            try requireActiveTask()
+            if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
+    }
+
     func companyURL(_ companyID: NativeID, suffix: String? = nil) throws -> URL {
         var value = Self.companiesURL.absoluteString + "/" + companyID.rawValue
         if let suffix { value += "/" + suffix }
         guard let url = URL(string: value) else { throw NativeDomainClientFailure.invalidRequest }
         return url
+    }
+
+    /// Internal (not private) so `NativeDomainClient+CompanyPeopleRoles.swift` reuses
+    /// the exact bearer custody, single-flight 401 refresh, and fixed-route transport.
+    func companyPeopleRolesHTTP(companyID: NativeID,
+                                memberRef: String?,
+                                method: String,
+                                body: Data?,
+                                isCurrent: NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        let url: URL
+        if let memberRef {
+            guard (try? CompanyMemberRef.checked(memberRef)) != nil,
+                  let candidate = try? companyURL(companyID, suffix: "people/" + memberRef + "/description"),
+                  isCompanyMemberDescriptionPath(candidate.path) else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            url = candidate
+        } else {
+            guard let candidate = try? companyURL(companyID, suffix: "people-roles"),
+                  isCompanyPeopleRolesPath(candidate.path) else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            url = candidate
+        }
+        let maxRequestBytes = method == "GET" ? 0 : CompanyPeopleRolesContract.maximumRequestBodyBytes
+        try requireActiveTask()
+        let token = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(url: url, token: token, method: method, body: body,
+                                       maximumRequestBodyBytes: maxRequestBytes,
+                                       maximumResponseBodyBytes: CompanyPeopleRolesContract.maximumResponseBodyBytes,
+                                       isCurrent: isCurrent)
+        try requireActiveTask()
+        if result.status == 401 {
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                                isCurrent: isCurrent)
+            try requireActiveTask()
+            result = try await perform(url: url, token: refreshed, method: method, body: body,
+                                       maximumRequestBodyBytes: maxRequestBytes,
+                                       maximumResponseBodyBytes: CompanyPeopleRolesContract.maximumResponseBodyBytes,
+                                       isCurrent: isCurrent)
+            try requireActiveTask()
+            if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
     }
 
     private func agentDefinitionURL(_ assistantID: NativeID) throws -> URL {
@@ -2718,7 +2926,7 @@ public struct AgentsRead: Sendable {
                             Self.inviteLinkPreviewURL.path, Self.inviteLinkRedeemURL.path,
                             Self.driveAccountURL.path, Self.privateCosCapabilityURL.path,
                             Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path,
-                            Self.accountDeletionURL.path]
+                            Self.accountDeletionURL.path, Self.chatMemoryURL.path, Self.personalContactsURL.path]
         let storeRoot = Self.baseURL.path + "/store/"
         let storeTail = String(url.path.dropFirst(storeRoot.count))
         let storeParts = storeTail.split(separator: "/", omittingEmptySubsequences: false)
@@ -2729,7 +2937,9 @@ public struct AgentsRead: Sendable {
         let dynamicAgentPath = isAgentPath(url.path)
         let dynamicCompanyPath = isCompanyPath(url.path)
         let dynamicAppPath = isAppPath(url.path)
-        guard allowedPaths.contains(url.path) || Self.applePaths.contains(url.path) || dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || nativeStorePath
+        let dynamicWorkPhonePath = isWorkPhonePath(url.path)
+        let dynamicPersonalContactPath = isPersonalContactItemPath(url.path)
+        guard allowedPaths.contains(url.path) || Self.applePaths.contains(url.path) || dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicPersonalContactPath || nativeStorePath || dynamicWorkPhonePath
         else { return false }
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let query = components.queryItems ?? []
@@ -2738,7 +2948,7 @@ public struct AgentsRead: Sendable {
             guard query.count == 1, query[0].name == "room_id", let roomID = query[0].value else { return false }
             return AppBotChatChipsContract.isRoomID(roomID)
         }
-        if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath { return url.query == nil }
+        if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicPersonalContactPath || dynamicWorkPhonePath { return url.query == nil }
         // `/agents` takes exactly one fixed query: the open catalog (0535).
         if url.path == Self.agentsURL.path, url.query != nil { return url.query == "catalog=open" }
         if url.path == Self.agentModelBootstrapURL.path {
@@ -2786,6 +2996,11 @@ public struct AgentsRead: Sendable {
                   (try? NativeID(value)) != nil else { return false }
             return true
         }
+        if url.path == Self.chatMemoryURL.path {
+            if query.isEmpty { return url.query == nil }
+            guard query.count == 1, query[0].name == "roomId", let value = query[0].value else { return false }
+            return ChatMemoryContract.isCanonicalRoomID(value)
+        }
         guard url.path == Self.walletHistoryURL.path else { return url.query == nil }
         guard query.count <= 2, Set(query.map(\.name)).count == query.count,
               query.allSatisfy({ ["limit", "before"].contains($0.name) && $0.value != nil }) else { return false }
@@ -2804,6 +3019,26 @@ public struct AgentsRead: Sendable {
         return true
     }
 
+    private func isWorkPhonePath(_ path: String) -> Bool {
+        let prefix = Self.baseURL.path + "/work/phone/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        if parts == ["registration"] { return true }
+        if parts.count == 2, parts[0] == "registration", (try? NativeID(parts[1])) != nil { return true }
+        if parts.count == 2, (try? NativeID(parts[0])) != nil, ["hosts", "assertion"].contains(parts[1]) {
+            return true
+        }
+        return false
+    }
+
+    private func isPersonalContactItemPath(_ path: String) -> Bool {
+        let prefix = Self.personalContactsURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let tail = String(path.dropFirst(prefix.count))
+        return !tail.contains("/") && (try? NativeID(tail)) != nil
+    }
+
     private func isCompanyPath(_ path: String) -> Bool {
         let prefix = Self.companiesURL.path + "/"
         guard path.hasPrefix(prefix) else { return false }
@@ -2813,7 +3048,12 @@ public struct AgentsRead: Sendable {
         if parts.count == 1 { return true }
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
-                    "invite-links", "ai", "email-invitations"].contains(parts[1])
+                    "invite-links", "ai", "email-invitations", "people-roles"].contains(parts[1])
+        }
+        // Team Space People & Roles (REQ-CONTACT-MANAGEMENT-01 Slice 3A):
+        // people/{memberRef}/description
+        if parts[1] == "people" {
+            return parts.count == 4 && (try? CompanyMemberRef.checked(parts[2])) != nil && parts[3] == "description"
         }
         // Team Space wave 1 (wire 1.4/1.6): channels/browse, channels/{id} and
         // channels/{id}/{members|join|leave|invite|accept|decline|cancel|remove|update-metadata|archive|restore|
@@ -2832,6 +3072,25 @@ public struct AgentsRead: Sendable {
         guard parts[1] == "conversations", (try? NativeID(parts[2])) != nil else { return false }
         if parts.count == 3 { return true }
         return parts.count == 4 && ["expand", "hidden", "convert"].contains(parts[3])
+    }
+
+    private func isCompanyPeopleRolesPath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "people-roles"
+    }
+
+    private func isCompanyMemberDescriptionPath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 4 && (try? NativeID(parts[0])) != nil
+            && parts[1] == "people"
+            && (try? CompanyMemberRef.checked(parts[2])) != nil
+            && parts[3] == "description"
     }
 
     private func isAgentPath(_ path: String) -> Bool {

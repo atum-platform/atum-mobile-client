@@ -1,0 +1,87 @@
+{
+  "profile": "atum.work-phone.receipt-recovery/1",
+  "cases": [
+    {
+      "caseId": "reply-accepted-live-events",
+      "actionKind": "reply",
+      "receiptStatus": "accepted",
+      "eventsAvailable": true,
+      "reDispatched": false,
+      "creditedToPhone": true,
+      "response": {
+        "recorded": {
+          "state": "queued",
+          "messageId": "55555555-5555-4555-8555-555555555555",
+          "at": "2026-12-13T08:00:10Z"
+        }
+      }
+    },
+    {
+      "caseId": "reply-accepted-pruned-events-unknown",
+      "actionKind": "reply",
+      "receiptStatus": "accepted",
+      "eventsAvailable": false,
+      "reDispatched": false,
+      "creditedToPhone": true,
+      "response": {
+        "outcome": "unknown",
+        "committed": true,
+        "reason": "events_pruned"
+      }
+    },
+    {
+      "caseId": "decision-accepted-live-events",
+      "actionKind": "decision",
+      "receiptStatus": "accepted",
+      "eventsAvailable": true,
+      "reDispatched": false,
+      "creditedToPhone": true,
+      "response": {
+        "recorded": {
+          "decision": "allow_once",
+          "at": "2026-12-13T08:00:31Z"
+        },
+        "delivery": "pending"
+      }
+    },
+    {
+      "caseId": "decision-accepted-pruned-events-unknown",
+      "actionKind": "decision",
+      "receiptStatus": "accepted",
+      "eventsAvailable": false,
+      "reDispatched": false,
+      "creditedToPhone": true,
+      "response": {
+        "outcome": "unknown",
+        "committed": true,
+        "reason": "events_pruned"
+      }
+    },
+    {
+      "caseId": "decision-rejected-receipt-never-credited",
+      "actionKind": "decision",
+      "receiptStatus": "rejected",
+      "eventsAvailable": true,
+      "reDispatched": false,
+      "creditedToPhone": false,
+      "refusalStatus": 409,
+      "response": {
+        "error": "already_resolved",
+        "decision": "deny",
+        "resolver": "elsewhere"
+      }
+    },
+    {
+      "caseId": "answer-rejected-receipt-never-credited",
+      "actionKind": "answer",
+      "receiptStatus": "rejected",
+      "eventsAvailable": false,
+      "reDispatched": false,
+      "creditedToPhone": false,
+      "refusalStatus": 409,
+      "response": {
+        "error": "answer_unsupported"
+      }
+    }
+  ]
+}

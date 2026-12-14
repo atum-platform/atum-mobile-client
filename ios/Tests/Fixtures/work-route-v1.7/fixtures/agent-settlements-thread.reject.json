@@ -1,0 +1,14 @@
+{
+  "settlements": [
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "requestId": "wdXerh_MNHDw2Y71qqqc08",
+      "scope": "agent",
+      "outcome": "stopped",
+      "routeEpochAtAdmit": 3,
+      "agentGenerationAtAdmit": 2,
+      "settledAt": 1795000000000,
+      "threadId": "mcp:launch:x"
+    }
+  ]
+}

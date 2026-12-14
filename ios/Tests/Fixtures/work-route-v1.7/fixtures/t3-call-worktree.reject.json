@@ -1,0 +1,13 @@
+{
+  "projectId": "project-reports",
+  "workspaceStrategy": {
+    "type": "worktree"
+  },
+  "modelSelection": {
+    "instanceId": "atum",
+    "model": "atum-default"
+  },
+  "message": "OWNER (verified, event $tnJ1dlNX2bj-OcPDOitRG4pAeSFf2zoMMWIy5bEqsHs):\nlist the PDFs in Reports\n\nASSISTANT (unverified):\nList the PDFs in the Reports folder and write their names to index.txt.",
+  "title": "List the PDFs in the Reports folder",
+  "clientRequestId": "wdXerh_MNHDw2Y71qqqc08"
+}

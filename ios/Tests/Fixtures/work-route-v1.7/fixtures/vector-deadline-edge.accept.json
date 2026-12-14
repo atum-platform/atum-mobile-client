@@ -1,0 +1,7 @@
+{
+  "caseId": "edge",
+  "notAfterMinusNowSeconds": 180,
+  "launchDeadlineSeconds": 120,
+  "skewSeconds": 60,
+  "expect": "ok"
+}

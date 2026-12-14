@@ -1,0 +1,18 @@
+{
+  "surface": "work",
+  "workHostname": "work-7f3c2a1d.example.org",
+  "workUrl": "https://work-7f3c2a1d.example.org/agent/mcp",
+  "accessTeamDomain": "atum-team.cloudflareaccess.com",
+  "accessAudienceTag": "49ec7fba05e31358507a66c625ec600cea52df4dcdf889c0f633e29738b0d8e5",
+  "accessClientIds": [
+    "a1b2c3d4e5f60718.access",
+    "b2c3d4e5f60718a1.access"
+  ],
+  "sessionDurationSeconds": 3600,
+  "socketPath": "/Users/example/.atum/w/7f3c/gate.sock",
+  "gateId": {
+    "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+    "accountId": "67000000-0000-4000-8000-0000000000a1",
+    "routeEpoch": 3
+  }
+}

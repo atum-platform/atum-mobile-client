@@ -1,0 +1,12 @@
+{
+  "caseId": "no-assertion",
+  "failing": [
+    "assertion_present",
+    "assertion_valid",
+    "grant_present"
+  ],
+  "expect": {
+    "status": 401,
+    "type": "no_assertion"
+  }
+}

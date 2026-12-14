@@ -1,0 +1,7 @@
+{
+  "caseId": "agent-removed-here",
+  "event": "agent_removed_this_mac",
+  "madeOn": "platform",
+  "scope": "agent",
+  "counter": "agentGeneration"
+}

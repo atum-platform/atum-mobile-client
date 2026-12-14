@@ -1,0 +1,16 @@
+{
+  "kind": "list",
+  "contract": "atum.work-phone/1",
+  "mac": "11111111-1111-4111-8111-111111111111",
+  "phone": "44444444-4444-4444-8444-444444444444",
+  "grantGen": 4,
+  "view": {
+    "processEpoch": "77777777-7777-4777-8777-777777777777",
+    "settingsGen": 5,
+    "scopeGen": 9,
+    "chainDigest": "e2d426052ac0187a60466288ddb78124d3618760bb4b6155fb6f72806292c1ae",
+    "rev": 14
+  },
+  "group": "needs_you",
+  "offset": 30
+}

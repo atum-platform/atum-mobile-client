@@ -19,6 +19,9 @@ final class PhoneApprovalSettingsModel {
     private(set) var removeFailed = false
     /// Bumped on every finished attempt, for announcements.
     private(set) var outcomeToken = 0
+    /// Fence Work when a mutation begins, then re-read the registration
+    /// whenever a refresh, enrolment or removal settles.
+    @ObservationIgnored var onRegistrationChanged: (@MainActor () -> Void)?
 
     @ObservationIgnored private let lifecycle: PhoneApprovalLifecycle
     @ObservationIgnored private let identity: @MainActor () async -> PhoneApprovalMatrixIdentity?
@@ -49,15 +52,21 @@ final class PhoneApprovalSettingsModel {
         guard busy == nil else { return }
         let next = await lifecycle.refresh(owner: owner)
         if busy == nil { status = next }
+        onRegistrationChanged?()
     }
 
     func setUp(reason: String) async {
         guard busy == nil else { return }
         authentication = device().authentication
         busy = .settingUp
+        onRegistrationChanged?()
         failure = nil
         removeFailed = false
-        defer { busy = nil; outcomeToken &+= 1 }
+        defer {
+            busy = nil
+            outcomeToken &+= 1
+            onRegistrationChanged?()
+        }
         guard let identity = await identity() else {
             failure = .generic
             return
@@ -74,9 +83,14 @@ final class PhoneApprovalSettingsModel {
     func remove() async {
         guard busy == nil else { return }
         busy = .removing
+        onRegistrationChanged?()
         failure = nil
         removeFailed = false
-        defer { busy = nil; outcomeToken &+= 1 }
+        defer {
+            busy = nil
+            outcomeToken &+= 1
+            onRegistrationChanged?()
+        }
         do { status = try await lifecycle.remove(owner: owner) } catch {
             // Not recorded: nothing changed. Keys remain: off, deletion retried.
             removeFailed = true

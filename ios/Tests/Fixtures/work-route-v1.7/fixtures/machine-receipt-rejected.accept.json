@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "admitted",
+      "to": "rejected",
+      "event": "t3_typed_refusal"
+    }
+  ]
+}

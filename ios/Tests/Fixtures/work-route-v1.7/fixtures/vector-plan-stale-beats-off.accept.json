@@ -1,0 +1,13 @@
+{
+  "caseId": "stale-beats-off",
+  "consent": "off",
+  "agentNamed": true,
+  "macNamed": true,
+  "snapshotAgeSeconds": 900,
+  "boundSeconds": 300,
+  "headRegressed": false,
+  "localSwitch": true,
+  "scheduled": false,
+  "alsoWhenScheduled": false,
+  "expect": "plan_consent_stale"
+}

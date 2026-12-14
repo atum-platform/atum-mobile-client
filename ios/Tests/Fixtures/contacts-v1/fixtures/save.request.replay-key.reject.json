@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "expectedBookRevision": 0,
+  "requestId": "0b6f1a20-0000-4000-8000-000000000099",
+  "subject": {
+    "matrixUser": "@binh:chat.example"
+  }
+}

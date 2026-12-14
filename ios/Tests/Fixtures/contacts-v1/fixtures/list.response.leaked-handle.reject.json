@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "bookRevision": 1,
+  "contacts": [
+    {
+      "contactId": "0b6f1a20-0000-4000-8000-000000000001",
+      "subject": {
+        "matrixUser": "@binh:chat.example",
+        "state": "active"
+      },
+      "alias": "Bình",
+      "relationship": "friend",
+      "note": "Met at the Hanoi meetup",
+      "revision": 1,
+      "createdAt": "2026-12-13T02:00:00Z",
+      "updatedAt": "2026-12-13T02:00:00Z",
+      "handle": "binh"
+    }
+  ]
+}

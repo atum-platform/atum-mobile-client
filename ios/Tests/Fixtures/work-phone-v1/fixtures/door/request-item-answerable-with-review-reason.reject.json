@@ -1,0 +1,44 @@
+{
+  "id": "req_q_acp_02",
+  "at": "2026-12-13T07:59:55Z",
+  "type": "request",
+  "kind": "question",
+  "status": "pending",
+  "decision": null,
+  "resolver": null,
+  "delivery": null,
+  "evidence": null,
+  "questions": [
+    {
+      "id": "q_acp_form",
+      "header": "Deploy Matrix",
+      "prompt": "Select at least two regions",
+      "multiSelect": true,
+      "required": true,
+      "allowCustom": false,
+      "options": [
+        {
+          "index": 0,
+          "label": "us-east",
+          "description": "US East"
+        },
+        {
+          "index": 1,
+          "label": "eu-west",
+          "description": "EU West"
+        },
+        {
+          "index": 2,
+          "label": "ap-southeast",
+          "description": "AP Southeast"
+        }
+      ]
+    }
+  ],
+  "remote": {
+    "allow": false,
+    "deny": false,
+    "answer": true,
+    "reason": "review_on_mac"
+  }
+}

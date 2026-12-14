@@ -1,0 +1,7 @@
+{
+  "request_id": "relay_request_0000000001",
+  "event_id": "$owner1",
+  "room_id": "!dm:example.test",
+  "selection_rev": 1,
+  "plan": "codex"
+}

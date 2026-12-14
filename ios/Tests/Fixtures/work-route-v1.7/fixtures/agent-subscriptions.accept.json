@@ -1,0 +1,22 @@
+{
+  "subscriptions": [
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d2",
+      "provider": "codex",
+      "consented": false,
+      "alsoWhenScheduled": false,
+      "connected": false,
+      "consentRevision": 0,
+      "appliedRevision": 0
+    }
+  ]
+}

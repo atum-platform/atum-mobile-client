@@ -125,6 +125,9 @@ struct ChatScreen: View {
     /// (`LiveModelBootstrapStore.macPairingPresence`). Only `.confirmedNone`
     /// lets the private assistant chat offer the Mac app (Surfaces 3 and 4).
     var macPairingPresence: MacPairingPresence = .unknown
+    /// REQ-AGENT-INCOGNITO-01: personal assistant room controller bound strictly
+    /// to `(accountID, canonicalRoomID)`. Nil outside personal assistant rooms.
+    var chatMemory: ChatMemoryScreenContext? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -163,6 +166,11 @@ struct ChatScreen: View {
     @State private var macCompanionSharePresented = false
     /// REQ-APPLE-INTEGRATIONS-01 Wave 3: answered and timed-out Apple prompts.
     @State private var applePresenter = ApplePromptPresenter()
+    /// REQ-AGENT-INCOGNITO-01: status sheet, turn-on/off confirmation, and
+    /// retained protected-send guard (one `ChatMemoryHeldSend` across redraws).
+    @State private var chatMemorySheetPresented = false
+    @State private var chatMemoryConfirmation: ChatMemoryConfirmation?
+    @State private var chatMemorySendGuard = ChatMemoryComposerSendGuard()
 
     var body: some View {
         let theme = ChatTheme(design: design)
@@ -173,7 +181,7 @@ struct ChatScreen: View {
             || composerModelPresented
             || appBotPresenter.covers || appOnboardingPresented || mediaPresenter.covers
             || threadPanelPresented || agentScreenPresented || macCompanionSharePresented
-            || appleSheetCovers
+            || appleSheetCovers || chatMemorySheetPresented || chatMemoryConfirmation != nil
         let members = Dictionary(uniqueKeysWithValues: (info?.members ?? []).map { member in
             let sanitized = neutralRoomFace && !member.isCurrentUser
                 ? ChatInfoMember(userID: member.userID, name: member.name, matrixAvatarURI: nil,
@@ -192,6 +200,17 @@ struct ChatScreen: View {
         // W4-AH2: on a ground the chat column (not the bar) takes its tone.
         let look = lookContext?.shown(LookAppearance(scheme))
         let columnScheme = look?.ground.map { $0.tone.colorScheme } ?? scheme
+        let canvas = chatCanvas(theme: theme, actions: actions, covered: covered, members: members,
+                                header: header, roomFace: roomFace, look: look, columnScheme: columnScheme)
+        let withSheets = chatSheets(canvas, actions: actions)
+        let withWatchers = chatEventWatchers(withSheets, covered: covered)
+        chatPresentationCovers(withWatchers, theme: theme)
+    }
+
+    private func chatCanvas(theme: ChatTheme, actions: ChatActions, covered: Bool,
+                            members: [String: ChatInfoMember], header: ChatHeaderIdentity?,
+                            roomFace: ChatFace, look: ResolvedConversationLook?,
+                            columnScheme: ColorScheme) -> some View {
         TranscriptView(store: store, chrome: chrome, covered: covered, search: search,
                        availability: transcriptAvailability)
             .modifier(ChatLookScope(look: look))
@@ -266,94 +285,7 @@ struct ChatScreen: View {
             // (transcript or composer) go to the tray, by the `+`'s rules.
             .modifier(mediaDropTarget(covered: covered, scheme: columnScheme))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    if let thread {
-                        ChatThreadTitle(design: design, chrome: thread)
-                    } else if let info, let company = info.company {
-                        CompanyChannelTitle(design: design, title: company.channelName, topic: info.topic) {
-                            openPanel()
-                        }
-                    } else if let header {
-                        // One branch for the seed and the room info, so the
-                        // face keeps its photo while the info replaces the
-                        // seed (no blip, R16 lane C).
-                        ChatTitleCapsule(header: header, design: design,
-                                         loadMatrixThumbnail: loadMatrixThumbnail,
-                                         onOpen: info == nil ? nil : { openPanel() })
-                    } else {
-                        Text(verbatim: store.title)
-                            .font(.headline)
-                            .lineLimit(1)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                }
-                // Offline only: the mark is its own item, split from the "…"
-                // button by a fixed spacer, so iOS 26 does not fold it into
-                // that button's glass group (where it lost its identity).
-                if showsConnectionGlyph {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ConnectionGlyph(design: design)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                }
-                // HC-6: the chat's search (desktop's header magnifier), in
-                // personal chats. Company and conversation chats keep their
-                // own header (lane 2).
-                if let thread {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ChatThreadFollowButton(design: design, chrome: thread)
-                    }
-                }
-                if thread == nil, Self.offersSearch(info: info, conversation: conversationChat), !search.isOpen {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { openSearch() } label: {
-                            AtumVisualSystem(design: design).barIcon(.search)
-                        }
-                        .accessibilityLabel(ChatCopy.text(design, .searchChat))
-                        .accessibilityIdentifier("chat.search.open")
-                    }
-                }
-                // FlowPhone: a glass "…" on the trailing side opens the chat's
-                // info and actions. Company and conversation chats keep their
-                // own "…" menu below.
-                if info != nil, info?.company == nil, conversationChat == nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { openPanel() } label: {
-                            AtumVisualSystem(design: design).barIcon(.moreHorizontal)
-                        }
-                        // Desktop's "…" (`conversation-menu.tsx`): the chat's
-                        // options, Background among them (W4-AH2).
-                        .accessibilityLabel(ChatCopy.text(design, .conversationOptions))
-                        .accessibilityIdentifier("chat.more")
-                    }
-                }
-                if let conversation = conversationChat, conversation.canAddPeople || conversation.canHide {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        conversationMenu(conversation)
-                    }
-                }
-                // TS-9: the channel's people and its own "…" menu (no Leave on the
-                // 1.1 wire; Leave company is in the company menu, lane 2 D6).
-                if let info, let company = info.company {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        CompanyChannelMembersCapsule(design: design, company: company,
-                                                     loadMatrixThumbnail: loadMatrixThumbnail) {
-                            openPanel()
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        CompanyChannelMenu(design: design, info: info,
-                                           setPinned: infoActions.setPinned, setMuted: infoActions.setMuted,
-                                           openThreads: openThreads.map { open in { () -> Void in open(nil) } },
-                                           admission: infoActions.companyChannel?.admission,
-                                           loadMatrixThumbnail: loadMatrixThumbnail) {
-                            openPanel()
-                        }
-                    }
-                }
-            }
+            .toolbar { chatToolbar(header: header) }
             .toolbarVisibility(.hidden, for: .tabBar)
             // A company channel or conversation is Team Space: its faces are squircles (owner, 2026-12-01).
             .environment(\.atumAvatarSurface,
@@ -382,6 +314,131 @@ struct ChatScreen: View {
             .environment(\.chatFlatRuns, info?.company != nil || conversationChat != nil || teamSpaceChat
                          || thread?.flatRuns == true)
             .environment(\.chatNeutralPeerFace, neutralRoomFace)
+    }
+
+    @ToolbarContentBuilder private func chatToolbar(header: ChatHeaderIdentity?) -> some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            if let thread {
+                ChatThreadTitle(design: design, chrome: thread)
+            } else if let info, let company = info.company {
+                CompanyChannelTitle(design: design, title: company.channelName, topic: info.topic) {
+                    openPanel()
+                }
+            } else if let header {
+                // One branch for the seed and the room info, so the
+                // face keeps its photo while the info replaces the
+                // seed (no blip, R16 lane C).
+                ChatTitleCapsule(header: header, design: design,
+                                 loadMatrixThumbnail: loadMatrixThumbnail,
+                                 onOpen: info == nil ? nil : { openPanel() })
+            } else {
+                Text(verbatim: store.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+        // Offline only: the mark is its own item, split from the "…"
+        // button by a fixed spacer, so iOS 26 does not fold it into
+        // that button's glass group (where it lost its identity).
+        if showsConnectionGlyph {
+            ToolbarItem(placement: .topBarTrailing) {
+                ConnectionGlyph(design: design)
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        }
+        // HC-6: the chat's search (desktop's header magnifier), in
+        // personal chats. Company and conversation chats keep their
+        // own header (lane 2).
+        if let thread {
+            ToolbarItem(placement: .topBarTrailing) {
+                ChatThreadFollowButton(design: design, chrome: thread)
+            }
+        }
+        if let memory = eligibleChatMemory, memory.controller.showsBadge {
+            ToolbarItem(placement: .topBarTrailing) {
+                ChatMemoryHeaderBadge(design: design, isShown: memory.controller.showsBadge) {
+                    openChatMemorySheet()
+                }
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        if thread == nil, Self.offersSearch(info: info, conversation: conversationChat), !search.isOpen {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { openSearch() } label: {
+                    AtumVisualSystem(design: design).barIcon(.search)
+                }
+                .accessibilityLabel(ChatCopy.text(design, .searchChat))
+                .accessibilityIdentifier("chat.search.open")
+            }
+        }
+        // FlowPhone: a glass "…" on the trailing side opens the chat's
+        // info and actions. Company and conversation chats keep their
+        // own "…" menu below.
+        if info != nil, info?.company == nil, conversationChat == nil {
+            ToolbarItem(placement: .topBarTrailing) {
+                if let memory = eligibleChatMemory, showsChatMemoryControls {
+                    Menu {
+                        Button(action: openPanel) {
+                            Label { Text(verbatim: ChatCopy.text(design, .infoOpen)) } icon: {
+                                Image(AtumVisualSystem(design: design).symbol(.info))
+                            }
+                        }
+                        .accessibilityIdentifier("chat.more.info")
+                        Section {
+                            ChatMemoryMenuActions(
+                                design: design,
+                                status: memory.controller.status,
+                                pause: { beginChatMemoryConfirmation(excluded: true, memory: memory) },
+                                resume: { beginChatMemoryConfirmation(excluded: false, memory: memory) },
+                                openStatus: { openChatMemorySheet() }
+                            )
+                        }
+                    } label: {
+                        AtumVisualSystem(design: design).barIcon(.moreHorizontal)
+                    }
+                    .accessibilityLabel(ChatCopy.text(design, .conversationOptions))
+                    .accessibilityIdentifier("chat.more")
+                } else {
+                    Button { openPanel() } label: {
+                        AtumVisualSystem(design: design).barIcon(.moreHorizontal)
+                    }
+                    // Desktop's "…" (`conversation-menu.tsx`): the chat's
+                    // options, Background among them (W4-AH2).
+                    .accessibilityLabel(ChatCopy.text(design, .conversationOptions))
+                    .accessibilityIdentifier("chat.more")
+                }
+            }
+        }
+        if let conversation = conversationChat, conversation.canAddPeople || conversation.canHide {
+            ToolbarItem(placement: .topBarTrailing) {
+                conversationMenu(conversation)
+            }
+        }
+        // TS-9: the channel's people and its own "…" menu (no Leave on the
+        // 1.1 wire; Leave company is in the company menu, lane 2 D6).
+        if let info, let company = info.company {
+            ToolbarItem(placement: .topBarTrailing) {
+                CompanyChannelMembersCapsule(design: design, company: company,
+                                             loadMatrixThumbnail: loadMatrixThumbnail) {
+                    openPanel()
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                CompanyChannelMenu(design: design, info: info,
+                                   setPinned: infoActions.setPinned, setMuted: infoActions.setMuted,
+                                   openThreads: openThreads.map { open in { () -> Void in open(nil) } },
+                                   admission: infoActions.companyChannel?.admission,
+                                   loadMatrixThumbnail: loadMatrixThumbnail) {
+                    openPanel()
+                }
+            }
+        }
+    }
+
+    private func chatSheets<Content: View>(_ content: Content, actions: ChatActions) -> some View {
+        content
             // W4-AG2: Watch on the working line, and the agent's Screen.
             .modifier(AgentScreenHost(entry: agentScreen, design: design, name: info?.title ?? store.title,
                                       working: store.agentWorking,
@@ -439,7 +496,14 @@ struct ChatScreen: View {
                 if !ChatPanelPolicy.staysOpen(from: old, to: new) {
                     infoPresented = false
                     appBotPresenter.pageRequest = nil
+                    chatMemorySheetPresented = false
+                    chatMemoryConfirmation = nil
                 }
+            }
+            .onChange(of: eligibleChatMemory.map { ObjectIdentifier($0.controller) }) { _, _ in
+                chatMemorySheetPresented = false
+                chatMemoryConfirmation = nil
+                chatMemorySendGuard.reset()
             }
             // REQ-APP-PAGE-UNIFIED-LAUNCH-01: a page opened from the chat is
             // the side panel's browser sheet (`ChatPanelHost.appPageSheet`):
@@ -466,6 +530,10 @@ struct ChatScreen: View {
                 ChatRowWatchers(store: store, catalog: appBotCatalog, appBotNoticeDisplays: $appBotNoticeDisplays,
                                 search: search)
             }
+    }
+
+    private func chatEventWatchers<Content: View>(_ content: Content, covered: Bool) -> some View {
+        content
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                 refreshToday()
             }
@@ -512,6 +580,10 @@ struct ChatScreen: View {
                 }
             }
             .onDisappear { store.setTurnStopAnnouncement(nil) }
+    }
+
+    private func chatPresentationCovers<Content: View>(_ content: Content, theme: ChatTheme) -> some View {
+        content
             .atumFullScreenCover(item: $links.presented) { page in
                 if links.isAppChat {
                     // REL-B4: an app's links never reach its checkout.
@@ -534,6 +606,10 @@ struct ChatScreen: View {
             // REQ-APPLE-INTEGRATIONS-01 Wave 3: the Apple disclosure, confirm and picker sheets.
             .modifier(ApplePromptSheets(design: design, engine: appleEngine, presenter: applePresenter,
                                          roomID: store.roomID))
+            // REQ-AGENT-INCOGNITO-01: memory status sheet and turn-on/off confirmations (all via `.atumSheet`).
+            .modifier(ChatMemoryScreenHost(design: design, memory: eligibleChatMemory,
+                                           sheetPresented: $chatMemorySheetPresented,
+                                           confirmation: $chatMemoryConfirmation))
             .alert(theme.copy.text(.linkHeld), isPresented: $links.showsHeld) {
                 Button(theme.copy.text(.dismiss), role: .cancel) {}
             }
@@ -617,6 +693,18 @@ struct ChatScreen: View {
                 // Read-only is the platform's word: no composer, only the banner.
                 ConversationReadOnlyBanner(text: banner, design: design)
             } else {
+                if let memory = eligibleChatMemory {
+                    ChatMemoryComposerBannerHost(
+                        design: design,
+                        store: store,
+                        memory: memory,
+                        sendGuard: chatMemorySendGuard
+                    ) { callbackKey, resolution in
+                        handleChatMemoryHoldResolution(callbackKey: callbackKey,
+                                                       resolution: resolution,
+                                                       memory: memory)
+                    }
+                }
                 composer(modelVisible: !covered)
             }
         }
@@ -711,6 +799,7 @@ struct ChatScreen: View {
     /// time limit (TS-6b's thread placeholder tipped the inline call over).
     private func composer(modelVisible: Bool) -> some View {
         let turnStop = store.kind == .assistant ? infoActions.assistantTurnStop : nil
+        let memory = eligibleChatMemory
         return ChatComposer(store: store, design: design, haptics: haptics,
                             modelActions: infoActions.assistantModels,
                             modelDestinations: infoActions.assistantModelDestinations,
@@ -718,7 +807,11 @@ struct ChatScreen: View {
                             modelPickerPresented: $composerModelPresented,
                             turnStopActions: turnStop,
                             placeholder: thread?.composerPlaceholder,
-                            voiceNotes: thread == nil ? voiceNotes : nil)
+                            voiceNotes: thread == nil ? voiceNotes : nil,
+                            interceptSend: {
+                                guard let memory else { return false }
+                                return interceptChatMemorySend(memory: memory)
+                            })
     }
 
     /// Add people (a new conversation with the larger group; not on a read-only
@@ -756,6 +849,7 @@ struct ChatScreen: View {
     private var panelActions: ChatInfoActions {
         var actions = infoActions
         actions.look = lookContext
+        actions.chatMemory = showsChatMemoryControls ? eligibleChatMemory : nil
         if actions.reportPerson == nil {
             let store = store
             actions.reportPerson = { userID, reason in await store.reportPerson(userID, reason: reason) }
@@ -872,6 +966,8 @@ struct ChatScreen: View {
         addPeoplePresented = false
         composerModelPresented = false
         agentScreenPresented = false
+        chatMemorySheetPresented = false
+        chatMemoryConfirmation = nil
         links.presented = nil
         links.showsHeld = false
         presenter.selectText = nil
@@ -881,6 +977,129 @@ struct ChatScreen: View {
         presenter.actionsOverlay = nil
         appBotPresenter.dismissAll()
         mediaPresenter.dismissAll()
+    }
+
+    // MARK: REQ-AGENT-INCOGNITO-01 (Chat memory)
+
+    /// Personal assistant rooms only, bound strictly to `(accountID, canonicalRoomID)`.
+    private var eligibleChatMemory: ChatMemoryScreenContext? {
+        guard let chatMemory, !store.isClosed, chatMemory.isCurrent(),
+              ChatMemoryShellPolicy.isPersonalAssistantRoom(
+                  kind: store.kind,
+                  admitsWorkConsent: store.admitsWorkConsent,
+                  isCompanyRoom: info?.company != nil,
+                  isConversationRoom: conversationChat != nil,
+                  isTeamSpaceChat: teamSpaceChat,
+                  isThread: thread != nil,
+                  accountID: store.ownUserID,
+                  roomID: store.roomID
+              ),
+              chatMemory.controller.accountID == store.ownUserID,
+              chatMemory.controller.roomID == store.roomID,
+              chatMemory.controller.isBound else {
+            return nil
+        }
+        return chatMemory
+    }
+
+    /// Fail-closed visibility: hidden unless enforced `atum.chat-memory/1` is
+    /// advertised for this room or a pause/toggle/replay is active.
+    private var showsChatMemoryControls: Bool {
+        guard let memory = eligibleChatMemory else { return false }
+        return ChatMemoryShellPolicy.presentsControls(for: memory.controller.input)
+    }
+
+    private func openChatMemorySheet() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        chatMemorySheetPresented = true
+    }
+
+    private func beginChatMemoryConfirmation(excluded: Bool, memory: ChatMemoryScreenContext) {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        memory.controller.clearFeedback()
+        if let confirmation = memory.controller.store.confirmation(for: memory.controller.key, excluded: excluded) {
+            chatMemoryConfirmation = confirmation
+        } else {
+            chatMemorySheetPresented = true
+        }
+    }
+
+    /// Captures the exact composer draft (text, reply/edit target, staged media)
+    /// so a stale pre-send check or hold callback can never dispatch a changed draft.
+    static func draftFingerprint(for store: LiveConversationStore) -> ChatMemoryDraftFingerprint {
+        ChatMemoryDraftFingerprint(
+            text: store.draft,
+            replyTarget: store.replyTarget,
+            editTarget: store.editTarget,
+            attachmentIDs: store.mediaComposer.items.map(\.id)
+        )
+    }
+
+    /// Gates protected text & media sends through `ChatMemoryStore.authorizeProtectedSend`.
+    /// Returns `false` for unpaused / unenforced rooms so ordinary sends proceed
+    /// untouched with zero extra network calls.
+    private func interceptChatMemorySend(memory: ChatMemoryScreenContext) -> Bool {
+        let controller = memory.controller
+        guard eligibleChatMemory?.controller === controller else { return true }
+        guard chatMemorySendGuard.shouldInterceptSend(store: controller.store, key: controller.key) else {
+            return false
+        }
+        let key = controller.key
+        let capturedDraft = Self.draftFingerprint(for: store)
+        let conversationStore = store
+        let sendGuard = chatMemorySendGuard
+        let haptics = haptics
+        let check = sendGuard.prepareProtectedSend(
+            store: controller.store,
+            key: key,
+            draft: capturedDraft,
+            currentKey: { [weak controller] in
+                guard let controller, controller.isBound, memory.isCurrent(), !conversationStore.isClosed,
+                      conversationStore.ownUserID == controller.accountID,
+                      conversationStore.roomID == controller.roomID else {
+                    return nil
+                }
+                return controller.key
+            },
+            currentDraft: { Self.draftFingerprint(for: conversationStore) }
+        )
+        Task { @MainActor in
+            let action = await check()
+            applyChatMemorySendAction(action, memory: memory, haptics: haptics)
+        }
+        return true
+    }
+
+    private func handleChatMemoryHoldResolution(callbackKey: ChatMemoryRoomKey,
+                                                resolution: ChatMemoryHeldSend.Resolution,
+                                                memory: ChatMemoryScreenContext) {
+        let currentKey: ChatMemoryRoomKey? = eligibleChatMemory?.controller.key
+        let currentDraft = Self.draftFingerprint(for: store)
+        let action = chatMemorySendGuard.handleResolution(
+            store: memory.controller.store,
+            callbackKey: callbackKey,
+            resolution: resolution,
+            currentKey: currentKey,
+            currentDraft: currentDraft
+        )
+        applyChatMemorySendAction(action, memory: memory, haptics: haptics)
+    }
+
+    private func applyChatMemorySendAction(_ action: ChatMemoryComposerSendGuard.Action,
+                                           memory: ChatMemoryScreenContext,
+                                           haptics: ChatHaptics) {
+        switch action {
+        case .dispatchProtectedSend, .dispatchOrdinarySend:
+            guard eligibleChatMemory?.controller === memory.controller else { return }
+            store.send(memoryGate: memory.controller.store.releaseStillCurrent(for: memory.controller.key))
+            haptics.sent()
+        case .openPauseConfirmation:
+            beginChatMemoryConfirmation(excluded: true, memory: memory)
+        case .openSignInAgain:
+            memory.signInAgain()
+        case .none:
+            break
+        }
     }
 
     /// B2, §3.3, U10: the empty state shows once the start of the room is
@@ -897,6 +1116,61 @@ struct ChatScreen: View {
         rows.contains { row in
             if case .typing = row.item.kind { return true }
             return false
+        }
+    }
+}
+
+/// The account list is the capability discovery surface. An absent room
+/// must not trigger a second, speculative GET when the chat opens.
+private struct ChatMemoryScreenHost: ViewModifier {
+    let design: LiveDesign
+    let memory: ChatMemoryScreenContext?
+    @Binding var sheetPresented: Bool
+    @Binding var confirmation: ChatMemoryConfirmation?
+
+    func body(content: Content) -> some View {
+        if let memory {
+            content
+                .chatMemorySettingsSheet(isPresented: $sheetPresented, design: design,
+                                         controller: memory.controller, signInAgain: memory.signInAgain)
+                .atumSheet(item: $confirmation) { item in
+                    ChatMemoryConfirmSheet(design: design, confirmation: item, controller: memory.controller)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// REQ-AGENT-INCOGNITO-01: leaf host for `ChatMemoryComposerStatusBanner` so
+/// reading `store.draft` only runs while a pre-send check or held send is
+/// active and never re-renders `ChatScreen.body` on ordinary keystrokes.
+private struct ChatMemoryComposerBannerHost: View {
+    let design: LiveDesign
+    let store: LiveConversationStore
+    let memory: ChatMemoryScreenContext
+    let sendGuard: ChatMemoryComposerSendGuard
+    let onResolution: ChatMemoryHoldHandler
+
+    var body: some View {
+        let key = memory.controller.key
+        let notice = sendGuard.bannerNotice(for: memory.controller.store, key: key)
+        let activeDraft = (sendGuard.heldSend != nil || sendGuard.isCheckingStatus)
+            ? ChatScreen.draftFingerprint(for: store) : nil
+        let heldSend = activeDraft.flatMap { sendGuard.activeHeldSend(for: key, currentDraft: $0) }
+        Group {
+            if let notice {
+                ChatMemoryComposerStatusBanner(design: design, notice: notice)
+            } else if let heldSend {
+                ChatMemoryComposerStatusBanner(design: design, heldSend: heldSend) { key, resolution in
+                    guard sendGuard.heldSend === heldSend else { return }
+                    onResolution(key, resolution)
+                }
+            }
+        }
+        .onChange(of: activeDraft) { _, current in
+            guard let current else { return }
+            sendGuard.sync(key: key, currentDraft: current)
         }
     }
 }

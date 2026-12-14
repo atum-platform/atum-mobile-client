@@ -1,0 +1,12 @@
+{
+  "issuedAt": 1795000000000,
+  "consent": {
+    "provider": "codex",
+    "state": "off",
+    "agents": [],
+    "devices": [],
+    "alsoWhenScheduled": false,
+    "revision": 0
+  },
+  "facts": []
+}

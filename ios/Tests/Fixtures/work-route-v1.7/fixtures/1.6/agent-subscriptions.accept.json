@@ -1,0 +1,13 @@
+{
+  "subscriptions": [
+    {
+      "deviceServiceId": "00000000-0000-4000-8000-0000000000d1",
+      "provider": "opencode-go",
+      "alsoWhenScheduled": false,
+      "consented": true,
+      "connected": true,
+      "consentRevision": 1,
+      "appliedRevision": 1
+    }
+  ]
+}

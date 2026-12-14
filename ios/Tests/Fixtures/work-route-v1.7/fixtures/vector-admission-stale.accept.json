@@ -1,0 +1,11 @@
+{
+  "caseId": "stale",
+  "failing": [
+    "entitlements_fresh",
+    "tool_listed"
+  ],
+  "expect": {
+    "status": 503,
+    "type": "stale_entitlements"
+  }
+}

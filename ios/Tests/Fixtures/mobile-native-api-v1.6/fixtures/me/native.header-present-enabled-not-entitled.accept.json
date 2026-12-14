@@ -1,0 +1,16 @@
+{
+  "issuer": "https://auth.atum.test/",
+  "subject": "01JPHNUSER0000000000000001",
+  "principal": "22222222-2222-4222-8222-222222222222",
+  "betaFeatures": false,
+  "capabilities": {
+    "revision": "cap-rev-1",
+    "account": {
+      "work_relay": {
+        "contract": "atum.work-phone/1",
+        "entitled": false
+      }
+    },
+    "companies": {}
+  }
+}

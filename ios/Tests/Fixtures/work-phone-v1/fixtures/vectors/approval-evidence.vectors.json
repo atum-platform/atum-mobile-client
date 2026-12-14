@@ -1,0 +1,194 @@
+{
+  "profile": "atum.work-phone.approval-evidence/1",
+  "provenCases": [
+    {
+      "id": "codex-modern-reason-plus-command",
+      "callback": "codex_modern",
+      "input": {
+        "callback": "codex_modern",
+        "request": "req_cmd_01",
+        "kind": "command",
+        "command": "git status --short",
+        "cwd": "/Users/owner/Projects/personal-app",
+        "reason": "Check working tree before running tests"
+      },
+      "canonical": "{\"v\":1,\"request\":\"req_cmd_01\",\"provider\":\"codex\",\"form\":\"line\",\"line\":\"git status --short\",\"argv\":null,\"cwd\":\"/Users/owner/Projects/personal-app\",\"timeoutMs\":null,\"background\":null,\"reason\":\"Check working tree before running tests\"}",
+      "canonicalB64": "eyJ2IjoxLCJyZXF1ZXN0IjoicmVxX2NtZF8wMSIsInByb3ZpZGVyIjoiY29kZXgiLCJmb3JtIjoibGluZSIsImxpbmUiOiJnaXQgc3RhdHVzIC0tc2hvcnQiLCJhcmd2IjpudWxsLCJjd2QiOiIvVXNlcnMvb3duZXIvUHJvamVjdHMvcGVyc29uYWwtYXBwIiwidGltZW91dE1zIjpudWxsLCJiYWNrZ3JvdW5kIjpudWxsLCJyZWFzb24iOiJDaGVjayB3b3JraW5nIHRyZWUgYmVmb3JlIHJ1bm5pbmcgdGVzdHMifQ",
+      "sha256": "83d032f04711c67a7d22cfb9dc3b5303dc4c7d2304e8dd0bf0cf238ccb93257b",
+      "tamperedSha256": "03d032f04711c67a7d22cfb9dc3b5303dc4c7d2304e8dd0bf0cf238ccb93257b"
+    },
+    {
+      "id": "codex-modern-whitespace-quoting-nfd",
+      "callback": "codex_modern",
+      "input": {
+        "callback": "codex_modern",
+        "request": "req_cmd_02",
+        "command": "echo '  café  ' && printf \"a\\tb\" ",
+        "cwd": "/tmp/dir with spaces ",
+        "reason": " Preserve exact bytes "
+      },
+      "canonical": "{\"v\":1,\"request\":\"req_cmd_02\",\"provider\":\"codex\",\"form\":\"line\",\"line\":\"echo '  café  ' && printf \\\"a\\\\tb\\\" \",\"argv\":null,\"cwd\":\"/tmp/dir with spaces \",\"timeoutMs\":null,\"background\":null,\"reason\":\" Preserve exact bytes \"}",
+      "canonicalB64": "eyJ2IjoxLCJyZXF1ZXN0IjoicmVxX2NtZF8wMiIsInByb3ZpZGVyIjoiY29kZXgiLCJmb3JtIjoibGluZSIsImxpbmUiOiJlY2hvICcgIGNhZmXMgSAgJyAmJiBwcmludGYgXCJhXFx0YlwiICIsImFyZ3YiOm51bGwsImN3ZCI6Ii90bXAvZGlyIHdpdGggc3BhY2VzICIsInRpbWVvdXRNcyI6bnVsbCwiYmFja2dyb3VuZCI6bnVsbCwicmVhc29uIjoiIFByZXNlcnZlIGV4YWN0IGJ5dGVzICJ9",
+      "sha256": "f01add4a6b85c4d34c732c4b539501fd1b570df229afccc9cbfbbc2c1bc7845a",
+      "tamperedSha256": "001add4a6b85c4d34c732c4b539501fd1b570df229afccc9cbfbbc2c1bc7845a"
+    },
+    {
+      "id": "codex-modern-second-callback-same-item-distinct-request",
+      "callback": "codex_modern",
+      "input": {
+        "callback": "codex_modern",
+        "request": "req_cmd_01_b",
+        "kind": "command",
+        "command": "git status --short",
+        "cwd": "/Users/owner/Projects/personal-app",
+        "reason": "Check working tree before running tests"
+      },
+      "canonical": "{\"v\":1,\"request\":\"req_cmd_01_b\",\"provider\":\"codex\",\"form\":\"line\",\"line\":\"git status --short\",\"argv\":null,\"cwd\":\"/Users/owner/Projects/personal-app\",\"timeoutMs\":null,\"background\":null,\"reason\":\"Check working tree before running tests\"}",
+      "canonicalB64": "eyJ2IjoxLCJyZXF1ZXN0IjoicmVxX2NtZF8wMV9iIiwicHJvdmlkZXIiOiJjb2RleCIsImZvcm0iOiJsaW5lIiwibGluZSI6ImdpdCBzdGF0dXMgLS1zaG9ydCIsImFyZ3YiOm51bGwsImN3ZCI6Ii9Vc2Vycy9vd25lci9Qcm9qZWN0cy9wZXJzb25hbC1hcHAiLCJ0aW1lb3V0TXMiOm51bGwsImJhY2tncm91bmQiOm51bGwsInJlYXNvbiI6IkNoZWNrIHdvcmtpbmcgdHJlZSBiZWZvcmUgcnVubmluZyB0ZXN0cyJ9",
+      "sha256": "0e9b96808193829e736d6e5e35111264f3f913c5514b16510fab7c9677555c1a",
+      "tamperedSha256": "1e9b96808193829e736d6e5e35111264f3f913c5514b16510fab7c9677555c1a"
+    },
+    {
+      "id": "codex-legacy-argv-with-empty-element",
+      "callback": "codex_legacy",
+      "input": {
+        "callback": "codex_legacy",
+        "request": "req_cmd_03",
+        "command": [
+          "sh",
+          "-c",
+          "",
+          "echo hi"
+        ],
+        "cwd": "/Users/owner/Projects/personal-app",
+        "reason": "Legacy argv boundary test"
+      },
+      "canonical": "{\"v\":1,\"request\":\"req_cmd_03\",\"provider\":\"codex\",\"form\":\"argv\",\"line\":null,\"argv\":[\"sh\",\"-c\",\"\",\"echo hi\"],\"cwd\":\"/Users/owner/Projects/personal-app\",\"timeoutMs\":null,\"background\":null,\"reason\":\"Legacy argv boundary test\"}",
+      "canonicalB64": "eyJ2IjoxLCJyZXF1ZXN0IjoicmVxX2NtZF8wMyIsInByb3ZpZGVyIjoiY29kZXgiLCJmb3JtIjoiYXJndiIsImxpbmUiOm51bGwsImFyZ3YiOlsic2giLCItYyIsIiIsImVjaG8gaGkiXSwiY3dkIjoiL1VzZXJzL293bmVyL1Byb2plY3RzL3BlcnNvbmFsLWFwcCIsInRpbWVvdXRNcyI6bnVsbCwiYmFja2dyb3VuZCI6bnVsbCwicmVhc29uIjoiTGVnYWN5IGFyZ3YgYm91bmRhcnkgdGVzdCJ9",
+      "sha256": "c8fa15085b0d721c3188e91f0460cae8a2cf725992a00d9da9c7ff6331bbc3d2",
+      "tamperedSha256": "08fa15085b0d721c3188e91f0460cae8a2cf725992a00d9da9c7ff6331bbc3d2"
+    },
+    {
+      "id": "claude-bash-full-allowed-keys",
+      "callback": "claude_tool",
+      "input": {
+        "callback": "claude_tool",
+        "request": "req_cmd_04",
+        "toolName": "bash",
+        "cwd": "/Users/owner/Projects/personal-app",
+        "toolInput": {
+          "command": "pnpm test",
+          "description": "Run unit tests",
+          "timeout": 120000,
+          "run_in_background": false
+        }
+      },
+      "canonical": "{\"v\":1,\"request\":\"req_cmd_04\",\"provider\":\"claude\",\"form\":\"line\",\"line\":\"pnpm test\",\"argv\":null,\"cwd\":\"/Users/owner/Projects/personal-app\",\"timeoutMs\":120000,\"background\":false,\"reason\":\"Run unit tests\"}",
+      "canonicalB64": "eyJ2IjoxLCJyZXF1ZXN0IjoicmVxX2NtZF8wNCIsInByb3ZpZGVyIjoiY2xhdWRlIiwiZm9ybSI6ImxpbmUiLCJsaW5lIjoicG5wbSB0ZXN0IiwiYXJndiI6bnVsbCwiY3dkIjoiL1VzZXJzL293bmVyL1Byb2plY3RzL3BlcnNvbmFsLWFwcCIsInRpbWVvdXRNcyI6MTIwMDAwLCJiYWNrZ3JvdW5kIjpmYWxzZSwicmVhc29uIjoiUnVuIHVuaXQgdGVzdHMifQ",
+      "sha256": "e6c28456feec67e38f73263fc5c53e8bb8cbb54f3d33d629bed8b8f1fb48e999",
+      "tamperedSha256": "06c28456feec67e38f73263fc5c53e8bb8cbb54f3d33d629bed8b8f1fb48e999"
+    },
+    {
+      "id": "claude-bash-minimal-background-true",
+      "callback": "claude_tool",
+      "input": {
+        "callback": "claude_tool",
+        "request": "req_cmd_05",
+        "toolName": "bash",
+        "toolInput": {
+          "command": "tail -f app.log",
+          "run_in_background": true
+        }
+      },
+      "canonical": "{\"v\":1,\"request\":\"req_cmd_05\",\"provider\":\"claude\",\"form\":\"line\",\"line\":\"tail -f app.log\",\"argv\":null,\"cwd\":null,\"timeoutMs\":null,\"background\":true,\"reason\":null}",
+      "canonicalB64": "eyJ2IjoxLCJyZXF1ZXN0IjoicmVxX2NtZF8wNSIsInByb3ZpZGVyIjoiY2xhdWRlIiwiZm9ybSI6ImxpbmUiLCJsaW5lIjoidGFpbCAtZiBhcHAubG9nIiwiYXJndiI6bnVsbCwiY3dkIjpudWxsLCJ0aW1lb3V0TXMiOm51bGwsImJhY2tncm91bmQiOnRydWUsInJlYXNvbiI6bnVsbH0",
+      "sha256": "2c4c34e980d74ab735463e0605f16f3ffdf33844d787aa1cb88b1ae891e69b86",
+      "tamperedSha256": "0c4c34e980d74ab735463e0605f16f3ffdf33844d787aa1cb88b1ae891e69b86"
+    }
+  ],
+  "unprovenDenyOnlyCases": [
+    {
+      "id": "codex-write-stdin",
+      "callback": "codex_modern",
+      "input": {
+        "callback": "codex_modern",
+        "request": "req_no_01",
+        "kind": "writeStdin",
+        "command": "y\n"
+      },
+      "expectEvidence": null,
+      "reason": "writeStdin is never a proven command callback"
+    },
+    {
+      "id": "codex-network-context",
+      "callback": "codex_modern",
+      "input": {
+        "callback": "codex_modern",
+        "request": "req_no_02",
+        "kind": "command",
+        "command": "curl https://example.com",
+        "networkApprovalContext": {
+          "host": "example.com"
+        }
+      },
+      "expectEvidence": null,
+      "reason": "networkApprovalContext forces Deny-only"
+    },
+    {
+      "id": "codex-null-command",
+      "callback": "codex_modern",
+      "input": {
+        "callback": "codex_modern",
+        "request": "req_no_03",
+        "kind": "command",
+        "command": null,
+        "reason": "Run command"
+      },
+      "expectEvidence": null,
+      "reason": "null or missing command has no evidence"
+    },
+    {
+      "id": "codex-legacy-empty-argv",
+      "callback": "codex_legacy",
+      "input": {
+        "callback": "codex_legacy",
+        "request": "req_no_04",
+        "command": [],
+        "cwd": "/tmp"
+      },
+      "expectEvidence": null,
+      "reason": "empty argv has no evidence"
+    },
+    {
+      "id": "claude-bash-extra-key",
+      "callback": "claude_tool",
+      "input": {
+        "callback": "claude_tool",
+        "request": "req_no_05",
+        "toolName": "bash",
+        "toolInput": {
+          "command": "ls",
+          "env": {
+            "FOO": "bar"
+          }
+        }
+      },
+      "expectEvidence": null,
+      "reason": "extra input key outside {command,description,timeout,run_in_background}"
+    },
+    {
+      "id": "claude-non-bash-tool",
+      "callback": "claude_tool",
+      "input": {
+        "callback": "claude_tool",
+        "request": "req_no_06",
+        "toolName": "Edit",
+        "toolInput": {
+          "command": "ignored"
+        }
+      },
+      "expectEvidence": null,
+      "reason": "Claude tools other than bash carry no evidence"
+    }
+  ]
+}

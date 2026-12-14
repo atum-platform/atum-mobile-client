@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "tools/call",
+  "params": {
+    "name": "launch",
+    "arguments": {
+      "requestId": "wdXerh_MNHDw2Y71qqqc08",
+      "projectId": "project-1",
+      "task": "Summarise the repo",
+      "ownerEvent": "$abcDEF123",
+      "notAfter": 1795000060000,
+      "plan": "codex",
+      "provider": "codex"
+    }
+  }
+}
