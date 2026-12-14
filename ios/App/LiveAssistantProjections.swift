@@ -24,7 +24,14 @@ final class LiveAssistantProjections {
     @ObservationIgnored private var committedMoves = [AgentKey: AgentHomeMoveProgress]()
     @ObservationIgnored private var displayCache: (NativeDisplaySnapshots, NativeDisplaySnapshots.Generation)?
     @ObservationIgnored private weak var modelBootstrap: LiveModelBootstrapStore?
+    /// Authoritative live place projections resolved during this session.
     private var places = [AgentKey: AgentPlaceProjection]()
+    /// In-memory mirror of persisted `NativeDisplaySnapshots.place` entries, used
+    /// strictly as a cold-launch presentation fallback before the first live read
+    /// resolves. Kept separate from `places` so cold launch always revalidates
+    /// against the live server and adopts any real status transition immediately.
+    @ObservationIgnored private var cachedPlaces = [AgentKey: AgentPlaceProjection]()
+    @ObservationIgnored private var probedCachedPlaces = Set<AgentKey>()
 
     func bindModelBootstrap(_ store: LiveModelBootstrapStore?) {
         modelBootstrap = store
@@ -36,7 +43,22 @@ final class LiveAssistantProjections {
         displayCache = (snapshots, generation)
     }
 
-    func place(for agent: AgentsResponse.Agent) -> AgentPlaceProjection? { places[AgentKey(agent)] }
+    func place(for agent: AgentsResponse.Agent) -> AgentPlaceProjection? {
+        place(forKey: AgentKey(agent))
+    }
+
+    func place(forKey key: NativeDisplayAssistantID) -> AgentPlaceProjection? {
+        if let live = places[key] { return live }
+        if let cached = cachedPlaces[key] { return cached }
+        guard !probedCachedPlaces.contains(key), let (snapshots, generation) = displayCache else { return nil }
+        probedCachedPlaces.insert(key)
+        if let entry = snapshots.place(for: key, in: generation) {
+            let projection = entry.value.displayProjection
+            cachedPlaces[key] = projection
+            return projection
+        }
+        return nil
+    }
 
     func cachedPlace(for key: NativeDisplayAssistantID) -> NativeDisplayValue<NativeDisplayPlace>? {
         // A successful/withdrawn live read can update the fallback even when
@@ -57,6 +79,8 @@ final class LiveAssistantProjections {
         workReadbackLedger.remove(key)
         committedMoves[key] = nil
         places[key] = nil
+        cachedPlaces[key] = nil
+        probedCachedPlaces.remove(key)
     }
 
     func didRequestPlace(for agent: AgentsResponse.Agent) -> Bool { requestedPlaces.contains(AgentKey(agent)) }
@@ -89,6 +113,8 @@ final class LiveAssistantProjections {
             committedMoves[key] = move
             workReadbackLedger.clearPlace(for: key)
             places[key] = nil
+            cachedPlaces[key] = nil
+            probedCachedPlaces.insert(key)
             setCachedPlace(nil, for: key)
             work = nil
         case nil:
@@ -112,14 +138,21 @@ final class LiveAssistantProjections {
                 guard self.workReadbackLedger.adopt(place: projection, work: adoptedWork,
                                                     for: key, isCurrent: isCurrent) else { return }
                 if verified { self.setCachedPlace(.init(projection), for: key) }
+                self.cachedPlaces[key] = projection
+                self.probedCachedPlaces.insert(key)
                 self.places[key] = projection
             case .withdrawn:
                 self.workReadbackLedger.clearPlace(for: key)
                 self.setCachedPlace(nil, for: key)
+                self.cachedPlaces[key] = nil
+                self.probedCachedPlaces.insert(key)
                 self.places[key] = nil
             case .failed:
-                self.workReadbackLedger.clearPlace(for: key)
-                self.places[key] = nil
+                // Transient transport/5xx failure during background revalidation:
+                // keep the last-known-good projection instead of blanking the icon.
+                // Real status changes (Mac -> Cloud, offline/asleep, or withdrawn)
+                // always arrive as `.resolved` or `.withdrawn` and update immediately.
+                break
             }
         }
         placeReads[key] = read
@@ -133,6 +166,8 @@ final class LiveAssistantProjections {
         workReadbackLedger.removeAll()
         committedMoves.removeAll()
         places.removeAll()
+        cachedPlaces.removeAll()
+        probedCachedPlaces.removeAll()
     }
 
     private func setCachedPlace(_ place: NativeDisplayPlace?, for key: AgentKey) {

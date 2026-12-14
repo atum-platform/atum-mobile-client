@@ -464,6 +464,7 @@ final class LiveMatrixSession {
     @ObservationIgnored private var lookRoomID: String?
     @ObservationIgnored private var appliedRoomSubscriptions: Set<String> = []
     @ObservationIgnored private var rosterSubscriptionTask: Task<Void, Never>?
+    @ObservationIgnored private var pushRemoteEchoTask: Task<Void, Never>?
     private var roomLoadingListener: LiveMatrixRoomLoadingListener?
     private var roomLoadingStream: TaskHandle?
     private var roomListStateObserver: LiveRoomListStateObserver?
@@ -531,6 +532,43 @@ final class LiveMatrixSession {
     /// error and the room list is synced (not offline, degraded, or recovering).
     var isSyncHealthy: Bool {
         isReady && error == nil && lifecycle?.syncState == .running && roomListIsSyncing
+    }
+
+    /// Element X parity (`AppCoordinator.handleAppRoute` + `ClientProxy.roomForIdentifier`):
+    /// immediately wakes `SyncService` and pulls a newly pushed room from either
+    /// the local multi-process store (written by NSE) or `awaitRoomRemoteEcho`
+    /// (bounded to 10 s) so push taps never stall waiting for a full room-list wave.
+    func wakeSyncForPushTap(roomID: String) {
+        lifecycle?.wakeSyncNow()
+        pushRemoteEchoTask?.cancel()
+        pushRemoteEchoTask = nil
+        guard !rosterAuthorizationWithdrawn, (try? runtime.requireCurrent()) != nil else { return }
+        if let existing = try? runtime.client.getRoom(roomId: roomID) {
+            roomListener?.observePushedRoom(existing)
+            return
+        }
+        let client = runtime.client
+        let epoch = sessionEpoch
+        pushRemoteEchoTask = Task { @MainActor [weak self] in
+            let found: Room? = await withTaskGroup(of: Room?.self) { group in
+                group.addTask {
+                    try? await client.awaitRoomRemoteEcho(roomId: roomID)
+                }
+                group.addTask {
+                    try? await Task.sleep(for: .seconds(10))
+                    return nil
+                }
+                let first = await group.next() ?? nil
+                group.cancelAll()
+                return first
+            }
+            guard let self, !Task.isCancelled, self.sessionEpoch == epoch,
+                  !self.rosterAuthorizationWithdrawn, (try? self.runtime.requireCurrent()) != nil else { return }
+            self.pushRemoteEchoTask = nil
+            if let found {
+                self.roomListener?.observePushedRoom(found)
+            }
+        }
     }
 
     /// A joined room of this session, for a chat to open its own timeline.
@@ -2239,6 +2277,8 @@ final class LiveMatrixSession {
         pendingOpenRosterTimeline = nil
         if let retained = roomListener?.deactivate() { rosterPreviews = retained }
         rosterSubscriptionTask?.cancel()
+        pushRemoteEchoTask?.cancel()
+        pushRemoteEchoTask = nil
         appliedRoomSubscriptions.removeAll()
         appleBridge?.stop()
         appleBridge = nil
@@ -2728,6 +2768,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
     private var lastInvites = [LiveMatrixInvite]()
     private var lastWindowRoomIDs = Set<String>()
     private var removedRoomIDs = Set<String>()
+    private var pushedRoomIDs = Set<String>()
+    private var hasCompletedReadBatch = false
     private var previews = RosterPreview()
     private var backfill = RosterPreviewBackfill()
     private var backfillRecoveryGeneration: UInt64 = 0
@@ -2767,6 +2809,20 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
 
     func previewSnapshot() -> RosterPreview { queue.sync { previews } }
 
+    func observePushedRoom(_ room: Room) {
+        queue.async { [weak self] in
+            guard let self, self.active, !room.isSpace() else { return }
+            let membership = room.membership()
+            guard membership == .joined || membership == .invited else { return }
+            let id = room.id()
+            self.rooms[id] = room
+            if !self.roomIDs.contains(id) {
+                self.pushedRoomIDs.insert(id)
+            }
+            self.readAndPublish([id])
+        }
+    }
+
     func observeCachedRooms(_ cached: [Room]) {
         queue.async { [weak self] in
             guard let self, self.active else { return }
@@ -2791,6 +2847,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             lastWindowRoomIDs.removeAll()
             memberships.removeAll()
             removedRoomIDs.removeAll()
+            pushedRoomIDs.removeAll()
+            hasCompletedReadBatch = false
             for id in Array(previewWatches.keys) { removePreview(for: id) }
             openWatch = nil
             openRoomID = nil
@@ -2831,6 +2889,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         resolutions.removeAll()
         lastRows.removeAll()
         rooms.removeAll()
+        pushedRoomIDs.removeAll()
+        hasCompletedReadBatch = false
         fence.retain([])
     }
 
@@ -2841,10 +2901,14 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 let diffs = roomEntriesUpdate.map(self.roomListDiff)
                 let touched = try RoomListController<LiveMatrixRoomRow>.apply(diffs, to: &self.roomIDs)
                 let live = Set(self.roomIDs)
+                self.pushedRoomIDs.subtract(live)
                 // Keep joined rooms and their redaction/membership hooks
                 // when a reconnect or a page change drops them from the vector.
                 let retained = self.displaySuspended ? live : live.union(self.rooms.compactMap { id, room in
-                    room.membership() == .joined && !room.isSpace() ? id : nil
+                    let membership = room.membership()
+                    if membership == .joined && !room.isSpace() { return id }
+                    if self.pushedRoomIDs.contains(id) && membership == .invited && !room.isSpace() { return id }
+                    return nil
                 })
                 for id in self.memberships.keys where !retained.contains(id) && self.memberships[id] == .joined {
                     self.removedRoomIDs.insert(id)
@@ -2902,34 +2966,58 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         publish()
         guard !requests.isEmpty else { return }
         let batch = UUID()
+        // Stream large initial/replacement batches front-first so the newest
+        // visible rooms (including newly pushed chats) publish after the first
+        // wave instead of blocking behind all 100 rooms. `roomRosterProvenance`
+        // still waits for `LiveRoomRosterCoverage.isComplete` before flipping
+        // to `.synced`.
+        let chunks: [ArraySlice<ReadRequest>]
+        if requests.count <= 16 {
+            chunks = [requests[...]]
+        } else {
+            var slices: [ArraySlice<ReadRequest>] = [requests[..<16]]
+            var start = 16
+            while start < requests.count {
+                let end = min(start + 24, requests.count)
+                slices.append(requests[start..<end])
+                start = end
+            }
+            chunks = slices
+        }
         readTasks[batch] = Task.detached { [weak self] in
             guard let self else { return }
-            // M-C4: cap concurrent SDK room reads on a catch-up batch.
-            let reads = await BoundedConcurrency.map(
-                requests,
-                limit: RoomListController<LiveMatrixRoomRow>.readConcurrency
-            ) { request -> ReadResult in
-                guard !Task.isCancelled,
-                      self.queue.sync(execute: { self.fence.isCurrent(request.id, token: request.token) })
-                else { return ReadResult(id: request.id, token: request.token, entry: nil) }
-                let entry = await Self.read(request.room, membership: request.membership, previous: request.previous)
-                return ReadResult(id: request.id, token: request.token, entry: entry)
-            }
-            guard !Task.isCancelled else { return }
-            self.queue.async {
-                guard self.active else { return }
-                self.readTasks[batch] = nil
-                for read in reads where self.fence.finish(read.id, token: read.token, value: read.entry) {
-                    if case .joined? = read.entry {
-                        if self.awaitingMutation.contains(read.id) { self.readyToAcknowledge.insert(read.id) }
-                        self.resolvePreview(for: read.id)
-                    } else if case .excluded? = read.entry {
-                        if self.rooms[read.id]?.membership() != .joined { self.removedRoomIDs.insert(read.id) }
-                        self.removePreview(for: read.id)
-                    }
+            for (index, chunk) in chunks.enumerated() {
+                guard !Task.isCancelled else { return }
+                let isLast = index == chunks.count - 1
+                // M-C4: cap concurrent SDK room reads on a catch-up batch.
+                let reads = await BoundedConcurrency.map(
+                    Array(chunk),
+                    limit: RoomListController<LiveMatrixRoomRow>.readConcurrency
+                ) { request -> ReadResult in
+                    guard !Task.isCancelled,
+                          self.queue.sync(execute: { self.fence.isCurrent(request.id, token: request.token) })
+                    else { return ReadResult(id: request.id, token: request.token, entry: nil) }
+                    let entry = await Self.read(request.room, membership: request.membership, previous: request.previous)
+                    return ReadResult(id: request.id, token: request.token, entry: entry)
                 }
-                self.publish()
-                self.scheduleBackfill()
+                guard !Task.isCancelled else { return }
+                self.queue.async {
+                    guard self.active else { return }
+                    if isLast { self.readTasks[batch] = nil }
+                    for read in reads where self.fence.finish(read.id, token: read.token, value: read.entry) {
+                        if case .joined? = read.entry {
+                            if self.awaitingMutation.contains(read.id) { self.readyToAcknowledge.insert(read.id) }
+                            self.resolvePreview(for: read.id)
+                        } else if case .excluded? = read.entry {
+                            if self.rooms[read.id]?.membership() != .joined { self.removedRoomIDs.insert(read.id) }
+                            self.pushedRoomIDs.remove(read.id)
+                            self.removePreview(for: read.id)
+                        }
+                    }
+                    self.hasCompletedReadBatch = true
+                    self.publish()
+                    self.scheduleBackfill()
+                }
             }
         }
     }
@@ -3200,7 +3288,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
 
     private func publish() {
         guard !displaySuspended else { return }
-        if publication == 0, fence.hasPendingReads {
+        if publication == 0, fence.hasPendingReads, !hasCompletedReadBatch {
             return
         }
         var rows = [LiveMatrixRoomRow]()
@@ -3222,8 +3310,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                     awaitingMutation.remove(id)
                     acknowledgments.insert(id)
                 }
-            case let .invited(invite) where activeIDs.contains(id):
-                windowIDs.insert(id)
+            case let .invited(invite) where activeIDs.contains(id) || pushedRoomIDs.contains(id):
+                if activeIDs.contains(id) { windowIDs.insert(id) }
                 invites.append(invite)
             case .invited, .excluded, nil: break
             }

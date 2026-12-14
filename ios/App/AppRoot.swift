@@ -466,12 +466,20 @@ private struct RootShell {
     }
 
     func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil,
+                         isPushRoute: Bool = false,
                          isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) {
         let request = router.claimNavigation()
         Task {
             guard request == router.navigationGeneration, isCurrent() else { return }
-            _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany,
-                                       isCurrent: isCurrent)
+            let result = await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany,
+                                         isCurrent: isCurrent)
+            if isPushRoute, result == .failed, request == router.navigationGeneration,
+               model.isRenewingMatrixSession || !model.pushRoutingReady {
+                // Token renewal or session teardown raced right after validation;
+                // re-hold the push intent so it opens cleanly once ready.
+                router.holdDeepLink(roomID: roomID, cold: false)
+                validatePendingPush()
+            }
         }
     }
 
@@ -854,11 +862,11 @@ private struct RootShell {
         // even if something was presented while it was held.
         router.onValidatedRoom = { roomID in
             dismissPresentationsForPushTap()
-            requestRoomOpen(roomID)
+            requestRoomOpen(roomID, isPushRoute: true)
         }
         router.onValidatedColdRoom = { roomID in
             dismissPresentationsForPushTap()
-            requestRoomOpen(roomID, stagedCold: true)
+            requestRoomOpen(roomID, stagedCold: true, isPushRoute: true)
         }
         router.onOpenCurrentRoom = { roomID in
             model.scrollConversationToLatest()
@@ -944,6 +952,7 @@ private struct RootShell {
         }
         let isCold: Bool = if case .signedIn = model.stage { false } else { true }
         router.holdDeepLink(roomID: roomID, cold: isCold)
+        model.prepareForPushRoomIntent(roomID)
         validatePendingPush()
     }
 
@@ -1031,7 +1040,7 @@ private struct RootShell {
             canOpen: model.canOpenPushedRoom(roomID),
             destination: destination,
             awaitsDirectory: model.companyWorkspace.awaitsConversationDirectory(roomID) || awaitsCompanyMembership,
-            rosterSettled: rosterSettled
+            rosterSettled: rosterSettled && !model.isPendingAutoJoinInvite(roomID)
         )
     }
 
@@ -1282,8 +1291,11 @@ struct AppRoot: View {
                 routePendingWidget()
             }
             // A held notification for a room the cached list lacked routes
-            // once the roster syncs or a reconnect error clears.
+            // once the roster syncs or a reconnect/renewal completes.
             .onChange(of: model.pushRosterSettled) { _, _ in shell.validatePendingPush() }
+            .onChange(of: model.isRenewingMatrixSession) { _, renewing in
+                if !renewing, router.pendingDeepLinkRoomID != nil { shell.validatePendingPush() }
+            }
             // ...or is denied once `pushRosterHold` passes without it.
             .task(id: PushRosterHoldKey(roomID: router.pendingDeepLinkRoomID,
                                         ready: model.pushRoutingReady)) {
@@ -1704,6 +1716,9 @@ private struct RoomClassificationObserver: View {
                 shell.validatePendingPush()
                 shell.routePendingWidget(scenePhase: scenePhase)
                 shell.attemptChatRestore()
+            }
+            .onChange(of: shell.model.liveMatrix?.roomPublication) { _, _ in
+                if shell.router.pendingDeepLinkRoomID != nil { shell.validatePendingPush() }
             }
     }
 }

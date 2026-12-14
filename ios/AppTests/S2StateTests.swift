@@ -804,6 +804,26 @@ final class S2StateTests: XCTestCase {
                     completionHandler: { probe.record("completed"); done() })
             }
         }
+        // Communication Notification fallback: `threadIdentifier` carries the validated room ID.
+        assertNotificationCallback(expecting: ["delivered !axe:atum.test", "completed"]) { probe, done in
+            AtumAppDelegate.didReceive(
+                actionIdentifier: UNNotificationDefaultActionIdentifier, categoryIdentifier: "message",
+                userInfo: [:],
+                threadIdentifier: "!axe:atum.test",
+                deliver: { probe.record("delivered \($0)") },
+                stop: { probe.record("stopped \($0)") },
+                completionHandler: { probe.record("completed"); done() })
+        }
+        // Dismissing a notification banner must never route into the chat.
+        assertNotificationCallback(expecting: ["completed"]) { probe, done in
+            AtumAppDelegate.didReceive(
+                actionIdentifier: UNNotificationDismissActionIdentifier, categoryIdentifier: "message",
+                userInfo: ["room_id": "!axe:atum.test"],
+                threadIdentifier: "!axe:atum.test",
+                deliver: { probe.record("delivered \($0)") },
+                stop: { probe.record("stopped \($0)") },
+                completionHandler: { probe.record("completed"); done() })
+        }
     }
 
     func testNotificationStopCompletesOnMainThreadOnlyAfterTheStopFinishes() {
@@ -3055,7 +3075,11 @@ extension S2StateTests {
         router.holdDeepLink(roomID: "!push:atum.test", cold: true)
 
         // The signed-in account's scope arrives: initial setup, not a switch.
+        // It must not bump `navigationGeneration` while a push route is held or in flight.
+        let generationBeforeScope = router.navigationGeneration
         router.applyAccountScope(replacesAccount: false)
+        XCTAssertEqual(router.navigationGeneration, generationBeforeScope,
+                       "initial account scope must not cancel an in-flight or held push route")
         XCTAssertEqual(router.pendingDeepLinkRoomID, "!push:atum.test")
         XCTAssertTrue(router.pendingDeepLinkIsCold)
         XCTAssertEqual(router.latestPushIntentRoomID, "!push:atum.test")

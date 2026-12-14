@@ -86,6 +86,51 @@ import XCTest
         XCTAssertEqual(projections.place(for: assistant), .mac(name: "MacBook Air", machine: .laptop, online: true))
     }
 
+    func testTransientForegroundRefreshFailurePreservesLastKnownGoodMacBookPlaceAndTruthfullyAdoptsRealChange() async throws {
+        AssistantProjectionProtocol.reset()
+        let assistant = try agent()
+        let projections = LiveAssistantProjections()
+        let client = makeClient(token: "flaky-refresh")
+        let current: NativeDispatchGate = { true }
+        let owner = "@owner:example.com"
+
+        // First read resolves MacBook Air.
+        await projections.loadPlace(for: assistant, client: client, accountID: owner, isCurrent: current)
+        XCTAssertEqual(projections.place(for: assistant), .mac(name: "MacBook Air", machine: .laptop, online: true))
+
+        // Foreground refresh hits transient 503: last-known-good MacBook icon stays visible.
+        await projections.loadPlace(for: assistant, client: client, accountID: owner, isCurrent: current, refresh: true)
+        XCTAssertEqual(projections.place(for: assistant), .mac(name: "MacBook Air", machine: .laptop, online: true))
+
+        // Next authoritative refresh reports a real Mac -> Cloud transition: updates truthfully.
+        await projections.loadPlace(for: assistant, client: client, accountID: owner, isCurrent: current, refresh: true)
+        XCTAssertEqual(projections.place(for: assistant), .cloud)
+    }
+
+    func testColdLaunchHydratesPersistedMacBookGlyphAndStillRevalidatesTruthfully() async throws {
+        AssistantProjectionProtocol.reset()
+        let assistant = try agent()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scope = NativeDisplaySnapshots.Scope(matrixUserID: "@owner:example.com", installationID: UUID())
+        let snapshots = NativeDisplaySnapshots(root: root)
+        let generation = snapshots.activate(scope)
+        let displayRow = try XCTUnwrap(NativeDisplayAssistant(assistant))
+        snapshots.saveRoster(.init(value: [displayRow], observedAt: Date()), in: generation)
+        snapshots.setPlace(.init(value: .macLaptop, observedAt: Date()), for: displayRow.identity, in: generation)
+
+        // Fresh cold-launch projections instance hydrates MacBook glyph synchronously on Frame 0.
+        let cold = LiveAssistantProjections()
+        cold.bindDisplayCache(snapshots, generation: generation)
+        XCTAssertEqual(cold.place(forKey: displayRow.identity), .mac(name: nil, machine: .laptop, online: true))
+        XCTAssertEqual(cold.place(for: assistant), .mac(name: nil, machine: .laptop, online: true))
+
+        // Live read still executes (disk SWR never suppresses authoritative revalidation) and adopts real Cloud state.
+        let client = makeClient(token: "cloud-owner")
+        await cold.loadPlace(for: assistant, client: client, accountID: "@owner:example.com", isCurrent: { true })
+        XCTAssertEqual(cold.place(for: assistant), .cloud)
+    }
+
     private func makeClient(token: String) -> NativeDomainClient {
         NativeDomainClient(testAuthorization: { _ in token }, protocolClasses: [AssistantProjectionProtocol.self])
     }
@@ -139,6 +184,12 @@ private final class AssistantProjectionProtocol: URLProtocol, @unchecked Sendabl
         switch operation {
         case "work_selection_read" where token == "Bearer retry-owner" && operationCount == 1:
             response = (503, "{}")
+        case "work_selection_read" where token == "Bearer flaky-refresh" && operationCount == 2:
+            response = (503, "{}")
+        case "work_selection_read" where token == "Bearer flaky-refresh" && operationCount >= 3:
+            response = (200, #"{"revision":2,"selection":null}"#)
+        case "work_selection_read" where token == "Bearer cloud-owner":
+            response = (200, #"{"revision":2,"selection":null}"#)
         case "work_selection_read":
             response = (200, #"{"revision":1,"selection":{"provider":"atum-work","plan":"codex","model":"fixture-model"}}"#)
         case "owner" where token == "Bearer move-owner" && operationCount > 1:

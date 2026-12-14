@@ -422,7 +422,15 @@ final class LiveAppModel {
     @ObservationIgnored private var lastRenewalResult = MobileSessionContinuityPolicy.RenewalResult.superseded
     /// Set on entering the background; the next activation is a return.
     @ObservationIgnored private var returningFromBackground = false
+    @ObservationIgnored private var didRefreshDomainOnForegroundEntry = false
     @ObservationIgnored private var scenePhaseToken: LiveScenePhaseRelay.Token?
+    @ObservationIgnored private var willEnterForegroundToken: LiveScenePhaseRelay.Token?
+    /// True after entering background or receiving a push tap for a room not yet
+    /// openable locally, until a fresh post-wake synced room publication settles.
+    /// Prevents stale pre-background `.synced` provenance from denying a push tap.
+    private(set) var pushAwaitsFreshSync = false
+    @ObservationIgnored private var pushSyncWaitSession: ObjectIdentifier?
+    @ObservationIgnored private var pushSyncWaitPublication: UInt64 = 0
     private(set) var activeAgentScreen: AgentScreen?
 
     private let marker: OIDCInstallationMarker
@@ -1891,17 +1899,70 @@ final class LiveAppModel {
     }
 
     var pushRoutingReady: Bool {
-        guard case .signedIn = stage, let liveMatrix else { return false }
+        guard case .signedIn = stage, !isRenewingMatrixSession, let liveMatrix else { return false }
+        if liveMatrix.error == .currentSessionInvalid { return false }
+        if let current = context,
+           MobileMatrixSessionKeepAlivePolicy.isExpired(expiresAt: current.runtime.ticket.session.expiresAt, now: Date()),
+           !renewalRetry.custodyRefused {
+            return false
+        }
         return !liveMatrix.isLoadingRooms && (liveMatrix.isReady || liveMatrix.error != nil)
     }
 
     /// The room list is the server's, not a cached snapshot or one a
-    /// reconnect may be about to change. Until then a notification for a
+    /// reconnect/wake may be about to change. Until then a notification for a
     /// room missing from the list stays held (`RoomPushDecision`), bounded
     /// by `Router.pushRosterHold`.
     var pushRosterSettled: Bool {
-        guard let liveMatrix else { return false }
+        guard !isRenewingMatrixSession, !pushAwaitsFreshSync, let liveMatrix else { return false }
         return liveMatrix.roomRosterProvenance == .synced && liveMatrix.error == nil
+    }
+
+    /// True when `roomID` is currently a Matrix invitation that is waiting for
+    /// `/agents` or `/apps` to settle or is auto-joining as a known assistant/bot.
+    func isPendingAutoJoinInvite(_ roomID: String) -> Bool {
+        guard let invite = liveMatrix?.invites.first(where: { $0.roomID == roomID }) else { return false }
+        if agentsRead.value == nil || appsRead.value == nil || isRefreshingDomainOnForeground {
+            return true
+        }
+        var known = catalogBotUserIDs
+        for agent in agentsRead.value?.agents ?? [] {
+            if let user = agent.matrixUser?.rawValue { known.insert(user) }
+        }
+        return MobileInvitePolicy.shouldAutoAccept(inviterID: invite.inviterID,
+                                                   knownAgentAndBotUserIDs: known,
+                                                   roomType: invite.roomType)
+    }
+
+    /// Element X parity: tapping a push banner wakes sync & keep-alive
+    /// immediately and awaits room remote echo when the room is not yet
+    /// openable locally, so a newly pushed chat is never dropped by stale
+    /// pre-background roster state.
+    func prepareForPushRoomIntent(_ roomID: String) {
+        isSceneActive = true
+        wakeSessionKeepAlive()
+        if !canOpenPushedRoom(roomID) {
+            pushAwaitsFreshSync = true
+            pushSyncWaitSession = liveMatrix.map(ObjectIdentifier.init)
+            pushSyncWaitPublication = liveMatrix?.roomPublication ?? 0
+            liveMatrix?.wakeSyncForPushTap(roomID: roomID)
+            if case .signedIn = stage {
+                Task { @MainActor [weak self] in await self?.refreshDomainOnForeground() }
+            }
+        } else {
+            liveMatrix?.lifecycle?.wakeSyncNow()
+        }
+    }
+
+    private func clearPushSyncWaitIfSettled(matrix: LiveMatrixSession, recovered: Bool = false) {
+        guard pushAwaitsFreshSync, liveMatrix === matrix else { return }
+        let sessionChanged = pushSyncWaitSession != ObjectIdentifier(matrix)
+        let publicationAdvanced = matrix.roomPublication > pushSyncWaitPublication
+        if matrix.roomRosterProvenance == .synced && (sessionChanged || publicationAdvanced || recovered) {
+            pushAwaitsFreshSync = false
+            pushSyncWaitSession = nil
+            pushSyncWaitPublication = 0
+        }
     }
 
     var joinedPinnedRoomCount: Int {
@@ -3417,9 +3478,17 @@ final class LiveAppModel {
     }
 
     /// The loaded place for this assistant, suitable for the card, chat title and roster.
+    /// Falls back to persisted `NativeDisplaySnapshots` before the first live read
+    /// resolves on cold launch; live reads always revalidate and replace it truthfully.
     func assistantPlace(roomID: String) -> AgentPlaceProjection? {
-        guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
-        return assistantProjections.place(for: binding.agent)
+        if let binding = assistantProjectionBinding(roomID: roomID) {
+            return assistantProjections.place(for: binding.agent)
+        }
+        guard case .signedIn = stage, !signOutInProgress,
+              let saved = savedChatList?.first(where: { $0.roomID == roomID }),
+              let rawID = saved.assistantID, let rawPrincipal = saved.assistantPrincipal,
+              let id = try? NativeID(rawID), let principal = try? NativeID(rawPrincipal) else { return nil }
+        return assistantProjections.place(forKey: NativeDisplayAssistantID(id: id, principal: principal))
     }
 
     func loadAssistantPlace(roomID: String, refresh: Bool = false) async {
@@ -7343,7 +7412,23 @@ final class LiveAppModel {
             default: break
             }
         }
+        willEnterForegroundToken = LiveScenePhaseRelay.shared.observeWillEnterForeground { [weak self] in
+            self?.sceneWillEnterForeground()
+        }
         observeTimeZoneChanges()
+    }
+
+    /// Runs on `UIApplication.willEnterForegroundNotification` (~300–500 ms
+    /// before SwiftUI's `scenePhase == .active`, matching Element X's
+    /// `applicationWillEnterForeground`), waking keep-alive token renewal and
+    /// foreground domain refresh during the app-switch animation.
+    func sceneWillEnterForeground() {
+        isSceneActive = true
+        startSessionKeepAlive()
+        if returningFromBackground, !didRefreshDomainOnForegroundEntry {
+            didRefreshDomainOnForegroundEntry = true
+            Task { @MainActor [weak self] in await self?.refreshDomainOnForeground() }
+        }
     }
 
     /// A38: the only new trigger. A system time-zone change (travel, or a
@@ -7376,6 +7461,8 @@ final class LiveAppModel {
         activeAgentScreen?.resume()
         startSessionKeepAlive()
         let returnedFromBackground = returningFromBackground
+        let alreadyRefreshedOnEntry = didRefreshDomainOnForegroundEntry
+        didRefreshDomainOnForegroundEntry = false
         if returningFromBackground {
             returningFromBackground = false
             if let session = captureSession, session.isCurrent() {
@@ -7389,7 +7476,9 @@ final class LiveAppModel {
             if let clients, let metadata { replayDomainQuarantine(clients: clients, metadata: metadata) }
             // B30: agents, apps, store and wallet refresh on every return
             // (the session's lifecycle asks too; one refresh runs).
-            Task { @MainActor [weak self] in await self?.refreshDomainOnForeground() }
+            if !alreadyRefreshedOnEntry {
+                Task { @MainActor [weak self] in await self?.refreshDomainOnForeground() }
+            }
             // The network may be back: an open chat stops backing off.
             conversation?.resumeAfterReconnect()
         }
@@ -7423,6 +7512,10 @@ final class LiveAppModel {
             }
         }
         returningFromBackground = true
+        didRefreshDomainOnForegroundEntry = false
+        pushAwaitsFreshSync = true
+        pushSyncWaitSession = liveMatrix.map(ObjectIdentifier.init)
+        pushSyncWaitPublication = liveMatrix?.roomPublication ?? 0
         // B13: nothing is marked read in the background.
         conversation?.bottomVisible = false
         keepAliveGeneration &+= 1
@@ -7610,7 +7703,9 @@ final class LiveAppModel {
         let startingUserID = context?.runtime.ticket.session.userID
         isRefreshingDomainOnForeground = true
         defer { isRefreshingDomainOnForeground = false }
-        await refreshDomainReads()
+        async let domainReads: Void = refreshDomainReads()
+        async let companyRefresh: Void = refreshCompanyWorkspace()
+        _ = await (domainReads, companyRefresh)
         if case .signedIn = stage,
            let startingMatrix, liveMatrix === startingMatrix,
            startingMatrix.sessionEpoch == startingEpoch,
@@ -7625,7 +7720,6 @@ final class LiveAppModel {
         }
         if let phoneApprovals { Task { await phoneApprovals.refresh() } }
         refreshPersonalContactsQuietly()
-        await refreshCompanyWorkspace()
         if let liveMatrix { acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
         await refreshAppBotPointers()
         await refreshAppShortcuts()
@@ -8345,6 +8439,7 @@ final class LiveAppModel {
             self.invalidateCachedRosterPreviews(using: matrix, rooms: rooms)
             if matrix.roomRosterProvenance == .synced {
                 self.roomPublicationRevision &+= 1
+                self.clearPushSyncWaitIfSettled(matrix: matrix)
                 if let accountID = self.context?.runtime.ticket.session.userID {
                     LastPersonalChatStore(matrixUserID: accountID).pruneExitedRooms(membership: matrix.roomMembership)
                 }
@@ -8433,6 +8528,7 @@ final class LiveAppModel {
         matrix.onSyncRecovered = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
             self.captureSyncObserved(matrix)
+            self.clearPushSyncWaitIfSettled(matrix: matrix, recovered: true)
             self.retiredCaptureRoomCache.clearRetryCooldowns()
             self.reconcileRetiredCaptureRooms(rooms: matrix.rooms, matrix: matrix)
             self.conversation?.resumeAfterReconnect()
@@ -8490,10 +8586,12 @@ final class LiveAppModel {
             guard MobileInvitePolicy.shouldAutoAccept(inviterID: invite.inviterID,
                                                       knownAgentAndBotUserIDs: known,
                                                       roomType: invite.roomType) else {
-                // While /agents or /apps are still loading the inviter may be
-                // unknown only for now, so it is not marked as tried yet.
-                if agentsRead.value != nil, appsRead.value != nil {
-                    roomCreation.attemptedInvites.insert(invite.roomID)
+                // Never insert unattempted invites into `attemptedInvites`:
+                // stale pre-background `/agents` or `/apps` may not include a
+                // newly created assistant yet, so later refreshes must still
+                // auto-accept it once the catalog updates.
+                if agentsRead.value != nil, appsRead.value != nil,
+                   roomCreation.loggedPersonInvites.insert(invite.roomID).inserted {
                     LiveFlowLog.roster(.invite, outcome: "left_for_person", roomID: invite.roomID)
                 }
                 continue
@@ -10189,6 +10287,10 @@ final class LiveAppModel {
         lastLoggedRecoveryState = nil
         loggedAgentRoomChoices = [:]
         roomCreation.clear()
+        pushAwaitsFreshSync = false
+        pushSyncWaitSession = nil
+        pushSyncWaitPublication = 0
+        didRefreshDomainOnForegroundEntry = false
         suppressedInvitationIDs = []
         invitationDeclinesAwaitingReplacement = []
         inviteDeclineRetryInviters = [:]
@@ -11181,8 +11283,9 @@ final class LiveAppModel {
 
         // Refresh custody before taking down the working client. A proven
         // pre-dispatch failure leaves its ticket current and the client live.
+        // `self.metadata` is already validated for this installation; skip the
+        // redundant serial `MASProduction.metadata` HTTP round-trip on renewal.
         do {
-            if !rebuildStoredOnly { _ = try await MASProduction.metadata(using: transport) }
             guard self.liveMatrix === session, context?.runtime === current.runtime, !signOutInProgress else {
                 return RenewalAttempt(result: .superseded)
             }
@@ -11213,13 +11316,10 @@ final class LiveAppModel {
 
         // The open chat keeps its rows and draft; sends tapped now wait in
         // its store and go out once it reattaches to the new session.
-        retireDisplayScopes(clear: false)
-        defer {
-            if context?.runtime === current.runtime, !signOutInProgress, case .signedIn = stage {
-                activateDisplayScopes(current)
-                if let catalog = appsRead.value { appWorkspaceReads.updateCatalog(catalog) }
-            }
-        }
+        // Same-account token renewal preserves `nativeDisplay`,
+        // `chatListSnapshotScope`, and `assistantProjections` so warm icons
+        // and cached display metadata never blank out during token rotation.
+        flushChatListSnapshot()
         detachConversationForReplacement()
         _ = await session.suspendForRuntimeReplacement()
         await current.runtime.pause()
@@ -11404,6 +11504,7 @@ final class LiveAppModel {
                 appsRead.receive(catalog)
                 appCatalogPublishSerial &+= 1
                 appWorkspaceReads.updateCatalog(catalog)
+                if let liveMatrix { acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
                 try? providerRoomStarts.reconcile(account: current.installation.id, catalog: catalog)
                 refreshFulfilledProviderNotices(catalog: catalog, client: domainClient, catalogRevision: catalogRevision)
             case .failure(.denied):

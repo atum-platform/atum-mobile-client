@@ -26,6 +26,11 @@ public struct NativeDisplayAssistantID: Codable, Hashable, Sendable {
         principal = agent.principal
     }
 
+    public init(id: NativeID, principal: NativeID) {
+        self.id = id
+        self.principal = principal
+    }
+
     fileprivate var fileKey: String { id.rawValue + "-" + principal.rawValue }
 }
 
@@ -90,13 +95,39 @@ public struct NativeDisplayValue<Value: Equatable & Sendable>: Equatable, Sendab
 /// An age-stamped place label for presentation while live place is unavailable.
 /// There is no reachability, device name, identifier or move state here.
 public enum NativeDisplayPlace: String, Codable, Equatable, Sendable {
-    case cloud, mac, macs
+    case cloud
+    case mac
+    case macLaptop
+    case macMini
+    case macStudio
+    case macs
 
     public init(_ place: AgentPlaceProjection) {
         switch place {
-        case .cloud: self = .cloud
-        case .mac: self = .mac
-        case .macs: self = .macs
+        case .cloud:
+            self = .cloud
+        case let .mac(_, machine, _):
+            switch machine {
+            case .laptop: self = .macLaptop
+            case .macMini: self = .macMini
+            case .macStudio: self = .macStudio
+            case .desktop: self = .mac
+            }
+        case .macs:
+            self = .macs
+        }
+    }
+
+    /// Presentation-only fallback while live place has not yet answered on cold launch.
+    /// Always replaced by the authoritative live projection as soon as the read settles.
+    public var displayProjection: AgentPlaceProjection {
+        switch self {
+        case .cloud: .cloud
+        case .macLaptop: .mac(name: nil, machine: .laptop, online: true)
+        case .macMini: .mac(name: nil, machine: .macMini, online: true)
+        case .macStudio: .mac(name: nil, machine: .macStudio, online: true)
+        case .mac: .mac(name: nil, machine: .desktop, online: true)
+        case .macs: .macs(online: true)
         }
     }
 }
@@ -154,7 +185,7 @@ public final class NativeDisplaySnapshots {
         path: "look-gallery", maximumBytes: 512 * 1024, maximumAge: week,
         accepts: { $0.count <= 24 && Set($0.map(\.id)).count == $0.count }
     )
-    private static let placeAge: TimeInterval = 15 * 60
+    private static let placeAge: TimeInterval = week
 
     private let root: URL?
     private let now: () -> Date

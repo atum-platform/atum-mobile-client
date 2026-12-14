@@ -7,11 +7,26 @@ enum LivePushRouting {
     /// The notification service extension reduces a validated payload to these
     /// routing fields. Refuse malformed/unbounded values again in the app: a
     /// notification tap is navigation intent, never room authority.
-    static func roomID(from userInfo: [AnyHashable: Any]) -> String? {
-        guard let value = userInfo["room_id"] as? String,
+    static func validatedRoomID(_ candidate: String?) -> String? {
+        guard let value = candidate,
               (3...255).contains(value.utf8.count), value.first == "!",
               value.contains(":"), !value.contains(where: { $0.isWhitespace }) else { return nil }
         return value
+    }
+
+    static func roomID(from userInfo: [AnyHashable: Any]) -> String? {
+        validatedRoomID(userInfo["room_id"] as? String)
+    }
+
+    /// Extracts a validated Matrix room ID from `userInfo["room_id"]`, falling
+    /// back to `threadIdentifier` or `conversationIdentifier` when a
+    /// Communication Notification (`INSendMessageIntent`) rewrote `userInfo`.
+    static func roomID(from userInfo: [AnyHashable: Any],
+                       threadIdentifier: String?,
+                       conversationIdentifier: String? = nil) -> String? {
+        validatedRoomID(userInfo["room_id"] as? String)
+            ?? validatedRoomID(threadIdentifier)
+            ?? validatedRoomID(conversationIdentifier)
     }
 
     static func options(for decision: PushPresentation.Decision) -> UNNotificationPresentationOptions {
@@ -30,7 +45,8 @@ enum LivePushRouting {
     static func deliveredIdentifiers(for roomID: String,
                                      notifications: [UNNotification]) -> [String] {
         notifications.compactMap { notification in
-            belongs(notification.request.content.userInfo, to: roomID)
+            let content = notification.request.content
+            return Self.roomID(from: content.userInfo, threadIdentifier: content.threadIdentifier) == roomID
                 ? notification.request.identifier
                 : nil
         }

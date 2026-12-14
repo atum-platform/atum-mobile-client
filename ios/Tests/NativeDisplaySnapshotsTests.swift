@@ -218,6 +218,42 @@ final class NativeDisplaySnapshotsTests: XCTestCase {
         XCTAssertNil(NativeDisplayAssistant(try XCTUnwrap(rows.first))?.avatarURL)
     }
 
+    func testNativeDisplayPlacePreservesMacBookKindDecodesLegacyMacAndRetainsForSevenDays() throws {
+        var now = Date(timeIntervalSince1970: 1_750_000_000)
+        let store = NativeDisplaySnapshots(root: root, now: { now })
+        let generation = store.activate(scope)
+        let row = try XCTUnwrap(agents().compactMap(NativeDisplayAssistant.init).first)
+        store.saveRoster(.init(value: [row], observedAt: now), in: generation)
+
+        // MacBook projection encodes without device name/ID and restores `.laptop`.
+        let macBook = NativeDisplayPlace(.mac(name: "Owner's MacBook Pro", machine: .laptop, online: true))
+        XCTAssertEqual(macBook, .macLaptop)
+        XCTAssertEqual(macBook.displayProjection, .mac(name: nil, machine: .laptop, online: true))
+        store.setPlace(.init(value: macBook, observedAt: now), for: row.identity, in: generation)
+
+        // Serialized disk payload contains no device name or PII.
+        let diskFile = try file("place").appendingPathComponent(row.identity.id.rawValue + "-" + row.identity.principal.rawValue)
+        let rawText = try String(contentsOf: diskFile, encoding: .utf8)
+        XCTAssertFalse(rawText.contains("Owner"))
+        XCTAssertFalse(rawText.contains("MacBook"))
+
+        // Still readable after 2 days (well past legacy 15-minute expiry), expires past 7 days.
+        now = now.addingTimeInterval(2 * 24 * 60 * 60)
+        let relaunched = NativeDisplaySnapshots(root: root, now: { now })
+        let relaunchedGen = relaunched.activate(scope)
+        let restored = relaunched.place(for: row.identity, in: relaunchedGen)
+        XCTAssertEqual(restored?.value, .macLaptop)
+        XCTAssertEqual(restored?.value.displayProjection, .mac(name: nil, machine: .laptop, online: true))
+
+        // Legacy `"mac"` raw value still decodes cleanly to `.mac` (`.desktop`).
+        let legacyDecoded = try JSONDecoder().decode(NativeDisplayPlace.self, from: Data(#""mac""#.utf8))
+        XCTAssertEqual(legacyDecoded, .mac)
+        XCTAssertEqual(legacyDecoded.displayProjection, .mac(name: nil, machine: .desktop, online: true))
+
+        now = now.addingTimeInterval(6 * 24 * 60 * 60)
+        XCTAssertNil(relaunched.place(for: row.identity, in: relaunchedGen))
+    }
+
     private func file(_ name: String) throws -> URL {
         let directory = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
         return directory.appendingPathComponent(name)

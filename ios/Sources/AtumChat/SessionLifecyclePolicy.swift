@@ -42,6 +42,10 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
 
     public enum Event: Equatable, Hashable, Sendable {
         case scenePhase(Phase, sessionIsCurrent: Bool)
+        /// `UIApplication.willEnterForegroundNotification`: arrives ~300–500 ms
+        /// before `.scenePhase(.active)` so sync can wake during the app-switch
+        /// animation (matching Element X's `applicationWillEnterForeground`).
+        case willEnterForeground(sessionIsCurrent: Bool)
         case syncState(SyncState, sessionIsCurrent: Bool)
         /// The background grace scheduled by `.scheduleBackgroundStop` ended.
         case backgroundGraceElapsed
@@ -81,6 +85,9 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
     // SDK actions are serialized, but their state callbacks arrive separately.
     // A foreground start must follow an issued stop even if the last callback was running.
     private var needsStartAfterBackgroundStop = false
+    /// Avoids issuing a second `.startSync` when `.willEnterForeground` already
+    /// started sync milliseconds before `.scenePhase(.active)` arrives.
+    private var startedSyncOnForegroundEntry = false
 
     public init() {}
 
@@ -94,6 +101,19 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
         case let .scenePhase(newPhase, sessionIsCurrent):
             return scene(newPhase, sessionIsCurrent: sessionIsCurrent)
 
+        case let .willEnterForeground(sessionIsCurrent):
+            var actions: [Action] = []
+            if backgroundStopPending {
+                backgroundStopPending = false
+                actions += [.cancelBackgroundStop, .endBackgroundTask]
+            }
+            if sessionIsCurrent, needsStartAfterBackgroundStop || syncState != .running {
+                actions.append(.startSync)
+                needsStartAfterBackgroundStop = false
+                startedSyncOnForegroundEntry = true
+            }
+            return actions
+
         case let .syncState(newState, sessionIsCurrent):
             let previous = syncState
             syncState = newState
@@ -105,6 +125,7 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
             guard backgroundStopPending, phase == .background else { return [] }
             backgroundStopPending = false
             needsStartAfterBackgroundStop = true
+            startedSyncOnForegroundEntry = false
             return [.stopSync, .endBackgroundTask]
         }
     }
@@ -116,6 +137,8 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
         var actions: [Action] = []
         switch newPhase {
         case .active:
+            let alreadyStarted = startedSyncOnForegroundEntry
+            startedSyncOnForegroundEntry = false
             if backgroundStopPending {
                 backgroundStopPending = false
                 actions += [.cancelBackgroundStop, .endBackgroundTask]
@@ -125,7 +148,7 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
                 actions.append(.refreshDomainReads)
             }
             if sessionIsCurrent {
-                if needsStartAfterBackgroundStop || syncState != .running {
+                if needsStartAfterBackgroundStop || (!alreadyStarted && syncState != .running) {
                     actions.append(.startSync)
                     needsStartAfterBackgroundStop = false
                 }
@@ -135,6 +158,7 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
             // Control Center, the app switcher, a system sheet: keep syncing.
             break
         case .background:
+            startedSyncOnForegroundEntry = false
             returningFromBackground = true
             backgroundStopPending = true
             actions += [.beginBackgroundTask, .scheduleBackgroundStop(after: Self.backgroundGraceSeconds)]

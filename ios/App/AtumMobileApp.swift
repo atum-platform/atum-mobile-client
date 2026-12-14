@@ -189,7 +189,19 @@ final class LiveScenePhaseRelay {
 
     private(set) var phase: ScenePhase?
     private var observers: [UInt64: @MainActor (ScenePhase) -> Void] = [:]
+    private var foregroundObservers: [UInt64: @MainActor () -> Void] = [:]
     private var nextID: UInt64 = 0
+    private var willEnterForegroundToken: (any NSObjectProtocol)?
+
+    init() {
+        willEnterForegroundToken = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.deliverWillEnterForeground() }
+        }
+    }
 
     /// Calls `handler` now with the latest phase, if one arrived, and then on
     /// every change until the token is removed.
@@ -200,8 +212,24 @@ final class LiveScenePhaseRelay {
         return Token(id: nextID)
     }
 
+    /// Runs `handler` as soon as iOS begins returning the app to the
+    /// foreground (`UIApplication.willEnterForegroundNotification`), ~300–500 ms
+    /// before SwiftUI's `scenePhase` reaches `.active`.
+    func observeWillEnterForeground(_ handler: @escaping @MainActor () -> Void) -> Token {
+        nextID &+= 1
+        foregroundObservers[nextID] = handler
+        return Token(id: nextID)
+    }
+
     func remove(_ token: Token) {
         observers[token.id] = nil
+        foregroundObservers[token.id] = nil
+    }
+
+    func deliverWillEnterForeground() {
+        for id in foregroundObservers.keys.sorted() {
+            foregroundObservers[id]?()
+        }
     }
 
     func deliver(_ newPhase: ScenePhase) {
@@ -314,8 +342,10 @@ final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        let content = notification.request.content
         Self.willPresent(identifier: notification.request.identifier,
-                         userInfo: notification.request.content.userInfo,
+                         userInfo: content.userInfo,
+                         threadIdentifier: content.threadIdentifier,
                          completionHandler: completionHandler)
     }
 
@@ -328,6 +358,7 @@ final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         Self.didReceive(actionIdentifier: response.actionIdentifier,
                         categoryIdentifier: content.categoryIdentifier,
                         userInfo: content.userInfo,
+                        threadIdentifier: content.threadIdentifier,
                         completionHandler: completionHandler)
     }
 
@@ -335,6 +366,7 @@ final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     nonisolated static func willPresent(
         identifier: String,
         userInfo: [AnyHashable: Any],
+        threadIdentifier: String? = nil,
         foregroundOptions: @escaping @MainActor @Sendable (String) -> UNNotificationPresentationOptions
             = { LiveRemoteNotificationRelay.shared.foregroundOptions(roomID: $0) },
         completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
@@ -346,7 +378,7 @@ final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
             return
         }
         #endif
-        let roomID = LivePushRouting.roomID(from: userInfo)
+        let roomID = LivePushRouting.roomID(from: userInfo, threadIdentifier: threadIdentifier)
         onMainThread { completion.invoke(roomID.map(foregroundOptions) ?? []) }
     }
 
@@ -356,6 +388,7 @@ final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         actionIdentifier: String,
         categoryIdentifier: String,
         userInfo: [AnyHashable: Any],
+        threadIdentifier: String? = nil,
         deliver: @escaping @MainActor @Sendable (String) -> Void
             = { LiveRemoteNotificationRelay.shared.deliver(roomID: $0) },
         stop: @escaping @MainActor @Sendable (UUID) async -> Void
@@ -375,7 +408,11 @@ final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
             }
             return
         }
-        let roomID = LivePushRouting.roomID(from: userInfo)
+        guard actionIdentifier == UNNotificationDefaultActionIdentifier else {
+            onMainThread { completion.invoke() }
+            return
+        }
+        let roomID = LivePushRouting.roomID(from: userInfo, threadIdentifier: threadIdentifier)
         onMainThread {
             if let roomID { deliver(roomID) }
             completion.invoke()

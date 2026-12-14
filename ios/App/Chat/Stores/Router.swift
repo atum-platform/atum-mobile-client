@@ -789,7 +789,16 @@ final class Router: RouterOpening {
     /// against the resumed account. The scope then reopens its last chat
     /// unless a notification already owns the route.
     func applyAccountScope(replacesAccount: Bool) {
-        if replacesAccount { resetAccountScope() } else { claimNavigation(preservingWidget: true) }
+        if replacesAccount {
+            resetAccountScope()
+        } else if pendingDeepLinkRoomID == nil && latestPushIntentRoomID == nil {
+            claimNavigation(preservingWidget: true)
+        } else {
+            // Keep `navigationGeneration` intact so an already-validated cold
+            // notification `requestRoomOpen` is never cancelled by initial
+            // account-scope setup.
+            chatRestoreIntent = nil
+        }
         // RD-5 (Sol R1 P1 #6): the account's saved space may be restored
         // once, and only while nothing has navigated since this point.
         spaceRestoreEpoch &+= 1
