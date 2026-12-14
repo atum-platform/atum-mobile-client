@@ -267,6 +267,10 @@ struct ChatInfoActions {
     /// chat with a person (never an assistant, app, group or Team Space
     /// room). Nil hides the section.
     var personalContact: PersonalContactInfoActions? = nil
+    /// W4 M3b: who may message the owner's own personal assistant (contact
+    /// reach, access policy, blocks, outside visitors). Nil for every other
+    /// chat (Team Space, people, apps) and while the route is off.
+    var assistantReachability: AssistantReachabilityContext? = nil
 }
 
 /// REQ-AGENT-INCOGNITO-01: account- and room-bound controller shared across
@@ -557,6 +561,12 @@ struct ChatInfoHome: View {
             ToolbarItem(placement: .cancellationAction) {
                 ChatPanelCloseButton(design: design, close: close)
             }
+        }
+        // W4 M3b: read the assistant's reach settings once the panel opens
+        // (the entry stays hidden until an authoritative answer arrives).
+        .task(id: assistantReachabilityKey) {
+            guard let reach = assistantReachability else { return }
+            await reach.prepare()
         }
         // On an app's ground the home's bar takes the ground's tone and ink.
         .modifier(AppPanelBarScope(design: design))
@@ -1217,7 +1227,18 @@ struct ChatInfoHome: View {
     }
 
     private var hasAssistantChatOptions: Bool {
-        showsAssistantChatMemory || actions.look != nil
+        showsAssistantChatMemory || actions.look != nil || assistantReachability != nil
+    }
+
+    /// The owner's own personal assistant only (never Team Space or an app).
+    private var assistantReachability: AssistantReachabilityContext? {
+        guard info.company == nil, info.kind == .assistant, let reach = actions.assistantReachability,
+              reach.isCurrent() else { return nil }
+        return reach
+    }
+
+    private var assistantReachabilityKey: String {
+        assistantReachability.map { "\(info.roomID)|\($0.assistantID.rawValue)|\($0.accountGeneration)" } ?? ""
     }
 
     @ViewBuilder private var assistantChatOptions: some View {
@@ -1230,6 +1251,10 @@ struct ChatInfoHome: View {
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
             }
+        }
+        if let reach = assistantReachability {
+            // Observes the store itself: shows nothing until it may.
+            AssistantReachabilityEntrySection(design: design, context: reach, rowBackground: rowBackground)
         }
         if actions.look != nil {
             Section { ChatLookOptionsRow(design: design) }

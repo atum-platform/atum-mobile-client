@@ -739,6 +739,10 @@ final class LiveAppModel {
             rebindMobileWorkStore()
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
             syncChatMemoryScope(clientReplaced: true)
+            // W4 M3b: another owner (or none) wipes reach state; the same owner
+            // on a renewed client keeps snapshots and retires in-flight reads.
+            assistantReachabilityBinder.accountChanged(owner: context?.runtime.ticket.session.userID,
+                                                       client: domainClient)
             assistantTurnStopUnavailable.removeAll()
             modelOffers.removeAll()
             modelDestinations.removeAll()
@@ -801,6 +805,69 @@ final class LiveAppModel {
                 await reauthenticateDomain()
             }
         }
+    }
+
+    /// REQ-AGENT-DEFAULT-REACHABILITY-01 W4 M3b: the owner's assistant reach,
+    /// access policy, blocks and outside visitors. One store, bound lazily to
+    /// one of the owner's own active assistants at a time, wiped on sign-out,
+    /// revocation and account switch (`invalidateAppAccount`, `domainClient`).
+    @ObservationIgnored let assistantReachabilityBinder = AssistantReachabilityBinder()
+    @ObservationIgnored private lazy var assistantSafetyHandler = LiveAssistantSafetyHandler(model: self)
+
+    /// The owner's own active assistant in a Personal room: never a person,
+    /// group, app, Team Space room or conversation, Chief of Staff or Notes.
+    func assistantReachabilityContext(roomID: String) -> AssistantReachabilityContext? {
+        guard !signOutInProgress, admitsWorkConsent(roomID: roomID),
+              let agent = agentForRoom(roomID) else { return nil }
+        return assistantReachabilityContext(agentID: agent.id)
+    }
+
+    /// The owner's primary (default) assistant, for Block / Unblock on a
+    /// saved person's card.
+    func primaryAssistantReachabilityContext() -> AssistantReachabilityContext? {
+        guard !signOutInProgress,
+              let agent = agentsRead.value?.agents.first(where: { $0.isDefault && $0.status == .active })
+        else { return nil }
+        return assistantReachabilityContext(agentID: agent.id)
+    }
+
+    private func assistantReachabilityContext(agentID: NativeID) -> AssistantReachabilityContext? {
+        guard let client = domainClient, let owner = context?.runtime.ticket.session.userID,
+              !owner.isEmpty else { return nil }
+        let generation = accountScopeGeneration
+        let binder = assistantReachabilityBinder
+        // Same account scope, client and owner, and the assistant is still
+        // one of the owner's active assistants.
+        let accountCurrent: @MainActor () -> Bool = { [weak self] in
+            guard let self, !self.signOutInProgress, self.accountScopeGeneration == generation,
+                  self.domainClient === client, self.context?.runtime.ticket.session.userID == owner else {
+                return false
+            }
+            return self.agentsRead.value?.agents.contains { $0.id == agentID && $0.status == .active } == true
+        }
+        return AssistantReachabilityContext(
+            store: binder.store,
+            assistantID: agentID,
+            accountGeneration: generation,
+            activate: { [weak self] in
+                guard let self, accountCurrent() else { return false }
+                let bound = binder.activate(owner: owner, assistantID: agentID, client: client)
+                if bound { binder.store.setSafetyHandler(self.assistantSafetyHandler) }
+                return bound
+            },
+            isCurrent: { accountCurrent() && binder.store.owner == owner })
+    }
+
+    /// App Review 1.2 seam for the outside-visitor safety sheet: the report
+    /// goes to the homeserver (`Room.reportRoom`) and Leave leaves the room.
+    func reportStrangerRoom(roomID: String, reason: AssistantSafetyReportReason) async -> Bool {
+        guard let session = liveMatrix else { return false }
+        return await session.reportRoom(roomID: roomID, reason: reason.rawValue)
+    }
+
+    func leaveStrangerRoom(roomID: String) async -> Bool {
+        guard let session = liveMatrix else { return false }
+        return await session.exit(roomID: roomID, forget: false)
     }
 
     /// REQ-AGENT-INCOGNITO-01: personal assistant room controller bound strictly
@@ -9394,6 +9461,7 @@ final class LiveAppModel {
         personalContactsClient = nil
         personalContactsStatus = .idle
         personalContactsAvailabilityConfirmed = false
+        assistantReachabilityBinder.teardown()
         roomTurnStops.removeAll()
         cancelAppOnboarding()
         appCatalogRetryRefreshTask?.cancel()

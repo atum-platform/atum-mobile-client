@@ -408,7 +408,9 @@ private struct RootShell {
                     model.requestHandles(for: $0)
                 }),
             accountGeneration: generation,
-            isCurrent: isCurrent)
+            isCurrent: isCurrent,
+            // W4 M3b: Block / Unblock from the owner's primary assistant on a card.
+            assistantReach: model.primaryAssistantReachabilityContext())
     }
 
     /// ML5 trust UI: one live runtime's verification, recovery key and
@@ -2787,7 +2789,8 @@ private struct LiveChatHost: View {
                     roomPins: groupThreads.panelPins(roomID: roomID),
                     personalContact: model.personalContactPeer(roomID: roomID).flatMap { peer in
                         shell.personalContactsActions.map { PersonalContactInfoActions(peerUserID: peer, contacts: $0) }
-                    }
+                    },
+                    assistantReachability: model.assistantReachabilityContext(roomID: roomID)
                 ),
                 appBot: model.appBotPresentation(roomID: roomID),
                 loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },
