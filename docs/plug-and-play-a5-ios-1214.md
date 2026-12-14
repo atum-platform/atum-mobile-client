@@ -37,7 +37,7 @@ New `ios/Sources/AtumNativeAPI/MobileBotRoomExitGuard.swift`:
   frozen at `["app-moon", "app-andy"]` by `BotRoomColdStartTests.testBootstrapIsFrozenAtItsTwoValues`.
 - `BotIdentityCache` / `BotIdentityCacheStore`: persisted per `(account user id, homeserver)` in
   the app's defaults (key = full SHA-256 of the scope). Additive only: every successfully parsed
-  catalog response's bot IDs are absorbed (`LiveAppModel` catalog `.success`); a response never
+  catalog response's bot IDs are absorbed in `LiveAppModel.readApps`, even when superseded for display. A response never
   removes an entry; entries leave only on sign-out of that account (`LiveAppModel.signOut`).
   Bounded at 256 IDs — when full, new IDs are not added (eviction would be a reduction); an
   uncached bot is still protected because only a loaded marker + pointer state can resolve an
@@ -45,11 +45,12 @@ New `ios/Sources/AtumNativeAPI/MobileBotRoomExitGuard.swift`:
 - `MobileBotRoomExitPolicy.resolve`: a one-to-one room is **hide-only** when the live catalog, the
   cache, the bootstrap, the room marker (`io.atum.app_bot.dm`) or any pointer
   (`io.atum.app_bot.dm.<appID>`) names it. A destructive leave/forget is allowed only when the
-  other member is in none of catalog/cache/bootstrap **and** either (1) the marker is read absent
-  (homeserver 404) and every pointer has finished loading without naming the room, or (2) the
-  other member's ID from loaded room membership lacks the `@app-` localpart. A loaded catalog is not
-  a condition. Unloaded membership always hides. A room with more than two members is a group and
-  Leave group stays available.
+  other member is in none of catalog/cache/bootstrap and a live marker probe returns 404.
+  A non-`@app-` peer then establishes a person unless a pointer names the room. For an `@app-` peer
+  the policy would also require an exhaustive pointer read. The SDK reads individual keys and the
+  v1 catalog can omit apps, so this case stays hide-only on the phone, including for a person
+  with that prefix. Failed probes and incomplete membership hide. Synchronized membership with
+  two or more distinct peers still permits Leave group.
 - `MobileRoomExitCoordinator.perform` re-evaluates at the moment of the action (`LiveAppModel.exitRoom`
   now gathers evidence when the action runs: SDK-cached marker then one homeserver state read,
   homeserver-synchronized membership, pointers re-read from synced account data after initial
@@ -66,6 +67,7 @@ New `ios/Sources/AtumNativeAPI/MobileBotRoomExitGuard.swift`:
 `StoreFeaturedSelection.apps` no longer names any app. Rank: `0` already in the person's chats,
 `1` available with `roster_default == true`, `2` any other available app; an explicit stable sort
 by catalog index keeps catalog order (platform: `roster_order` then `app_id`) within a rank.
+An explicitly shown shortcut counts as in chats. A default suggestion alone remains rank 1.
 Fill-to-three and search-before-selection are unchanged. `roster_default` was already decoded
 (`AppCatalog.swift` `rosterDefault`); it now flows through `LiveProductStoreApp.isRosterDefault`
 (`LiveAppModel.storePresentation`) into `StoreShelfPlan` (`StoreCommercePresentation.swift`).
@@ -95,14 +97,15 @@ first — the accepted behaviour change in the plan. Pinned by
   codes `andy_group_declined` and `andy_leaving` are unchanged). An unknown code still fails
   `AppBotMessage.parse`, so the row renders as ordinary text
   (`AppBotPolicyTests.testUnknownNoticeCodeRendersAsOrdinaryText`).
-- Every notice except `rate_limited` now takes the app's display name.
+- Every notice except `rate_limited` now takes the app's display name. Missing or blank names use
+  Desktop's localized `botFallbackName`. The generic pair is display-only on Bot API transport.
 - `AppBotNoticePendingCopy` (AtumChat) holds Neon's locked strings verbatim for `now_group`,
   `needs_intake`, `groups_unavailable`, `direct_only_leaving`, `andy_group_declined`,
   `andy_leaving` in `en`, `vi`, `ja`, `zh`, `zh-Hant`, interpolated in one pass and NFC-normalized.
   (`andyGroupNote` is Desktop-only and has no iOS consumer.)
 - `AppBotNoticeCopy` (App) reads the export first **only once it carries the lock**: the lock's
   re-export adds `direct_only_leaving` together with the other keys, so that key's presence plus a
-  one-string argument contract marks the export current. Today's pinned export predates the lock
+  one-string argument contract for both the marker and requested key marks the export current. Today's pinned export predates the lock
   (Moon/Andy named, birth wording), so the pending table is shown. Nothing was hand-edited in
   `ios/Vendor/AtumDesign`.
 

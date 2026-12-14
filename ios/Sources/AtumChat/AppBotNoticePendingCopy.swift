@@ -98,16 +98,33 @@ public enum AppBotNoticePendingCopy {
 
     /// The locked line with the app's name filled in one pass (a `%` in the
     /// name is never read as a token), NFC-normalized.
-    public static func text(_ key: Key, locale: String, app: String) -> String {
-        ChatMemoryPendingCopy.format(template(key, locale: locale), arguments: [.text(app)])
+    public static func text(_ key: Key, locale: String, app: String?) -> String {
+        let name = displayName(app, locale: locale)
+        return ChatMemoryPendingCopy.format(template(key, locale: locale), arguments: [.text(name)])
             .precomposedStringWithCanonicalMapping
+    }
+
+    /// Same botFallbackName as Desktop. AtumChat has no design dependency,
+    /// so the export test checks these against the pinned catalog.
+    public static func displayName(_ app: String?, locale: String) -> String {
+        if let name = app?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name.precomposedStringWithCanonicalMapping
+        }
+        switch PhoneApprovalPendingCopy.normalized(locale) {
+        case "vi": return "Ứng dụng này"
+        case "ja": return "このアプリ"
+        case "zh": return "此应用"
+        case "zh-Hant": return "此應用程式"
+        default: return "This app"
+        }
     }
 
     /// Whether the vendored export may be read for `key`: it carries the lock
     /// (`lockMarkerExportKey`) and `key` takes exactly one string argument.
     public static func exportIsCurrent(_ key: Key, contains: (String) -> Bool,
                                        parameterKinds: (String) -> [String]?) -> Bool {
-        contains(lockMarkerExportKey) && contains(key.exportKey)
+        contains(lockMarkerExportKey) && parameterKinds(lockMarkerExportKey) == ["string"]
+            && contains(key.exportKey)
             && parameterKinds(key.exportKey) == ["string"]
     }
 }

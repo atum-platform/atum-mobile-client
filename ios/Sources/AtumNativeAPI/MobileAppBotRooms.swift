@@ -85,15 +85,15 @@ public enum MobileAppBotRoomPolicy {
     /// The room any version-1 pointer names, whichever bot it is for. Used only
     /// to protect a room from a destructive exit (`MobileBotRoomExitPolicy`),
     /// never to open, route or create one.
-    public static func pointerNamedRoomID(contentJSON: String?) -> String? {
+    public static func pointerNamedRoomID(contentJSON: String?) throws -> String? {
         struct Pointer: Decodable {
             let v: Int
             let room_id: String
         }
-        guard let data = contentJSON?.data(using: .utf8),
-              let pointer = try? JSONDecoder().decode(Pointer.self, from: data),
-              pointer.v == 1, pointer.room_id.hasPrefix("!") else { return nil }
-        return pointer.room_id
+        guard let contentJSON else { return nil }
+        let pointer = try JSONDecoder().decode(Pointer.self, from: Data(contentJSON.utf8))
+        guard pointer.v == 1 else { throw ContractViolation.invalidValue }
+        return try MatrixRoomID(pointer.room_id).rawValue
     }
 
     /// The bot's one chat on this phone, in desktop's order (`chooseAppBotDm`,

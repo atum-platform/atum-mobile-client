@@ -52,7 +52,9 @@ public struct BotIdentityCache: Codable, Equatable, Sendable {
 
     public var members: Set<String> { Set(botUserIDs) }
 
-    public func contains(_ userID: String) -> Bool { botUserIDs.contains(userID) }
+    public func contains(_ userID: String) -> Bool {
+        botUserIDs.contains(MobileBotRoomExitPolicy.protectionID(userID))
+    }
 
     /// Adds every well-formed ID not already held, in order, up to `capacity`.
     /// Returns true when anything was added.
@@ -60,10 +62,11 @@ public struct BotIdentityCache: Codable, Equatable, Sendable {
     public mutating func absorb<IDs: Sequence>(_ ids: IDs) -> Bool where IDs.Element == String {
         var known = Set(botUserIDs)
         var changed = false
-        for id in ids where botUserIDs.count < Self.capacity
-            && MobileBotRoomExitPolicy.isMatrixUserID(id) && !known.contains(id) {
+        for raw in ids {
+            guard botUserIDs.count < Self.capacity else { break }
+            let id = MobileBotRoomExitPolicy.protectionID(raw)
+            guard (try? NativeMatrixUser(id)) != nil, known.insert(id).inserted else { continue }
             botUserIDs.append(id)
-            known.insert(id)
             changed = true
         }
         return changed
@@ -76,6 +79,7 @@ public struct BotIdentityCache: Codable, Equatable, Sendable {
 /// device never share an entry. A missing or unreadable entry is an empty
 /// cache, which only means less protection from the cache: the bootstrap,
 /// the room marker and the pointers still apply.
+@MainActor
 public struct BotIdentityCacheStore {
     private let defaults: UserDefaults
 
@@ -122,12 +126,27 @@ public struct BotIdentityCacheStore {
 public enum MobileBotRoomExitPolicy {
     /// The room's own `io.atum.app_bot.dm` marker, as far as it is known.
     public enum MarkerState: Equatable, Sendable {
-        /// Not read yet, or the read failed.
+        /// Not read yet.
         case loading
+        /// A failed probe must never be overridden by a human-looking ID.
+        case failed
         /// Read authoritatively: the room has no marker.
         case absent
         /// The room carries a marker (any content: protection only).
         case present
+
+        @MainActor
+        public static func probe(cached: () async -> Bool,
+                                 request: () async throws -> Int) async -> Self {
+            if await cached() { return .present }
+            do {
+                switch try await request() {
+                case 200: return .present
+                case 404: return .absent
+                default: return .failed
+                }
+            } catch { return .failed }
+        }
     }
 
     /// The account's `io.atum.app_bot.dm.<appID>` pointers. A pointer seen
@@ -149,6 +168,23 @@ public enum MobileBotRoomExitPolicy {
             PointersState(namedRoomIDs: roomIDs, finishedLoading: false)
         }
 
+        /// SDK account data is keyed by app ID. Catalog v1 may omit a bot,
+        /// so even a successful scan supplies positive hints only.
+        @MainActor
+        public static func scanCatalog(appIDs: [String], seen: Set<String>,
+                                       canRead: () -> Bool,
+                                       read: (String) async throws -> String?) async -> Self? {
+            guard canRead() else { return .loading(seen: seen) }
+            var named = seen
+            do {
+                for id in appIDs {
+                    if let room = try await read(id) { named.insert(room) }
+                    guard canRead() else { return nil }
+                }
+                return .loading(seen: named)
+            } catch { return nil }
+        }
+
         /// Every pointer was read; these are the rooms they name.
         public static func loaded(roomIDs: Set<String>) -> PointersState {
             PointersState(namedRoomIDs: roomIDs, finishedLoading: true)
@@ -162,6 +198,8 @@ public enum MobileBotRoomExitPolicy {
         /// Loaded, and nobody but this account is in the room.
         case none
         case user(String)
+        /// At least two distinct peers in synchronized membership.
+        case group
     }
 
     public struct Evidence: Equatable, Sendable {
@@ -195,6 +233,15 @@ public enum MobileBotRoomExitPolicy {
 
         public var isOneToOne: Bool { memberCount <= 2 }
 
+        /// A stale room-list count cannot turn a failed or partial membership
+        /// read into a group. Only the synchronized set can establish that.
+        public static func peer(_ others: [String]?, memberCount: UInt64) -> OtherMember {
+            guard let others, UInt64(others.count + 1) == memberCount,
+                  Set(others).count == others.count else { return .unknown }
+            guard let first = others.first else { return .none }
+            return others.count == 1 ? .user(first) : .group
+        }
+
         /// Every user ID that could be this room's other member.
         var candidateUserIDs: Set<String> {
             var ids = hintedUserIDs
@@ -216,25 +263,17 @@ public enum MobileBotRoomExitPolicy {
 
     public static func resolve(_ evidence: Evidence) -> Resolution {
         // A group that contains a bot is still a group: leaving stays available.
-        guard evidence.isOneToOne else { return .mayExit }
-        if namesBotRoom(evidence) { return .hideOnly }
-        let other: String?
-        switch evidence.otherMember {
-        case .unknown:
-            // Membership not loaded: the other member can't be checked.
-            return .hideOnly
-        case .none:
-            other = nil
-        case let .user(id):
-            other = id
-        }
+        guard evidence.isOneToOne else { return evidence.otherMember == .group ? .mayExit : .hideOnly }
+        guard evidence.marker != .failed, !namesBotRoom(evidence),
+              case let .user(other) = evidence.otherMember, evidence.memberCount == 2,
+              (try? NativeMatrixUser(other)) != nil else { return .hideOnly }
         // 1. The marker and the pointers have both loaded, and neither names it.
         if evidence.marker == .absent, evidence.pointers.finishedLoading { return .mayExit }
         // 2. Authoritative peer evidence of a person: the loaded member's ID
         //    lacks the `@app-` localpart every bot has. A person whose own ID
         //    begins with `app-` falls back to 1. A loaded catalog is
         //    deliberately not a condition.
-        if let other, !hasBotLocalpartPrefix(other) { return .mayExit }
+        if !hasBotLocalpartPrefix(other) { return .mayExit }
         return .hideOnly
     }
 
@@ -243,10 +282,10 @@ public enum MobileBotRoomExitPolicy {
     public static func namesBotRoom(_ evidence: Evidence) -> Bool {
         if evidence.marker == .present { return true }
         if evidence.pointers.namedRoomIDs.contains(evidence.roomID) { return true }
-        return evidence.candidateUserIDs.contains { id in
-            evidence.liveCatalogBotUserIDs.contains(id)
-                || evidence.cachedBotUserIDs.contains(id)
-                || isBootstrapBot(id)
+        let bots = Set(evidence.liveCatalogBotUserIDs.union(evidence.cachedBotUserIDs).map(protectionID))
+        return evidence.candidateUserIDs.contains { raw in
+            let id = protectionID(raw)
+            return bots.contains(id) || isBootstrapBot(id)
         }
     }
 
@@ -258,13 +297,12 @@ public enum MobileBotRoomExitPolicy {
     }
 
     public static func hasBotLocalpartPrefix(_ userID: String) -> Bool {
-        localpart(userID)?.hasPrefix(botLocalpartPrefix) ?? false
+        localpart(protectionID(userID))?.hasPrefix(botLocalpartPrefix) ?? false
     }
 
-    static func isMatrixUserID(_ value: String) -> Bool {
-        guard value.count <= 255, let localpart = localpart(value), !localpart.isEmpty,
-              let separator = value.firstIndex(of: ":") else { return false }
-        return value.index(after: separator) < value.endIndex
+    // Only for conservative comparisons, never used to address a Matrix user.
+    static func protectionID(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     private static func localpart(_ userID: String) -> String? {
@@ -284,6 +322,8 @@ public protocol MobileRoomExitSession: AnyObject {
 public enum MobileRoomExitOutcome: Equatable, Sendable {
     /// Hidden on this phone; nothing was sent to the homeserver.
     case hidden
+    /// Another tap is already in progress or the original account is gone.
+    case ignored
     /// The Matrix exit ran and reported this.
     case exited(succeeded: Bool)
 }
@@ -293,14 +333,26 @@ public enum MobileRoomExitOutcome: Equatable, Sendable {
 /// arrived after the menu was shown still turns the action into a hide.
 @MainActor
 public enum MobileRoomExitCoordinator {
+    private struct Attempt: Hashable {
+        let session: ObjectIdentifier
+        let roomID: String
+    }
+    private static var inFlight = Set<Attempt>()
+
     /// `evidence` is gathered now; nil (the room is not known) hides.
     /// `willExit` runs only when the Matrix exit is about to be sent.
     public static func perform(roomID: String, action: ChatExitAction,
                                evidence: () async -> MobileBotRoomExitPolicy.Evidence?,
                                session: MobileRoomExitSession,
                                hide: (String) -> Void,
+                               isCurrent: () -> Bool = { true },
                                willExit: () -> Void = {}) async -> MobileRoomExitOutcome {
-        guard let gathered = await evidence(), gathered.roomID == roomID,
+        let attempt = Attempt(session: ObjectIdentifier(session), roomID: roomID)
+        guard inFlight.insert(attempt).inserted else { return .ignored }
+        defer { inFlight.remove(attempt) }
+        let snapshot = await evidence()
+        guard !Task.isCancelled, isCurrent() else { return .ignored }
+        guard let gathered = snapshot, gathered.roomID == roomID,
               MobileBotRoomExitPolicy.resolve(gathered) == .mayExit else {
             hide(roomID)
             return .hidden

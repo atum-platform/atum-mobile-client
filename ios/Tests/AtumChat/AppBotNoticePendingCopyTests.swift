@@ -56,7 +56,8 @@ final class AppBotNoticePendingCopyTests: XCTestCase {
         for locale in AppBotNoticePendingCopy.locales {
             for key in Key.allCases {
                 let expected = locked[locale]![key]!.replacingOccurrences(of: "{app}", with: "Lan")
-                XCTAssertEqual(AppBotNoticePendingCopy.text(key, locale: locale, app: "Lan"), expected,
+                XCTAssertEqual(Array(AppBotNoticePendingCopy.text(key, locale: locale, app: "Lan").utf8),
+                               Array(expected.utf8),
                                "\(locale) \(key.rawValue)")
                 XCTAssertTrue(AppBotNoticePendingCopy.template(key, locale: locale).contains("%1$@"),
                               "\(locale) \(key.rawValue) takes the app name")
@@ -82,8 +83,24 @@ final class AppBotNoticePendingCopyTests: XCTestCase {
                        "%1$@ 50% only chats one-on-one. Open a private chat with %1$@ 50%.")
         let decomposed = "Mo\u{0302}n"   // "Môn" with a combining circumflex
         let rendered = AppBotNoticePendingCopy.text(.needsIntake, locale: "vi", app: decomposed)
-        XCTAssertEqual(rendered, rendered.precomposedStringWithCanonicalMapping)
+        XCTAssertEqual(Array(rendered.utf8), Array(rendered.precomposedStringWithCanonicalMapping.utf8))
         XCTAssertTrue(rendered.hasPrefix("Môn cần"))
+    }
+
+    func testBlankAndPaddedNamesAndLiteralPlaceholders() {
+        let fallback = ["en": "This app", "vi": "Ứng dụng này", "ja": "このアプリ",
+                        "zh": "此应用", "zh-Hant": "此應用程式"]
+        for (locale, name) in fallback {
+            for key in Key.allCases {
+                for blank in ["", " \t\n", "\u{3000}"] {
+                    XCTAssertEqual(AppBotNoticePendingCopy.text(key, locale: locale, app: blank),
+                                   locked[locale]![key]!.replacingOccurrences(of: "{app}", with: name))
+                }
+                let literal = "{app_name} {app} %1$@"
+                XCTAssertEqual(AppBotNoticePendingCopy.text(key, locale: locale, app: " \(literal) "),
+                               locked[locale]![key]!.replacingOccurrences(of: "{app}", with: literal))
+            }
+        }
     }
 
     func testLocaleSpellingsAndFallback() {
@@ -91,6 +108,8 @@ final class AppBotNoticePendingCopyTests: XCTestCase {
                        "A 需要你先提供一些資料才能回答。")
         XCTAssertEqual(AppBotNoticePendingCopy.text(.needsIntake, locale: "zh-Hans", app: "A"),
                        "A 需要你先提供一些信息才能回答。")
+        XCTAssertEqual(AppBotNoticePendingCopy.text(.needsIntake, locale: "ko", app: nil),
+                       "This app needs a few details from you before answering.")
         XCTAssertEqual(AppBotNoticePendingCopy.text(.needsIntake, locale: "fr", app: "A"),
                        "A needs a few details from you before answering.")
     }
@@ -108,6 +127,8 @@ final class AppBotNoticePendingCopyTests: XCTestCase {
 
     func testExportIsReadOnlyOnceItCarriesTheLock() {
         let key = Key.nowGroup
+        XCTAssertFalse(AppBotNoticePendingCopy.exportIsCurrent(key, contains: { _ in true },
+            parameterKinds: { $0 == key.exportKey ? ["string"] : [] }), "malformed lock marker")
         XCTAssertFalse(AppBotNoticePendingCopy.exportIsCurrent(key, contains: { $0 == key.exportKey },
                                                                parameterKinds: { _ in [] }),
                        "pre-lock export: no direct_only_leaving, zero-argument now_group")

@@ -8,8 +8,8 @@ What changed and why: see [`docs/plug-and-play-a5-ios-1214.md`](../plug-and-play
 (LegacyContainedOnboarding, cold-start hide-only exits with `BotIdentityCache`, Featured without
 `pinnedSlugs`, the two new notice codes, and the locked notice copy as a pending table).
 
-Untouched by design: `firstPartySlugs` and the Terms export (`I-a2`); every file changed by #198
-(`AppManage*`, `ChatInfoSheet`, `public-urls.json`) and #203 (`ComposerSendHandoff`,
+Untouched by design: `firstPartySlugs` and the Terms export (`I-a2`), #198's
+`AppManage*`, `ChatInfoSheet`, `public-urls.json` and #203 (`ComposerSendHandoff`,
 `Composer.swift`, `ConversationStore.swift`, `PhoneModelPickerProjection.swift`,
 `AssistantTurnStop.swift`, `Delivery.swift`); `ios/Vendor/AtumDesign`.
 
@@ -54,4 +54,22 @@ Not run here: `AtumMobileTests` (incl. updated `StoreCommercePresentationTests`)
 ## Next
 
 Re-pin the design export after Desktop A4's lock re-export, then retire `AppBotNoticePendingCopy`
-(see the doc's follow-up list). Single-pass cross-family review-and-fix of this branch.
+(see the doc's follow-up list).
+
+## Single-pass review and fixes
+
+The original branch and #198 both change `LiveAppModel.swift`. Moving cache absorption from
+publication to the account-bound parsed response keeps #198's publication code untouched and
+preserves positive evidence even across overlapping refreshes. #203 has no shared paths.
+
+The coordinator now drops repeated taps and stale sessions. A failed marker request cannot be
+overridden by a human-looking peer. Partial membership cannot establish a group. Catalog-keyed
+pointer reads can protect a room but cannot exclude omitted apps. The defaults store is main-actor
+isolated. The review also corrected default shortcut ranking, blank names, the re-export gate
+and display of the generic notice pair on Bot API transport. See the slice document for limits.
+
+Regressions reproduced before the fixes included duplicate session exits, invalid cache entries,
+unresolved peers exiting, blank names and a malformed export marker. After the fixes,
+`swift build --target <bundle> -Xswiftc -gnone -Xcc -g0` followed by
+`xcrun xctest .build/out/Products/Debug/<bundle>.xctest` from `ios` passed 1,598 AtumChatTests
+and 1,932 AtumDesignTests. Full app and UI tests remain Mac mini checks.

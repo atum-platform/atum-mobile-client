@@ -705,7 +705,7 @@ final class MatrixLiveRuntime {
             eventType: MobileAppBotRoomPolicy.pointerEventType(appID: appID)
         )
         try requireCurrent()
-        return MobileAppBotRoomPolicy.pointerNamedRoomID(contentJSON: content)
+        return try MobileAppBotRoomPolicy.pointerNamedRoomID(contentJSON: content)
     }
 
     /// The person's explicit global app-shortcut preference from the same

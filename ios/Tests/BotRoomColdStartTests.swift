@@ -34,15 +34,8 @@ final class BotRoomColdStartTests: XCTestCase {
 
         func evidence(_ roomID: String) -> MobileBotRoomExitPolicy.Evidence? {
             guard let room = rooms[roomID] else { return nil }
-            let other: MobileBotRoomExitPolicy.OtherMember
-            var count = room.memberCount
-            switch room.others {
-            case nil: other = .unknown
-            case let loaded?:
-                count = UInt64(loaded.count + 1)
-                other = loaded.isEmpty ? .none : (loaded.count == 1 ? .user(loaded[0]) : .unknown)
-            }
-            return .init(roomID: roomID, memberCount: count, otherMember: other,
+            let other = MobileBotRoomExitPolicy.Evidence.peer(room.others, memberCount: room.memberCount)
+            return .init(roomID: roomID, memberCount: room.memberCount, otherMember: other,
                          hintedUserIDs: Set(room.heroes).union(room.others ?? []),
                          liveCatalogBotUserIDs: catalogBotUserIDs ?? [],
                          cachedBotUserIDs: cache.members, marker: room.marker, pointers: pointers)
@@ -144,6 +137,139 @@ final class BotRoomColdStartTests: XCTestCase {
         XCTAssertEqual(MobileBotRoomExitPolicy.resolve(evidence), .hideOnly)
     }
 
+    func testNoPeerOrMalformedPeerCannotEstablishAHuman() async {
+        let session = SpySession()
+        var world = World(cache: store.load(scopeA))
+        world.pointers = .loaded(roomIDs: [])
+        for peers in [[], [""], ["not-an-id"], [" @app-moon:chat.atumplatform.com "]] {
+            world.rooms["!r"] = .init(others: peers, marker: .absent)
+            await assertHiddenOnly("!r", in: world, session: session)
+        }
+    }
+
+    func testCacheValidatesBeforeCapacityAndProtectsNormalizedHints() async {
+        var world = World(cache: store.absorb(catalogBotUserIDs: [
+            "  \(skinexa.uppercased())\n", skinexa, "@bad name:server", "@:x", "missing", "@a: "
+        ], scope: scopeA))
+        XCTAssertEqual(world.cache.botUserIDs, [skinexa])
+        XCTAssertEqual(store.load(scopeA), world.cache)
+        world.pointers = .loaded(roomIDs: [])
+        world.rooms["!r"] = .init(others: [lan], heroes: [" \(skinexa) "], marker: .absent)
+        await assertHiddenOnly("!r", in: world, session: SpySession())
+    }
+
+    func testConcurrentTapOnlyIssuesOneExit() async {
+        let session = SpySession()
+        var world = World(cache: store.load(scopeA))
+        world.rooms["!lan"] = .init(others: [lan], marker: .absent)
+        let result = await MobileRoomExitCoordinator.perform(roomID: "!lan", action: .deleteChat, evidence: {
+            _ = await self.tap("!lan", in: world, session: session)
+            return world.evidence("!lan")
+        }, session: session, hide: { _ in XCTFail("duplicate must not hide") })
+        XCTAssertEqual(result, .exited(succeeded: true))
+        XCTAssertEqual(session.calls.map(\.forget), [true])
+    }
+
+    func testMarkerFailuresVetoEvenAnOrdinaryPeerAndOnly404ProvesAbsence() async {
+        typealias Marker = MobileBotRoomExitPolicy.MarkerState
+        let session = SpySession()
+        var world = World(cache: store.load(scopeA))
+        world.pointers = .loaded(roomIDs: [])
+        var requests = 0
+        let cached = await Marker.probe(cached: { true }, request: { requests += 1; return 404 })
+        XCTAssertEqual(cached, .present)
+        XCTAssertEqual(requests, 0)
+        for status in [200, 204, 301, 401, 403, 408, 429, 500, 503, 0] {
+            requests = 0
+            let marker = await Marker.probe(cached: { false }, request: { requests += 1; return status })
+            XCTAssertEqual(requests, 1)
+            XCTAssertEqual(marker, status == 200 ? .present : .failed)
+            world.rooms["!r"] = .init(others: [lan], marker: marker)
+            await assertHiddenOnly("!r", in: world, session: session)
+        }
+        for error in [URLError(.timedOut), URLError(.notConnectedToInternet)] {
+            let marker = await Marker.probe(cached: { false }, request: { throw error })
+            XCTAssertEqual(marker, .failed)
+            world.rooms["!r"] = .init(others: [lan], marker: marker)
+            await assertHiddenOnly("!r", in: world, session: session)
+        }
+        let absent = await Marker.probe(cached: { false }, request: { 404 })
+        XCTAssertEqual(absent, .absent)
+        world.rooms["!r"] = .init(others: [lan], marker: absent)
+        _ = await tap("!r", in: world, session: session)
+        XCTAssertEqual(session.calls.map(\.forget), [true])
+    }
+
+    func testFailedPartialOrDuplicateMembershipCannotUseStaleGroupCount() async {
+        let session = SpySession()
+        var world = World(cache: store.load(scopeA))
+        for peers: [String]? in [nil, [moon], [moon, moon]] {
+            world.rooms["!r"] = .init(memberCount: 3, others: peers, marker: .present)
+            await assertHiddenOnly("!r", in: world, session: session)
+        }
+        world.rooms["!r"] = .init(memberCount: 3, others: [moon, lan], marker: .failed)
+        let (result, hidden) = await tap("!r", .leaveGroup, in: world, session: session)
+        XCTAssertEqual(result, .exited(succeeded: true))
+        XCTAssertTrue(hidden.isEmpty)
+        XCTAssertEqual(session.calls.map(\.forget), [false])
+    }
+
+    func testChangedSessionOrMismatchedRoomNeverExits() async {
+        let session = SpySession()
+        let person = MobileBotRoomExitPolicy.Evidence(roomID: "!a", memberCount: 2,
+                                                     otherMember: .user(lan), marker: .absent)
+        var current = true
+        let result = await MobileRoomExitCoordinator.perform(
+            roomID: "!a", action: .deleteChat, evidence: { current = false; return person },
+            session: session, hide: { _ in XCTFail("must not hide on another account") },
+            isCurrent: { current }, willExit: { XCTFail("stale exit") })
+        XCTAssertEqual(result, .ignored)
+        var hidden = [String]()
+        _ = await MobileRoomExitCoordinator.perform(
+            roomID: "!b", action: .leaveGroup, evidence: { person },
+            session: session, hide: { hidden.append($0) })
+        XCTAssertEqual(hidden, ["!b"])
+        XCTAssertTrue(session.calls.isEmpty)
+    }
+
+    func testCatalogPointerScanRequiresSyncAndCannotExcludeAnOmittedBot() async throws {
+        typealias Pointers = MobileBotRoomExitPolicy.PointersState
+        var current = false
+        var reads = [String]()
+        func scan() async -> Pointers? {
+            await Pointers.scanCatalog(appIDs: ["known"], seen: ["!previous"], canRead: { current },
+                                       read: { reads.append($0); return "!named" })
+        }
+        let pending = await scan()
+        XCTAssertEqual(pending, .loading(seen: ["!previous"]))
+        XCTAssertTrue(reads.isEmpty)
+        current = true
+        let scanned = await scan()
+        XCTAssertEqual(reads, ["known"])
+        var world = World(catalogBotUserIDs: [moon], cache: store.load(scopeB))
+        world.pointers = try XCTUnwrap(scanned)
+        world.rooms["!named"] = .init(others: [lan], marker: .absent)
+        world.rooms["!omitted"] = .init(others: [other], marker: .absent)
+        let session = SpySession()
+        await assertHiddenOnly("!named", in: world, session: session)
+        await assertHiddenOnly("!omitted", in: world, session: session)
+        let stale = await Pointers.scanCatalog(appIDs: ["first", "second"], seen: [],
+            canRead: { current }, read: { _ in current = false; return nil })
+        XCTAssertNil(stale)
+        let failed = await Pointers.scanCatalog(appIDs: ["first"], seen: [],
+            canRead: { true }, read: { _ in throw URLError(.timedOut) })
+        XCTAssertNil(failed)
+    }
+
+    func testPointerAbsenceIsDistinctFromMalformedOrUnsupportedData() throws {
+        XCTAssertNil(try MobileAppBotRoomPolicy.pointerNamedRoomID(contentJSON: nil))
+        for invalid in ["{", "{}", #"{"v":2,"room_id":"!r"}"#, #"{"v":1,"room_id":"! "}"#] {
+            XCTAssertThrowsError(try MobileAppBotRoomPolicy.pointerNamedRoomID(contentJSON: invalid))
+        }
+        let pointer = MobileAppBotRoomPolicy.pointerContentJSON(roomID: "!r", botUserID: other)
+        XCTAssertEqual(try MobileAppBotRoomPolicy.pointerNamedRoomID(contentJSON: pointer), "!r")
+    }
+
     // MARK: The eight scenarios
 
     /// (1) Upgrade from a build with no cache, with existing Moon and Andy
@@ -192,7 +318,8 @@ final class BotRoomColdStartTests: XCTestCase {
         world.rooms["!lan"] = .init(others: [lan])
         let (outcome, _) = await tap("!lan", in: world, session: session)
         XCTAssertEqual(outcome, .exited(succeeded: true))
-        XCTAssertFalse(session.calls.contains { $0.roomID == "!skinexa" })
+        XCTAssertEqual(session.calls.map(\.roomID), ["!lan"])
+        XCTAssertEqual(session.calls.map(\.forget), [true])
     }
 
     /// (4) A partial catalog that omits a bot never removes it.
@@ -251,7 +378,8 @@ final class BotRoomColdStartTests: XCTestCase {
         XCTAssertEqual(session.calls.map(\.forget), [false])
         // The bot direct room beside it is still only hidden.
         world.rooms["!moon"] = .init(others: [moon])
-        let (botOutcome, _) = await tap("!moon", in: world, session: session)
+        let (botOutcome, botHidden) = await tap("!moon", in: world, session: session)
+        XCTAssertEqual(botHidden, ["!moon"])
         XCTAssertEqual(botOutcome, .hidden)
         XCTAssertEqual(session.calls.count, 1)
     }

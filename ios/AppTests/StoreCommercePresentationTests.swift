@@ -234,6 +234,17 @@ final class StoreCommercePresentationTests: XCTestCase {
                        ["store.featured.app.andy", "store.featured.app.skinexa", "store.featured.app.troly"])
     }
 
+    func testDefaultSuggestionDoesNotOutrankExplicitShortcutAfterSync() {
+        func row(_ id: String, shortcut: MobileAppShortcutState) -> LiveProductStoreApp {
+            LiveProductStoreApp(id: id, title: id, subtitle: nil, avatarCandidates: [], accent: nil,
+                                isAvailable: true, isVerified: false, verification: nil, roomID: nil,
+                                canStartChat: true, isRosterDefault: id == "default", shortcut: shortcut)
+        }
+        let apps = [row("default", shortcut: .absent), row("chosen", shortcut: .shown)]
+        XCTAssertEqual(shelves(items: [], apps: apps).featured.map(\.id),
+                       ["store.featured.app.chosen", "store.featured.app.default"])
+    }
+
     private func shelves(items: [LiveProductStoreItem], apps: [LiveProductStoreApp] = [], query: String = "",
                          betaFeatures: Bool = true, canStartApps: Bool = true) -> StoreShelfPlan {
         StoreShelfPlan(items: items, apps: apps, query: query, canStartApps: canStartApps) {

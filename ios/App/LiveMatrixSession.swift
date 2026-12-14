@@ -3732,23 +3732,26 @@ extension LiveMatrixSession {
     /// first, then one homeserver state read. Only a 404 proves absence; any
     /// marker content, a failed read or another status never does.
     func appBotMarkerState(roomID: String) async -> MobileBotRoomExitPolicy.MarkerState {
-        if let room = try? room(id: roomID),
-           let events = try? await room.stateEvents(
-               eventType: stateEventTypeFromString(s: MobileAppBotRoomPolicy.markerEventType)),
-           events.contains(where: { $0.stateKey.isEmpty }) {
-            return .present
-        }
-        do {
-            let path = try captureRoomPath(roomID) + "/state/" + MobileAppBotRoomPolicy.markerEventType
-            let (_, status) = try await authenticatedHomeserverRequest(path: path, timeout: 5)
-            switch status {
-            case 200: return .present
-            case 404: return .absent
-            default: return .loading
-            }
-        } catch {
-            return .loading
-        }
+        await MobileBotRoomExitPolicy.MarkerState.probe(cached: {
+            await self.hasCachedAppBotMarker(roomID: roomID)
+        }, request: {
+            let path = try self.captureRoomPath(roomID) + "/state/" + MobileAppBotRoomPolicy.markerEventType
+            let (_, status) = try await self.authenticatedHomeserverRequest(path: path, timeout: 5)
+            return status
+        })
+    }
+
+    func hasCachedAppBotMarker(roomID: String) async -> Bool {
+        guard let room = try? room(id: roomID),
+              let events = try? await room.stateEvents(
+                  eventType: stateEventTypeFromString(s: MobileAppBotRoomPolicy.markerEventType))
+        else { return false }
+        return events.contains { $0.stateKey.isEmpty }
+    }
+
+    func exitMembershipIsCurrent(roomID: String, count: UInt64) -> Bool {
+        guard let room = try? room(id: roomID) else { return false }
+        return room.membership() == .joined && room.activeMembersCount() == count
     }
 
     /// The room's members besides this account, read from the homeserver
@@ -3760,7 +3763,11 @@ extension LiveMatrixSession {
             let own = room.ownUserId()
             let members = try await Self.cachedMembers(from: room, synchronize: true, includeInvited: true)
             try runtime.requireCurrent()
-            return members.map(\.userID).filter { $0 != own }
+            guard room.membership() == .joined,
+                  let complete = LiveMatrixRoomRow.completeMembers(members, ownUserID: own,
+                                                                   memberCount: room.activeMembersCount())
+            else { return nil }
+            return complete.map(\.userID).filter { $0 != own }
         } catch {
             return nil
         }

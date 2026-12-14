@@ -341,7 +341,7 @@ struct LiveProductStoreApp: Identifiable, Equatable {
          avatarCandidates: [LiveProductRemoteArt], accent: Color?, isAvailable: Bool,
          isVerified: Bool, verification: LiveProductAppVerification?, roomID: String?,
          canStartChat: Bool = false, slug: String? = nil, isInChats: Bool = false,
-         isRosterDefault: Bool = false) {
+         isRosterDefault: Bool = false, shortcut: MobileAppShortcutState = .unknown) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -353,7 +353,8 @@ struct LiveProductStoreApp: Identifiable, Equatable {
         self.roomID = roomID
         self.canStartChat = canStartChat
         self.slug = slug ?? id
-        self.isInChats = isInChats || roomID != nil
+        // A default roster suggestion is not an explicit shortcut or an open chat.
+        self.isInChats = isInChats || roomID != nil || shortcut == .shown
         self.isRosterDefault = isRosterDefault
     }
 

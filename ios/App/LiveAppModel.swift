@@ -2999,6 +2999,8 @@ final class LiveAppModel {
     func exitRoom(_ roomID: String, _ action: ChatExitAction) {
         guard let liveMatrix, let accountID = context?.runtime.ticket.session.userID else { return }
         let store = LastPersonalChatStore(matrixUserID: accountID)
+        let generation = appAccountGeneration
+        let epoch = liveMatrix.sessionEpoch
         Task { @MainActor [weak self] in
             guard let self else { return }
             let outcome = await MobileRoomExitCoordinator.perform(
@@ -3006,9 +3008,15 @@ final class LiveAppModel {
                 evidence: { await self.botRoomExitEvidence(roomID, matrix: liveMatrix) },
                 session: liveMatrix,
                 hide: { self.hideRoomInsteadOfExit($0, matrix: liveMatrix) },
+                isCurrent: {
+                    self.liveMatrix === liveMatrix && liveMatrix.sessionEpoch == epoch
+                        && self.appAccountGeneration == generation && !self.signOutInProgress
+                        && self.context?.runtime.ticket.session.userID == accountID
+                },
                 willExit: { store.beginExit(roomID) }
             )
-            guard case let .exited(succeeded) = outcome, self.liveMatrix === liveMatrix else { return }
+            guard case let .exited(succeeded) = outcome, self.liveMatrix === liveMatrix,
+                  liveMatrix.sessionEpoch == epoch, self.appAccountGeneration == generation else { return }
             if succeeded, action == .deleteChat { store.clearExit(roomID) }
             store.pruneExitedRooms(membership: liveMatrix.roomMembership)
             if !succeeded { self.recordRoomActionFailure(roomID) }
@@ -3028,49 +3036,54 @@ final class LiveAppModel {
         let ownUserID = current.runtime.ticket.session.userID
         var hinted = Set(row.memberUserIDs).union(row.sampledMemberUserIDs)
         if let sender = row.latestSenderID, sender != ownUserID { hinted.insert(sender) }
-        let others = await matrix.loadedOtherMembers(roomID: roomID)
         let marker = await matrix.appBotMarkerState(roomID: roomID)
-        let pointers = await appBotPointersExitState(matrix: matrix, runtime: current.runtime)
-        guard self.liveMatrix === matrix, context?.runtime === current.runtime else { return nil }
-        let otherMember: MobileBotRoomExitPolicy.OtherMember
-        var memberCount = row.memberCount
-        switch others {
-        case nil:
-            otherMember = .unknown
-        case let loaded?:
-            hinted.formUnion(loaded)
-            memberCount = UInt64(loaded.count + 1)
-            otherMember = loaded.isEmpty ? .none : (loaded.count == 1 ? .user(loaded[0]) : .unknown)
+        guard let others = await matrix.loadedOtherMembers(roomID: roomID),
+              self.liveMatrix === matrix, context?.runtime === current.runtime else { return nil }
+        hinted.formUnion(others)
+        var pointers = MobileBotRoomExitPolicy.PointersState.loading
+        if others.count == 1 {
+            guard marker == .absent else { return nil }
+            guard let read = await appBotPointersExitState(matrix: matrix, runtime: current.runtime)
+            else { return nil }
+            pointers = read
+            // A positive sync can race the 404 or a later membership/pointer read.
+            if await matrix.hasCachedAppBotMarker(roomID: roomID) { return nil }
+            pointers.namedRoomIDs.formUnion(appBotPointers.values)
         }
+        guard self.liveMatrix === matrix, context?.runtime === current.runtime,
+              let latest = matrix.cachedJoinedRoomRow(roomID),
+              latest.memberCount == row.memberCount,
+              matrix.exitMembershipIsCurrent(roomID: roomID, count: latest.memberCount)
+        else { return nil }
+        hinted.formUnion(latest.memberUserIDs)
+        hinted.formUnion(latest.sampledMemberUserIDs)
+        if let sender = latest.latestSenderID, sender != ownUserID { hinted.insert(sender) }
+        let peer = MobileBotRoomExitPolicy.Evidence.peer(others, memberCount: latest.memberCount)
         return MobileBotRoomExitPolicy.Evidence(
-            roomID: roomID, memberCount: memberCount, otherMember: otherMember,
-            hintedUserIDs: hinted, liveCatalogBotUserIDs: Set(appsRead.value?.apps.compactMap {
-                $0.bot?.userID.rawValue
-            } ?? []),
+            roomID: roomID, memberCount: latest.memberCount, otherMember: peer,
+            hintedUserIDs: hinted,
+            liveCatalogBotUserIDs: Set(appsRead.value?.apps.compactMap { $0.bot?.userID.rawValue } ?? []),
             cachedBotUserIDs: botIdentityCache?.members ?? [],
             marker: marker, pointers: pointers
         )
     }
 
-    /// The account's pointers, read now from the SDK's synchronized account
-    /// data. Finished only after the session's initial sync, with a fresh
-    /// catalog naming every pointer type, and with no failed read.
+    /// Read keyed account data only after sync. A fresh v1 catalog can
+    /// omit an app, so scanning its keys cannot prove *all* pointers absent.
     private func appBotPointersExitState(matrix: LiveMatrixSession,
-                                         runtime: MatrixLiveRuntime) async -> MobileBotRoomExitPolicy.PointersState {
-        var named = Set(appBotPointers.values)
-        guard FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
-                                              completedInitialSync: matrix.hasCompletedInitialSync),
-              appsRead.condition == .fresh, let catalog = appsRead.value else { return .loading(seen: named) }
-        for app in catalog.apps {
-            do {
-                if let room = try await runtime.appBotPointerNamedRoomID(appID: app.appID.rawValue) {
-                    named.insert(room)
-                }
-            } catch {
-                return .loading(seen: named)
-            }
-        }
-        return .loaded(roomIDs: named)
+                                         runtime: MatrixLiveRuntime) async -> MobileBotRoomExitPolicy.PointersState? {
+        let serial = appCatalogPublishSerial
+        return await MobileBotRoomExitPolicy.PointersState.scanCatalog(
+            appIDs: appsRead.value?.apps.map { $0.appID.rawValue } ?? [],
+            seen: Set(appBotPointers.values),
+            canRead: {
+                self.liveMatrix === matrix && self.context?.runtime === runtime
+                    && self.appsRead.condition == .fresh && self.appCatalogPublishSerial == serial
+                    && FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
+                                                      completedInitialSync: matrix.hasCompletedInitialSync)
+            },
+            read: { try await runtime.appBotPointerNamedRoomID(appID: $0) }
+        )
     }
 
     /// The exit became a hide: a bot room hides with its duplicates, any
@@ -9499,6 +9512,7 @@ final class LiveAppModel {
         appContentPage = nil
         appOnboardingReadyRoomID = nil
         appAccountGeneration &+= 1
+        appBotPointers.removeAll()
         appManageMemory.reset()
         appBotChatChips.beginAccount(appAccountGeneration, accountKey: nextInstallationID?.uuidString)
         appAccountInstallationID = nextInstallationID
@@ -11171,11 +11185,6 @@ final class LiveAppModel {
             switch appsResult {
             case .success(let catalog):
                 appsRead.receive(catalog)
-                // A parsed catalog adds its bots to the cache; it never removes one.
-                botIdentityCache = botIdentityCacheStore.absorb(
-                    catalogBotUserIDs: catalog.apps.compactMap { $0.bot?.userID.rawValue },
-                    scope: Self.botIdentityScope(current.runtime)
-                )
                 appCatalogPublishSerial &+= 1
                 appWorkspaceReads.updateCatalog(catalog)
                 try? providerRoomStarts.reconcile(account: current.installation.id, catalog: catalog)
@@ -11358,8 +11367,19 @@ final class LiveAppModel {
     }
 
     private func readApps(using client: NativeDomainClient) async -> Result<AppCatalogResponse, NativeDisplayRefresh.Condition> {
-        do { return .success(try await client.apps()) }
-        catch { return .failure(displayCondition(for: error)) }
+        guard domainClient === client, let runtime = context?.runtime else { return .failure(.unavailable) }
+        let generation = appAccountGeneration
+        do {
+            let catalog = try await client.apps()
+            // Even a response superseded for display is positive bot evidence.
+            if context?.runtime === runtime, generation == appAccountGeneration, !signOutInProgress {
+                botIdentityCache = botIdentityCacheStore.absorb(
+                    catalogBotUserIDs: catalog.apps.compactMap { $0.bot?.userID.rawValue },
+                    scope: Self.botIdentityScope(runtime)
+                )
+            }
+            return .success(catalog)
+        } catch { return .failure(displayCondition(for: error)) }
     }
 
     private func readOfficialAccounts(if shouldRead: Bool, using client: NativeDomainClient)
@@ -13995,8 +14015,6 @@ final class LiveAppModel {
                 )
             }
         let catalogApps = appsRead.value?.apps ?? []
-        let shortcutAppIDs = Set(MobileAppRosterPolicy.entries(from: catalogApps, shortcuts: appShortcuts)
-            .map { $0.app.appID })
         let listedApps = Self.storeListedApps(catalogApps)
         let choices = LiveRosterRows.botChatChoices(for: listedApps, rooms: liveMatrix?.rooms ?? [],
                                                    invites: liveMatrix?.invites ?? [], pointers: appBotPointers,
@@ -14029,8 +14047,9 @@ final class LiveAppModel {
                     roomID: roomID,
                     canStartChat: canStartChat,
                     slug: app.app,
-                    isInChats: app.link.state == .linked || shortcutAppIDs.contains(app.appID),
-                    isRosterDefault: app.rosterDefault
+                    isInChats: app.link.state == .linked,
+                    isRosterDefault: app.rosterDefault,
+                    shortcut: appShortcuts[app.appID] ?? .unknown
                 )
             }
         if walletRead.value != nil || appsRead.value != nil || storeCatalogRead.value != nil {

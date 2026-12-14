@@ -9,6 +9,10 @@ import XCTest
 final class AppBotNoticeCopyExportTests: XCTestCase {
     func testPinnedExportFallsBackToTheLockOrResolvesWithTheAppName() throws {
         let copy = try AtumCopy()
+        for locale in copy.locales {
+            let fallback = try copy.text("shared.matrix-app-chat-copy.matrixAppChatCopy.botFallbackName", locale: locale)
+            XCTAssertEqual(AppBotNoticePendingCopy.displayName(nil, locale: locale), fallback)
+        }
         for key in AppBotNoticePendingCopy.Key.allCases {
             let current = AppBotNoticePendingCopy.exportIsCurrent(key, contains: copy.contains,
                                                                    parameterKinds: copy.parameterKinds)
@@ -16,12 +20,12 @@ final class AppBotNoticeCopyExportTests: XCTestCase {
                 let rendered = current
                     ? try copy.text(key.exportKey, locale: locale, arguments: [.text("Lan")])
                     : AppBotNoticePendingCopy.text(key, locale: locale, app: "Lan")
+                XCTAssertEqual(Array(rendered.utf8),
+                               Array(AppBotNoticePendingCopy.text(key, locale: locale, app: "Lan").utf8))
                 XCTAssertTrue(rendered.contains("Lan"), "\(locale) \(key.rawValue)")
                 XCTAssertFalse(rendered.contains("Moon") || rendered.contains("Andy"),
                                "\(locale) \(key.rawValue) names a first-party app")
             }
         }
-        // Today's pin predates the lock.
-        XCTAssertFalse(copy.contains(AppBotNoticePendingCopy.lockMarkerExportKey))
     }
 }

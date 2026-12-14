@@ -1,3 +1,4 @@
+import AtumChat
 import AtumDesign
 import AtumNativeAPI
 import Foundation
@@ -84,6 +85,7 @@ struct AppOnboardingCopy: Equatable, Sendable {
           usesLegacyIntake: Bool = true, catalogTermsURL: URL? = nil,
           hasMalformedCatalogLegalURL: Bool = false) {
         guard !hasMalformedCatalogLegalURL else { return nil }
+        let appName = AppBotNoticePendingCopy.displayName(appName, locale: locale)
         let includesBirthCopy = usesLegacyIntake && Self.hasBirthIntakeCopy(slug)
         guard Self.hasCompleteExport(catalog, slug: slug, appName: appName,
                                      includesBirthCopy: includesBirthCopy) else { return nil }
