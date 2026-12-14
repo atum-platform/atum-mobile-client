@@ -621,9 +621,7 @@ public enum PhoneModelPickerProjection {
         public let model: String?
         public let connectionLabel: String?
         public let planUnavailable: PlanUnavailable?
-        /// Optional reasoning effort carried by a durable cached chip face so
-        /// frame 0 renders provider mark + model name + reasoning effort before
-        /// the live offer read lands.
+        /// A matching live or saved Atum level, also carried by the durable face.
         public let effort: ManagedModelEffort?
 
         public init(name: String, source: ManagedModelDestinationSource, model: String? = nil,
@@ -710,10 +708,20 @@ public enum PhoneModelPickerProjection {
                             account: PhoneSubscriptionAccount? = nil,
                             names cached: ManagedModelNames = .init()) -> ChipFace? {
         let names = ManagedModelNames(offer: offer, cached: cached.all)
+        // A destination can settle before the offer. Keep the level on the
+        // face so that a partial read cannot erase it from the durable cache,
+        // and a level-only change also triggers the composer's onChange.
+        func atumFace(_ model: String, connectionLabel: String? = nil) -> ChipFace? {
+            guard let name = names[model] else { return nil }
+            let saved = destination?.choice(for: cloudID)
+            let effort = offer?.choice.model == model ? offer?.currentEffort
+                : (saved?.model == model ? saved?.managedEffort : nil)
+            return ChipFace(name: name, source: .atum, model: model, connectionLabel: connectionLabel,
+                            effort: effort)
+        }
         if let row = reconciled(pick, destination: destination, offer: offer)?.row {
             if row.source == .atum {
-                guard let name = names[row.model] else { return nil }
-                return ChipFace(name: name, source: .atum, model: row.model, connectionLabel: row.connectionLabel)
+                return atumFace(row.model, connectionLabel: row.connectionLabel)
             }
             if let listed = listedSubscription(row.source, model: row.model, destination: destination, account: account) {
                 return ChipFace(subscription: listed)
@@ -723,8 +731,7 @@ public enum PhoneModelPickerProjection {
         }
         if let saved = destination?.choice(for: cloudID) {
             if saved.source == .atum {
-                guard let name = names[saved.model] else { return nil }
-                return ChipFace(name: name, source: .atum, model: saved.model)
+                return atumFace(saved.model)
             }
             if let listed = listedSubscription(saved.source, model: saved.model,
                                                destination: destination, account: account) {
@@ -735,8 +742,8 @@ public enum PhoneModelPickerProjection {
             return ChipFace(name: name, source: saved.source, model: saved.model)
         }
         // A destination with no saved choice carries only a recommendation.
-        guard let offer, let name = names[offer.choice.model] else { return nil }
-        return ChipFace(name: name, source: .atum, model: offer.choice.model)
+        guard let offer else { return nil }
+        return atumFace(offer.choice.model)
     }
 
     /// The subscription row the conversation picker lists for this model once
@@ -942,8 +949,8 @@ extension PhoneModelPickerProjection {
 
     /// The reasoning level the chip summarises after the name (T3 Code
     /// `ComposerModelControl.tsx:27-43`): the Work selection's own level, or
-    /// the offer's level for the Atum model it names. Nil for a subscription,
-    /// a remembered face, or an offer that names another model.
+    /// the matching offer's level, then the Atum face's saved level.
+    /// Subscriptions and legacy name-only entries carry no Atum level.
     public static func chipEffort(_ shown: ChipShown?, offer: ManagedModelSnapshot?) -> ManagedModelEffort? {
         switch shown {
         case let .work(face)?:
