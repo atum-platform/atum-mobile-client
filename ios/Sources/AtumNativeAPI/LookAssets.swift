@@ -213,6 +213,7 @@ extension LookPack.Chat: Encodable {
         var c = encoder.container(keyedBy: Field.self)
         try c.put(background, "background")
         try c.put(tokens, "tokens")
+        try c.put(tokensDark, "tokens_dark")
     }
 }
 
