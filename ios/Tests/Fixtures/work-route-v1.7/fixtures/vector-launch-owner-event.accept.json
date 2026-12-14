@@ -1,0 +1,11 @@
+{
+  "caseId": "not-the-owner",
+  "rowExists": false,
+  "failing": [
+    "owner_event_valid"
+  ],
+  "expect": {
+    "class": "refused",
+    "reason": "owner_event_not_owner"
+  }
+}

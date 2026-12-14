@@ -1,0 +1,29 @@
+{
+  "plans": [
+    {
+      "plan": "codex",
+      "status": "connect",
+      "models": []
+    },
+    {
+      "plan": "claude",
+      "status": "connect",
+      "models": []
+    },
+    {
+      "plan": "antigravity",
+      "status": "connect",
+      "models": []
+    },
+    {
+      "plan": "opencode-go",
+      "status": "selectable",
+      "models": [
+        {
+          "id": "opencode-go/deepseek-v4.1-flash",
+          "displayName": "DeepSeek V4.1 Flash"
+        }
+      ]
+    }
+  ]
+}

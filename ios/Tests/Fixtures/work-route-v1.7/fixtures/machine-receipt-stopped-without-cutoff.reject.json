@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "launched",
+      "to": "stopped",
+      "event": "thread_stopped_and_confirmed"
+    }
+  ]
+}

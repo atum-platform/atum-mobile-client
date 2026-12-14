@@ -1,0 +1,10 @@
+{
+  "provider": "codex",
+  "state": "off",
+  "agents": [],
+  "devices": [],
+  "alsoWhenScheduled": false,
+  "revision": 5,
+  "grantedAt": 1795000000000,
+  "revokedAt": 1795000005000
+}

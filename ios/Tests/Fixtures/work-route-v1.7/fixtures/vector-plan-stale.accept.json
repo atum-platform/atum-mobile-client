@@ -1,0 +1,13 @@
+{
+  "caseId": "stale",
+  "consent": "on",
+  "agentNamed": true,
+  "macNamed": true,
+  "snapshotAgeSeconds": 301,
+  "boundSeconds": 300,
+  "headRegressed": false,
+  "localSwitch": true,
+  "scheduled": false,
+  "alsoWhenScheduled": false,
+  "expect": "plan_consent_stale"
+}

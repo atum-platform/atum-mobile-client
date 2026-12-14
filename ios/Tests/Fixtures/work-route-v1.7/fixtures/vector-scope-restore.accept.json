@@ -1,0 +1,7 @@
+{
+  "caseId": "restore",
+  "event": "rollback_restore",
+  "madeOn": "mac",
+  "scope": "route",
+  "counter": "routeEpoch"
+}

@@ -1,0 +1,7 @@
+{
+  "caseId": "unknown-check",
+  "failing": [
+    "moon_phase"
+  ],
+  "expect": "admitted"
+}

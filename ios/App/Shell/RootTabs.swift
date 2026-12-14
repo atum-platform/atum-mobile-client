@@ -9,7 +9,7 @@ import UIKit
 /// its own live view tree inside `TabView`, so changing tabs never rebuilds or
 /// resets a different tab's navigation or view state.
 struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamSpaceContent: View,
-               AccountContent: View>: View {
+               WorkContent: View, AccountContent: View>: View {
     @Bindable var router: Router
     let design: LiveDesign
     let availability: PhoneTabAvailability
@@ -41,10 +41,15 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// drawn only while a provider has something to say.
     let accessoryProviders: [any RootAccessoryProvider]
     let openAccessory: (RootAccessoryItem.Route) -> Void
+    /// RD-7 (`RedesignGate`, `.work`, personal space only): whether the Work
+    /// tab may appear once the legacy Team Space tab is absent. Defaults to
+    /// `false` so existing callers and non-Work builds stay unchanged.
+    let showsWorkTab: Bool
     private let home: () -> HomeContent
     private let drive: () -> DriveContent
     private let store: () -> StoreContent
     private let teamSpace: () -> TeamSpaceContent
+    private let work: () -> WorkContent
     private let account: () -> AccountContent
     /// One hero tap fires once even if both the UIKit refusal and the
     /// SwiftUI binding see it.
@@ -67,10 +72,12 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
          voiceMarkDestinations: VoiceMarkDestinations? = nil,
          accessoryProviders: [any RootAccessoryProvider] = [],
          openAccessory: @escaping (RootAccessoryItem.Route) -> Void = { _ in },
+         showsWorkTab: Bool = false,
          @ViewBuilder home: @escaping () -> HomeContent,
          @ViewBuilder drive: @escaping () -> DriveContent,
          @ViewBuilder store: @escaping () -> StoreContent,
          @ViewBuilder teamSpace: @escaping () -> TeamSpaceContent,
+         @ViewBuilder work: @escaping () -> WorkContent,
          @ViewBuilder account: @escaping () -> AccountContent) {
         self.router = router
         self.design = design
@@ -84,10 +91,12 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         self.voiceMarkDestinations = voiceMarkDestinations
         self.accessoryProviders = accessoryProviders
         self.openAccessory = openAccessory
+        self.showsWorkTab = showsWorkTab
         self.home = home
         self.drive = drive
         self.store = store
         self.teamSpace = teamSpace
+        self.work = work
         self.account = account
     }
 
@@ -107,6 +116,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         //
         // RD-3: with a mark role the hero is declared last instead, so the
         // system draws it as the detached trailing circle.
+        let hasFourthDestination = showsTeamSpaceTab || drawsWorkTab
         TabView(selection: selection) {
             tab(.home) {
                 if companyScope {
@@ -115,12 +125,12 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
                     NavigationStack(path: $router.homePath) { home() }
                 }
             }
-            // RD-5 (A1): a company space has no Drive or Discover of its own
-            // on the phone yet, so the personal ones are not drawn there.
+            // RD-5 (A1): a company space has no Drive, Discover, or Work of its
+            // own on the phone yet, so the personal ones are not drawn there.
             if !companyScope {
                 tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
             }
-            if showsTeamSpaceTab, onVoiceCapture != nil, markRole == nil {
+            if hasFourthDestination, onVoiceCapture != nil, markRole == nil {
                 voiceHeroTab()
             }
             if !companyScope {
@@ -128,6 +138,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
             }
             if showsTeamSpaceTab {
                 tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
+            } else if drawsWorkTab {
+                tab(.work) { NavigationStack(path: $router.workPath) { work() } }
             } else if onVoiceCapture != nil, markRole == nil {
                 voiceHeroTab()
             }
@@ -225,11 +237,18 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         router.spaceSwitchEnabled && router.spaceScope.isCompany
     }
 
+    /// RD-7 / REQ-SPACE-WORK-SPLIT-01: Work appears strictly in personal space
+    /// when gated on and never alongside the legacy Team Space tab (A3).
+    private var drawsWorkTab: Bool {
+        showsWorkTab && !showsTeamSpaceTab && !companyScope && router.spaceScope == .personal
+    }
+
     /// Ordered bar slots: the destinations, plus the hero when the shell has
     /// a capture action.
     private var slots: [RootTabSlot] {
         RootTabSlot.slotOrder(showingTeamSpace: showsTeamSpaceTab, showingVoiceHero: onVoiceCapture != nil,
-                              placement: markPlacement, showingPersonalTabs: !companyScope)
+                              placement: markPlacement, showingPersonalTabs: !companyScope,
+                              showingWork: drawsWorkTab)
     }
 
     /// RD-3: where the hero sits. Trailing only when the gate is on and the
@@ -253,7 +272,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         switch router.selectedTab {
         case .home: (router.spaceSwitchEnabled && router.spaceScope.isCompany) ? !router.teamSpacePath.isEmpty : !router.homePath.isEmpty
         case .teamSpace: !router.teamSpacePath.isEmpty
-        case .drive, .store: false
+        case .drive, .store, .work: false
         }
     }
 
@@ -456,16 +475,44 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         case .home: selected ? .messageCircleFilled : .messageCircle
         case .drive: selected ? .folderFilled : .folder
         case .store: selected ? .compassFilled : .compass
-        case .teamSpace: selected ? .briefcaseFilled : .briefcase
+        case .teamSpace, .work: selected ? .briefcaseFilled : .briefcase
         }
     }
 
     private func isAvailable(_ tab: Router.Tab) -> Bool {
         switch tab {
-        case .home, .store: true
+        case .home, .store, .work: true
         case .drive: availability.state(for: .drive) == .available
         case .teamSpace: availability.state(for: .teamSpace) == .available
         }
+    }
+}
+
+extension RootTabs where WorkContent == EmptyView {
+    /// Preserves the five-closure call site for hosts that do not mount the
+    /// personal Work tab.
+    init(router: Router, design: LiveDesign,
+         availability: PhoneTabAvailability = .none,
+         badges: PhoneTabBadges = .none,
+         teamSpaceGate: TeamSpaceBetaGate = .open,
+         onVoiceCapture: (() -> Void)? = nil,
+         labelledBar: Bool = false,
+         floatingMark: Bool = false,
+         markBadge: CaptureMarkBadge = .none,
+         voiceMarkDestinations: VoiceMarkDestinations? = nil,
+         accessoryProviders: [any RootAccessoryProvider] = [],
+         openAccessory: @escaping (RootAccessoryItem.Route) -> Void = { _ in },
+         @ViewBuilder home: @escaping () -> HomeContent,
+         @ViewBuilder drive: @escaping () -> DriveContent,
+         @ViewBuilder store: @escaping () -> StoreContent,
+         @ViewBuilder teamSpace: @escaping () -> TeamSpaceContent,
+         @ViewBuilder account: @escaping () -> AccountContent) {
+        self.init(router: router, design: design, availability: availability, badges: badges,
+                  teamSpaceGate: teamSpaceGate, onVoiceCapture: onVoiceCapture, labelledBar: labelledBar,
+                  floatingMark: floatingMark, markBadge: markBadge, voiceMarkDestinations: voiceMarkDestinations,
+                  accessoryProviders: accessoryProviders, openAccessory: openAccessory, showsWorkTab: false,
+                  home: home, drive: drive, store: store, teamSpace: teamSpace,
+                  work: { EmptyView() }, account: account)
     }
 }
 
@@ -514,6 +561,7 @@ enum PhoneTabCopy {
         case .drive: design.text("src.matrix.drive-copy.matrixDriveCopy.title")
         case .store: design.text("src.matrix.mobile-device-copy.mobileDeviceCopy.uiStore")
         case .teamSpace: teamTitle(design)
+        case .work: design.text(MobileWorkPresentation.PinnedKey.work.rawValue)
         }
     }
 
@@ -1051,9 +1099,11 @@ enum RootTabSlot: Hashable, Sendable {
     /// (`VoiceMarkPlacement.index`).
     static func slotOrder(showingTeamSpace: Bool, showingVoiceHero: Bool,
                           placement: VoiceMarkPlacement = .hero,
-                          showingPersonalTabs: Bool = true) -> [RootTabSlot] {
+                          showingPersonalTabs: Bool = true,
+                          showingWork: Bool = false) -> [RootTabSlot] {
         let destinations = Router.Tab.barOrder(showingTeamSpace: showingTeamSpace,
-                                               showingPersonalTabs: showingPersonalTabs)
+                                               showingPersonalTabs: showingPersonalTabs,
+                                               showingWork: showingWork)
         var slots = destinations.map(RootTabSlot.destination)
         guard showingVoiceHero else { return slots }
         slots.insert(.voiceCapture, at: placement.index(destinationCount: destinations.count))
@@ -1101,11 +1151,17 @@ extension Router.Tab {
     /// The bar's destination order, as declared in `RootTabs.body`. Without
     /// beta features Team Space is not in the bar (REL-B1). The drawn order,
     /// with the voice hero, is `RootTabSlot.slotOrder`.
-    static func barOrder(showingTeamSpace: Bool, showingPersonalTabs: Bool = true) -> [Router.Tab] {
-        // RD-5: a company space draws its Chats alone (no company Drive or
-        // Discover on the phone yet).
+    static func barOrder(showingTeamSpace: Bool, showingPersonalTabs: Bool = true,
+                         showingWork: Bool = false) -> [Router.Tab] {
+        // RD-5 / REQ-SPACE-WORK-SPLIT-01: a company space draws its Chats alone
+        // (no personal Drive, Discover, or Work on the phone yet).
         guard showingPersonalTabs else { return [.home] }
-        return showingTeamSpace ? [.home, .drive, .store, .teamSpace] : [.home, .drive, .store]
+        if showingTeamSpace {
+            // A3: five destinations are never drawn; Work only appears once the
+            // legacy Team Space tab is gone.
+            return [.home, .drive, .store, .teamSpace]
+        }
+        return showingWork ? [.home, .drive, .store, .work] : [.home, .drive, .store]
     }
 
     fileprivate var identifier: String {
@@ -1114,6 +1170,7 @@ extension Router.Tab {
         case .drive: PhoneTab.drive.rawValue
         case .store: "store"
         case .teamSpace: PhoneTab.teamSpace.rawValue
+        case .work: "work"
         }
     }
 }

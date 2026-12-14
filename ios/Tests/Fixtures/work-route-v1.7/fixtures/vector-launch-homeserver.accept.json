@@ -1,0 +1,12 @@
+{
+  "caseId": "homeserver-unreachable",
+  "rowExists": false,
+  "failing": [
+    "owner_event_verifiable",
+    "owner_event_valid"
+  ],
+  "expect": {
+    "class": "unavailable",
+    "reason": "owner_event_unverifiable"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "view": "v1:77777777-7777-4777-8777-777777777777:5:9:14:e2d426052ac0187a60466288ddb78124d3618760bb4b6155fb6f72806292c1ae",
+  "threads": [
+    {
+      "id": "thr_personal_04",
+      "title": "Update README notes",
+      "project": "personal-app",
+      "branch": "docs/readme",
+      "state": "idle",
+      "steps": 4,
+      "elapsedMs": 11500,
+      "updatedAt": "2026-12-13T07:30:00Z",
+      "diff": {
+        "files": 1,
+        "additions": 8,
+        "deletions": 2
+      },
+      "pending": null,
+      "pendingCount": 0
+    }
+  ],
+  "next": null
+}

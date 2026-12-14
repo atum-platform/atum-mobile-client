@@ -1,0 +1,11 @@
+{
+  "caseId": "stop-owed",
+  "rowExists": false,
+  "failing": [
+    "no_stop_owed",
+    "provider_ready"
+  ],
+  "expect": {
+    "class": "revocation_pending"
+  }
+}

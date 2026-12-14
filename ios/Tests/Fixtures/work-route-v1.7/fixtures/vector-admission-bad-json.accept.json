@@ -1,0 +1,10 @@
+{
+  "caseId": "bad-json",
+  "failing": [
+    "body_json"
+  ],
+  "expect": {
+    "status": 400,
+    "type": "bad_request"
+  }
+}

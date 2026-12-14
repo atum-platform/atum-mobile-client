@@ -1,0 +1,18 @@
+{
+  "id": "req_cmd_01",
+  "at": "2026-12-13T07:59:30Z",
+  "type": "request",
+  "kind": "approval",
+  "status": "pending",
+  "decision": null,
+  "resolver": null,
+  "delivery": null,
+  "evidence": null,
+  "questions": null,
+  "remote": {
+    "allow": true,
+    "deny": true,
+    "answer": false,
+    "reason": null
+  }
+}

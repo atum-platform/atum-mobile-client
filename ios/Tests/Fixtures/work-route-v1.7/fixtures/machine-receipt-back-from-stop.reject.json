@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "from": "admitted",
+      "to": "launched",
+      "event": "t3_reply_or_read"
+    },
+    {
+      "from": "launched",
+      "to": "stop_owed",
+      "event": "revocation_cutoff"
+    },
+    {
+      "from": "stop_owed",
+      "to": "launched",
+      "event": "t3_reply_or_read"
+    }
+  ]
+}

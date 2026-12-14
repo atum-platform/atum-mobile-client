@@ -1,0 +1,21 @@
+{
+  "id": "req_cmd_01",
+  "at": "2026-12-13T07:59:30Z",
+  "type": "request",
+  "kind": "approval",
+  "status": "resolved",
+  "decision": "allow_once",
+  "resolver": "this_phone",
+  "delivery": "unknown",
+  "evidence": {
+    "canonicalB64": "eyJ2IjoxLCJyZXF1ZXN0IjoicmVxX2NtZF8wMSIsInByb3ZpZGVyIjoiY29kZXgiLCJmb3JtIjoibGluZSIsImxpbmUiOiJnaXQgc3RhdHVzIC0tc2hvcnQiLCJhcmd2IjpudWxsLCJjd2QiOiIvVXNlcnMvb3duZXIvUHJvamVjdHMvcGVyc29uYWwtYXBwIiwidGltZW91dE1zIjpudWxsLCJiYWNrZ3JvdW5kIjpudWxsLCJyZWFzb24iOiJDaGVjayB3b3JraW5nIHRyZWUgYmVmb3JlIHJ1bm5pbmcgdGVzdHMifQ",
+    "sha256": "83d032f04711c67a7d22cfb9dc3b5303dc4c7d2304e8dd0bf0cf238ccb93257b"
+  },
+  "questions": null,
+  "remote": {
+    "allow": false,
+    "deny": false,
+    "answer": false,
+    "reason": null
+  }
+}

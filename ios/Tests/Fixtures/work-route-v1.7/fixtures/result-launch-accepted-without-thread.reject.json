@@ -1,0 +1,19 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Started."
+    }
+  ],
+  "structuredContent": {
+    "gateId": {
+      "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+      "accountId": "67000000-0000-4000-8000-0000000000a1",
+      "routeEpoch": 3
+    },
+    "requestId": "wdXerh_MNHDw2Y71qqqc08",
+    "class": "accepted",
+    "receipt": "launched"
+  },
+  "isError": false
+}

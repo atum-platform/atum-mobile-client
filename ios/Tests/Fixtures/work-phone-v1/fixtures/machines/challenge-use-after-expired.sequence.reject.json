@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "live",
+      "to": "expired",
+      "event": "ttl_elapsed"
+    },
+    {
+      "from": "expired",
+      "to": "consumed",
+      "event": "decision_recorded"
+    }
+  ]
+}

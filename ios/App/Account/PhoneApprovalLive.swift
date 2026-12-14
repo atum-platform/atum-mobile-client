@@ -43,6 +43,14 @@ enum PhoneApprovalLive {
                                           device: { deviceFacts() })
     }
 
+    /// Returns the owner's active phone-approval registration (device-service
+    /// ID, enrollment epoch, and Secure Enclave key namespace) for RD-7 Mobile
+    /// Work v1, or `nil` when this iPhone has none for `owner`.
+    static func registration(owner: String) async -> PhoneApprovalRegistration? {
+        guard let (registrations, _) = files else { return nil }
+        return await registrations.registration(owner: owner)
+    }
+
     static func deviceFacts() -> PhoneApprovalDeviceFacts {
         PhoneApprovalDeviceFacts(displayName: UIDevice.current.name,
                                  osVersion: UIDevice.current.systemVersion,

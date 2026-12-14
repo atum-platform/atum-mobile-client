@@ -1,0 +1,7 @@
+{
+  "provider": "atum-work",
+  "plan": "codex",
+  "model": "gpt-6.2-sol",
+  "revision": 4,
+  "deviceServiceId": "mac-mini"
+}

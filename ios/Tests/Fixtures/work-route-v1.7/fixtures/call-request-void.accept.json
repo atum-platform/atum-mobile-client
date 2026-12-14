@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "tools/call",
+  "params": {
+    "name": "request",
+    "arguments": {
+      "requestId": "j5KtpMNSH5SSmVjd8-BDeH",
+      "action": "void"
+    }
+  }
+}

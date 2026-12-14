@@ -1,0 +1,8 @@
+{
+  "caseId": "ask",
+  "consented": true,
+  "connected": true,
+  "consentRevision": 4,
+  "appliedRevision": 4,
+  "expect": "ask"
+}

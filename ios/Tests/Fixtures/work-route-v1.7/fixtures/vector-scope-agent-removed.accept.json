@@ -1,0 +1,7 @@
+{
+  "caseId": "agent-removed",
+  "event": "agent_removed_owner",
+  "madeOn": "platform",
+  "scope": "agent",
+  "counter": "agentGeneration"
+}

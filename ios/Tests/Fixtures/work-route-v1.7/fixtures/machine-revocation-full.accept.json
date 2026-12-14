@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {
+      "from": "cutoff",
+      "to": "silenced",
+      "event": "silence_replies"
+    },
+    {
+      "from": "silenced",
+      "to": "drained",
+      "event": "drain_forwarded_calls"
+    },
+    {
+      "from": "drained",
+      "to": "stopped",
+      "event": "stop_owed_threads"
+    },
+    {
+      "from": "stopped",
+      "to": "settled",
+      "event": "settle_unseen_launches"
+    },
+    {
+      "from": "settled",
+      "to": "acknowledged",
+      "event": "acknowledge"
+    }
+  ]
+}

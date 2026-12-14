@@ -1,0 +1,12 @@
+{
+  "caseId": "shape",
+  "rowExists": false,
+  "failing": [
+    "shape",
+    "deadline_open"
+  ],
+  "expect": {
+    "class": "refused",
+    "reason": "invalid_field"
+  }
+}

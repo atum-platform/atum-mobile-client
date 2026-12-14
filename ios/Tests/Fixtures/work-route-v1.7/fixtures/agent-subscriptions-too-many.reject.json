@@ -1,0 +1,301 @@
+{
+  "subscriptions": [
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000002",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000003",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000004",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000005",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000006",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000007",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000008",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000009",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000010",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000011",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000012",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000013",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000014",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000015",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000016",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000017",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000018",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000019",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000020",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000021",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000022",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000023",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000024",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000025",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000026",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000027",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000028",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000029",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000030",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000031",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000032",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    },
+    {
+      "deviceServiceId": "67000000-0000-4000-8000-000000000033",
+      "provider": "codex",
+      "consented": true,
+      "alsoWhenScheduled": false,
+      "connected": true,
+      "consentRevision": 4,
+      "appliedRevision": 4
+    }
+  ]
+}

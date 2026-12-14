@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "launch",
+    "arguments": {
+      "requestId": "wdXerh_MNHDw2Y71qqqc08",
+      "projectId": "project-reports",
+      "task": "List the PDFs in the Reports folder and write their names to index.txt.",
+      "notAfter": 1795000000000
+    }
+  }
+}

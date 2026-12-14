@@ -1,0 +1,10 @@
+{
+  "caseId": "revoked",
+  "failing": [
+    "counters"
+  ],
+  "expect": {
+    "status": 403,
+    "type": "revoked"
+  }
+}

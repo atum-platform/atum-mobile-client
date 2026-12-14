@@ -1,0 +1,19 @@
+{
+  "deviceServiceId": "67000000-0000-4000-8000-0000000000d1",
+  "accountId": "67000000-0000-4000-8000-0000000000a1",
+  "issuedAt": 1795000000000,
+  "fromSeq": 4,
+  "headSeq": 4,
+  "entitled": [
+    "67000000-0000-4000-8000-000000000001"
+  ],
+  "changes": [],
+  "hasMore": false,
+  "consent": {
+    "provider": "codex",
+    "state": "off",
+    "revision": 5,
+    "agents": [],
+    "alsoWhenScheduled": false
+  }
+}

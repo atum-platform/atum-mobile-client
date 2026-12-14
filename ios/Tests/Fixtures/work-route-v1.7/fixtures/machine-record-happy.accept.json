@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "from": "created",
+      "to": "dispatching",
+      "event": "single_winner_claim"
+    },
+    {
+      "from": "dispatching",
+      "to": "launched",
+      "event": "receipt_launched"
+    },
+    {
+      "from": "launched",
+      "to": "completed",
+      "event": "t3_status_completed"
+    }
+  ]
+}

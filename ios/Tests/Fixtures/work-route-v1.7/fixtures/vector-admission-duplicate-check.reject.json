@@ -1,0 +1,11 @@
+{
+  "caseId": "duplicate-check",
+  "failing": [
+    "host",
+    "host"
+  ],
+  "expect": {
+    "status": 404,
+    "type": "wrong_host"
+  }
+}

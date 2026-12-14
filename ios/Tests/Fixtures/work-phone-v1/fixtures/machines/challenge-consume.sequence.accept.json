@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "live",
+      "to": "consumed",
+      "event": "decision_recorded"
+    }
+  ]
+}
