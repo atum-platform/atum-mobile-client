@@ -2496,10 +2496,9 @@ final class LiveAppModel {
 
     /// `REQ-A-TALKS-TO-B-BOT-INITIATOR-01` Slice B: starts (or reuses) a chat
     /// with a saved contact's assistant (`POST /public-agents/start`), then
-    /// brings that room onto this phone: unhide it, clear a personal-chat
-    /// exit, wait for the room or its invite, join an invite (the server just
-    /// vouched for it), and wait for the joined room. `.started` is returned
-    /// only once the room is joined here; the caller closes its sheets and
+    /// waits for the room or its invite, joins a personal invite and restores
+    /// the joined chat. `.started` is returned only once the room can route
+    /// to Personal; the caller closes its sheets and
     /// opens it. Every step is fenced on this account scope, client, session
     /// and the caller's own `isCurrent`; a broken fence returns `.cancelled`.
     /// `accepted` fires once the server answered, before the room wait.
@@ -2507,55 +2506,57 @@ final class LiveAppModel {
                                    isCurrent: @escaping NativeDispatchGate,
                                    accepted: @MainActor (PublicAgentStartResponse) -> Void = { _ in })
         async -> PublicAgentStartResult {
-        guard !signOutInProgress, isCurrent(),
-              let client = domainClient, let session = liveMatrix, session.isReady,
+        guard !Task.isCancelled, !signOutInProgress, isCurrent() else { return .failed(.cancelled) }
+        guard let client = domainClient, let session = liveMatrix, session.isReady,
               let ownUserID = signedInMatrixUserID else { return .failed(.unavailable) }
         guard !ownerMxid.isEmpty, ownerMxid != ownUserID else { return .failed(.invalidOwnerMxid) }
+        guard let contact = personalContacts.contact(forSubject: ownerMxid),
+              contact.subject.state == .active else { return .failed(.cancelled) }
         let generation = accountScopeGeneration
         let current: NativeDispatchGate = { [weak self] in
-            guard let self else { return false }
+            guard let self, !Task.isCancelled, isCurrent(),
+                  self.personalContacts.owner == ownUserID,
+                  let live = self.personalContacts.contact(id: contact.contactId),
+                  live.subject == contact.subject else { return false }
             return self.accountScopeGeneration == generation && self.domainClient === client
-                && !self.signOutInProgress && self.liveMatrix === session && isCurrent()
+                && !self.signOutInProgress && self.liveMatrix === session && session.isReady
         }
         let result = await client.startContactAssistant(ownerMxid: ownerMxid, isCurrent: current)
+        guard current() else { return .failed(.cancelled) }
         guard case let .started(started) = result else { return result }
-        guard current(), !Task.isCancelled else { return .failed(.cancelled) }
         accepted(started)
         let roomID = started.room
-        if hiddenRooms.unhide(roomID: roomID) { hiddenRoomStore?.save(hiddenRooms) }
-        clearPersonalChatExit(roomID)
-        guard let arrival = await waitForRoomOrInvite(roomID, session: session, isCurrent: current) else {
-            return .failed(current() && !Task.isCancelled ? .unavailable : .cancelled)
-        }
-        if arrival == .invited {
-            guard await session.acceptInvite(roomID: roomID, directoryConfirmedConversation: true) else {
-                return .failed(current() && !Task.isCancelled ? .unavailable : .cancelled)
-            }
-            guard current(), !Task.isCancelled else { return .failed(.cancelled) }
-            guard await waitForRoom(roomID, session: session), current(), !Task.isCancelled else {
-                return .failed(current() && !Task.isCancelled ? .unavailable : .cancelled)
-            }
-        }
-        guard current(), !Task.isCancelled else { return .failed(.cancelled) }
-        // Closing the card only helps if the chat can open: a room the Chats
-        // list does not offer stays a calm error on the card instead.
-        guard productRooms().contains(where: { $0.id == roomID && $0.canOpen }) else { return .failed(.unavailable) }
-        return .started(started)
-    }
-
-    private enum ContactAssistantRoomArrival { case joined, invited }
-
-    /// Polls (every 250 ms, at most 10 s) until `roomID` is joined or invited here.
-    private func waitForRoomOrInvite(_ roomID: String, session: LiveMatrixSession,
-                                     isCurrent: @MainActor () -> Bool) async -> ContactAssistantRoomArrival? {
-        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        var acceptedInvite = false
+        var deadline = ProcessInfo.processInfo.systemUptime + 10
         while ProcessInfo.processInfo.systemUptime < deadline {
-            guard liveMatrix === session, isCurrent(), !Task.isCancelled else { return nil }
-            if session.rooms.contains(where: { $0.roomID == roomID }) { return .joined }
-            if session.invites.contains(where: { $0.roomID == roomID }) { return .invited }
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return nil }
+            guard current() else { return .failed(.cancelled) }
+            let classification = companyWorkspace.roomClassification(roomID)
+            guard classification == .personal || classification == .unknown else { return .failed(.unavailable) }
+            if let room = session.rooms.first(where: { $0.roomID == roomID }) {
+                guard !TeamSpaceRoomType.isClaimed(room.roomType),
+                      !MobileRoomTypePolicy.isHiddenFromChats(room.roomType) else { return .failed(.unavailable) }
+                if hiddenRooms.unhide(roomID: roomID) { hiddenRoomStore?.save(hiddenRooms) }
+                // A new DM can initially project as a group. The root router
+                // needs its classification before the sheets can safely close.
+                if let row = productRooms().first(where: { $0.id == roomID && $0.canOpen && !$0.isInvitation }),
+                   RoomRootDestination.authoritative(roomKind: row.kind, classification: classification) == .personal {
+                    clearPersonalChatExit(roomID)
+                    return .started(started)
+                }
+            } else if !acceptedInvite, let invite = session.invites.first(where: { $0.roomID == roomID }) {
+                // A public-agent start is never company-directory authority.
+                guard !TeamSpaceRoomType.isClaimed(invite.roomType),
+                      !MobileRoomTypePolicy.isHiddenFromChats(invite.roomType),
+                      await session.acceptInvite(roomID: roomID) else {
+                    return .failed(current() ? .unavailable : .cancelled)
+                }
+                acceptedInvite = true
+                deadline = ProcessInfo.processInfo.systemUptime + 10
+                continue
+            }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return .failed(.cancelled) }
         }
-        return nil
+        return .failed(current() ? .unavailable : .cancelled)
     }
 
     /// Exact handle lookup followed by reuse-or-create. No roster row is

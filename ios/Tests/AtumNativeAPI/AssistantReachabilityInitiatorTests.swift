@@ -92,6 +92,8 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         // Nil or empty body rejected.
         XCTAssertFalse(client.admitsPublicAgentStartRequest(url: exactURL, method: "POST", body: nil))
         XCTAssertFalse(client.admitsPublicAgentStartRequest(url: exactURL, method: "POST", body: Data()))
+        let oversized = Data(repeating: 32, count: AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes + 1)
+        XCTAssertFalse(client.admitsPublicAgentStartRequest(url: exactURL, method: "POST", body: oversized))
 
         // Query string, fragment, wrong scheme/host/port, or altered path rejected.
         let forbiddenURLs = [
@@ -102,6 +104,8 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
             "https://api.atumplatform.com:8443/api/matrix/v1/public-agents/start",
             "https://evil.example/api/matrix/v1/public-agents/start",
             "https://api.atumplatform.com/api/matrix/v1/public-agents/start/extra",
+            "https://api.atumplatform.com/api/matrix/v1/public-agents/%73tart",
+            "https://api.atumplatform.com/api/matrix/v1/public-agents/start/",
             "https://api.atumplatform.com/api/matrix/v1/public-agents",
         ]
         for raw in forbiddenURLs {
@@ -128,6 +132,9 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
             "@bob smith:chat.atumplatform.com",
             "@bob\n:chat.atumplatform.com",
             "@bob,alice:chat.atumplatform.com",
+            "@bob:chat.atumplatform.com/other",
+            "@bob:chat.atumplatform.com:invalid",
+            "@bob\u{0}:chat.atumplatform.com",
             "@agent-0123456789abcdef0123:chat.atumplatform.com",
             "@AGENT-0123456789abcdef0123:chat.atumplatform.com",
             "@app-calendar:chat.atumplatform.com",
@@ -273,6 +280,11 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(ownerMxid: "@agent-abc:chat.atumplatform.com")))
         let badOwnerResult = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(badOwnerResult, .failed(.malformed))
+
+        // A valid response for a different person must never authorize a room join.
+        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(ownerMxid: carolMXID)))
+        let wrongContact = await client.startContactAssistant(ownerMxid: bobMXID)
+        XCTAssertEqual(wrongContact, .failed(.malformed))
 
         // Forbidden credential field inside additive response -> .malformed
         var poisoned = validResponseJSON()

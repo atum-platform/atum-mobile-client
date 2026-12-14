@@ -2850,9 +2850,7 @@ public struct AgentsRead: Sendable {
                               isCurrent: @escaping NativeDispatchGate = { true }) async throws
         -> (status: Int, headers: [String: String], body: Data) {
         let url = Self.publicAgentsStartURL
-        guard !body.isEmpty,
-              body.count <= AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes,
-              admitsPublicAgentStartRequest(url: url, method: "POST", body: body) else {
+        guard admitsPublicAgentStartRequest(url: url, method: "POST", body: body) else {
             throw NativeDomainClientFailure.invalidRequest
         }
         try requireActiveTask()
@@ -3082,6 +3080,7 @@ public struct AgentsRead: Sendable {
         if url.path == Self.hostDeskURL.path || url.path == Self.hostControlURL.path { return url.query == nil }
         if url.path == CloudScheduleStop.path { return url.query == nil }
         if url.path == ChatGPTTraining.url.path { return url.query == nil }
+        if url.path == Self.publicAgentsStartURL.path { return url == Self.publicAgentsStartURL }
         guard url.path.hasPrefix(Self.baseURL.path + "/") else { return false }
         let phoneRoot = Self.baseURL.path + "/device-services"
         let phoneTail = String(url.path.dropFirst((phoneRoot + "/").count))
@@ -3099,8 +3098,7 @@ public struct AgentsRead: Sendable {
                             Self.inviteLinkPreviewURL.path, Self.inviteLinkRedeemURL.path,
                             Self.driveAccountURL.path, Self.privateCosCapabilityURL.path,
                             Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path,
-                            Self.accountDeletionURL.path, Self.chatMemoryURL.path, Self.personalContactsURL.path,
-                            Self.publicAgentsStartURL.path]
+                            Self.accountDeletionURL.path, Self.chatMemoryURL.path, Self.personalContactsURL.path]
         let storeRoot = Self.baseURL.path + "/store/"
         let storeTail = String(url.path.dropFirst(storeRoot.count))
         let storeParts = storeTail.split(separator: "/", omittingEmptySubsequences: false)
@@ -3350,7 +3348,8 @@ public struct AgentsRead: Sendable {
     /// (`REQ-A-TALKS-TO-B-BOT-INITIATOR-01`).
     func admitsPublicAgentStartMethod(path: String, method: String, body: Data?) -> Bool {
         guard path == Self.publicAgentsStartURL.path else { return true }
-        return method == "POST" && body?.isEmpty == false
+        guard method == "POST", let body else { return false }
+        return (1...AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes).contains(body.count)
     }
 
     /// Combined URL, path, query, method, and body allowlist gate for

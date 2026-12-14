@@ -356,6 +356,8 @@ extension NativeDomainClient: PublicAgentStartAPI {
             }
             do {
                 let decoded = try AssistantReachabilityWire.decode(PublicAgentStartResponse.self, from: result.body)
+                // The room can be auto-joined only for the person the caller selected.
+                guard decoded.attribution.ownerMxid == request.ownerMxid else { return .failed(.malformed) }
                 return .started(decoded)
             } catch {
                 return .failed(.malformed)

@@ -39,32 +39,13 @@ Namespace: `src.matrix.contact-assistant-initiator-copy.copies.` (`en`, `vi`, `j
 | `.errorUnavailable` | `[]` | `Couldn’t open this assistant chat right now. Try again.` |
 | `.errorSignInRequired` | `[]` | `Sign in again to open this assistant chat.` |
 
-## 3. Exact 10-Line `LiveAppModel` Room-Opening Hook for Slice B (Opus 5.5)
+## 3. Room-opening constraints for Slice B
 
 Verified in `ios/App/LiveAppModel.swift` (`openRoom`, `acceptInvitationAndWait`, `waitForRoom`, `acceptKnownInvites`) and `ios/App/LiveMatrixSession.swift` (`acceptInvite`):
 
 - `acceptKnownInvites` only auto-accepts invites from the signed-in user's own agents or catalog bots — **not** another contact's assistant.
 - `LiveMatrixSession.acceptInvite(roomID:)` requires the room to appear in `session.invites` or `session.rooms` before calling `room.join()`.
-- `POST /api/matrix/v1/public-agents/start` creates/reuses the DM and invites the caller; if the room was previously hidden or exited, unhide and clear exit before opening.
-
-Exact hook to add on `LiveAppModel` (and pass through `PersonalContactsActions` in `ios/App/AppRoot.swift`):
-
-```swift
-func startContactAssistantChat(ownerMxid: String, isCurrent: @escaping NativeDispatchGate) async -> PublicAgentStartResult {
-    guard let client = domainClient, let session = liveMatrix, session.isReady, isCurrent() else { return .failed(.unavailable) }
-    let result = await client.startContactAssistant(ownerMxid: ownerMxid, isCurrent: isCurrent)
-    guard case let .started(started) = result else { return result }
-    if hiddenRooms.unhide(roomID: started.room) { hiddenRoomStore?.save(hiddenRooms) }
-    clearPersonalChatExit(started.room)
-    guard await waitForJoinedOrInvitedRoom(started.room, session: session, isCurrent: isCurrent) else { return .failed(.unavailable) }
-    if !session.rooms.contains(where: { $0.roomID == started.room }) {
-        guard await session.acceptInvite(roomID: started.room), await waitForRoom(started.room, session: session) else { return .failed(.unavailable) }
-    }
-    return .started(started) // Caller closes sheets and calls `actions.openRoom?(started.room)` (`shell.requestRoomOpen`).
-}
-```
-
-Where `waitForJoinedOrInvitedRoom` polls every 250 ms (up to 10 s, guarded by `liveMatrix === session && !signOutInProgress && isCurrent()`) until `session.rooms.contains(where: { $0.roomID == roomID }) || session.invites.contains(where: { $0.roomID == roomID })`. Once returned `.started(started)`, `PersonalContactDetailSheet` dismisses and triggers `actions.openRoom?(started.room)` (same path as `.messaged(roomID)` in `PersonalContactsViews.swift:184-186`).
+- A public-agent start never grants company-directory join authority. A successful start must match the selected owner and resolve to a joined, routable Personal chat before dismissal.
 
 ---
 
@@ -85,11 +66,10 @@ Where `waitForJoinedOrInvitedRoom` polls every 250 ms (up to 10 s, guarded by `l
 - **`LiveAppModel.startContactAssistantChat(ownerMxid:isCurrent:accepted:)`** (next to `openPerson`):
   - Gate: `accountScopeGeneration` unchanged, `domainClient === client`, `!signOutInProgress`,
     `liveMatrix === session`, caller `isCurrent()`. Rejects an empty or own MXID before the network call.
-  - On `.started`: `accepted` (the card switches to "Getting this assistant chat ready…"), unhide room +
-    save ledger, `clearPersonalChatExit`, then `waitForRoomOrInvite` (250 ms poll, ≤10 s, fenced). If the room
-    is only invited, `session.acceptInvite(roomID:directoryConfirmedConversation: true)` and then `waitForRoom`.
-  - Before `.started` it also requires an openable `productRooms()` row (`canOpen`). Without it the card
-    would close and nothing would open, so the card shows `errorUnavailable` instead.
+  - On `.started`: `accepted` switches the card to preparing. Poll every 250 ms for up to 10 s, with a
+    fresh 10 s after a single `session.acceptInvite(roomID:)`. Reject Team Space and hidden room types.
+  - Unhide the joined room, wait for a non-invite `productRooms()` row with `canOpen` and a Personal
+    `RoomRootDestination`, then clear the exit. A group-shaped DM may need a later classification update.
   - A broken fence returns `.failed(.cancelled)` (silent). A slow or failed arrival or join returns
     `.failed(.unavailable)` (calm copy).
   - Added `signedInMatrixUserID` (read-only) for the not-self guard.
@@ -139,3 +119,18 @@ Where `waitForJoinedOrInvitedRoom` polls every 250 ms (up to 10 s, guarded by `l
 | `python3 scripts/design_lint.py` | PASS (no new raw values; pre-existing under-baseline notes only) |
 | `python3 -m unittest tests/test_ios_project_sources.py tests/test_copy_keys_in_pin.py tests/test_app_review_hygiene.py tests/test_scroll_edge_seam.py tests/test_design_lint.py` | PASS (54 tests) |
 | `python3 scripts/public_guard.py --base main` | PASS (2 commits; no leaks) |
+
+## Single-pass review and fix — 2026-12-14
+
+Reviewed `cbd26b97..17b77240`. Bound successful attribution to the selected contact before any
+room side effects; enforced the saved-contact MXID grammar and exact URL/body limits. Removed the
+company-directory join override and replaced the one-shot row check with the bounded routing wait
+above. Recheck the active contact across suspensions; Cancel, save and remove supersede the attempt
+immediately, and the list ignores callbacks for a dismissed or replaced card.
+
+Local verification: 106 selected Swift tests and 54 Python tests passed; design lint passed; all 292
+app files parsed. Swift 6 iOS 26 Simulator typechecks passed for changed core files and extracted
+app regions including the full detail sheet, with stand-ins for host dependencies. A temporary Swift
+smoke harness exercised the actual start method and route decision with simulated restricted invites,
+reused DM, delayed projection/classification, single join and stale contact/session/account/cancellation.
+Built locally only. Live Matrix delivery, swipe dismissal and AX5 rendering still need device acceptance.

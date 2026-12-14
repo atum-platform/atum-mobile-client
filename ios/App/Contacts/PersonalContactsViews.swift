@@ -202,6 +202,7 @@ struct PersonalContactsListView: View {
         .atumSheet(item: $card) { request in
             PersonalContactDetailSheet(design: design, request: request, actions: actions,
                                        showsMessage: true) { outcome in
+                guard card?.subject == request.subject else { return }
                 card = nil
                 switch outcome {
                 case .saved, .removed: path = []
@@ -643,7 +644,10 @@ struct PersonalContactDetailSheet: View {
             .disabled(busy)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(copy(.cancelAction)) { finish(.closed) }
+                    Button(copy(.cancelAction)) {
+                        cancelAssistant()
+                        finish(.closed)
+                    }
                         .accessibilityIdentifier("contact.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -675,6 +679,9 @@ struct PersonalContactDetailSheet: View {
         .onChange(of: actions.accountGeneration) { _, _ in finish(.closed) }
         // A late assistant answer never lands on another person or a closed card.
         .onChange(of: request.subject) { _, _ in cancelAssistant() }
+        .onChange(of: offersAssistant) { _, offered in
+            if !offered { cancelAssistant() }
+        }
         .onDisappear { cancelAssistant() }
         .task(id: request.subject) {
             // The card's header always reads the person's own profile.
@@ -948,8 +955,10 @@ struct PersonalContactDetailSheet: View {
 
     /// Saved Atum people only, never oneself, and only where Message shows.
     private var offersAssistant: Bool {
-        showsMessage && ContactAssistantInitiatorFlow.isOffered(
-            subject: request.subject, ownUserID: actions.ownUserID, isSavedContact: !isCreating,
+        guard showsMessage, let saved else { return false }
+        return ContactAssistantInitiatorFlow.isOffered(
+            subject: request.subject, ownUserID: actions.ownUserID,
+            isSavedContact: store.contact(forSubject: request.subject)?.contactId == saved.contactId,
             subjectUnavailable: subjectUnavailable, hasAction: actions.messageAssistant != nil)
     }
 
@@ -979,6 +988,7 @@ struct PersonalContactDetailSheet: View {
             session.notice = stop
             if let field = stop.field { focus = field }
         case let .success(submission):
+            cancelAssistant()
             busy = true
             session.notice = nil
             Task { @MainActor in
@@ -1051,6 +1061,7 @@ struct PersonalContactDetailSheet: View {
     /// Removes exactly the version the person saw (a newer one is a conflict).
     private func remove() {
         guard let removal = session.removal, actions.isCurrent() else { return }
+        cancelAssistant()
         busy = true
         session.notice = nil
         Task { @MainActor in

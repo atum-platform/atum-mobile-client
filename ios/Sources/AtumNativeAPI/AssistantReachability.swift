@@ -1206,6 +1206,7 @@ public struct PublicAgentStartRequest: Codable, Equatable, Hashable, Sendable {
     public let introNote: String?
 
     public init(ownerMxid: String, introNote: String? = nil) throws {
+        guard PersonalContactsContract.isValidMatrixUser(ownerMxid) else { throw ContractViolation.invalidValue }
         self.ownerMxid = try AssistantReachabilityContract.validateHumanMXID(ownerMxid)
         self.introNote = try AssistantReachabilityContract.validateBoundedOptionalText(
             introNote,
