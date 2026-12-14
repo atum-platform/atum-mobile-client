@@ -96,6 +96,11 @@ final class ItemMapper {
         let relations = ChatItem.relations(event.content)
         let hiddenPlaintext = isHiddenPlaintext(event, content: content)
         let originalJSON = Self.originalOrLatestJson(for: event, isEdited: content.isEdited)
+        let latestJSON = content.isEdited ? event.lazyProvider.latestJson() : originalJSON
+        let voiceTranscriptJSON = originalJSON ?? latestJSON ?? event.lazyProvider.debugInfo().originalJson
+        let hiddenVoiceTranscript = VoiceTranscriptContract.shouldSuppress(json: originalJSON)
+            || VoiceTranscriptContract.shouldSuppress(json: latestJSON)
+            || VoiceTranscriptContract.shouldSuppress(json: voiceTranscriptJSON)
         let hiddenWorkProtocol = WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
         let hiddenFirstRunGreeting = event.isOwn
             && ((content.kind == .message && Self.isTextMessage(event.content)
@@ -116,7 +121,7 @@ final class ItemMapper {
             sender: event.sender, isOwn: event.isOwn
         )
         let hiddenFromTranscript = hiddenPlaintext || hiddenWorkProtocol || hiddenFirstRunGreeting
-            || consentMapping.hidden || macCompanionMapping.hidden
+            || hiddenVoiceTranscript || consentMapping.hidden || macCompanionMapping.hidden
         let media = hiddenFromTranscript ? nil : ChatMedia.fromTimelineContent(event.content)
         let kind: ChatItem.Kind = hiddenFromTranscript ? .roomState : Self.presentationKind(content.kind, media: media)
         let sender = event.sender
@@ -189,6 +194,18 @@ final class ItemMapper {
         // The projection folds it away; the chat shows its card above the composer.
         item.workConsentPrompt = consentMapping.prompt
         item.macCompanionPrompt = macCompanionMapping.prompt
+        // atum.voice-transcript/1: fail-closed suppression for any event carrying
+        // `io.atum.voice_transcript`, and strict v1 parsing for timeline attachment.
+        if hiddenVoiceTranscript {
+            item.isSuppressedVoiceTranscript = true
+            if !hiddenPlaintext {
+                item.voiceTranscriptNotice = VoiceTranscriptContract.parseEvent(
+                    json: voiceTranscriptJSON,
+                    fallbackEventID: item.eventID,
+                    fallbackOriginServerTS: Int64(event.timestamp)
+                )
+            }
+        }
         if room.context.showsGroupThreads, !hiddenFromTranscript,
            case let .msgLike(message) = event.content, case .message = message.kind {
             if message.threadRoot == nil {

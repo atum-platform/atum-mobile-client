@@ -1,0 +1,497 @@
+{
+  "contract_id": "atum.voice-transcript",
+  "version": 1,
+  "pack": "atum.voice-transcript/1",
+  "status": "frozen",
+  "row": "REQ-VOICE-CAPTURE-STREAMLINE-01 Wave V0 — Voice message transcript sidecar notice (atum.voice-transcript/1)",
+  "providers": [
+    "Atum Desktop (matrix-js-sdk)",
+    "Atum Mobile (matrix-rust-sdk@97a1589b)",
+    "Atum Platform (@atum/protocol)"
+  ],
+  "consumers": [
+    "Atum Desktop (matrix-js-sdk)",
+    "Atum Mobile (matrix-rust-sdk@97a1589b)",
+    "Atum Platform (matrix-turn-intake)"
+  ],
+  "pack_files": [
+    "README.md",
+    "contract.json",
+    "fixtures/content-empty.accept.json",
+    "fixtures/content-failed.accept.json",
+    "fixtures/content-formatted-body.reject.json",
+    "fixtures/content-m-replace.reject.json",
+    "fixtures/content-ready-astral-32000.accept.json",
+    "fixtures/content-ready-astral-32001.reject.json",
+    "fixtures/content-ready.accept.json",
+    "fixtures/content-relation-extra-key.reject.json",
+    "fixtures/content-whitespace-body.reject.json",
+    "fixtures/content-wrong-msgtype.reject.json",
+    "fixtures/event-ready.accept.json",
+    "fixtures/event-state-key.reject.json",
+    "fixtures/event-wrong-type.reject.json",
+    "fixtures/payload-empty-with-text.reject.json",
+    "fixtures/payload-empty.accept.json",
+    "fixtures/payload-failed-with-text.reject.json",
+    "fixtures/payload-failed.accept.json",
+    "fixtures/payload-future-v2.reject.json",
+    "fixtures/payload-ready-extra-key.reject.json",
+    "fixtures/payload-ready-missing-text.reject.json",
+    "fixtures/payload-ready-whitespace-text.reject.json",
+    "fixtures/payload-ready.accept.json",
+    "fixtures/winner-all-invalid-none.vector.json",
+    "fixtures/winner-highest-ts.vector.json",
+    "fixtures/winner-ignores-malformed-keeps-suppressed.vector.json",
+    "fixtures/winner-tiebreak-event-id-desc.vector.json"
+  ],
+  "parameters": {
+    "version": 1,
+    "max_text_codepoints": 32000,
+    "max_body_codepoints": 1000
+  },
+  "rules": {
+    "envelope": "type='m.room.message', content.msgtype='m.notice', content['m.relates_to']={rel_type:'m.reference',event_id:'$audio_event_id'}, bounded plain content.body, strict closed content['io.atum.voice_transcript']",
+    "no_edit_tiebreak": "Retries emit a fresh m.reference event (never m.replace). Among valid notices referencing the same audio event, highest origin_server_ts wins, breaking ties by event_id lexicographic descending (UTF-8/Unicode code point order).",
+    "encrypted_reference": "Producers include m.relates_to in decrypted content; consumers fold both relations index and loaded timeline/originalJson on decryption.",
+    "fail_closed_suppression": "Any event whose content object has own key 'io.atum.voice_transcript' (including unknown v>1 or malformed payloads) must be suppressed from chat bubbles, LatestEvent/room-list previews, unread counters, and matrix-turn-intake.",
+    "client_display": "ready renders plain text inline on the referenced user voice bubble (never Markdown/HTML, never assistant bubble); empty renders nothing extra; failed renders a quiet localized muted caption or nothing.",
+    "scope": "Main-timeline 1:1 and room voice messages (org.matrix.msc3245.voice or plain m.audio) with a single m.reference relation."
+  },
+  "types": {
+    "event_id": {
+      "type": "string",
+      "min": 2,
+      "max": 1024,
+      "pattern": "[$][!-~]+"
+    },
+    "room_id": {
+      "type": "string",
+      "min": 2,
+      "max": 1024,
+      "pattern": "![!-~]+"
+    },
+    "user_id": {
+      "type": "string",
+      "min": 3,
+      "max": 1024,
+      "pattern": "@[!-~]+:[!-~]+"
+    },
+    "origin_server_ts": {
+      "type": "integer",
+      "min": 0,
+      "max": 9007199254740991
+    },
+    "fallback_body": {
+      "type": "string",
+      "min": 1,
+      "max": 1000,
+      "pattern": "[ \\t\\n\\r\\f\\v\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*[^ \\t\\n\\r\\f\\v\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff](?:[^\\n]|\\n)*"
+    },
+    "transcript_text": {
+      "type": "string",
+      "min": 1,
+      "max": 32000,
+      "pattern": "[ \\t\\n\\r\\f\\v\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*[^ \\t\\n\\r\\f\\v\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff](?:[^\\n]|\\n)*"
+    },
+    "reference_relation": {
+      "type": "object",
+      "required": {
+        "rel_type": {
+          "const": "m.reference"
+        },
+        "event_id": {
+          "ref": "event_id"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "payload_ready": {
+      "type": "object",
+      "required": {
+        "v": {
+          "const": 1
+        },
+        "status": {
+          "const": "ready"
+        },
+        "text": {
+          "ref": "transcript_text"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "payload_empty": {
+      "type": "object",
+      "required": {
+        "v": {
+          "const": 1
+        },
+        "status": {
+          "const": "empty"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "payload_failed": {
+      "type": "object",
+      "required": {
+        "v": {
+          "const": 1
+        },
+        "status": {
+          "const": "failed"
+        }
+      },
+      "optional": {},
+      "additional": false
+    },
+    "transcript_payload": {
+      "anyOf": [
+        {
+          "ref": "payload_ready"
+        },
+        {
+          "ref": "payload_empty"
+        },
+        {
+          "ref": "payload_failed"
+        }
+      ]
+    },
+    "notice_content": {
+      "type": "object",
+      "required": {
+        "msgtype": {
+          "const": "m.notice"
+        },
+        "body": {
+          "ref": "fallback_body"
+        },
+        "m.relates_to": {
+          "ref": "reference_relation"
+        },
+        "io.atum.voice_transcript": {
+          "ref": "transcript_payload"
+        }
+      },
+      "optional": {},
+      "additional": true
+    },
+    "notice_event": {
+      "type": "object",
+      "required": {
+        "type": {
+          "const": "m.room.message"
+        },
+        "event_id": {
+          "ref": "event_id"
+        },
+        "origin_server_ts": {
+          "ref": "origin_server_ts"
+        },
+        "content": {
+          "ref": "notice_content"
+        }
+      },
+      "optional": {
+        "room_id": {
+          "ref": "room_id"
+        },
+        "sender": {
+          "ref": "user_id"
+        }
+      },
+      "additional": true
+    },
+    "raw_candidate": {
+      "type": "object",
+      "required": {
+        "event_id": {
+          "ref": "event_id"
+        },
+        "origin_server_ts": {
+          "ref": "origin_server_ts"
+        }
+      },
+      "optional": {
+        "type": {
+          "type": "string",
+          "min": 1,
+          "max": 255
+        },
+        "content": {
+          "type": "object",
+          "additional": true
+        }
+      },
+      "additional": true
+    },
+    "winner_vector": {
+      "type": "object",
+      "required": {
+        "description": {
+          "type": "string",
+          "min": 1,
+          "max": 500
+        },
+        "target_event_id": {
+          "ref": "event_id"
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "ref": "raw_candidate"
+          },
+          "min": 1,
+          "max": 32
+        },
+        "expected_winner_event_id": {
+          "anyOf": [
+            {
+              "ref": "event_id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_winner_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "ready",
+                "empty",
+                "failed"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_suppressed_event_ids": {
+          "type": "array",
+          "items": {
+            "ref": "event_id"
+          },
+          "min": 0,
+          "max": 32,
+          "unique": true
+        }
+      },
+      "optional": {
+        "expected_winner_text": {
+          "ref": "transcript_text"
+        }
+      },
+      "additional": false
+    }
+  },
+  "directions": {
+    "transcript_notice_to_room": {
+      "description": "Decrypted m.room.message (m.notice) voice transcript sidecar referencing a main-timeline m.audio event.",
+      "forbidden_fields": [
+        "m.new_content",
+        "format",
+        "formatted_body",
+        "state_key",
+        "accessToken",
+        "access_token",
+        "refreshToken",
+        "refresh_token",
+        "leaseToken",
+        "private_key",
+        "password"
+      ]
+    },
+    "conformance": {
+      "description": "Worked cross-client conformance vectors for fail-closed suppression and deterministic winner selection.",
+      "forbidden_fields": [
+        "accessToken",
+        "access_token",
+        "refreshToken",
+        "refresh_token",
+        "leaseToken",
+        "private_key",
+        "password"
+      ]
+    }
+  },
+  "messages": {
+    "voice_transcript.payload": {
+      "direction": "transcript_notice_to_room",
+      "schema": {
+        "ref": "transcript_payload"
+      }
+    },
+    "voice_transcript.content": {
+      "direction": "transcript_notice_to_room",
+      "schema": {
+        "ref": "notice_content"
+      }
+    },
+    "voice_transcript.event": {
+      "direction": "transcript_notice_to_room",
+      "schema": {
+        "ref": "notice_event"
+      }
+    },
+    "voice_transcript.winner_vector": {
+      "direction": "conformance",
+      "schema": {
+        "ref": "winner_vector"
+      }
+    }
+  },
+  "invariants": [],
+  "state_machines": {},
+  "fixtures": [
+    {
+      "file": "fixtures/content-empty.accept.json",
+      "message": "voice_transcript.content",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/content-failed.accept.json",
+      "message": "voice_transcript.content",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/content-formatted-body.reject.json",
+      "message": "voice_transcript.content",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/content-m-replace.reject.json",
+      "message": "voice_transcript.content",
+      "expect": "reject",
+      "violation": "const"
+    },
+    {
+      "file": "fixtures/content-ready-astral-32000.accept.json",
+      "message": "voice_transcript.content",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/content-ready-astral-32001.reject.json",
+      "message": "voice_transcript.content",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/content-ready.accept.json",
+      "message": "voice_transcript.content",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/content-relation-extra-key.reject.json",
+      "message": "voice_transcript.content",
+      "expect": "reject",
+      "violation": "unknown_field"
+    },
+    {
+      "file": "fixtures/content-whitespace-body.reject.json",
+      "message": "voice_transcript.content",
+      "expect": "reject",
+      "violation": "pattern"
+    },
+    {
+      "file": "fixtures/content-wrong-msgtype.reject.json",
+      "message": "voice_transcript.content",
+      "expect": "reject",
+      "violation": "const"
+    },
+    {
+      "file": "fixtures/event-ready.accept.json",
+      "message": "voice_transcript.event",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/event-state-key.reject.json",
+      "message": "voice_transcript.event",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/event-wrong-type.reject.json",
+      "message": "voice_transcript.event",
+      "expect": "reject",
+      "violation": "const"
+    },
+    {
+      "file": "fixtures/payload-empty-with-text.reject.json",
+      "message": "voice_transcript.payload",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/payload-empty.accept.json",
+      "message": "voice_transcript.payload",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/payload-failed-with-text.reject.json",
+      "message": "voice_transcript.payload",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/payload-failed.accept.json",
+      "message": "voice_transcript.payload",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/payload-future-v2.reject.json",
+      "message": "voice_transcript.payload",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/payload-ready-extra-key.reject.json",
+      "message": "voice_transcript.payload",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/payload-ready-missing-text.reject.json",
+      "message": "voice_transcript.payload",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/payload-ready-whitespace-text.reject.json",
+      "message": "voice_transcript.payload",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/payload-ready.accept.json",
+      "message": "voice_transcript.payload",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/winner-all-invalid-none.vector.json",
+      "message": "voice_transcript.winner_vector",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/winner-highest-ts.vector.json",
+      "message": "voice_transcript.winner_vector",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/winner-ignores-malformed-keeps-suppressed.vector.json",
+      "message": "voice_transcript.winner_vector",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/winner-tiebreak-event-id-desc.vector.json",
+      "message": "voice_transcript.winner_vector",
+      "expect": "accept"
+    }
+  ]
+}

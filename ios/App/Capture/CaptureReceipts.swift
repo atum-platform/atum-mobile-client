@@ -70,11 +70,21 @@ struct CaptureEventSend: Codable, Equatable, Sendable {
     private(set) var eventID: String?
     private(set) var attemptAt: Date?
     private(set) var attempts = 0
+    /// Deterministic per-clip idempotency token persisted before submission so
+    /// retries and crash recovery identify the exact same logical send.
+    private(set) var transactionID: String?
 
-    mutating func submitting(at date: Date) throws {
+    static func transactionID(for captureID: UUID) -> String {
+        "atum.capture." + captureID.uuidString.lowercased()
+    }
+
+    mutating func submitting(at date: Date, transactionID: String? = nil) throws {
         guard state == .pending, attempts < 2 else { throw CaptureQueue.Failure.invalidState }
         attempts += 1
         attemptAt = date
+        if let transactionID, !transactionID.isEmpty, self.transactionID == nil {
+            self.transactionID = transactionID
+        }
         state = .unconfirmed
     }
 

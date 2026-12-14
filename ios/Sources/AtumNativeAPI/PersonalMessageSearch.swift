@@ -148,6 +148,7 @@ public struct PersonalMessageSearch {
                   CompanyMessageSearch.isEventID(event.eventID), CompanyMessageSearch.isUserID(event.sender),
                   !ignored.contains(event.sender), (0...8_640_000_000_000_000).contains(event.timestamp),
                   let content = event.content, content.msgtype == "m.text",
+                  !content.hasVoiceTranscript,
                   content.relation?.type != "m.replace", let body = content.body, body.utf16.count <= 65_536,
                   !WorkProtocolFilter.isHiddenFirstRunGreetingSeed(body: body, isOwn: ownUserID == event.sender)
             else { return nil }
@@ -190,7 +191,20 @@ private struct WirePage: Decodable {
 
             let msgtype, body: String?
             let relation: Relation?
-            enum CodingKeys: String, CodingKey { case msgtype, body, relation = "m.relates_to" }
+            let hasVoiceTranscript: Bool
+            enum CodingKeys: String, CodingKey {
+                case msgtype, body
+                case relation = "m.relates_to"
+                case voiceTranscript = "io.atum.voice_transcript"
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                msgtype = try container.decodeIfPresent(String.self, forKey: .msgtype)
+                body = try container.decodeIfPresent(String.self, forKey: .body)
+                relation = try container.decodeIfPresent(Relation.self, forKey: .relation)
+                hasVoiceTranscript = container.contains(.voiceTranscript)
+            }
         }
 
         struct Unsigned: Decodable {

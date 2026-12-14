@@ -22,7 +22,7 @@ final class CaptureControllerTests: XCTestCase {
         await controller.intakeAccepted(captureID: id)
         XCTAssertEqual(fixture.recorder?.stops, 1)
         XCTAssertEqual(fixture.queued, [id])
-        XCTAssertEqual(fixture.activity.phases, [.recording, .saving, .sent])
+        XCTAssertEqual(fixture.activity.phases, [.recording, .saving, .sending, .sent])
         XCTAssertEqual(try fixture.queue.items(owner: fixture.owner).map(\.state), [.queued])
 
         await controller.toggle(source: .inApp)
@@ -49,7 +49,7 @@ final class CaptureControllerTests: XCTestCase {
         await controller.intakeAccepted(captureID: capture.id)
         XCTAssertEqual(fixture.recorder?.stops, 1)
         XCTAssertEqual(fixture.queued, [capture.id])
-        XCTAssertEqual(fixture.activity.phases, [.recording, .saving, .sent])
+        XCTAssertEqual(fixture.activity.phases, [.recording, .saving, .sending, .sent])
     }
 
     func testInterruptionQueuesAudioForOriginalAccountAfterSwitch() async throws {
@@ -504,14 +504,26 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertEqual(controller.intentPrecheck, .stop)
         XCTAssertEqual(controller.inFlightCaptureOwner, fixture.owner)
 
-        // .saving -> .ignore
+        // .saving (during local Opus finalization) -> .ignore
+        let stopGate = StartGate()
+        fixture.recorder?.stopGate = stopGate
         let id = try XCTUnwrap(controller.recordingID)
-        await controller.stopAndSend(captureID: id, trigger: .actionButton)
+        let stopTask = Task { await controller.stopAndSend(captureID: id, trigger: .actionButton) }
+        await stopGate.waitUntilEntered()
         XCTAssertEqual(controller.intentPrecheck, .ignore)
         XCTAssertEqual(controller.inFlightCaptureOwner, fixture.owner)
 
-        // .completed -> .start
+        // Instant-release Stop UX: once finalized & durably queued, transitions immediately
+        // to .completed(.sending) so the user can start another note without waiting on network RTTs.
+        await stopGate.release()
+        await stopTask.value
+        guard case .completed(_, .sending) = controller.state else { return XCTFail("\(controller.state)") }
+        XCTAssertEqual(controller.intentPrecheck, .start)
+        XCTAssertNil(controller.inFlightCaptureOwner)
+
+        // Late network ACK upgrades .sending -> .sent in place.
         await controller.intakeAccepted(captureID: id)
+        guard case .completed(_, .sent) = controller.state else { return XCTFail("\(controller.state)") }
         XCTAssertEqual(controller.intentPrecheck, .start)
         XCTAssertNil(controller.inFlightCaptureOwner)
     }
@@ -586,13 +598,62 @@ final class CaptureControllerTests: XCTestCase {
         await controller.toggle(source: .control)
         let id = try XCTUnwrap(controller.recordingID)
         await controller.stopAndSend(captureID: id, trigger: .actionButton)
-        guard case .saving = controller.state else { return XCTFail("\(controller.state)") }
+        guard case .completed(_, .sending) = controller.state else { return XCTFail("\(controller.state)") }
         try fixture.queue.updateDelivery(id: id, owner: fixture.owner) { $0.lastError = "roomChanged" }
 
         await controller.deliveryHeld(captureID: id)
         await controller.deliveryHeld(captureID: id)
         guard case .completed(_, .needsAction) = controller.state else { return XCTFail("\(controller.state)") }
-        XCTAssertEqual(fixture.activity.phases, [.recording, .saving, .needsAction])
+        XCTAssertEqual(fixture.activity.phases, [.recording, .saving, .sending, .needsAction])
+    }
+
+    // MARK: Instant-release Stop UX (`REQ-VOICE-CAPTURE-STREAMLINE-01` Wave V2a)
+
+    func testInstantReleaseStopUXNeverBlocksOnNetworkRTTsAndAllowsImmediateFollowUpRecording() async throws {
+        let fixture = Fixture()
+        defer { fixture.clean() }
+        // Prove Stop never sleeps on any feedback window: failing sleep if called for <= 10s.
+        actor SleepProbe {
+            var sleptShort = false
+            func markShort() { sleptShort = true }
+        }
+        let probe = SleepProbe()
+        let controller = fixture.controller(sleep: { duration in
+            if duration <= .seconds(10) {
+                await probe.markShort()
+            }
+            try await Task.sleep(for: .seconds(3_600))
+        })
+
+        let started = await controller.startOrRevealFromApp()
+        XCTAssertEqual(started, .started)
+        let firstID = try XCTUnwrap(controller.recordingID)
+
+        await controller.stopAndSend(captureID: firstID, trigger: .inAppOverlay)
+        let feedbackWindowSlept = await probe.sleptShort
+        XCTAssertFalse(feedbackWindowSlept, "Instant-release stop must never block on a multi-second feedback window")
+        guard case let .completed(capture, .sending) = controller.state else {
+            return XCTFail("Expected immediate .completed(.sending), got \(controller.state)")
+        }
+        XCTAssertEqual(capture.id, firstID)
+        XCTAssertTrue(controller.completedHasLocalCopy)
+        XCTAssertNil(controller.inFlightCaptureOwner)
+        XCTAssertEqual(controller.intentPrecheck, .start)
+        XCTAssertEqual(fixture.queued, [firstID])
+        XCTAssertEqual(try fixture.queue.items(owner: fixture.owner).map(\.state), [.queued])
+
+        // User can start another recording immediately without waiting for the first note's network ACK.
+        let secondStart = await controller.startOrRevealFromApp()
+        XCTAssertEqual(secondStart, .started)
+        let secondID = try XCTUnwrap(controller.recordingID)
+        XCTAssertNotEqual(firstID, secondID)
+        await controller.stopAndSend(captureID: secondID, trigger: .inAppOverlay)
+        await controller.intakeAccepted(captureID: secondID)
+        guard case let .completed(secondCapture, .sent) = controller.state else {
+            return XCTFail("Expected .completed(.sent), got \(controller.state)")
+        }
+        XCTAssertEqual(secondCapture.id, secondID)
+        XCTAssertEqual(fixture.queued, [firstID, secondID])
     }
 
     func testLateAcknowledgementAfterANewCaptureOnlySettlesItsOwnActivity() async throws {
@@ -729,14 +790,16 @@ private final class FakeRecorder: CaptureRecording {
     let url: URL
     let frames: Int
     let startGate: StartGate?
+    var stopGate: StartGate?
     var stops = 0
     var cancels = 0
     var onLevel: (@MainActor (Double) -> Void)?
 
-    init(url: URL, frames: Int, startGate: StartGate? = nil) {
+    init(url: URL, frames: Int, startGate: StartGate? = nil, stopGate: StartGate? = nil) {
         self.url = url
         self.frames = frames
         self.startGate = startGate
+        self.stopGate = stopGate
     }
 
     func start() async -> CaptureRecordingStart {
@@ -749,6 +812,7 @@ private final class FakeRecorder: CaptureRecording {
 
     func stop() async -> CaptureRecordingResult {
         stops += 1
+        if let stopGate { await stopGate.enterAndWait() }
         await Task.yield()
         do {
             let metadata = try VoiceNoteAudio.finishStreaming(source: url,

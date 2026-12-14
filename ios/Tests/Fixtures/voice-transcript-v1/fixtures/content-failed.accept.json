@@ -1,0 +1,12 @@
+{
+  "msgtype": "m.notice",
+  "body": "Voice transcript unavailable.",
+  "m.relates_to": {
+    "rel_type": "m.reference",
+    "event_id": "$audio_voice_001"
+  },
+  "io.atum.voice_transcript": {
+    "v": 1,
+    "status": "failed"
+  }
+}

@@ -107,6 +107,7 @@ final class LiveAppModel {
     @ObservationIgnored private var captureWorkRequested = false
     /// Pairs each owner "Try now" with the one pass that served it.
     @ObservationIgnored private var captureWake: Task<Void, Never>?
+    @ObservationIgnored private let captureConnectivityMonitor = CaptureConnectivityMonitor()
     @ObservationIgnored private let captureNotificationStop = CaptureNotificationStop()
     private(set) var voiceCaptureSettings: VoiceCaptureSettingsModel?
     private(set) var selectedCaptureAssistantUserID: String?
@@ -7274,6 +7275,7 @@ final class LiveAppModel {
             returningFromBackground = false
             if let session = captureSession, session.isCurrent() {
                 session.delivery.resumeStatusPolling()
+                _ = session.delivery.recoverStuckUploads()
                 if session.roomUnavailable {
                     session.roomUnavailable = false
                     session.checkedRegistration = false
@@ -12211,10 +12213,20 @@ final class LiveAppModel {
             voiceCaptureSettings = makeCaptureSettings(owner: owner)
         }
         captureStateRevision &+= 1
+        captureConnectivityMonitor.start { [weak self] in
+            self?.handleCaptureConnectivityRestored()
+        }
+        wakeCaptureWork()
+    }
+
+    private func handleCaptureConnectivityRestored() {
+        guard let session = captureSession, session.isCurrent() else { return }
+        _ = session.delivery.prepareForConnectivityRecovery()
         wakeCaptureWork()
     }
 
     private func retireCaptureWork() {
+        captureConnectivityMonitor.stop()
         lockedCaptureOwner = nil
         captureWake?.cancel()
         captureWake = nil
@@ -12705,6 +12717,8 @@ final class LiveAppModel {
         }
         let passes = session.manualPasses
         let task = Task { [weak self] in
+            let backgroundAssertion = LiveBackgroundAssertion(name: "atum.capture-delivery")
+            defer { backgroundAssertion.end() }
             var success = false
             // Cancelled, expired or retired: a queued tap this worker never
             // served is answered as failed, not consumed by a later wake.
@@ -13156,6 +13170,7 @@ final class LiveAppModel {
         aiConsentSettledAccount = account.matrixUserID
         aiConsentPromptRequested = false
         aiConsentRevision &+= 1
+        captureSession?.delivery.invalidatePreflightCache()
         LiveFlowLog.session(.aiProviderConsent, outcome: choice.rawValue)
         aiConsentInputsChanged(answerChanged: true)
         // An Allow wakes the session's queues once a server read confirms it.
@@ -13251,6 +13266,7 @@ final class LiveAppModel {
             let changed = aiConsentStore.choice(accountID: accountID) != adopt.choice
             aiConsentStore.store(adopt, accountID: accountID)
             aiConsentRevision &+= 1
+            captureSession?.delivery.invalidatePreflightCache()
             LiveFlowLog.session(.aiProviderConsent, outcome: "account_adopted")
             if changed { aiConsentInputsChanged(answerChanged: true) }
         }

@@ -145,8 +145,6 @@ final class CaptureController: VoiceCaptureControlling {
     private var recordingStartedMonotonic: ContinuousClock.Instant?
     private var pendingSystemStop: StopTrigger?
     private var cutoff: Task<Void, Never>?
-    private var feedback: Task<Void, Never>?
-    private var intakeDeadline: ContinuousClock.Instant?
     private var backgroundWork: CaptureBackgroundWork?
     /// A capture whose Live Activity stays open as `.sending` past the 8 s
     /// window so a late acknowledgement or hold can still settle it.
@@ -270,9 +268,6 @@ final class CaptureController: VoiceCaptureControlling {
         audioLevel = 0
         cutoff?.cancel()
         cutoff = nil
-        feedback?.cancel()
-        feedback = nil
-        intakeDeadline = nil
         completedHasLocalCopy = false
 
         let priorState = state
@@ -363,7 +358,6 @@ final class CaptureController: VoiceCaptureControlling {
         cutoff = nil
         haptic(.stopped)
         Self.logger.debug("Stopped capture via \(trigger.rawValue, privacy: .public)")
-        let deadline = ContinuousClock.now + .seconds(8)
         let stopWork = CaptureBackgroundWork()
         backgroundWork = stopWork
         try? queue.markEncoding(capture.id)
@@ -425,37 +419,34 @@ final class CaptureController: VoiceCaptureControlling {
             return
         }
 
-        intakeDeadline = deadline
+        // Instant-release Stop UX (`REQ-VOICE-CAPTURE-STREAMLINE-01` Wave V2a):
+        // The local `.ogg`/Opus clip is finalized, durably queued on disk, and
+        // the audio session is already released. Transition immediately to calm
+        // delivering/saved completion instead of holding the overlay hostage on
+        // network RTTs; `settle(_:phase:)` upgrades `.sending` -> `.sent` or
+        // `.needsAction` live in place when the background outbox finishes.
         let canSchedule = access() == .ready(current.owner)
-        feedback = Task { [weak self, sleep] in
-            do { try await sleep(max(.zero, ContinuousClock.now.duration(to: deadline))) }
-            catch { return }
-            guard !Task.isCancelled, let self, self.intakeDeadline == deadline else { return }
-            self.feedback = nil
-            await self.closeFeedbackWindow(current)
-        }
         if canSchedule {
             onQueued(current.id, current.owner)
-        }
-    }
-
-    /// The 8 s window only bounds the overlay and background time. It reports
-    /// what the queue knows, never that the phone is offline: a running
-    /// delivery stays `.sending` and keeps its Live Activity for a late ACK.
-    private func closeFeedbackWindow(_ capture: Capture) async {
-        guard let item = queue.item(id: capture.id, owner: capture.owner), item.state.isDeliveryState else {
-            await complete(capture, phase: .failed)
-            return
-        }
-        if item.state == .intakeAccepted {
-            await complete(capture, phase: .sent)
-        } else if item.isHeld {
-            await complete(capture, phase: .needsAction)
-        } else if access() == .ready(capture.owner) {
-            await complete(capture, phase: .sending, keepsActivity: true)
+            // If delivery already settled or held synchronously (e.g. in tests),
+            // surface that exact outcome immediately; otherwise release into `.sending`.
+            if case let .saving(stillSaving) = state, stillSaving.id == current.id {
+                if let item = queue.item(id: current.id, owner: current.owner) {
+                    if item.state == .intakeAccepted {
+                        await complete(current, phase: .sent)
+                    } else if item.isHeld {
+                        await complete(current, phase: .needsAction)
+                    } else {
+                        await complete(current, phase: .sending, keepsActivity: true)
+                    }
+                } else {
+                    await complete(current, phase: .failed)
+                }
+            }
         } else {
-            // Another account owns delivery now; nothing is sending it yet.
-            await complete(capture, phase: .savedOnPhone)
+            // Another account (or signed out) owns the app now; keep the clip
+            // saved under its original owner without scheduling delivery.
+            await complete(current, phase: .savedOnPhone)
         }
     }
 
@@ -488,7 +479,7 @@ final class CaptureController: VoiceCaptureControlling {
     }
 
     private func settle(_ captureID: UUID, phase: CaptureActivityState.Phase) async {
-        if case let .saving(capture) = state, capture.id == captureID, intakeDeadline != nil {
+        if case let .saving(capture) = state, capture.id == captureID {
             await complete(capture, phase: phase)
             return
         }
@@ -520,9 +511,6 @@ final class CaptureController: VoiceCaptureControlling {
         pendingSystemStop = nil
         cutoff?.cancel()
         cutoff = nil
-        feedback?.cancel()
-        feedback = nil
-        intakeDeadline = nil
         let activeRecorder = recorder
         recorder = nil
         activeRecorder?.onLevel = nil
@@ -729,10 +717,7 @@ final class CaptureController: VoiceCaptureControlling {
                           keepsActivity: Bool = false) async {
         pendingSystemStop = nil
         recordingStartedMonotonic = nil
-        intakeDeadline = nil
         audioLevel = 0
-        feedback?.cancel()
-        feedback = nil
         let work = backgroundWork
         backgroundWork = nil
         completedHasLocalCopy = (phase == .failed && queue.hasRetainedItem(id: capture.id, owner: capture.owner))

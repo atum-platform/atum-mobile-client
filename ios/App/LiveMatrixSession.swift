@@ -431,6 +431,9 @@ final class LiveMatrixSession {
     private(set) var error: LiveMatrixSessionError?
 
     let sharedCollectionsRegistry = SharedCollectionsRegistry()
+    /// Session-scoped homeserver capability caches (dropped on account switch / renewal).
+    var cachedMSC4133ProfilePrefix: String?
+    var cachedMaxMediaUploadSize: UInt64?
     /// Internal for the company notes-to-self glue (`CompanyWorkspaceModel.swift`).
     let runtime: MatrixLiveRuntime
     let avatarThumbnailScope: MatrixAvatarThumbnailCache.Scope
@@ -3508,7 +3511,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
 
             let edited = ItemMapper.content(event.content).isEdited
             let debug = edited ? event.lazyProvider.debugInfo() : nil
-            let originalJSON = if let debug { debug.originalJson } else { event.lazyProvider.latestJson() }
+            let originalJSON = debug?.originalJson ?? event.lazyProvider.latestJson()
             let sendState: RowPreview.SendState = switch event.localSendState {
             case .notSentYet: .sending
             case .sendingFailed: .cannotBeSent

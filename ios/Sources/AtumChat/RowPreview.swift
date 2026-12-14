@@ -101,6 +101,7 @@ public enum RowPreview {
                                   || WorkConsentPrompt.parse(json: originalJSON) != nil
                                   || MacCompanionBridgePrompt.parse(json: originalJSON) != nil),
                           workProtocolHidden: WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
+                              || WorkProtocolFilter.isHiddenVoiceTranscriptEvent(json: originalJSON)
                               || WorkProtocolFilter.isHiddenFirstRunGreetingSeed(json: originalJSON,
                                                                                  isOwn: preview.isOwn),
                           backingEventIDs: backingEventIDs, isLocalEcho: isLocalEcho)

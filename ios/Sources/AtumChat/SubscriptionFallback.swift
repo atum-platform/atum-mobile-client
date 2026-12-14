@@ -144,8 +144,9 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
                 if let replyTo = item.replyTo, notices[replyTo] == nil { notices[replyTo] = fallback }
                 continue
             }
-            // A Work consent notice is not a reply either.
-            if item.workConsentPrompt != nil || item.macCompanionPrompt != nil { continue }
+            // A Work consent notice or suppressed voice transcript notice is not a reply either.
+            if item.workConsentPrompt != nil || item.macCompanionPrompt != nil
+                || item.isSuppressedVoiceTranscript || item.voiceTranscriptNotice != nil { continue }
             guard item.kind.isEventContent, !item.isProgressLine, !item.isRedacted, !item.redactedAsEndedTurn
             else { continue }
             return item.answeredByFallback ?? item.eventID.flatMap { notices[$0] }
