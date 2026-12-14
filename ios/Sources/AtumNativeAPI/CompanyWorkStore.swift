@@ -187,6 +187,23 @@ public final class CompanyWorkStore: ObservableObject {
         wipeAllMemory(reason: .signedOut, preserveActiveCompanyID: false, preserveCapabilities: false)
     }
 
+    /// Wipes rendered views, active read assertions, and reply drafts when the
+    /// phone-approval signer state changes (enrolled, rotated, or removed),
+    /// while preserving capability discovery and the active company scope.
+    public func invalidateSignerSession() {
+        guard activeAssertion != nil || threadDetail != nil || !threads.isEmpty
+                || !replyDraftsByThread.isEmpty || !pendingReplies.isEmpty || !pendingDenials.isEmpty else {
+            return
+        }
+        wipeRenderedContentAndDrafts(reason: .accessRevoked)
+    }
+
+    /// True only when Team Space › Work entry may be shown for `companyID`
+    /// (strictly default-OFF / hidden while capability is absent or `.hidden`).
+    public func isEntryVisible(for companyID: NativeID) -> Bool {
+        activeCompanyID == companyID && entryState != .hidden
+    }
+
     // MARK: - Draft Management (Memory-Only)
 
     public func updateReplyDraft(_ text: String, for threadID: String) {

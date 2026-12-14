@@ -371,11 +371,76 @@ public final class PhoneApprovalCompanyWorkSigner: CompanyWorkSigner, @unchecked
     }
 
     public func signIdentity(preimage: Data, reason: String) async throws -> String {
-        let rawSignature = try keyStore.sign(preimage, role: .identity, reason: reason)
+        let rawSignature: Data
+        if let asyncKeyStore = keyStore as? any AsyncCancellablePhoneApprovalKeyStore {
+            rawSignature = try await asyncKeyStore.signAsync(
+                preimage,
+                role: .identity,
+                reason: reason,
+                cancellation: PhoneApprovalCancellationHandle()
+            )
+        } else {
+            rawSignature = try keyStore.sign(preimage, role: .identity, reason: reason)
+        }
         guard rawSignature.count == 64 else {
             throw CompanyWorkCanonicalError.invalidSignatureLength
         }
         return rawSignature.phoneBase64URL
+    }
+}
+
+/// Active, verified phone-approval credentials resolved on demand for Company Work
+/// (`MintRequest`, `Reply`, `Deny` — strictly `.identity` key only; Gate G-ACP holds
+/// `AllowOnce` and `.approval` keys are never used here).
+public struct CompanyWorkPhoneApprovalCredentials: @unchecked Sendable {
+    public let deviceID: NativeID
+    public let enrollmentEpoch: Int64
+    public let keyStore: any PhoneApprovalKeyStore
+
+    public init(deviceID: NativeID, enrollmentEpoch: Int64, keyStore: any PhoneApprovalKeyStore) {
+        self.deviceID = deviceID
+        self.enrollmentEpoch = enrollmentEpoch
+        self.keyStore = keyStore
+    }
+}
+
+/// Fail-closed live signer bridge for `CompanyWorkStore`. Resolves the current
+/// account's verified phone-approval registration and Secure Enclave key store
+/// on demand so account switches, sign-out, Space switches to Personal, or phone
+/// approval revocation immediately stop signing with zero cached credentials.
+public final class CompanyWorkLiveSigner: CompanyWorkSigner, @unchecked Sendable {
+    public typealias CredentialsProvider = @MainActor @Sendable () async -> CompanyWorkPhoneApprovalCredentials?
+
+    @MainActor public var credentialsProvider: CredentialsProvider
+
+    public init(credentialsProvider: @escaping CredentialsProvider = { nil }) {
+        self.credentialsProvider = credentialsProvider
+    }
+
+    private func currentSigner() async throws -> PhoneApprovalCompanyWorkSigner {
+        try Task.checkCancellation()
+        let credentials = await MainActor.run { credentialsProvider }
+        guard let resolved = await credentials() else {
+            throw CompanyWorkClientError.signerUnavailable
+        }
+        try Task.checkCancellation()
+        if let secureEnclave = resolved.keyStore as? SecureEnclavePhoneKeyStore,
+           !secureEnclave.exists(.identity) {
+            throw CompanyWorkClientError.signerUnavailable
+        }
+        return try PhoneApprovalCompanyWorkSigner(
+            deviceID: resolved.deviceID,
+            enrollmentEpoch: resolved.enrollmentEpoch,
+            keyStore: resolved.keyStore
+        )
+    }
+
+    public func clientIdentity() async throws -> CompanyWorkClientIdentity {
+        try await currentSigner().clientIdentity()
+    }
+
+    public func signIdentity(preimage: Data, reason: String) async throws -> String {
+        try await currentSigner().signIdentity(preimage: preimage, reason: reason)
     }
 }
 

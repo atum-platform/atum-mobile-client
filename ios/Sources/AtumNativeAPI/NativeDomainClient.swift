@@ -2625,6 +2625,8 @@ public struct AgentsRead: Sendable {
               !isPersonalContactItemPath(url.path) || ["GET", "PATCH", "DELETE"].contains(method),
               !isCompanyPeopleRolesPath(url.path) || (method == "GET" && body == nil),
               !isCompanyMemberDescriptionPath(url.path) || (method == "PATCH" && body != nil),
+              !isCompanyWorkPath(url.path)
+                  || (url.path.hasSuffix("/work") ? (method == "GET" && body == nil) : (method == "POST" && body != nil)),
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
               appPathSuffix(url.path) != "bot/chips" || (method == "GET" && body == nil),
               appPathSuffix(url.path) != "bot/chips/dismiss" || method == "POST",
@@ -2708,6 +2710,15 @@ public struct AgentsRead: Sendable {
                   }
                   if name == MobileWorkContract.workPhoneHeader {
                       return isWorkPhonePath(url.path) && value == MobileWorkContract.workPhoneHeaderValue
+                  }
+                  if name == CompanyWorkContract.capabilityHeaderName {
+                      return value == CompanyWorkContract.capabilityHeaderValue && method == "GET"
+                          && url.path == Self.companyCapabilitiesURL.path && companyWire == nil
+                          && !extraHeaders.keys.contains(CompanyInviteReadiness.profileHeader)
+                  }
+                  if name == CompanyWorkContract.contractHeaderName {
+                      return value == CompanyWorkContract.contractHeaderValue && isCompanyWorkPath(url.path)
+                          && companyWire == nil
                   }
                   return name == AgentHomeContract.wireHeader && value == AgentHomeContract.wireVersion
               })
@@ -2833,6 +2844,76 @@ public struct AgentsRead: Sendable {
                                        isCurrent: isCurrent)
             try requireActiveTask()
             if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
+    }
+
+    /// Fixed-origin, no-redirect, single-flight-401-refresh transport for
+    /// Team Space › Work (`atum.company-work/1`) Platform routes:
+    /// `GET /company-capabilities` (`Atum-Company-Work: 1` ONLY) and
+    /// `/companies/{id}/work`, `/work/assertion`, `/work/tickets`
+    /// (`x-atum-company-work-contract: 1`). Never sends `Atum-Company-Invites`
+    /// and never leaks the Platform OAuth bearer token outside `NativeDomainClient`.
+    func companyWorkPlatformHTTP(
+        url: URL,
+        method: String,
+        body: Data?,
+        extraHeaders: [String: String],
+        isCurrent: @escaping NativeDispatchGate = { true }
+    ) async throws -> (status: Int, headers: [String: String], body: Data) {
+        let isCapabilities = url.path == Self.companyCapabilitiesURL.path
+            && method == "GET" && body == nil
+            && extraHeaders == [CompanyWorkContract.capabilityHeaderName: CompanyWorkContract.capabilityHeaderValue]
+        let isWorkRoute = isCompanyWorkPath(url.path)
+            && extraHeaders == [CompanyWorkContract.contractHeaderName: CompanyWorkContract.contractHeaderValue]
+            && (url.path.hasSuffix("/work") ? (method == "GET" && body == nil) : (method == "POST" && body != nil))
+        guard isCapabilities || isWorkRoute else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+        let maxRequestBytes = method == "GET" ? 0 : 65_536
+        let nonJSONStatuses = Set([401]).union(500...599)
+        let firstToken = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(
+            url: url,
+            token: firstToken,
+            method: method,
+            body: body,
+            maximumRequestBodyBytes: maxRequestBytes,
+            maximumResponseBodyBytes: CompanyWorkContract.maximumResponseBytes,
+            extraHeaders: extraHeaders,
+            allowNonJSONStatuses: nonJSONStatuses,
+            dispatchGate: isCurrent,
+            isCurrent: isCurrent
+        )
+        try requireActiveTask()
+        // Structured Company Work 401 refusals (`bad_host_proof`, `grant_superseded`)
+        // are contract refusals, not an expired OAuth bearer.
+        if result.status == 401, (try? CompanyWorkPlatformErrorResponse.decode(result.body)) == nil {
+            guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+            let refreshed = try await authorize(
+                rejecting: MatrixBearerRejection(accessToken: firstToken),
+                isCurrent: isCurrent
+            )
+            try requireActiveTask()
+            result = try await perform(
+                url: url,
+                token: refreshed,
+                method: method,
+                body: body,
+                maximumRequestBodyBytes: maxRequestBytes,
+                maximumResponseBodyBytes: CompanyWorkContract.maximumResponseBytes,
+                extraHeaders: extraHeaders,
+                allowNonJSONStatuses: nonJSONStatuses,
+                dispatchGate: isCurrent,
+                isCurrent: isCurrent
+            )
+            try requireActiveTask()
+            if result.status == 401, (try? CompanyWorkPlatformErrorResponse.decode(result.body)) == nil, isCurrent() {
                 reportTerminalRejection(refreshed)
             }
         }
@@ -3048,7 +3129,12 @@ public struct AgentsRead: Sendable {
         if parts.count == 1 { return true }
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
-                    "invite-links", "ai", "email-invitations", "people-roles"].contains(parts[1])
+                    "invite-links", "ai", "email-invitations", "people-roles", "work"].contains(parts[1])
+        }
+        // Team Space › Work (`atum.company-work/1`, Mobile M1c):
+        // work/assertion and work/tickets (work itself handled above).
+        if parts[1] == "work" {
+            return parts.count == 3 && ["assertion", "tickets"].contains(parts[2])
         }
         // Team Space People & Roles (REQ-CONTACT-MANAGEMENT-01 Slice 3A):
         // people/{memberRef}/description
@@ -3072,6 +3158,16 @@ public struct AgentsRead: Sendable {
         guard parts[1] == "conversations", (try? NativeID(parts[2])) != nil else { return false }
         if parts.count == 3 { return true }
         return parts.count == 4 && ["expand", "hidden", "convert"].contains(parts[3])
+    }
+
+    private func isCompanyWorkPath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, (try? NativeID(parts[0])) != nil, parts[1] == "work" else { return false }
+        if parts.count == 2 { return true }
+        return parts.count == 3 && ["assertion", "tickets"].contains(parts[2])
     }
 
     private func isCompanyPeopleRolesPath(_ path: String) -> Bool {

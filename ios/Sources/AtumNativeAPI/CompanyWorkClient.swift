@@ -17,6 +17,18 @@ public protocol CompanyWorkHTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
+/// Authenticated Platform transport seam for `CompanyWorkClient` so production
+/// wiring routes Platform calls directly through `NativeDomainClient` without
+/// ever exposing raw OAuth bearer tokens outside `NativeDomainClient`.
+public protocol CompanyWorkPlatformTransport: Sendable {
+    func sendPlatform(
+        url: URL,
+        method: String,
+        body: Data?,
+        headers: [String: String]
+    ) async throws -> (Data, HTTPURLResponse)
+}
+
 /// Ephemeral URLSession transport with zero disk cache, zero cookies, and strict redirect refusal.
 public final class URLSessionCompanyWorkHTTPTransport: NSObject, CompanyWorkHTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
     private let session: URLSession
@@ -266,7 +278,8 @@ public final class CompanyWorkClient: CompanyWorkClientProtocol, Sendable {
 
     private let platformOrigin: URL
     private let transport: any CompanyWorkHTTPTransport
-    private let bearerProvider: @Sendable () async throws -> String
+    private let bearerProvider: (@Sendable () async throws -> String)?
+    private let platformTransport: (any CompanyWorkPlatformTransport)?
 
     public init(platformOrigin: URL = CompanyWorkClient.defaultPlatformOrigin,
                 transport: any CompanyWorkHTTPTransport = URLSessionCompanyWorkHTTPTransport(),
@@ -274,6 +287,25 @@ public final class CompanyWorkClient: CompanyWorkClientProtocol, Sendable {
         self.platformOrigin = platformOrigin
         self.transport = transport
         self.bearerProvider = bearerProvider
+        self.platformTransport = nil
+    }
+
+    /// Production initializer backed by `NativeDomainClient` for Platform routes
+    /// (exact bearer custody + single-flight 401 refresh + fixed-route allowlist)
+    /// and a dedicated ephemeral `doorTransport` for Company Door calls (which
+    /// NEVER carry Platform OAuth bearer tokens).
+    public init(domainClient: NativeDomainClient,
+                doorTransport: any CompanyWorkHTTPTransport = URLSessionCompanyWorkHTTPTransport(),
+                isOffline: @escaping @MainActor @Sendable () -> Bool = { false },
+                isCurrent: @escaping NativeDispatchGate = { true }) {
+        self.platformOrigin = CompanyWorkClient.defaultPlatformOrigin
+        self.transport = doorTransport
+        self.bearerProvider = nil
+        self.platformTransport = NativeDomainCompanyWorkPlatformTransport(
+            domainClient: domainClient,
+            isOffline: isOffline,
+            isCurrent: isCurrent
+        )
     }
 
     // MARK: Platform Routes (`atum.mobile-native-api/1.7`)
@@ -830,6 +862,17 @@ public final class CompanyWorkClient: CompanyWorkClientProtocol, Sendable {
                                      method: String,
                                      body: Data?,
                                      headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+        if let platformTransport {
+            return try await platformTransport.sendPlatform(
+                url: url,
+                method: method,
+                body: body,
+                headers: headers
+            )
+        }
+        guard let bearerProvider else {
+            throw CompanyWorkClientError.unauthorized
+        }
         let token: String
         do {
             token = try await bearerProvider()
@@ -955,5 +998,203 @@ public final class CompanyWorkClient: CompanyWorkClientProtocol, Sendable {
             bytes[index] = UInt8.random(in: 0...255)
         }
         return Data(bytes).phoneBase64URL
+    }
+}
+
+private final class NativeDomainCompanyWorkPlatformTransport: CompanyWorkPlatformTransport, @unchecked Sendable {
+    private let domainClient: NativeDomainClient
+    private let isOffline: @MainActor @Sendable () -> Bool
+    private let isCurrent: NativeDispatchGate
+
+    init(domainClient: NativeDomainClient,
+         isOffline: @escaping @MainActor @Sendable () -> Bool,
+         isCurrent: @escaping NativeDispatchGate) {
+        self.domainClient = domainClient
+        self.isOffline = isOffline
+        self.isCurrent = isCurrent
+    }
+
+    func sendPlatform(
+        url: URL,
+        method: String,
+        body: Data?,
+        headers: [String: String]
+    ) async throws -> (Data, HTTPURLResponse) {
+        do {
+            let response = try await domainClient.companyWorkPlatformHTTP(
+                url: url,
+                method: method,
+                body: body,
+                extraHeaders: headers,
+                isCurrent: isCurrent
+            )
+            guard let http = HTTPURLResponse(
+                url: url,
+                statusCode: response.status,
+                httpVersion: "HTTP/1.1",
+                headerFields: response.headers
+            ) else {
+                throw CompanyWorkClientError.unavailable
+            }
+            return (response.body, http)
+        } catch let error as CompanyWorkClientError {
+            throw error
+        } catch is CancellationError {
+            throw CompanyWorkClientError.cancelled
+        } catch is NativeDispatchBlocked {
+            throw CompanyWorkClientError.cancelled
+        } catch let failure as NativeDomainClientFailure {
+            switch failure {
+            case .cancelled:
+                throw CompanyWorkClientError.cancelled
+            case .authenticationRefused:
+                throw CompanyWorkClientError.unauthorized
+            case .invalidRequest:
+                throw CompanyWorkClientError.invalidRequest
+            case .invalidResponse, .responseTooLarge:
+                throw CompanyWorkClientError.invalidContractResponse(.invalidValue)
+            case .transportUnavailable:
+                if await MainActor.run(body: isOffline) {
+                    throw CompanyWorkClientError.offline
+                }
+                throw CompanyWorkClientError.unavailable
+            case .redirectRefused, .http, .assistantName:
+                throw CompanyWorkClientError.unavailable
+            }
+        } catch {
+            throw CompanyWorkClientError.unavailable
+        }
+    }
+}
+
+/// Fail-closed live client bridge for `CompanyWorkStore` so a single stable
+/// `CompanyWorkStore` instance follows `LiveAppModel`'s active signed-in
+/// `NativeDomainClient` and rejects all calls when signed out or fenced.
+public final class CompanyWorkScopedClient: CompanyWorkClientProtocol, @unchecked Sendable {
+    public typealias ClientProvider = @MainActor @Sendable () -> (any CompanyWorkClientProtocol)?
+
+    @MainActor public var provider: ClientProvider
+
+    public init(provider: @escaping ClientProvider = { nil }) {
+        self.provider = provider
+    }
+
+    private func resolveClient(whenUnbound error: CompanyWorkClientError = .unauthorized) async throws -> any CompanyWorkClientProtocol {
+        try Task.checkCancellation()
+        guard let client = await MainActor.run(body: { self.provider() }) else {
+            throw error
+        }
+        return client
+    }
+
+    public func fetchCapabilities() async throws -> CompanyWorkCapabilitiesResponse {
+        try await resolveClient(whenUnbound: .capabilityOff).fetchCapabilities()
+    }
+
+    public func fetchWorkSummary(companyID: NativeID) async throws -> CompanyWorkSummaryResponse {
+        try await resolveClient().fetchWorkSummary(companyID: companyID)
+    }
+
+    public func mintReadAssertion(companyID: NativeID,
+                                  designationID: NativeID,
+                                  signer: any CompanyWorkSigner,
+                                  nonce: String?,
+                                  now: Date) async throws -> CompanyWorkValidatedReadAssertion {
+        try await resolveClient().mintReadAssertion(
+            companyID: companyID,
+            designationID: designationID,
+            signer: signer,
+            nonce: nonce,
+            now: now
+        )
+    }
+
+    public func issueReplyTicket(context: CompanyWorkActionBindingContext,
+                                 threadID: String,
+                                 messageID: NativeID,
+                                 text: String,
+                                 actionID: NativeID,
+                                 signer: any CompanyWorkSigner,
+                                 now: Date) async throws -> CompanyWorkSignedTicketEnvelope<CompanyWorkReplyAction> {
+        try await resolveClient().issueReplyTicket(
+            context: context,
+            threadID: threadID,
+            messageID: messageID,
+            text: text,
+            actionID: actionID,
+            signer: signer,
+            now: now
+        )
+    }
+
+    public func issueDenyTicket(context: CompanyWorkActionBindingContext,
+                                threadID: String,
+                                requestID: String,
+                                evidenceSha256: String?,
+                                cause: CompanyWorkDenyCause?,
+                                actionID: NativeID,
+                                signer: any CompanyWorkSigner,
+                                now: Date) async throws -> CompanyWorkSignedTicketEnvelope<CompanyWorkDenyAction> {
+        try await resolveClient().issueDenyTicket(
+            context: context,
+            threadID: threadID,
+            requestID: requestID,
+            evidenceSha256: evidenceSha256,
+            cause: cause,
+            actionID: actionID,
+            signer: signer,
+            now: now
+        )
+    }
+
+    public func fetchDoorStatus(assertion: CompanyWorkValidatedReadAssertion,
+                                now: Date) async throws -> CompanyWorkDoorStatusResponse {
+        try await resolveClient().fetchDoorStatus(assertion: assertion, now: now)
+    }
+
+    public func fetchThreads(assertion: CompanyWorkValidatedReadAssertion,
+                             group: CompanyWorkThreadGroup,
+                             cursor: String?,
+                             now: Date) async throws -> CompanyWorkThreadsPage {
+        try await resolveClient().fetchThreads(
+            assertion: assertion,
+            group: group,
+            cursor: cursor,
+            now: now
+        )
+    }
+
+    public func fetchThreadDetail(assertion: CompanyWorkValidatedReadAssertion,
+                                  threadID: String,
+                                  olderCursor: String?,
+                                  now: Date) async throws -> CompanyWorkThreadDetailResponse {
+        try await resolveClient().fetchThreadDetail(
+            assertion: assertion,
+            threadID: threadID,
+            olderCursor: olderCursor,
+            now: now
+        )
+    }
+
+    public func submitReply(assertion: CompanyWorkValidatedReadAssertion,
+                            ticketEnvelope: CompanyWorkSignedTicketEnvelope<CompanyWorkReplyAction>,
+                            text: String,
+                            now: Date) async throws -> CompanyWorkDoorReplyResponse {
+        try await resolveClient().submitReply(
+            assertion: assertion,
+            ticketEnvelope: ticketEnvelope,
+            text: text,
+            now: now
+        )
+    }
+
+    public func submitDeny(assertion: CompanyWorkValidatedReadAssertion,
+                           ticketEnvelope: CompanyWorkSignedTicketEnvelope<CompanyWorkDenyAction>,
+                           now: Date) async throws -> CompanyWorkDoorDenyResponse {
+        try await resolveClient().submitDeny(
+            assertion: assertion,
+            ticketEnvelope: ticketEnvelope,
+            now: now
+        )
     }
 }
