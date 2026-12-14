@@ -49,8 +49,8 @@ locally only.
   presentations. It hosts `.photosPicker` and `.fileImporter`, each on its own
   invisible `.background` anchor. They are kept apart from each other and from
   the screen's sheets and covers, and they are outside `.safeAreaBar`.
-  `ChatMediaPresenter.openPhotoPicker()` and `openFileImporter()` raise the flag
-  one main-actor turn later, after the menu has closed. The composer drops the
+  `ChatMediaPresenter.openPicker(_:for:)` defers presentation to the main queue
+  after the menu action returns. The composer drops the
   keyboard first, and gets it back through
   `ChatMediaPresenter.composerFocusRequest` once items are staged.
   `ChatComposer(` has a single caller, `ChatScreen`. That covers every composer
@@ -83,8 +83,8 @@ locally only.
     `.id(dynamicTypeSize)` reset is gone.
   - `focused` syncs both ways with the first responder. Reply, Edit, a starter
     chip and the widget all still raise the keyboard.
-  - When the store's draft changes, the field takes it and keeps the cursor. It
-    never overwrites text that is still being composed (Telex, dictation).
+  - The field preserves in-progress composition on redraw. Explicit draft
+    changes such as Send and a mention pick supersede marked text.
   - `scrollsToTop` is off, so a status-bar tap still scrolls the transcript.
 - Two UI tests queried the field as `app.textFields[composer.field]`. They now
   query `app.textViews[...]` (`TranscriptKeyboardAndFoldUITests`,
@@ -129,3 +129,28 @@ superview walker.
   text and an image counts as a photo, as it did before. This is a P2.
 - No UI test yet drives a picker or a media paste end to end. The simulator
   cannot exercise the device-only presentation drop.
+
+## Single-pass review and fix
+
+- Two independent deferred flags allowed a queued open after dismissal, or
+  both pickers to claim presentation. The menu now resigns the first responder
+  synchronously. Both native anchors use one request scoped to the media draft.
+  An old dismissal cannot cancel a new picker. Room, account and capability
+  changes invalidate requests that no longer apply. SwiftUI can dismiss the
+  picker before returning its result, so lowering the binding retains the
+  request identity until replacement or teardown.
+- A delayed photo load could clear the next selection, reclaim focus or add
+  later photos after a discard. Clear selection and reserve the full ordered
+  batch before loading, then resolve only those slots. The existing preparer
+  and provider intake still own encoding, size limits and file restrictions.
+- The field tracks the last draft shared with the store. A redraw during
+  composition preserves marked text, while Send or a mention pick replaces it
+  so the next key cannot restore the previous draft.
+- The first local run passed 1,501 AtumChat tests, design lint, 16 Python
+  checks and the public guard. Swift 6 parsed the changed files. A focused
+  iOS 26.0 simulator typecheck used the installed 27.2 SDK, real AtumChat,
+  AtumDesign, picker, editor, provider loader and preparer with app shell
+  stand-ins. It included the new S4S5StateTests for cancellation, repeated
+  picker opens, batch reservation, marked text and photos-only provider paste.
+  Those UIKit tests still need execution on the app test host. Phone
+  acceptance and release remain outstanding.

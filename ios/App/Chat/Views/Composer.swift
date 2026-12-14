@@ -558,16 +558,8 @@ struct ChatComposer: View {
                               reason: attachmentCapability.reason.map { ChatAttachmentCopy.reason(design, $0) },
                               offersFiles: ComposerRules.addMenuOffersFiles(kind: store.kind),
                               isFull: store.mediaComposer.isFull,
-                              // The keyboard goes first, then the picker one turn
-                              // later (`ChatMediaPresenter.openPhotoPicker`).
-                              openPhotos: {
-                                  focused = false
-                                  mediaPresenter?.openPhotoPicker()
-                              },
-                              openFiles: {
-                                  focused = false
-                                  mediaPresenter?.openFileImporter()
-                              })
+                              openPhotos: { openPicker(.photos) },
+                              openFiles: { openPicker(.files) })
         } label: {
             Image(design.symbol("Plus"))
                 // title2 is the old 22 pt at the default size.
@@ -583,6 +575,16 @@ struct ChatComposer: View {
         .accessibilityLabel(ChatCopy.text(design, appComposerActions.isEmpty ? .addFiles : .appBotActions))
         .accessibilityIdentifier(AccessibilityID.mediaAdd)
         .chatMotionTransition(ChatMotion.controlSwap)
+    }
+
+    private func openPicker(_ kind: ChatMediaPresenter.Picker) {
+        // As in ChatScreen.openPanel, resign before the presentation request.
+        // Updating the binding alone defers resignation to updateUIView.
+        if focused {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            focused = false
+        }
+        mediaPresenter?.openPicker(kind, for: store.mediaComposer)
     }
 
     /// Each of the app's actions opens its route through the signed launch.
@@ -1401,8 +1403,8 @@ private struct ComposerField: View {
 /// view (`ComposerTextView`). It grows from one line to
 /// `ComposerRules.maximumLines` and then scrolls inside; Return inserts a
 /// newline. Its text is the store's draft both ways (a typed key, an `@`
-/// pick, the clear after a send), never overwritten while the keyboard is
-/// composing (Vietnamese Telex, dictation). `focused` follows the first
+/// pick, the clear after a send). Only a new draft replaces marked text
+/// during composition (Vietnamese Telex, dictation). `focused` follows the first
 /// responder both ways. Its font follows the environment's Dynamic Type
 /// size, and VoiceOver reads it as the prompt.
 private struct ComposerTextEditor: UIViewRepresentable {
@@ -1426,7 +1428,7 @@ private struct ComposerTextEditor: UIViewRepresentable {
         view.scrollsToTop = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.accessibilityIdentifier = AccessibilityID.composerField
-        view.text = store.draft
+        view.applyDraft(store.draft)
         return view
     }
 
@@ -1439,18 +1441,7 @@ private struct ComposerTextEditor: UIViewRepresentable {
             view.invalidateIntrinsicContentSize()
         }
         view.accessibilityLabel = prompt
-        let draft = store.draft
-        if view.text != draft, view.markedTextRange == nil {
-            let previous = view.text as NSString? ?? ""
-            let selection = view.selectedRange
-            view.text = draft
-            // An `@` pick or a clear leaves the cursor at the end; an edit
-            // elsewhere keeps it where it was.
-            let length = (draft as NSString).length
-            let location = selection.location >= previous.length ? length : min(selection.location, length)
-            view.selectedRange = NSRange(location: location, length: 0)
-            view.invalidateIntrinsicContentSize()
-        }
+        view.applyDraft(store.draft)
         let accepts = acceptsPastedMedia
         let scope = pasteScope
         let mediaComposer = store.mediaComposer
@@ -1492,6 +1483,7 @@ private struct ComposerTextEditor: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             let text = textView.text ?? ""
+            (textView as? ComposerTextView)?.synchronizedDraft = text
             if parent.store.draft != text { parent.store.draft = text }
             textView.invalidateIntrinsicContentSize()
             if textView.isScrollEnabled { textView.scrollRangeToVisible(textView.selectedRange) }

@@ -64,8 +64,17 @@ struct MediaViewerRequest: Identifiable, Equatable {
 final class ChatMediaPresenter {
     var viewer: MediaViewerRequest?
     var quickLookFile: LiveMediaFile?
-    var photoPickerPresented = false
-    var fileImporterPresented = false
+    enum Picker { case photos, files }
+    struct PickerRequest: Equatable {
+        let kind: Picker
+        let owner: ObjectIdentifier
+        let id = UUID()
+    }
+
+    // SwiftUI can lower isPresented before delivering the selection. Retain
+    // its identity until the next request or a chat teardown.
+    private(set) var pickerRequest: PickerRequest?
+    private var pickerPresented = false
     /// The composer's voice-note ledge is up (recording, review or send):
     /// the chat takes no dropped media then (REQ-2026-12-06-04 Slice 2).
     /// The composer writes it; the chat screen's drop target reads it.
@@ -75,28 +84,43 @@ final class ChatMediaPresenter {
     private(set) var composerFocusRequest: UInt64 = 0
 
     /// REQ-COMPOSER-ATTACH-PASTE-FIX-01: the `+` menu's Photos and Files.
-    /// The flag is raised one main-actor turn after the menu item's action,
-    /// once the menu has finished closing, so its dismissal never races the
-    /// picker's presentation (on iOS 26 the picker was silently dropped).
-    func openPhotoPicker() {
-        Task { @MainActor [weak self] in self?.photoPickerPresented = true }
+    /// Leave the menu action before presenting. A later tap or teardown
+    /// invalidates a queued action, and only one picker can be up.
+    func openPicker(_ kind: Picker, for owner: ChatMediaComposerState) {
+        guard !covers else { return }
+        let request = PickerRequest(kind: kind, owner: ObjectIdentifier(owner))
+        pickerRequest = request
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pickerRequest == request, !self.covers else { return }
+            self.pickerPresented = true
+        }
     }
 
-    func openFileImporter() {
-        Task { @MainActor [weak self] in self?.fileImporterPresented = true }
+    func presentation(_ kind: Picker, request: PickerRequest?) -> Binding<Bool> {
+        Binding(get: {
+            request?.kind == kind && self.pickerRequest == request && self.pickerPresented
+        }, set: { shown in
+            if !shown, request?.kind == kind, self.pickerRequest == request {
+                self.pickerPresented = false
+            }
+        })
     }
 
     func requestComposerFocus() { composerFocusRequest &+= 1 }
 
     var covers: Bool {
-        viewer != nil || quickLookFile != nil || photoPickerPresented || fileImporterPresented
+        viewer != nil || quickLookFile != nil || pickerPresented
+    }
+
+    func dismissPicker() {
+        pickerRequest = nil
+        pickerPresented = false
     }
 
     func dismissAll() {
         viewer = nil
         quickLookFile = nil
-        photoPickerPresented = false
-        fileImporterPresented = false
+        dismissPicker()
     }
 }
 
@@ -110,17 +134,23 @@ final class ChatMediaPresenter {
 /// assistant, group, company channel, app chat, thread), so all of them
 /// share this one host.
 struct ChatMediaPickers: ViewModifier {
-    @Bindable var presenter: ChatMediaPresenter
+    let presenter: ChatMediaPresenter
     let mediaComposer: ChatMediaComposerState
+    let scope: MediaAttachmentIntakeScope
     @State private var photoSelection = [PhotosPickerItem]()
 
     func body(content: Content) -> some View {
+        let owner = ObjectIdentifier(mediaComposer)
+        let request = presenter.pickerRequest.flatMap { $0.owner == owner ? $0 : nil }
         content
             .background {
                 Self.anchor
                     .photosPicker(
-                        isPresented: $presenter.photoPickerPresented,
-                        selection: $photoSelection,
+                        isPresented: presenter.presentation(.photos, request: request),
+                        selection: Binding(get: { photoSelection }, set: { values in
+                            guard request?.kind == .photos, presenter.pickerRequest == request else { return }
+                            photoSelection = values
+                        }),
                         maxSelectionCount: max(1, MediaAttachmentPolicy.maximumItems - mediaComposer.items.count),
                         selectionBehavior: .ordered,
                         matching: .images,
@@ -130,15 +160,31 @@ struct ChatMediaPickers: ViewModifier {
             .background {
                 Self.anchor
                     .fileImporter(
-                        isPresented: $presenter.fileImporterPresented,
+                        isPresented: presenter.presentation(.files, request: request),
                         allowedContentTypes: [.item],
                         allowsMultipleSelection: true,
-                        onCompletion: importFiles
+                        onCompletion: { result in
+                            guard request?.kind == .files, presenter.pickerRequest == request,
+                                  scope.admitsFiles else { return }
+                            importFiles(result)
+                        }
                     )
             }
             .onChange(of: photoSelection) { _, items in
                 guard !items.isEmpty else { return }
-                Task { await importPhotos(items) }
+                photoSelection = []
+                guard request?.kind == .photos, presenter.pickerRequest == request,
+                      scope.admitsPhotos else { return }
+                importPhotos(items)
+            }
+            .onChange(of: owner) { _, _ in
+                photoSelection = []
+                presenter.dismissPicker()
+            }
+            .onChange(of: scope) { _, next in
+                if !next.admitsPhotos || (request?.kind == .files && !next.admitsFiles) {
+                    presenter.dismissPicker()
+                }
             }
     }
 
@@ -147,17 +193,26 @@ struct ChatMediaPickers: ViewModifier {
         Color.clear.allowsHitTesting(false).accessibilityHidden(true)
     }
 
-    private func importPhotos(_ values: [PhotosPickerItem]) async {
+    func importPhotos(_ values: [PhotosPickerItem]) {
         mediaComposer.beginSelection()
         let slots = max(0, MediaAttachmentPolicy.maximumItems - mediaComposer.items.count)
         if values.count > slots { mediaComposer.showTooMany() }
-        for item in values.prefix(slots) {
+        // Reserve the entire ordered batch before awaiting iCloud. Removing
+        // the tray while one photo loads must also remove the later photos.
+        let jobs = values.prefix(slots).compactMap { item -> (String, PhotosPickerItem, String)? in
             let name = item.itemIdentifier ?? "photo"
-            guard let id = mediaComposer.reserve(.photo, name: name) else { break }
-            let data = (try? await item.loadTransferable(type: Data.self)) ?? Data()
-            await mediaComposer.finishPhoto(id: id, data: data, filename: name, type: item.supportedContentTypes.first)
+            guard let id = mediaComposer.reserve(.photo, name: name) else { return nil }
+            return (id, item, name)
         }
-        photoSelection = []
+        guard !jobs.isEmpty else { return }
+        Task { [mediaComposer] in
+            for (id, item, name) in jobs {
+                guard mediaComposer.items.contains(where: { $0.id == id }) else { continue }
+                let data = (try? await item.loadTransferable(type: Data.self)) ?? Data()
+                guard mediaComposer.items.contains(where: { $0.id == id }) else { continue }
+                await mediaComposer.finishPhoto(id: id, data: data, filename: name, type: item.supportedContentTypes.first)
+            }
+        }
         presenter.requestComposerFocus()
     }
 
@@ -381,6 +436,23 @@ final class ComposerTextView: UITextView {
     let pasteHandler = ComposerMediaPasteHandler()
     /// The composer wants the keyboard; honoured once the view is in a window.
     var wantsFocus = false
+    /// The last draft shared with the store, including edits sent by the delegate.
+    var synchronizedDraft = ""
+
+    func applyDraft(_ draft: String) {
+        // A render during composition must leave the input method alone. An
+        // explicit replacement (Send, an @ pick, another draft) supersedes it.
+        guard markedTextRange == nil || draft != synchronizedDraft else { return }
+        synchronizedDraft = draft
+        guard text != draft else { return }
+        let previous = text as NSString? ?? ""
+        let selection = selectedRange
+        text = draft
+        let length = (draft as NSString).length
+        let location = selection.location >= previous.length ? length : min(selection.location, length)
+        selectedRange = NSRange(location: location, length: 0)
+        invalidateIntrinsicContentSize()
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()

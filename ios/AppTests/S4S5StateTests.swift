@@ -1,11 +1,113 @@
 @testable import AtumMobile
 import AtumChat
 import Foundation
+import PhotosUI
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
 
 final class S4S5StateTests: XCTestCase {
+    @MainActor
+    func testPickerTeardownCancellationAndReopening() async {
+        func nextTurn() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        let presenter = ChatMediaPresenter()
+        let state = ChatMediaComposerState()
+        presenter.openPicker(.photos, for: state)
+        presenter.dismissAll()
+        await nextTurn()
+        XCTAssertFalse(presenter.covers)
+        XCTAssertNil(presenter.pickerRequest)
+
+        presenter.openPicker(.photos, for: state)
+        presenter.openPicker(.files, for: state)
+        await nextTurn()
+        let first = presenter.pickerRequest
+        XCTAssertEqual(first?.owner, ObjectIdentifier(state))
+        XCTAssertFalse(presenter.presentation(.photos, request: first).wrappedValue)
+        let files = presenter.presentation(.files, request: first)
+        XCTAssertTrue(files.wrappedValue)
+        files.wrappedValue = false
+        XCTAssertFalse(presenter.covers)
+
+        for kind in [ChatMediaPresenter.Picker.files, .photos, .photos] {
+            presenter.openPicker(kind, for: state)
+            await nextTurn()
+            let current = presenter.presentation(kind, request: presenter.pickerRequest)
+            files.wrappedValue = false // a delayed dismissal of the old picker
+            XCTAssertTrue(current.wrappedValue)
+            current.wrappedValue = false
+            XCTAssertFalse(presenter.covers)
+        }
+    }
+
+    @MainActor
+    func testPhotoPickerReservesWholeBatchBeforeLoading() {
+        let presenter = ChatMediaPresenter()
+        let state = ChatMediaComposerState()
+        let host = ChatMediaPickers(presenter: presenter, mediaComposer: state, scope: .all)
+        host.importPhotos([PhotosPickerItem(itemIdentifier: "first"), PhotosPickerItem(itemIdentifier: "second")])
+        XCTAssertEqual(state.items.map(\.displayName), ["first", "second"])
+        XCTAssertTrue(state.isPreparing)
+        XCTAssertEqual(presenter.composerFocusRequest, 1)
+        state.discardAll()
+    }
+
+    @MainActor
+    func testExplicitDraftChangesSupersedeMarkedTextWithoutReplayingComposition() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        let field = ComposerTextView(frame: host.view.bounds)
+        host.view.addSubview(field)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKey()
+        }
+        XCTAssertTrue(field.becomeFirstResponder())
+        field.applyDraft("@")
+        field.setMarkedText("an", selectedRange: NSRange(location: 2, length: 0))
+        XCTAssertNotNil(field.markedTextRange)
+        field.applyDraft("@")
+        XCTAssertEqual(field.text, "@an")
+        field.synchronizedDraft = "@an"
+        field.applyDraft("@Anh ")
+        XCTAssertEqual(field.text, "@Anh ")
+        field.setMarkedText("ơi", selectedRange: NSRange(location: 2, length: 0))
+        field.synchronizedDraft = field.text
+        field.applyDraft("")
+        XCTAssertEqual(field.text, "")
+        XCTAssertTrue(field.isFirstResponder)
+    }
+
+    @MainActor
+    func testComposerPasteRoutesProvidersThroughPhotosOnlyRefusal() {
+        let field = ComposerTextView()
+        let state = ChatMediaComposerState()
+        field.pasteHandler.scope = .photosOnly
+        field.pasteHandler.accepts = true
+        field.pasteHandler.claim = { state.importItemProviders($0, scope: .photosOnly) }
+        field.pasteHandler.apply(to: field)
+        let pdf = NSItemProvider()
+        pdf.registerDataRepresentation(forTypeIdentifier: UTType.pdf.identifier, visibility: .all) { completion in
+            XCTFail("a refused document must not be loaded")
+            completion(nil, nil)
+            return nil
+        }
+        XCTAssertTrue(field.canPaste([pdf]))
+        XCTAssertNil(state.refusal)
+        field.paste(itemProviders: [pdf])
+        XCTAssertEqual(state.refusal, .photosOnly)
+        XCTAssertTrue(state.items.isEmpty)
+    }
+
     @MainActor
     func testMediaComposerRestoresAndTakesPreparedItemsInOrder() {
         let state = ChatMediaComposerState()
