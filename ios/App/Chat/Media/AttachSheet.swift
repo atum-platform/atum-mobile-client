@@ -20,8 +20,9 @@ import SwiftUI
 ///   The board's Drive and Website destinations need phone flows that do
 ///   not exist yet (spec F8), so they are not drawn.
 ///
-/// The menu closes before an item's action runs, so Photos and Files raise
-/// the composer's own `.photosPicker` / `.fileImporter` directly.
+/// Photos and Files ask the chat screen's `ChatMediaPresenter`, which raises
+/// the screen's own picker (`ChatMediaPickers`) one turn after the menu has
+/// closed (REQ-COMPOSER-ATTACH-PASTE-FIX-01).
 struct AttachMenuContent: View {
     /// One of the app's composer actions.
     struct AppAction: Identifiable {

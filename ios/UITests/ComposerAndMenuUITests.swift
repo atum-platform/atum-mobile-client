@@ -1134,7 +1134,7 @@ final class TurnStopUITests: WS3UITestCase {
 
     @MainActor
     private func ask(_ app: XCUIApplication) {
-        let composer = app.textFields[AccessibilityID.composerField]
+        let composer = app.textViews[AccessibilityID.composerField]
         guard eventually(15, { composer.exists && composer.isHittable }) else {
             return XCTFail("The composer field did not become hittable")
         }

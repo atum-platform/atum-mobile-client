@@ -1,6 +1,7 @@
 import AtumChat
 import Foundation
 import Observation
+import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -69,6 +70,23 @@ final class ChatMediaPresenter {
     /// the chat takes no dropped media then (REQ-2026-12-06-04 Slice 2).
     /// The composer writes it; the chat screen's drop target reads it.
     var voiceNoteLedgeShown = false
+    /// REQ-COMPOSER-ATTACH-PASTE-FIX-01: bumped once a picker staged items,
+    /// so the composer takes the keyboard back (`ChatMediaPickers`).
+    private(set) var composerFocusRequest: UInt64 = 0
+
+    /// REQ-COMPOSER-ATTACH-PASTE-FIX-01: the `+` menu's Photos and Files.
+    /// The flag is raised one main-actor turn after the menu item's action,
+    /// once the menu has finished closing, so its dismissal never races the
+    /// picker's presentation (on iOS 26 the picker was silently dropped).
+    func openPhotoPicker() {
+        Task { @MainActor [weak self] in self?.photoPickerPresented = true }
+    }
+
+    func openFileImporter() {
+        Task { @MainActor [weak self] in self?.fileImporterPresented = true }
+    }
+
+    func requestComposerFocus() { composerFocusRequest &+= 1 }
 
     var covers: Bool {
         viewer != nil || quickLookFile != nil || photoPickerPresented || fileImporterPresented
@@ -79,6 +97,80 @@ final class ChatMediaPresenter {
         quickLookFile = nil
         photoPickerPresented = false
         fileImporterPresented = false
+    }
+}
+
+/// REQ-COMPOSER-ATTACH-PASTE-FIX-01: the `+` menu's system photo picker and
+/// file importer, hosted by the chat screen itself. They used to sit on the
+/// composer, inside the screen's `.safeAreaBar(edge: .bottom)` and on one
+/// view node together, where iOS 26 silently dropped the presentation:
+/// Photos and Files did nothing on a phone. Here each has its own anchor on
+/// the screen, apart from each other and from the screen's sheets and
+/// covers. Every chat that draws a composer is a `ChatScreen` (people,
+/// assistant, group, company channel, app chat, thread), so all of them
+/// share this one host.
+struct ChatMediaPickers: ViewModifier {
+    @Bindable var presenter: ChatMediaPresenter
+    let mediaComposer: ChatMediaComposerState
+    @State private var photoSelection = [PhotosPickerItem]()
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                Self.anchor
+                    .photosPicker(
+                        isPresented: $presenter.photoPickerPresented,
+                        selection: $photoSelection,
+                        maxSelectionCount: max(1, MediaAttachmentPolicy.maximumItems - mediaComposer.items.count),
+                        selectionBehavior: .ordered,
+                        matching: .images,
+                        preferredItemEncoding: .compatible
+                    )
+            }
+            .background {
+                Self.anchor
+                    .fileImporter(
+                        isPresented: $presenter.fileImporterPresented,
+                        allowedContentTypes: [.item],
+                        allowsMultipleSelection: true,
+                        onCompletion: importFiles
+                    )
+            }
+            .onChange(of: photoSelection) { _, items in
+                guard !items.isEmpty else { return }
+                Task { await importPhotos(items) }
+            }
+    }
+
+    /// An invisible view that only presents.
+    private static var anchor: some View {
+        Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private func importPhotos(_ values: [PhotosPickerItem]) async {
+        mediaComposer.beginSelection()
+        let slots = max(0, MediaAttachmentPolicy.maximumItems - mediaComposer.items.count)
+        if values.count > slots { mediaComposer.showTooMany() }
+        for item in values.prefix(slots) {
+            let name = item.itemIdentifier ?? "photo"
+            guard let id = mediaComposer.reserve(.photo, name: name) else { break }
+            let data = (try? await item.loadTransferable(type: Data.self)) ?? Data()
+            await mediaComposer.finishPhoto(id: id, data: data, filename: name, type: item.supportedContentTypes.first)
+        }
+        photoSelection = []
+        presenter.requestComposerFocus()
+    }
+
+    private func importFiles(_ result: Result<[URL], any Error>) {
+        guard case let .success(urls) = result else { return }
+        mediaComposer.beginSelection()
+        let slots = max(0, MediaAttachmentPolicy.maximumItems - mediaComposer.items.count)
+        if urls.count > slots { mediaComposer.showTooMany() }
+        for url in urls.prefix(slots) {
+            guard let id = mediaComposer.reserve(.file, name: url.lastPathComponent) else { break }
+            Task { await mediaComposer.finishFile(id: id, url: url) }
+        }
+        presenter.requestComposerFocus()
     }
 }
 
@@ -264,119 +356,83 @@ struct ChatMediaDropOverlay: View {
     static let accessibilityID = "chat.drop.overlay"
 }
 
-/// Photos and files pasted into the composer field (Paste in the edit menu,
-/// or Command-V). The field stays SwiftUI's own vertical `TextField`, so its
-/// growth, focus, Dynamic Type, dictation and `composer.field` identity are
-/// unchanged; this non-interactive background finds the `UITextView` behind it
-/// (iOS 16 to 26) and adopts UIKit's own paste route on it:
+/// REQ-COMPOSER-ATTACH-PASTE-FIX-01: the composer field's own text view.
+/// Photos and files pasted into it (Paste in the edit menu, Command-V or a
+/// paste control) go to the tray; text keeps pasting into the draft.
 ///
-/// - `pasteConfiguration`: while the gate is open the text view also accepts
-///   images, file URLs and documents, so iOS itself offers Paste for them.
-///   The pasteboard is never read until the person pastes, so no paste
-///   permission banner appears. While closed, the original configuration.
-/// - `UITextPasteDelegate`: each pasted item goes to
-///   `ChatMediaComposerState.importItemProviders`. A claimed item inserts
-///   nothing; text, links and web clips (`.textOnly`) fall through to the
-///   view's previous delegate or the default insertion into the draft.
+/// The field used to be SwiftUI's vertical `TextField` with a probe that
+/// walked the superviews to find a `UITextView` and adopt its paste route.
+/// On iOS 26 that text view is not reliably a findable `UITextView` (the
+/// field reports itself as a text field), and even when found its
+/// `canPerformAction(paste:)` is UIKit's plain-text answer, so a pasteboard
+/// holding only a screenshot, a copied photo or a Files item offered no
+/// Paste at all. Owning the text view lets it answer for itself:
 ///
-/// If the text view cannot be found the field simply pastes text as before.
-struct ComposerMediaPasteBridge: UIViewRepresentable {
-    let accepts: Bool
-    /// REQ-BOT-API-PHOTOS-ONLY-01: the media paste types follow the room.
-    var scope: MediaAttachmentIntakeScope = .all
-    let claim: @MainActor ([NSItemProvider]) -> Bool
-
-    func makeUIView(context: Context) -> ComposerMediaPasteProbe { ComposerMediaPasteProbe() }
-
-    func updateUIView(_ view: ComposerMediaPasteProbe, context: Context) {
-        view.handler.claim = claim
-        view.handler.scope = scope
-        view.handler.accepts = accepts
-        view.attachIfNeeded()
-    }
-
-    static func dismantleUIView(_ view: ComposerMediaPasteProbe, coordinator: ()) { view.detach() }
-}
-
-final class ComposerMediaPasteProbe: UIView {
-    let handler = ComposerMediaPasteHandler()
-    private weak var textView: UITextView?
-
-    init() {
-        super.init(frame: .zero)
-        isUserInteractionEnabled = false
-        isAccessibilityElement = false
-        accessibilityElementsHidden = true
-        backgroundColor = .clear
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
+/// - `canPerformAction(paste:)` offers Paste when the pasteboard's type
+///   metadata carries a photo or a file (`MediaAttachmentIntakePolicy
+///   .pasteRoute`). Only type metadata is read, so opening the edit menu never
+///   raises the paste banner.
+/// - `paste(_:)` and `paste(itemProviders:)` hand such items to the tray
+///   (`ChatMediaComposerState.importItemProviders`, which also refuses files
+///   honestly in a photos-only chat) and leave text to UIKit.
+/// - The paste handler (`UITextPasteDelegate` + `pasteConfiguration`) still
+///   serves drops onto the field itself, which UIKit routes through it.
+final class ComposerTextView: UITextView {
+    let pasteHandler = ComposerMediaPasteHandler()
+    /// The composer wants the keyboard; honoured once the view is in a window.
+    var wantsFocus = false
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard window != nil else { return detach() }
-        // SwiftUI places the field's platform view in the same pass.
-        Task { @MainActor [weak self] in self?.attachIfNeeded() }
+        if window != nil, wantsFocus, !isFirstResponder { becomeFirstResponder() }
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        attachIfNeeded()
-    }
-
-    func attachIfNeeded() {
-        guard let window else { return }
-        if let textView, textView.window === window {
-            handler.apply(to: textView)
-            return
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(UIResponderStandardEditActions.paste(_:)), pasteRoute(for: .general) == .media {
+            return true
         }
-        if let textView { handler.uninstall(from: textView) }
-        guard let found = Self.textView(near: self, in: window) else { return }
-        textView = found
-        handler.apply(to: found)
+        return super.canPerformAction(action, withSender: sender)
     }
 
-    func detach() {
-        if let textView { handler.uninstall(from: textView) }
-        textView = nil
+    override func paste(_ sender: Any?) {
+        // A user paste: reading the providers here raises no banner.
+        if pasteRoute(for: .general) == .media, pasteHandler.claim(UIPasteboard.general.itemProviders) { return }
+        super.paste(sender)
     }
 
-    /// The editable text view under this probe: the nearest ancestor's
-    /// subtree is searched first, and the one overlapping the probe most wins.
-    static func textView(near probe: UIView, in window: UIWindow) -> UITextView? {
-        let target = probe.convert(probe.bounds, to: window)
-        guard target.width > 0, target.height > 0 else { return nil }
-        var ancestor = probe.superview
-        for _ in 0..<8 {
-            guard let current = ancestor else { return nil }
-            var best: (view: UITextView, area: CGFloat)?
-            visit(current, skipping: probe) { view in
-                guard let text = view as? UITextView, text.isEditable else { return }
-                let overlap = text.convert(text.bounds, to: window).intersection(target)
-                guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { return }
-                let area = overlap.width * overlap.height
-                if area > (best?.area ?? 0) { best = (text, area) }
-            }
-            if let best { return best.view }
-            ancestor = current.superview
-        }
-        return nil
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+        pasteRoute(for: itemProviders) == .media || super.canPaste(itemProviders)
     }
 
-    private static func visit(_ view: UIView, skipping: UIView, _ body: (UIView) -> Void) {
-        guard view !== skipping else { return }
-        body(view)
-        for child in view.subviews { visit(child, skipping: skipping, body) }
+    override func paste(itemProviders: [NSItemProvider]) {
+        if pasteRoute(for: itemProviders) == .media, pasteHandler.claim(itemProviders) { return }
+        super.paste(itemProviders: itemProviders)
+    }
+
+    private func pasteRoute(for pasteboard: UIPasteboard) -> MediaAttachmentIntakePolicy.PasteRoute {
+        guard pasteHandler.accepts, pasteboard.numberOfItems > 0 else { return .text }
+        // Type metadata only (`types(forItemSet:)`, `hasImages`): never the contents.
+        return MediaAttachmentIntakePolicy.pasteRoute(itemTypes: pasteboard.types(forItemSet: nil) ?? [],
+                                                      hasImages: pasteboard.hasImages,
+                                                      accepts: true, scope: pasteHandler.scope)
+    }
+
+    private func pasteRoute(for providers: [NSItemProvider]) -> MediaAttachmentIntakePolicy.PasteRoute {
+        MediaAttachmentIntakePolicy.pasteRoute(itemTypes: providers.map(\.registeredTypeIdentifiers),
+                                               accepts: pasteHandler.accepts, scope: pasteHandler.scope)
     }
 }
 
+/// The composer text view's paste delegate (`ComposerTextView`): while the
+/// gate is open its `pasteConfiguration` also admits photos and files, and
+/// each such item UIKit routes through it (a drop onto the field, a paste
+/// UIKit coordinates itself) goes to the tray; text keeps its default result.
 @MainActor
 final class ComposerMediaPasteHandler: NSObject, UITextPasteDelegate {
     var accepts = false
     var scope: MediaAttachmentIntakeScope = .all
     var claim: @MainActor ([NSItemProvider]) -> Bool = { _ in false }
-    /// The delegate the text view had before (SwiftUI's, if any): every
+    /// The delegate the text view had before (none on the composer's own): every
     /// method this handler does not implement is forwarded to it.
     nonisolated(unsafe) private weak var forwarded: AnyObject?
     private var original: UIPasteConfiguration?

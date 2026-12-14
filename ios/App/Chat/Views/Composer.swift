@@ -2,10 +2,8 @@ import AtumChat
 import AtumDesign
 import AtumNativeAPI
 import AtumVoiceNote
-import PhotosUI
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 // The composer (revamp plan B6, B11, B20, B21, B25, B26, §3.4). One glass
 // pill in the chat screen's `.safeAreaBar(edge: .bottom)`: the field, which
@@ -53,7 +51,9 @@ struct ChatComposer: View {
     /// voice-note control.
     var voiceNotes: ChatVoiceNotes? = nil
 
-    @FocusState private var focused: Bool
+    /// Whether the field holds the keyboard. Plain state, synced both ways
+    /// with the field's own `UITextView` (`ComposerTextEditor`).
+    @State private var focused = false
     @Environment(\.colorScheme) private var scheme
     /// W4-AH2: a look's accent fills the send circle (desktop `--look-accent`).
     @Environment(\.chatSendAccent) private var sendAccent
@@ -64,7 +64,6 @@ struct ChatComposer: View {
     @Environment(\.appBotPresentation) private var appBot
     @Environment(\.appBotPresenter) private var appBotPresenter
     @Environment(\.appBotChatChips) private var appBotChatChips
-    @State private var photoSelection = [PhotosPickerItem]()
     /// R17 VN2: the voice-note engine's phase (`VoiceNotePhaseReader`).
     @State private var voicePhase = VoiceNotePresentation.Phase.idle
     /// §3.4's 36 pt circle, grown with Dynamic Type (polish P3, audit issue 9)
@@ -153,26 +152,11 @@ struct ChatComposer: View {
         }
         .background { SendFailureHaptic(store: store, haptics: haptics) }
         .chatHaptics(haptics)
-        .photosPicker(
-            isPresented: Binding(get: { mediaPresenter?.photoPickerPresented ?? false },
-                                 set: { mediaPresenter?.photoPickerPresented = $0 }),
-            selection: $photoSelection,
-            maxSelectionCount: max(1, MediaAttachmentPolicy.maximumItems - store.mediaComposer.items.count),
-            selectionBehavior: .ordered,
-            matching: .images,
-            preferredItemEncoding: .compatible
-        )
-        .fileImporter(
-            isPresented: Binding(get: { mediaPresenter?.fileImporterPresented ?? false },
-                                 set: { mediaPresenter?.fileImporterPresented = $0 }),
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true,
-            onCompletion: importFiles
-        )
-        .onChange(of: photoSelection) { _, items in
-            guard !items.isEmpty else { return }
-            Task { await importPhotos(items) }
-        }
+        // REQ-COMPOSER-ATTACH-PASTE-FIX-01: the photo picker and the file
+        // importer are the chat screen's (`ChatMediaPickers`), never this
+        // view's: inside the screen's `.safeAreaBar` iOS 26 dropped them.
+        // Once they stage something the keyboard comes back here.
+        .onChange(of: mediaPresenter?.composerFocusRequest) { _, _ in focused = true }
         .task { store.mediaComposer.setUploadLimit(await mediaAccess.uploadLimit()) }
         .onChange(of: store.mediaComposer.refusal) { _, refusal in
             guard let refusal else { return }
@@ -574,8 +558,16 @@ struct ChatComposer: View {
                               reason: attachmentCapability.reason.map { ChatAttachmentCopy.reason(design, $0) },
                               offersFiles: ComposerRules.addMenuOffersFiles(kind: store.kind),
                               isFull: store.mediaComposer.isFull,
-                              openPhotos: { mediaPresenter?.photoPickerPresented = true },
-                              openFiles: { mediaPresenter?.fileImporterPresented = true })
+                              // The keyboard goes first, then the picker one turn
+                              // later (`ChatMediaPresenter.openPhotoPicker`).
+                              openPhotos: {
+                                  focused = false
+                                  mediaPresenter?.openPhotoPicker()
+                              },
+                              openFiles: {
+                                  focused = false
+                                  mediaPresenter?.openFileImporter()
+                              })
         } label: {
             Image(design.symbol("Plus"))
                 // title2 is the old 22 pt at the default size.
@@ -646,37 +638,6 @@ struct ChatComposer: View {
             return ChatCopy.text(design, refusal.copyKey, [.number(Int64(number))])
         }
         return ChatCopy.text(design, refusal.copyKey)
-    }
-
-    private func importPhotos(_ values: [PhotosPickerItem]) async {
-        store.mediaComposer.beginSelection()
-        let slots = max(0, MediaAttachmentPolicy.maximumItems - store.mediaComposer.items.count)
-        if values.count > slots { store.mediaComposer.showTooMany() }
-        for item in values.prefix(slots) {
-            let name = item.itemIdentifier ?? "photo"
-            guard let id = store.mediaComposer.reserve(.photo, name: name) else { break }
-            guard let data = try? await item.loadTransferable(type: Data.self) else {
-                await store.mediaComposer.finishPhoto(id: id, data: Data(), filename: name,
-                                                      type: item.supportedContentTypes.first)
-                continue
-            }
-            await store.mediaComposer.finishPhoto(id: id, data: data, filename: name,
-                                                  type: item.supportedContentTypes.first)
-        }
-        photoSelection = []
-        focused = true
-    }
-
-    private func importFiles(_ result: Result<[URL], any Error>) {
-        guard case let .success(urls) = result else { return }
-        store.mediaComposer.beginSelection()
-        let slots = max(0, MediaAttachmentPolicy.maximumItems - store.mediaComposer.items.count)
-        if urls.count > slots { store.mediaComposer.showTooMany() }
-        for url in urls.prefix(slots) {
-            guard let id = store.mediaComposer.reserve(.file, name: url.lastPathComponent) else { break }
-            Task { await store.mediaComposer.finishFile(id: id, url: url) }
-        }
-        focused = true
     }
 
     /// §3.4: a 36 pt ink circle at the default text size, never smaller.
@@ -1406,37 +1367,143 @@ struct AssistantTurnStopActions {
 /// field and nothing around it (the pill reads the store's `draftHasText`,
 /// `draftIsEmpty` and `mentionQuery`). Focus stays the composer's: reply,
 /// edit, a starter chip and the widget move it through `focused`.
+///
+/// REQ-COMPOSER-ATTACH-PASTE-FIX-01: the field is the composer's own
+/// `UITextView` (`ComposerTextEditor`), so Paste of a photo or a file (edit
+/// menu or Command-V) stages it in the tray and text keeps pasting into the
+/// draft. The prompt is drawn over the empty field.
 private struct ComposerField: View {
     let store: LiveConversationStore
     let prompt: String
-    let focused: FocusState<Bool>.Binding
+    @Binding var focused: Bool
     let acceptsPastedMedia: Bool
     /// REQ-BOT-API-PHOTOS-ONLY-01: what a paste may stage in this room.
     let pasteScope: MediaAttachmentIntakeScope
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
-        TextField(prompt, text: Binding(get: { store.draft }, set: { store.draft = $0 }), axis: .vertical)
-            .lineLimit(1...ComposerRules.maximumLines)
-            .font(.body)
-            .focused(focused)
-            .padding(.vertical, 7)
-            .accessibilityIdentifier(AccessibilityID.composerField)
-            // Slice 2: Paste (edit menu or Command-V) of a photo or file
-            // stages it in the tray; text keeps pasting into the draft.
-            .background {
-                ComposerMediaPasteBridge(accepts: acceptsPastedMedia, scope: pasteScope) { providers in
-                    store.mediaComposer.importItemProviders(providers, acceptsMedia: acceptsPastedMedia,
-                                                            scope: pasteScope)
+        ComposerTextEditor(store: store, prompt: prompt, focused: $focused,
+                           acceptsPastedMedia: acceptsPastedMedia, pasteScope: pasteScope)
+            .overlay(alignment: .topLeading) {
+                if store.draft.isEmpty {
+                    Text(verbatim: prompt)
+                        .font(.body)
+                        .foregroundStyle(Color(uiColor: .placeholderText))
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
-            // A vertical field keeps the height of the largest text size it
-            // has shown: after Dynamic Type goes back down, the pill stayed
-            // two lines tall (G-scroll check 6 screenshots, and the layout
-            // moved under the accessibility audit). A new field per size;
-            // the draft lives in the store, so nothing is lost.
-            .id(dynamicTypeSize)
+            .padding(.vertical, 7)
+    }
+}
+
+/// REQ-COMPOSER-ATTACH-PASTE-FIX-01: the composer's plain multi-line text
+/// view (`ComposerTextView`). It grows from one line to
+/// `ComposerRules.maximumLines` and then scrolls inside; Return inserts a
+/// newline. Its text is the store's draft both ways (a typed key, an `@`
+/// pick, the clear after a send), never overwritten while the keyboard is
+/// composing (Vietnamese Telex, dictation). `focused` follows the first
+/// responder both ways. Its font follows the environment's Dynamic Type
+/// size, and VoiceOver reads it as the prompt.
+private struct ComposerTextEditor: UIViewRepresentable {
+    let store: LiveConversationStore
+    let prompt: String
+    @Binding var focused: Bool
+    let acceptsPastedMedia: Bool
+    let pasteScope: MediaAttachmentIntakeScope
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> ComposerTextView {
+        let view = ComposerTextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.textColor = .label
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.isScrollEnabled = false
+        // The status bar tap scrolls the transcript, never the field.
+        view.scrollsToTop = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.accessibilityIdentifier = AccessibilityID.composerField
+        view.text = store.draft
+        return view
+    }
+
+    func updateUIView(_ view: ComposerTextView, context: Context) {
+        context.coordinator.parent = self
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize))
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        if view.font != font {
+            view.font = font
+            view.invalidateIntrinsicContentSize()
+        }
+        view.accessibilityLabel = prompt
+        let draft = store.draft
+        if view.text != draft, view.markedTextRange == nil {
+            let previous = view.text as NSString? ?? ""
+            let selection = view.selectedRange
+            view.text = draft
+            // An `@` pick or a clear leaves the cursor at the end; an edit
+            // elsewhere keeps it where it was.
+            let length = (draft as NSString).length
+            let location = selection.location >= previous.length ? length : min(selection.location, length)
+            view.selectedRange = NSRange(location: location, length: 0)
+            view.invalidateIntrinsicContentSize()
+        }
+        let accepts = acceptsPastedMedia
+        let scope = pasteScope
+        let mediaComposer = store.mediaComposer
+        view.pasteHandler.claim = { providers in
+            mediaComposer.importItemProviders(providers, acceptsMedia: accepts, scope: scope)
+        }
+        view.pasteHandler.scope = scope
+        view.pasteHandler.accepts = accepts
+        view.pasteHandler.apply(to: view)
+        // Focus moves after this update, never inside it (the delegate
+        // writes `focused` back).
+        view.wantsFocus = focused
+        if focused, !view.isFirstResponder, view.window != nil {
+            Task { @MainActor in
+                if view.wantsFocus, !view.isFirstResponder { view.becomeFirstResponder() }
+            }
+        } else if !focused, view.isFirstResponder {
+            Task { @MainActor in
+                if !view.wantsFocus, view.isFirstResponder { view.resignFirstResponder() }
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: ComposerTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let lineHeight = ceil((view.font ?? .preferredFont(forTextStyle: .body)).lineHeight)
+        let content = ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        let maximum = lineHeight * CGFloat(ComposerRules.maximumLines)
+        let scrolls = content > maximum
+        if view.isScrollEnabled != scrolls { view.isScrollEnabled = scrolls }
+        return CGSize(width: width, height: min(max(content, lineHeight), maximum))
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: ComposerTextEditor
+
+        init(_ parent: ComposerTextEditor) { self.parent = parent }
+
+        func textViewDidChange(_ textView: UITextView) {
+            let text = textView.text ?? ""
+            if parent.store.draft != text { parent.store.draft = text }
+            textView.invalidateIntrinsicContentSize()
+            if textView.isScrollEnabled { textView.scrollRangeToVisible(textView.selectedRange) }
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.focused { parent.focused = true }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.focused { parent.focused = false }
+        }
     }
 }
 

@@ -416,6 +416,36 @@ public enum MediaAttachmentIntakePolicy {
         }
     }
 
+    /// REQ-COMPOSER-ATTACH-PASTE-FIX-01: where a Paste in the composer field
+    /// goes (edit menu, Command-V or a paste control).
+    public enum PasteRoute: Equatable, Sendable {
+        /// The pasteboard carries a photo or a file: the field offers Paste
+        /// even when it holds no text, and the items go to the tray.
+        case media
+        /// Text, links and web clips paste into the draft as before.
+        case text
+    }
+
+    /// REQ-COMPOSER-ATTACH-PASTE-FIX-01: the route for a pasteboard described
+    /// only by its type metadata (one identifier list per item), so deciding
+    /// never reads the pasteboard's contents and never raises the paste
+    /// banner. Any photo or file takes the media route while the gate is
+    /// open, even one `scope` refuses: a photos-only chat then shows its
+    /// honest refusal instead of pasting nothing. `hasImages` covers a
+    /// pasteboard whose item types could not be listed.
+    public static func pasteRoute(itemTypes: [[String]], hasImages: Bool = false, accepts: Bool,
+                                  scope: MediaAttachmentIntakeScope) -> PasteRoute {
+        guard accepts, scope != .none else { return .text }
+        if itemTypes.isEmpty { return hasImages ? .media : .text }
+        let carriesMedia = itemTypes.contains { types in
+            switch classify(typeIdentifiers: types) {
+            case .photo, .file: true
+            case .textOnly, .unsupported: false
+            }
+        }
+        return carriesMedia ? .media : .text
+    }
+
     public static func classify(typeIdentifiers: [String]) -> Classification {
         let types = typeIdentifiers.compactMap { UTType($0) }
         if types.contains(where: { $0.conforms(to: .directory) || $0.conforms(to: .package) || $0.conforms(to: .volume) }) {
