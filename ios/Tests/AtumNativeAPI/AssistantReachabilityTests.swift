@@ -137,6 +137,37 @@ final class AssistantReachabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testTurningOffContactReachPreservesOtherAccessAndNeverClaimsOnlyMe() async throws {
+        let cases: [(AssistantAudienceMode, ContactsDiscoveryReachPendingCopy.Key)] = [
+            (.friends, .reachTurnOffConfirmBody),
+            (.anyoneRequests, .policyModeAnyoneRequestsHelp),
+            (.anyoneFrontDesk, .policyModeAnyoneOpenHelp)
+        ]
+        for (mode, subtitle) in cases {
+            let store = AssistantReachabilityStore()
+            store.bind(owner: "owner", assistantID: assistantA, api: makeClient())
+            ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(audienceMode: mode.rawValue)))
+            await store.refreshPolicy()
+            XCTAssertEqual(store.policy?.effectiveContactsReach, true)
+
+            ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(
+                audienceMode: mode.rawValue, contactsReach: false, revision: 4
+            )))
+            try await store.setContactsReach(enabled: false)
+            let request = try XCTUnwrap(ReachabilityURLProtocol.state.capturedRequests.last)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData) as? [String: Any])
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(body["contactsReach"] as? Bool, false)
+            XCTAssertEqual(body["audienceMode"] as? String, mode.rawValue)
+            guard case let .ready(model) = store.presentationReachSection else {
+                return XCTFail("Missing reach section for \(mode)")
+            }
+            XCTAssertFalse(model.isToggleOn)
+            XCTAssertEqual(model.toggleSubtitle.key, subtitle)
+        }
+    }
+
+    @MainActor
     func testAccessPolicyPutSendsExactMethodAndStrictAllowedKeys() async throws {
         let client = makeClient()
         ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(revision: 4)))
