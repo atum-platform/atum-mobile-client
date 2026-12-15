@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "error": {
+    "code": "rename_too_soon",
+    "retryAfterSeconds": 2592000
+  }
+}

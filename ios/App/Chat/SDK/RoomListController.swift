@@ -69,7 +69,7 @@ actor RoomListController<Value: Sendable> {
     typealias RoomReader = @Sendable (String) async -> Value?
 
     /// M-C4: how many rooms one batch reads at a time.
-    static var readConcurrency: Int { 6 }
+    static var readConcurrency: Int { 12 }
 
     private let readRoom: RoomReader
     private var roomIDs = [String]()

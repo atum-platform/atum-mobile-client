@@ -61,6 +61,7 @@ let package = Package(
                                 .copy("Fixtures/work-route-v1.7"),
                                 .copy("Fixtures/chat-memory-v1"),
                                 .copy("Fixtures/contacts-v1"),
+                                .copy("Fixtures/company-bot-profile-v1"),
                                 .copy("Fixtures/voice-transcript-v1")]),
         .testTarget(name: "AtumChatTests", dependencies: ["AtumChat"], path: "Tests/AtumChat",
                     resources: [.copy("Fixtures")]),
