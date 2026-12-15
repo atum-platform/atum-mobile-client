@@ -149,6 +149,9 @@ struct AssistantReachabilityEntrySection: View {
     private var subtitle: String {
         guard let policy = store.policy else { return AssistantReachText.text(design, .reachReadErrorBanner) }
         let mode = AssistantReachabilityPresentation.AudienceMode(policy.audienceMode)
+        if mode == .friends, policy.contactsReachSupported, !policy.contactsReach {
+            return AssistantReachText.text(design, .reachTurnOffConfirmBody)
+        }
         return AssistantReachText.text(design, AssistantReachabilityPresentation.policyModeOption(mode).label)
     }
 }
@@ -164,7 +167,6 @@ struct AssistantReachabilitySheet: View {
     @ObservedObject private var store: AssistantReachabilityStore
     @State private var feedback: AssistantReachFeedback?
     @State private var confirmingEnable = false
-    @State private var confirmingDisable = false
     @State private var capText = ""
     @State private var budgetText = ""
     @State private var modeDraft: AssistantAudienceMode = .onlyMe
@@ -242,12 +244,6 @@ struct AssistantReachabilitySheet: View {
                 feedback = result
             }
         }
-        .alert(text(.reachTurnOffConfirmTitle), isPresented: $confirmingDisable) {
-            Button(text(.reachTurnOffConfirmAction), role: .destructive) { setReach(false) }
-            Button(PersonalContactsCopy.text(.cancelAction, design: design), role: .cancel) {}
-        } message: {
-            Text(verbatim: text(.reachTurnOffConfirmBody))
-        }
         .alert(unblockTitle, isPresented: isUnblocking) {
             Button(text(.unblockConfirmAction)) { if let entry = unblocking { unblock(entry) } }
             Button(PersonalContactsCopy.text(.cancelAction, design: design), role: .cancel) {}
@@ -324,7 +320,7 @@ struct AssistantReachabilitySheet: View {
             Toggle(isOn: Binding(get: { model.isToggleOn }, set: { wantsOn in
                 guard wantsOn != model.isToggleOn, !store.isSavingPolicy else { return }
                 feedback = nil
-                if wantsOn { confirmingEnable = true } else { confirmingDisable = true }
+                if wantsOn { confirmingEnable = true } else { disableReach() }
             })) {
                 VStack(alignment: .leading, spacing: kit.space(.s1)) {
                     Text(verbatim: text(model.toggleTitle))
@@ -371,7 +367,11 @@ struct AssistantReachabilitySheet: View {
         } footer: {
             VStack(alignment: .leading, spacing: kit.space(.s1)) {
                 Text(verbatim: text(model.defaultsNote))
-                if model.isToggleOn { Text(verbatim: text(model.nonRecyclingNote)) }
+                if model.isToggleOn {
+                    Text(verbatim: text(model.blocklistSummary))
+                        .accessibilityIdentifier("assistant.reach.blocklist-summary")
+                    Text(verbatim: text(model.nonRecyclingNote))
+                }
             }
         }
         .listRowBackground(atum.color(.cell, scheme: scheme))
@@ -430,10 +430,12 @@ struct AssistantReachabilitySheet: View {
             .pickerStyle(.inline)
             .labelsHidden()
             .accessibilityIdentifier("assistant.policy.mode")
-            Text(verbatim: text(option.help))
-                .font(.footnote)
-                .foregroundStyle(atum.color(.soft, scheme: scheme))
-                .fixedSize(horizontal: false, vertical: true)
+            if mode != .friends || store.policy?.contactsReach == true {
+                Text(verbatim: text(option.help))
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if Presentation.showsAnyoneDisclosure(for: mode) {
                 Label {
                     Text(verbatim: text(.policyAnyoneDisclosure))
@@ -767,11 +769,11 @@ struct AssistantReachabilitySheet: View {
 
     // MARK: Actions
 
-    private func setReach(_ enabled: Bool) {
+    private func disableReach() {
         Task { @MainActor in
             guard context.isBound else { return }
             do {
-                _ = try await store.setContactsReach(enabled: enabled)
+                _ = try await store.setContactsReach(enabled: false)
             } catch let failure as AssistantReachabilityFailure {
                 report(failure, map: Presentation.ownerReachError)
             } catch {}

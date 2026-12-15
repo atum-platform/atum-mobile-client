@@ -3,30 +3,32 @@ import Foundation
 import XCTest
 @testable import AtumChat
 
-/// Wave `W4` (`REQ-CONTACTS-AUTO-SIGNUP-01` & `REQ-AGENT-DEFAULT-REACHABILITY-01`):
-/// Verifies all 196 keys × 5 locales (980 strings) of the locked copy table
-/// (`copy-contacts-discovery-reach-v1-20261213.md`) and the pure
+/// Wave `W4` (`REQ-CONTACTS-AUTO-SIGNUP-01`, `REQ-AGENT-DEFAULT-REACHABILITY-01`, &
+/// `REQ-BOT-COMMS-SETTINGS-AND-CONTACTS-DEFAULT-01`):
+/// Verifies all 197 keys × 5 locales (985 strings) of the locked copy table
+/// (`copy-contacts-discovery-reach-v1-20261213.md` updated by
+/// `locked-copy-contacts-default-and-s2-notices-20261215.md` Part 1A/1B) and the pure
 /// `AssistantReachabilityPresentation` helpers.
 final class ContactsDiscoveryReachCopyTests: XCTestCase {
     typealias Copy = ContactsDiscoveryReachPendingCopy
     typealias P = AssistantReachabilityPresentation
 
-    /// Canonical SHA-256 over all 196 × 5 = 980 `(key\tlocale\tvalue\n)` records
-    /// directly derived from `copy-contacts-discovery-reach-v1-20261213.md`.
+    /// Canonical SHA-256 over all 197 × 5 = 985 `(key\tlocale\tvalue\n)` records
+    /// derived from the 2026-12-15 locked Contacts-only Default-ON table.
     private static let expectedCanonicalSHA256 =
-        "9a30c21fae22095607f9385aba820d88db4c65bdf516ca2743546847af0ae852"
+        "e0e1df18ececaf4e5447ba8d49ab8132b123561cfd4dcc704738cea30aefc1f1"
 
-    // MARK: - 1. Locked 5-Locale Copy Table Integrity (196 × 5 = 980)
+    // MARK: - 1. Locked 5-Locale Copy Table Integrity (197 × 5 = 985)
 
-    func testAll196KeysHaveAllFiveLocalesAsNonEmptyNFCStrings() {
+    func testAll197KeysHaveAllFiveLocalesAsNonEmptyNFCStrings() {
         XCTAssertEqual(Copy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
-        XCTAssertEqual(Copy.Key.allCases.count, 196)
+        XCTAssertEqual(Copy.Key.allCases.count, 197)
         XCTAssertEqual(Set(Copy.tables.keys), Set(Copy.locales))
 
         var totalStrings = 0
         for locale in Copy.locales {
             let table = Copy.tables[locale] ?? [:]
-            XCTAssertEqual(table.count, 196, "Locale \(locale) must carry all 196 keys")
+            XCTAssertEqual(table.count, 197, "Locale \(locale) must carry all 197 keys")
             for key in Copy.Key.allCases {
                 let value = table[key] ?? ""
                 XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(locale) \(key)")
@@ -39,7 +41,7 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
                 totalStrings += 1
             }
         }
-        XCTAssertEqual(totalStrings, 980)
+        XCTAssertEqual(totalStrings, 985)
     }
 
     func testCanonicalDigestMatchesLockedMarkdownSpecVerbatim() {
@@ -63,11 +65,13 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
                        "src.matrix.contacts-discovery-reach-copy.copies.inviteAcceptTitle")
         XCTAssertEqual(Copy.Key.reachToggleSubtitleOn.exportKey,
                        "src.matrix.contacts-discovery-reach-copy.copies.reachToggleSubtitleOn")
+        XCTAssertEqual(Copy.Key.reachBlocklistSummary.exportKey,
+                       "src.matrix.contacts-discovery-reach-copy.copies.reachBlocklistSummary")
         XCTAssertEqual(Copy.Key.visitorTemporarilyUnavailableNotice.exportKey,
                        "src.matrix.contacts-discovery-reach-copy.copies.visitorTemporarilyUnavailableNotice")
 
         let allExportKeys = Copy.Key.allCases.map(\.exportKey)
-        XCTAssertEqual(Set(allExportKeys).count, 196)
+        XCTAssertEqual(Set(allExportKeys).count, 197)
         for key in Copy.Key.allCases {
             XCTAssertTrue(key.exportKey.hasPrefix(Copy.Key.namespace), "\(key)")
         }
@@ -75,7 +79,7 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
 
     // MARK: - 2. Positional Placeholders (41 Parameterized Keys) & Zero Raw ICU Braces
 
-    func testPositionalPlaceholderParityAndZeroRawICUBracesAcrossAll980Strings() {
+    func testPositionalPlaceholderParityAndZeroRawICUBracesAcrossAll985Strings() {
         let parameterized = Copy.Key.allCases.filter { !$0.argumentKinds.isEmpty }
         XCTAssertEqual(parameterized.count, 41, "Locked spec has exactly 41 parameterized keys")
 
@@ -248,9 +252,86 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
         }
         XCTAssertTrue(model.isToggleOn)
         XCTAssertNil(model.staleBanner)
-        XCTAssertTrue(model.toggleSubtitle.resolve(locale: "en").contains("US$0.50"))
+        XCTAssertEqual(model.defaultsNote, .reachDefaultsNote)
+        XCTAssertEqual(model.blocklistSummary, .reachBlocklistSummary)
+        XCTAssertEqual(
+            model.toggleSubtitle.resolve(locale: "en"),
+            "Saved contacts can message your assistant by default, capped at US$0.50 per contact and US$10 total per month."
+        )
+        XCTAssertEqual(
+            Copy.text(model.blocklistSummary, locale: "en"),
+            "Block any contact anytime from their profile, or turn this off with one tap."
+        )
         XCTAssertTrue(model.usageSummary.resolve(locale: "en").contains("US$2.50"))
         XCTAssertTrue(model.spendDetail.resolve(locale: "en").contains("US$0.75"))
+
+        // Effective reach explicitly off on server
+        let offPolicy = P.PolicySnapshot(
+            audienceMode: .onlyMe,
+            publicDiscoverable: false,
+            fundingReady: true,
+            contactsReachSupported: true,
+            contactsReach: false,
+            contactMonthlyMicroUsd: 500_000,
+            contactsMonthlyBudgetMicroUsd: 10_000_000,
+            contactsAllocatedMicroUsd: 0,
+            contactsSpendMicroUsd: 0,
+            strangerMonthlyMicroUsd: 0,
+            strangerDailyTurns: 5,
+            strangerMaxMonthlyVisitors: 50
+        )
+        guard case let .ready(offModel) = P.reachSection(status: .loaded, policy: offPolicy, isStale: false) else {
+            return XCTFail("Expected ready model for off policy")
+        }
+        XCTAssertFalse(offModel.isToggleOn)
+        XCTAssertEqual(offModel.toggleSubtitle.resolve(locale: "en"), "Off — only you can message your assistant.")
+        XCTAssertEqual(offModel.blocklistSummary, .reachBlocklistSummary)
+    }
+
+    func testContactsDefaultOnLockedEnAndViCopyParity() {
+        let expectedEn: [Copy.Key: String] = [
+            .reachToggleSubtitleOn: "Saved contacts can message your assistant by default, capped at %1$@ per contact and %2$@ total per month.",
+            .reachToggleSubtitleOff: "Off — only you can message your assistant.",
+            .reachDefaultsNote: "On for saved contacts by default — capped at US$0.50 per contact and US$10 total per month.",
+            .reachBlocklistSummary: "Block any contact anytime from their profile, or turn this off with one tap.",
+            .reachOnboardingTitle: "Saved contacts can message your assistant",
+            .reachOnboardingBody: "People you save in Personal Contacts can chat with your assistant by default, capped at %1$@ per contact and %2$@ total per month from your prepaid Protons. Turn it off or block anyone anytime.",
+            .reachTurnOffConfirmBody: "Saved contacts won’t be able to message your assistant anymore. Friends you added individually aren’t affected.",
+            .policyModeOnlyMeHelp: "Off — only you can message this assistant.",
+            .policyModeSavedContactsLabel: "Saved contacts (Default)",
+            .policyModeSavedContactsHelp: "Saved contacts and friends you’ve allowed can message this assistant within your monthly limits.",
+        ]
+        let expectedVi: [Copy.Key: String] = [
+            .reachToggleSubtitleOn: "Liên hệ đã lưu có thể nhắn tin cho trợ lý theo mặc định, giới hạn %1$@ mỗi liên hệ và tổng %2$@ mỗi tháng.",
+            .reachToggleSubtitleOff: "Đang tắt — chỉ mình bạn có thể nhắn tin cho trợ lý.",
+            .reachDefaultsNote: "Bật mặc định cho liên hệ đã lưu — giới hạn US$0.50 mỗi liên hệ và tổng US$10 mỗi tháng.",
+            .reachBlocklistSummary: "Chặn bất kỳ liên hệ nào từ trang cá nhân của họ, hoặc tắt ngay chỉ với một chạm.",
+            .reachOnboardingTitle: "Liên hệ đã lưu có thể nhắn tin cho trợ lý",
+            .reachOnboardingBody: "Những người bạn lưu trong Danh bạ cá nhân có thể trò chuyện với trợ lý theo mặc định, giới hạn %1$@ mỗi liên hệ và tổng %2$@ mỗi tháng từ Proton trả trước của bạn. Bạn có thể tắt hoặc chặn bất cứ lúc nào.",
+            .reachTurnOffConfirmBody: "Liên hệ đã lưu sẽ không thể nhắn tin cho trợ lý nữa. Bạn bè bạn thêm riêng lẻ không bị ảnh hưởng.",
+            .policyModeOnlyMeHelp: "Đang tắt — chỉ mình bạn có thể nhắn tin cho trợ lý này.",
+            .policyModeSavedContactsLabel: "Liên hệ đã lưu (Mặc định)",
+            .policyModeSavedContactsHelp: "Liên hệ đã lưu và bạn bè bạn cho phép có thể nhắn tin cho trợ lý này trong hạn mức hằng tháng của bạn.",
+        ]
+
+        for (key, value) in expectedEn {
+            let actual = Copy.template(key, locale: "en")
+            XCTAssertEqual(actual, value, "en \(key)")
+            XCTAssertEqual(Array(actual.unicodeScalars), Array(actual.precomposedStringWithCanonicalMapping.unicodeScalars))
+        }
+        for (key, value) in expectedVi {
+            let actual = Copy.template(key, locale: "vi")
+            XCTAssertEqual(actual, value, "vi \(key)")
+            XCTAssertEqual(Array(actual.unicodeScalars), Array(actual.precomposedStringWithCanonicalMapping.unicodeScalars))
+        }
+
+        // Verify all 5 locales render reachBlocklistSummary cleanly and policy mode labels reflect default-ON.
+        for locale in Copy.locales {
+            XCTAssertFalse(Copy.text(.reachBlocklistSummary, locale: locale).isEmpty, "\(locale) reachBlocklistSummary")
+            XCTAssertEqual(P.policyModeOption(.friends).label, .policyModeSavedContactsLabel)
+            XCTAssertEqual(P.policyModeOption(.friends).help, .policyModeSavedContactsHelp)
+            XCTAssertEqual(P.policyModeOption(.onlyMe).help, .policyModeOnlyMeHelp)
+        }
     }
 
     func testVisitorRefusalsPreventEnumerationLeaksAcrossAllCauses() {

@@ -491,7 +491,7 @@ final class CaptureHermesDeliveryTests: XCTestCase {
             },
             admitsAIConsent: { _ in true },
             checkTranscriptionConsent: { _ in .allowed(.openai) },
-            verifyAssistantRoom: { _ in true },
+            verifyAssistantRoom: { $0.roomID == self.primary.roomID ? false : true },
             upload: { _, target in
                 let token = target.name.lowercased().replacingOccurrences(of: " ", with: "_")
                 return "mxc://test/\(token)Media"
@@ -514,7 +514,7 @@ final class CaptureHermesDeliveryTests: XCTestCase {
         let primarySent = try XCTUnwrap(byID[primaryID])
         XCTAssertEqual(primarySent.0, primary)
         XCTAssertEqual(primarySent.1, .openai)
-        XCTAssertTrue(primarySent.2)
+        XCTAssertEqual(primarySent.2, false)
         let secondarySent = try XCTUnwrap(byID[secondaryID])
         XCTAssertEqual(secondarySent.0, secondary)
         XCTAssertEqual(secondarySent.1, .openai)
@@ -1104,10 +1104,12 @@ final class CaptureHeldRecoveryTests: XCTestCase {
         var current = true
         var reconcile: [String: CaptureReconcile.Result] = [:]
         var reconcileFails = false
+        var roomEncrypted = true
         var onVerify: @MainActor () -> Void = {}
         var reconciledRooms: [String] = []
         var uploads = 0
         var sends: [(UUID, CaptureDestination)] = []
+        var sentEncrypted: [Bool] = []
 
         init(destinations: [CaptureDestination]) { self.destinations = destinations }
 
@@ -1130,16 +1132,17 @@ final class CaptureHeldRecoveryTests: XCTestCase {
             verifyAssistantRoom: { _ in
                 h.onVerify()
                 if h.verifyFails { throw VoiceNoteMatrixError.unavailable }
-                return true
+                return h.roomEncrypted
             },
             upload: { _, _ in
                 h.uploads += 1
                 return "mxc://test/recovered"
             },
             latestEvent: { _ in "$anchor" },
-            sendVoiceNote: { _, _, _, _, target, _, marker, willSubmit in
+            sendVoiceNote: { _, _, _, _, target, verifiedEncrypted, marker, willSubmit in
                 try willSubmit()
                 h.sends.append((UUID(uuidString: marker.id)!, target))
+                h.sentEncrypted.append(verifiedEncrypted)
                 return "$recovered-\(h.sends.count)"
             },
             reconcile: { room, _, _ in
@@ -1286,6 +1289,65 @@ final class CaptureHeldRecoveryTests: XCTestCase {
         do { let value = try await check(delivery, other, h); XCTAssertEqual(value, .blocked(.checking), "a hydrating roster is not proof") }
         XCTAssertEqual(h.sends.count, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: otherFiles.ogg.path), "audio stays on failure")
+    }
+
+    func testUnencryptedS2AssistantRoomRecoversHeldRecordingAndDeliversWithVerifiedEncryptedFalse() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        _ = try seedLegacyHold(id, in: queue, root: root, target: (primary.assistantUserID, primary.roomID),
+                               journal: Journal(roomID: primary.roomID))
+        let h = Harness(destinations: [primary])
+        h.roomEncrypted = false
+        let delivery = makeDelivery(queue, root: root, h)
+
+        h.verifyFails = true
+        var waits: [CaptureDelivery.HeldRecoveryWait] = []
+        let failed = try await delivery.checkHeldRecovery(id: id, roster: { h.roster }, syncObservedAt: { nil },
+                                                         refresh: { waits.append($0) })
+        XCTAssertEqual(failed, .blocked(.checking))
+        XCTAssertEqual(waits, [.roomCheckFailed])
+        XCTAssertEqual(h.uploads, 0)
+        XCTAssertTrue(h.sends.isEmpty)
+        h.verifyFails = false
+        let checked = try await check(delivery, id, h)
+        guard case let .confirm(proposal) = checked else {
+            return XCTFail("unencrypted S2 assistant room must be recoverable, got \(checked)")
+        }
+        XCTAssertEqual(proposal.destination, primary)
+        XCTAssertFalse(proposal.roomChanged)
+
+        do { let value = try await confirm(delivery, proposal, h); XCTAssertEqual(value, .queued) }
+        try await delivery.deliverToAssistant(syncObservedAt: start + 600)
+        XCTAssertEqual(h.sends.map { $0.0 }, [id])
+        XCTAssertEqual(h.sends.map { $0.1 }, [primary])
+        XCTAssertEqual(h.sentEncrypted, [false])
+        XCTAssertEqual(try queue.items(owner: owner).first?.state, .intakeAccepted)
+    }
+
+    func testHeldE2EERecordingCannotDowngradeAtConfirmationOrDelivery() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let id = UUID()
+        try seedLegacyHold(id, in: queue, root: root, target: (primary.assistantUserID, primary.roomID))
+        let h = Harness(destinations: [primary])
+        let delivery = makeDelivery(queue, root: root, h)
+        guard case let .confirm(proposal) = try await check(delivery, id, h) else { return XCTFail() }
+
+        h.roomEncrypted = false
+        let blocked = try await confirm(delivery, proposal, h)
+        XCTAssertEqual(blocked, .blocked(.checking))
+        XCTAssertEqual(queue.item(id: id, owner: owner)?.lastError, "roomChanged")
+
+        h.roomEncrypted = true
+        let released = try await confirm(delivery, proposal, h)
+        XCTAssertEqual(released, .queued)
+        h.roomEncrypted = false
+        try await makeDelivery(queue, root: root, h).deliverToAssistant(syncObservedAt: start + 600)
+        XCTAssertEqual(h.uploads, 0)
+        XCTAssertTrue(h.sends.isEmpty)
     }
 
     func testTargetlessJournalRoomThatNoLongerResolvesIsAmbiguousNotRetargeted() async throws {
@@ -2505,7 +2567,7 @@ extension CaptureHermesDeliveryTests {
     }
 
     func testKeyBearingMessageRequiresFreshRoomConsentAndTargetAfterUpload() async throws {
-        enum Change: CaseIterable { case cleartext, revoked, lostAccess, changedTarget }
+        enum Change: CaseIterable { case invalidRoom, revoked, lostAccess, changedTarget }
         for change in Change.allCases {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -2522,8 +2584,10 @@ extension CaptureHermesDeliveryTests {
                     uploaded && change == .revoked ? .required(.openai) : .allowed(.openai)
                 },
                 verifyAssistantRoom: { _ in
-                    if uploaded && change == .lostAccess { throw VoiceNoteMatrixError.unavailable }
-                    return change != .cleartext
+                    if change == .invalidRoom || (uploaded && change == .lostAccess) {
+                        throw VoiceNoteMatrixError.unavailable
+                    }
+                    return true
                 },
                 upload: { bytes, _ in
                     XCTAssertNotEqual(bytes, CaptureContractFixture.oggHeader)
@@ -2541,12 +2605,94 @@ extension CaptureHermesDeliveryTests {
                                            isCurrent: { true }, now: { self.start })
             try await delivery.deliverToAssistant(syncObservedAt: start)
             let item = try XCTUnwrap(queue.item(id: id, owner: owner))
-            XCTAssertEqual(uploaded, change != .cleartext)
+            XCTAssertEqual(uploaded, change != .invalidRoom)
             XCTAssertNil(item.eventID)
             XCTAssertEqual(item.state, .queued)
             XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path))
             if change == .revoked { XCTAssertEqual(item.lastError, "transcriptionConsentRequired") }
-            if change == .changedTarget || change == .cleartext { XCTAssertEqual(item.lastError, "roomChanged") }
+            if change == .changedTarget { XCTAssertEqual(item.lastError, "roomChanged") }
+            if change == .invalidRoom || change == .lostAccess { XCTAssertEqual(item.lastError, "deliveryFailed") }
+        }
+    }
+
+    func testUnencryptedS2AssistantRoomDeliversAcrossColdAndWarmPreflightCache() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        var sentFlags: [(UUID, Bool)] = []
+        var roomChecks = 0
+        let ops = CaptureDelivery.AssistantDeliveryOperations(
+            resolveTarget: { _ in .resolved(self.primary) },
+            admitsAIConsent: { _ in true },
+            consentRevision: { 1 },
+            checkTranscriptionConsent: { _ in .allowed(.openai) },
+            verifyAssistantRoom: { _ in roomChecks += 1; return false },
+            upload: { _, _ in "mxc://test/s2-unencrypted-\(sentFlags.count + 1)" },
+            latestEvent: { _ in "$anchor" },
+            sendVoiceNote: { _, _, _, _, _, verifiedEncrypted, marker, willSubmit in
+                try willSubmit()
+                sentFlags.append((UUID(uuidString: marker.id)!, verifiedEncrypted))
+                return "$ev-\(sentFlags.count)"
+            },
+            reconcile: { _, _, _ in .absent }
+        )
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                       isCurrent: { true }, now: { self.start })
+        let firstID = UUID()
+        let secondID = UUID()
+        _ = try enqueue(firstID, in: queue, target: primary)
+        try await delivery.deliverToAssistant(syncObservedAt: start)
+        _ = try enqueue(secondID, in: queue, target: primary)
+        try await delivery.deliverToAssistant(syncObservedAt: start + 5)
+
+        XCTAssertEqual(sentFlags.map(\.0), [firstID, secondID])
+        XCTAssertEqual(sentFlags.map(\.1), [false, false])
+        XCTAssertEqual(roomChecks, 3, "Only the second upload may reuse the preflight")
+        XCTAssertEqual(queue.item(id: firstID, owner: owner)?.state, .intakeAccepted)
+        XCTAssertEqual(queue.item(id: secondID, owner: owner)?.state, .intakeAccepted)
+    }
+
+    func testEncryptedPreflightCannotDowngradeAfterUploadOrOnRestart() async throws {
+        for warm in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let queue = CaptureQueue(root: root)
+            let id = UUID()
+            var uploaded = false
+            var sends: [Bool] = []
+            let ops = CaptureDelivery.AssistantDeliveryOperations(
+                resolveTarget: { _ in .resolved(self.primary) },
+                admitsAIConsent: { _ in true },
+                checkTranscriptionConsent: { _ in .allowed(.openai) },
+                verifyAssistantRoom: { _ in !uploaded },
+                uploadWithProgress: { _, _, recordingID, _, _ in
+                    uploaded = recordingID == id
+                    return "mxc://test/opaque"
+                },
+                latestEvent: { _ in "$anchor" },
+                sendVoiceNote: { _, _, _, _, _, encrypted, _, submit in
+                    try submit()
+                    sends.append(encrypted)
+                    return "$ack"
+                },
+                reconcile: { _, _, _ in .absent })
+            func makeDelivery() -> CaptureDelivery {
+                CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: ops,
+                                isCurrent: { true }, now: { self.start })
+            }
+            let delivery = makeDelivery()
+            if warm {
+                _ = try enqueue(UUID(), in: queue, target: primary)
+                try await delivery.deliverToAssistant(syncObservedAt: start)
+                XCTAssertEqual(sends, [true])
+            }
+            let files = try enqueue(id, in: queue, target: primary)
+            try await delivery.deliverToAssistant(syncObservedAt: start)
+            XCTAssertTrue(uploaded)
+            try await makeDelivery().deliverToAssistant(syncObservedAt: start, ignoreBackoff: true)
+            XCTAssertEqual(sends, warm ? [true] : [])
+            XCTAssertEqual(queue.item(id: id, owner: owner)?.state, .queued)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: files.ogg.path))
         }
     }
 
