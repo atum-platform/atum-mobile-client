@@ -253,9 +253,17 @@ public enum AssistantReachabilityPresentation {
         let allocatedText = formatMicroUSD(policy.contactsAllocatedMicroUsd)
         let spendText = formatMicroUSD(policy.contactsSpendMicroUsd)
         let isOn = policy.effectiveContactsReach
-        let subtitle: CopyLine = isOn
-            ? CopyLine(.reachToggleSubtitleOn, arguments: [.text(capText), .text(budgetText)])
-            : CopyLine(.reachToggleSubtitleOff)
+        // Disabling contact reach preserves separate friend and link access.
+        let subtitle: CopyLine
+        if isOn {
+            subtitle = CopyLine(.reachToggleSubtitleOn, arguments: [.text(capText), .text(budgetText)])
+        } else {
+            switch policy.audienceMode {
+            case .onlyMe: subtitle = CopyLine(.reachToggleSubtitleOff)
+            case .friends: subtitle = CopyLine(.reachTurnOffConfirmBody)
+            case .anyoneRequests, .anyoneFrontDesk: subtitle = CopyLine(policyModeOption(policy.audienceMode).help)
+            }
+        }
         return .ready(ReachSectionModel(
             isToggleOn: isOn,
             sectionTitle: .reachSectionTitle,
