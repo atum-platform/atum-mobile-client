@@ -972,7 +972,7 @@ final class CaptureDelivery {
     }
 
     private func verifyDestination(_ target: CaptureDestination, using ops: AssistantDeliveryOperations,
-                                   revision: UInt64) async throws -> VoiceNoteProvider {
+                                   revision: UInt64) async throws -> (provider: VoiceNoteProvider, verifiedEncrypted: Bool) {
         async let decision = ops.checkTranscriptionConsent(target)
         async let room = ops.verifyAssistantRoom(target)
         let provider: VoiceNoteProvider
@@ -984,12 +984,13 @@ final class CaptureDelivery {
         case .required: throw Failure.transcriptionConsentRequired
         case .unavailable: throw Failure.transcriptionUnavailable
         }
-        // The encrypted file key lives inside m.audio. A cleartext room would
-        // expose that key to the homeserver even with a v2 attachment.
-        guard try await room else { throw Failure.roomChanged }
+        // `verifyAssistantRoom` throws when the room is invalid or no longer admits
+        // assistant turns; its Boolean result indicates E2EE (`true`) vs a valid
+        // unencrypted S2 cloud assistant room (`false`).
+        let verifiedEncrypted = try await room
         try requireCurrent()
         guard ops.consentRevision() == revision else { throw Failure.admission }
-        return provider
+        return (provider, verifiedEncrypted)
     }
 
     private func deliver(_ item: CaptureQueue.Item, using assistantOps: AssistantDeliveryOperations,
@@ -1116,7 +1117,7 @@ final class CaptureDelivery {
                     return
                 }
             }
-            let provider = try await verifyDestination(target, using: assistantOps, revision: consentRev)
+            let (provider, verifiedEncrypted) = try await verifyDestination(target, using: assistantOps, revision: consentRev)
             switch try await assistantOps.resolveTarget(item) {
             case .pendingHydration: throw Failure.admission
             case .unavailable: throw Failure.roomChanged
@@ -1129,7 +1130,7 @@ final class CaptureDelivery {
             preflightCache.store(owner: owner, target: target, consentRevision: consentRev, now: now())
             let transactionID = CaptureEventSend.transactionID(for: item.id)
             let eventID = try await assistantOps.sendVoiceNote(
-                note, prepared.descriptor, provider, url, target, true,
+                note, prepared.descriptor, provider, url, target, verifiedEncrypted,
                 CaptureEventContent(item: item)
             ) {
                 try self.requireCurrent()
@@ -1471,12 +1472,10 @@ final class CaptureDelivery {
         }
 
         // Fresh proofs for the destination the owner will see: joined room and both consents.
+        // `verifyAssistantRoom` returns `false` for valid unencrypted S2 cloud assistant rooms
+        // and throws when the room itself is unavailable or invalid.
         let consentRevision = assistantOps.consentRevision()
-        do {
-            guard try await assistantOps.verifyAssistantRoom(destination) else {
-                return result(.blocked(.assistantUnavailable))
-            }
-        }
+        do { _ = try await assistantOps.verifyAssistantRoom(destination) }
         catch { try requireCurrent(); return checking(.roomCheckFailed) }
         try requireCurrent()
         guard await assistantOps.admitsAIConsent(destination.roomID) else {
