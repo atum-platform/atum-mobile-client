@@ -1,19 +1,25 @@
 /// Selects Featured previews from catalog-ordered, search-matched rows.
 public enum StoreFeaturedSelection {
-    // The Apps catalog has no Discover rank. Keep the owner's one editorial
-    // pick here until both clients can read a shared rank from the platform.
-    private static let pinnedSlugs = ["moon"]
+    // Plug-and-Play A5 `I-a6`: no app is named here. The rank is
+    // 0: already in the person's chats, 1: an available app the platform
+    // marks `roster_default`, 2: any other available app. Ties keep catalog
+    // order, which the platform sorts by `roster_order` then `app_id`.
     private static let previewCount = 3
 
-    public static func apps<App>(
-        _ apps: [App], slug: (App) -> String, isInChats: (App) -> Bool, isAvailable: (App) -> Bool
-    ) -> [App] {
-        func rank(_ app: App) -> Int {
-            pinnedSlugs.firstIndex(of: slug(app)) ?? (pinnedSlugs.count + (isInChats(app) ? 0 : 1))
-        }
+    /// The rank of one available app (lower first).
+    public static func rank(isInChats: Bool, isRosterDefault: Bool) -> Int {
+        if isInChats { return 0 }
+        return isRosterDefault ? 1 : 2
+    }
 
-        // Swift's stable sort keeps catalog order within each rank.
-        return Array(apps.filter(isAvailable).sorted { rank($0) < rank($1) }.prefix(previewCount))
+    public static func apps<App>(
+        _ apps: [App], isInChats: (App) -> Bool, isRosterDefault: (App) -> Bool, isAvailable: (App) -> Bool
+    ) -> [App] {
+        // Explicitly stable: the catalog index breaks every tie.
+        let ranked = apps.filter(isAvailable).enumerated().map { index, app in
+            (rank: rank(isInChats: isInChats(app), isRosterDefault: isRosterDefault(app)), index: index, app: app)
+        }.sorted { $0.rank != $1.rank ? $0.rank < $1.rank : $0.index < $1.index }
+        return Array(ranked.prefix(previewCount).map(\.app))
     }
 
     public static func items<Item>(

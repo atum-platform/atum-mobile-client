@@ -91,14 +91,13 @@ struct NoticeRow: View {
     private func authenticatedLine(_ display: AppBotNoticeDisplay, theme: ChatTheme) -> String {
         if display.app.hasProviderDirectIntake,
            display.message.code == .needsSetup || display.message.code == .needsIntake {
-            return theme.design.text("desktop.dm.intake.title", arguments: [.text(display.app.name)])
+            let name = AppBotNoticePendingCopy.displayName(display.app.name, locale: theme.design.locale)
+            return theme.design.text("desktop.dm.intake.title", arguments: [.text(name)])
         }
         if display.message.code == .needsSetup, let onboarding = display.app.onboardingCopy {
             return onboarding.consent
         }
-        let arguments: [AtumCopy.Argument] = display.message.code.usesAppArgument
-            ? [.text(display.app.name)] : []
-        return ChatCopy.text(theme.design, display.message.code.copyKey, arguments)
+        return AppBotNoticeCopy.text(theme.design, code: display.message.code, appName: display.app.name)
     }
 
     private func actionLabel(_ action: AppBotMessage.Action,
@@ -110,7 +109,9 @@ struct NoticeRow: View {
         case .openSetup:
             ChatCopy.text(theme.design, .appBotStart)
         case .openBotDM, .openAppRoute:
-            ChatCopy.text(theme.design, .appBotOpen, [.text(display.app.name)])
+            ChatCopy.text(theme.design, .appBotOpen, [
+                .text(AppBotNoticePendingCopy.displayName(display.app.name, locale: theme.design.locale))
+            ])
         }
     }
 

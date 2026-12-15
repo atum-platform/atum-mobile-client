@@ -29,6 +29,12 @@ public struct AppBotMessage: Equatable, Hashable, Sendable {
         case joined
         case nowGroup = "now_group"
         case andyLeaving = "andy_leaving"
+        /// A direct-only app invited to or addressed in a group (generic
+        /// successor of the frozen `andy_group_declined`).
+        case groupsUnavailable = "groups_unavailable"
+        /// A direct-only app leaving a chat that became a group (generic
+        /// successor of the frozen `andy_leaving`).
+        case directOnlyLeaving = "direct_only_leaving"
     }
 
     /// Every allowed button action.  `app` is the catalog action identifier

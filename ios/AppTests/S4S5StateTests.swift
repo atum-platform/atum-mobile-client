@@ -127,6 +127,25 @@ final class S4S5StateTests: XCTestCase {
         XCTAssertTrue(state.items.isEmpty)
     }
 
+    @MainActor
+    func testEveryNoticeExceptRateLimitedUsesTheLocalizedNameFallback() throws {
+        let design = try LiveDesign()
+        let fallback = design.text("shared.matrix-app-chat-copy.matrixAppChatCopy.botFallbackName")
+        for code in AppBotMessage.Code.allCases {
+            for name: String? in [nil, "", " \t\n"] {
+                let line = AppBotNoticeCopy.text(design, code: code, appName: name)
+                XCTAssertEqual(line.contains(fallback), code != .rateLimited, code.rawValue)
+            }
+        }
+        let consent = try XCTUnwrap(AppOnboardingCopy(catalog: design.copy, locale: design.locale,
+            slug: "fixture", appName: " ", catalogTermsURL: URL(string: "https://example.org/terms")))
+        XCTAssertTrue(consent.consent.contains(fallback))
+        XCTAssertTrue(consent.fieldLabels.isEmpty)
+        XCTAssertTrue(consent.genderLabels.isEmpty)
+        XCTAssertNil(consent.birthTimeHelper)
+        XCTAssertNil(consent.readings)
+    }
+
     func testAuthenticatedNoticeProjectionUsesCatalogAndHidesSelfTarget() {
         let app = AppBotPresentation(
             appID: "00000000-0000-4000-8000-893af8437b12",
@@ -192,6 +211,19 @@ final class S4S5StateTests: XCTestCase {
                                                     fulfilledSetupNotices: fulfilled)
             return AppBotNoticeProjection.displays(.init(rows: [ChatRow(item: item)], catalog: catalog,
                 roomID: room, roomIsEncrypted: false))[item.id]?.action
+        }
+        for registered in [true, false] {
+            let catalog = AppBotCatalogPresentation(appsByBotUserID: [sender: app(registered: registered)],
+                                                    roomIDBySlug: [:])
+            for code in ["groups_unavailable", "direct_only_leaving", "unknown_code"] {
+                var notice = item
+                notice.appBotMeta = envelope.replacingOccurrences(of: "needs_intake", with: code)
+                let display = AppBotNoticeProjection.displays(.init(rows: [ChatRow(item: notice)], catalog: catalog,
+                    roomID: roomID, roomIsEncrypted: false))[item.id]
+                XCTAssertEqual(display?.message.code.rawValue, code == "unknown_code" ? nil : code)
+                XCTAssertNil(display?.action)
+                XCTAssertNil(display?.message.action)
+            }
         }
         XCTAssertEqual(action(registered: true, item: item), .openSetup(app: "fixture"))
         XCTAssertNil(action(registered: false, item: item))

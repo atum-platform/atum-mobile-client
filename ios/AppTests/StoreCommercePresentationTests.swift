@@ -214,10 +214,35 @@ final class StoreCommercePresentationTests: XCTestCase {
     }
 
     private func app(_ slug: String, available: Bool = true, roomID: String? = nil,
-                     canStartChat: Bool = false) -> LiveProductStoreApp {
+                     canStartChat: Bool = false, rosterDefault: Bool = false) -> LiveProductStoreApp {
         LiveProductStoreApp(id: slug, title: slug, subtitle: "Trò chuyện", avatarCandidates: [],
                             accent: nil, isAvailable: available, isVerified: true,
-                            verification: .official, roomID: roomID, canStartChat: canStartChat)
+                            verification: .official, roomID: roomID, canStartChat: canStartChat,
+                            isRosterDefault: rosterDefault)
+    }
+
+    /// Plug-and-Play A5 `I-a6`: `roster_default` flows from the row into
+    /// Featured, ranking after chats already open and before other apps.
+    func testFeaturedRanksRosterDefaultAfterOpenChatsBeforeOtherApps() {
+        let apps = [app("troly", canStartChat: true), app("moon", canStartChat: true),
+                    app("andy", canStartChat: true), app("skinexa", canStartChat: true, rosterDefault: true)]
+        XCTAssertEqual(shelves(items: [], apps: apps).featured.map(\.id),
+                       ["store.featured.app.skinexa", "store.featured.app.troly", "store.featured.app.moon"])
+        var inChats = apps
+        inChats[2] = app("andy", roomID: "andy-room")
+        XCTAssertEqual(shelves(items: [], apps: inChats).featured.map(\.id),
+                       ["store.featured.app.andy", "store.featured.app.skinexa", "store.featured.app.troly"])
+    }
+
+    func testDefaultSuggestionDoesNotOutrankExplicitShortcutAfterSync() {
+        func row(_ id: String, shortcut: MobileAppShortcutState) -> LiveProductStoreApp {
+            LiveProductStoreApp(id: id, title: id, subtitle: nil, avatarCandidates: [], accent: nil,
+                                isAvailable: true, isVerified: false, verification: nil, roomID: nil,
+                                canStartChat: true, isRosterDefault: id == "default", shortcut: shortcut)
+        }
+        let apps = [row("default", shortcut: .absent), row("chosen", shortcut: .shown)]
+        XCTAssertEqual(shelves(items: [], apps: apps).featured.map(\.id),
+                       ["store.featured.app.chosen", "store.featured.app.default"])
     }
 
     private func shelves(items: [LiveProductStoreItem], apps: [LiveProductStoreApp] = [], query: String = "",
@@ -248,8 +273,9 @@ final class StoreCommercePresentationTests: XCTestCase {
                     app("ghost", available: false, roomID: "ghost-room"), app("inactive")]
 
         let plan = shelves(items: items, apps: apps, betaFeatures: false)
+        // Plug-and-Play A5 `I-a6`: no pinned app; the chat already open ranks first.
         XCTAssertEqual(plan.featured.map(\.id),
-                       ["store.featured.app.moon", "store.featured.app.andy",
+                       ["store.featured.app.andy", "store.featured.app.moon",
                         "store.featured.skill/a", "store.featured.pet/gigi"])
         XCTAssertEqual(plan.apps.map(\.id), ["andy", "moon", "ghost", "inactive"])
         XCTAssertEqual(plan.assistants.map(\.id), ["agent/b"])
