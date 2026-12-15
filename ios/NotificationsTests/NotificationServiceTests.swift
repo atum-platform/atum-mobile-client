@@ -235,6 +235,22 @@ final class NotificationServiceTests: XCTestCase {
         XCTAssertEqual(untouched.interruptionLevel, .active)
     }
 
+    func testPreservingRoutingRestoresRoomEventAndThreadAfterCommunicationIntentRewrite() {
+        let source = UNMutableNotificationContent()
+        source.userInfo = ["room_id": "!axe:atum.test", "event_id": "$evt1"]
+        source.threadIdentifier = "!axe:atum.test"
+
+        let stripped = UNMutableNotificationContent()
+        stripped.userInfo = ["unrelated": true]
+        stripped.threadIdentifier = ""
+
+        let preserved = NotificationService.preservingRouting(of: source, on: stripped)
+        XCTAssertEqual(preserved.userInfo["room_id"] as? String, "!axe:atum.test")
+        XCTAssertEqual(preserved.userInfo["event_id"] as? String, "$evt1")
+        XCTAssertEqual(preserved.threadIdentifier, "!axe:atum.test")
+        XCTAssertEqual(preserved.userInfo["unrelated"] as? Bool, true)
+    }
+
     // MARK: Bot API 1.2 push controls (`io.atum.bot_api.rich`)
 
     private let catalogBot = "@app-zephyr:example.test"

@@ -711,9 +711,10 @@ final class S2StateTests: XCTestCase {
     func testPushRoutingAcceptsOnlyBoundedMatrixRoomIDs() {
         XCTAssertEqual(LivePushRouting.roomID(from: ["room_id": "!room:atum.test"]),
                        "!room:atum.test")
-        for value in ["", "room:atum.test", "!room", "!room :atum.test",
+        for value in ["", "room:atum.test", "!room", "!room :atum.test", "!:server", "!room:", "!a:\u{0}host",
                       "!" + String(repeating: "x", count: 260) + ":atum.test"] {
             XCTAssertNil(LivePushRouting.roomID(from: ["room_id": value]), value)
+            XCTAssertNil(LivePushRouting.roomID(from: [:], threadIdentifier: value), value)
         }
         XCTAssertNil(LivePushRouting.roomID(from: ["room_id": 4]))
         XCTAssertTrue(LivePushRouting.belongs(["room_id": "!room:atum.test"],
@@ -803,6 +804,26 @@ final class S2StateTests: XCTestCase {
                     stop: { probe.record("stopped \($0)") },
                     completionHandler: { probe.record("completed"); done() })
             }
+        }
+        // Communication Notification fallback: `threadIdentifier` carries the validated room ID.
+        assertNotificationCallback(expecting: ["delivered !axe:atum.test", "completed"]) { probe, done in
+            AtumAppDelegate.didReceive(
+                actionIdentifier: UNNotificationDefaultActionIdentifier, categoryIdentifier: "message",
+                userInfo: [:],
+                threadIdentifier: "!axe:atum.test",
+                deliver: { probe.record("delivered \($0)") },
+                stop: { probe.record("stopped \($0)") },
+                completionHandler: { probe.record("completed"); done() })
+        }
+        // Dismissing a notification banner must never route into the chat.
+        assertNotificationCallback(expecting: ["completed"]) { probe, done in
+            AtumAppDelegate.didReceive(
+                actionIdentifier: UNNotificationDismissActionIdentifier, categoryIdentifier: "message",
+                userInfo: ["room_id": "!axe:atum.test"],
+                threadIdentifier: "!axe:atum.test",
+                deliver: { probe.record("delivered \($0)") },
+                stop: { probe.record("stopped \($0)") },
+                completionHandler: { probe.record("completed"); done() })
         }
     }
 
@@ -3055,7 +3076,11 @@ extension S2StateTests {
         router.holdDeepLink(roomID: "!push:atum.test", cold: true)
 
         // The signed-in account's scope arrives: initial setup, not a switch.
+        // It must not bump `navigationGeneration` while a push route is held or in flight.
+        let generationBeforeScope = router.navigationGeneration
         router.applyAccountScope(replacesAccount: false)
+        XCTAssertEqual(router.navigationGeneration, generationBeforeScope,
+                       "initial account scope must not cancel an in-flight or held push route")
         XCTAssertEqual(router.pendingDeepLinkRoomID, "!push:atum.test")
         XCTAssertTrue(router.pendingDeepLinkIsCold)
         XCTAssertEqual(router.latestPushIntentRoomID, "!push:atum.test")
@@ -3440,6 +3465,16 @@ extension S2StateTests {
         XCTAssertEqual(routed, ["!new:atum.test"])
         XCTAssertNil(router.pendingDeepLinkRoomID)
         XCTAssertFalse(router.pendingDeepLinkRosterHoldExpired)
+
+        // Neither a failed renewal nor an unresolved invite/directory can
+        // keep owning navigation after the deadline, or authorize a room.
+        for ready in [false, true] {
+            router.holdDeepLink(roomID: "!pending:atum.test")
+            router.expirePendingDeepLinkRosterHold(roomID: "!pending:atum.test")
+            XCTAssertFalse(router.validatePendingDeepLink(sessionAndRosterAreReady: ready) { _ in .pending })
+            XCTAssertNil(router.pendingDeepLinkRoomID)
+            XCTAssertEqual(routed, ["!new:atum.test"])
+        }
 
         // A genuinely missing room clears once the bounded hold expires.
         synced = false

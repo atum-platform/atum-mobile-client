@@ -24,21 +24,22 @@ public enum AgentPlaceProjection: Equatable, Sendable {
     }
 
     case cloud
-    case mac(name: String?, machine: MachineKind, online: Bool)
-    case macs(online: Bool)
+    /// A disk glyph knows its kind but has no live reachability signal.
+    case mac(name: String?, machine: MachineKind, online: Bool?)
+    case macs(online: Bool?)
 
     public var labelKey: LabelKey {
         switch self {
         case .cloud: .cloud
-        case let .mac(_, _, online): online ? .mac : .macOff
-        case let .macs(online): online ? .macs : .macsOff
+        case let .mac(_, _, online): online == false ? .macOff : .mac
+        case let .macs(online): online == false ? .macsOff : .macs
         }
     }
 
     public var isDimmed: Bool {
         switch self {
         case .cloud: false
-        case let .mac(_, _, online), let .macs(online): !online
+        case let .mac(_, _, online), let .macs(online): online == false
         }
     }
 

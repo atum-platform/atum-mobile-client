@@ -373,6 +373,17 @@ import XCTest
                                                 graceOver: false, hasCachedFace: false))
         XCTAssertEqual(WorkStartupHold.grace, .seconds(4))
 
+        // A foreground refresh sees a changed selection inside the TTL.
+        // All icons on one plan still share one machine read.
+        workRevision = 9
+        async let refreshed = store.workSelection(for: targetAgent, revalidate: true)
+        async let firstMac = store.planMachines(for: .codex, revalidate: true)
+        async let secondMac = store.planMachines(for: .codex, revalidate: true)
+        let (updated, first, second) = await (refreshed, firstMac, secondMac)
+        XCTAssertEqual(updated?.revision, 9)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(machineCalls[.codex], 2)
+
         // Immediate invalidation on write: next bootstrap refreshes immediately even before TTL expires.
         let nextChoice = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5", effort: .high))
         store.recordWorkSelection(WorkModelSelectionSnapshot(revision: 9, selection: nextChoice,

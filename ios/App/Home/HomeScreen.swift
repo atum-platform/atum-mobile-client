@@ -468,6 +468,21 @@ struct HomeRosterSections: Equatable {
     }
 }
 
+/// REQ-CHATS-DISCOVER-FOOTER-01 (owner, 14 Dec 2026): the quiet Discover row
+/// at the end of the Chats rows, as Start chat ends its list with New
+/// assistant. Personal space only (a company space draws no Discover tab,
+/// `RootTabs`), and only once the roster has loaded: never over the loading
+/// or failed states, nor while offline, where Discover could not load either.
+enum HomeDiscoverFooterPolicy {
+    static func shows(isCompany: Bool, state: HomeLoadState, sections: HomeRosterSections) -> Bool {
+        guard !isCompany, !sections.ids.isEmpty else { return false }
+        switch state {
+        case .ready, .empty: return true
+        case .loading, .offline, .error: return false
+        }
+    }
+}
+
 /// R16 lane C: whether Home's rows are the cached first paint or a live
 /// publication. The cached rows are replaced in place, without animating the
 /// move, so the first live list never slides rows around (Element X swaps its
@@ -1233,6 +1248,7 @@ struct HomeScreen: View {
                     section(copy(.chats), id: "chats", rows: sections.chats, now: clock.date,
                             isTop: !presentation.showsNotificationPrompt && sections.assistants.isEmpty
                                 && sections.requests.isEmpty)
+                    discoverFooter(sections)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -1291,6 +1307,52 @@ struct HomeScreen: View {
             ForEach(rows) { row in
                 rowButton(row, now: now)
             }
+            .accessibilityHidden(searchPresented)
+        }
+    }
+
+    /// REQ-CHATS-DISCOVER-FOOTER-01: the end-of-Chats Discover row. The
+    /// compass sits in the avatar's column so the label lines up with the
+    /// chat names above it; the chevron says it leads somewhere. It stays
+    /// mounted under the full-screen search (the covered roster is already
+    /// transparent and untouchable) so the list's scroll position holds.
+    @ViewBuilder
+    private func discoverFooter(_ sections: HomeRosterSections) -> some View {
+        if HomeDiscoverFooterPolicy.shows(isCompany: router.spaceScope.isCompany,
+                                          state: presentation.state, sections: sections) {
+            let title = design.text("desktop.matrixShell.discover")
+            Button {
+                router.settleSpaceRestore()
+                router.select(tab: .store)
+            } label: {
+                HStack(spacing: atum.kit.space(.s3)) {
+                    Image(atum.symbol(.compass))
+                        .font(.title3.weight(.light))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                        // The 52 pt avatar column of `HomeRowView`.
+                        .frame(width: 52)
+                        .accessibilityHidden(true)
+                    Text(verbatim: title)
+                        .font(.body)
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(atum.symbol(.chevronRight))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityIdentifier("home.chats.discover")
+            .id("home.footer.discover")
+            .listRowInsets(EdgeInsets(top: atum.kit.space(.s1), leading: atum.kit.space(.s4),
+                                      bottom: atum.kit.space(.s4), trailing: atum.kit.space(.s4)))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
             .accessibilityHidden(searchPresented)
         }
     }

@@ -148,23 +148,41 @@ final class Router: RouterOpening {
     /// room still unknown is denied, so a revoked room never sticks.
     static let pushRosterHold: Duration = .seconds(15)
 
-    private(set) var selectedTab: Tab = .home
+    /// Synchronous so a trip through Personal retires pending company work
+    /// even when the shell coalesces two navigation changes into one redraw.
+    @ObservationIgnored var onTeamSpaceChange: (() -> Void)?
+    private(set) var selectedTab: Tab = .home {
+        didSet {
+            if !spaceSwitchEnabled, (oldValue == .teamSpace) != (selectedTab == .teamSpace) {
+                onTeamSpaceChange?()
+            }
+        }
+    }
     /// REL-B1: Team Space is not a destination for an account without beta
     /// features (`TeamSpaceBetaGate.hidden`). The shells set it from the gate;
     /// while it is set company access is unavailable.
-    private(set) var hidesTeamSpace = false
+    private(set) var hidesTeamSpace = false {
+        didSet { if hidesTeamSpace != oldValue { onTeamSpaceChange?() } }
+    }
     /// RD-5 (Decision A8/A9): active space scope for the shell. Defaults to
     /// `.personal` and stays `.personal` whenever `spaceSwitchEnabled == false`.
     private(set) var spaceScope: SpaceScope = .personal {
         // A10: the voice mark's destination chooser belongs to the space it
         // was opened in; any space change takes it away.
-        didSet { if spaceScope != oldValue { isVoiceMarkChooserPresented = false } }
+        didSet {
+            if spaceScope != oldValue {
+                isVoiceMarkChooserPresented = false
+                onTeamSpaceChange?()
+            }
+        }
     }
     /// RD-5 (Decision A9): when true, company navigation lives on the scoped
     /// Chats stack under `SpaceScope.company(id:)` rather than a `.teamSpace`
     /// bottom tab. Defaults to `false` so existing behavior is unchanged until
     /// RD-5 UI is mounted.
-    private(set) var spaceSwitchEnabled = false
+    private(set) var spaceSwitchEnabled = false {
+        didSet { if spaceSwitchEnabled != oldValue { onTeamSpaceChange?() } }
+    }
     /// RD-7: whether the personal Work destination is gated on for the active
     /// account. Defaults to `false`; strictly personal-only and mutually
     /// exclusive with the legacy Team Space tab (A3 / REQ-SPACE-WORK-SPLIT-01).
@@ -758,13 +776,11 @@ final class Router: RouterOpening {
     @discardableResult
     func validatePendingDeepLink(sessionAndRosterAreReady: Bool,
                                  decision: (String) -> PendingRoomDecision) -> Bool {
-        guard sessionAndRosterAreReady, let roomID = pendingDeepLinkRoomID else { return false }
-        let result = decision(roomID)
-        guard result != .pending else { return false }
+        guard let roomID = pendingDeepLinkRoomID else { return false }
+        let result = sessionAndRosterAreReady ? decision(roomID) : .pending
+        guard result != .pending || pendingDeepLinkRosterHoldExpired else { return false }
         let wasCold = pendingDeepLinkIsCold
-        pendingDeepLinkRoomID = nil
-        pendingDeepLinkIsCold = false
-        pendingDeepLinkRosterHoldExpired = false
+        clearPendingDeepLink()
         guard result == .allow else { return false }
         if wasCold, let onValidatedColdRoom { onValidatedColdRoom(roomID) }
         else if let onValidatedRoom { onValidatedRoom(roomID) }
@@ -789,7 +805,16 @@ final class Router: RouterOpening {
     /// against the resumed account. The scope then reopens its last chat
     /// unless a notification already owns the route.
     func applyAccountScope(replacesAccount: Bool) {
-        if replacesAccount { resetAccountScope() } else { claimNavigation(preservingWidget: true) }
+        if replacesAccount {
+            resetAccountScope()
+        } else if pendingDeepLinkRoomID == nil && latestPushIntentRoomID == nil {
+            claimNavigation(preservingWidget: true)
+        } else {
+            // Keep `navigationGeneration` intact so an already-validated cold
+            // notification `requestRoomOpen` is never cancelled by initial
+            // account-scope setup.
+            chatRestoreIntent = nil
+        }
         // RD-5 (Sol R1 P1 #6): the account's saved space may be restored
         // once, and only while nothing has navigated since this point.
         spaceRestoreEpoch &+= 1

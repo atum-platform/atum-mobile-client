@@ -86,6 +86,8 @@ public struct AgentsRead: Sendable {
     private static let chatMemoryURL = ChatMemoryContract.endpointURL
     /// REQ-CONTACT-MANAGEMENT-01: atum.contacts/1 personal contacts routes.
     private static let personalContactsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/contacts")!
+    /// REQ-A-TALKS-TO-B-BOT-INITIATOR-01: POST /api/matrix/v1/public-agents/start.
+    private static let publicAgentsStartURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/public-agents/start")!
     /// The Shell's host routes for an agent's desk (W4-E3, desktop #51).
     private static let hostDeskURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.deskPath)!
     private static let hostControlURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.controlPath)!
@@ -2625,10 +2627,14 @@ public struct AgentsRead: Sendable {
               !isPersonalContactItemPath(url.path) || ["GET", "PATCH", "DELETE"].contains(method),
               !isCompanyPeopleRolesPath(url.path) || (method == "GET" && body == nil),
               !isCompanyMemberDescriptionPath(url.path) || (method == "PATCH" && body != nil),
+              !isCompanyBotProfilePath(url.path) || (method == "GET" && body == nil) || (method == "POST" && body != nil),
+              !isCompanyBotHandlePath(url.path) || (method == "POST" && body != nil),
+              !isCompanyBotHandleCheckPath(url.path) || (method == "GET" && body == nil),
               !isCompanyWorkPath(url.path)
                   || (url.path.hasSuffix("/work") ? (method == "GET" && body == nil) : (method == "POST" && body != nil)),
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
               admitsAgentReachabilityMethod(path: url.path, method: method, body: body),
+              admitsPublicAgentStartMethod(path: url.path, method: method, body: body),
               appPathSuffix(url.path) != "bot/chips" || (method == "GET" && body == nil),
               appPathSuffix(url.path) != "bot/chips/dismiss" || method == "POST",
               Self.admitsAppManageMethod(suffix: appPathSuffix(url.path), method: method, body: body),
@@ -2839,6 +2845,46 @@ public struct AgentsRead: Sendable {
         return (result.status, result.headers, result.body)
     }
 
+    /// Internal (not private) so `NativeDomainClient+AssistantReachability.swift`
+    /// reuses the exact bearer custody, single-flight 401 refresh, redirect
+    /// refusal, and fixed-route allowlist transport for
+    /// `POST /api/matrix/v1/public-agents/start`.
+    func publicAgentStartHTTP(body: Data,
+                              isCurrent: @escaping NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        let url = Self.publicAgentsStartURL
+        guard admitsPublicAgentStartRequest(url: url, method: "POST", body: body) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+        let nonJSONStatuses = Set([401, 403, 404, 429]).union(500...599)
+        let token = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(url: url, token: token, method: "POST", body: body,
+                                       maximumRequestBodyBytes: AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes,
+                                       maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+        try requireActiveTask()
+        if result.status == 401 {
+            guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                                isCurrent: isCurrent)
+            try requireActiveTask()
+            result = try await perform(url: url, token: refreshed, method: "POST", body: body,
+                                       maximumRequestBodyBytes: AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes,
+                                       maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+            try requireActiveTask()
+            if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
+    }
+
     func companyURL(_ companyID: NativeID, suffix: String? = nil) throws -> URL {
         var value = Self.companiesURL.absoluteString + "/" + companyID.rawValue
         if let suffix { value += "/" + suffix }
@@ -2885,6 +2931,82 @@ public struct AgentsRead: Sendable {
             result = try await perform(url: url, token: refreshed, method: method, body: body,
                                        maximumRequestBodyBytes: maxRequestBytes,
                                        maximumResponseBodyBytes: CompanyPeopleRolesContract.maximumResponseBodyBytes,
+                                       isCurrent: isCurrent)
+            try requireActiveTask()
+            if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
+    }
+
+    enum CompanyBotProfileRoute {
+        case profile
+        case handle
+        case handleCheck(handle: String)
+    }
+
+    /// Internal (not private) so `NativeDomainClient+CompanyBotProfile.swift` reuses
+    /// the exact bearer custody, single-flight 401 refresh, redirect refusal, and
+    /// `NativeDispatchGate` on the allowlisted `atum.company-bot-profile/1` routes.
+    func companyBotProfileHTTP(companyID: NativeID,
+                               route: CompanyBotProfileRoute,
+                               method: String,
+                               body: Data?,
+                               isCurrent: @escaping NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        let url: URL
+        let maxRequestBytes: Int
+        switch route {
+        case .profile:
+            guard let candidate = try? companyURL(companyID, suffix: "bot-profile"),
+                  isCompanyBotProfilePath(candidate.path) else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            url = candidate
+            maxRequestBytes = method == "GET" ? 0 : CompanyBotProfileContract.maximumRequestBodyBytes
+        case .handle:
+            guard let candidate = try? companyURL(companyID, suffix: "bot-profile/handle"),
+                  isCompanyBotHandlePath(candidate.path) else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            url = candidate
+            maxRequestBytes = CompanyBotProfileContract.maximumHandleRequestBodyBytes
+        case let .handleCheck(handle):
+            guard CompanyBotProfileContract.isValidHandleCheckQuery(handle),
+                  let base = try? companyURL(companyID, suffix: "bot-profile/handle/check"),
+                  var components = URLComponents(url: base, resolvingAgainstBaseURL: false),
+                  let encoded = handle.addingPercentEncoding(withAllowedCharacters: Self.queryValueCharacters) else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            components.percentEncodedQuery = "handle=" + encoded
+            guard let candidate = components.url, isCompanyBotHandleCheckPath(candidate.path) else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            url = candidate
+            maxRequestBytes = 0
+        }
+
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        let token = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(url: url, token: token, method: method, body: body,
+                                       maximumRequestBodyBytes: maxRequestBytes,
+                                       maximumResponseBodyBytes: CompanyBotProfileContract.maximumResponseBodyBytes,
+                                       allowNonJSONStatuses: [401, 403, 404],
+                                       dispatchGate: isCurrent,
+                                       isCurrent: isCurrent)
+        try requireActiveTask()
+        if result.status == 401 {
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                                isCurrent: isCurrent)
+            try requireActiveTask()
+            result = try await perform(url: url, token: refreshed, method: method, body: body,
+                                       maximumRequestBodyBytes: maxRequestBytes,
+                                       maximumResponseBodyBytes: CompanyBotProfileContract.maximumResponseBodyBytes,
+                                       allowNonJSONStatuses: [401, 403, 404],
+                                       dispatchGate: isCurrent,
                                        isCurrent: isCurrent)
             try requireActiveTask()
             if result.status == 401, isCurrent() {
@@ -3037,6 +3159,7 @@ public struct AgentsRead: Sendable {
         if url.path == Self.hostDeskURL.path || url.path == Self.hostControlURL.path { return url.query == nil }
         if url.path == CloudScheduleStop.path { return url.query == nil }
         if url.path == ChatGPTTraining.url.path { return url.query == nil }
+        if url.path == Self.publicAgentsStartURL.path { return url == Self.publicAgentsStartURL }
         guard url.path.hasPrefix(Self.baseURL.path + "/") else { return false }
         let phoneRoot = Self.baseURL.path + "/device-services"
         let phoneTail = String(url.path.dropFirst((phoneRoot + "/").count))
@@ -3075,6 +3198,13 @@ public struct AgentsRead: Sendable {
         if dynamicAppPath, appPathSuffix(url.path) == "bot/chips" {
             guard query.count == 1, query[0].name == "room_id", let roomID = query[0].value else { return false }
             return AppBotChatChipsContract.isRoomID(roomID)
+        }
+        // `atum.company-bot-profile/1`: advisory handle check takes exactly one `handle` query parameter.
+        if dynamicCompanyPath, isCompanyBotHandleCheckPath(url.path) {
+            guard query.count == 1, query[0].name == "handle",
+                  let handle = query[0].value,
+                  CompanyBotProfileContract.isValidHandleCheckQuery(handle) else { return false }
+            return true
         }
         if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicPersonalContactPath || dynamicWorkPhonePath { return url.query == nil }
         // `/agents` takes exactly one fixed query: the open catalog (0535).
@@ -3176,7 +3306,13 @@ public struct AgentsRead: Sendable {
         if parts.count == 1 { return true }
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
-                    "invite-links", "ai", "email-invitations", "people-roles", "work"].contains(parts[1])
+                    "invite-links", "ai", "email-invitations", "people-roles", "bot-profile", "work"].contains(parts[1])
+        }
+        // Team Space Named Bot (`atum.company-bot-profile/1`):
+        // bot-profile/handle and bot-profile/handle/check
+        if parts[1] == "bot-profile" {
+            if parts.count == 3 { return parts[2] == "handle" }
+            return parts.count == 4 && parts[2] == "handle" && parts[3] == "check"
         }
         // Team Space › Work (`atum.company-work/1`, Mobile M1c):
         // work/assertion and work/tickets (work itself handled above).
@@ -3234,6 +3370,32 @@ public struct AgentsRead: Sendable {
             && parts[1] == "people"
             && (try? CompanyMemberRef.checked(parts[2])) != nil
             && parts[3] == "description"
+    }
+
+    private func isCompanyBotProfilePath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "bot-profile"
+    }
+
+    private func isCompanyBotHandlePath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 3 && (try? NativeID(parts[0])) != nil
+            && parts[1] == "bot-profile" && parts[2] == "handle"
+    }
+
+    private func isCompanyBotHandleCheckPath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 4 && (try? NativeID(parts[0])) != nil
+            && parts[1] == "bot-profile" && parts[2] == "handle" && parts[3] == "check"
     }
 
     private func isAgentPath(_ path: String) -> Bool {
@@ -3298,6 +3460,22 @@ public struct AgentsRead: Sendable {
             }
         }
         return true
+    }
+
+    /// Strict HTTP method & body gate for `POST /api/matrix/v1/public-agents/start`
+    /// (`REQ-A-TALKS-TO-B-BOT-INITIATOR-01`).
+    func admitsPublicAgentStartMethod(path: String, method: String, body: Data?) -> Bool {
+        guard path == Self.publicAgentsStartURL.path else { return true }
+        guard method == "POST", let body else { return false }
+        return (1...AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes).contains(body.count)
+    }
+
+    /// Combined URL, path, query, method, and body allowlist gate for
+    /// `POST /api/matrix/v1/public-agents/start`.
+    func admitsPublicAgentStartRequest(url: URL, method: String, body: Data?) -> Bool {
+        isApprovedURL(url)
+            && url.path == Self.publicAgentsStartURL.path
+            && admitsPublicAgentStartMethod(path: url.path, method: method, body: body)
     }
 
     /// `agents/{id}` with nothing after it: only the retire DELETE uses it.

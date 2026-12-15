@@ -41,6 +41,13 @@ struct PersonalContactsActions {
     /// assistant on a saved person's card. Nil hides it (no reach route, no
     /// active primary assistant, Team Space).
     var assistantReach: AssistantReachabilityContext? = nil
+    /// REQ-A-TALKS-TO-B-BOT-INITIATOR-01: starts (or reuses) a chat with a
+    /// saved contact's assistant and waits until it is joined here
+    /// (`LiveAppModel.startContactAssistantChat`). The second argument runs
+    /// once the server answered. Nil hides "Message assistant".
+    var messageAssistant: ((String, @escaping @MainActor () -> Void) async -> PublicAgentStartResult)? = nil
+    /// The signed-in account: a person's own card never offers their assistant.
+    var ownUserID: String? = nil
 }
 
 /// A one-to-one Personal chat's "Personal contact" (`ChatInfoActions`).
@@ -69,6 +76,23 @@ enum PersonalContactsCopy {
 
     static func searchFailed(design: LiveDesign) -> String {
         design.text("src.matrix.roster-create-copy.copies.searchFailed")
+    }
+}
+
+/// "Message assistant" words: the pinned export when present, else Neon's
+/// locked five-locale table (`ContactAssistantInitiatorCopy`).
+@MainActor
+enum ContactAssistantInitiatorText {
+    typealias Key = ContactAssistantInitiatorCopy.Key
+
+    // PENDING-COPY:src.matrix.contact-assistant-initiator-copy.copies.*
+    static func text(_ design: LiveDesign, _ key: Key,
+                     arguments: [ContactAssistantInitiatorCopy.Argument] = []) -> String {
+        ContactAssistantInitiatorCopy.text(key, locale: design.locale, arguments: arguments) { exportKey, arguments in
+            guard design.copy.contains(exportKey) else { return nil }
+            return try? design.copy.text(exportKey, locale: design.locale,
+                                         arguments: arguments.map(AssistantReachText.atumArgument))
+        }
     }
 }
 
@@ -178,6 +202,7 @@ struct PersonalContactsListView: View {
         .atumSheet(item: $card) { request in
             PersonalContactDetailSheet(design: design, request: request, actions: actions,
                                        showsMessage: true) { outcome in
+                guard card?.subject == request.subject else { return }
                 card = nil
                 switch outcome {
                 case .saved, .removed: path = []
@@ -563,6 +588,9 @@ struct PersonalContactDetailSheet: View {
     @State private var session: PersonalContactCardSession
     @State private var busy = false
     @State private var messageFailed = false
+    /// "Message assistant": its own state, so it never blocks the form or dismiss.
+    @State private var assistant = ContactAssistantInitiatorFlow()
+    @State private var assistantTask: Task<Void, Never>?
     @State private var confirmingRemove = false
     @State private var profile: HomeGroupCandidate?
     @State private var art: AtumAvatarArt?
@@ -596,6 +624,24 @@ struct PersonalContactDetailSheet: View {
     private var subject: NativeMatrixUser? { try? NativeMatrixUser(request.subject) }
 
     var body: some View {
+        cardNavigation
+            .onChange(of: store.state) { _, state in
+                if state == .unavailable { finish(.unavailable) }
+            }
+            .onChange(of: actions.accountGeneration) { _, _ in finish(.closed) }
+            // A late assistant answer never lands on another person or a closed card.
+            .onChange(of: request.subject) { _, _ in cancelAssistant() }
+            .onChange(of: offersAssistant) { _, offered in
+                if !offered { cancelAssistant() }
+            }
+            .onDisappear { cancelAssistant() }
+            .task(id: request.subject) { await loadProfile() }
+            .task(id: profile?.avatarURL) { await loadAvatar() }
+            .requestingHandles([request.subject], from: actions.handles)
+            .task(id: reachTaskID) { await prepareAssistantReach() }
+    }
+
+    private var cardNavigation: some View {
         NavigationStack {
             Form {
                 headerSection
@@ -616,7 +662,10 @@ struct PersonalContactDetailSheet: View {
             .disabled(busy)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(copy(.cancelAction)) { finish(.closed) }
+                    Button(copy(.cancelAction)) {
+                        cancelAssistant()
+                        finish(.closed)
+                    }
                         .accessibilityIdentifier("contact.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -642,29 +691,31 @@ struct PersonalContactDetailSheet: View {
         } message: {
             Text(verbatim: copy(.removeConfirmBody))
         }
-        .onChange(of: store.state) { _, state in
-            if state == .unavailable { finish(.unavailable) }
-        }
-        .onChange(of: actions.accountGeneration) { _, _ in finish(.closed) }
-        .task(id: request.subject) {
-            // The card's header always reads the person's own profile.
-            guard actions.isCurrent() else { return }
-            let fresh = await actions.profile(request.subject)
-            guard actions.isCurrent(), let fresh else { return }
-            profile = fresh
-        }
-        .task(id: profile?.avatarURL) {
-            art = nil
-            guard let uri = profile?.avatarURL, let load = actions.loadMatrixThumbnail,
-                  let bytes = await load(uri, AtumAvatar.thumbnailPixelSide(for: avatarSize)),
-                  !Task.isCancelled else { return }
-            art = await AtumAvatarArt.load(data: bytes, pixelSide: AtumAvatar.thumbnailPixelSide(for: avatarSize))
-        }
-        .requestingHandles([request.subject], from: actions.handles)
-        .task(id: "reach|" + request.subject + "|" + (actions.assistantReach?.taskKey ?? "")) {
-            guard let reach = actions.assistantReach, actions.isCurrent() else { return }
-            await PersonalContactAssistantReachSection.prepare(reach)
-        }
+    }
+
+    private var reachTaskID: String {
+        "reach|" + request.subject + "|" + (actions.assistantReach?.taskKey ?? "")
+    }
+
+    private func loadProfile() async {
+        // The card's header always reads the person's own profile.
+        guard actions.isCurrent() else { return }
+        let fresh = await actions.profile(request.subject)
+        guard actions.isCurrent(), let fresh else { return }
+        profile = fresh
+    }
+
+    private func loadAvatar() async {
+        art = nil
+        guard let uri = profile?.avatarURL, let load = actions.loadMatrixThumbnail,
+              let bytes = await load(uri, AtumAvatar.thumbnailPixelSide(for: avatarSize)),
+              !Task.isCancelled else { return }
+        art = await AtumAvatarArt.load(data: bytes, pixelSide: AtumAvatar.thumbnailPixelSide(for: avatarSize))
+    }
+
+    private func prepareAssistantReach() async {
+        guard let reach = actions.assistantReach, actions.isCurrent() else { return }
+        await PersonalContactAssistantReachSection.prepare(reach)
     }
 
     // MARK: Sections
@@ -690,18 +741,22 @@ struct PersonalContactDetailSheet: View {
                         .foregroundStyle(atum.color(.muted, scheme: scheme))
                         .multilineTextAlignment(.center)
                         .accessibilityIdentifier("contact.unavailable")
-                } else if showsMessage, actions.message != nil {
-                    Button(action: message) {
-                        Label(copy(.messageAction), image: atum.symbol(.messageCircle))
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                } else {
+                    if showsMessage, actions.message != nil {
+                        Button(action: message) {
+                            Label(copy(.messageAction), image: atum.symbol(.messageCircle))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(assistant.isInFlight)
+                        .accessibilityIdentifier("contact.message")
+                        if messageFailed {
+                            Text(verbatim: PersonalContactsCopy.startFailed(design: design))
+                                .font(.footnote)
+                                .foregroundStyle(atum.color(.danger, scheme: scheme))
+                        }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("contact.message")
-                    if messageFailed {
-                        Text(verbatim: PersonalContactsCopy.startFailed(design: design))
-                            .font(.footnote)
-                            .foregroundStyle(atum.color(.danger, scheme: scheme))
-                    }
+                    if offersAssistant { messageAssistantButton }
                 }
                 Text(verbatim: copy(.privateHint))
                     .font(.footnote)
@@ -710,6 +765,38 @@ struct PersonalContactDetailSheet: View {
             }
             .frame(maxWidth: .infinity)
             .listRowBackground(Color.clear)
+        }
+    }
+
+    /// REQ-A-TALKS-TO-B-BOT-INITIATOR-01: the calm secondary action under
+    /// Message. While it runs it says what is happening and ignores taps;
+    /// a refusal is one quiet line under it, cleared by the next tap.
+    @ViewBuilder private var messageAssistantButton: some View {
+        let status = assistant.statusKey.map { assistantText($0) }
+        Button(action: messageAssistant) {
+            Group {
+                if let status {
+                    HStack(spacing: atum.kit.space(.s2)) {
+                        ProgressView()
+                        Text(verbatim: status)
+                    }
+                } else {
+                    Label(assistantText(.messageAssistantAction), image: atum.symbol(.sparkles))
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .disabled(busy || assistant.isInFlight)
+        .accessibilityLabel(Text(verbatim: status ?? assistantText(.messageContactAssistantAccessibility,
+                                                                    arguments: [.text(displayName)])))
+        .accessibilityIdentifier("contacts.detail.messageAssistant")
+        if let key = assistant.errorKey {
+            Text(verbatim: assistantText(key))
+                .font(.footnote)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("contacts.detail.messageAssistant.error")
         }
     }
 
@@ -880,6 +967,20 @@ struct PersonalContactDetailSheet: View {
 
     private var handleLine: String? { PersonHandleText.line(verifiedHandle, name: displayName) }
 
+    /// Saved Atum people only, never oneself, and only where Message shows.
+    private var offersAssistant: Bool {
+        guard showsMessage, let saved else { return false }
+        return ContactAssistantInitiatorFlow.isOffered(
+            subject: request.subject, ownUserID: actions.ownUserID,
+            isSavedContact: store.contact(forSubject: request.subject)?.contactId == saved.contactId,
+            subjectUnavailable: subjectUnavailable, hasAction: actions.messageAssistant != nil)
+    }
+
+    private func assistantText(_ key: ContactAssistantInitiatorCopy.Key,
+                               arguments: [ContactAssistantInitiatorCopy.Argument] = []) -> String {
+        ContactAssistantInitiatorText.text(design, key, arguments: arguments)
+    }
+
     private func label(for field: PersonalContactsEditorField) -> PersonalContactsCopyKey {
         switch field {
         case .alias: .aliasLabel
@@ -901,6 +1002,7 @@ struct PersonalContactDetailSheet: View {
             session.notice = stop
             if let field = stop.field { focus = field }
         case let .success(submission):
+            cancelAssistant()
             busy = true
             session.notice = nil
             Task { @MainActor in
@@ -973,6 +1075,7 @@ struct PersonalContactDetailSheet: View {
     /// Removes exactly the version the person saw (a newer one is a conflict).
     private func remove() {
         guard let removal = session.removal, actions.isCurrent() else { return }
+        cancelAssistant()
         busy = true
         session.notice = nil
         Task { @MainActor in
@@ -1005,8 +1108,29 @@ struct PersonalContactDetailSheet: View {
         }
     }
 
+    private func messageAssistant() {
+        guard let start = actions.messageAssistant, offersAssistant, !busy, actions.isCurrent(),
+              let ticket = assistant.begin(subject: request.subject) else { return }
+        messageFailed = false
+        assistantTask = Task { @MainActor in
+            let result = await start(ticket.subject) { assistant.accepted(ticket) }
+            // Dismissed or moved to another person: `cancelAssistant` already settled it.
+            guard !Task.isCancelled else { return }
+            guard actions.isCurrent() else { return finish(.closed) }
+            if case let .open(roomID) = assistant.settle(result, ticket: ticket, currentSubject: request.subject) {
+                finish(.messaged(roomID))
+            }
+        }
+    }
+
+    private func cancelAssistant() {
+        assistantTask?.cancel()
+        assistantTask = nil
+        assistant.reset()
+    }
+
     private func message() {
-        guard let send = actions.message, !busy, actions.isCurrent() else { return }
+        guard let send = actions.message, !busy, !assistant.isInFlight, actions.isCurrent() else { return }
         busy = true
         messageFailed = false
         Task { @MainActor in

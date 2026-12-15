@@ -125,7 +125,8 @@ struct ConversationSectionView: View {
     }
 
     private func showsChief(_ chief: ChiefOfStaffRowPresentation) -> Bool {
-        TeamSpaceSearch.matches([dmCopy.privateChiefOfStaff, dmCopy.line(chief.status) ?? ""],
+        TeamSpaceSearch.matches([chief.bot.name(fallback: dmCopy.privateChiefOfStaff),
+                                 chief.bot.displayHandle ?? "", dmCopy.line(chief.status) ?? ""],
                                 needle: needle, locale: locale)
     }
 
@@ -268,7 +269,8 @@ struct ConversationSectionView: View {
     // MARK: Chief of Staff
 
     private func chiefRow(_ chief: ChiefOfStaffRowPresentation) -> some View {
-        let name = dmCopy.privateChiefOfStaff
+        // The server supplies the effective name even before customization.
+        let name = chief.bot.name(fallback: dmCopy.privateChiefOfStaff)
         let retry = chief.status.offersRetry
         let line = openingChief && retry ? dmCopy.line(.settingUp) : dmCopy.line(chief.status)
         return VStack(alignment: .leading, spacing: 2) {
@@ -287,11 +289,21 @@ struct ConversationSectionView: View {
             } label: {
                 HStack(spacing: 10) {
                     // An assistant: a circle, like every face but an app's.
-                    AtumAvatar(kind: .assistant, name: name, size: Self.faceSize)
-                    Text(verbatim: name)
-                        .font(.body.weight(TeamSpaceBadges.isBold(chief.badge) ? .semibold : .regular))
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        .lineLimit(1)
+                    CompanyBotFace(identity: chief.bot, name: name, size: Self.faceSize, companyID: companyID,
+                                   loadMatrixThumbnail: loadMatrixThumbnail)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(verbatim: name)
+                            .font(.body.weight(TeamSpaceBadges.isBold(chief.badge) ? .semibold : .regular))
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            .lineLimit(1)
+                        if let handle = chief.bot.displayHandle {
+                            Text(verbatim: handle)
+                                .font(.footnote)
+                                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                                .lineLimit(1)
+                                .accessibilityIdentifier("conversations.chief.handle")
+                        }
+                    }
                     if chief.isMuted {
                         Image(atum.symbol(.bellOff))
                             .font(.footnote)
