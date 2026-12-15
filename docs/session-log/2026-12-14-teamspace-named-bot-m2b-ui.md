@@ -112,3 +112,22 @@ linked build and device interaction still belong to the Mac build lane.
   `tests/test_scroll_edge_seam.py` and `tests/test_design_lint.py` passed.
 - `scripts/design_lint.py` passed. `public_guard.py --base main` passed.
 - Not run: `xcodebuild` (MacBook Air rule), App, UI and test targets, simulator, device.
+
+## 2026-12-15 — Preset portrait pack 1
+
+The app catalog now includes all eight portraits in the order used by the Swift
+manifest. This enables the owner editor's preset row and the local default on
+the settings card and Direct messages row. The existing save path uploads PNG
+data to Matrix and writes the resulting media URI. Creator integration and
+custom photo selection remain separate work.
+
+The public workflow lists its Python tests explicitly. The Ubuntu `resources`
+job now runs `tests.test_company_bot_portraits` so a missing asset, a changed
+digest or a mismatch with the Swift catalog fails CI. The test uses pinned
+digests and requires no Desktop checkout.
+
+Local checks matched all eight files byte for byte with Desktop pack 1.
+`actool` and `assetutil` confirmed eight flat, universal 512 × 512 RGB images
+for both iOS and the simulator. The portrait, App Review hygiene and project
+source tests passed, as did design lint. A live owner save and reopen still
+needs verification on a signed-in device.
