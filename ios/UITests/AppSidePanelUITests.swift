@@ -9,10 +9,11 @@ final class AppSidePanelUITests: TranscriptUITestCase {
     @MainActor private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     @MainActor
-    private func launchMoonPanel(_ mode: String, manage: String? = nil) -> XCUIApplication {
+    private func launchMoonPanel(_ mode: String, manage: String? = nil, about: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.botMoonNotice.rawValue)
             + (manage.map { [AtumLaunchArguments.scriptedAppManageFlag, $0] } ?? [])
+            + (about.map { [AtumLaunchArguments.scriptedAppAboutFlag, $0] } ?? [])
             + [AtumLaunchArguments.scriptedAppPanelFlag, mode,
                "-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
@@ -278,19 +279,35 @@ final class AppSidePanelUITests: TranscriptUITestCase {
         keepScreenshot("app-manage-permissions-withdrawn-vi", of: app)
     }
 
-    /// A Bot API app: "not connected through Atum" with the own-sign-in line,
-    /// and no Withdraw until the platform enforces it (plan §4.3).
+    /// A Bot API app: "not connected through Atum" with the own-sign-in line
+    /// and, since the phone's onboarding cannot run for Bot API (slice 5), the
+    /// "can't connect from here" line, never a disabled button. Withdraw is
+    /// offered now that the platform enforces it (0630 live, plan §4.3), with
+    /// the neutral pages wording.
     @MainActor
-    func testAppManageBotAPIAppShowsNoWithdraw() throws {
+    func testAppManageBotAPIAppOffersWithdrawAndNoConnect() throws {
         try XCTSkipIf(isPad, "iPhone sheet")
         let app = launchMoonPanel("pages", manage: "botapi")
         _ = openManageScreen("info.app.account", in: app)
         XCTAssertTrue(app.staticTexts["Chưa kết nối qua Atum"].waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(app.staticTexts["Moon vẫn có thể nhận ra bạn qua đăng nhập riêng của Moon."].exists)
+        XCTAssertTrue(element(app, "info.app.account.connect-unavailable").exists, boundedHierarchy(app))
+        XCTAssertTrue(app.staticTexts["Hiện không thể kết nối Moon từ đây."].exists)
+        XCTAssertFalse(element(app, "info.app.account.connect").exists, "never a disabled Connect")
         XCTAssertFalse(element(app, "info.app.account.disconnect").exists)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         _ = openManageScreen("info.app.permissions", in: app)
         XCTAssertTrue(element(app, "info.app.permissions.version").waitForExistence(timeout: 5), boundedHierarchy(app))
-        XCTAssertFalse(element(app, "info.app.permissions.withdraw").exists)
+        let withdraw = element(app, "info.app.permissions.withdraw")
+        XCTAssertTrue(withdraw.exists, boundedHierarchy(app))
+        withdraw.tap()
+        let confirm = app.sheets.buttons["Rút lại"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertTrue(app.staticTexts["Atum sẽ rút lại quyền này. Tin nhắn bạn gửi trong trò chuyện vẫn đến Moon."]
+            .exists, "the neutral Bot API wording")
+        confirm.tap()
+        XCTAssertTrue(element(app, "info.app.permissions.done").waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(manageLines().contains("withdraw"))
     }
 
     /// Review R1 P1-5: a page opened while a confirmed Withdraw waited at its
@@ -328,5 +345,120 @@ final class AppSidePanelUITests: TranscriptUITestCase {
         let closed = try XCTUnwrap(lines.firstIndex(of: "close pages"))
         XCTAssertLessThan(began, closed, "the page opened before the request left")
         XCTAssertTrue(lines.contains("withdraw"))
+    }
+
+    // MARK: About (account-settings plan slice 2)
+
+    /// "About {app}" comes after the conversation controls and before Delete
+    /// chat; its screen shows the declared description, developer and the
+    /// links the phone's link policy allows, each with its host. The checkout
+    /// page declared as Support is held, so it is not drawn.
+    @MainActor
+    func testAppManageAboutShowsDeclaredRowsWithTheirHosts() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launchMoonPanel("pages", manage: "linked", about: "declared")
+        let row = element(app, "info.app.about")
+        for _ in 0..<5 where !(row.exists && row.isHittable) { element(app, "info.sheet").swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertTrue(row.label.contains("Giới thiệu về Moon"), row.label)
+        let pin = element(app, "info.pin")
+        if pin.exists { XCTAssertGreaterThan(row.frame.minY, pin.frame.minY, "About comes after the conversation controls") }
+        XCTAssertGreaterThan(row.frame.minY, element(app, "info.app.permissions").frame.minY,
+                             "About comes after Settings")
+        keepScreenshot("app-manage-about-row-vi", of: app)
+
+        _ = openManageScreen("info.app.about", in: app)
+        XCTAssertTrue(element(app, "info.app.about.description").waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertTrue(app.staticTexts["Ứng dụng mẫu cho phần Giới thiệu."].exists)
+        XCTAssertTrue(element(app, "info.app.about.developer").label.contains("Scripted Studio"))
+        for kind in ["website", "privacy", "terms"] {
+            let link = element(app, "info.app.about." + kind)
+            XCTAssertTrue(link.exists, kind)
+            XCTAssertTrue(link.label.contains("scripted.atum.test"), "\(kind): \(link.label)")
+        }
+        XCTAssertTrue(element(app, "info.app.about.website").label.contains("Trang web"))
+        XCTAssertTrue(element(app, "info.app.about.privacy").label.contains("Chính sách quyền riêng tư"))
+        XCTAssertTrue(element(app, "info.app.about.terms").label.contains("Điều khoản"))
+        XCTAssertFalse(element(app, "info.app.about.support").exists, "a held link is not drawn")
+        keepScreenshot("app-manage-about-screen-vi", of: app)
+
+        element(app, "info.app.about.website").tap()
+        let browser = element(app, "app-content.close")
+        XCTAssertTrue(browser.waitForExistence(timeout: 5), "opens in the app-content viewer: \(boundedHierarchy(app))")
+        browser.tap()
+        XCTAssertTrue(waitFor(5) { !browser.exists })
+    }
+
+    /// Nothing declared: no About heading and no row.
+    @MainActor
+    func testAppManageAboutIsHiddenWithNothingDeclared() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launchMoonPanel("pages", manage: "linked", about: "none")
+        let account = element(app, "info.app.account")
+        for _ in 0..<5 where !(account.exists && account.isHittable) { element(app, "info.sheet").swipeUp() }
+        XCTAssertTrue(account.waitForExistence(timeout: 3), boundedHierarchy(app))
+        for _ in 0..<3 { element(app, "info.sheet").swipeUp() }
+        XCTAssertFalse(element(app, "info.app.about").exists, boundedHierarchy(app))
+        XCTAssertFalse(app.staticTexts["Giới thiệu"].exists, "no About heading")
+    }
+
+    // MARK: Connect, Reconnect and Agree again (account-settings plan slice 5)
+
+    /// Disconnected, and the phone's onboarding flow can run: Reconnect closes
+    /// the panel and starts that flow (never a second one). The pages'
+    /// own Connect stays as it was.
+    @MainActor
+    func testAppManageReconnectStartsTheOnboardingFlow() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launchMoonPanel("connect", manage: "reconnect")
+        XCTAssertTrue(element(app, "info.app.connect").waitForExistence(timeout: 3), "the pages' Connect is unchanged")
+        _ = openManageScreen("info.app.account", in: app)
+        let reconnect = element(app, "info.app.account.connect")
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(reconnect.label.contains("Kết nối lại"), reconnect.label)
+        XCTAssertFalse(element(app, "info.app.account.connect-unavailable").exists)
+        keepScreenshot("app-manage-account-reconnect-vi", of: app)
+        reconnect.tap()
+        XCTAssertTrue(waitFor(5) { !self.element(app, "info.sheet").exists }, "the panel closes first")
+        XCTAssertTrue(waitFor(5) { self.manageLines().contains("begin onboarding") },
+                      "the existing onboarding flow starts once the panel is gone")
+        XCTAssertFalse(manageLines().contains("disconnect"))
+    }
+
+    /// Withdrawn, and the consent flow can run: Agree again starts it.
+    @MainActor
+    func testAppManageAgreeAgainStartsTheOnboardingFlow() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launchMoonPanel("pages", manage: "reconnect")
+        _ = openManageScreen("info.app.permissions", in: app)
+        let agree = element(app, "info.app.permissions.agree-again")
+        XCTAssertTrue(agree.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(agree.label.contains("Đồng ý lại"), agree.label)
+        XCTAssertFalse(element(app, "info.app.permissions.withdraw").exists)
+        keepScreenshot("app-manage-permissions-agree-again-vi", of: app)
+        agree.tap()
+        XCTAssertTrue(waitFor(5) { !self.element(app, "info.sheet").exists }, "the panel closes first")
+        XCTAssertTrue(waitFor(5) { self.manageLines().contains("begin onboarding") })
+    }
+
+    /// Disconnected and withdrawn, but the flow cannot run from the phone (no
+    /// legal URL): the exact "can't from here" lines, and no button at all.
+    @MainActor
+    func testAppManageUnreachableFlowSaysSoWithoutAButton() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launchMoonPanel("pages", manage: "unreachable")
+        _ = openManageScreen("info.app.account", in: app)
+        XCTAssertTrue(element(app, "info.app.account.connect-unavailable").waitForExistence(timeout: 5),
+                      boundedHierarchy(app))
+        XCTAssertTrue(app.staticTexts["Hiện không thể kết nối Moon từ đây."].exists)
+        XCTAssertFalse(element(app, "info.app.account.connect").exists, "never a disabled button")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        _ = openManageScreen("info.app.permissions", in: app)
+        XCTAssertTrue(element(app, "info.app.permissions.agree-unavailable").waitForExistence(timeout: 5),
+                      boundedHierarchy(app))
+        XCTAssertTrue(app.staticTexts["Hiện không thể cho phép quyền trò chuyện của Moon từ đây."].exists)
+        XCTAssertFalse(element(app, "info.app.permissions.agree-again").exists, "never a disabled button")
+        XCTAssertFalse(manageLines().contains("begin onboarding"))
+        keepScreenshot("app-manage-unreachable-vi", of: app)
     }
 }

@@ -20,11 +20,14 @@ import Observation
 public enum AppManagePolicy {
     /// Plan §4.3: for a Bot API app, withdrawing the chat permission is honest
     /// only once the platform refuses signed pages after withdrawal (migration
-    /// 0630). Until the coordinator verifies 0630 live in production, Bot API
-    /// apps show their permission state without the Withdraw action. The one
-    /// predicate to flip (desktop `BOT_API_WITHDRAW_ENFORCED`); it reads the
-    /// declared transport, never an app's identity.
-    public static let botAPIWithdrawEnforced = false
+    /// 0630). 0630 is live in production (prod Shell `1b28a4422`, verified by
+    /// the coordinator on 2026-12-13), so Bot API apps offer Withdraw too
+    /// (desktop `BOT_API_WITHDRAW_ENFORCED`, atum-desktop #372). The predicate
+    /// stays: it reads the declared transport, never an app's identity. The
+    /// wording stays neutral (plan R3-A3): nothing says the app's messages
+    /// stop; the v2-only line `manage.permission.withdrawn.v2` waits for slice
+    /// 3, when the launch profile is known.
+    public static let botAPIWithdrawEnforced = true
 
     /// While a Disconnect or Withdraw may have reached the platform and no
     /// fresh read has settled it, no page of the app opens from this phone.
@@ -33,6 +36,22 @@ public enum AppManagePolicy {
         return .pages(pages.map {
             AppPanelPagesPolicy.Page(id: $0.id, label: $0.label, glyph: $0.glyph, opens: false)
         })
+    }
+}
+
+/// Slice 5 (plan §4.4, iOS): whether Connect, Reconnect or Agree again can
+/// run from the panel. A side-effect-free form of the guard in
+/// `LiveAppModel.prepareAppOnboarding`, the phone's one onboarding flow (the
+/// panel never starts a second one): `legacy_turn` transport (Bot API entry
+/// has no setup seam, `AppBotDirectStart`), a startable bot, a disclosure
+/// version the phone has a reader for, and a required legal URL that
+/// resolves. Reads declared catalog facts only. The live model adds what only
+/// it holds (the copy export, the signed-in session).
+public enum AppManageReachability {
+    public static func onboardingReachable(_ app: AppDescriptor, copyTerms: AppCopyTermsState = .absent) -> Bool {
+        app.bot?.transportMode == .legacyTurn
+            && AppStartPolicy.action(for: app, existingRoomID: nil, copyTerms: copyTerms) == .startChat
+            && AppOnboardingPolicy.resolvedLegalURL(for: app, copyTerms: copyTerms) != nil
     }
 }
 
@@ -45,6 +64,7 @@ public struct AppManageFacts: Equatable, Hashable, Sendable {
     public let hasBot: Bool
     public let transport: Transport
     public let guestEnabled: Bool
+    let usesGuestFlow: Bool
     /// The bot's current disclosure version; nil without a bot.
     public let disclosureVersion: Int64?
     public let available: Bool
@@ -56,6 +76,7 @@ public struct AppManageFacts: Equatable, Hashable, Sendable {
         hasBot = app.bot != nil
         transport = app.bot?.transportMode == .botAPI ? .botAPI : .legacyTurn
         guestEnabled = app.bot?.guestEnabled == true
+        usesGuestFlow = guestEnabled && app.intakeProfile == nil
         disclosureVersion = app.bot?.disclosureVersion
         available = app.availability == .available
         consent = app.bot?.consent
@@ -94,15 +115,18 @@ public struct AppManageBinding: Equatable, Hashable, Sendable {
 /// One live read: in flight, answered, or failed (keeping the last answer it
 /// had). `round` names the reconciliation an answer came from; two answers are
 /// compared only when they came from the same one (desktop review R1 P1-1).
+/// A read in flight remembers whether the value it keeps had already failed to
+/// refresh (`afterFailure`): reloading never turns a stale value back into a
+/// current one (iOS slice 1 review R2, failed-read provenance).
 public enum AppManageRead<Value: Equatable & Sendable>: Equatable, Sendable {
-    case loading(cached: Value?)
+    case loading(cached: Value?, afterFailure: Bool = false)
     case ok(Value, round: Int)
     case failed(cached: Value?)
 
     public var value: Value? {
         switch self {
         case let .ok(value, _): value
-        case let .loading(cached), let .failed(cached): cached
+        case let .loading(cached, _), let .failed(cached): cached
         }
     }
 
@@ -121,8 +145,26 @@ public enum AppManageRead<Value: Equatable & Sendable>: Equatable, Sendable {
         return false
     }
 
-    /// The same read, now in flight, keeping what it last knew.
-    var reloading: Self { .loading(cached: value) }
+    /// The same read, now in flight, keeping what it last knew and whether
+    /// that had already failed to refresh.
+    var reloading: Self {
+        switch self {
+        case let .ok(value, _): .loading(cached: value)
+        case let .loading(cached, afterFailure): .loading(cached: cached, afterFailure: afterFailure)
+        case let .failed(cached): .loading(cached: cached, afterFailure: true)
+        }
+    }
+
+    /// As the dispatch check counts it: a read under way is no evidence of
+    /// change, so a value it keeps from a fresh answer stands as current; a
+    /// value that had already failed to refresh stays stale.
+    var settled: Self {
+        switch self {
+        case let .loading(cached?, false): .ok(cached, round: -1)
+        case let .loading(cached?, true): .failed(cached: cached)
+        default: self
+        }
+    }
     /// The same read, now failed, keeping what it last knew.
     var failing: Self { .failed(cached: value) }
 }
@@ -272,8 +314,19 @@ public enum AppManageAccountView: Equatable, Sendable {
         public let cleanup: AppManageCleanupLine?
         /// A read-only Check again: nothing is ever re-sent from here (desktop R1 P1-2).
         public let recheck: Bool
+        /// Slice 5 (plan §4.4): Connect (never linked) or Reconnect (ended),
+        /// only in a fresh, not-linked state. `reachable` false draws the
+        /// "can't connect from here" line, never a disabled button. Nil while
+        /// it is not offered or the flow's reach is not known.
+        public var connect: Connect? = nil
 
         public enum Outcome: Equatable, Sendable { case done, notDone }
+
+        public struct Connect: Equatable, Sendable {
+            public enum Action: Equatable, Sendable { case connect, reconnect }
+            public let action: Action
+            public let reachable: Bool
+        }
     }
 }
 
@@ -295,6 +348,11 @@ public enum AppManagePermissionView: Equatable, Sendable {
         public let guest: Bool
         public let disclosureVersion: Int64
         public let outcome: Outcome?
+        /// Slice 5 (plan §4.4): Agree again, only in a fresh not-given or
+        /// withdrawn state; the value says whether the consent flow is
+        /// reachable from here. False draws the "can't allow from here" line,
+        /// never a disabled button. Nil while it is not offered or the reach is not known.
+        public var agreeAgainReachable: Bool? = nil
 
         public enum Outcome: Equatable, Sendable { case done, notDone }
     }
@@ -356,12 +414,15 @@ public enum AppManageMapping {
         return facts.transport == .botAPI ? .notConnectedBotAPI : .notConnected
     }
 
-    /// Plan §4.5, Atum connection rows. Disconnect is offered only in the three `linked` rows.
+    /// Plan §4.5, Atum connection rows. Disconnect is offered only in the three
+    /// `linked` rows. `reach` (slice 5, plan §4.4) is whether the phone's
+    /// existing onboarding flow can run for the app; nil when not known.
     public static func account(facts: AppManageFacts,
                                status: AppManageRead<AppBotSetupStatus>?,
                                connection: AppManageRead<AppConnectionSnapshot.Connection>?,
                                record: AppManageDisconnectRecord?,
-                               busy: Bool) -> AppManageAccountView {
+                               busy: Bool,
+                               reach: Bool? = nil) -> AppManageAccountView {
         guard facts.accountShown else { return .hidden }
         if busy { return .loading }
         let cleanup = record?.cleanupLine
@@ -428,9 +489,15 @@ public enum AppManageMapping {
             if record.result.unlink == .unknown { return linked ? .notDone : nil }
             return linked ? nil : .done
         }()
+        // Slice 5: never in a linked, stale or unknown state (those return above or are excluded here).
+        let connect: AppManageAccountView.Shown.Connect? = linked || stale ? nil : reach.map {
+            // An unlinked guest start accepts consent but never links an account.
+            .init(action: link.state == .unlinked ? .reconnect : .connect, reachable: $0 && !facts.usesGuestFlow)
+        }
         return .state(.init(state: state, stale: stale, disconnectOffered: linked && !stale,
                             receipt: receipt, outcome: outcome, cleanup: cleanup,
-                            recheck: !stale && ((cleanup == .pending && !linked) || receipt != nil)))
+                            recheck: !stale && ((cleanup == .pending && !linked) || receipt != nil),
+                            connect: connect))
     }
 
     /// Plan §4.5, chat permission rows. Withdraw is offered only while accepted at
@@ -438,24 +505,25 @@ public enum AppManageMapping {
     public static func permission(facts: AppManageFacts,
                                   status: AppManageRead<AppBotSetupStatus>?,
                                   record: AppManageWithdrawRecord?,
-                                  busy: Bool) -> AppManagePermissionView {
+                                  busy: Bool,
+                                  reach: Bool? = nil) -> AppManagePermissionView {
         guard facts.settingsShown else { return .hidden }
         if busy { return .loading }
         if let record, record.outcome == .unknown, !record.observedAfter { return .unknown }
         switch status {
         case nil:
             return .loading
-        case let .loading(cached):
-            return cached.map { permissionState(facts, $0, stale: true, record: record) } ?? .loading
+        case let .loading(cached, _):
+            return cached.map { permissionState(facts, $0, stale: true, record: record, reach: reach) } ?? .loading
         case let .failed(cached):
-            return cached.map { permissionState(facts, $0, stale: true, record: record) } ?? .cantCheck
+            return cached.map { permissionState(facts, $0, stale: true, record: record, reach: reach) } ?? .cantCheck
         case let .ok(value, _):
-            return permissionState(facts, value, stale: false, record: record)
+            return permissionState(facts, value, stale: false, record: record, reach: reach)
         }
     }
 
     private static func permissionState(_ facts: AppManageFacts, _ status: AppBotSetupStatus, stale: Bool,
-                                        record: AppManageWithdrawRecord?) -> AppManagePermissionView {
+                                        record: AppManageWithdrawRecord?, reach: Bool?) -> AppManagePermissionView {
         // Accepted at an older disclosure is not the permission this Atum asks for: not given yet.
         let state: AppManagePermissionState = switch status.consent.state {
         case .accepted: status.consent.disclosureVersion == facts.disclosureVersion ? .allowed : .notGiven
@@ -472,7 +540,11 @@ public enum AppManageMapping {
                             withdrawOffered: allowed && !stale
                                 && (facts.transport != .botAPI || AppManagePolicy.botAPIWithdrawEnforced),
                             transport: facts.transport, guest: facts.guestEnabled,
-                            disclosureVersion: status.consent.disclosureVersion, outcome: outcome))
+                            disclosureVersion: status.consent.disclosureVersion, outcome: outcome,
+                            // Slice 5: never while allowed, stale or unknown.
+                            agreeAgainReachable: allowed || stale ? nil : reach.map {
+                                $0 && (!facts.usesGuestFlow || AppStartPolicy.guestMode(for: status) != nil)
+                            }))
     }
 }
 
@@ -587,6 +659,18 @@ public struct AppManagePort {
     /// A catalog read begun after the action; true when a fresh catalog landed.
     public var refreshCatalog: @MainActor () async -> Bool
     public var memory: AppManageMemory
+    /// Slice 5 (plan §4.4): whether the phone's existing onboarding flow can
+    /// run for the app now (`AppManageReachability` plus what only the model
+    /// holds). Reads only; starts nothing.
+    public var onboardingReachable: @MainActor () -> Bool
+    /// Starts that existing flow (Connect, Reconnect, Agree again): the same
+    /// flow the chat's own setup card runs, never a second one.
+    public var beginOnboarding: @MainActor () -> Void
+    /// Changes when an onboarding for the app finishes, wherever it started,
+    /// so an open panel reads both projections again (iOS slice 1 review R1 P2-1).
+    public var onboardingRevision: @MainActor () -> UInt64
+    /// Slice 2: the About section from the app's live catalog entry; nil hides it.
+    public var about: @MainActor () -> AppAboutPresentation?
 
     public init(facts: @escaping @MainActor () -> AppManageFacts?,
                 binding: @escaping @MainActor () -> AppManageBinding?,
@@ -599,7 +683,11 @@ public struct AppManagePort {
                     -> AppManageSend<AppBotSetupStatus>,
                 closeLocalAuthority: @escaping @MainActor (AppManageBinding) -> Void,
                 refreshCatalog: @escaping @MainActor () async -> Bool,
-                memory: AppManageMemory) {
+                memory: AppManageMemory,
+                onboardingReachable: @escaping @MainActor () -> Bool = { false },
+                beginOnboarding: @escaping @MainActor () -> Void = {},
+                onboardingRevision: @escaping @MainActor () -> UInt64 = { 0 },
+                about: @escaping @MainActor () -> AppAboutPresentation? = { nil }) {
         self.facts = facts
         self.binding = binding
         self.activeRoomID = activeRoomID
@@ -610,6 +698,10 @@ public struct AppManagePort {
         self.closeLocalAuthority = closeLocalAuthority
         self.refreshCatalog = refreshCatalog
         self.memory = memory
+        self.onboardingReachable = onboardingReachable
+        self.beginOnboarding = beginOnboarding
+        self.onboardingRevision = onboardingRevision
+        self.about = about
     }
 }
 
@@ -622,14 +714,30 @@ public struct AppManageConfirmation: Equatable, Identifiable, Sendable {
 }
 
 
-/// Whether a write passed its dispatch check (and so may have reached the platform).
+/// Whether a write passed its dispatch check (and so may have reached the
+/// platform), or the check refused it (nothing left the phone).
 @MainActor
 private final class AppManageDispatch {
     private(set) var sent = false
+    private(set) var refused = false
     func note() -> Bool {
         defer { sent = true }
         return !sent
     }
+    func refuse() { if !sent { refused = true } }
+}
+
+/// A confirmed action that has not yet passed its dispatch check, with the
+/// shared write serial before it claimed the app. A read begun before the
+/// confirmation that completes before dispatch still counts for the check
+/// (iOS slice 1 review R2, waived P2 follow-up).
+@MainActor
+private struct AppManagePendingDispatch {
+    let binding: AppManageBinding
+    let dispatch: AppManageDispatch
+    /// Reads begun before this ticket may still land until dispatch.
+    let ticket: Int
+    let serialBefore: UInt64
 }
 
 /// One panel's reads and actions (plan §4.2). Reads carry a ticket: a read
@@ -651,6 +759,7 @@ public final class AppManageSession {
     /// announce it as a status.
     public private(set) var unknownAnnouncements = 0
     @ObservationIgnored private var ticket = 0
+    @ObservationIgnored private var pendingDispatch: AppManagePendingDispatch?
     @ObservationIgnored private var readBinding: AppManageBinding?
     @ObservationIgnored private let port: AppManagePort
 
@@ -663,12 +772,18 @@ public final class AppManageSession {
     /// Connect or consent made in the chat or on another device), and the
     /// end of another panel's Disconnect or Withdraw for this app (R1 P1-1).
     /// This panel's own write never changes it: the action reads for itself.
+    /// A finished onboarding (Connect or agreeing again, here or in the chat)
+    /// changes it too, even when the catalog facts read the same (R1 P2-1).
     public var trigger: AnyHashable? {
         guard let facts = port.facts(), let binding = port.binding() else { return nil }
-        return AnyHashable([AnyHashable(facts), AnyHashable(binding), AnyHashable(othersWriting(binding))])
+        return AnyHashable([AnyHashable(facts), AnyHashable(binding), AnyHashable(othersWriting(binding)),
+                            AnyHashable(port.onboardingRevision())])
     }
 
     public var facts: AppManageFacts? { port.facts() }
+
+    /// Slice 2: the About section's declared facts; nil hides the section.
+    public var about: AppAboutPresentation? { port.about() }
 
     /// Another panel's write for this account and app is in flight: this panel
     /// shows "Checking…" and offers nothing until that write and its reads end.
@@ -681,13 +796,39 @@ public final class AppManageSession {
         guard let facts = port.facts() else { return .hidden }
         return AppManageMapping.account(facts: facts, status: facts.hasBot ? status : nil,
                                         connection: connection, record: disconnectRecord,
-                                        busy: disconnecting || othersWriting(port.binding()))
+                                        busy: disconnecting || othersWriting(port.binding()),
+                                        reach: port.onboardingReachable())
     }
 
     public var permission: AppManagePermissionView {
         guard let facts = port.facts() else { return .hidden }
         return AppManageMapping.permission(facts: facts, status: status, record: withdrawRecord,
-                                           busy: withdrawing || othersWriting(port.binding()))
+                                           busy: withdrawing || othersWriting(port.binding()),
+                                           reach: port.onboardingReachable())
+    }
+
+    public enum OnboardingAction: Sendable { case connect, agreeAgain }
+
+    /// Capture the binding behind the displayed action at tap time. The chat
+    /// consumes the handoff only after the panel sheet has finished dismissing.
+    public func onboardingHandoff(for action: OnboardingAction) -> (@MainActor @Sendable () -> Void)? {
+        guard let bound = readBinding, holds(bound), offersOnboarding(action) else { return nil }
+        return { [self] in
+            guard holds(bound), offersOnboarding(action) else { return }
+            port.beginOnboarding()
+        }
+    }
+
+    private func offersOnboarding(_ action: OnboardingAction) -> Bool {
+        guard !disconnecting, !withdrawing else { return false }
+        switch action {
+        case .connect:
+            guard case let .state(shown) = account else { return false }
+            return shown.connect?.reachable == true
+        case .agreeAgain:
+            guard case let .state(shown) = permission else { return false }
+            return shown.agreeAgainReachable == true
+        }
     }
 
     /// Whether the app's pages are closed on this phone after a Disconnect or
@@ -752,9 +893,9 @@ public final class AppManageSession {
     /// as current here. A completed read (fresh or failed) counts as it is.
     private func offered(_ action: AppManageConfirmation.Action) -> Bool {
         guard let facts = port.facts() else { return false }
+        // A value kept across a failed refresh stays stale here (R2 provenance).
         func settled<Value: Equatable & Sendable>(_ read: AppManageRead<Value>?) -> AppManageRead<Value>? {
-            if case let .loading(cached?)? = read { return .ok(cached, round: -1) }
-            return read
+            read?.settled
         }
         switch action {
         case .disconnect:
@@ -772,9 +913,25 @@ public final class AppManageSession {
     /// Whether the confirmed action may start: the binding and room still
     /// hold, the action is still offered, and no other panel's write holds the
     /// app. Claims the app for this write when it may.
-    private func admit(_ confirmation: AppManageConfirmation) -> Bool {
-        holds(confirmation.binding) && offered(confirmation.action)
-            && port.memory.beginWrite(confirmation.binding)
+    private func admit(_ confirmation: AppManageConfirmation, _ dispatch: AppManageDispatch) -> Bool {
+        let serialBefore = port.memory.writeSerial(confirmation.binding)
+        guard holds(confirmation.binding), offered(confirmation.action),
+              port.memory.beginWrite(confirmation.binding) else { return false }
+        // A read begun before this confirmation that completes before dispatch
+        // still lands, so the dispatch check sees it (R2 follow-up).
+        pendingDispatch = AppManagePendingDispatch(binding: confirmation.binding, dispatch: dispatch,
+                                                   ticket: ticket &+ 1, serialBefore: serialBefore)
+        return true
+    }
+
+    /// The check refused the write before anything left the phone: dropped,
+    /// nothing reported, the screen read again.
+    private func dropRefused(_ bound: AppManageBinding) async {
+        disconnecting = false
+        withdrawing = false
+        pendingDispatch = nil
+        port.memory.endWrite(bound)
+        await reconcile()
     }
 
     /// The person confirmed Disconnect. Dropped silently (nothing sent, nothing
@@ -783,20 +940,20 @@ public final class AppManageSession {
     public func disconnect(_ confirmation: AppManageConfirmation) async {
         guard confirmation.action == .disconnect, !disconnecting, !withdrawing else { return }
         let bound = confirmation.binding
-        guard let facts = port.facts(), facts.accountShown, admit(confirmation) else {
+        let dispatch = AppManageDispatch()
+        guard let facts = port.facts(), facts.accountShown, admit(confirmation, dispatch) else {
             await reconcile()
             return
         }
         disconnecting = true
-        // A read begun before the action never lands after it.
+        // A read begun before the action never lands after its dispatch.
         ticket &+= 1
-        let dispatch = AppManageDispatch()
         let send = await port.disconnect(gate(.disconnect, bound, dispatch))
-        guard holds(bound) else {
-            // The answer arrived under another account, app, version or room: dropped.
-            disconnecting = false
-            port.memory.endWrite(bound)
-            await reconcile()
+        pendingDispatch = nil
+        guard holds(bound), !dispatch.refused else {
+            // The answer arrived under another account, app, version or room,
+            // or the dispatch check refused it: dropped.
+            await dropRefused(bound)
             return
         }
         let answer: AppDisconnectAnswer? = if case let .answered(value) = send { value } else { nil }
@@ -840,20 +997,19 @@ public final class AppManageSession {
     public func withdraw(_ confirmation: AppManageConfirmation) async {
         guard confirmation.action == .withdraw, !withdrawing, !disconnecting else { return }
         let bound = confirmation.binding
+        let dispatch = AppManageDispatch()
         guard let facts = port.facts(), facts.settingsShown,
               facts.transport != .botAPI || AppManagePolicy.botAPIWithdrawEnforced,
-              admit(confirmation) else {
+              admit(confirmation, dispatch) else {
             await reconcile()
             return
         }
         withdrawing = true
         ticket &+= 1
-        let dispatch = AppManageDispatch()
         let send = await port.withdraw(gate(.withdraw, bound, dispatch))
-        guard holds(bound) else {
-            withdrawing = false
-            port.memory.endWrite(bound)
-            await reconcile()
+        pendingDispatch = nil
+        guard holds(bound), !dispatch.refused else {
+            await dropRefused(bound)
             return
         }
         let answered: AppBotSetupStatus? = if case let .answered(value) = send { value } else { nil }
@@ -887,7 +1043,10 @@ public final class AppManageSession {
                       _ dispatch: AppManageDispatch) -> NativeDispatchGate {
         let port = port
         return { [weak self] in
-            guard let self, self.holds(bound), self.offered(action) else { return false }
+            guard let self, self.holds(bound), self.offered(action) else {
+                dispatch.refuse()
+                return false
+            }
             if dispatch.note() {
                 port.memory.markWithdrawalPending(bound)
                 port.closeLocalAuthority(bound)
@@ -919,7 +1078,18 @@ public final class AppManageSession {
         async let statusRead = readStatus(facts.hasBot)
         async let catalogRead = refreshCatalog(catalog)
         let (connectionValue, statusValue, catalogFresh) = await (connectionRead, statusRead, catalogRead)
-        guard round == ticket, port.binding() == binding else { return nil }
+        guard port.binding() == binding else { return nil }
+        guard round == ticket else {
+            // Superseded by a confirmed action. Until that action passes its
+            // dispatch check, this read's answer is the newest there is, so
+            // the check must see it (R2 follow-up): it lands as a read, and
+            // settles and reports nothing. After dispatch it is dropped.
+            if let pending = pendingDispatch, pending.binding == binding, !pending.dispatch.sent,
+               round < pending.ticket, let serial, serial == pending.serialBefore {
+                land(round: round, facts: facts, connection: connectionValue, status: statusValue)
+            }
+            return nil
+        }
         if let serial, port.memory.isWriting(binding) || port.memory.writeSerial(binding) != serial {
             return nil
         }
@@ -936,6 +1106,13 @@ public final class AppManageSession {
             port.memory.settleWithdrawal(binding)
         }
         return Reads(connection: connectionValue, status: statusValue)
+    }
+
+    /// A pre-confirmation read landing before dispatch: its values only.
+    private func land(round: Int, facts: AppManageFacts, connection connectionValue: AppConnectionSnapshot.Connection?,
+                      status statusValue: AppBotSetupStatus?) {
+        if facts.accountShown { connection = connectionValue.map { .ok($0, round: round) } ?? connection?.failing }
+        if facts.hasBot { status = statusValue.map { .ok($0, round: round) } ?? status?.failing }
     }
 
     private func readConnection(_ wanted: Bool) async -> AppConnectionSnapshot.Connection? {

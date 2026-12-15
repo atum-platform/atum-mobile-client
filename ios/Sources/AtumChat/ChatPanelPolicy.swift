@@ -41,6 +41,8 @@ public enum ChatPanelPolicy {
         case appAccount
         /// An app chat's Permissions screen: the chat permission (slice 1).
         case appPermissions
+        /// An app chat's About screen: its declared description, developer and links (slice 2).
+        case appAbout
     }
 
     public enum SharedSection: String, Hashable, Sendable, CaseIterable {

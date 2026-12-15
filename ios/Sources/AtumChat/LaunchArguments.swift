@@ -30,12 +30,18 @@ public struct AtumLaunchArguments: Equatable, Sendable {
     /// launch is recorded for the UI probe and answers "could not open"; no
     /// network. Without it a scripted app chat's panel shows no pages.
     public static let scriptedAppPanelFlag = "-AtumScriptedAppPanel"
-    /// `-AtumScriptedAppManage <linked|unknown|cantCheck|botapi>` gives the
-    /// scripted app chat's panel its standard Account and Settings sections
-    /// (account-settings plan slice 1) over scripted reads and answers, run
-    /// through the real `AppManageSession`. Reads and sends are logged to
-    /// `app-manage.txt`; no network. Without it they are absent.
+    /// `-AtumScriptedAppManage <linked|unknown|cantCheck|botapi|heldGate|reconnect|unreachable>`
+    /// gives the scripted app chat's panel its standard Account and Settings
+    /// sections (account-settings plan slices 1 and 5) over scripted reads and
+    /// answers, run through the real `AppManageSession`. Reads, sends and a
+    /// started onboarding are logged to `app-manage.txt`; no network. Without
+    /// it they are absent.
     public static let scriptedAppManageFlag = "-AtumScriptedAppManage"
+    /// `-AtumScriptedAppAbout <declared|none>` gives the scripted app's catalog
+    /// entry About fields (slice 2): a description, a developer and four
+    /// public links, one of which the phone's link policy holds; or none at
+    /// all. Needs `-AtumScriptedAppManage`. Without it the entry declares none.
+    public static let scriptedAppAboutFlag = "-AtumScriptedAppAbout"
     /// `-AtumScriptedLook <moon|fails|atum>` gives a scripted chat a look pack
     /// (W4-AH2): Moon's identity ground and bubbles with an Atum gallery
     /// background in its picker, refused saves, or the Atum background in a

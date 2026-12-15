@@ -1,0 +1,14 @@
+{
+  "profile": "atum.app-catalog/1",
+  "apps": [
+    {
+      "app": "river",
+      "app_id": "13800000-0000-4000-8000-000000000010",
+      "developer_name": "River Studio",
+      "website_url": "https://river.example/",
+      "privacy_url": "https://river.example/legal/privacy",
+      "terms_url": "https://river.example/legal/terms",
+      "support_url": "https://support.river.example/help"
+    }
+  ]
+}

@@ -109,6 +109,28 @@ enum ScriptedAppPanel {
         /// sheet (`release-withdraw` in the probe folder), and that launch's mint
         /// is held until the request has left (review R1 P1-5).
         case heldGate
+        /// Slice 5: disconnected and withdrawn, and the onboarding flow is
+        /// reachable (the entry declares a legal URL): Reconnect and Agree
+        /// again, through the real `AppManageReachability`.
+        case reconnect
+        /// Slice 5: disconnected and withdrawn, and the flow is not reachable
+        /// (no legal URL): the "can't from here" lines, never a disabled button.
+        case unreachable
+    }
+
+    /// Slice 2: what the scripted entry declares for the About section.
+    enum AboutMode: String {
+        /// A description, a developer and four links; Support is a checkout
+        /// page the link policy holds, so it is not drawn.
+        case declared
+        /// Nothing: the About section is hidden.
+        case none
+    }
+
+    static func aboutMode(arguments: [String] = ProcessInfo.processInfo.arguments) -> AboutMode? {
+        guard let index = arguments.firstIndex(of: AtumLaunchArguments.scriptedAppAboutFlag) else { return nil }
+        guard index + 1 < arguments.count else { return .declared }
+        return AboutMode(rawValue: arguments[index + 1]) ?? .declared
     }
 
     static func manageMode(arguments: [String] = ProcessInfo.processInfo.arguments) -> ManageMode? {
@@ -146,9 +168,13 @@ enum ScriptedAppPanel {
     static func manageActions(isAppChat: Bool,
                               arguments: [String] = ProcessInfo.processInfo.arguments) -> AppManagePort? {
         guard isAppChat, let mode = manageMode(arguments: arguments) else { return nil }
-        let app = descriptor(linked: mode != .botapi, botAPI: mode == .botapi)
+        let ended = mode == .reconnect || mode == .unreachable
+        let about = aboutMode(arguments: arguments)
+        let app = descriptor(linked: mode != .botapi && !ended, botAPI: mode == .botapi,
+                             about: about == .declared, legalURL: about == .declared || mode == .reconnect)
         let world = ManageWorld()
-        world.linked = mode != .botapi
+        world.linked = mode != .botapi && !ended
+        if ended { world.consent = "revoked" }
         let binding = manageBinding
         func log(_ line: String) { UITestProbe.append(line, to: "app-manage.txt") }
         func connection() -> AppConnectionSnapshot.Connection {
@@ -208,7 +234,12 @@ enum ScriptedAppPanel {
                 log("catalog")
                 return mode != .cantCheck
             },
-            memory: manageMemory
+            memory: manageMemory,
+            onboardingReachable: { AppManageReachability.onboardingReachable(app) },
+            // The live model closes the panel and starts `prepareAppOnboarding`;
+            // the scripted chat records the start for the probe.
+            beginOnboarding: { log("begin onboarding") },
+            about: { AppAboutPresentation(app: app) }
         )
     }
 
@@ -216,10 +247,11 @@ enum ScriptedAppPanel {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8))) ?? [:]
     }
 
-    private static func descriptor(linked: Bool, botAPI: Bool = false) -> AppDescriptor {
+    private static func descriptor(linked: Bool, botAPI: Bool = false, about: Bool = false,
+                                   legalURL: Bool = false) -> AppDescriptor {
         let icon: [String: Any] = ["url": "https://scripted.atum.test/moon.png",
                                    "sha256": String(repeating: "a", count: 64)]
-        let entry: [String: Any] = [
+        var entry: [String: Any] = [
             "app": "moon",
             "app_id": ScriptedCast.moonAppID,
             "app_version_id": version,
@@ -259,6 +291,16 @@ enum ScriptedAppPanel {
                 "transport_mode": botAPI ? "bot_api" : "legacy_turn",
             ] as [String: Any],
         ]
+        // Slice 2: the additive About fields, as the catalog handler projects them.
+        if legalURL { entry["terms_url"] = "https://scripted.atum.test/legal/terms" }
+        if about {
+            entry["description"] = ["vi": "Ứng dụng mẫu cho phần Giới thiệu.",
+                                    "en": "A sample app for the About section."]
+            entry["developer_name"] = "Scripted Studio"
+            entry["website_url"] = "https://scripted.atum.test/"
+            entry["privacy_url"] = "https://scripted.atum.test/legal/privacy"
+            entry["support_url"] = "https://help.scripted.atum.test/checkout"
+        }
         return decode(AppCatalogResponse.self, ["profile": AppCatalogResponse.profile, "apps": [entry]]).apps[0]
     }
 

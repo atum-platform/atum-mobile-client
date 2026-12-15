@@ -1,0 +1,10 @@
+{
+  "profile": "atum.app-catalog/1",
+  "apps": [
+    {
+      "app": "river",
+      "app_id": "13800000-0000-4000-8000-000000000010",
+      "terms_url": "http://river.example/legal/terms"
+    }
+  ]
+}

@@ -35,6 +35,8 @@ struct ChatPanelHost: View {
     /// Account-settings slice 1: the app's Account and Settings reads and
     /// actions, shared by the home rows and the two screens; one per panel open.
     @State private var appManage: AppManageSession?
+    /// Slice 2: an About link open in the existing app-content viewer.
+    @State private var aboutLink: AppAboutLinkRoute?
 
     init(design: LiveDesign, info: ChatInfoPresentation, actions: ChatInfoActions,
          loadMatrixThumbnail: ((String, Int) async -> Data?)?, deskChat: AgentDeskChat? = nil,
@@ -88,7 +90,16 @@ struct ChatPanelHost: View {
                 .onDisappear { AtumDiagnostics.appPageClosed() }
         }
         .environment(\.appPanelDefaultPage, AppPanelDefaultPageAction { offerDefaultPage($0) })
+        .atumSheet(item: $aboutLink) { route in
+            AppContentBrowser(url: route.url, design: design, close: { aboutLink = nil })
+                .presentationDetents([.large])
+        }
         .environment(\.appManageSession, appManage)
+        .environment(\.appManageOpenLink, { url in
+            // The same policy the row was drawn under, checked again at the tap.
+            guard LinkPolicy.appContentDecision(for: url) == .allow else { return }
+            aboutLink = AppAboutLinkRoute(url: url)
+        })
         // Read both projections when the panel opens and again whenever a
         // catalog fact they depend on changes (a Connect or consent made in
         // the chat or on another device). On the panel's stable root, so a
@@ -203,6 +214,10 @@ struct ChatPanelHost: View {
             if let appManage {
                 AppManagePermissionsScreen(design: design, appName: info.title, session: appManage)
             }
+        case .appAbout:
+            if let appManage {
+                AppManageAboutScreen(design: design, session: appManage)
+            }
         }
     }
 
@@ -210,7 +225,7 @@ struct ChatPanelHost: View {
         switch page {
         case .appPage: .appPage
         case .background: .window
-        case .members, .shared, .pinnedMessages, .agentDesk, .appAccount, .appPermissions: .ground
+        case .members, .shared, .pinnedMessages, .agentDesk, .appAccount, .appPermissions, .appAbout: .ground
         }
     }
 
@@ -237,6 +252,12 @@ struct ChatPanelHost: View {
 struct AppPanelSheetRoute: Identifiable {
     let id = UUID()
     let routeID: String
+}
+
+/// Slice 2: one presentation of an About link in the app-content viewer.
+struct AppAboutLinkRoute: Identifiable {
+    let id = UUID()
+    let url: URL
 }
 
 /// The panel's close control: the bar's X on the panel's root page only, and

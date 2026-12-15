@@ -12,12 +12,20 @@ import SwiftUI
 /// inside the panel (`ChatPanelPolicy.Page.appAccount`, `.appPermissions`),
 /// as the Members row does.
 ///
-/// Not in slice 1: Connect, Reconnect or agree again, About, management
-/// routes, Remove app, Switch account.
+/// Slice 2 adds About (`AppManageAboutSection`, its own screen, links opened
+/// in the existing app-content viewer under its navigation policy). Slice 5
+/// adds Connect, Reconnect and Agree again where the phone's one onboarding
+/// flow is reachable, and an explicit "can't from here" line where it is not:
+/// never a disabled button. Not here: management routes (slice 3), Remove
+/// app, Switch account.
 
 extension EnvironmentValues {
     /// The panel's one session, owned by `ChatPanelHost`; nil outside an app chat's panel.
     @Entry var appManageSession: AppManageSession? = nil
+    /// The chat owns the sheet and runs the selected action after dismissal.
+    @Entry var appManageOnboard: (@MainActor (AppManageSession, AppManageSession.OnboardingAction) -> Void)? = nil
+    /// Slice 2: opens an About link in the existing app-content viewer.
+    @Entry var appManageOpenLink: (@MainActor (URL) -> Void)? = nil
 }
 
 /// The sections' words: the pinned export once it carries `manageCopy`, else
@@ -116,6 +124,8 @@ private struct AppManageRow: View {
     let glyph: String
     let label: String
     let value: String?
+    /// A row that carries no value (About) draws no skeleton either.
+    var awaitsValue = true
 
     @Environment(\.colorScheme) private var scheme
     @ScaledMetric(relativeTo: .body) private var glyphSide: CGFloat = 20
@@ -138,7 +148,7 @@ private struct AppManageRow: View {
                     .foregroundStyle(atum.kitColor(.ink3, scheme: scheme))
                     .multilineTextAlignment(.trailing)
                     .lineLimit(2)
-            } else {
+            } else if awaitsValue {
                 // The skeleton value, read as "Checking…".
                 Capsule()
                     .fill(atum.kitColor(.fillQuiet, scheme: scheme))
@@ -225,6 +235,7 @@ struct AppManageAccountScreen: View {
 
     @State private var confirming: AppManageConfirmation?
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.appManageOnboard) private var hostOnboard
 
     private func text(_ key: AppManagePendingCopy.Key, _ argument: String? = nil) -> String {
         AppManageCopy.text(key, design: design, argument)
@@ -259,6 +270,22 @@ struct AppManageAccountScreen: View {
                     if shown.recheck {
                         Button(text(.checkAgain)) { Task { await session.reconcile() } }
                             .accessibilityIdentifier("info.app.account.check-again")
+                    }
+                }
+                .listRowBackground(AtumVisualSystem(design: design).color(.cell, scheme: scheme))
+            }
+            // Slice 5 (plan §4.4): Connect or Reconnect where the onboarding
+            // flow is reachable, else the line that says so. Never disabled.
+            if case let .state(shown) = view, let connect = shown.connect {
+                Section {
+                    if connect.reachable {
+                        Button(text(connect.action == .reconnect ? .reconnect : .connect)) {
+                            hostOnboard?(session, .connect)
+                        }
+                            .accessibilityIdentifier("info.app.account.connect")
+                    } else {
+                        AppManageLine(design: design, text: text(.connectUnavailable, appName),
+                                      identifier: "info.app.account.connect-unavailable")
                     }
                 }
                 .listRowBackground(AtumVisualSystem(design: design).color(.cell, scheme: scheme))
@@ -339,9 +366,9 @@ struct AppManageAccountScreen: View {
 
 /// The Permissions screen: the chat permission's name and state, the effect
 /// line for the declared transport, the agreement version, and a Withdraw
-/// button (not a switch: agreeing again needs the disclosure flow, which this
-/// screen does not have in slice 1). Bot API apps show no Withdraw until the
-/// platform enforces it (`AppManagePolicy.botAPIWithdrawEnforced`).
+/// button (not a switch: agreeing again runs the disclosure flow, slice 5's
+/// Agree again). Bot API apps offer Withdraw now that the platform enforces
+/// it (`AppManagePolicy.botAPIWithdrawEnforced`, 0630 live).
 struct AppManagePermissionsScreen: View {
     let design: LiveDesign
     let appName: String
@@ -349,6 +376,7 @@ struct AppManagePermissionsScreen: View {
 
     @State private var confirming: AppManageConfirmation?
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.appManageOnboard) private var hostOnboard
 
     private func text(_ key: AppManagePendingCopy.Key, _ argument: String? = nil) -> String {
         AppManageCopy.text(key, design: design, argument)
@@ -372,6 +400,20 @@ struct AppManagePermissionsScreen: View {
                         confirming = session.confirmation(.withdraw)
                     }
                     .accessibilityIdentifier("info.app.permissions.withdraw")
+                }
+                .listRowBackground(AtumVisualSystem(design: design).color(.cell, scheme: scheme))
+            }
+            // Slice 5 (plan §4.4): Agree again through the existing consent
+            // flow where it is reachable, else the line that says so. Never disabled.
+            if case let .state(shown) = view, let reachable = shown.agreeAgainReachable {
+                Section {
+                    if reachable {
+                        Button(text(.agreeAgain)) { hostOnboard?(session, .agreeAgain) }
+                            .accessibilityIdentifier("info.app.permissions.agree-again")
+                    } else {
+                        AppManageLine(design: design, text: text(.agreeUnavailable, appName),
+                                      identifier: "info.app.permissions.agree-unavailable")
+                    }
                 }
                 .listRowBackground(AtumVisualSystem(design: design).color(.cell, scheme: scheme))
             }
@@ -428,5 +470,131 @@ struct AppManagePermissionsScreen: View {
             AppManageLine(design: design, text: text(.disclosureVersion, String(shown.disclosureVersion)),
                           identifier: "info.app.permissions.version")
         }
+    }
+}
+
+/// Slice 2 (plan §6 item 6): "About {app}" after the conversation controls
+/// and before Delete chat, pushing the About screen. Hidden, heading and all,
+/// when the catalog entry declares nothing to show (or the app left the catalog).
+struct AppManageAboutSection: View {
+    let design: LiveDesign
+    let appName: String
+    let rowBackground: Color
+
+    @Environment(\.appManageSession) private var session
+
+    var body: some View {
+        if let session, session.about != nil {
+            Section {
+                NavigationLink(value: ChatPanelPolicy.Page.appAbout) {
+                    AppManageRow(design: design, glyph: "info",
+                                 label: AppManageCopy.text(.aboutRow, design: design, appName),
+                                 value: nil, awaitsValue: false)
+                }
+                .accessibilityIdentifier("info.app.about")
+            } header: {
+                Text(verbatim: AppManageCopy.text(.sectionAbout, design: design))
+            }
+            .listRowBackground(rowBackground)
+        }
+    }
+}
+
+/// The About screen (plan §6): the declared description, the developer, and
+/// the declared links the phone's link policy allows, each with its host as
+/// the trailing value. A link opens in the existing app-content viewer
+/// (`AppContentBrowser`, every navigation through `LinkPolicy.appContentDecision`).
+struct AppManageAboutScreen: View {
+    let design: LiveDesign
+    let session: AppManageSession
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.appManageOpenLink) private var openLink
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+
+    private func text(_ key: AppManagePendingCopy.Key) -> String {
+        AppManageCopy.text(key, design: design)
+    }
+
+    private func label(_ kind: AppAboutPresentation.LinkKind) -> String {
+        switch kind {
+        case .website: text(.aboutWebsite)
+        case .privacy: text(.aboutPrivacy)
+        case .terms: text(.aboutTerms)
+        case .support: text(.aboutSupport)
+        }
+    }
+
+    var body: some View {
+        let about = session.about
+        List {
+            if let description = about?.description {
+                Section {
+                    Text(verbatim: description.localized(locale: design.locale))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("info.app.about.description")
+                }
+                .listRowBackground(atum.color(.cell, scheme: scheme))
+            }
+            if let about, about.developerName != nil || !about.links.isEmpty {
+                Section {
+                    if let developer = about.developerName {
+                        AppAboutRow(design: design, label: text(.aboutDeveloper), value: developer, opens: false)
+                            .accessibilityIdentifier("info.app.about.developer")
+                    }
+                    ForEach(about.links) { link in
+                        Button { openLink?(link.url) } label: {
+                            AppAboutRow(design: design, label: label(link.kind), value: link.host, opens: true)
+                        }
+                        .accessibilityHint(text(.aboutOpensInBrowser))
+                        .accessibilityIdentifier("info.app.about." + link.kind.rawValue)
+                    }
+                }
+                .listRowBackground(atum.color(.cell, scheme: scheme))
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
+        .scrollContentBackground(.hidden)
+        .phoneScreenName(text(.aboutTitle))
+        .accessibilityIdentifier("info.app.about.screen")
+    }
+}
+
+/// One About row: its label, the value (the developer, or a link's host) and,
+/// for a link, the external-link glyph.
+private struct AppAboutRow: View {
+    let design: LiveDesign
+    let label: String
+    let value: String
+    let opens: Bool
+
+    @Environment(\.colorScheme) private var scheme
+    @ScaledMetric(relativeTo: .body) private var glyphSide: CGFloat = 16
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+
+    var body: some View {
+        HStack(spacing: design.kit.space(.s3)) {
+            Text(verbatim: label)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .lineLimit(2)
+            Spacer(minLength: design.kit.space(.s2))
+            Text(verbatim: value)
+                .foregroundStyle(atum.kitColor(.ink3, scheme: scheme))
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2)
+                .truncationMode(.middle)
+            if opens {
+                Image(AppPanelGlyph.asset("arrow-square-out", design: design))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .foregroundStyle(atum.kitColor(.ink3, scheme: scheme))
+                    .frame(width: min(glyphSide, 28))
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

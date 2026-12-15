@@ -96,6 +96,15 @@ public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {
     public let termsURL: URL?
     public let privacyURL: URL?
     public let hasMalformedLegalURL: Bool
+    /// Optional additive About fields (`atum.app-catalog/1` amendment v1.2,
+    /// projected from the app's reviewed `presentation.about`). Each URL meets
+    /// the shared public URL rule (`AppOnboardingPolicy.validLegalURL`, the iOS
+    /// side of `AppPublicUrlSchema`). A malformed value is dropped on its own:
+    /// it never invalidates the catalog, and, unlike Terms and Privacy, it never
+    /// blocks onboarding. An absent field decodes exactly as before.
+    public let developerName: String?
+    public let websiteURL: URL?
+    public let supportURL: URL?
     /// Negotiated presentation from the catalog, independent of launch authority.
     public let hasLookProjection: Bool
     public let look: LookPack?
@@ -156,6 +165,11 @@ public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {
         termsURL = parsedTerms.url
         privacyURL = parsedPrivacy.url
         hasMalformedLegalURL = parsedTerms.malformed || parsedPrivacy.malformed
+        websiteURL = optionalLegalURL("website_url").url
+        supportURL = optionalLegalURL("support_url").url
+        developerName = ((try? c.decodeIfPresent(String.self, forKey: Field("developer_name"))) ?? nil)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { (1...120).contains($0.utf16.count) ? $0 : nil }
         link = try c.value("link")
         hasLookProjection = c.contains(Field("look"))
         look = c.lossyNullable("look")
