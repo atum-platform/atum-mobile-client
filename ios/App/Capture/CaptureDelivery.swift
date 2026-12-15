@@ -199,6 +199,7 @@ final class CaptureDelivery {
         /// Manifest attempts when checked: a retry, delete or second
         /// recovery in between voids this confirmation.
         let attempts: Int
+        var verifiedEncrypted = false
 
         var roomChanged: Bool { previousRoomID != nil }
 
@@ -376,6 +377,9 @@ final class CaptureDelivery {
 
     private struct Progress: Codable, Equatable {
         var roomID: String?
+        /// An E2EE proof for this room must survive upload, retry and relaunch.
+        /// Older journals have no proof and still require a fresh room check.
+        var requiresEncryption: Bool?
         var mxc: String?
         var boundary: String?
         var send = CaptureEventSend()
@@ -415,6 +419,7 @@ final class CaptureDelivery {
         struct Entry: Equatable {
             let consentRevision: UInt64
             let verifiedAt: Date
+            let encrypted: Bool
         }
 
         static let ttl: TimeInterval = 300
@@ -445,6 +450,7 @@ final class CaptureDelivery {
         mutating func store(
             owner: CaptureQueue.Owner,
             target: CaptureDestination,
+            encrypted: Bool,
             consentRevision: UInt64,
             now: Date
         ) {
@@ -456,7 +462,8 @@ final class CaptureDelivery {
             )
             entries[key] = Entry(
                 consentRevision: consentRevision,
-                verifiedAt: now
+                verifiedAt: now,
+                encrypted: encrypted
             )
         }
 
@@ -1033,13 +1040,21 @@ final class CaptureDelivery {
 
         // A warm proof may only expedite the opaque ciphertext upload.
         // The key-bearing message always requires fresh proofs after upload.
-        if progress.mxc == nil, ignoreBackoff || preflightCache.lookup(
-            owner: owner, target: target, consentRevision: consentRev, now: now()
-        ) == nil {
-            _ = try await verifyDestination(target, using: assistantOps, revision: consentRev)
+        let cached = preflightCache.lookup(owner: owner, target: target, consentRevision: consentRev, now: now())
+        progress.roomID = target.roomID
+        if cached?.encrypted == true, progress.requiresEncryption != true {
+            progress.requiresEncryption = true
+            // A forced preflight can fail and evict the cache before the normal journal write.
+            if ignoreBackoff && progress.mxc == nil { try CaptureProtectedFiles.write(progress, at: file) }
+        }
+        if progress.mxc == nil, ignoreBackoff || cached == nil {
+            let proof = try await verifyDestination(target, using: assistantOps, revision: consentRev)
+            guard progress.requiresEncryption != true || proof.verifiedEncrypted else {
+                throw VoiceNoteMatrixError.unavailable
+            }
+            progress.requiresEncryption = proof.verifiedEncrypted
         }
         progress.nextAttemptAt = nil
-        progress.roomID = target.roomID
         try CaptureProtectedFiles.write(progress, at: file)
 
         let filename = CaptureEventContent.filename(recordedAt: item.recordedAt, timeZoneID: item.tz)
@@ -1109,6 +1124,7 @@ final class CaptureDelivery {
                 return
             }
 
+            let beforeProof = progress
             if progress.boundary == nil {
                 progress.boundary = try await assistantOps.latestEvent(target.roomID)
                 try requireCurrent()
@@ -1118,6 +1134,15 @@ final class CaptureDelivery {
                 }
             }
             let (provider, verifiedEncrypted) = try await verifyDestination(target, using: assistantOps, revision: consentRev)
+            guard progress.requiresEncryption != true || verifiedEncrypted else {
+                throw VoiceNoteMatrixError.unavailable
+            }
+            // Retain an upgrade even if the SDK hasn't synced it and rejects this send.
+            if verifiedEncrypted { progress.requiresEncryption = true }
+            if progress != beforeProof {
+                guard try readProgress(file) == beforeProof else { throw Failure.admission }
+                try CaptureProtectedFiles.write(progress, at: file)
+            }
             switch try await assistantOps.resolveTarget(item) {
             case .pendingHydration: throw Failure.admission
             case .unavailable: throw Failure.roomChanged
@@ -1127,7 +1152,8 @@ final class CaptureDelivery {
             }
             try requireCurrent()
             guard assistantOps.consentRevision() == consentRev else { throw Failure.admission }
-            preflightCache.store(owner: owner, target: target, consentRevision: consentRev, now: now())
+            preflightCache.store(owner: owner, target: target, encrypted: verifiedEncrypted,
+                                 consentRevision: consentRev, now: now())
             let transactionID = CaptureEventSend.transactionID(for: item.id)
             let eventID = try await assistantOps.sendVoiceNote(
                 note, prepared.descriptor, provider, url, target, verifiedEncrypted,
@@ -1249,6 +1275,7 @@ final class CaptureDelivery {
             guard fresh.confirms(proposal), let snapshot = evaluation.snapshot else {
                 return .changed(evaluation.check)
             }
+            guard !proposal.verifiedEncrypted || fresh.verifiedEncrypted else { return .blocked(.checking) }
             // No suspension from here: the final reads and both writes are one main-actor step.
             try requireCurrent()
             guard assistantOps.consentRevision() == snapshot.consentRevision else { return .blocked(.checking) }
@@ -1260,6 +1287,7 @@ final class CaptureDelivery {
             var progress = try readProgress(file)
             guard progress == snapshot.progress else { return .blocked(.checking) }
             progress.roomID = fresh.destination.roomID
+            progress.requiresEncryption = fresh.verifiedEncrypted
             progress.nextAttemptAt = nil
             if fresh.roomChanged { progress.boundary = nil }
             // Commit the manifest first. On interruption the original journal
@@ -1475,9 +1503,13 @@ final class CaptureDelivery {
         // `verifyAssistantRoom` returns `false` for valid unencrypted S2 cloud assistant rooms
         // and throws when the room itself is unavailable or invalid.
         let consentRevision = assistantOps.consentRevision()
-        do { _ = try await assistantOps.verifyAssistantRoom(destination) }
+        let verifiedEncrypted: Bool
+        do { verifiedEncrypted = try await assistantOps.verifyAssistantRoom(destination) }
         catch { try requireCurrent(); return checking(.roomCheckFailed) }
         try requireCurrent()
+        guard previousRoomID != nil || progress.requiresEncryption != true || verifiedEncrypted else {
+            return checking(.roomCheckFailed)
+        }
         guard await assistantOps.admitsAIConsent(destination.roomID) else {
             try requireCurrent()
             return result(.blocked(.aiConsentRequired))
@@ -1498,7 +1530,7 @@ final class CaptureDelivery {
             return checking(.progressChanged)
         }
         let proposal = HeldRecoveryProposal(id: item.id, destination: destination, previousRoomID: previousRoomID,
-                                            attempts: item.attempts)
+                                            attempts: item.attempts, verifiedEncrypted: verifiedEncrypted)
         return result(.confirm(proposal), RecoverySnapshot(progress: progress, consentRevision: consentRevision))
     }
 
