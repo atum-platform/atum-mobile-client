@@ -222,6 +222,7 @@ public enum AssistantReachabilityPresentation {
         public let spendDetail: CopyLine
         public let nonRecyclingNote: Key
         public let defaultsNote: Key
+        public let blocklistSummary: Key
         public let staleBanner: Key?
     }
 
@@ -264,6 +265,7 @@ public enum AssistantReachabilityPresentation {
             spendDetail: CopyLine(.reachMonthlySpendDetail, arguments: [.text(spendText), .text(budgetText)]),
             nonRecyclingNote: .reachNonRecyclingNote,
             defaultsNote: .reachDefaultsNote,
+            blocklistSummary: .reachBlocklistSummary,
             staleBanner: isStale ? .reachReadErrorBanner : nil
         ))
     }

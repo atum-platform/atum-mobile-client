@@ -371,7 +371,11 @@ struct AssistantReachabilitySheet: View {
         } footer: {
             VStack(alignment: .leading, spacing: kit.space(.s1)) {
                 Text(verbatim: text(model.defaultsNote))
-                if model.isToggleOn { Text(verbatim: text(model.nonRecyclingNote)) }
+                if model.isToggleOn {
+                    Text(verbatim: text(model.blocklistSummary))
+                        .accessibilityIdentifier("assistant.reach.blocklist-summary")
+                    Text(verbatim: text(model.nonRecyclingNote))
+                }
             }
         }
         .listRowBackground(atum.color(.cell, scheme: scheme))
