@@ -273,4 +273,130 @@ final class LookPackTests: XCTestCase {
         XCTAssertEqual(resolved.base, "#0E1D60")
         XCTAssertTrue(resolved.layers.isEmpty)
     }
+
+    // MARK: chat.tokens_dark (optional dark sibling of chat.tokens)
+
+    static let darkTokens: [String: Any] = [
+        "colors": ["foreground": "#F7F6F2", "background": "#05070F", "owner_bubble": "#1C2340",
+                   "app_bubble": "#11162B", "bubble_foreground": "#F7F6F2", "border": "#2A3150"],
+        "radii": ["owner_bubble": "md", "app_bubble": "sm", "composer": "lg"],
+        "fonts": ["ui": "system-serif", "body": "system-sans"],
+        "composer": ["fill": "#1C2340", "ink": "#F7F6F2", "action": "#7C8CFF", "action_ink": "#05070F"],
+    ]
+
+    private func moon(tokensDark: Any?) throws -> LookPack {
+        var raw = try LookFixtures.object()
+        var chat = try XCTUnwrap(raw["chat"] as? [String: Any])
+        if let tokensDark { chat["tokens_dark"] = tokensDark } else { chat.removeValue(forKey: "tokens_dark") }
+        raw["chat"] = chat
+        return try LookFixtures.decode(LookPack.self, raw)
+    }
+
+    func testTokensDarkDecodesAlongsideTokensAndRoundTrips() throws {
+        let legacy = try moon(tokensDark: nil)
+        let pack = try moon(tokensDark: Self.darkTokens)
+        let dark = try XCTUnwrap(pack.chat?.tokensDark)
+        XCTAssertEqual(pack.chat?.tokens, legacy.chat?.tokens)
+        XCTAssertEqual(pack.chat?.background, legacy.chat?.background)
+        XCTAssertEqual(dark.colors.ownerBubble, "#1C2340")
+        XCTAssertEqual(dark.fonts.ui, .systemSerif)
+        XCTAssertEqual(dark.composer?.action, "#7C8CFF")
+        XCTAssertNotEqual(dark, pack.chat?.tokens)
+        XCTAssertEqual(pack.chat?.tokens(for: .light), legacy.chat?.tokens)
+        XCTAssertEqual(pack.chat?.tokens(for: .dark), dark)
+        let restored = try JSONDecoder().decode(LookPack.self, from: JSONEncoder().encode(pack))
+        XCTAssertEqual(restored, pack)
+        XCTAssertEqual(restored.chat?.tokensDark, dark)
+    }
+
+    func testLegacyAndNullTokensDarkDecodeIdenticallyToNil() throws {
+        let original = try LookFixtures.decode(LookPack.self, LookFixtures.object())
+        XCTAssertNil(original.chat?.tokensDark)
+        XCTAssertNotNil(original.chat?.tokens)
+        XCTAssertEqual(try moon(tokensDark: nil), original)
+        XCTAssertEqual(try moon(tokensDark: NSNull()), original)
+        XCTAssertEqual(original.chat?.tokens(for: .dark), original.chat?.tokens)
+        let restored = try JSONDecoder().decode(LookPack.self, from: JSONEncoder().encode(original))
+        XCTAssertEqual(restored, original)
+    }
+
+    func testCachedChatOmitsUnavailableDarkTokens() throws {
+        for tokensDark: Any? in [nil, NSNull(), "malformed"] {
+            let data = try JSONEncoder().encode(moon(tokensDark: tokensDark))
+            let pack = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let chat = try XCTUnwrap(pack["chat"] as? [String: Any])
+            XCTAssertNil(chat["tokens_dark"])
+            XCTAssertNotNil(chat["tokens"] as? [String: Any])
+            XCTAssertNotNil(chat["background"] as? [String: Any])
+        }
+    }
+
+    func testMalformedTokensDarkDropsOnlyTokensDark() throws {
+        let original = try LookFixtures.decode(LookPack.self, LookFixtures.object())
+        var badFont = Self.darkTokens
+        badFont["fonts"] = ["ui": "system-sans", "body": "future-font"]
+        var extraKey = Self.darkTokens
+        extraKey["colors"] = (Self.darkTokens["colors"] as? [String: Any] ?? [:]).merging(["glow": "#FFFFFF"]) { $1 }
+        var badColor = Self.darkTokens
+        badColor["colors"] = (Self.darkTokens["colors"] as? [String: Any] ?? [:]).merging(["border": "blue"]) { $1 }
+        for malformed: Any in [badFont, extraKey, badColor, "dark", 7, [Self.darkTokens], [String: Any]()] {
+            let pack = try moon(tokensDark: malformed)
+            XCTAssertNil(pack.chat?.tokensDark, "\(malformed)")
+            XCTAssertEqual(pack.chat?.tokens, original.chat?.tokens)
+            XCTAssertEqual(pack.chat?.background, original.chat?.background)
+            XCTAssertEqual(pack, original)
+        }
+    }
+
+    func testConversationUsesTokensInLightAndTokensDarkInDark() throws {
+        let legacy = try moon(tokensDark: nil)
+        let pack = try moon(tokensDark: Self.darkTokens)
+        let light = LookResolver.conversation(selection: .default, identity: pack, available: [], appearance: .light)
+        let legacyLight = LookResolver.conversation(selection: .default, identity: legacy, available: [],
+                                                    appearance: .light)
+        XCTAssertEqual(light.bubbles, legacyLight.bubbles)
+        XCTAssertEqual(light.interfaceFont, .sans)
+        XCTAssertEqual(light.bodyFont, .serif)
+        XCTAssertEqual(light.composer, legacy.chat?.tokens?.composer)
+        XCTAssertEqual(light.composer?.fill, "#F7F6F2")
+        XCTAssertEqual(light.composerRadius, .full)
+        guard case .pack(let lightOwner, _) = light.bubbles else { return XCTFail("Lost light tokens") }
+        XCTAssertEqual(lightOwner.fill, "#F7F6F2")
+
+        let dark = LookResolver.conversation(selection: .default, identity: pack, available: [], appearance: .dark)
+        guard case .pack(let owner, let app) = dark.bubbles else { return XCTFail("Lost dark tokens") }
+        XCTAssertEqual(owner.fill, "#1C2340")
+        XCTAssertEqual(app.fill, "#11162B")
+        XCTAssertEqual(owner.text, "#F7F6F2")
+        XCTAssertEqual(app.text, owner.text)
+        XCTAssertEqual(owner.border, "#2A3150")
+        XCTAssertEqual(app.border, owner.border)
+        XCTAssertEqual(owner.corners, LookBubbleCorners(.md))
+        XCTAssertEqual(app.corners, LookBubbleCorners(.sm))
+        XCTAssertEqual(dark.interfaceFont, .serif)
+        XCTAssertEqual(dark.bodyFont, .sans)
+        XCTAssertEqual(dark.composer, pack.chat?.tokensDark?.composer)
+        XCTAssertEqual(dark.composer?.action, "#7C8CFF")
+        XCTAssertEqual(dark.composerRadius, .lg)
+        let legacyDark = LookResolver.conversation(selection: .default, identity: legacy, available: [],
+                                                   appearance: .dark)
+        XCTAssertEqual(dark.ground, legacyDark.ground)
+        XCTAssertEqual(dark.accent, legacyDark.accent)
+    }
+
+    func testConversationInDarkFallsBackToTokensWhenTokensDarkIsAbsent() throws {
+        for tokensDark: Any? in [nil, NSNull(), "malformed"] {
+            let pack = try moon(tokensDark: tokensDark)
+            let dark = LookResolver.conversation(selection: .default, identity: pack, available: [], appearance: .dark)
+            let light = LookResolver.conversation(selection: .default, identity: pack, available: [], appearance: .light)
+            guard case .pack(let owner, let app) = dark.bubbles else { return XCTFail("Lost fallback tokens") }
+            XCTAssertEqual(owner.fill, "#F7F6F2")
+            XCTAssertEqual(app.fill, "#FFFFFF")
+            XCTAssertEqual(dark.bubbles, light.bubbles)
+            XCTAssertEqual(dark.interfaceFont, .sans)
+            XCTAssertEqual(dark.bodyFont, .serif)
+            XCTAssertEqual(dark.composer, pack.chat?.tokens?.composer)
+            XCTAssertEqual(dark.composerRadius, .full)
+        }
+    }
 }
