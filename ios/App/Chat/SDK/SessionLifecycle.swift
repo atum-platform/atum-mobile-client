@@ -51,6 +51,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     static func makeSyncService(client: Client) async throws -> SyncService {
         try await client.syncService()
             .withOfflineMode()
+            .withSharePos(enable: true)
             .withRoomListTimelineLimit(limit: RosterPreview.timelineLimit)
             .finish()
     }
@@ -71,6 +72,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     @ObservationIgnored private var queueLogger: SessionSendQueueLogger?
     @ObservationIgnored private var queueHandle: TaskHandle?
     @ObservationIgnored private var scenePhaseToken: LiveScenePhaseRelay.Token?
+    @ObservationIgnored private var willEnterForegroundToken: LiveScenePhaseRelay.Token?
     @ObservationIgnored private var backgroundStop: Task<Void, Never>?
     @ObservationIgnored private var backgroundTask: LiveBackgroundAssertion?
     /// Bumped on every trip to the background, so an end queued for an
@@ -129,6 +131,16 @@ final class SessionLifecycle: SessionLifecycleControlling {
         scenePhaseToken = scenePhases.observe { [weak self] phase in
             self?.scenePhaseChanged(phase)
         }
+        willEnterForegroundToken = scenePhases.observeWillEnterForeground { [weak self] in
+            self?.willEnterForeground()
+        }
+    }
+
+    /// Wakes sync immediately on foreground entry or a push notification tap
+    /// without waiting for SwiftUI's `scenePhase` to reach `.active`.
+    func wakeSyncNow() {
+        guard started else { return }
+        willEnterForeground()
     }
 
     /// Sign-out or runtime replacement: stop following, stop sync.
@@ -140,6 +152,8 @@ final class SessionLifecycle: SessionLifecycleControlling {
         lastWake = nil
         if let scenePhaseToken { scenePhases.remove(scenePhaseToken) }
         scenePhaseToken = nil
+        if let willEnterForegroundToken { scenePhases.remove(willEnterForegroundToken) }
+        willEnterForegroundToken = nil
         stateHandle?.cancel()
         stateHandle = nil
         stateObserver = nil
@@ -155,6 +169,10 @@ final class SessionLifecycle: SessionLifecycleControlling {
     }
 
     // MARK: Events
+
+    private func willEnterForeground() {
+        run(policy.handle(.willEnterForeground(sessionIsCurrent: sessionIsCurrent())))
+    }
 
     private func scenePhaseChanged(_ phase: ScenePhase) {
         let value: SessionLifecyclePolicy.Phase

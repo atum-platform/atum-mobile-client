@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "companyId": "d6e07954-be2e-42d0-bcda-7b9efe7e02ce",
+  "displayName": "Trợ lý SKINEXA",
+  "customDisplayName": null,
+  "isNamed": false,
+  "handle": null,
+  "handleState": "unset",
+  "avatarMxc": null,
+  "modelAlias": "openai/gpt-6-luna",
+  "profileRevision": 1,
+  "definitionRevision": 1,
+  "canEdit": false,
+  "enabled": true,
+  "agentState": "not_provisioned",
+  "agentUserId": null
+}

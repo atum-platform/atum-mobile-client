@@ -115,9 +115,11 @@ public struct ResolvedConversationLook: Equatable, Sendable {
     public let bubbles: ResolvedLookBubbles
     public let interfaceFont: LookPhoneFont
     public let bodyFont: LookPhoneFont
-    /// The identity's composer colours (`chat.tokens.composer`), when declared.
+    /// The identity's composer colours (`chat.tokens.composer`, or
+    /// `chat.tokens_dark.composer` in dark when declared), when declared.
     public var composer: LookChatTokens.Composer? = nil
-    /// The identity's composer corner (`chat.tokens.radii.composer`).
+    /// The identity's composer corner (`chat.tokens.radii.composer`, or the
+    /// `tokens_dark` sibling in dark when declared).
     public var composerRadius: LookBubbleCorners.Radius? = nil
 }
 
@@ -249,7 +251,7 @@ public enum LookResolver {
         }
         let background = chosen.flatMap { $0.chat?.background == nil ? nil : $0 }
         let ground = background.flatMap { preview($0, appearance: appearance, use: .full) }
-        let tokens = identity?.chat?.tokens
+        let tokens = identity?.chat?.tokens(for: appearance)
         let bubbles: ResolvedLookBubbles
         if let tokens {
             let owner = ResolvedLookBubbles.Bubble(fill: tokens.colors.ownerBubble,

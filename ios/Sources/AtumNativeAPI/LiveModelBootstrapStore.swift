@@ -1432,9 +1432,11 @@ public final class LiveModelBootstrapStore {
     /// cached or in-flight bootstrap work selection instead of duplicating HTTP calls.
     public func workSelection(for agentPrincipal: NativeID,
                               force: Bool = false,
+                              revalidate: Bool = false,
                               budget: PhoneModelPickerRead = .init()) async -> WorkModelSelectionSnapshot? {
         guard isScopeCurrent(), allowsWorkReads(), let transport else { return nil }
-        if !force, let cached = entries[agentPrincipal],
+        // Foreground glyph refresh bypasses the TTL but still shares in-flight reads.
+        if !force, !revalidate, let cached = entries[agentPrincipal],
            cached.workSelectionState == .ready,
            let snapshot = cached.workSelection,
            cached.isFresh(at: now(), ttl: ttl) {
@@ -1499,9 +1501,10 @@ public final class LiveModelBootstrapStore {
     /// and `LiveAssistantProjections`, with its own independent per-source timeout.
     public func planMachines(for plan: AccountPlan,
                              force: Bool = false,
+                             revalidate: Bool = false,
                              budget: PhoneModelPickerRead = .init()) async -> [WorkPlanMachine]? {
         guard isScopeCurrent(), allowsWorkReads(), let transport else { return nil }
-        if !force, let cached = freshPlanMachines(for: plan) {
+        if !force, !revalidate, let cached = freshPlanMachines(for: plan) {
             return cached
         }
         let generation = scopeGeneration

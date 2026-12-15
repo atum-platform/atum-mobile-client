@@ -412,7 +412,8 @@ struct StoreShelfPlan: Equatable {
         assistants = listings.filter { $0.item.kind == .agent }
         pets = listings.filter { $0.item.kind == .pet }
         self.apps = apps.filter { StoreSearch.matches(query, fields: [$0.slug, $0.title, $0.subtitle ?? ""]) }
-        let featuredApps = StoreFeaturedSelection.apps(self.apps, slug: \.slug, isInChats: \.isInChats) { app in
+        let featuredApps = StoreFeaturedSelection.apps(self.apps, isInChats: \.isInChats,
+                                                       isRosterDefault: \.isRosterDefault) { app in
             app.isAvailable && (app.roomID != nil || (canStartApps && app.canStartChat))
         }
         let featuredItems = [assistants, skills].flatMap { shelf in

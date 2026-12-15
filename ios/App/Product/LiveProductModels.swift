@@ -332,11 +332,16 @@ struct LiveProductStoreApp: Identifiable, Equatable {
     let canStartChat: Bool
     let slug: String
     let isInChats: Bool
+    /// The catalog's `roster_default` (audience presentation, not an
+    /// editorial rank): Featured ranks it after apps already in chats
+    /// (`StoreFeaturedSelection`, Plug-and-Play A5 `I-a6`).
+    let isRosterDefault: Bool
 
     init(id: String, title: String, subtitle: String?,
          avatarCandidates: [LiveProductRemoteArt], accent: Color?, isAvailable: Bool,
          isVerified: Bool, verification: LiveProductAppVerification?, roomID: String?,
-         canStartChat: Bool = false, slug: String? = nil, isInChats: Bool = false) {
+         canStartChat: Bool = false, slug: String? = nil, isInChats: Bool = false,
+         isRosterDefault: Bool = false, shortcut: MobileAppShortcutState = .unknown) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -348,7 +353,9 @@ struct LiveProductStoreApp: Identifiable, Equatable {
         self.roomID = roomID
         self.canStartChat = canStartChat
         self.slug = slug ?? id
-        self.isInChats = isInChats || roomID != nil
+        // A default roster suggestion is not an explicit shortcut or an open chat.
+        self.isInChats = isInChats || roomID != nil || shortcut == .shown
+        self.isRosterDefault = isRosterDefault
     }
 
     /// Desktop #191 (`discover-view.tsx`): an app that cannot open says why

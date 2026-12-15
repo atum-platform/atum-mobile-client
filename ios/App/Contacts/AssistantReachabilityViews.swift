@@ -38,7 +38,7 @@ enum AssistantReachText {
         }
     }
 
-    private static func atumArgument(_ argument: ContactsDiscoveryReachPendingCopy.Argument) -> AtumCopy.Argument {
+    static func atumArgument(_ argument: ContactsDiscoveryReachPendingCopy.Argument) -> AtumCopy.Argument {
         switch argument {
         case let .text(value): .text(value)
         case let .number(value): .number(value)

@@ -902,8 +902,8 @@ struct ChatScreen: View {
     private var headerIdentity: ChatHeaderIdentity? {
         let base: ChatHeaderIdentity?
         if let info {
-            base = ChatHeaderIdentity(info: info)
-        } else if conversationChat == nil, thread == nil, let headerSeed, headerSeed.roomID == store.roomID {
+            base = ChatHeaderIdentity(info: info, privateBot: store.privateBot)
+        } else if store.privateBot == nil, conversationChat == nil, thread == nil, let headerSeed, headerSeed.roomID == store.roomID {
             base = ChatHeaderIdentity(seed: headerSeed, kind: store.kind)
         } else {
             base = nil
@@ -1354,12 +1354,12 @@ struct ChatHeaderIdentity {
         return copy
     }
 
-    init(info: ChatInfoPresentation) {
+    @MainActor init(info: ChatInfoPresentation, privateBot: CompanyBotIdentity? = nil) {
         roomID = info.roomID
         title = info.title
-        subtitle = ChatTitleCapsule.subtitle(info)
-        isAssistant = info.kind == .assistant
-        avatarKind = info.avatarKind
+        subtitle = privateBot == nil ? ChatTitleCapsule.subtitle(info) : privateBot?.displayHandle
+        isAssistant = privateBot != nil || info.kind == .assistant
+        avatarKind = privateBot == nil ? info.avatarKind : .assistant
         avatar = info.avatar
         matrixAvatarURI = info.matrixAvatarURI
         avatarSHA256 = info.avatarSHA256

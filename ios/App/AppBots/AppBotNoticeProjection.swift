@@ -1,4 +1,5 @@
 import AtumChat
+import AtumDesign
 import Foundation
 
 struct AppBotNoticeDisplay: Equatable, Sendable {
@@ -82,9 +83,7 @@ enum AppBotNoticeProjection {
     }
 
     private static func parse(_ row: ChatRow, app: AppBotPresentation, roomIsEncrypted: Bool?) -> AppBotMessage? {
-        guard case .notice = row.item.kind,
-              let raw = row.item.appBotMeta,
-              app.transportMode == .legacyTurn || app.hasProviderDirectIntake else { return nil }
+        guard case .notice = row.item.kind, let raw = row.item.appBotMeta else { return nil }
         let authorization = AppBotMessage.Authorization(
             expectedCatalogAppID: app.appID,
             expectedCatalogAppSlug: app.slug,
@@ -94,7 +93,12 @@ enum AppBotNoticeProjection {
         )
         guard let message = AppBotMessage.parse(latestJSON: raw, authorization: authorization) else { return nil }
         if app.transportMode == .botAPI {
-            guard case .openSetup? = message.action,
+            // Authenticated group notices are display-only for Bot API apps.
+            // They cannot grant a legacy action or opt a provider into setup.
+            if message.code == .groupsUnavailable || message.code == .directOnlyLeaving {
+                return AppBotMessage(code: message.code, action: nil)
+            }
+            guard app.hasProviderDirectIntake, case .openSetup? = message.action,
                   message.code == .needsIntake || message.code == .needsSetup else { return nil }
         }
         return message
@@ -102,10 +106,11 @@ enum AppBotNoticeProjection {
 }
 
 extension AppBotMessage.Code {
-    var copyKey: ChatCopyKey {
+    /// The exported copy for a notice the copy lock did not change; nil for
+    /// the lock's codes, which read `AppBotNoticeCopy` instead.
+    var copyKey: ChatCopyKey? {
         switch self {
         case .needsSetup: .appBotNoticeNeedsSetup
-        case .needsIntake: .appBotNoticeNeedsIntake
         case .allowanceExhausted: .appBotNoticeAllowanceExhausted
         case .unverifiedSender: .appBotNoticeUnverifiedSender
         case .linkPending: .appBotNoticeLinkPending
@@ -119,17 +124,34 @@ extension AppBotMessage.Code {
         case .unsupportedContent: .appBotNoticeUnsupported
         case .messageTooLong: .appBotNoticeTooLong
         case .cannotRead: .appBotNoticeCannotRead
-        case .andyGroupDeclined: .appBotNoticeAndyGroupDeclined
         case .joined: .appBotNoticeJoined
-        case .nowGroup: .appBotNoticeNowGroup
-        case .andyLeaving: .appBotNoticeAndyLeaving
+        case .needsIntake, .andyGroupDeclined, .nowGroup, .andyLeaving,
+             .groupsUnavailable, .directOnlyLeaving: nil
         }
     }
 
-    var usesAppArgument: Bool {
-        switch self {
-        case .rateLimited, .andyGroupDeclined, .nowGroup, .andyLeaving: false
-        default: true
+    /// Every notice but `rate_limited` names the app (copy lock §3.4).
+    var usesAppArgument: Bool { self != .rateLimited }
+}
+
+/// A notice's line: the lock's codes from `AppBotNoticePendingCopy` (the
+/// export once it carries the lock), every other code from its export key.
+/// The app's display name is always a parameter; no app is named in Swift.
+@MainActor
+enum AppBotNoticeCopy {
+    static func text(_ design: LiveDesign, code: AppBotMessage.Code, appName rawName: String?) -> String {
+        let appName = AppBotNoticePendingCopy.displayName(rawName, locale: design.locale)
+        if let pending = AppBotNoticePendingCopy.Key(code) {
+            // PENDING-COPY: src.matrix.mobile-copy.mobileChatCopy.appBot.notice.{now_group,needs_intake,
+            // groups_unavailable,direct_only_leaving,andy_group_declined,andy_leaving}
+            if AppBotNoticePendingCopy.exportIsCurrent(pending, contains: design.copy.contains,
+                                                       parameterKinds: design.copy.parameterKinds),
+               let line = try? design.copy.text(pending.exportKey, locale: design.locale, arguments: [.text(appName)]) {
+                return line.precomposedStringWithCanonicalMapping
+            }
+            return AppBotNoticePendingCopy.text(pending, locale: design.locale, app: appName)
         }
+        guard let key = code.copyKey else { return appName }
+        return ChatCopy.text(design, key, code.usesAppArgument ? [.text(appName)] : [])
     }
 }

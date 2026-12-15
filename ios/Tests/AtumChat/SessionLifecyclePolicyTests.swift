@@ -144,4 +144,50 @@ final class SessionLifecyclePolicyTests: XCTestCase {
         _ = policy.handle(.scenePhase(.background, sessionIsCurrent: true))
         XCTAssertEqual(policy.handle(.scenePhase(.background, sessionIsCurrent: true)), [])
     }
+
+    func testWillEnterForegroundWakesSyncEarlyAndCancelsBackgroundStopWithoutDuplicatingOnActive() {
+        // Case 1: returning after sync stopped starts sync immediately on willEnterForeground
+        // and does not issue a duplicate startSync when .active arrives milliseconds later.
+        var stopped = Policy()
+        _ = stopped.handle(.scenePhase(.active, sessionIsCurrent: true))
+        _ = stopped.handle(.syncState(.running, sessionIsCurrent: true))
+        _ = stopped.handle(.scenePhase(.background, sessionIsCurrent: true))
+        XCTAssertEqual(stopped.handle(.backgroundGraceElapsed), [.stopSync, .endBackgroundTask])
+        _ = stopped.handle(.syncState(.terminated, sessionIsCurrent: true))
+        XCTAssertEqual(stopped.handle(.willEnterForeground(sessionIsCurrent: true)), [.startSync])
+        XCTAssertEqual(stopped.handle(.willEnterForeground(sessionIsCurrent: true)), [])
+        XCTAssertEqual(stopped.handle(.scenePhase(.inactive, sessionIsCurrent: true)), [])
+        XCTAssertEqual(stopped.handle(.scenePhase(.active, sessionIsCurrent: true)),
+                       [.refreshDomainReads, .wakeSendQueues(.foreground)])
+
+        // Case 2: returning within the grace period cancels the background stop on willEnterForeground.
+        var withinGrace = Policy()
+        _ = withinGrace.handle(.scenePhase(.active, sessionIsCurrent: true))
+        _ = withinGrace.handle(.syncState(.running, sessionIsCurrent: true))
+        _ = withinGrace.handle(.scenePhase(.background, sessionIsCurrent: true))
+        XCTAssertEqual(withinGrace.handle(.willEnterForeground(sessionIsCurrent: true)),
+                       [.cancelBackgroundStop, .endBackgroundTask])
+        XCTAssertEqual(withinGrace.handle(.scenePhase(.active, sessionIsCurrent: true)),
+                       [.refreshDomainReads, .wakeSendQueues(.foreground)])
+    }
+
+    func testInterruptedEarlyForegroundSchedulesAnotherBackgroundStop() {
+        var policy = Policy()
+        _ = policy.handle(.scenePhase(.background, sessionIsCurrent: true))
+        _ = policy.handle(.willEnterForeground(sessionIsCurrent: true))
+        _ = policy.handle(.scenePhase(.background, sessionIsCurrent: true))
+        XCTAssertEqual(policy.handle(.backgroundGraceElapsed), [.stopSync, .endBackgroundTask])
+    }
+
+    func testWillEnterForegroundWithExpiredSessionWaitsForCurrentSessionBeforeStartingSync() {
+        var policy = Policy()
+        _ = policy.handle(.scenePhase(.active, sessionIsCurrent: true))
+        _ = policy.handle(.syncState(.running, sessionIsCurrent: true))
+        _ = policy.handle(.scenePhase(.background, sessionIsCurrent: true))
+        _ = policy.handle(.backgroundGraceElapsed)
+        _ = policy.handle(.syncState(.terminated, sessionIsCurrent: false))
+        XCTAssertEqual(policy.handle(.willEnterForeground(sessionIsCurrent: false)), [])
+        XCTAssertEqual(policy.handle(.scenePhase(.active, sessionIsCurrent: true)),
+                       [.refreshDomainReads, .startSync, .wakeSendQueues(.foreground)])
+    }
 }

@@ -199,16 +199,15 @@ public enum AppOnboardingPolicy {
         return .retryPinned(automaticallyContinue: pinned.intakeProfile == nil && consentStarted)
     }
 
-    /// Moon and Andy ship a contained first-contact reader at their own
-    /// version (atum.app-bots/1.1); every other catalog app is read at the
-    /// generic version. An old or newer version is deliberately unsupported
-    /// here so it keeps the P0 handoff.
+    /// The two `LegacyContainedOnboarding` apps ship a contained first-contact
+    /// reader at their own version (atum.app-bots/1.1); every other catalog
+    /// app is read at the generic version. An old or newer version is
+    /// deliberately unsupported here so it keeps the P0 handoff.
     public static func supports(disclosureVersion: Int64, for slug: String) -> Bool {
-        switch slug {
-        case "moon": disclosureVersion == 3
-        case "andy": disclosureVersion == 2
-        default: disclosureVersion == genericDisclosureVersion
+        if let legacy = LegacyContainedOnboarding.entry(for: slug) {
+            return disclosureVersion == legacy.disclosureVersion
         }
+        return disclosureVersion == genericDisclosureVersion
     }
 
     /// Pages that sell or price digital goods stay off the phone: App Store
@@ -223,27 +222,13 @@ public enum AppOnboardingPolicy {
         !slug.isEmpty && !routeID.isEmpty && !LinkPolicy.isCommerceRoute(routeID)
     }
 
-    /// Whether the intake the provider reports may be shown or accepted. Moon
-    /// and Andy pin the exact schema their copy was written for; any other app
-    /// takes the schema the provider declares, which `AppIntakeStatus` has
-    /// already validated field by field.
+    /// Whether the intake the provider reports may be shown or accepted. The
+    /// two `LegacyContainedOnboarding` apps pin the exact schema their copy was
+    /// written for; any other app takes the schema the provider declares,
+    /// which `AppIntakeStatus` has already validated field by field.
     public static func acceptsIntake(_ intake: AppIntakeStatus, for slug: String) -> Bool {
-        switch slug {
-        case "moon":
-            let required: [String: AppIntakeStatus.FieldSpec.Kind] = [
-                "preferred_name": .text, "dob": .date, "birth_time": .time,
-                "birth_city": .text, "gender": .select,
-            ]
-            guard intake.fields.count == required.count,
-                  intake.fields.allSatisfy({ required[$0.name] == $0.kind }),
-                  Set(intake.fields.map(\.name)) == Set(required.keys),
-                  let gender = intake.fields.first(where: { $0.name == "gender" }) else { return false }
-            return Set(gender.options?.map(\.value) ?? []) == Set(["male", "female"])
-        case "andy":
-            return intake.complete && intake.fields.isEmpty && intake.missing.isEmpty
-        default:
-            return true
-        }
+        guard let legacy = LegacyContainedOnboarding.entry(for: slug) else { return true }
+        return LegacyContainedOnboarding.accepts(intake, for: legacy)
     }
 }
 

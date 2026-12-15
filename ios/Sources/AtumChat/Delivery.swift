@@ -215,6 +215,14 @@ public enum Delivery {
         }
     }
 
+    /// B10's waiting window, with no clock: my newest message in my
+    /// assistant's chat is settled and nothing has answered it yet. The
+    /// composer reads it to keep the voice-note mic away while the turn it
+    /// started is still on its way (`VoiceNotePresentation.awaitingAnswer`).
+    public static func awaitsAnswer(_ items: [ChatItem], context: RoomContext) -> Bool {
+        unanswered(items, context: context) != nil
+    }
+
     /// My newest message in an assistant chat, settled and with no answer
     /// after it.
     private static func unanswered(_ items: [ChatItem], context: RoomContext) -> ChatItem? {
@@ -225,6 +233,12 @@ public enum Delivery {
             guard !item.isOwn, item.threadRoot == nil, item.kind.isEventContent,
                   !item.interim, !item.isSuppressedVoiceTranscript,
                   item.voiceTranscriptNotice == nil else { return false }
+            // The projector hides redacted agent activity. Counting its
+            // tombstone as an answer here would cancel the only quiet wake
+            // while the visible transcript still waits for a reply.
+            if item.isRedacted && (item.redactedAsEndedTurn || context.transientAgentUserIDs.contains(item.sender)) {
+                return false
+            }
             switch item.kind {
             case .notice:
                 guard let question = items[newest].eventID else { return false }
