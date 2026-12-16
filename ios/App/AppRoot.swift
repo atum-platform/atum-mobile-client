@@ -2827,10 +2827,13 @@ extension RootShell {
 
     /// Opens the company bot's private DM, fenced to the company it was asked from.
     func openCompanyBotDirectMessage(companyID: String) async -> Bool {
+        let account = model.accountScopeGeneration
         guard model.companyWorkspace.activeCompanyID == companyID,
-              let roomID = await model.companyWorkspace.privateCosRoomToOpen(companyID: companyID)
+              let roomID = await model.companyWorkspace.privateCosRoomToOpen(companyID: companyID),
+              model.accountScopeGeneration == account
         else { return false }
-        return await openRoomAndRoute(roomID, requiringCompany: companyID)
+        return await openRoomAndRoute(roomID, requiringCompany: companyID,
+                                      isCurrent: { model.accountScopeGeneration == account })
     }
 
     /// The bot's context for one chat: only a verified Team Space channel or the
@@ -2853,21 +2856,23 @@ extension RootShell {
         }
         guard CompanyBotChatPolicy.admits(roomCompanyID: companyID, activeCompanyID: workspace.activeCompanyID,
                                           neutralRoomFace: neutralRoomFace) else { return nil }
-        let threads = companyThreads
-        let shell = self
+        let scope = CompanyBotChatPolicy.Scope(accountGeneration: model.accountScopeGeneration,
+                                               companyID: companyID, roomID: roomID)
+        let open: @MainActor () async -> Bool = {
+            guard model.accountScopeGeneration == scope.accountGeneration,
+                  model.conversation?.roomID == roomID,
+                  workspace.isSelected(companyID: companyID, owning: roomID) else { return false }
+            return await openCompanyBotDirectMessage(companyID: companyID)
+        }
         return CompanyBotChatContext(
-            companyID: companyID,
+            scope: scope,
             companyName: workspace.companyName(companyID),
             identity: workspace.botIdentity(roomID: roomID),
             fallbackName: DirectMessagesCopy(design: design)
                 .chiefOfStaff(platformName: workspace.privateCosPlatformName),
             actions: companyBotProfileActions,
             isPrivateBotDM: isPrivateBotDM,
-            openDirectMessage: isPrivateBotDM ? nil : {
-                // From a thread too: the thread sheet goes with the channel.
-                threads.panel = nil
-                return await shell.openCompanyBotDirectMessage(companyID: companyID)
-            })
+            openDirectMessage: isPrivateBotDM ? nil : open)
     }
 }
 
@@ -3033,7 +3038,7 @@ private struct LiveChatHost: View {
             // channel reads the bot profile again, so a rename made elsewhere
             // (another device, Settings, the server) shows here without first
             // visiting Settings › AI. Single-flight in the store.
-            .task(id: companyBot.map { "\(roomID)|\($0.companyID)" }) {
+            .task(id: companyBot?.scope) {
                 guard let companyBot else { return }
                 await companyBot.actions.refresh(companyID: companyBot.companyID)
             }

@@ -381,6 +381,26 @@ public struct CompanyBotProfileEditorDraft: Equatable, Sendable {
 /// chats get the bot's context, which rows are the bot's, and the name a bot row
 /// shows. The bot's identity itself is `CompanyBotIdentity` (one company at a time).
 public enum CompanyBotChatPolicy {
+    /// A Message tap can cross two sheet dismissals. Only the originating
+    /// account, company and room can consume it, once per dismissal.
+    public struct Scope: Equatable, Sendable {
+        public let accountGeneration: UInt64
+        public let companyID: String
+        public let roomID: String
+
+        public init(accountGeneration: UInt64, companyID: String, roomID: String) {
+            self.accountGeneration = accountGeneration
+            self.companyID = companyID
+            self.roomID = roomID
+        }
+
+        public static func consumeMessage(_ pending: inout Self?, current: Self?) -> Bool {
+            defer { pending = nil }
+            guard let pending else { return false }
+            return pending == current
+        }
+    }
+
     /// A chat gets the company bot's context only when it is a verified Team Space
     /// room (a channel or the bot's private DM) of the open company. An unverified
     /// bot-DM claim (`neutralRoomFace`), a Personal chat (no company) and another

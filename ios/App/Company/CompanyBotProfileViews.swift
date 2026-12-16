@@ -728,7 +728,8 @@ struct CompanyBotProfileEditor: View {
 /// Personal chat or another company's room). The views below read the store
 /// live, so a rename made on the server lands in place.
 struct CompanyBotChatContext {
-    let companyID: String
+    let scope: CompanyBotChatPolicy.Scope
+    var companyID: String { scope.companyID }
     let companyName: String?
     /// The identity the chat was drawn with (`CompanyWorkspaceModel.botIdentity(roomID:)`).
     let identity: CompanyBotIdentity
@@ -738,14 +739,13 @@ struct CompanyBotChatContext {
     /// The chat is the bot's private DM (`privateCos`).
     let isPrivateBotDM: Bool
     /// Opens the bot's private DM from a channel or thread; nil inside the DM.
-    let openDirectMessage: (@MainActor () async -> Bool)?
+    var openDirectMessage: (@MainActor () async -> Bool)?
 
     var store: CompanyBotProfileStore { actions.store }
 
-    /// The store's identity for this company when it has one, else the drawn one.
+    /// A cleared store must retire the sheet's previous identity too.
     @MainActor func resolvedIdentity(_ store: CompanyBotProfileStore) -> CompanyBotIdentity {
-        let live = CompanyBotIdentity.resolve(store.profile, companyID: companyID)
-        return live.source == .profile ? live : identity
+        CompanyBotIdentity.resolve(store.profile, companyID: companyID)
     }
 }
 
@@ -891,6 +891,7 @@ struct CompanyBotProfileSheet: View {
     let context: CompanyBotChatContext
     @ObservedObject var store: CompanyBotProfileStore
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
+    let message: () -> Void
     let close: () -> Void
 
     @State private var path: [ChatPanelPolicy.Page] = []
@@ -906,12 +907,9 @@ struct CompanyBotProfileSheet: View {
                                              loadMatrixThumbnail: loadMatrixThumbnail)
                         .listRowBackground(Color.clear)
                 }
-                if let openDirectMessage = context.openDirectMessage {
+                if context.openDirectMessage != nil {
                     Section {
-                        Button {
-                            close()
-                            Task { _ = await openDirectMessage() }
-                        } label: {
+                        Button(action: message) {
                             Label {
                                 Text(verbatim: design.text("src.matrix.assistant-card.copy.assistantCardCopies.message"))
                             } icon: {
@@ -949,6 +947,12 @@ struct CompanyBotProfileSheet: View {
         .presentationDetents([.medium, .large], selection: $height)
         .presentationDragIndicator(.visible)
         .task { await context.actions.refresh(companyID: context.companyID) }
+        .onChange(of: store.canEdit) { wasOwner, isOwner in
+            if wasOwner && !isOwner { close() }
+        }
+        .onChange(of: store.companyID) { _, company in
+            if company?.rawValue != context.companyID { close() }
+        }
         .atumDesign(design)
         .accessibilityIdentifier("company.bot.profile.sheet")
     }

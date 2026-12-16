@@ -59,13 +59,34 @@ struct CompanyThreadPanelHost: ViewModifier {
     let design: LiveDesign
     let coordinator: CompanyThreadsCoordinator
     let roomID: String
+    @Environment(\.companyBotChatContext) private var companyBot
+    @State private var pendingBotMessage: CompanyBotChatPolicy.Scope?
+
+    /// A thread is itself a sheet. After the profile closes, dismiss the
+    /// thread and leave navigation to the outer sheet's dismissal callback.
+    private var threadBot: CompanyBotChatContext? {
+        guard var bot = companyBot, bot.openDirectMessage != nil else { return nil }
+        let scope = bot.scope
+        bot.openDirectMessage = {
+            guard coordinator.panel?.roomID == roomID else { return false }
+            pendingBotMessage = scope
+            coordinator.panel = nil
+            return true
+        }
+        return bot
+    }
 
     func body(content: Content) -> some View {
         content
             .atumSheet(item: Binding(
                 get: { coordinator.panel?.roomID == roomID ? coordinator.panel : nil },
-                set: { coordinator.panel = $0 })) { route in
+                set: { coordinator.panel = $0 }), onDismiss: {
+                    guard CompanyBotChatPolicy.Scope.consumeMessage(&pendingBotMessage, current: companyBot?.scope),
+                          coordinator.panel == nil, let open = companyBot?.openDirectMessage else { return }
+                    Task { _ = await open() }
+                }) { route in
                 CompanyThreadPanel(model: model, design: design, route: route)
+                    .environment(\.companyBotChatContext, threadBot)
                     .atumDesign(design)
             }
             // The company list asked for this room's thread: once the pushed chat

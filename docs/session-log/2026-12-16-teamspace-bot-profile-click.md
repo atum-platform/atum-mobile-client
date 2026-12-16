@@ -115,3 +115,32 @@ lane must compile it.
 - The typing row (`TypingRow`) still uses the Matrix face for the bot.
 - Push notification titles still use the Matrix sender name, which is outside
   M2 scope.
+
+## Single-pass review and fix
+
+The original Message action launched navigation in a task immediately after
+setting the presentation binding to false. A ready private room can resolve
+before UIKit has finished dismissing either sheet. The profile now hands the
+request to its native `onDismiss` callback. A thread hands it on once more
+through the thread sheet's own `onDismiss`. Each callback consumes the request
+once and checks the account generation, company and source room. The existing
+room router checks the account again while opening the DM.
+
+The card now retires on loss of owner access or company binding. A cleared
+store no longer falls back to the identity captured when the card opened.
+The DM panel closes on a change of bot scope. Refresh uses the same stable
+scope, so name and portrait changes cannot restart the task. The profile
+store publishes through the observable workspace identity, which the live
+chat host, conversation title and Team Space row read. The editor keeps its
+existing owner and generation checks.
+
+Three regression tests exercise one-shot handoffs, changes of scope during
+dismissal, and refresh publication through rename, portrait change, demotion
+and denial. The review typechecked all nine changed app files and scripted
+and group chat callers with Swift 6, complete concurrency checking, iOS 26
+Simulator target and SDK 27.2. It used the real local package modules and
+pinned Matrix SDK declarations with verified FFI headers. Only the unrelated
+Textual imports used stand-ins. All UI test sources also typechecked. Compiler
+warnings remain, including an unused face binding. The project registration
+suite is named `tests.test_ios_project_sources`. Full linking, running the UI
+tests and confirming the live company's configured name remain rollout checks.

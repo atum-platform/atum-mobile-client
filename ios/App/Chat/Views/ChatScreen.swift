@@ -179,6 +179,7 @@ struct ChatScreen: View {
     @State private var chatMemorySendGuard = ChatMemoryComposerSendGuard()
     /// The bot's profile sheet, opened from its face or name in a channel or thread.
     @State private var botProfilePresented = false
+    @State private var pendingBotMessage: CompanyBotChatPolicy.Scope?
 
     var body: some View {
         let theme = ChatTheme(design: design)
@@ -528,18 +529,27 @@ struct ChatScreen: View {
             }
             // REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the bot's profile card
             // (channels and threads; the DM opens its panel instead).
-            .atumSheet(isPresented: $botProfilePresented) {
+            .atumSheet(isPresented: $botProfilePresented, onDismiss: {
+                guard CompanyBotChatPolicy.Scope.consumeMessage(&pendingBotMessage, current: botContext?.scope),
+                      let open = botContext?.openDirectMessage else { return }
+                Task { _ = await open() }
+            }) {
                 if let botContext {
                     CompanyBotProfileSheet(design: design, context: botContext, store: botContext.store,
-                                           loadMatrixThumbnail: loadMatrixThumbnail) {
+                                           loadMatrixThumbnail: loadMatrixThumbnail, message: {
+                        pendingBotMessage = botContext.scope
+                        botProfilePresented = false
+                    }) {
                         botProfilePresented = false
                     }
                 }
             }
             // Like the panel, the card never outlives its chat, account or company
             // (a thread has no panel scope, so it is watched here too).
-            .onChange(of: botProfileScope) { old, new in
-                if old != new { botProfilePresented = false }
+            .onChange(of: botContext?.scope) { old, _ in
+                pendingBotMessage = nil
+                botProfilePresented = false
+                if old != nil { infoPresented = false }
             }
             .onChange(of: eligibleChatMemory.map { ObjectIdentifier($0.controller) }) { _, _ in
                 chatMemorySheetPresented = false
@@ -971,11 +981,6 @@ struct ChatScreen: View {
         return botContext
     }
 
-    /// What the bot's profile card belongs to: this account, room and company.
-    private var botProfileScope: String? {
-        botContext.map { "\(store.ownUserID)|\(store.roomID)|\($0.companyID)" }
-    }
-
     /// The bot's face or name was tapped: its DM opens its own panel (the
     /// profile lives there); a channel or thread opens the profile card.
     private func openBotProfile() {
@@ -1041,6 +1046,7 @@ struct ChatScreen: View {
 
     private func dismissPresentations() {
         pendingPanelOnboarding = nil
+        pendingBotMessage = nil
         infoPresented = false
         botProfilePresented = false
         addPeoplePresented = false

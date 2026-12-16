@@ -46,6 +46,32 @@ final class CompanyBotChatProfileTests: XCTestCase {
 
     // MARK: Which chats get the bot
 
+    func testMessageWaitsForBothDismissalsAndEachHandoffIsConsumedOnce() {
+        let source = CompanyBotChatPolicy.Scope(accountGeneration: 1, companyID: Self.companyA, roomID: "!channel")
+        var profile: CompanyBotChatPolicy.Scope? = source
+        var thread: CompanyBotChatPolicy.Scope?
+        XCTAssertFalse(CompanyBotChatPolicy.Scope.consumeMessage(&thread, current: source))
+        if CompanyBotChatPolicy.Scope.consumeMessage(&profile, current: source) { thread = source }
+        XCTAssertFalse(CompanyBotChatPolicy.Scope.consumeMessage(&profile, current: source))
+        XCTAssertTrue(CompanyBotChatPolicy.Scope.consumeMessage(&thread, current: source))
+        XCTAssertFalse(CompanyBotChatPolicy.Scope.consumeMessage(&thread, current: source))
+    }
+
+    func testDismissalDropsMessageAfterSignOutAccountCompanyOrRoomChange() {
+        let source = CompanyBotChatPolicy.Scope(accountGeneration: 1, companyID: Self.companyA, roomID: "!channel")
+        let destinations: [CompanyBotChatPolicy.Scope?] = [
+            nil,
+            .init(accountGeneration: 2, companyID: Self.companyA, roomID: "!channel"),
+            .init(accountGeneration: 1, companyID: Self.companyB, roomID: "!channel"),
+            .init(accountGeneration: 1, companyID: Self.companyA, roomID: "!other")
+        ]
+        for destination in destinations {
+            var pending: CompanyBotChatPolicy.Scope? = source
+            XCTAssertFalse(CompanyBotChatPolicy.Scope.consumeMessage(&pending, current: destination))
+            XCTAssertNil(pending)
+        }
+    }
+
     func testOnlyAVerifiedRoomOfTheOpenCompanyGetsTheBot() {
         XCTAssertTrue(CompanyBotChatPolicy.admits(roomCompanyID: Self.companyA, activeCompanyID: Self.companyA,
                                                   neutralRoomFace: false))
