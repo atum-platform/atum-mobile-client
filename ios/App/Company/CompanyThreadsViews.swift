@@ -229,6 +229,8 @@ struct CompanyThreadDetail: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    /// REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the channel's company bot, from the pushed chat.
+    @Environment(\.companyBotChatContext) private var companyBot
     @State private var store: LiveConversationStore?
     @State private var available: Bool?
     @State private var followed: Bool
@@ -292,7 +294,11 @@ struct CompanyThreadDetail: View {
                            // agent binding, so a bound thread asks first.
                            aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
                                                                     focusedContext: store.aiConsentContext)
-                               ? { model.setAIProviderConsent(.allowed) } : nil)
+                               ? { model.setAIProviderConsent(.allowed) } : nil,
+                           // Only the channel's own company: a thread never borrows another's bot.
+                           companyBot: companyBot.flatMap {
+                               model.companyWorkspace.companyID(owning: roomID) == $0.companyID ? $0 : nil
+                           })
             } else {
                 ProgressView()
             }

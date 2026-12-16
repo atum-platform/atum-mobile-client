@@ -25,6 +25,17 @@ final class ChatPanelPolicyTests: XCTestCase {
         XCTAssertEqual(ChatPanelPolicy.height(afterPushing: .appPage(routeID: "r"), from: .large), .large)
     }
 
+    /// REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the Team Space bot's owner editor is a form
+    /// with a keyboard, so pushing it raises the panel; it is never an opening page.
+    func testCompanyBotEditorRaisesThePanelAndNeverOpensIt() {
+        XCTAssertEqual(ChatPanelPolicy.height(afterPushing: .companyBot, from: .medium), .large)
+        XCTAssertEqual(ChatPanelPolicy.height(afterPushing: .companyBot, from: .large), .large)
+        for surface in [ChatPanelPolicy.Surface.person, .group, .assistant, .app, .teamSpace] {
+            XCTAssertNotEqual(ChatPanelPolicy.openingPage(for: surface, hasAgentDesk: true), .companyBot)
+        }
+        XCTAssertEqual(ChatPanelPolicy.openingHeight(for: .person, page: .companyBot), .medium)
+    }
+
     /// A panel belongs to one chat of one account: another room, another account or no session
     /// closes it.
     func testThePanelClosesWhenItsChatOrAccountChanges() {

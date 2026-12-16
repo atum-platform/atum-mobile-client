@@ -84,6 +84,13 @@ extension EnvironmentValues {
     /// M1 (plan §3.1): an unverified bot-DM claim renders peer faces neutrally
     /// (monogram only, no unverified portrait).
     @Entry var chatNeutralPeerFace = false
+    /// REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the open company's bot in a
+    /// verified Team Space chat (its rows' face and name open its profile).
+    /// Nil everywhere else.
+    @Entry var chatCompanyBot: CompanyBotChatRows? = nil
+    /// The pushed Team Space chat's bot context, for the chat's company thread
+    /// sheet (`CompanyThreadView` hands it to its own `ChatScreen`).
+    @Entry var companyBotChatContext: CompanyBotChatContext? = nil
 }
 
 enum ChatMotion {

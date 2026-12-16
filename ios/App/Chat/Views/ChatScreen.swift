@@ -128,6 +128,11 @@ struct ChatScreen: View {
     /// REQ-AGENT-INCOGNITO-01: personal assistant room controller bound strictly
     /// to `(accountID, canonicalRoomID)`. Nil outside personal assistant rooms.
     var chatMemory: ChatMemoryScreenContext? = nil
+    /// REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the open company's bot in a
+    /// verified Team Space chat (a channel, its threads, the bot's private DM).
+    /// Its DM's header, greeting and panel show the bot's profile; its rows'
+    /// face and name open it. Ignored under `neutralRoomFace`.
+    var companyBot: CompanyBotChatContext? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -172,6 +177,8 @@ struct ChatScreen: View {
     @State private var chatMemorySheetPresented = false
     @State private var chatMemoryConfirmation: ChatMemoryConfirmation?
     @State private var chatMemorySendGuard = ChatMemoryComposerSendGuard()
+    /// The bot's profile sheet, opened from its face or name in a channel or thread.
+    @State private var botProfilePresented = false
 
     var body: some View {
         let theme = ChatTheme(design: design)
@@ -183,6 +190,7 @@ struct ChatScreen: View {
             || appBotPresenter.covers || appOnboardingPresented || mediaPresenter.covers
             || threadPanelPresented || agentScreenPresented || macCompanionSharePresented
             || appleSheetCovers || chatMemorySheetPresented || chatMemoryConfirmation != nil
+            || botProfilePresented
         let members = Dictionary(uniqueKeysWithValues: (info?.members ?? []).map { member in
             let sanitized = neutralRoomFace && !member.isCurrentUser
                 ? ChatInfoMember(userID: member.userID, name: member.name, matrixAvatarURI: nil,
@@ -315,6 +323,9 @@ struct ChatScreen: View {
             .environment(\.chatFlatRuns, info?.company != nil || conversationChat != nil || teamSpaceChat
                          || thread?.flatRuns == true)
             .environment(\.chatNeutralPeerFace, neutralRoomFace)
+            .environment(\.chatCompanyBot, botContext.map { context in
+                CompanyBotChatRows(context: context, open: { openBotProfile() })
+            })
     }
 
     @ToolbarContentBuilder private func chatToolbar(header: ChatHeaderIdentity?) -> some ToolbarContent {
@@ -331,7 +342,8 @@ struct ChatScreen: View {
                 // seed (no blip, R16 lane C).
                 ChatTitleCapsule(header: header, design: design,
                                  loadMatrixThumbnail: loadMatrixThumbnail,
-                                 onOpen: info == nil ? nil : { openPanel() })
+                                 onOpen: info == nil ? nil : { openPanel() },
+                                 companyBot: botDM)
             } else {
                 Text(verbatim: store.title)
                     .font(.headline)
@@ -489,7 +501,8 @@ struct ChatScreen: View {
                                   actions: panelActions,
                                   loadMatrixThumbnail: loadMatrixThumbnail,
                                   deskChat: panelActions.agentDesk == nil ? nil
-                                      : AgentDeskChat(rows: store.snapshot.rows, media: mediaAccess)) {
+                                      : AgentDeskChat(rows: store.snapshot.rows, media: mediaAccess),
+                                  companyBot: botDM) {
                         infoPresented = false
                     }
                     .environment(\.appManageOnboard, { session, action in
@@ -507,10 +520,26 @@ struct ChatScreen: View {
                 if !ChatPanelPolicy.staysOpen(from: old, to: new) {
                     pendingPanelOnboarding = nil
                     infoPresented = false
+                    botProfilePresented = false
                     appBotPresenter.pageRequest = nil
                     chatMemorySheetPresented = false
                     chatMemoryConfirmation = nil
                 }
+            }
+            // REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the bot's profile card
+            // (channels and threads; the DM opens its panel instead).
+            .atumSheet(isPresented: $botProfilePresented) {
+                if let botContext {
+                    CompanyBotProfileSheet(design: design, context: botContext, store: botContext.store,
+                                           loadMatrixThumbnail: loadMatrixThumbnail) {
+                        botProfilePresented = false
+                    }
+                }
+            }
+            // Like the panel, the card never outlives its chat, account or company
+            // (a thread has no panel scope, so it is watched here too).
+            .onChange(of: botProfileScope) { old, new in
+                if old != new { botProfilePresented = false }
             }
             .onChange(of: eligibleChatMemory.map { ObjectIdentifier($0.controller) }) { _, _ in
                 chatMemorySheetPresented = false
@@ -878,7 +907,9 @@ struct ChatScreen: View {
     /// the title capsule's own face, so Atum's logo, a photo or a mark
     /// look the same in both places.
     @ViewBuilder private func greetingFace(_ roomFace: ChatFace) -> some View {
-        if let info, !neutralRoomFace {
+        if let botDM {
+            CompanyBotLiveFace(context: botDM, store: botDM.store, size: 64, loadMatrixThumbnail: loadMatrixThumbnail)
+        } else if let info, !neutralRoomFace {
             ChatInfoAvatar(info: info, size: 64, loadMatrixThumbnail: loadMatrixThumbnail)
         } else {
             ChatFaceView(face: roomFace, size: 64)
@@ -925,6 +956,36 @@ struct ChatScreen: View {
     private func openPanel() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         infoPresented = true
+    }
+
+    // MARK: REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01 (the company bot)
+
+    /// The company bot's context; never for an unverified bot-DM claim.
+    private var botContext: CompanyBotChatContext? {
+        neutralRoomFace ? nil : companyBot
+    }
+
+    /// The context when this chat is the bot's own private DM (with its panel).
+    private var botDM: CompanyBotChatContext? {
+        guard let botContext, botContext.isPrivateBotDM, thread == nil else { return nil }
+        return botContext
+    }
+
+    /// What the bot's profile card belongs to: this account, room and company.
+    private var botProfileScope: String? {
+        botContext.map { "\(store.ownUserID)|\(store.roomID)|\($0.companyID)" }
+    }
+
+    /// The bot's face or name was tapped: its DM opens its own panel (the
+    /// profile lives there); a channel or thread opens the profile card.
+    private func openBotProfile() {
+        guard botContext != nil else { return }
+        if botDM != nil, info != nil {
+            openPanel()
+        } else {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            botProfilePresented = true
+        }
     }
 
     /// Search is offered in every personal chat; a company channel or
@@ -981,6 +1042,7 @@ struct ChatScreen: View {
     private func dismissPresentations() {
         pendingPanelOnboarding = nil
         infoPresented = false
+        botProfilePresented = false
         addPeoplePresented = false
         composerModelPresented = false
         agentScreenPresented = false
@@ -1453,6 +1515,9 @@ struct ChatTitleCapsule: View {
     let design: LiveDesign
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
     let onOpen: (() -> Void)?
+    /// REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the Team Space bot's private
+    /// DM draws the bot's own face (its photo or the company's preset portrait).
+    var companyBot: CompanyBotChatContext? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1513,7 +1578,10 @@ struct ChatTitleCapsule: View {
     /// `ChatInfoAvatar`'s face, from either identity, keyed by the room ID
     /// so the seed's photo stays while the info replaces it.
     @ViewBuilder private var face: some View {
-        if header.isFounder {
+        if let companyBot {
+            CompanyBotLiveFace(context: companyBot, store: companyBot.store, size: 32,
+                               loadMatrixThumbnail: loadMatrixThumbnail)
+        } else if header.isFounder {
             FounderRavenAvatar(size: 32, fallbackName: header.title)
         } else {
             AtumSourcedAvatar(kind: header.avatarKind, name: header.title, mark: header.avatar?.agentMark,

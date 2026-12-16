@@ -442,6 +442,9 @@ struct ChatInfoHome: View {
     var reload: () -> Void = {}
     /// The panel's Shared scope owner (`ChatPanelHost`); nil hides the section.
     var sharedCollections: SharedCollectionsController? = nil
+    /// REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the open company's bot when
+    /// this panel belongs to a verified Team Space chat (nil elsewhere).
+    var companyBot: CompanyBotChatContext? = nil
 
     @Environment(\.lookPanelBase) private var panelBase
     @Environment(\.colorScheme) private var scheme
@@ -502,7 +505,7 @@ struct ChatInfoHome: View {
     /// A personal chat (a person or a group of people, not a Team Space room):
     /// the desktop's conversation info layout.
     private var isPersonal: Bool {
-        guard info.company == nil else { return false }
+        guard info.company == nil, botDM == nil else { return false }
         switch info.kind {
         case .person, .group: return true
         case .assistant, .app: return false
@@ -529,7 +532,7 @@ struct ChatInfoHome: View {
 
     var body: some View {
         Group {
-            if isAssistantInfo {
+            if isAssistantInfo, botDM == nil {
                 // The assistant's info sheet *is* the assistant card: one
                 // screen, every field edited where it stands. No profile
                 // summary and no "Edit assistant" step.
@@ -540,7 +543,9 @@ struct ChatInfoHome: View {
                 // row highlights are the system's, not hand-drawn cards.
                 List {
                     headerSection
-                    if isPersonal {
+                    if let botDM {
+                        companyBotSections(botDM)
+                    } else if isPersonal {
                         personalSections
                     } else {
                         channelSections
@@ -561,6 +566,12 @@ struct ChatInfoHome: View {
             ToolbarItem(placement: .cancellationAction) {
                 ChatPanelCloseButton(design: design, close: close)
             }
+        }
+        // The bot's DM: read its profile again as the panel opens, so a rename
+        // made elsewhere (Settings, another device, the server) lands in place.
+        .task(id: botDM?.companyID) {
+            guard let botDM else { return }
+            await botDM.actions.refresh(companyID: botDM.companyID)
         }
         // W4 M3b: read the assistant's reach settings once the panel opens
         // (the entry stays hidden until an authoritative answer arrives).
@@ -632,7 +643,7 @@ struct ChatInfoHome: View {
     /// (the Settings profile header pattern).
     private var headerSection: some View {
         Section {
-            header
+            headerContent
                 .frame(maxWidth: .infinity)
                 .background {
                     if isAppInfo, let panelBase {
@@ -678,6 +689,38 @@ struct ChatInfoHome: View {
         }
         assistantAccessSection
         exitSection
+    }
+
+    /// The Team Space bot's private DM (`privateCos`): the bot's profile (the
+    /// owner's way into its editor), then the conversation's own controls. No
+    /// Report, Block or Delete: the company's bot is not a person here.
+    @ViewBuilder private func companyBotSections(_ bot: CompanyBotChatContext) -> some View {
+        CompanyBotChatProfileSection(design: design, context: bot, store: bot.store)
+        conversationSection
+        if let sharedCollections, actions.sharedCollections != nil, SharedCollectionsSection.applies(to: info) {
+            Section {
+                SharedCollectionsSection(design: design, info: info, open: actions.sharedCollections,
+                                         controller: sharedCollections, seeAll: { open(.shared($0)) })
+                    .panelEmbeddedRow(bleed: kit.space(.s4))
+            }
+        }
+        assistantAccessSection
+    }
+
+    /// The header's identity: the bot's private DM is the bot (its face,
+    /// canonical name, handle and company); every other chat keeps its own.
+    @ViewBuilder private var headerContent: some View {
+        if let botDM {
+            CompanyBotIdentityHeader(design: design, context: botDM, store: botDM.store,
+                                     loadMatrixThumbnail: loadMatrixThumbnail)
+        } else {
+            header
+        }
+    }
+
+    /// The bot's DM context, only for its own private DM.
+    private var botDM: CompanyBotChatContext? {
+        companyBot?.isPrivateBotDM == true ? companyBot : nil
     }
 
     /// App and Team Space chats keep their own sections between the header
