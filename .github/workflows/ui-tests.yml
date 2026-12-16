@@ -72,8 +72,9 @@ jobs:
           # (ComposerAndMenuUITests.swift holds ComposerUITests, MessageMenuUITests,
           # TurnStopUITests and PhoneModelPickerVisualsUITests), and a file-stem
           # selector matches no class, so those tests silently never ran.
-          classes = set()
+          classes = {}
           methods = set()
+          excluded = set(os.environ["LOCAL_ONLY_TESTS"].split() + os.environ["QUARANTINE"].split())
           for path in sorted(pathlib.Path("ios/UITests").glob("*UITests.swift")):
               if path.stem in local:
                   continue
@@ -83,9 +84,10 @@ jobs:
                   name = match[1]
                   if not name.endswith("UITests") or name in local:
                       continue
-                  classes.add(name)
                   end = declarations[index + 1].start() if index + 1 < len(declarations) else len(source)
                   tests = re.findall(r"^\s*func\s+(test\w*)\s*\(\s*\)", source[match.end():end], re.M)
+                  eligible = [f"{name}/{test}" for test in tests if f"{name}/{test}" not in excluded]
+                  classes[name] = max(1, len(eligible))
                   methods.update(f"{name}/{test}" for test in tests)
           hosted = os.environ["HOSTED_TESTS"].split()
           selectors = sorted(classes) + hosted
@@ -96,7 +98,6 @@ jobs:
               # made method selectors plan an empty matrix).
               picked = []
               unavailable = []
-              excluded = set(os.environ["LOCAL_ONLY_TESTS"].split() + os.environ["QUARANTINE"].split())
               for token in only:
                   if "/" in token:
                       matches = [token] if token in hosted or (token in methods and token not in excluded) else []
@@ -111,8 +112,17 @@ jobs:
               names = sorted(set(picked))
           else:
               names = sorted(selectors)
+          # Greedy LPT balancing by eligible test-method count keeps all 4 shards
+          # near-equal instead of clustering the largest suites onto one shard.
           n = max(1, min(int(os.environ["SHARDS"]), len(names)))
-          shards = [{"index": i, "classes": " ".join(names[i::n])} for i in range(n) if names[i::n]]
+          bins = [[] for _ in range(n)]
+          loads = [0] * n
+          for selector in sorted(names, key=lambda s: (-(1 if "/" in s else classes.get(s, 1)), s)):
+              weight = 1 if "/" in selector else classes.get(selector, 1)
+              target = min(range(n), key=lambda idx: (loads[idx], idx))
+              bins[target].append(selector)
+              loads[target] += weight
+          shards = [{"index": i, "classes": " ".join(sorted(bucket))} for i, bucket in enumerate(bins) if bucket]
           print(json.dumps(shards, indent=1))
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write("shards=" + json.dumps(shards) + "\n")

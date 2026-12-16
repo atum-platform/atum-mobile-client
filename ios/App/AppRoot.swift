@@ -2533,10 +2533,7 @@ private struct TeamSpaceTabHost: View {
                     prepare: { model.companyPeopleRolesScope(companyID: $0) },
                     isCurrent: { model.isCompanyPeopleRolesScopeCurrent($0) },
                     currentScope: { model.currentCompanyPeopleRolesScope(companyID: $0) }),
-                botProfile: CompanyBotProfileActions(
-                    store: model.companyBotProfile,
-                    sync: { model.syncCompanyBotProfile() },
-                    uploadPortrait: { await model.uploadCompanyBotPortrait($0) }),
+                botProfile: shell.companyBotProfileActions,
                 companyWork: CompanyWorkActions(
                     store: companyWorkStore,
                     roster: { model.companyWorkRoster(companyID: $0) })
@@ -2597,12 +2594,7 @@ private struct TeamSpaceTabHost: View {
                       let roomID = await model.companyNotesSelfRoom(companyID: companyID) else { return false }
                 return await shell.openRoomAndRoute(roomID, requiringCompany: companyID)
             },
-            openChiefOfStaff: { companyID in
-                guard model.companyWorkspace.activeCompanyID == companyID,
-                      let roomID = await model.companyWorkspace.privateCosRoomToOpen(companyID: companyID)
-                else { return false }
-                return await shell.openRoomAndRoute(roomID, requiringCompany: companyID)
-            },
+            openChiefOfStaff: { companyID in await shell.openCompanyBotDirectMessage(companyID: companyID) },
             retryChiefOfStaff: { companyID in
                 await model.companyWorkspace.retryPrivateCos(companyID: companyID)
             })
@@ -2822,6 +2814,68 @@ private struct AccountSheetHost: View {
     }
 }
 
+// MARK: The Team Space company bot (REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01)
+
+@MainActor
+extension RootShell {
+    /// The bot profile store's hooks (M2b), shared by Team Space settings and its chats.
+    var companyBotProfileActions: CompanyBotProfileActions {
+        CompanyBotProfileActions(store: model.companyBotProfile,
+                                 sync: { model.syncCompanyBotProfile() },
+                                 uploadPortrait: { await model.uploadCompanyBotPortrait($0) })
+    }
+
+    /// Opens the company bot's private DM, fenced to the company it was asked from.
+    func openCompanyBotDirectMessage(companyID: String) async -> Bool {
+        let account = model.accountScopeGeneration
+        guard model.companyWorkspace.activeCompanyID == companyID,
+              let roomID = await model.companyWorkspace.privateCosRoomToOpen(companyID: companyID),
+              model.accountScopeGeneration == account
+        else { return false }
+        return await openRoomAndRoute(roomID, requiringCompany: companyID,
+                                      isCurrent: { model.accountScopeGeneration == account })
+    }
+
+    /// The bot's context for one chat: only a verified Team Space channel or the
+    /// bot's private DM of the open company (`CompanyBotChatPolicy.admits`); never
+    /// an unverified bot-DM claim, a company conversation, "You", a Personal
+    /// chat or another company's room.
+    func companyBotChatContext(roomID: String, neutralRoomFace: Bool) -> CompanyBotChatContext? {
+        let workspace = model.companyWorkspace
+        let companyID: String
+        let isPrivateBotDM: Bool
+        switch workspace.roomClassification(roomID) {
+        case let .privateCos(company):
+            companyID = company
+            isPrivateBotDM = true
+        case let .company(claim):
+            companyID = claim.companyID
+            isPrivateBotDM = false
+        case .conversation, .notesSelf, .quarantined, .personal, .unknown:
+            return nil
+        }
+        guard CompanyBotChatPolicy.admits(roomCompanyID: companyID, activeCompanyID: workspace.activeCompanyID,
+                                          neutralRoomFace: neutralRoomFace) else { return nil }
+        let scope = CompanyBotChatPolicy.Scope(accountGeneration: model.accountScopeGeneration,
+                                               companyID: companyID, roomID: roomID)
+        let open: @MainActor () async -> Bool = {
+            guard model.accountScopeGeneration == scope.accountGeneration,
+                  model.conversation?.roomID == roomID,
+                  workspace.isSelected(companyID: companyID, owning: roomID) else { return false }
+            return await openCompanyBotDirectMessage(companyID: companyID)
+        }
+        return CompanyBotChatContext(
+            scope: scope,
+            companyName: workspace.companyName(companyID),
+            identity: workspace.botIdentity(roomID: roomID),
+            fallbackName: DirectMessagesCopy(design: design)
+                .chiefOfStaff(platformName: workspace.privateCosPlatformName),
+            actions: companyBotProfileActions,
+            isPrivateBotDM: isPrivateBotDM,
+            openDirectMessage: isPrivateBotDM ? nil : open)
+    }
+}
+
 /// The pushed chat (B31): `ChatScreen` on the open chat's own store, with
 /// the system navigation bar (back button and edge swipe). Popping it
 /// closes the chat when Router observes the pop.
@@ -2848,6 +2902,7 @@ private struct LiveChatHost: View {
             let classification = model.companyWorkspace.roomClassification(roomID)
             let botDMClaim = model.presentationBotDMClaim(roomID: roomID)
             let neutralBotDMFace = RoomRootDestination.usesNeutralBotDMFace(classification, botDMClaim: botDMClaim)
+            let companyBot = shell.companyBotChatContext(roomID: roomID, neutralRoomFace: neutralBotDMFace)
             ChatScreen(
                 store: store, design: design, avatar: neutralBotDMFace ? nil : model.conversationAvatar,
                 info: model.chatInfoPresentation(roomID: roomID),
@@ -2972,10 +3027,21 @@ private struct LiveChatHost: View {
                 aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext)
                     ? { model.setAIProviderConsent(.allowed) } : nil,
                 macPairingPresence: model.macPairingPresence,
-                chatMemory: model.chatMemoryContext(roomID: roomID)
+                chatMemory: model.chatMemoryContext(roomID: roomID),
+                companyBot: companyBot
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))
+            // The channel's thread sheet draws the same bot (its face and name open its card).
+            .environment(\.companyBotChatContext, companyBot)
+            // REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: opening the bot's DM or a
+            // channel reads the bot profile again, so a rename made elsewhere
+            // (another device, Settings, the server) shows here without first
+            // visiting Settings › AI. Single-flight in the store.
+            .task(id: companyBot?.scope) {
+                guard let companyBot else { return }
+                await companyBot.actions.refresh(companyID: companyBot.companyID)
+            }
             .modifier(GroupThreadsHost(model: model, design: design, coordinator: groupThreads, roomID: roomID))
             // Chat parity ML6: Forward, link cards and the room-upgrade band.
             .modifier(ChatActionsHost(model: model, design: design, roomID: roomID,

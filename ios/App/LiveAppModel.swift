@@ -8077,7 +8077,10 @@ final class LiveAppModel {
         await companyWorkspace.refresh()
         // A refresh can change or remove the open company (left, removed).
         syncCompanyPeopleRoles()
-        if companyBotProfile.profile != nil || companyBotProfile.isStale {
+        // REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: any bound company re-reads its
+        // bot (a failed first read too), so a server rename reaches Team Space
+        // without a visit to Settings › AI.
+        if companyBotProfile.companyID != nil {
             let generation = companyBotProfile.currentGeneration
             Task { @MainActor [weak self] in
                 guard let self, self.companyBotProfile.currentGeneration == generation else { return }

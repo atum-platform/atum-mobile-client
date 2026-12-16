@@ -43,6 +43,9 @@ public enum ChatPanelPolicy {
         case appPermissions
         /// An app chat's About screen: its declared description, developer and links (slice 2).
         case appAbout
+        /// The Team Space bot's owner editor, from its private DM's panel
+        /// (REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01): name, handle, portrait, instructions.
+        case companyBot
     }
 
     public enum SharedSection: String, Hashable, Sendable, CaseIterable {
@@ -65,6 +68,8 @@ public enum ChatPanelPolicy {
     /// keeps the height the person chose. Going back never shrinks it.
     public static func height(afterPushing page: Page, from current: Height) -> Height {
         if case .appPage = page { return .large }
+        // The bot editor is a form with a keyboard: it needs the full height.
+        if case .companyBot = page { return .large }
         return current
     }
 

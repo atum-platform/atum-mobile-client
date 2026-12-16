@@ -719,3 +719,241 @@ struct CompanyBotProfileEditor: View {
         }
     }
 }
+
+// MARK: Team Space chats (REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01)
+
+/// The open company's bot inside one verified Team Space chat: a channel, its
+/// threads, or the bot's own private DM. Built by the chat host only when
+/// `CompanyBotChatPolicy.admits` (never for an unverified bot-DM claim, a
+/// Personal chat or another company's room). The views below read the store
+/// live, so a rename made on the server lands in place.
+struct CompanyBotChatContext {
+    let scope: CompanyBotChatPolicy.Scope
+    var companyID: String { scope.companyID }
+    let companyName: String?
+    /// The identity the chat was drawn with (`CompanyWorkspaceModel.botIdentity(roomID:)`).
+    let identity: CompanyBotIdentity
+    /// The legacy label while the profile is off, denied or not read yet.
+    let fallbackName: String
+    let actions: CompanyBotProfileActions
+    /// The chat is the bot's private DM (`privateCos`).
+    let isPrivateBotDM: Bool
+    /// Opens the bot's private DM from a channel or thread; nil inside the DM.
+    var openDirectMessage: (@MainActor () async -> Bool)?
+
+    var store: CompanyBotProfileStore { actions.store }
+
+    /// A cleared store must retire the sheet's previous identity too.
+    @MainActor func resolvedIdentity(_ store: CompanyBotProfileStore) -> CompanyBotIdentity {
+        CompanyBotIdentity.resolve(store.profile, companyID: companyID)
+    }
+}
+
+/// The transcript's hook: which flat-run rows are the bot's, and what a tap on
+/// its face or name opens (its DM's panel, or the profile sheet elsewhere).
+struct CompanyBotChatRows {
+    let context: CompanyBotChatContext
+    let open: @MainActor () -> Void
+
+    func isBot(_ item: ChatItem, neutralRoomFace: Bool) -> Bool {
+        CompanyBotChatPolicy.isBotSender(senderID: item.sender, isOwn: item.isOwn, identity: context.identity,
+                                         isPrivateBotDM: context.isPrivateBotDM, neutralRoomFace: neutralRoomFace)
+    }
+
+    func name(matrixName: String?, fallback: String) -> String {
+        CompanyBotChatPolicy.senderName(identity: context.identity, matrixName: matrixName, fallback: fallback)
+    }
+}
+
+/// The bot's face from the store, live: its photo, else the company's preset.
+struct CompanyBotLiveFace: View {
+    let context: CompanyBotChatContext
+    @ObservedObject var store: CompanyBotProfileStore
+    let size: CGFloat
+    let loadMatrixThumbnail: ((String, Int) async -> Data?)?
+
+    var body: some View {
+        let identity = context.resolvedIdentity(store)
+        CompanyBotFace(identity: identity, name: identity.name(fallback: context.fallbackName), size: size,
+                       companyID: context.companyID, loadMatrixThumbnail: loadMatrixThumbnail)
+    }
+}
+
+/// Who the bot is, centred: its 72 pt face, canonical name, `@handle`, the
+/// company and, while not ready, its state line.
+struct CompanyBotIdentityHeader: View {
+    let design: LiveDesign
+    let context: CompanyBotChatContext
+    @ObservedObject var store: CompanyBotProfileStore
+    let loadMatrixThumbnail: ((String, Int) async -> Data?)?
+
+    @Environment(\.colorScheme) private var scheme
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+
+    var body: some View {
+        let identity = context.resolvedIdentity(store)
+        let name = identity.name(fallback: context.fallbackName)
+        VStack(spacing: atum.kit.space(.s2)) {
+            CompanyBotFace(identity: identity, name: name, size: 72, companyID: context.companyID,
+                           loadMatrixThumbnail: loadMatrixThumbnail)
+            Text(verbatim: name)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("company.bot.profile.name")
+            if let handle = identity.displayHandle {
+                Text(verbatim: handle)
+                    .font(.subheadline)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .accessibilityIdentifier("company.bot.profile.handle")
+            }
+            if let companyName = context.companyName, !companyName.isEmpty {
+                Text(verbatim: companyName)
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .accessibilityIdentifier("company.bot.profile.company")
+            }
+            if let line = CompanyBotCopy(design: design).stateLine(identity, botName: name) {
+                Text(verbatim: line)
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("company.bot.profile.state")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("company.bot.profile.header")
+    }
+}
+
+/// The profile rows under the header, in the DM's panel and the profile sheet:
+/// a read-only `@handle` line for everyone the profile answers, and for the
+/// current owner only a way into `CompanyBotProfileEditor` (pushed as
+/// `ChatPanelPolicy.Page.companyBot`) with the naming nudge. A disabled (`404`)
+/// or forbidden (`403`) profile draws nothing: the legacy panel stays as it was.
+/// Members and admins never see an edit control or the definition.
+struct CompanyBotChatProfileSection: View {
+    let design: LiveDesign
+    let context: CompanyBotChatContext
+    @ObservedObject var store: CompanyBotProfileStore
+
+    @Environment(\.colorScheme) private var scheme
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var copy: CompanyBotCopy { CompanyBotCopy(design: design) }
+
+    var body: some View {
+        let access = CompanyBotEditorAccess.resolve(store, companyID: context.companyID)
+        let identity = context.resolvedIdentity(store)
+        if access != .hidden, identity.displayHandle != nil || access == .owner {
+            Section {
+                if let handle = identity.displayHandle {
+                    HStack(spacing: atum.kit.space(.s3)) {
+                        Text(verbatim: copy.handleField)
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        Spacer(minLength: atum.kit.space(.s2))
+                        Text(verbatim: handle)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .lineLimit(1)
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("company.bot.profile.handle.row")
+                }
+                if access == .owner {
+                    NavigationLink(value: ChatPanelPolicy.Page.companyBot) {
+                        Label { Text(verbatim: copy.text(.namingNudgeAction)) } icon: {
+                            Image(atum.symbol(.pencil))
+                        }
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("company.bot.profile.edit")
+                }
+            } footer: {
+                if access == .owner, !identity.isNamed {
+                    Text(verbatim: copy.text(.namingNudgeBody))
+                        .accessibilityIdentifier("company.bot.profile.nudge")
+                }
+            }
+            .listRowBackground(atum.color(.cell, scheme: scheme))
+        }
+    }
+}
+
+/// Slack's profile card for the bot, opened from its face or name in a Team
+/// Space channel or thread: who it is, Message (its private DM), and for the
+/// owner the editor. Refreshes the profile when it opens; the chat closes it on
+/// a room, account or company change.
+struct CompanyBotProfileSheet: View {
+    let design: LiveDesign
+    let context: CompanyBotChatContext
+    @ObservedObject var store: CompanyBotProfileStore
+    let loadMatrixThumbnail: ((String, Int) async -> Data?)?
+    let message: () -> Void
+    let close: () -> Void
+
+    @State private var path: [ChatPanelPolicy.Page] = []
+    @State private var height: PresentationDetent = .medium
+    @Environment(\.colorScheme) private var scheme
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List {
+                Section {
+                    CompanyBotIdentityHeader(design: design, context: context, store: store,
+                                             loadMatrixThumbnail: loadMatrixThumbnail)
+                        .listRowBackground(Color.clear)
+                }
+                if context.openDirectMessage != nil {
+                    Section {
+                        Button(action: message) {
+                            Label {
+                                Text(verbatim: design.text("src.matrix.assistant-card.copy.assistantCardCopies.message"))
+                            } icon: {
+                                Image(atum.symbol(.messageCircle))
+                            }
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            .frame(minHeight: 44)
+                        }
+                        .accessibilityIdentifier("company.bot.profile.message")
+                    }
+                    .listRowBackground(atum.color(.cell, scheme: scheme))
+                }
+                CompanyBotChatProfileSection(design: design, context: context, store: store)
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(atum.color(.ground, scheme: scheme).opacity(0.001))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    ChatPanelCloseButton(design: design, close: close)
+                }
+            }
+            .navigationDestination(for: ChatPanelPolicy.Page.self) { page in
+                if page == .companyBot {
+                    CompanyBotProfileEditor(design: design, companyID: context.companyID, actions: context.actions,
+                                            store: store, loadMatrixThumbnail: loadMatrixThumbnail)
+                }
+            }
+        }
+        .onChange(of: path) { old, new in
+            guard new.count > old.count, let page = new.last else { return }
+            height = ChatPanelHost.detent(ChatPanelPolicy.height(afterPushing: page,
+                                                                 from: ChatPanelHost.height(height)))
+        }
+        .presentationDetents([.medium, .large], selection: $height)
+        .presentationDragIndicator(.visible)
+        .task { await context.actions.refresh(companyID: context.companyID) }
+        .onChange(of: store.canEdit) { wasOwner, isOwner in
+            if wasOwner && !isOwner { close() }
+        }
+        .onChange(of: store.companyID) { _, company in
+            if company?.rawValue != context.companyID { close() }
+        }
+        .atumDesign(design)
+        .accessibilityIdentifier("company.bot.profile.sheet")
+    }
+}

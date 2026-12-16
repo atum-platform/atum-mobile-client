@@ -163,6 +163,34 @@ final class CompanyBotProfileDisplayTests: XCTestCase {
     // MARK: Account / company teardown
 
     @MainActor
+    func testRefreshPublishesRenamePortraitDemotionAndRetirementToOpenChat() async throws {
+        let api = DisplayFakeAPI()
+        let store = CompanyBotProfileStore()
+        store.bind(accountID: "@owner:atumplatform.com", api: api)
+        store.selectCompany(try NativeID(Self.companyA))
+        var identity = CompanyBotIdentity.legacyFallback
+        store.onChange = { [weak store] _ in
+            identity = CompanyBotIdentity.resolve(store?.profile, companyID: Self.companyA)
+        }
+        api.profile = try view(displayName: "SKINEXA CoS", avatar: nil)
+        await store.refresh()
+        XCTAssertEqual(identity.displayName, "SKINEXA CoS")
+        XCTAssertTrue(store.canEdit)
+
+        api.profile = try view(owner: false, revision: 4)
+        await store.refresh()
+        XCTAssertEqual(identity.displayName, "Evelyn")
+        XCTAssertEqual(identity.avatarMxc, "mxc://atumplatform.com/abcDEF123")
+        XCTAssertEqual(CompanyBotEditorAccess.resolve(store, companyID: Self.companyA), .readOnly)
+        XCTAssertNil(store.ownerDefinition)
+
+        api.failure = CompanyBotProfileWireError.forbidden
+        await store.refresh()
+        XCTAssertEqual(identity, .legacyFallback)
+        XCTAssertEqual(CompanyBotEditorAccess.resolve(store, companyID: Self.companyA), .hidden)
+    }
+
+    @MainActor
     func testCompanySwitchPersonalSpaceAndSignOutDropTheIdentity() async throws {
         let api = DisplayFakeAPI()
         api.profile = try view()

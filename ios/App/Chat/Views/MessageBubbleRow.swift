@@ -46,6 +46,9 @@ struct MessageBubbleRow: View {
     @Environment(\.chatMembers) private var members
     @Environment(\.chatFlatRuns) private var flat
     @Environment(\.chatNeutralPeerFace) private var neutralPeerFace
+    /// The open company's bot in a verified Team Space chat (flat runs only).
+    @Environment(\.chatCompanyBot) private var companyBot
+    @Environment(\.chatLoadMatrixThumbnail) private var loadMatrixThumbnail
     @Environment(\.chatSeenSlotRowID) private var seenSlotRowID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.chatRowInteractions) private var interactions
@@ -175,8 +178,19 @@ struct MessageBubbleRow: View {
     private func flatRun(_ theme: ChatTheme) -> some View {
         let startsRun = row.grouping.position?.startsRun ?? true
         let kit = theme.design.kit
+        let bot = botSender
         return HStack(alignment: .top, spacing: Self.flatGap) {
-            if let face {
+            if let face, let bot {
+                // REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the bot's canonical
+                // face opens its profile (the name below carries VoiceOver's button).
+                Button { bot.open() } label: {
+                    CompanyBotFace(identity: bot.context.identity, name: flatName(theme), size: Self.flatFace,
+                                   companyID: bot.context.companyID, loadMatrixThumbnail: loadMatrixThumbnail)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
+                .accessibilityIdentifier("message.bot.face.\(row.id)")
+            } else if let face {
                 ChatFaceView(face: face, size: Self.flatFace)
             } else {
                 Color.clear.frame(width: Self.flatFace, height: 1)
@@ -184,15 +198,21 @@ struct MessageBubbleRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 if startsRun {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(verbatim: flatName(theme))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(kit.color(.ink, scheme: scheme))
-                            .lineLimit(1)
+                        if let bot {
+                            Button { bot.open() } label: { flatNameText(theme) }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(flatName(theme))
+                                .accessibilityHint(ChatCopy.text(theme.design, .infoOpen))
+                                .accessibilityIdentifier("message.bot.name.\(row.id)")
+                        } else {
+                            flatNameText(theme)
+                                .accessibilityHidden(true)
+                        }
                         Text(verbatim: theme.time(row.item.timestamp))
                             .font(.caption2)
                             .foregroundStyle(kit.color(.ink3, scheme: scheme))
+                            .accessibilityHidden(true)
                     }
-                    .accessibilityHidden(true)
                 }
                 flatContent(theme)
                     .chatRowMenu(row, kind: kind, roomTitle: roomTitle, parsedBody: parsedBody)
@@ -219,8 +239,28 @@ struct MessageBubbleRow: View {
 
     /// The run's name: the member's own name (mine too), as Slack shows it.
     private func flatName(_ theme: ChatTheme) -> String {
+        if let bot = botSender {
+            // The bot's canonical name wins over a stale Matrix display name.
+            return bot.name(matrixName: face?.name,
+                            fallback: ChatRowText.senderName(row, roomTitle: roomTitle, copy: theme.copy))
+        }
         if let name = face?.name, !name.isEmpty { return name }
         return ChatRowText.senderName(row, roomTitle: roomTitle, copy: theme.copy)
+    }
+
+    private func flatNameText(_ theme: ChatTheme) -> some View {
+        Text(verbatim: flatName(theme))
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(theme.design.kit.color(.ink, scheme: scheme))
+            .lineLimit(1)
+    }
+
+    /// REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: this flat-run row is the open
+    /// company's bot (`CompanyBotChatPolicy.isBotSender`); never in a bubble
+    /// chat, an unverified bot-DM claim or for my own messages.
+    private var botSender: CompanyBotChatRows? {
+        guard flat, let companyBot, companyBot.isBot(row.item, neutralRoomFace: neutralPeerFace) else { return nil }
+        return companyBot
     }
 
     @ViewBuilder private func flatContent(_ theme: ChatTheme) -> some View {

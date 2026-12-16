@@ -17,6 +17,9 @@ struct ChatPanelHost: View {
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
     /// The chat's own rows and media, for the agent's desk (W4-E3).
     var deskChat: AgentDeskChat? = nil
+    /// REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the Team Space bot's private
+    /// DM: its profile on the home and its owner editor as a page.
+    var companyBot: CompanyBotChatContext? = nil
     let close: () -> Void
 
     @State private var path: [ChatPanelPolicy.Page] = []
@@ -40,12 +43,13 @@ struct ChatPanelHost: View {
 
     init(design: LiveDesign, info: ChatInfoPresentation, actions: ChatInfoActions,
          loadMatrixThumbnail: ((String, Int) async -> Data?)?, deskChat: AgentDeskChat? = nil,
-         close: @escaping () -> Void) {
+         companyBot: CompanyBotChatContext? = nil, close: @escaping () -> Void) {
         self.design = design
         self.info = info
         self.actions = actions
         self.loadMatrixThumbnail = loadMatrixThumbnail
         self.deskChat = deskChat
+        self.companyBot = companyBot
         self.close = close
         let opening = ChatPanelPolicy.openingPage(for: info.panelSurface, hasAgentDesk: actions.agentDesk != nil)
         _path = State(initialValue: opening.map { [$0] } ?? [])
@@ -62,7 +66,8 @@ struct ChatPanelHost: View {
                          loadMatrixThumbnail: loadMatrixThumbnail, details: details,
                          close: close, open: openPage,
                          reload: { detailsGeneration &+= 1 },
-                         sharedCollections: actions.sharedCollections == nil ? nil : shared)
+                         sharedCollections: actions.sharedCollections == nil ? nil : shared,
+                         companyBot: companyBot)
                 .navigationDestination(for: ChatPanelPolicy.Page.self) { page in
                     destination(page)
                         // A pushed page's bar follows an app look's tone; the
@@ -218,6 +223,13 @@ struct ChatPanelHost: View {
             if let appManage {
                 AppManageAboutScreen(design: design, session: appManage)
             }
+        case .companyBot:
+            // The owner's editor; it closes itself if owner access ends.
+            if let companyBot {
+                CompanyBotProfileEditor(design: design, companyID: companyBot.companyID,
+                                        actions: companyBot.actions, store: companyBot.store,
+                                        loadMatrixThumbnail: loadMatrixThumbnail)
+            }
         }
     }
 
@@ -225,7 +237,8 @@ struct ChatPanelHost: View {
         switch page {
         case .appPage: .appPage
         case .background: .window
-        case .members, .shared, .pinnedMessages, .agentDesk, .appAccount, .appPermissions, .appAbout: .ground
+        case .members, .shared, .pinnedMessages, .agentDesk, .appAccount, .appPermissions, .appAbout,
+             .companyBot: .ground
         }
     }
 

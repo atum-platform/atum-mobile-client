@@ -375,3 +375,61 @@ public struct CompanyBotProfileEditorDraft: Equatable, Sendable {
         if !keepSoul { soul = baseline.soul }
     }
 }
+
+/// REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the company bot inside a Team Space
+/// chat (Slack-style clickable profile). Pure gating for the chat surfaces: which
+/// chats get the bot's context, which rows are the bot's, and the name a bot row
+/// shows. The bot's identity itself is `CompanyBotIdentity` (one company at a time).
+public enum CompanyBotChatPolicy {
+    /// A Message tap can cross two sheet dismissals. Only the originating
+    /// account, company and room can consume it, once per dismissal.
+    public struct Scope: Equatable, Sendable {
+        public let accountGeneration: UInt64
+        public let companyID: String
+        public let roomID: String
+
+        public init(accountGeneration: UInt64, companyID: String, roomID: String) {
+            self.accountGeneration = accountGeneration
+            self.companyID = companyID
+            self.roomID = roomID
+        }
+
+        public static func consumeMessage(_ pending: inout Self?, current: Self?) -> Bool {
+            defer { pending = nil }
+            guard let pending else { return false }
+            return pending == current
+        }
+    }
+
+    /// A chat gets the company bot's context only when it is a verified Team Space
+    /// room (a channel or the bot's private DM) of the open company. An unverified
+    /// bot-DM claim (`neutralRoomFace`), a Personal chat (no company) and another
+    /// company's room never do.
+    public static func admits(roomCompanyID: String?, activeCompanyID: String?, neutralRoomFace: Bool) -> Bool {
+        guard !neutralRoomFace, let roomCompanyID, !roomCompanyID.isEmpty else { return false }
+        return roomCompanyID == activeCompanyID
+    }
+
+    /// A message row was sent by the company bot: never my own message; in the
+    /// bot's private DM every incoming message is the bot's (the room is the pair);
+    /// elsewhere only the profile's own Matrix user, and only while the profile
+    /// answered for this company (a fallback identity matches nobody).
+    public static func isBotSender(senderID: String,
+                                   isOwn: Bool,
+                                   identity: CompanyBotIdentity,
+                                   isPrivateBotDM: Bool,
+                                   neutralRoomFace: Bool) -> Bool {
+        guard !neutralRoomFace, !isOwn, !senderID.isEmpty else { return false }
+        if isPrivateBotDM { return true }
+        guard identity.source == .profile, let agent = identity.agentUserID, !agent.isEmpty else { return false }
+        return agent == senderID
+    }
+
+    /// The name a bot row shows: the profile's canonical name over a stale Matrix
+    /// display name; without a profile, the Matrix name, then the fallback.
+    public static func senderName(identity: CompanyBotIdentity, matrixName: String?, fallback: String) -> String {
+        if identity.source == .profile, let name = identity.displayName, !name.isEmpty { return name }
+        if let matrixName, !matrixName.isEmpty { return matrixName }
+        return fallback
+    }
+}
