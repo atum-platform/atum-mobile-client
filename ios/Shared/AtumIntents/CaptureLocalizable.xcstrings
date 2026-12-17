@@ -80,13 +80,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Saved · not sent"
+            "value": "Couldn't send"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Đã lưu · chưa gửi"
+            "value": "Chưa gửi được"
           }
         }
       }
@@ -98,13 +98,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Needs your action. Tap to fix it"
+            "value": "Tap to review"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cần bạn xử lý. Chạm để khắc phục"
+            "value": "Chạm để xem"
           }
         }
       }
@@ -188,13 +188,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Saved · awaiting delivery confirmation"
+            "value": "Sending…"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Đã lưu · đang chờ xác nhận giao"
+            "value": "Đang gửi…"
           }
         }
       }
@@ -206,13 +206,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tap to see its status"
+            "value": "Saved on iPhone"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Chạm để xem trạng thái"
+            "value": "Đã lưu trên iPhone"
           }
         }
       }

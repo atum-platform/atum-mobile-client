@@ -194,6 +194,66 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         }
     }
 
+    /// REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01: Neon's 2026-12-17 lock, verbatim
+    /// and NFC in all five locales, with `{agent}` where the lock has it.
+    func testVisualStatusCopyIsTheLockedCopy() {
+        let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
+        let locked: [String: [String]] = [
+            "overlay.step.saved": ["Saved", "Đã lưu", "保存", "已保存", "已儲存"],
+            "overlay.step.sending": ["Sending", "Đang gửi", "送信中", "发送中", "傳送中"],
+            "overlay.step.sent": ["Sent", "Đã gửi", "送信済み", "已发送", "已傳送"],
+            "overlay.step.paused": ["Paused", "Tạm dừng", "一時停止", "已暂停", "已暫停"],
+            "overlay.sendingTo": ["Sending to {agent}…", "Đang gửi tới {agent}…", "{agent}に送信中…",
+                                  "正在发送给 {agent}…", "正在傳送給 {agent}…"],
+            "overlay.done": ["Done", "Xong", "完了", "完成", "完成"],
+            "overlay.reviewAndSend": ["Review & send", "Xem & gửi lại", "確認して送信", "查看并发送", "查看並傳送"],
+            "overlay.failed.kept": ["Saved on this iPhone.", "Đã lưu trên iPhone này.", "このiPhoneに保存されています。",
+                                    "已保存在这台 iPhone 上。", "已儲存在這台 iPhone 上。"],
+            "la.sending": ["Sending…", "Đang gửi…", "送信中…", "正在发送…", "正在傳送…"],
+            "la.needsAction": ["Couldn’t send", "Chưa gửi được", "送信できませんでした", "未能发送", "未能傳送"],
+            "recordings.saving": ["Saving…", "Đang lưu…", "保存中…", "正在保存…", "正在儲存…"],
+            "recordings.onPhone": ["Waiting to send", "Đang chờ gửi", "送信待ち", "等待发送", "等待傳送"],
+            "recordings.sending": ["Sending…", "Đang gửi…", "送信中…", "正在发送…", "正在傳送…"],
+            "recordings.retrying": ["Retrying…", "Đang thử lại…", "再試行中…", "正在重试…", "正在重試…"],
+            "recordings.checking": ["Confirming delivery…", "Đang xác nhận…", "送信を確認中…", "正在确认送达…",
+                                    "正在確認送達…"],
+            "recordings.delivered": ["Sent to {agent}", "Đã gửi tới {agent}", "{agent}に送信済み", "已发送给 {agent}",
+                                     "已傳送給 {agent}"],
+            "recordings.delivered.none": ["Sent", "Đã gửi", "送信済み", "已发送", "已傳送"],
+        ]
+        for (key, values) in locked {
+            let row = CaptureOverlayExtraCopy.tables[key]
+            XCTAssertNotNil(row, key)
+            for (locale, value) in zip(locales, values) {
+                XCTAssertEqual(row?[locale], value, "\(key)/\(locale)")
+                XCTAssertEqual(row?[locale], row?[locale]?.precomposedStringWithCanonicalMapping, "NFC \(key)/\(locale)")
+                XCTAssertEqual(value.contains("{agent}"), row?[locale]?.contains("{agent}"), "\(key)/\(locale)")
+            }
+        }
+        // The retired "isn’t reported here" lines are gone, not just unused.
+        XCTAssertNil(CaptureOverlayExtraCopy.tables["recordings.processingUnknown"])
+        XCTAssertNil(CaptureOverlayExtraCopy.tables["recordings.processingUnknown.none"])
+        XCTAssertEqual(CaptureOverlayExtraCopy.text("overlay.sendingTo", locale: "vi", arguments: ["agent": "Raymond"]),
+                       "Đang gửi tới Raymond…")
+    }
+
+    /// Each recording row leads with its status at a glance.
+    func testRecordingRowsLeadWithAVisualStatus() {
+        typealias Page = VoiceCaptureSettingsPage
+        for delivery in [VoiceCaptureSettingsState.Recording.Delivery.saving, .sending, .checking, .retrying] {
+            XCTAssertEqual(Page.recordingStatusIcon(delivery, live: true, reduceMotion: false), .spinner, "\(delivery)")
+            XCTAssertEqual(Page.recordingStatusIcon(delivery, live: true, reduceMotion: true), .clock(active: true))
+            XCTAssertEqual(Page.recordingStatusIcon(delivery, live: false, reduceMotion: false), .clock(active: true),
+                           "history only: nothing is running here yet")
+        }
+        XCTAssertEqual(Page.recordingStatusIcon(.onPhone, live: true, reduceMotion: false), .clock(active: false))
+        XCTAssertEqual(Page.recordingStatusIcon(.delivered(at: nil), live: true, reduceMotion: false), .delivered)
+        XCTAssertEqual(Page.recordingStatusIcon(.held(.tooLarge), live: true, reduceMotion: false),
+                       .held(unrecoverable: false))
+        XCTAssertEqual(Page.recordingStatusIcon(.held(.unrecoverable), live: true, reduceMotion: false),
+                       .held(unrecoverable: true))
+    }
+
     /// REQ-VOICE-CAPTURE-MOCKUP-UX-01: the unified setup disclosure names the
     /// provider in every locale, and the recorder's instruction lines carry 30:00.
     func testUnifiedSetupDisclosureNamesProviderInEveryLocale() {

@@ -174,6 +174,78 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
         XCTAssertEqual(probe(app, "overlayCancels"), "1")
     }
 
+    // MARK: Visual status after Stop (REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01)
+
+    /// Sending is a live ring and the Saved → Sending → Sent rail with one
+    /// calm Done: no "awaiting delivery confirmation", no "kept on this
+    /// iPhone", no Open Voice capture while it is on its way.
+    @MainActor
+    func testSendingShowsTheRailAndOnlyDone() {
+        let app = launchCapture("overlay-sending")
+        XCTAssertTrue(overlay(app).waitForExistence(timeout: 10))
+        let status = element(app, "capture.overlay.status")
+        XCTAssertTrue(status.waitForExistence(timeout: 3))
+        XCTAssertEqual(status.label, "Sending to Raymond…")
+        let rail = element(app, "capture.overlay.progress")
+        XCTAssertTrue(rail.exists)
+        XCTAssertEqual(rail.label, "Sending")
+        XCTAssertFalse(app.buttons["capture.overlay.openVoiceCapture"].exists)
+        XCTAssertFalse(app.buttons["capture.overlay.openChat"].exists)
+        let done = app.buttons["capture.overlay.dismiss"]
+        XCTAssertTrue(done.exists)
+        XCTAssertEqual(done.label, "Done")
+        assertNoPriceText([status.label, rail.label, done.label])
+        keepScreenshot("c3-overlay-sending", of: app)
+        done.tap()
+        XCTAssertTrue(waitForAbsence(overlay(app)))
+    }
+
+    /// A measured upload draws the real arc and says its percentage.
+    @MainActor
+    func testMeasuredSendingSaysItsPercentage() {
+        let app = launchCapture("overlay-sending-progress")
+        XCTAssertTrue(overlay(app).waitForExistence(timeout: 10))
+        let status = element(app, "capture.overlay.status")
+        XCTAssertTrue(status.waitForExistence(timeout: 3))
+        XCTAssertEqual(status.label, "Sending to Raymond…, 62%")
+        XCTAssertTrue(element(app, "capture.overlay.progress").exists)
+        XCTAssertEqual(app.buttons["capture.overlay.dismiss"].label, "Done")
+        keepScreenshot("c3-overlay-sending-progress", of: app)
+    }
+
+    /// A held capture stops the rail on Paused with one tap to fix it.
+    @MainActor
+    func testHeldCaptureOffersReviewAndSend() {
+        let app = launchCapture("overlay-needs-action")
+        XCTAssertTrue(overlay(app).waitForExistence(timeout: 10))
+        let status = element(app, "capture.overlay.status")
+        XCTAssertTrue(status.waitForExistence(timeout: 3))
+        XCTAssertEqual(status.label, "Couldn’t send, Saved on this iPhone.")
+        XCTAssertEqual(element(app, "capture.overlay.progress").label, "Paused")
+        let review = app.buttons["capture.overlay.openVoiceCapture"]
+        XCTAssertTrue(review.exists)
+        XCTAssertEqual(review.label, "Review & send")
+        XCTAssertEqual(app.buttons["capture.overlay.dismiss"].label, "Dismiss")
+        keepScreenshot("c3-overlay-needs-action", of: app)
+        review.tap()
+        XCTAssertTrue(element(app, "capture.settings").waitForExistence(timeout: 10))
+    }
+
+    /// At 320 pt and AX3 the rail falls back to dots and every pill stays reachable.
+    @MainActor
+    func testStatusRailFitsAt320PointsAndAX3() {
+        let app = launchCapture("overlay-needs-action", contentSize: Self.ax3,
+                                extra: ["-AtumScriptedCaptureWidth", "320"])
+        let cover = overlay(app)
+        XCTAssertTrue(cover.waitForExistence(timeout: 10))
+        let rail = element(app, "capture.overlay.progress")
+        XCTAssertTrue(rail.waitForExistence(timeout: 3))
+        XCTAssertLessThanOrEqual(rail.frame.width, 320 + Self.framePoints)
+        XCTAssertTrue(app.buttons["capture.overlay.openVoiceCapture"].exists)
+        XCTAssertTrue(app.buttons["capture.overlay.dismiss"].exists)
+        keepScreenshot("c3-overlay-needs-action-320-ax3", of: app)
+    }
+
     /// REQ-VOICE-CAPTURE-MOCKUP-UX-01: first-time setup is one calm step. The
     /// screen names the exact transcription provider (App Store 5.1.1(i) /
     /// 5.1.2(i)) above one "Allow and start recording" button, and that one

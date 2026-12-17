@@ -56,6 +56,15 @@ struct RootAccessory: View {
     let open: (RootAccessoryItem.Route) -> Void
 
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Unmeasured running work (sending, confirming, a reported processing
+    /// job) draws a live spinner in the glyph's place, so it never looks
+    /// frozen (REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01). A measured upload
+    /// keeps its glyph beside the real bar.
+    static func showsSpinner(_ item: RootAccessoryItem) -> Bool {
+        item.fraction == nil && (item.priority == .active || item.id == "capture.processing")
+    }
 
     /// The most urgent unexpired item across `providers` at `now`.
     @MainActor
@@ -74,10 +83,16 @@ struct RootAccessory: View {
         let expanded = placement != .inline
         Button { open(item.route) } label: {
             HStack(spacing: design.kit.space(.s2)) {
-                Image(design.symbol(item.glyph))
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(item.priority == .attention ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                    .accessibilityHidden(true)
+                if Self.showsSpinner(item), !reduceMotion {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(design.symbol(item.glyph))
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(item.priority == .attention ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: design.kit.space(.s1)) {
                     HStack(spacing: design.kit.space(.s2)) {
                         Text(item.title)
@@ -196,8 +211,10 @@ struct CaptureTransferAccessory: RootAccessoryProvider {
                                      expiresAt: status.expiresAt)
         case let .delivered(assistant, result, _):
             let agent = assistant.map(state.agentName)
+            // An unreported result says nothing: "Sent to {agent}" is the
+            // whole news (REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01).
             let detail: String? = switch result {
-            case .notReported: copy.recordingProcessingUnknown(agent)
+            case .notReported: nil
             case .processed: copy.recordingProcessed
             case .failed: copy.recordingProcessingFailed
             case .needsConfirmation: copy.recordingNeedsConfirmation

@@ -10,8 +10,11 @@ import SwiftUI
 /// with "× Discard" and "Goes to <Agent> ▾", a stage centred on the 120 pt
 /// obsidian Atum Eclipse medallion inside two audio-reactive rings, a light
 /// 52 pt tabular timer with one instruction line, and a full-width
-/// "■ Stop and send" pill in the thumb zone. Finished outcomes are an 88 pt
-/// tinted status circle, a heading, one muted line and pill actions.
+/// "■ Stop and send" pill in the thumb zone. After Stop, saving and finished
+/// outcomes are an 88 pt tinted status circle inside a live progress ring,
+/// the Saved → Sending → Sent rail, a heading, at most one short line and
+/// pill actions (`VoiceCaptureStatusPresentation`,
+/// `REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01`).
 ///
 /// Layout and interaction boundaries:
 /// - Opaque ground background (no underlying screen bleed-through).
@@ -75,6 +78,9 @@ struct VoiceCaptureOverlay: View {
     let phase: Phase
     /// Live normalized microphone level in `0...1` while recording.
     var audioLevel: Double = 0
+    /// Measured upload progress for THIS capture's live attempt while it is
+    /// `.sending` (`0...1`, clamped). Nil draws the unmeasured sweep instead.
+    var uploadFraction: Double? = nil
     /// Active cloud assistant destinations available for direct Hermes-native delivery.
     var destinations: [CaptureDestination] = []
     /// Currently selected cloud assistant destination (defaults to `destinations.first`).
@@ -108,6 +114,8 @@ struct VoiceCaptureOverlay: View {
     @ScaledMetric(relativeTo: .largeTitle) private var finishBadgeSide: CGFloat = 88
     /// The recorder's centrepiece: the mockup's `medallion(120)`.
     @ScaledMetric(relativeTo: .largeTitle) private var medallionSide: CGFloat = 120
+    /// The Saved → Sending → Sent rail's dots.
+    @ScaledMetric(relativeTo: .caption) private var railDotSide: CGFloat = 14
     @State private var pendingDiscardCaptureID: UUID?
     @State private var announcedWarningCaptureID: UUID?
 
@@ -311,11 +319,21 @@ struct VoiceCaptureOverlay: View {
             }
         case .starting:
             startingView
-        case .saving:
-            savingView
-        case let .finished(result, hasLocalCopy):
-            finishedView(result: result, hasLocalCopy: hasLocalCopy)
+        case .saving, .finished:
+            if let status = presentation {
+                statusView(status)
+            }
         }
+    }
+
+    /// What the saving / finished canvas draws, as plain data (unit-tested).
+    private var presentation: VoiceCaptureStatusPresentation? {
+        VoiceCaptureStatusPresentation.make(
+            phase, copy: copy, agent: activeDestination?.name, uploadFraction: uploadFraction,
+            locale: design.locale,
+            canOpenChat: onOpenChat != nil && activeDestination != nil,
+            canOpenVoiceCapture: onOpenVoiceCaptureSettings != nil,
+            canRetry: onRetry != nil)
     }
 
     private func recordingView(captureID: UUID, elapsed: TimeInterval) -> some View {
@@ -416,62 +434,50 @@ struct VoiceCaptureOverlay: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// The mockup's saving state: a quiet status circle with a spinner.
-    private var savingView: some View {
-        VStack(spacing: kit.space(.s4)) {
-            Spacer(minLength: kit.space(.s4))
-            statusCircle(fill: .fillQuiet) {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(kit.color(.ink2, scheme: scheme))
-            }
-            .accessibilityHidden(true)
-            caption(copy.saving, font: .title3.weight(.semibold))
-                .foregroundStyle(atum.color(.ink, scheme: scheme))
-                .accessibilityIdentifier("capture.overlay.status")
-            Spacer(minLength: kit.space(.s4))
-        }
-        .padding(.horizontal, kit.space(.s5))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
+    // MARK: Status (saving and finished)
 
-    private func finishedView(result: CaptureActivityState.Phase, hasLocalCopy: Bool) -> some View {
+    /// After Stop (`REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01`): one 88 pt status
+    /// circle inside a live progress ring, the Saved → Sending → Sent rail,
+    /// one short title, at most one short line, and calm pill actions. Never
+    /// a wall of delivery text.
+    private func statusView(_ status: VoiceCaptureStatusPresentation) -> some View {
         ViewThatFits(in: .vertical) {
-            finishedBody(result: result, hasLocalCopy: hasLocalCopy, fillsHeight: true)
+            statusBody(status, fillsHeight: true)
             ScrollView(.vertical, showsIndicators: false) {
-                finishedBody(result: result, hasLocalCopy: hasLocalCopy, fillsHeight: false)
+                statusBody(status, fillsHeight: false)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // V2b: Stop releases straight into `.sending`, which settles in place
-        // to `.sent` or `.needsAction`; the badge, words and pill ease across
-        // instead of snapping the re-centred stack.
-        .motion(.quick, value: result)
+        // to `.sent` or `.needsAction`; the badge, rail, words and pills ease
+        // across instead of snapping the re-centred stack.
+        .motion(.quick, value: status.tone)
+        .motion(.quick, value: status.steps)
     }
 
-    private func finishedBody(result: CaptureActivityState.Phase, hasLocalCopy: Bool, fillsHeight: Bool) -> some View {
-        let summaryLabel = [finishedTitle(result, hasLocalCopy: hasLocalCopy),
-                            finishedDetail(result, hasLocalCopy: hasLocalCopy)]
-            .compactMap { $0 }
-            .joined(separator: ", ")
-        return VStack(spacing: kit.space(.s4)) {
+    private func statusBody(_ status: VoiceCaptureStatusPresentation, fillsHeight: Bool) -> some View {
+        VStack(spacing: kit.space(.s4)) {
             if fillsHeight { Spacer(minLength: kit.space(.s4)) }
-            finishedBadge(for: result)
+            statusBadge(status)
                 .accessibilityHidden(true)
+            if let steps = status.steps {
+                progressRail(steps)
+            }
             VStack(spacing: kit.space(.s2)) {
-                caption(finishedTitle(result, hasLocalCopy: hasLocalCopy), font: .title3.weight(.semibold))
+                caption(status.title, font: .title3.weight(.semibold))
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
-                if let detail = finishedDetail(result, hasLocalCopy: hasLocalCopy) {
+                if let detail = status.detail {
                     caption(detail, font: kit.font(.callout))
+                        .monospacedDigit()
                         .frame(maxWidth: 280)
                 }
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(summaryLabel)
+            .accessibilityLabel(status.accessibilitySummary)
             .accessibilityIdentifier("capture.overlay.status")
             if fillsHeight { Spacer(minLength: kit.space(.s4)) }
-            if !phase.autoDismisses {
-                finishedActions(result: result, hasLocalCopy: hasLocalCopy)
+            if status.dismiss != nil {
+                statusActions(status)
             }
         }
         .padding(.horizontal, kit.space(.s5))
@@ -479,63 +485,247 @@ struct VoiceCaptureOverlay: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// The mockup's `.foot` pills for a finished capture.
-    private func finishedActions(result: CaptureActivityState.Phase, hasLocalCopy: Bool) -> some View {
+    /// The mockup's `.foot` pills: at most one primary action, then the calm
+    /// Done / Dismiss.
+    private func statusActions(_ status: VoiceCaptureStatusPresentation) -> some View {
         VStack(spacing: kit.space(.s2)) {
-            if result == .sent, let onOpenChat, let destination = activeDestination, !destination.name.isEmpty {
-                Button {
-                    onOpenChat(destination)
-                } label: {
-                    Text(copy.hermesOpenChat(destination.name))
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                        .frame(maxWidth: .infinity)
+            switch status.primary {
+            case .openChat:
+                if let onOpenChat, let destination = activeDestination {
+                    pill(copy.hermesOpenChat(destination.name), kind: .secondary, lines: 3,
+                         id: "capture.overlay.openChat") { onOpenChat(destination) }
                 }
-                .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .primary))
-                .accessibilityIdentifier("capture.overlay.openChat")
-            } else if (result == .failed && hasLocalCopy) || [.sent, .savedOnPhone, .sending, .needsAction].contains(result),
-                      let onOpenVoiceCaptureSettings {
-                Button {
-                    onOpenVoiceCaptureSettings()
-                } label: {
-                    Text(copy.overlayFailedOpenVoiceCapture)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
-                .accessibilityIdentifier("capture.overlay.openVoiceCapture")
-            } else if [.micBusy, .failed].contains(result), let onRetry {
-                Button {
-                    onRetry()
-                } label: {
-                    Text(copy.overlayTryAgain)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .primary))
-                .accessibilityIdentifier("capture.overlay.retry")
-                // Earlier recordings stay one tap away when this one never started.
+            case .openVoiceCapture:
                 if let onOpenVoiceCaptureSettings {
-                    Button {
-                        onOpenVoiceCaptureSettings()
-                    } label: {
-                        Text(copy.recordingsOpen)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .primary))
-                    .accessibilityIdentifier("capture.overlay.openRecordings")
+                    pill(copy.overlayFailedOpenVoiceCapture, kind: .primary, lines: 3,
+                         id: "capture.overlay.openVoiceCapture") { onOpenVoiceCaptureSettings() }
                 }
+            case .reviewAndSend:
+                if let onOpenVoiceCaptureSettings {
+                    pill(copy.overlayReviewAndSend, kind: .primary, lines: 3,
+                         id: "capture.overlay.openVoiceCapture") { onOpenVoiceCaptureSettings() }
+                }
+            case .retry:
+                if let onRetry {
+                    pill(copy.overlayTryAgain, kind: .primary, lines: 2, id: "capture.overlay.retry") { onRetry() }
+                }
+            case nil:
+                EmptyView()
             }
-
+            // Earlier recordings stay one tap away when this one never started.
+            if status.offersRecordings, let onOpenVoiceCaptureSettings {
+                pill(copy.recordingsOpen, kind: .secondary, lines: 2,
+                     id: "capture.overlay.openRecordings") { onOpenVoiceCaptureSettings() }
+            }
             Button {
                 onFinished()
             } label: {
-                Text(copy.dismiss)
+                Text(status.dismiss == .done ? copy.overlayDone : copy.dismiss)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(AtumKitButtonStyle(kind: .plain, height: .regular))
             .accessibilityIdentifier("capture.overlay.dismiss")
+        }
+    }
+
+    private func pill(_ title: String, kind: AtumKitButtonStyle.Kind, lines: Int, id: String,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? lines : 1)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(AtumKitButtonStyle(kind: kind, height: .primary))
+        .accessibilityIdentifier(id)
+    }
+
+    /// The mockup's 88 pt `.res` circle (`.ok` green, `.warn` amber, `.dng`
+    /// red, `.q` quiet) inside its status ring: a sweep while work runs
+    /// unmeasured, the measured arc while uploading, a full toned ring once
+    /// settled.
+    private func statusBadge(_ status: VoiceCaptureStatusPresentation) -> some View {
+        let side = badgeSide
+        let line = max(3, side * 0.05)
+        let inner = side - 2 * (line + kit.space(.s1))
+        return ZStack {
+            statusRing(status.ring, tone: status.tone, line: line)
+            Circle()
+                .fill(kit.color(status.tone.fillRole, scheme: scheme))
+                .frame(width: inner, height: inner)
+            statusGlyph(status.glyph)
+                .resizable()
+                .scaledToFit()
+                .frame(width: inner * 0.42, height: inner * 0.42)
+                .foregroundStyle(kit.color(status.tone.glyphRole, scheme: scheme))
+        }
+        .frame(width: side, height: side)
+    }
+
+    @ViewBuilder
+    private func statusRing(_ ring: VoiceCaptureStatusPresentation.Ring,
+                            tone: VoiceCaptureStatusPresentation.Tone, line: CGFloat) -> some View {
+        let track = Circle()
+            .inset(by: line / 2)
+            .stroke(kit.color(.fillQuiet, scheme: scheme), lineWidth: line)
+        let stroke = StrokeStyle(lineWidth: line, lineCap: .round)
+        let ink = kit.color(tone.ringRole, scheme: scheme)
+        switch ring {
+        case .sweep:
+            ZStack {
+                track
+                if reduceMotion {
+                    // Calm, still quarter arc: work is running, nothing spins.
+                    Circle().inset(by: line / 2).trim(from: 0, to: 0.25)
+                        .stroke(ink, style: stroke)
+                        .rotationEffect(.degrees(-90))
+                } else {
+                    TimelineView(.animation) { context in
+                        let period = 1.1
+                        let turn = context.date.timeIntervalSinceReferenceDate
+                            .truncatingRemainder(dividingBy: period) / period
+                        Circle().inset(by: line / 2).trim(from: 0, to: 0.28)
+                            .stroke(ink, style: stroke)
+                            .rotationEffect(.degrees(turn * 360 - 90))
+                    }
+                }
+            }
+        case let .progress(fraction):
+            ZStack {
+                track
+                Circle().inset(by: line / 2).trim(from: 0, to: fraction)
+                    .stroke(ink, style: stroke)
+                    .rotationEffect(.degrees(-90))
+                    .motion(.quick, value: fraction)
+            }
+        case .full:
+            Circle()
+                .inset(by: line / 2)
+                .stroke(ink, lineWidth: line)
+        }
+    }
+
+    private func statusGlyph(_ glyph: VoiceCaptureStatusPresentation.Glyph) -> Image {
+        switch glyph {
+        case .phone: Image(atum.symbol(.deviceMobile))
+        case .upload: Image(atum.symbol(.arrowUpRight))
+        case .check: Image(atum.symbol(.check))
+        case .alert: Image(atum.symbol(.alertCircle))
+        case .cloudOff: Image(atum.symbol(.cloudOff))
+        case .microphone: Image(design.symbol("Mic"))
+        }
+    }
+
+    private var badgeSide: CGFloat { min(finishBadgeSide, dynamicTypeSize.isAccessibilitySize ? 96 : 120) }
+
+    // MARK: Saved → Sending → Sent rail
+
+    /// Three dots joined by thin tracks. Labels sit under the dots when they
+    /// fit; at 320 pt or accessibility sizes the rail falls back to dots, and
+    /// VoiceOver reads one short line for it either way.
+    private func progressRail(_ steps: [VoiceCaptureStatusPresentation.Step]) -> some View {
+        let labels = VoiceCaptureStatusPresentation.railLabels(steps, copy: copy)
+        return ViewThatFits(in: .horizontal) {
+            railRow(steps, labels: labels, showsLabels: true)
+            railRow(steps, labels: labels, showsLabels: false)
+        }
+        .frame(maxWidth: 300)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(VoiceCaptureStatusPresentation.railAccessibilityLabel(steps, copy: copy))
+        .accessibilityIdentifier("capture.overlay.progress")
+    }
+
+    private func railRow(_ steps: [VoiceCaptureStatusPresentation.Step], labels: [String],
+                         showsLabels: Bool) -> some View {
+        let dot = min(railDotSide, 20)
+        return HStack(alignment: .top, spacing: kit.space(.s1)) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                if index > 0 {
+                    Capsule()
+                        .fill(railTrackColor(steps[index]))
+                        .frame(minWidth: kit.space(.s4), maxWidth: .infinity)
+                        .frame(height: 2)
+                        .padding(.top, dot / 2 - 1)
+                }
+                VStack(spacing: kit.space(.s1)) {
+                    railDot(step, side: dot)
+                    if showsLabels {
+                        Text(labels[index])
+                            .font(kit.font(.caption))
+                            .fontWeight(step == .active || step == .paused ? .semibold : .regular)
+                            .foregroundStyle(railLabelColor(step))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func railDot(_ step: VoiceCaptureStatusPresentation.Step, side: CGFloat) -> some View {
+        switch step {
+        case .done:
+            Circle()
+                .fill(kit.color(.ok, scheme: scheme))
+                .frame(width: side, height: side)
+                .overlay {
+                    Image(atum.symbol(.check))
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: side * 0.55, height: side * 0.55)
+                        .foregroundStyle(kit.color(.okFill, scheme: scheme))
+                }
+        case .active:
+            ZStack {
+                if reduceMotion {
+                    Circle()
+                        .stroke(kit.color(.ink, scheme: scheme).opacity(0.25), lineWidth: 2)
+                        .frame(width: side * 1.6, height: side * 1.6)
+                } else {
+                    TimelineView(.animation) { context in
+                        let pulse = context.date.timeIntervalSinceReferenceDate
+                            .truncatingRemainder(dividingBy: 1.4) / 1.4
+                        Circle()
+                            .stroke(kit.color(.ink, scheme: scheme).opacity(0.35 * (1 - pulse)), lineWidth: 2)
+                            .frame(width: side, height: side)
+                            .scaleEffect(1 + pulse * 0.8)
+                    }
+                }
+                Circle()
+                    .fill(kit.color(.ink, scheme: scheme))
+                    .frame(width: side * 0.7, height: side * 0.7)
+            }
+            .frame(width: side, height: side)
+        case .paused:
+            Circle()
+                .fill(kit.color(.warn, scheme: scheme))
+                .frame(width: side, height: side)
+        case .upcoming:
+            Circle()
+                .fill(kit.color(.fillQuiet, scheme: scheme))
+                .overlay { Circle().strokeBorder(kit.color(.line2, scheme: scheme), lineWidth: 1.5) }
+                .frame(width: side, height: side)
+        }
+    }
+
+    /// The track leading into a step: green once that step is done, ink while
+    /// it is running, amber where it paused, quiet ahead.
+    private func railTrackColor(_ into: VoiceCaptureStatusPresentation.Step) -> Color {
+        switch into {
+        case .done: kit.color(.ok, scheme: scheme)
+        case .active: kit.color(.ink, scheme: scheme)
+        case .paused: kit.color(.warn, scheme: scheme)
+        case .upcoming: kit.color(.line2, scheme: scheme)
+        }
+    }
+
+    private func railLabelColor(_ step: VoiceCaptureStatusPresentation.Step) -> Color {
+        switch step {
+        case .done: atum.color(.soft, scheme: scheme)
+        case .active: atum.color(.ink, scheme: scheme)
+        case .paused: kit.color(.warn, scheme: scheme)
+        case .upcoming: atum.color(.muted, scheme: scheme)
         }
     }
 
@@ -571,35 +761,6 @@ struct VoiceCaptureOverlay: View {
                     .accessibilityHidden(true)
             }
         }
-    }
-
-    /// The mockup's 88 pt `.res` circles: `.ok` green, `.warn` amber, `.dng` red, `.q` quiet.
-    private func finishedBadge(for result: CaptureActivityState.Phase) -> some View {
-        let (glyph, fillRole, inkRole): (Image, AtumKit.ColorRole, AtumKit.ColorRole) = switch result {
-        case .sent: (Image(atum.symbol(.check)), .okFill, .ok)
-        case .sending, .recording, .saving: (Image(atum.symbol(.cloud)), .fillQuiet, .ink2)
-        case .savedOnPhone: (Image(atum.symbol(.cloudOff)), .warnFill, .warn)
-        case .micBusy: (Image(design.symbol("Mic")), .warnFill, .warn)
-        case .tooShort, .needsAction: (Image(atum.symbol(.alertCircle)), .warnFill, .warn)
-        case .failed: (Image(atum.symbol(.alertCircle)), .dangerFill, .danger)
-        }
-        return statusCircle(fill: fillRole) {
-            glyph
-                .resizable()
-                .scaledToFit()
-                .frame(width: badgeSide * 0.44, height: badgeSide * 0.44)
-                .foregroundStyle(kit.color(inkRole, scheme: scheme))
-        }
-    }
-
-    private var badgeSide: CGFloat { min(finishBadgeSide, dynamicTypeSize.isAccessibilitySize ? 96 : 120) }
-
-    private func statusCircle<Content: View>(fill: AtumKit.ColorRole,
-                                             @ViewBuilder content: () -> Content) -> some View {
-        Circle()
-            .fill(kit.color(fill, scheme: scheme))
-            .frame(width: badgeSide, height: badgeSide)
-            .overlay { content() }
     }
 
     /// The mockup's `.timer`: weight 300, tabular digits, −0.02 em, warn tint from 29:30.
@@ -645,41 +806,6 @@ struct VoiceCaptureOverlay: View {
         }
     }
 
-    private func finishedTitle(_ phase: CaptureActivityState.Phase, hasLocalCopy: Bool) -> String {
-        switch phase {
-        case .recording: copy.recording
-        case .saving: copy.saving
-        case .sent:
-            if let name = activeDestination?.name, !name.isEmpty {
-                copy.overlaySentTo(name)
-            } else {
-                copy.sent
-            }
-        case .savedOnPhone: copy.savedOnPhone
-        case .sending: copy.overlaySending
-        case .needsAction: copy.overlayNeedsAction
-        case .tooShort: copy.tooShort
-        case .micBusy: copy.micBusy
-        case .failed: hasLocalCopy ? copy.failed : copy.overlayFailedStart
-        }
-    }
-
-    private func finishedDetail(_ phase: CaptureActivityState.Phase, hasLocalCopy: Bool) -> String? {
-        switch phase {
-        case .sent:
-            if let name = activeDestination?.name, !name.isEmpty {
-                copy.overlaySentToDetail(name)
-            } else {
-                copy.sentDetail
-            }
-        case .savedOnPhone: copy.savedOnPhoneDetail
-        // Past the 8 s window delivery is still running; never guess it is offline.
-        case .sending, .needsAction: copy.overlayFailedKept
-        case .failed: hasLocalCopy ? copy.overlayFailedKept : nil
-        default: nil
-        }
-    }
-
     private var stopAccessibilityHint: String {
         if showsActionButtonHint {
             return copy.overlayInstructionTapAnywhere + ", " + copy.overlayActionButtonHint
@@ -693,11 +819,7 @@ struct VoiceCaptureOverlay: View {
         case .starting: nil
         case .recording: copy.recording
         case .saving: copy.saving
-        case let .finished(result, hasLocalCopy):
-            [finishedTitle(result, hasLocalCopy: hasLocalCopy),
-             finishedDetail(result, hasLocalCopy: hasLocalCopy)]
-                .compactMap { $0 }
-                .joined(separator: ", ")
+        case .finished: presentation?.announcement
         }
         if let announcement {
             AccessibilityNotification.Announcement(announcement).post()
@@ -710,6 +832,218 @@ struct VoiceCaptureOverlay: View {
         let minutes = whole / 60
         let rest = whole % 60
         return (minutes < 10 ? "0" : "") + "\(minutes):" + (rest < 10 ? "0" : "") + "\(rest)"
+    }
+}
+
+// MARK: - Status presentation (REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01)
+
+/// What the recorder draws once Stop is pressed, as plain data: the status
+/// circle's tone, ring and glyph, the Saved → Sending → Sent rail, one short
+/// title, at most one short line, and which pills to offer. Pure, so every
+/// phase is unit-tested without rendering (`VoiceCaptureStatusPresentationTests`).
+///
+/// Owner feedback 2026-12-17: "should have simple, clear status/progress
+/// visual instead of a bunch of text". Sending is therefore a live ring and
+/// a rail, never "Saved · awaiting delivery confirmation" or a reminder that
+/// the clip is kept on this iPhone while it is still on its way.
+struct VoiceCaptureStatusPresentation: Equatable {
+    enum Tone: Equatable, Sendable {
+        case quiet, ok, warn, danger
+
+        var fillRole: AtumKit.ColorRole {
+            switch self {
+            case .quiet: .fillQuiet
+            case .ok: .okFill
+            case .warn: .warnFill
+            case .danger: .dangerFill
+            }
+        }
+
+        var ringRole: AtumKit.ColorRole {
+            switch self {
+            case .quiet: .ink
+            case .ok: .ok
+            case .warn: .warn
+            case .danger: .danger
+            }
+        }
+
+        var glyphRole: AtumKit.ColorRole {
+            switch self {
+            case .quiet: .ink2
+            case .ok: .ok
+            case .warn: .warn
+            case .danger: .danger
+            }
+        }
+    }
+
+    enum Ring: Equatable, Sendable {
+        /// A continuous sweep: work is running but not measured.
+        case sweep
+        /// The measured arc for this capture's live attempt, `0...1`.
+        case progress(Double)
+        /// A full ring in the tone: settled.
+        case full
+    }
+
+    enum Glyph: Equatable, Sendable { case phone, upload, check, alert, cloudOff, microphone }
+
+    /// One dot on the Saved → Sending → Sent rail.
+    enum Step: Equatable, Sendable { case done, active, paused, upcoming }
+
+    enum Action: Equatable, Sendable { case openChat, openVoiceCapture, reviewAndSend, retry }
+
+    enum Dismiss: Equatable, Sendable {
+        /// "Done": nothing is wrong, the overlay may go.
+        case done
+        /// "Dismiss": something needs the person later.
+        case dismiss
+    }
+
+    var tone: Tone
+    var ring: Ring
+    var glyph: Glyph
+    /// Exactly three steps, or nil where nothing was saved to send.
+    var steps: [Step]?
+    var title: String
+    var detail: String?
+    var primary: Action?
+    /// "See recordings" beside Try again, when this capture never started.
+    var offersRecordings = false
+    /// Nil: no pills at all (saving, or a phase that dismisses itself).
+    var dismiss: Dismiss?
+
+    /// What VoiceOver reads on `capture.overlay.status`.
+    var accessibilitySummary: String {
+        [title, detail].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// What is announced when the phase changes: never a passing percentage.
+    var announcement: String {
+        if case .progress = ring { return title }
+        return accessibilitySummary
+    }
+
+    static let savingSteps: [Step] = [.active, .upcoming, .upcoming]
+    static let sendingSteps: [Step] = [.done, .active, .upcoming]
+    static let sentSteps: [Step] = [.done, .done, .done]
+    static let pausedSteps: [Step] = [.done, .paused, .upcoming]
+
+    /// A real fraction in `0...1`, or nil.
+    static func clamped(_ fraction: Double?) -> Double? {
+        guard let fraction, fraction.isFinite else { return nil }
+        return min(1, max(0, fraction))
+    }
+
+    /// The overlay's measured upload ring: only while THIS capture is
+    /// `.sending`, only for its live attempt, and only from that attempt's
+    /// own measurement, so a previous recording's or a finished attempt's
+    /// bytes never colour the ring.
+    @MainActor
+    static func liveUploadFraction(state: CaptureController.State, attempt: CaptureUploadAttempt?,
+                                   measurement: CaptureUploadMeasurement?) -> Double? {
+        guard case let .completed(capture, .sending) = state,
+              let attempt, attempt.recordingID == capture.id,
+              let measurement, measurement.attempt == attempt else { return nil }
+        return clamped(measurement.fraction)
+    }
+
+    /// `62%`, in the app's locale.
+    static func percent(_ fraction: Double, locale: String) -> String {
+        fraction.formatted(.percent.precision(.fractionLength(0)).locale(Locale(identifier: locale)))
+    }
+
+    /// The rail's three labels; step two says Paused where sending stopped.
+    @MainActor
+    static func railLabels(_ steps: [Step], copy: CaptureCopy) -> [String] {
+        let paused = steps.count > 1 && steps[1] == .paused
+        return [copy.overlayStepSaved, paused ? copy.overlayStepPaused : copy.overlayStepSending,
+                copy.overlayStepSent]
+    }
+
+    /// One short line for VoiceOver: where the capture stands on the rail.
+    @MainActor
+    static func railAccessibilityLabel(_ steps: [Step], copy: CaptureCopy) -> String {
+        let labels = railLabels(steps, copy: copy)
+        if let index = steps.firstIndex(where: { $0 == .active || $0 == .paused }) {
+            return labels[index]
+        }
+        return steps.allSatisfy { $0 == .done } ? labels[2] : labels[0]
+    }
+
+    /// The presentation for `phase`; nil while starting or recording.
+    /// - Parameters:
+    ///   - agent: the destination's display name; empty means none.
+    ///   - uploadFraction: measured bytes for THIS capture's live attempt.
+    @MainActor
+    static func make(_ phase: VoiceCaptureOverlay.Phase, copy: CaptureCopy, agent: String?,
+                     uploadFraction: Double?, locale: String, canOpenChat: Bool,
+                     canOpenVoiceCapture: Bool, canRetry: Bool) -> Self? {
+        let agent = agent.flatMap { $0.isEmpty ? nil : $0 }
+        switch phase {
+        case .starting, .recording:
+            return nil
+        case .saving:
+            return saving(copy)
+        case let .finished(result, hasLocalCopy):
+            switch result {
+            case .recording, .saving:
+                return saving(copy)
+            case .sending:
+                let fraction = clamped(uploadFraction)
+                return Self(tone: .quiet, ring: fraction.map(Ring.progress) ?? .sweep, glyph: .upload,
+                            steps: sendingSteps,
+                            title: agent.map { copy.overlaySendingTo($0) } ?? copy.overlaySending,
+                            detail: fraction.map { percent($0, locale: locale) },
+                            primary: nil, dismiss: .done)
+            case .sent:
+                let primary: Action? = if canOpenChat, agent != nil {
+                    .openChat
+                } else if canOpenVoiceCapture {
+                    .openVoiceCapture
+                } else {
+                    nil
+                }
+                return Self(tone: .ok, ring: .full, glyph: .check, steps: sentSteps,
+                            title: agent.map { copy.overlaySentTo($0) } ?? copy.sent,
+                            detail: agent.map { copy.overlaySentToDetail($0) } ?? copy.sentDetail,
+                            primary: primary, dismiss: .done)
+            case .needsAction:
+                return Self(tone: .warn, ring: .full, glyph: .alert, steps: pausedSteps,
+                            title: copy.overlayNeedsAction, detail: copy.overlayFailedKept,
+                            primary: canOpenVoiceCapture ? .reviewAndSend : nil, dismiss: .dismiss)
+            case .savedOnPhone:
+                return Self(tone: .warn, ring: .full, glyph: .cloudOff, steps: pausedSteps,
+                            title: copy.savedOnPhone, detail: copy.savedOnPhoneDetail,
+                            primary: canOpenVoiceCapture ? .openVoiceCapture : nil, dismiss: .dismiss)
+            case .failed where hasLocalCopy:
+                let primary: Action? = canOpenVoiceCapture ? .reviewAndSend : (canRetry ? .retry : nil)
+                return Self(tone: .danger, ring: .full, glyph: .alert, steps: pausedSteps,
+                            title: copy.failed, detail: copy.overlayFailedKept,
+                            primary: primary, dismiss: .dismiss)
+            case .failed:
+                return Self(tone: .danger, ring: .full, glyph: .alert, steps: nil,
+                            title: copy.overlayFailedStart, detail: nil,
+                            primary: canRetry ? .retry : nil,
+                            offersRecordings: canRetry && canOpenVoiceCapture, dismiss: .dismiss)
+            case .micBusy:
+                return Self(tone: .warn, ring: .full, glyph: .microphone, steps: nil,
+                            title: copy.micBusy, detail: nil,
+                            primary: canRetry ? .retry : nil,
+                            offersRecordings: canRetry && canOpenVoiceCapture, dismiss: .dismiss)
+            case .tooShort:
+                // Dismisses itself after `finishedHold`; no pills.
+                return Self(tone: .warn, ring: .full, glyph: .alert, steps: nil,
+                            title: copy.tooShort, detail: nil, primary: nil, dismiss: nil)
+            }
+        }
+    }
+
+    @MainActor
+    private static func saving(_ copy: CaptureCopy) -> Self {
+        Self(tone: .quiet, ring: .sweep, glyph: .phone, steps: savingSteps,
+             title: copy.saving, detail: nil, primary: nil, dismiss: nil)
     }
 }
 

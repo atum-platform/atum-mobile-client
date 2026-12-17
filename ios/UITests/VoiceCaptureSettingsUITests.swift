@@ -488,7 +488,7 @@ final class VoiceCaptureHistoryColdStartUITests: VoiceCaptureUITestCase {
         let deliveries = app.descendants(matching: .staticText).matching(identifier: "capture.recording.delivery")
         let held = deliveries.matching(NSPredicate(format: "label == %@",
                                                    "Allow voice transcription to send this recording.")).firstMatch
-        let legacy = deliveries.matching(NSPredicate(format: "label == %@", "On this iPhone · waiting to send")).firstMatch
+        let legacy = deliveries.matching(NSPredicate(format: "label == %@", "Waiting to send")).firstMatch
         XCTAssertTrue(held.waitForExistence(timeout: 10))
         XCTAssertTrue(legacy.waitForExistence(timeout: 10))
         XCTAssertLessThan(held.frame.minY, legacy.frame.minY, "newer recording first")
