@@ -968,6 +968,7 @@ struct VoiceCaptureSettingsPage: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var editingAgent: VoiceCaptureSettingsState.Agent?
 
@@ -1478,6 +1479,59 @@ struct VoiceCaptureSettingsPage: View {
     }
 
     @ViewBuilder private func recordingRow(_ recording: VoiceCaptureSettingsState.Recording) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: kit.space(.s3)) {
+            recordingStatusView(recording.delivery)
+                .frame(width: kit.space(.s5))
+                .accessibilityHidden(true)
+            recordingDetails(recording)
+        }
+        .padding(.vertical, kit.space(.s2))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.recording")
+    }
+
+    /// The row's leading status at a glance (REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01):
+    /// a live spinner while the phone is working on it, a clock while it
+    /// waits, a green check once delivered, an amber (or red when it can't be
+    /// recovered) alert when it is held.
+    @ViewBuilder private func recordingStatusView(_ delivery: VoiceCaptureSettingsState.Recording.Delivery) -> some View {
+        switch Self.recordingStatusIcon(delivery, live: state.access == .live, reduceMotion: reduceMotion) {
+        case .spinner:
+            ProgressView()
+                .controlSize(.small)
+        case let .clock(active):
+            Image(atum.symbol(.clock))
+                .foregroundStyle(active ? atum.color(.ink, scheme: scheme) : atum.color(.soft, scheme: scheme))
+        case .delivered:
+            Image(atum.symbol(.checkCircle))
+                .foregroundStyle(kit.color(.ok, scheme: scheme))
+        case let .held(unrecoverable):
+            Image(atum.symbol(.alertCircle))
+                .foregroundStyle(unrecoverable ? kit.color(.danger, scheme: scheme) : kit.color(.warn, scheme: scheme))
+        }
+    }
+
+    enum RecordingStatusIcon: Equatable {
+        case spinner
+        /// `active`: the phone is working on it but can't animate (history
+        /// only, or Reduce Motion); otherwise it simply waits.
+        case clock(active: Bool)
+        case delivered
+        case held(unrecoverable: Bool)
+    }
+
+    static func recordingStatusIcon(_ delivery: VoiceCaptureSettingsState.Recording.Delivery, live: Bool,
+                                    reduceMotion: Bool) -> RecordingStatusIcon {
+        switch delivery {
+        case .saving, .sending, .checking, .retrying:
+            live && !reduceMotion ? .spinner : .clock(active: true)
+        case .onPhone: .clock(active: false)
+        case .delivered: .delivered
+        case let .held(reason): .held(unrecoverable: reason == .unrecoverable)
+        }
+    }
+
+    @ViewBuilder private func recordingDetails(_ recording: VoiceCaptureSettingsState.Recording) -> some View {
         let agent = recording.assistantUserID.map { state.agentName($0) }
         VStack(alignment: .leading, spacing: kit.space(.s1)) {
             Text([Self.timestamp(recording.recordedAt, locale: design.locale), agent ?? copy.title].compactMap { $0 }
@@ -1495,8 +1549,8 @@ struct VoiceCaptureSettingsPage: View {
                     .font(.footnote)
                     .accessibilityIdentifier("capture.recording.ack")
             }
-            if let processing = recording.processing {
-                Text(processingText(processing, agent: agent))
+            if let processing = recording.processing, let line = processingText(processing, agent: agent) {
+                Text(line)
                     .font(.footnote)
                     .foregroundStyle(atum.color(.soft, scheme: scheme))
                     .fixedSize(horizontal: false, vertical: true)
@@ -1512,9 +1566,7 @@ struct VoiceCaptureSettingsPage: View {
                 .padding(.top, kit.space(.s1))
             }
         }
-        .padding(.vertical, kit.space(.s2))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("capture.recording")
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Hours, minutes and seconds, so two taps a few seconds apart differ.
@@ -1540,10 +1592,12 @@ struct VoiceCaptureSettingsPage: View {
         }
     }
 
+    /// Nil when there is nothing to say: an unreported result is not news
+    /// (the delivery line already says where it went).
     private func processingText(_ processing: VoiceCaptureSettingsState.Recording.Processing,
-                                agent: String?) -> String {
+                                agent: String?) -> String? {
         switch processing {
-        case .notReported: copy.recordingProcessingUnknown(agent)
+        case .notReported: nil
         case .inProgress: copy.recordingProcessing
         case .needsConfirmation: copy.recordingNeedsConfirmation
         case .done: copy.recordingProcessed

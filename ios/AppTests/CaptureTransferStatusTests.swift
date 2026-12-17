@@ -1,3 +1,4 @@
+import AtumChat
 @testable import AtumMobile
 import XCTest
 
@@ -180,6 +181,40 @@ final class CaptureTransferStatusTests: XCTestCase {
         XCTAssertNil(CaptureUploadMeasurement(attempt: attempt, sentBytes: 5, totalBytes: 4).fraction)
         XCTAssertNil(CaptureUploadMeasurement(attempt: attempt, sentBytes: -1, totalBytes: 4).fraction)
         XCTAssertEqual(CaptureUploadMeasurement(attempt: attempt, sentBytes: 4, totalBytes: 4).fraction, 1)
+    }
+
+    // MARK: Accessory line (REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01)
+
+    func testAnUnreportedResultAddsNoLineToTheAccessory() throws {
+        let design = try LiveDesign()
+        let copy = CaptureCopy(design: design)
+        let snapshot = state([row(.delivered(at: now), processing: .notReported, assistant: agent)])
+        let delivered = CaptureTransferAccessory.item(
+            .delivered(assistantUserID: agent, result: .notReported, at: now), state: snapshot,
+            copy: copy, design: design)
+        XCTAssertNil(delivered.detail, "no 'Its result isn’t reported here' on the home screen")
+        let processed = CaptureTransferAccessory.item(
+            .delivered(assistantUserID: agent, result: .processed, at: now), state: snapshot,
+            copy: copy, design: design)
+        XCTAssertEqual(processed.detail, copy.recordingProcessed, "a reported result still shows")
+    }
+
+    func testRunningWorkSpinsAndMeasuredUploadKeepsItsBar() throws {
+        let design = try LiveDesign()
+        let copy = CaptureCopy(design: design)
+        let snapshot = state([row(.sending)])
+        func item(_ status: CaptureTransferStatus) -> RootAccessoryItem {
+            CaptureTransferAccessory.item(status, state: snapshot, copy: copy, design: design)
+        }
+        XCTAssertTrue(RootAccessory.showsSpinner(item(.uploading(count: 1, fraction: nil))))
+        XCTAssertTrue(RootAccessory.showsSpinner(item(.confirming(1))))
+        XCTAssertTrue(RootAccessory.showsSpinner(item(.processing(acknowledgedAt: now))))
+        XCTAssertFalse(RootAccessory.showsSpinner(item(.uploading(count: 1, fraction: 0.4))),
+                       "a measured upload draws its real bar instead")
+        XCTAssertFalse(RootAccessory.showsSpinner(item(.waiting(count: 1, recovered: 0))))
+        XCTAssertFalse(RootAccessory.showsSpinner(item(.actionNeeded(1))))
+        XCTAssertFalse(RootAccessory.showsSpinner(
+            item(.delivered(assistantUserID: agent, result: .notReported, at: now))))
     }
 
     // MARK: Badge (D7)

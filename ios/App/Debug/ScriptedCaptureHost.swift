@@ -39,6 +39,12 @@ enum ScriptedCaptureState: String, CaseIterable, Sendable {
     case recording
     case overlayStarting = "overlay-starting"
     case overlaySaving = "overlay-saving"
+    /// Stop released into `.sending`, unmeasured: the sweep ring and rail.
+    case overlaySending = "overlay-sending"
+    /// `.sending` with this attempt's measured bytes (62%): the real arc.
+    case overlaySendingProgress = "overlay-sending-progress"
+    /// Delivery held the capture: Couldn't send, Review & send.
+    case overlayNeedsAction = "overlay-needs-action"
     case overlayFailedKept = "overlay-failed-kept"
     case overlayFailedStart = "overlay-failed-start"
     case overlayMicBusy = "overlay-mic-busy"
@@ -97,6 +103,8 @@ final class ScriptedCaptureWorld {
     var selectedAssistantUserID: String?
     /// The overlay's phase; nil when nothing is recording.
     var overlay: VoiceCaptureOverlay.Phase?
+    /// The overlay's measured upload while `.sending` (`overlay-sending-progress`).
+    var overlayUploadFraction: Double?
     /// In-place setup / unavailable attention state, if any.
     var attention: CaptureController.Attention?
     /// Counters a UI test reads through `capture.scripted.*`.
@@ -132,6 +140,13 @@ final class ScriptedCaptureWorld {
             overlay = .starting(captureID: UUID())
         case .overlaySaving:
             overlay = .saving(captureID: UUID())
+        case .overlaySending:
+            overlay = .finished(.sending, hasLocalCopy: false)
+        case .overlaySendingProgress:
+            overlay = .finished(.sending, hasLocalCopy: false)
+            overlayUploadFraction = 0.62
+        case .overlayNeedsAction:
+            overlay = .finished(.needsAction, hasLocalCopy: true)
         case .overlayFailedKept:
             overlay = .finished(.failed, hasLocalCopy: true)
         case .overlayFailedStart:
@@ -171,6 +186,7 @@ final class ScriptedCaptureWorld {
         case .liveActivitiesOff:
             state.liveActivitiesEnabled = false
         case .ready, .recording, .overlayStarting, .overlaySaving,
+             .overlaySending, .overlaySendingProgress, .overlayNeedsAction,
              .overlayFailedKept, .overlayFailedStart, .overlayMicBusy,
              .historyLegacy, .historyLocked:
             break
@@ -364,15 +380,20 @@ struct ScriptedCaptureHost: View {
             Group {
                 if let phase = world.overlay {
                     VoiceCaptureOverlay(design: design, phase: phase,
+                                        uploadFraction: world.overlayUploadFraction,
                                         destinations: world.destinations,
                                         selectedDestination: world.selectedDestination,
                                         onSelectDestination: { world.selectDestination($0) },
                                         stop: { world.stop($0) },
                                         cancel: { world.cancelOverlay($0) },
-                                        onFinished: { world.overlay = nil },
+                                        onFinished: {
+                                            world.overlay = nil
+                                            world.overlayUploadFraction = nil
+                                        },
                                         onRetry: { world.startScriptedRecording() },
                                         onOpenVoiceCaptureSettings: {
                                             world.overlay = nil
+                                            world.overlayUploadFraction = nil
                                             path = ["voiceCapture"]
                                         })
                 } else if let attention = world.attention {

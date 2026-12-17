@@ -118,6 +118,180 @@ final class CaptureLifecycleTests: XCTestCase {
         XCTAssertFalse(VoiceCaptureOverlay.Phase.finished(.micBusy, hasLocalCopy: false).autoDismisses)
     }
 
+    // MARK: Visual status after Stop (REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01)
+
+    private typealias Status = VoiceCaptureStatusPresentation
+
+    private func status(_ phase: VoiceCaptureOverlay.Phase, copy: CaptureCopy, agent: String? = "Raymond",
+                        fraction: Double? = nil, chat: Bool = true, voiceCapture: Bool = true,
+                        retry: Bool = true) -> Status? {
+        Status.make(phase, copy: copy, agent: agent, uploadFraction: fraction, locale: "en",
+                    canOpenChat: chat, canOpenVoiceCapture: voiceCapture, canRetry: retry)
+    }
+
+    func testStatusIsAVisualProgressNotATextWallWhileSaving() throws {
+        let copy = CaptureCopy(design: try LiveDesign())
+        XCTAssertNil(status(.starting(captureID: UUID()), copy: copy))
+        XCTAssertNil(status(.recording(captureID: UUID(), startedAt: start), copy: copy))
+
+        let saving = try XCTUnwrap(status(.saving(captureID: UUID()), copy: copy))
+        XCTAssertEqual(saving.ring, .sweep)
+        XCTAssertEqual(saving.tone, .quiet)
+        XCTAssertEqual(saving.steps, [.active, .upcoming, .upcoming])
+        XCTAssertEqual(saving.title, copy.saving)
+        XCTAssertNil(saving.detail)
+        XCTAssertNil(saving.primary)
+        XCTAssertNil(saving.dismiss, "saving offers no buttons")
+    }
+
+    func testSendingIsALiveRingWithOneCalmDone() throws {
+        let copy = CaptureCopy(design: try LiveDesign())
+        let sending = try XCTUnwrap(status(.finished(.sending, hasLocalCopy: true), copy: copy))
+        XCTAssertEqual(sending.ring, .sweep, "unmeasured sending still moves")
+        XCTAssertEqual(sending.glyph, .upload)
+        XCTAssertEqual(sending.steps, [.done, .active, .upcoming])
+        XCTAssertEqual(sending.title, copy.overlaySendingTo("Raymond"))
+        XCTAssertNil(sending.detail, "no 'kept on this iPhone' while it is still on its way")
+        XCTAssertNotEqual(sending.title, copy.overlayFailedKept)
+        XCTAssertNil(sending.primary, "no Open Voice capture during normal sending")
+        XCTAssertEqual(sending.dismiss, .done)
+
+        for agent in [nil, ""] as [String?] {
+            XCTAssertEqual(status(.finished(.sending), copy: copy, agent: agent)?.title, copy.overlaySending)
+        }
+
+        let measured = try XCTUnwrap(status(.finished(.sending), copy: copy, fraction: 0.62))
+        XCTAssertEqual(measured.ring, .progress(0.62))
+        XCTAssertEqual(measured.detail, Status.percent(0.62, locale: "en"))
+        XCTAssertTrue(measured.detail?.contains("62") == true, measured.detail ?? "nil")
+        XCTAssertEqual(measured.accessibilitySummary, copy.overlaySendingTo("Raymond") + ", " + (measured.detail ?? ""))
+        XCTAssertEqual(measured.announcement, copy.overlaySendingTo("Raymond"), "a passing % is never announced")
+        XCTAssertNil(measured.primary)
+
+        // Out of range clamps; not a number is unmeasured.
+        XCTAssertEqual(status(.finished(.sending), copy: copy, fraction: 1.7)?.ring, .progress(1))
+        XCTAssertEqual(status(.finished(.sending), copy: copy, fraction: -0.2)?.ring, .progress(0))
+        XCTAssertEqual(status(.finished(.sending), copy: copy, fraction: .nan)?.ring, .sweep)
+        XCTAssertEqual(status(.finished(.sending), copy: copy, fraction: .infinity)?.ring, .sweep)
+        // A fraction never leaks into another phase.
+        XCTAssertEqual(status(.finished(.sent), copy: copy, fraction: 0.4)?.ring, .full)
+        XCTAssertEqual(status(.saving(captureID: UUID()), copy: copy, fraction: 0.4)?.ring, .sweep)
+    }
+
+    func testSentOffersTheChatThenDone() throws {
+        let copy = CaptureCopy(design: try LiveDesign())
+        let sent = try XCTUnwrap(status(.finished(.sent), copy: copy))
+        XCTAssertEqual(sent.tone, .ok)
+        XCTAssertEqual(sent.ring, .full)
+        XCTAssertEqual(sent.glyph, .check)
+        XCTAssertEqual(sent.steps, [.done, .done, .done])
+        XCTAssertEqual(sent.title, copy.overlaySentTo("Raymond"))
+        XCTAssertEqual(sent.detail, copy.overlaySentToDetail("Raymond"))
+        XCTAssertEqual(sent.primary, .openChat)
+        XCTAssertEqual(sent.dismiss, .done)
+        // No chat route (the scripted host): Voice capture instead.
+        XCTAssertEqual(status(.finished(.sent), copy: copy, chat: false)?.primary, .openVoiceCapture)
+        XCTAssertEqual(status(.finished(.sent), copy: copy, agent: nil)?.primary, .openVoiceCapture)
+        XCTAssertNil(status(.finished(.sent), copy: copy, chat: false, voiceCapture: false)?.primary)
+        let unnamed = try XCTUnwrap(status(.finished(.sent), copy: copy, agent: nil))
+        XCTAssertEqual(unnamed.title, copy.sent)
+        XCTAssertEqual(unnamed.detail, copy.sentDetail)
+    }
+
+    func testHeldAndSavedStopTheRailOnPausedWithOneTapFix() throws {
+        let copy = CaptureCopy(design: try LiveDesign())
+        let held = try XCTUnwrap(status(.finished(.needsAction, hasLocalCopy: true), copy: copy))
+        XCTAssertEqual(held.tone, .warn)
+        XCTAssertEqual(held.ring, .full)
+        XCTAssertEqual(held.steps, [.done, .paused, .upcoming])
+        XCTAssertEqual(held.title, copy.overlayNeedsAction)
+        XCTAssertEqual(held.detail, copy.overlayFailedKept)
+        XCTAssertEqual(held.primary, .reviewAndSend)
+        XCTAssertEqual(held.dismiss, .dismiss)
+        XCTAssertEqual(Status.railLabels(held.steps ?? [], copy: copy),
+                       [copy.overlayStepSaved, copy.overlayStepPaused, copy.overlayStepSent])
+        XCTAssertEqual(Status.railAccessibilityLabel(held.steps ?? [], copy: copy), copy.overlayStepPaused)
+
+        let saved = try XCTUnwrap(status(.finished(.savedOnPhone, hasLocalCopy: true), copy: copy))
+        XCTAssertEqual(saved.glyph, .cloudOff)
+        XCTAssertEqual(saved.steps, [.done, .paused, .upcoming])
+        XCTAssertEqual(saved.title, copy.savedOnPhone)
+        XCTAssertEqual(saved.detail, copy.savedOnPhoneDetail)
+        XCTAssertEqual(saved.primary, .openVoiceCapture)
+        XCTAssertEqual(saved.dismiss, .dismiss)
+
+        let failedKept = try XCTUnwrap(status(.finished(.failed, hasLocalCopy: true), copy: copy))
+        XCTAssertEqual(failedKept.tone, .danger)
+        XCTAssertEqual(failedKept.steps, [.done, .paused, .upcoming])
+        XCTAssertEqual(failedKept.title, copy.overlayNeedsAction)
+        XCTAssertEqual(failedKept.detail, copy.overlayFailedKept)
+        XCTAssertEqual(failedKept.primary, .reviewAndSend)
+        XCTAssertEqual(status(.finished(.failed, hasLocalCopy: true), copy: copy, voiceCapture: false)?.primary,
+                       .retry)
+    }
+
+    func testFailuresBeforeSavingHaveNoRail() throws {
+        let copy = CaptureCopy(design: try LiveDesign())
+        let failed = try XCTUnwrap(status(.finished(.failed, hasLocalCopy: false), copy: copy))
+        XCTAssertNil(failed.steps)
+        XCTAssertEqual(failed.title, copy.overlayFailedStart)
+        XCTAssertNil(failed.detail)
+        XCTAssertEqual(failed.primary, .retry)
+        XCTAssertTrue(failed.offersRecordings)
+        let busy = try XCTUnwrap(status(.finished(.micBusy), copy: copy))
+        XCTAssertNil(busy.steps)
+        XCTAssertEqual(busy.glyph, .microphone)
+        XCTAssertEqual(busy.primary, .retry)
+        XCTAssertFalse(status(.finished(.micBusy), copy: copy, voiceCapture: false)?.offersRecordings ?? true)
+        XCTAssertNil(status(.finished(.micBusy), copy: copy, retry: false)?.primary)
+        let short = try XCTUnwrap(status(.finished(.tooShort), copy: copy))
+        XCTAssertNil(short.dismiss, "too short dismisses itself")
+        XCTAssertNil(short.steps)
+    }
+
+    func testRailAccessibilityLabelNamesWhereTheCaptureStands() throws {
+        let copy = CaptureCopy(design: try LiveDesign())
+        XCTAssertEqual(Status.railAccessibilityLabel(Status.savingSteps, copy: copy), copy.overlayStepSaved)
+        XCTAssertEqual(Status.railAccessibilityLabel(Status.sendingSteps, copy: copy), copy.overlayStepSending)
+        XCTAssertEqual(Status.railAccessibilityLabel(Status.sentSteps, copy: copy), copy.overlayStepSent)
+        XCTAssertEqual(Status.railLabels(Status.sendingSteps, copy: copy),
+                       [copy.overlayStepSaved, copy.overlayStepSending, copy.overlayStepSent])
+    }
+
+    /// The overlay's arc belongs to this capture's live attempt only: a stale
+    /// measurement from a previous recording or attempt never bleeds in.
+    func testLiveUploadFractionIsScopedToThisCaptureAndAttempt() {
+        let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
+        let attempt = CaptureUploadAttempt(recordingID: capture.id, attempt: 2)
+        let measured = CaptureUploadMeasurement(attempt: attempt, sentBytes: 620, totalBytes: 1_000)
+        func fraction(_ state: CaptureController.State, _ live: CaptureUploadAttempt?,
+                      _ measurement: CaptureUploadMeasurement?) -> Double? {
+            Status.liveUploadFraction(state: state, attempt: live, measurement: measurement)
+        }
+        XCTAssertEqual(fraction(.completed(capture, .sending), attempt, measured), 0.62)
+        // Only while this capture is sending.
+        for phase in [CaptureActivityState.Phase.sent, .needsAction, .savedOnPhone, .failed] {
+            XCTAssertNil(fraction(.completed(capture, phase), attempt, measured), "\(phase)")
+        }
+        XCTAssertNil(fraction(.saving(capture), attempt, measured))
+        XCTAssertNil(fraction(.recording(capture), attempt, measured))
+        XCTAssertNil(fraction(.idle, attempt, measured))
+        // Another recording's attempt.
+        let other = CaptureUploadAttempt(recordingID: UUID(), attempt: 2)
+        XCTAssertNil(fraction(.completed(capture, .sending), other,
+                              CaptureUploadMeasurement(attempt: other, sentBytes: 1, totalBytes: 2)))
+        // A measurement left over from an earlier attempt of the same recording.
+        let earlier = CaptureUploadMeasurement(attempt: CaptureUploadAttempt(recordingID: capture.id, attempt: 1),
+                                               sentBytes: 900, totalBytes: 1_000)
+        XCTAssertNil(fraction(.completed(capture, .sending), attempt, earlier))
+        // No live attempt or no measurement yet.
+        XCTAssertNil(fraction(.completed(capture, .sending), nil, measured))
+        XCTAssertNil(fraction(.completed(capture, .sending), attempt, nil))
+        // Impossible bytes are unmeasured, not a full ring.
+        XCTAssertNil(fraction(.completed(capture, .sending), attempt,
+                              CaptureUploadMeasurement(attempt: attempt, sentBytes: 5, totalBytes: 4)))
+    }
+
     func testBackgroundingDuringSavingOrCompletionEndsPresentation() async {
         let capture = CaptureController.Capture(id: UUID(), owner: owner, startedAt: start)
         for state in [CaptureController.State.saving(capture), .completed(capture, .sent)] {

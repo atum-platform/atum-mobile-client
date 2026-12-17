@@ -249,6 +249,16 @@ struct CaptureCopy {
 
     var overlaySending: String { extra("la.sending") }
     var overlayNeedsAction: String { extra("la.needsAction") }
+
+    // MARK: Overlay status rail (REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01, Neon lock 2026-12-17)
+
+    var overlayStepSaved: String { extra("overlay.step.saved") }
+    var overlayStepSending: String { extra("overlay.step.sending") }
+    var overlayStepSent: String { extra("overlay.step.sent") }
+    var overlayStepPaused: String { extra("overlay.step.paused") }
+    func overlaySendingTo(_ agent: String) -> String { extra("overlay.sendingTo", ["agent": agent]) }
+    var overlayDone: String { extra("overlay.done") }
+    var overlayReviewAndSend: String { extra("overlay.reviewAndSend") }
     func statusNeedsAction(_ count: Int) -> String { extra("settings.statusNeedsAction", ["count": String(count)]) }
     var recordingsTitle: String { extra("recordings.title") }
     var recordingSaving: String { extra("recordings.saving") }
@@ -258,9 +268,6 @@ struct CaptureCopy {
     var recordingChecking: String { extra("recordings.checking") }
     func recordingDelivered(_ agent: String?) -> String {
         agent.map { extra("recordings.delivered", ["agent": $0]) } ?? extra("recordings.delivered.none")
-    }
-    func recordingProcessingUnknown(_ agent: String?) -> String {
-        agent.map { extra("recordings.processingUnknown", ["agent": $0]) } ?? extra("recordings.processingUnknown.none")
     }
     var recordingProcessing: String { extra("recordings.processing") }
     var recordingProcessed: String { extra("recordings.processed") }
@@ -1124,11 +1131,11 @@ enum CaptureOverlayExtraCopy {
             "zh-Hant": "無法開始錄音。",
         ],
         "overlay.failed.kept": [
-            "en": "It’s kept on this iPhone in Settings › Voice capture.",
-            "vi": "Bản ghi vẫn được giữ trên iPhone này trong Cài đặt › Ghi âm nhanh.",
-            "ja": "このiPhoneの「設定 › クイック録音」に残っています。",
-            "zh": "录音仍保留在这台 iPhone 的「设置 › 快速录音」中。",
-            "zh-Hant": "錄音仍保留在這台 iPhone 的「設定 › 快速錄音」中。",
+            "en": "Saved on this iPhone.",
+            "vi": "Đã lưu trên iPhone này.",
+            "ja": "このiPhoneに保存されています。",
+            "zh": "已保存在这台 iPhone 上。",
+            "zh-Hant": "已儲存在這台 iPhone 上。",
         ],
         "overlay.failed.openVoiceCapture": [
             "en": "Open Voice capture",
@@ -1235,20 +1242,71 @@ enum CaptureOverlayExtraCopy {
             "zh": "允许转写",
             "zh-Hant": "允許轉寫",
         ],
-        // PENDING-COPY (Neon lock): per-recording delivery status, 2026-12-11.
+        // LOCKED (Gemini 4 Neon, 2026-12-17): REQ-VOICE-CAPTURE-VISUAL-STATUS-UX-01
+        // overlay step rail, sending title, Done and Review & send.
+        "overlay.step.saved": [
+            "en": "Saved",
+            "vi": "Đã lưu",
+            "ja": "保存",
+            "zh": "已保存",
+            "zh-Hant": "已儲存",
+        ],
+        "overlay.step.sending": [
+            "en": "Sending",
+            "vi": "Đang gửi",
+            "ja": "送信中",
+            "zh": "发送中",
+            "zh-Hant": "傳送中",
+        ],
+        "overlay.step.sent": [
+            "en": "Sent",
+            "vi": "Đã gửi",
+            "ja": "送信済み",
+            "zh": "已发送",
+            "zh-Hant": "已傳送",
+        ],
+        "overlay.step.paused": [
+            "en": "Paused",
+            "vi": "Tạm dừng",
+            "ja": "一時停止",
+            "zh": "已暂停",
+            "zh-Hant": "已暫停",
+        ],
+        "overlay.sendingTo": [
+            "en": "Sending to {agent}…",
+            "vi": "Đang gửi tới {agent}…",
+            "ja": "{agent}に送信中…",
+            "zh": "正在发送给 {agent}…",
+            "zh-Hant": "正在傳送給 {agent}…",
+        ],
+        "overlay.done": [
+            "en": "Done",
+            "vi": "Xong",
+            "ja": "完了",
+            "zh": "完成",
+            "zh-Hant": "完成",
+        ],
+        "overlay.reviewAndSend": [
+            "en": "Review & send",
+            "vi": "Xem & gửi lại",
+            "ja": "確認して送信",
+            "zh": "查看并发送",
+            "zh-Hant": "查看並傳送",
+        ],
+        // Per-recording delivery status (2026-12-11; Neon lock revised 2026-12-17).
         "la.sending": [
-            "en": "Saved · awaiting delivery confirmation",
-            "vi": "Đã lưu · đang chờ xác nhận giao",
-            "ja": "保存済み · 配信確認待ち",
-            "zh": "已保存 · 等待送达确认",
-            "zh-Hant": "已儲存 · 等待送達確認",
+            "en": "Sending…",
+            "vi": "Đang gửi…",
+            "ja": "送信中…",
+            "zh": "正在发送…",
+            "zh-Hant": "正在傳送…",
         ],
         "la.needsAction": [
-            "en": "Saved · not sent",
-            "vi": "Đã lưu · chưa gửi",
-            "ja": "保存済み · 未送信",
-            "zh": "已保存 · 未发送",
-            "zh-Hant": "已儲存 · 未傳送",
+            "en": "Couldn’t send",
+            "vi": "Chưa gửi được",
+            "ja": "送信できませんでした",
+            "zh": "未能发送",
+            "zh-Hant": "未能傳送",
         ],
         "settings.statusNeedsAction": [
             "en": "Action needed · {count}",
@@ -1265,18 +1323,18 @@ enum CaptureOverlayExtraCopy {
             "zh-Hant": "錄音",
         ],
         "recordings.saving": [
-            "en": "Saving on this iPhone",
-            "vi": "Đang lưu trên iPhone này",
-            "ja": "このiPhoneに保存中",
-            "zh": "正在保存到这台 iPhone",
-            "zh-Hant": "正在儲存到這台 iPhone",
+            "en": "Saving…",
+            "vi": "Đang lưu…",
+            "ja": "保存中…",
+            "zh": "正在保存…",
+            "zh-Hant": "正在儲存…",
         ],
         "recordings.onPhone": [
-            "en": "On this iPhone · waiting to send",
-            "vi": "Trên iPhone này · đang chờ gửi",
-            "ja": "このiPhone内 · 送信待ち",
-            "zh": "在这台 iPhone 上 · 等待发送",
-            "zh-Hant": "在這台 iPhone 上 · 等待傳送",
+            "en": "Waiting to send",
+            "vi": "Đang chờ gửi",
+            "ja": "送信待ち",
+            "zh": "等待发送",
+            "zh-Hant": "等待傳送",
         ],
         "recordings.sending": [
             "en": "Sending…",
@@ -1286,46 +1344,32 @@ enum CaptureOverlayExtraCopy {
             "zh-Hant": "正在傳送…",
         ],
         "recordings.retrying": [
-            "en": "Not sent yet · will try again",
-            "vi": "Chưa gửi được · sẽ thử lại",
-            "ja": "未送信 · 再試行します",
-            "zh": "尚未发送 · 将再次尝试",
-            "zh-Hant": "尚未傳送 · 將再次嘗試",
+            "en": "Retrying…",
+            "vi": "Đang thử lại…",
+            "ja": "再試行中…",
+            "zh": "正在重试…",
+            "zh-Hant": "正在重試…",
         ],
         "recordings.checking": [
-            "en": "Sent · checking it arrived",
-            "vi": "Đã gửi · đang kiểm tra đã đến chưa",
-            "ja": "送信済み · 到着を確認中",
-            "zh": "已发送 · 正在确认是否送达",
-            "zh-Hant": "已傳送 · 正在確認是否送達",
+            "en": "Confirming delivery…",
+            "vi": "Đang xác nhận…",
+            "ja": "送信を確認中…",
+            "zh": "正在确认送达…",
+            "zh-Hant": "正在確認送達…",
         ],
         "recordings.delivered": [
-            "en": "Delivered to {agent}",
-            "vi": "Đã gửi đến {agent}",
-            "ja": "{agent}に届きました",
-            "zh": "已送达 {agent}",
-            "zh-Hant": "已送達 {agent}",
+            "en": "Sent to {agent}",
+            "vi": "Đã gửi tới {agent}",
+            "ja": "{agent}に送信済み",
+            "zh": "已发送给 {agent}",
+            "zh-Hant": "已傳送給 {agent}",
         ],
         "recordings.delivered.none": [
-            "en": "Delivered",
-            "vi": "Đã gửi thành công",
-            "ja": "届きました",
-            "zh": "已送达",
-            "zh-Hant": "已送達",
-        ],
-        "recordings.processingUnknown": [
-            "en": "Its result isn’t reported here. Check {agent}’s chat.",
-            "vi": "Kết quả không hiển thị ở đây. Hãy xem cuộc trò chuyện với {agent}.",
-            "ja": "結果はここには表示されません。{agent}のチャットを確認してください。",
-            "zh": "结果不会显示在这里。请查看 {agent} 的聊天。",
-            "zh-Hant": "結果不會顯示在這裡。請查看 {agent} 的聊天。",
-        ],
-        "recordings.processingUnknown.none": [
-            "en": "Its result isn’t reported here.",
-            "vi": "Kết quả không hiển thị ở đây.",
-            "ja": "結果はここには表示されません。",
-            "zh": "结果不会显示在这里。",
-            "zh-Hant": "結果不會顯示在這裡。",
+            "en": "Sent",
+            "vi": "Đã gửi",
+            "ja": "送信済み",
+            "zh": "已发送",
+            "zh-Hant": "已傳送",
         ],
         "recordings.processing": [
             "en": "Processing…",

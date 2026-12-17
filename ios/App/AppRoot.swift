@@ -1674,6 +1674,9 @@ private struct CaptureOverlayHost: View {
         let needsAIConsent = !AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent)
         return .init(
             state: controller.state,
+            uploadFraction: VoiceCaptureStatusPresentation.liveUploadFraction(
+                state: controller.state, attempt: model.liveCaptureUploadAttempt,
+                measurement: model.liveCaptureUploadMeasurement),
             attention: controller.attention,
             revealToken: controller.revealToken,
             controller: controller,
@@ -3174,6 +3177,8 @@ struct CaptureOverlayPresentation {
 private struct CaptureOverlayAnchor: UIViewRepresentable {
     struct Request {
         let state: CaptureController.State
+        /// This capture's measured upload while `.sending`; nil otherwise.
+        let uploadFraction: Double?
         let attention: CaptureController.Attention?
         let revealToken: UInt64
         let controller: CaptureController
@@ -3325,6 +3330,7 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                         design: request.design,
                         phase: phase,
                         audioLevel: request.controller.audioLevel,
+                        uploadFraction: request.uploadFraction,
                         destinations: request.destinations,
                         selectedDestination: request.selectedDestination,
                         onSelectDestination: { assistantUserID in
