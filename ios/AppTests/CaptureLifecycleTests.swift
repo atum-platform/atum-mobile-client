@@ -223,7 +223,7 @@ final class CaptureLifecycleTests: XCTestCase {
         let failedKept = try XCTUnwrap(status(.finished(.failed, hasLocalCopy: true), copy: copy))
         XCTAssertEqual(failedKept.tone, .danger)
         XCTAssertEqual(failedKept.steps, [.done, .paused, .upcoming])
-        XCTAssertEqual(failedKept.title, copy.failed)
+        XCTAssertEqual(failedKept.title, copy.overlayNeedsAction)
         XCTAssertEqual(failedKept.detail, copy.overlayFailedKept)
         XCTAssertEqual(failedKept.primary, .reviewAndSend)
         XCTAssertEqual(status(.finished(.failed, hasLocalCopy: true), copy: copy, voiceCapture: false)?.primary,

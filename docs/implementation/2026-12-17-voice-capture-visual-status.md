@@ -84,3 +84,14 @@ deleted. Generated `CapturePendingCopy` is untouched.
 
 Not run here: the AppTests / UITests suites themselves (need `xcodebuild`; run on the build
 host or CI).
+
+## Review correction
+
+A failed send with a retained recording used the save-failure heading above
+“Saved on this iPhone.” It now uses the same localized “Couldn’t send” heading
+as a held delivery, including the VoiceOver summary and announcement. The
+lifecycle test checks that heading alongside the retained-copy detail and
+Review & send action. The failure without a local copy keeps its separate
+start-failure and retry path. All 93 locked app and Live Activity translations
+matched the NFC lock. Runtime XCUITest idling and AX3 layout still need the
+build host.

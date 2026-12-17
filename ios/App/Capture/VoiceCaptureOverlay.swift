@@ -1020,7 +1020,7 @@ struct VoiceCaptureStatusPresentation: Equatable {
             case .failed where hasLocalCopy:
                 let primary: Action? = canOpenVoiceCapture ? .reviewAndSend : (canRetry ? .retry : nil)
                 return Self(tone: .danger, ring: .full, glyph: .alert, steps: pausedSteps,
-                            title: copy.failed, detail: copy.overlayFailedKept,
+                            title: copy.overlayNeedsAction, detail: copy.overlayFailedKept,
                             primary: primary, dismiss: .dismiss)
             case .failed:
                 return Self(tone: .danger, ring: .full, glyph: .alert, steps: nil,
