@@ -1743,6 +1743,13 @@ final class CompanyWorkspaceModel {
             canLeave: companyID.map { !leavePending.contains($0) } ?? false)
     }
 
+    /// An active owner or admin of `companyID` (owners are admins on the 1.1 wire):
+    /// the viewer whose Workspace settings read `/administration`.
+    func viewerIsActiveAdmin(companyID: String?) -> Bool {
+        guard let me = companyID.flatMap({ snapshotsByCompany[$0] })?.members.first(where: \.isSelf) else { return false }
+        return me.role == .admin && me.state == .active
+    }
+
     /// The open company's own role, for the overview header.
     func viewerRole(companyID: String) -> String? {
         guard let copy, let me = snapshotsByCompany[companyID]?.members.first(where: \.isSelf) else { return nil }

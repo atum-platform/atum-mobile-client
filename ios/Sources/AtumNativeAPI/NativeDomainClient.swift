@@ -2630,6 +2630,10 @@ public struct AgentsRead: Sendable {
               !isCompanyBotProfilePath(url.path) || (method == "GET" && body == nil) || (method == "POST" && body != nil),
               !isCompanyBotHandlePath(url.path) || (method == "POST" && body != nil),
               !isCompanyThemePath(url.path) || (method == "GET" && body == nil) || (method == "PUT" && body != nil),
+              companyWorkspaceAdminRoute(url.path).map({ route in
+                  route.method == method && route.wire == companyWire && extraHeaders.isEmpty
+                      && (method == "GET") == (body == nil)
+              }) ?? true,
               !isCompanyStorePath(url.path) || (method == "GET" && body == nil && companyWire == nil
                   && extraHeaders == [CompanyStoreContract.headerName: CompanyStoreContract.headerValue]),
               !isCompanyBoardPath(url.path) || (companyWire == nil
@@ -3086,6 +3090,43 @@ public struct AgentsRead: Sendable {
         throw NativeDomainClientFailure.invalidResponse
     }
 
+    /// Workspace settings: `GET /administration` and `POST /policy` under
+    /// `Atum-Company-Wire: 1.3`, `POST /set-avatar` under `1.8`. Fixed routes only,
+    /// the same bearer custody, one 401 refresh (a 401 is answered before anything
+    /// is applied, so its single replay carries the same `requestId`), redirect
+    /// refusal and `NativeDispatchGate`. Any other status is returned as is and
+    /// never retried.
+    func companyWorkspaceAdminHTTP(companyID: NativeID, route: CompanyWorkspaceAdminRoute, body: Data?,
+                                   isCurrent: @escaping NativeDispatchGate) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        guard let url = try? companyURL(companyID, suffix: route.rawValue),
+              companyWorkspaceAdminRoute(url.path) == route,
+              (route.method == "GET") == (body == nil),
+              body.map({ !$0.isEmpty && $0.count <= CompanyWorkspaceAdminContract.maximumRequestBodyBytes }) ?? true
+        else { throw NativeDomainClientFailure.invalidRequest }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        var token = try await authorize(isCurrent: isCurrent)
+        for attempt in 0..<2 {
+            try requireActiveTask()
+            let result = try await perform(url: url, token: token, method: route.method, body: body,
+                                           companyWire: route.wire,
+                                           maximumRequestBodyBytes: body == nil ? 0
+                                               : CompanyWorkspaceAdminContract.maximumRequestBodyBytes,
+                                           maximumResponseBodyBytes: route.maximumResponseBodyBytes,
+                                           allowNonJSONStatuses: [401, 403, 404, 409],
+                                           dispatchGate: isCurrent, isCurrent: isCurrent)
+            try requireActiveTask()
+            guard result.status == 401 else { return (result.status, result.headers, result.body) }
+            if attempt == 1 {
+                if isCurrent() { reportTerminalRejection(token) }
+                return (result.status, result.headers, result.body)
+            }
+            token = try await authorize(rejecting: MatrixBearerRejection(accessToken: token), isCurrent: isCurrent)
+        }
+        throw NativeDomainClientFailure.invalidResponse
+    }
+
     /// P-4b: `GET /companies/{id}/store/catalog` and `GET /companies/{id}/agents`
     /// with `X-Atum-Company-Store: 1` (read only on the phone), with the same bearer
     /// custody, single 401 refresh, redirect refusal and `NativeDispatchGate`.
@@ -3477,7 +3518,7 @@ public struct AgentsRead: Sendable {
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
                     "invite-links", "ai", "email-invitations", "people-roles", "bot-profile", "work",
-                    "theme", "agents", "board"].contains(parts[1])
+                    "theme", "agents", "board", "administration", "policy", "set-avatar"].contains(parts[1])
         }
         // Team Space › Board (`atum.company-board/1.1`): board/commands and board/cards/{id}.
         if parts[1] == "board" {
@@ -3557,6 +3598,16 @@ public struct AgentsRead: Sendable {
         let parts = path.dropFirst(prefix.count)
             .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "bot-profile"
+    }
+
+    /// Workspace settings: exactly `companies/{id}/administration`, `/policy` and `/set-avatar`.
+    private func companyWorkspaceAdminRoute(_ path: String) -> CompanyWorkspaceAdminRoute? {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, (try? NativeID(parts[0])) != nil else { return nil }
+        return CompanyWorkspaceAdminRoute(rawValue: parts[1])
     }
 
     private func isCompanyThemePath(_ path: String) -> Bool {

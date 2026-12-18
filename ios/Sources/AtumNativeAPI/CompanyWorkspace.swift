@@ -45,6 +45,8 @@ public enum CompanyWire: String, Sendable, Equatable {
     case v1_5 = "1.5"
     /// The joinable public-channel browse (with each channel's generation).
     case v1_6 = "1.6"
+    /// The company logo write (`set-avatar`, `CompanyWorkspaceAdmin.swift`).
+    case v1_8 = "1.8"
     /// Email invitations.
     case v1_9 = "1.9"
     /// Inviting an existing account picked from the people directory by Matrix user ID.

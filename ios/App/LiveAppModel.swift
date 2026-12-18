@@ -8218,6 +8218,7 @@ final class LiveAppModel {
         store.selectCompany(owner == nil ? nil : botCompanyID.flatMap { try? NativeID($0) })
         publishCompanyBotIdentity()
         syncCompanyWorkspaceTheme(owner: owner, client: client)
+        syncCompanyWorkspaceAdmin(owner: owner, client: client)
         syncCompanyMarketplace(owner: owner, client: client)
         syncCompanyBoard(owner: owner, client: client)
         if store.state == .idle, store.companyID != nil, client != nil {
@@ -8243,6 +8244,47 @@ final class LiveAppModel {
         guard theme.activeCompanyID != companyID else { return }
         theme.select(companyID: companyID)
         // Opening or switching to a company re-reads its theme; the cached one paints meanwhile.
+        theme.scheduleRefresh()
+    }
+
+    // MARK: Team Space Workspace settings (REQ-TEAMSPACE-WORKSPACE-LOGO-POLICY-01)
+
+    /// Owners' and admins' channel creation policy and saved company logos, per
+    /// company for this account. Bound with the workspace theme to (account,
+    /// domain client); sign-out (owner nil) or a new client wipes it.
+    @ObservationIgnored let companyWorkspaceAdmin = CompanyWorkspaceAdminStore()
+
+    private func syncCompanyWorkspaceAdmin(owner: String?, client: NativeDomainClient?) {
+        companyWorkspaceAdmin.bind(accountID: owner, api: client)
+    }
+
+    /// A prepared company logo (JPEG or PNG), uploaded to this account's Matrix
+    /// media. Only an `mxc://` answer the company wire accepts is returned, and
+    /// only while the same session and admin scope hold.
+    func uploadCompanyLogo(_ data: Data, mimeType: String) async -> String? {
+        guard let matrix = liveMatrix, ["image/jpeg", "image/png"].contains(mimeType), !data.isEmpty else { return nil }
+        let admin = companyWorkspaceAdmin
+        let generation = admin.generation
+        let session = matrix.sessionEpoch
+        do {
+            try matrix.runtime.requireCurrent()
+            let uri = try await matrix.runtime.client.uploadMedia(mimeType: mimeType, data: data,
+                                                                  progressWatcher: nil)
+            guard !Task.isCancelled, liveMatrix === matrix, matrix.sessionEpoch == session,
+                  admin.isCurrent(generation: generation),
+                  CompanyWorkspaceAdminContract.isValidAvatarURI(uri) else { return nil }
+            return uri
+        } catch {
+            return nil
+        }
+    }
+
+    /// A saved logo moves the company's avatar revision: re-read the open
+    /// company's workspace accent so Match company logo writes against it.
+    func companyLogoUpdated(companyID: String) {
+        let theme = companyWorkspaceTheme
+        guard theme.activeCompanyID?.rawValue == companyID else { return }
+        // The new logo is a new URI, so its swatches are a new cache entry.
         theme.scheduleRefresh()
     }
 
