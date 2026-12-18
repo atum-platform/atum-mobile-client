@@ -1,17 +1,30 @@
 import Foundation
 
-// Slice T (`T-M`, render only): the company's logo-derived Team Space theme
+// Slice T: the company's logo-derived Team Space theme
 // (Platform `0658_company_workspace_theme_v1.sql`).
 //
-//   GET /api/matrix/v1/companies/{companyId}/theme
+//   GET /api/matrix/v1/companies/{companyId}/theme   (T-M, every member)
+//   PUT /api/matrix/v1/companies/{companyId}/theme   (T-M2, owners and admins)
 //
 // The server derives and persists every colour; the phone only parses six
 // fixed `#RRGGBB` keys per appearance into validated RGB components. Every
 // object is closed; anything unexpected fails the whole read, which renders
-// as the neutral Atum Kit palette.
+// as the neutral Atum Kit palette. A write sends at most four bounded OKLCH
+// seeds taken from the logo and the selected one; the Shell derives the tokens.
 
 public enum CompanyWorkspaceThemeContract {
     public static let maximumResponseBodyBytes = 8_192
+    /// Four swatches, the revisions and a 128-character request id fit well under this.
+    public static let maximumRequestBodyBytes = 4_096
+    public static let maximumSwatches = 4
+    /// `^[A-Za-z0-9_-]{1,128}$` (Platform `themeInput.requestId`).
+    public static func isValidRequestID(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        return (1...128).contains(bytes.count) && bytes.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+                || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-")
+        }
+    }
 }
 
 /// One server-generated `#RRGGBB` colour, already parsed.
@@ -116,12 +129,188 @@ public struct CompanyWorkspaceThemeView: Equatable, Sendable, Decodable {
     }
 }
 
+// MARK: - Write (T-M2)
+
+/// One OKLCH seed from the logo (Platform `swatch`: closed, finite, bounded).
+public struct CompanyWorkspaceThemeSwatch: Equatable, Sendable, Codable {
+    public let l: Double
+    public let c: Double
+    public let h: Double
+
+    public static let lightness: ClosedRange<Double> = 0...1
+    public static let chroma: ClosedRange<Double> = 0...0.4
+    public static let hue: ClosedRange<Double> = 0...360
+
+    /// Nil unless every component is finite and in range.
+    public init?(l: Double, c: Double, h: Double) {
+        guard Self.isValid(l: l, c: c, h: h) else { return nil }
+        (self.l, self.c, self.h) = (l, c, h)
+    }
+
+    /// Raw colour math (`rgbToOklch`), which may sit a hair outside the wire bounds.
+    init(unchecked l: Double, c: Double, h: Double) {
+        (self.l, self.c, self.h) = (l, c, h)
+    }
+
+    public static func isValid(l: Double, c: Double, h: Double) -> Bool {
+        l.isFinite && c.isFinite && h.isFinite
+            && lightness.contains(l) && chroma.contains(c) && hue.contains(h)
+    }
+
+    public var isValid: Bool { Self.isValid(l: l, c: c, h: h) }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.openFields()
+        try fields.closed(["l", "c", "h"])
+        guard let swatch = Self(l: try fields.value("l"), c: try fields.value("c"), h: try fields.value("h"))
+        else { throw ContractViolation.invalidValue }
+        self = swatch
+    }
+
+    private enum CodingKeys: String, CodingKey { case l, c, h }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(l, forKey: .l)
+        try container.encode(c, forKey: .c)
+        try container.encode(h, forKey: .h)
+    }
+}
+
+/// What an owner or admin asks for: the logo's swatches with one selected, or neutral.
+public enum CompanyWorkspaceThemeWriteAction: Equatable, Sendable {
+    /// Zero to four swatches; `selection` is `0...3` and, with any swatch, names one of them.
+    /// An empty list (a logo with no distinct colour) still saves: the server keeps neutral.
+    case set(swatches: [CompanyWorkspaceThemeSwatch], selection: Int)
+    case reset
+
+    /// Platform `themeInput` (`.max(4)`, `0...3`, and the `refine` on the selection).
+    public var isValid: Bool {
+        switch self {
+        case .reset:
+            return true
+        case let .set(swatches, selection):
+            return swatches.count <= CompanyWorkspaceThemeContract.maximumSwatches
+                && (0...3).contains(selection)
+                && (swatches.isEmpty || selection < swatches.count)
+                && swatches.allSatisfy(\.isValid)
+        }
+    }
+}
+
+/// `PUT /companies/{companyId}/theme` body: exactly the Platform `themeInput` keys.
+public struct CompanyWorkspaceThemeWriteRequest: Equatable, Sendable, Encodable {
+    public let requestId: String
+    public let expectedAvatarRevision: Int64
+    public let expectedThemeRevision: Int64
+    public let action: CompanyWorkspaceThemeWriteAction
+
+    public init(requestId: String, expectedAvatarRevision: Int64, expectedThemeRevision: Int64,
+                action: CompanyWorkspaceThemeWriteAction) throws {
+        let revisions = 0...NativeAPI.maximumInteger
+        guard CompanyWorkspaceThemeContract.isValidRequestID(requestId),
+              revisions.contains(expectedAvatarRevision), revisions.contains(expectedThemeRevision),
+              // The answer must carry `expectedThemeRevision + 1`.
+              expectedThemeRevision < NativeAPI.maximumInteger,
+              action.isValid
+        else { throw ContractViolation.invalidValue }
+        self.requestId = requestId
+        self.expectedAvatarRevision = expectedAvatarRevision
+        self.expectedThemeRevision = expectedThemeRevision
+        self.action = action
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, expectedAvatarRevision, expectedThemeRevision, action, swatches, selection
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(requestId, forKey: .requestId)
+        try container.encode(expectedAvatarRevision, forKey: .expectedAvatarRevision)
+        try container.encode(expectedThemeRevision, forKey: .expectedThemeRevision)
+        switch action {
+        case .reset:
+            try container.encode("reset", forKey: .action)
+        case let .set(swatches, selection):
+            try container.encode("set", forKey: .action)
+            try container.encode(swatches, forKey: .swatches)
+            try container.encode(selection, forKey: .selection)
+        }
+    }
+
+    /// The JSON body, bounded by `maximumRequestBodyBytes`.
+    public func encoded() throws -> Data {
+        let data = try JSONEncoder().encode(self)
+        guard data.count <= CompanyWorkspaceThemeContract.maximumRequestBodyBytes else {
+            throw ContractViolation.invalidValue
+        }
+        return data
+    }
+}
+
+/// `409`: the logo or theme moved since the read (Platform `themeConflict`, closed).
+public struct CompanyWorkspaceThemeConflict: Equatable, Sendable, Decodable {
+    public let avatarRevision: Int64
+    public let themeRevision: Int64
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.openFields()
+        try fields.closed(["error", "avatarRevision", "themeRevision"])
+        guard try fields.value("error", as: String.self) == "matrix_409" else { throw ContractViolation.invalidValue }
+        avatarRevision = try fields.integer("avatarRevision")
+        themeRevision = try fields.integer("themeRevision")
+    }
+
+    public static func decode(_ data: Data) throws -> Self {
+        try NativeAPI.decode(Self.self, from: data)
+    }
+}
+
+public enum CompanyWorkspaceThemeWriteResult: Equatable, Sendable {
+    case saved(CompanyWorkspaceThemeView)
+    case conflict(CompanyWorkspaceThemeConflict)
+    /// Not an owner or admin, or theme writes are off on this server.
+    case forbidden
+}
+
 @MainActor public protocol CompanyWorkspaceThemeAPI: AnyObject {
     func companyWorkspaceTheme(companyID: NativeID,
                                isCurrent: @escaping NativeDispatchGate) async throws -> CompanyWorkspaceThemeView
+    /// `200` is the saved theme (same avatar revision, theme revision + 1), `409` a
+    /// conflict and `403` a refusal; every other answer throws `.invalidResponse`.
+    func updateCompanyWorkspaceTheme(companyID: NativeID, request: CompanyWorkspaceThemeWriteRequest,
+                                     isCurrent: @escaping NativeDispatchGate) async throws
+        -> CompanyWorkspaceThemeWriteResult
 }
 
 extension NativeDomainClient: CompanyWorkspaceThemeAPI {
+    public func updateCompanyWorkspaceTheme(companyID: NativeID, request: CompanyWorkspaceThemeWriteRequest,
+                                            isCurrent: @escaping NativeDispatchGate) async throws
+        -> CompanyWorkspaceThemeWriteResult {
+        let body: Data
+        do { body = try request.encoded() } catch { throw NativeDomainClientFailure.invalidRequest }
+        let result = try await companyWorkspaceThemeWriteHTTP(companyID: companyID, body: body, isCurrent: isCurrent)
+        switch result.status {
+        case 200:
+            guard let view = try? CompanyWorkspaceThemeView.decode(result.body), view.companyId == companyID,
+                  view.theme.avatarRevision == request.expectedAvatarRevision,
+                  view.theme.themeRevision == request.expectedThemeRevision + 1
+            else { throw NativeDomainClientFailure.invalidResponse }
+            return .saved(view)
+        case 409:
+            guard let conflict = try? CompanyWorkspaceThemeConflict.decode(result.body) else {
+                throw NativeDomainClientFailure.invalidResponse
+            }
+            return .conflict(conflict)
+        case 403:
+            return .forbidden
+        default:
+            // 400, 401 after the one refresh, 404 (an older server) and 5xx.
+            throw NativeDomainClientFailure.invalidResponse
+        }
+    }
+
     public func companyWorkspaceTheme(companyID: NativeID,
                                       isCurrent: @escaping NativeDispatchGate) async throws
         -> CompanyWorkspaceThemeView {

@@ -143,6 +143,9 @@ final class TeamSpaceInviteTests: XCTestCase {
         let abilities = model.inviteAbilities(companyID: company)
         XCTAssertEqual(abilities, CompanyInviteAbilities(invite: true, method: .legacy))
         XCTAssertTrue(model.menuAllowed(companyID: company, inviteAvailable: abilities.invite).invite)
+        // Slice T `T-M2`: an active admin gets Company settings only once the theme answered.
+        XCTAssertFalse(model.menuAllowed(companyID: company).settings)
+        XCTAssertTrue(model.menuAllowed(companyID: company, workspaceThemeAvailable: true).settings)
         XCTAssertEqual(model.inviteStanding(companyID: company, handle: "minh"), .member)
         XCTAssertEqual(model.inviteStanding(companyID: company, handle: "lan"), .none)
 

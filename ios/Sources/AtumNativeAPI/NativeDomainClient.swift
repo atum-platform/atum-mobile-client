@@ -2629,7 +2629,7 @@ public struct AgentsRead: Sendable {
               !isCompanyMemberDescriptionPath(url.path) || (method == "PATCH" && body != nil),
               !isCompanyBotProfilePath(url.path) || (method == "GET" && body == nil) || (method == "POST" && body != nil),
               !isCompanyBotHandlePath(url.path) || (method == "POST" && body != nil),
-              !isCompanyThemePath(url.path) || (method == "GET" && body == nil),
+              !isCompanyThemePath(url.path) || (method == "GET" && body == nil) || (method == "PUT" && body != nil),
               !isCompanyStorePath(url.path) || (method == "GET" && body == nil && companyWire == nil
                   && extraHeaders == [CompanyStoreContract.headerName: CompanyStoreContract.headerValue]),
               !isCompanyBoardPath(url.path) || (companyWire == nil
@@ -3033,10 +3033,34 @@ public struct AgentsRead: Sendable {
         return (result.status, result.headers, result.body)
     }
 
-    /// Slice T: `GET /companies/{id}/theme` (read only on the phone), with the same
-    /// bearer custody, single 401 refresh, redirect refusal and `NativeDispatchGate`.
+    /// Slice T: `GET /companies/{id}/theme`, with the same bearer custody, single
+    /// 401 refresh, redirect refusal and `NativeDispatchGate`.
     func companyWorkspaceThemeHTTP(companyID: NativeID,
                                    isCurrent: @escaping NativeDispatchGate) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        try await companyWorkspaceThemeExchange(companyID: companyID, method: "GET", body: nil,
+                                                maximumRequestBodyBytes: 0,
+                                                allowNonJSONStatuses: [401, 403, 404], isCurrent: isCurrent)
+    }
+
+    /// Slice T (`T-M2`): `PUT /companies/{id}/theme` (owners and admins), the same
+    /// fixed route and custody. A 401 is answered before the write is applied, so
+    /// its one replay with a refreshed bearer carries the same `requestId`.
+    func companyWorkspaceThemeWriteHTTP(companyID: NativeID, body: Data,
+                                        isCurrent: @escaping NativeDispatchGate) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        guard !body.isEmpty, body.count <= CompanyWorkspaceThemeContract.maximumRequestBodyBytes else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        return try await companyWorkspaceThemeExchange(companyID: companyID, method: "PUT", body: body,
+                                                       maximumRequestBodyBytes: CompanyWorkspaceThemeContract.maximumRequestBodyBytes,
+                                                       allowNonJSONStatuses: [401, 403, 404, 409],
+                                                       isCurrent: isCurrent)
+    }
+
+    private func companyWorkspaceThemeExchange(companyID: NativeID, method: String, body: Data?,
+                                               maximumRequestBodyBytes: Int, allowNonJSONStatuses: Set<Int>,
+                                               isCurrent: @escaping NativeDispatchGate) async throws
         -> (status: Int, headers: [String: String], body: Data) {
         guard let url = try? companyURL(companyID, suffix: "theme"), isCompanyThemePath(url.path) else {
             throw NativeDomainClientFailure.invalidRequest
@@ -3046,10 +3070,10 @@ public struct AgentsRead: Sendable {
         var token = try await authorize(isCurrent: isCurrent)
         for attempt in 0..<2 {
             try requireActiveTask()
-            let result = try await perform(url: url, token: token, method: "GET", body: nil,
-                                           maximumRequestBodyBytes: 0,
+            let result = try await perform(url: url, token: token, method: method, body: body,
+                                           maximumRequestBodyBytes: maximumRequestBodyBytes,
                                            maximumResponseBodyBytes: CompanyWorkspaceThemeContract.maximumResponseBodyBytes,
-                                           allowNonJSONStatuses: [401, 403, 404],
+                                           allowNonJSONStatuses: allowNonJSONStatuses,
                                            dispatchGate: isCurrent, isCurrent: isCurrent)
             try requireActiveTask()
             guard result.status == 401 else { return (result.status, result.headers, result.body) }

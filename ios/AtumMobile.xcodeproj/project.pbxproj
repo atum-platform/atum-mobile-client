@@ -345,6 +345,7 @@
 		94B141630A5C19F5646A0136 /* CompanyWorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 647EAA4C4F8860728B7FE09B /* CompanyWorkspaceViews.swift */; };
 		6745B24BBFF3BA741392392C /* CompanyMarketplaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF51C4CC45A18EE5174CBE6D /* CompanyMarketplaceViews.swift */; };
 		0F0D67403DE990FA0779BA69 /* CompanyBoardViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CD68F08CE36A84010FCE5C7 /* CompanyBoardViews.swift */; };
+		E08084182D04E269FD5E4FD7 /* CompanyWorkspaceThemeSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C47BF693F4C4CF784BC3F18C /* CompanyWorkspaceThemeSettingsSection.swift */; };
 		96061BECE327EB05D0FE8395 /* CaptureEventContentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D29D46A8A8136A0BEE02A86 /* CaptureEventContentTests.swift */; };
 		9625EE68D6AF6865416044CC /* AtumUITestCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = F215437C0382312CF51317D2 /* AtumUITestCase.swift */; };
 		9697A0A52139F20C0B7AEA2A /* AccountScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10F74306DAF0BF9208C8BB82 /* AccountScreen.swift */; };
@@ -876,6 +877,7 @@
 		647EAA4C4F8860728B7FE09B /* CompanyWorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyWorkspaceViews.swift; sourceTree = "<group>"; };
 		FF51C4CC45A18EE5174CBE6D /* CompanyMarketplaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyMarketplaceViews.swift; sourceTree = "<group>"; };
 		9CD68F08CE36A84010FCE5C7 /* CompanyBoardViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyBoardViews.swift; sourceTree = "<group>"; };
+		C47BF693F4C4CF784BC3F18C /* CompanyWorkspaceThemeSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyWorkspaceThemeSettingsSection.swift; sourceTree = "<group>"; };
 		65B4569F7A6C6A41DDDC7877 /* CaptureController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureController.swift; sourceTree = "<group>"; };
 		65E57A0A4A6E16379B0A7464 /* AccountSettingsState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSettingsState.swift; sourceTree = "<group>"; };
 		6664FA1C62002DEFEF660342 /* CaptureControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureControllerTests.swift; sourceTree = "<group>"; };
@@ -2112,6 +2114,7 @@
 				F802940C864EB823935C92C5 /* CompanyLogo.swift */,
 				9CD68F08CE36A84010FCE5C7 /* CompanyBoardViews.swift */,
 				FF51C4CC45A18EE5174CBE6D /* CompanyMarketplaceViews.swift */,
+				C47BF693F4C4CF784BC3F18C /* CompanyWorkspaceThemeSettingsSection.swift */,
 				3640977203BD6D397F271A30 /* CompanyPeopleRolesViews.swift */,
 				4A6B132BDB7A703D5A77BC02 /* CompanyBotProfileViews.swift */,
 				48ABD9DB2357AD77F3A873B7 /* CompanySpaceMatrix.swift */,
@@ -3091,6 +3094,7 @@
 				FF01DEF113A4327D55782296 /* CompanyLogo.swift in Sources */,
 				0F0D67403DE990FA0779BA69 /* CompanyBoardViews.swift in Sources */,
 				6745B24BBFF3BA741392392C /* CompanyMarketplaceViews.swift in Sources */,
+				E08084182D04E269FD5E4FD7 /* CompanyWorkspaceThemeSettingsSection.swift in Sources */,
 				3173181F71C54D1F167004D6 /* CompanyPeopleRolesViews.swift in Sources */,
 				7B65E115F856302004F6B74F /* CompanyBotProfileViews.swift in Sources */,
 				EEB7C9632C3F68FFAC743371 /* CompanySpaceMatrix.swift in Sources */,

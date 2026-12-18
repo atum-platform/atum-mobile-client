@@ -192,7 +192,8 @@ final class AccountSettingsStateTests: XCTestCase {
     }
 
     /// Settings › Team Space: the open company with the tabs the phone's
-    /// company sheet draws for this member; never Workspace or Billing yet.
+    /// company sheet draws for this member; Workspace only with Company settings
+    /// (an owner or admin once the theme answered), never Billing yet.
     func testTeamSpaceSummaryOffersOnlyTheTabsThePhoneDraws() {
         XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: nil, menu: CompanyMenuAllowed()), .empty)
         XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: "", menu: CompanyMenuAllowed(overview: true)),
@@ -201,10 +202,23 @@ final class AccountSettingsStateTests: XCTestCase {
                                                     menu: CompanyMenuAllowed(overview: true, members: true)),
                        AccountTeamSpaceSummary(companyName: "Anka", tabs: [.people, .ai]))
         XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: "Anka", menu: CompanyMenuAllowed(settings: true)),
-                       AccountTeamSpaceSummary(companyName: "Anka", tabs: [.ai]))
+                       AccountTeamSpaceSummary(companyName: "Anka", tabs: [.workspace, .ai]))
         XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: "Anka", menu: CompanyMenuAllowed(members: true)),
                        AccountTeamSpaceSummary(companyName: "Anka", tabs: []),
                        "no overview or settings: the company row and Open Team Space only")
+    }
+
+    /// Slice T `T-M2`: an owner or admin whose company theme answered gets the
+    /// Workspace tab between People and AI; a member (or an unanswered theme)
+    /// keeps exactly People and AI.
+    func testTeamSpaceSummaryOffersWorkspaceOnlyWithCompanySettings() {
+        XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: "Anka",
+                                                    menu: CompanyMenuAllowed(overview: true, settings: true,
+                                                                             members: true)),
+                       AccountTeamSpaceSummary(companyName: "Anka", tabs: [.people, .workspace, .ai]))
+        XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: "Anka",
+                                                    menu: CompanyMenuAllowed(overview: true, members: true)),
+                       AccountTeamSpaceSummary(companyName: "Anka", tabs: [.people, .ai]))
     }
 
     /// REL-B1: without beta features Settings lists no Team Space section and

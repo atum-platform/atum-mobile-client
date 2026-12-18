@@ -369,8 +369,9 @@ struct AccountMutedChat: Identifiable, Equatable {
 struct AccountTeamSpaceSummary: Equatable {
     var companyName: String?
     /// The company sheet's tabs this member may open on the phone
-    /// (`CompanySettingsSections.available`). Workspace and Billing are not
-    /// drawn on the phone yet, so they are never offered (no dead links).
+    /// (`CompanySettingsSections.available`). Workspace only with Company settings
+    /// (the workspace accent); Billing is not drawn on the phone yet, so it is
+    /// never offered (no dead links).
     var tabs: [CompanySettingsSection]
     /// REL-B1: without the account's beta features Team Space is hidden, so
     /// Settings has no Team Space section at all (`visibleSections`).
@@ -655,14 +656,15 @@ enum AccountSettingsText: String, CaseIterable, Sendable {
 
 extension AccountTeamSpaceSummary {
     /// The open company's name and the company-sheet tabs the phone draws for
-    /// this member: People once the member snapshot is read, and AI. Only a
-    /// member who may open the overview or company settings is offered them.
+    /// this member: People once the member snapshot is read, Workspace with
+    /// Company settings (an owner or admin, once the theme is read), and AI.
+    /// Only a member who may open the overview or company settings is offered them.
     static func make(companyName: String?, menu: CompanyMenuAllowed) -> AccountTeamSpaceSummary {
         guard let companyName, !companyName.isEmpty else { return .empty }
         let opens = menu.overview || menu.settings
         return AccountTeamSpaceSummary(
             companyName: companyName,
-            tabs: opens ? CompanySettingsSections.available(people: menu.members, workspace: false,
+            tabs: opens ? CompanySettingsSections.available(people: menu.members, workspace: menu.settings,
                                                             billing: false) : []
         )
     }

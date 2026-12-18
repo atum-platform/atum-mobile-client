@@ -1723,9 +1723,12 @@ final class CompanyWorkspaceModel {
     }
 
     /// The company menu's entries for the open company (desktop `menuAllowed`).
-    /// The phone has no invite sheet (TS-11), wallet (TS-15) or team-admin read
-    /// yet, so those entries are not drawn rather than drawn dead.
-    func menuAllowed(companyID: String?, inviteAvailable: Bool = false) -> CompanyMenuAllowed {
+    /// An entry the phone cannot open yet is not drawn rather than drawn dead.
+    /// Company settings opens the workspace accent (Slice T `T-M2`), so it is
+    /// there only once `/theme` answered for the open company, and only for an
+    /// active owner or admin.
+    func menuAllowed(companyID: String?, inviteAvailable: Bool = false,
+                     workspaceThemeAvailable: Bool = false) -> CompanyMenuAllowed {
         let snapshot = companyID.flatMap { snapshotsByCompany[$0] }
         let me = snapshot?.members.first(where: \.isSelf)
         return CompanyMenuAllowed.resolve(
@@ -1733,7 +1736,8 @@ final class CompanyWorkspaceModel {
             snapshotLoaded: snapshot != nil,
             viewerIsAdmin: me?.role == .admin,
             inviteAvailable: inviteAvailable,
-            teamAdminAvailable: false,
+            // `resolve` also requires the admin role; an invited or removed admin row never edits.
+            teamAdminAvailable: workspaceThemeAvailable && me?.state == .active,
             walletAvailable: false,
             canCreate: canCreate,
             canLeave: companyID.map { !leavePending.contains($0) } ?? false)
