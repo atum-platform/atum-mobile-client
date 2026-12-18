@@ -2629,6 +2629,7 @@ public struct AgentsRead: Sendable {
               !isCompanyMemberDescriptionPath(url.path) || (method == "PATCH" && body != nil),
               !isCompanyBotProfilePath(url.path) || (method == "GET" && body == nil) || (method == "POST" && body != nil),
               !isCompanyBotHandlePath(url.path) || (method == "POST" && body != nil),
+              !isCompanyThemePath(url.path) || (method == "GET" && body == nil),
               !isCompanyBotHandleCheckPath(url.path) || (method == "GET" && body == nil),
               !isCompanyWorkPath(url.path)
                   || (url.path.hasSuffix("/work") ? (method == "GET" && body == nil) : (method == "POST" && body != nil)),
@@ -3016,6 +3017,35 @@ public struct AgentsRead: Sendable {
         return (result.status, result.headers, result.body)
     }
 
+    /// Slice T: `GET /companies/{id}/theme` (read only on the phone), with the same
+    /// bearer custody, single 401 refresh, redirect refusal and `NativeDispatchGate`.
+    func companyWorkspaceThemeHTTP(companyID: NativeID,
+                                   isCurrent: @escaping NativeDispatchGate) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        guard let url = try? companyURL(companyID, suffix: "theme"), isCompanyThemePath(url.path) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        var token = try await authorize(isCurrent: isCurrent)
+        for attempt in 0..<2 {
+            try requireActiveTask()
+            let result = try await perform(url: url, token: token, method: "GET", body: nil,
+                                           maximumRequestBodyBytes: 0,
+                                           maximumResponseBodyBytes: CompanyWorkspaceThemeContract.maximumResponseBodyBytes,
+                                           allowNonJSONStatuses: [401, 403, 404],
+                                           dispatchGate: isCurrent, isCurrent: isCurrent)
+            try requireActiveTask()
+            guard result.status == 401 else { return (result.status, result.headers, result.body) }
+            if attempt == 1 {
+                if isCurrent() { reportTerminalRejection(token) }
+                return (result.status, result.headers, result.body)
+            }
+            token = try await authorize(rejecting: MatrixBearerRejection(accessToken: token), isCurrent: isCurrent)
+        }
+        throw NativeDomainClientFailure.invalidResponse
+    }
+
     /// Fixed-origin, no-redirect, single-flight-401-refresh transport for
     /// Team Space › Work (`atum.company-work/1`) Platform routes:
     /// `GET /company-capabilities` (`Atum-Company-Work: 1` ONLY) and
@@ -3306,7 +3336,8 @@ public struct AgentsRead: Sendable {
         if parts.count == 1 { return true }
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
-                    "invite-links", "ai", "email-invitations", "people-roles", "bot-profile", "work"].contains(parts[1])
+                    "invite-links", "ai", "email-invitations", "people-roles", "bot-profile", "work",
+                    "theme"].contains(parts[1])
         }
         // Team Space Named Bot (`atum.company-bot-profile/1`):
         // bot-profile/handle and bot-profile/handle/check
@@ -3378,6 +3409,14 @@ public struct AgentsRead: Sendable {
         let parts = path.dropFirst(prefix.count)
             .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "bot-profile"
+    }
+
+    private func isCompanyThemePath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "theme"
     }
 
     private func isCompanyBotHandlePath(_ path: String) -> Bool {

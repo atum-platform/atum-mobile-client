@@ -8072,11 +8072,24 @@ final class LiveAppModel {
             isDefaultChannel: claim.isDefault)
     }
 
-    func refreshCompanyWorkspace() async {
-        configureCompanyWorkspaceIfNeeded()
+    /// Both a full product refresh and Team Space pull-to-refresh can change
+    /// the company logo without changing the selected company.
+    private func refreshCompanyDirectory() async {
+        let theme = companyWorkspaceTheme
+        let generation = theme.generation
+        let companyID = theme.activeCompanyID
         await companyWorkspace.refresh()
         // A refresh can change or remove the open company (left, removed).
         syncCompanyPeopleRoles()
+        // A new binding already scheduled its own read.
+        if generation == theme.generation, companyID == theme.activeCompanyID {
+            theme.scheduleRefresh()
+        }
+    }
+
+    func refreshCompanyWorkspace() async {
+        configureCompanyWorkspaceIfNeeded()
+        await refreshCompanyDirectory()
         // REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: any bound company re-reads its
         // bot (a failed first read too), so a server rename reaches Team Space
         // without a visit to Settings › AI.
@@ -8190,6 +8203,7 @@ final class LiveAppModel {
         }
         store.selectCompany(owner == nil ? nil : botCompanyID.flatMap { try? NativeID($0) })
         publishCompanyBotIdentity()
+        syncCompanyWorkspaceTheme(owner: owner, client: client)
         if store.state == .idle, store.companyID != nil, client != nil {
             let generation = store.currentGeneration
             Task { @MainActor [weak store] in
@@ -8197,6 +8211,23 @@ final class LiveAppModel {
                 await store.refresh()
             }
         }
+    }
+
+    // MARK: Team Space workspace theme (Slice T, `T-M`, render only)
+
+    /// The open company's logo-derived theme, cached per company for this account.
+    /// Bound with the bot profile to (account, domain client, open Team Space
+    /// company); Personal space selects nil, so it always paints neutral.
+    @ObservationIgnored let companyWorkspaceTheme = CompanyWorkspaceThemeStore()
+
+    private func syncCompanyWorkspaceTheme(owner: String?, client: NativeDomainClient?) {
+        let theme = companyWorkspaceTheme
+        theme.bind(accountID: owner, api: client)
+        let companyID = owner == nil ? nil : botCompanyID.flatMap { try? NativeID($0) }
+        guard theme.activeCompanyID != companyID else { return }
+        theme.select(companyID: companyID)
+        // Opening or switching to a company re-reads its theme; the cached one paints meanwhile.
+        theme.scheduleRefresh()
     }
 
     func bindCompanyBot(_ store: LiveConversationStore, roomID: String) {
@@ -8629,7 +8660,7 @@ final class LiveAppModel {
         async let domainRefresh: Void = refreshDomainReads()
         async let recoveryRefresh: Void = refreshRecoveryState()
         async let firstRunRefresh: Void = refreshFirstRunMarker()
-        async let companyRefresh: Void = companyWorkspace.refresh()
+        async let companyRefresh: Void = refreshCompanyDirectory()
         _ = await (matrixRefresh, domainRefresh, recoveryRefresh, firstRunRefresh, companyRefresh)
         pruneRevealedHiddenRooms()
         requestHandles(for: liveMatrix?.rooms.filter { $0.isDirect }.flatMap(\.memberUserIDs) ?? [])

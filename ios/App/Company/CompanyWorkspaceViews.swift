@@ -210,6 +210,8 @@ struct TeamSpaceScreen: View {
     @State private var savedPointers: [CompanySavedMessagePointer] = []
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
+    /// Slice T: the open company's theme; nil paints the neutral ground.
+    @Environment(\.companyWorkspaceTheme) private var workspaceTheme
     /// RD-5: in a company space the header leads with the company's tile,
     /// which opens the space switcher (Personal is one tap away).
     @Environment(\.spaceSwitch) private var spaceSwitch
@@ -351,7 +353,10 @@ struct TeamSpaceScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
+        // Slice T: a themed company washes its root as desktop washes its sidebar
+        // (ink and muted ink keep 4.5:1 on `sidebarWash`, server-checked).
+        .background((workspaceTheme?.palette(scheme).sidebarWash.color
+                     ?? atum.color(.ground, scheme: scheme)).ignoresSafeArea())
         // Team Space faces are the app squircle (owner, 2026-12-01; Slack's look).
         .environment(\.atumAvatarSurface, .teamSpace)
         // The page's identifier names the page only. Applied outside the
