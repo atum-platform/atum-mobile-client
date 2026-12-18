@@ -8078,12 +8078,19 @@ final class LiveAppModel {
         let theme = companyWorkspaceTheme
         let generation = theme.generation
         let companyID = theme.activeCompanyID
+        let marketplace = companyMarketplace
+        let marketplaceGeneration = marketplace.generation
+        let marketplaceCompanyID = marketplace.activeCompanyID
         await companyWorkspace.refresh()
         // A refresh can change or remove the open company (left, removed).
         syncCompanyPeopleRoles()
         // A new binding already scheduled its own read.
         if generation == theme.generation, companyID == theme.activeCompanyID {
             theme.scheduleRefresh()
+        }
+        // P-4b: the company Store can change (a hire, a visit ending) without a company switch.
+        if marketplaceGeneration == marketplace.generation, marketplaceCompanyID == marketplace.activeCompanyID {
+            marketplace.scheduleRefresh()
         }
     }
 
@@ -8204,6 +8211,7 @@ final class LiveAppModel {
         store.selectCompany(owner == nil ? nil : botCompanyID.flatMap { try? NativeID($0) })
         publishCompanyBotIdentity()
         syncCompanyWorkspaceTheme(owner: owner, client: client)
+        syncCompanyMarketplace(owner: owner, client: client)
         if store.state == .idle, store.companyID != nil, client != nil {
             let generation = store.currentGeneration
             Task { @MainActor [weak store] in
@@ -8228,6 +8236,23 @@ final class LiveAppModel {
         theme.select(companyID: companyID)
         // Opening or switching to a company re-reads its theme; the cached one paints meanwhile.
         theme.scheduleRefresh()
+    }
+
+    // MARK: Team Space Marketplace (P-4b, `atum.company-store/1`, browse only)
+
+    /// The open company's Marketplace, cached per company for this account. Bound
+    /// with the workspace theme to (account, domain client, open Team Space
+    /// company); Personal space selects nil, and sign-out (owner nil) wipes it.
+    @ObservationIgnored let companyMarketplace = CompanyMarketplaceStore()
+
+    private func syncCompanyMarketplace(owner: String?, client: NativeDomainClient?) {
+        let marketplace = companyMarketplace
+        marketplace.bind(accountID: owner, api: client)
+        let companyID = owner == nil ? nil : botCompanyID.flatMap { try? NativeID($0) }
+        guard marketplace.activeCompanyID != companyID else { return }
+        marketplace.select(companyID: companyID)
+        // Opening or switching to a company re-reads its Marketplace; the cached one shows meanwhile.
+        marketplace.scheduleRefresh()
     }
 
     func bindCompanyBot(_ store: LiveConversationStore, roomID: String) {

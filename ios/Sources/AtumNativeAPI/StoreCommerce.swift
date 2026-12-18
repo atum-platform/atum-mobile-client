@@ -5,11 +5,13 @@ import Foundation
 public enum StoreWire {
     public static let capabilitiesHeader = "Atum-Store-Capabilities"
     public static let capabilities = "store.ownership.1"
+    /// Credential and authority keys refused at every nesting level of a Store answer.
+    static let forbiddenFields: Set<String> = [
+        "accessToken", "refreshToken", "token", "credential", "password", "leaseToken", "recoveryKey",
+        "apiKey", "privateKey", "protectedBody", "serviceKey", "receipt", "requires"
+    ]
     public static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        try NativeAPI.decode(type, from: data, forbidden: [
-            "accessToken", "refreshToken", "token", "credential", "password", "leaseToken", "recoveryKey",
-            "apiKey", "privateKey", "protectedBody", "serviceKey", "receipt", "requires"
-        ])
+        try NativeAPI.decode(type, from: data, forbidden: forbiddenFields)
     }
 }
 
@@ -21,6 +23,11 @@ extension KeyedDecodingContainer where Key == Field {
     func storeTimestamp(_ key: String) throws -> NativeTimestamp {
         let timestamp: NativeTimestamp = try value(key)
         try validateStoreTimestamp(timestamp)
+        return timestamp
+    }
+    func nullableStoreTimestamp(_ key: String) throws -> NativeTimestamp? {
+        let timestamp: NativeTimestamp? = try nullable(key)
+        if let timestamp { try validateStoreTimestamp(timestamp) }
         return timestamp
     }
     func nullableStoreID(_ key: String) throws -> NativeID? {

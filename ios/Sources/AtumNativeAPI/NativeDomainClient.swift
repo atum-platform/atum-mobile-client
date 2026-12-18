@@ -2630,6 +2630,7 @@ public struct AgentsRead: Sendable {
               !isCompanyBotProfilePath(url.path) || (method == "GET" && body == nil) || (method == "POST" && body != nil),
               !isCompanyBotHandlePath(url.path) || (method == "POST" && body != nil),
               !isCompanyThemePath(url.path) || (method == "GET" && body == nil),
+              !isCompanyStorePath(url.path) || (method == "GET" && body == nil),
               !isCompanyBotHandleCheckPath(url.path) || (method == "GET" && body == nil),
               !isCompanyWorkPath(url.path)
                   || (url.path.hasSuffix("/work") ? (method == "GET" && body == nil) : (method == "POST" && body != nil)),
@@ -2703,6 +2704,11 @@ public struct AgentsRead: Sendable {
                       return value == CompanyChannelCommand.profile && method == "POST" && companyWire == .v1_4
                           && isCompanyPath(url.path)
                           && (url.path.hasSuffix("/channels") || url.path.hasSuffix("/members"))
+                  }
+                  // P-4b: the company Store profile, on its two read-only GETs only.
+                  if name == CompanyStoreContract.headerName {
+                      return value == CompanyStoreContract.headerValue && method == "GET"
+                          && isCompanyStorePath(url.path) && companyWire == nil
                   }
                   if name == CompanyInviteReadiness.profileHeader {
                       return value == CompanyInviteReadiness.profile && method == "GET"
@@ -3046,6 +3052,38 @@ public struct AgentsRead: Sendable {
         throw NativeDomainClientFailure.invalidResponse
     }
 
+    /// P-4b: `GET /companies/{id}/store/catalog` and `GET /companies/{id}/agents`
+    /// with `X-Atum-Company-Store: 1` (read only on the phone), with the same bearer
+    /// custody, single 401 refresh, redirect refusal and `NativeDispatchGate`.
+    func companyStoreHTTP(companyID: NativeID, suffix: String, maximumResponseBodyBytes: Int,
+                          isCurrent: @escaping NativeDispatchGate) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        guard ["store/catalog", "agents"].contains(suffix),
+              let url = try? companyURL(companyID, suffix: suffix), isCompanyStorePath(url.path) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        var token = try await authorize(isCurrent: isCurrent)
+        for attempt in 0..<2 {
+            try requireActiveTask()
+            let result = try await perform(url: url, token: token, method: "GET", body: nil,
+                                           maximumRequestBodyBytes: 0,
+                                           maximumResponseBodyBytes: maximumResponseBodyBytes,
+                                           extraHeaders: [CompanyStoreContract.headerName: CompanyStoreContract.headerValue],
+                                           allowNonJSONStatuses: [401, 403, 404],
+                                           dispatchGate: isCurrent, isCurrent: isCurrent)
+            try requireActiveTask()
+            guard result.status == 401 else { return (result.status, result.headers, result.body) }
+            if attempt == 1 {
+                if isCurrent() { reportTerminalRejection(token) }
+                return (result.status, result.headers, result.body)
+            }
+            token = try await authorize(rejecting: MatrixBearerRejection(accessToken: token), isCurrent: isCurrent)
+        }
+        throw NativeDomainClientFailure.invalidResponse
+    }
+
     /// Fixed-origin, no-redirect, single-flight-401-refresh transport for
     /// Team Space › Work (`atum.company-work/1`) Platform routes:
     /// `GET /company-capabilities` (`Atum-Company-Work: 1` ONLY) and
@@ -3337,7 +3375,11 @@ public struct AgentsRead: Sendable {
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
                     "invite-links", "ai", "email-invitations", "people-roles", "bot-profile", "work",
-                    "theme"].contains(parts[1])
+                    "theme", "agents"].contains(parts[1])
+        }
+        // Team Space › Marketplace (`atum.company-store/1`, P-4b): store/catalog only.
+        if parts[1] == "store" {
+            return parts.count == 3 && parts[2] == "catalog"
         }
         // Team Space Named Bot (`atum.company-bot-profile/1`):
         // bot-profile/handle and bot-profile/handle/check
@@ -3417,6 +3459,16 @@ public struct AgentsRead: Sendable {
         let parts = path.dropFirst(prefix.count)
             .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "theme"
+    }
+
+    /// P-4b: exactly `companies/{id}/store/catalog` and `companies/{id}/agents`.
+    private func isCompanyStorePath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard let first = parts.first, (try? NativeID(first)) != nil else { return false }
+        return parts == [first, "store", "catalog"] || parts == [first, "agents"]
     }
 
     private func isCompanyBotHandlePath(_ path: String) -> Bool {
