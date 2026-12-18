@@ -363,6 +363,8 @@ struct TeamSpaceScreen: View {
                       let companyMarketplace = actions.companyMarketplace {
                 CompanyMarketplacePage(design: design, store: companyMarketplace.store, companyID: workspace.id,
                                        loadMatrixThumbnail: actions.loadMatrixThumbnail)
+                    .id(companyMarketplace.store.generation)
+                    .id(workspace.id)
             } else {
                 list
             }
@@ -1104,12 +1106,25 @@ struct TeamSpaceScreen: View {
     /// view menu, which read as settings (owner, 7 Dec 2026). The strip keeps the
     /// menu's identifiers: `company.pages`, and `company.page.<tab>` per tab.
     private var surfaceTabs: some View {
+        ViewThatFits(in: .horizontal) {
+            pageStrip(fills: true)
+            // A fourth page or larger text can exceed the header width.
+            ScrollView(.horizontal) {
+                pageStrip(fills: false)
+            }
+            .scrollIndicators(.hidden)
+            .defaultScrollAnchor(page.wrappedValue == .marketplace ? .trailing : .leading, for: .initialOffset)
+        }
+        .padding(.horizontal, atum.kit.space(.s4))
+        .padding(.bottom, atum.kit.space(.s2))
+    }
+
+    private func pageStrip(fills: Bool) -> some View {
         TeamSpaceSegmentedTabs(design: design, items: pageTabs, selection: page,
                                label: team.pagesLabel, containerIdentifier: "company.pages",
+                               fills: fills,
                                title: { team.page($0) },
                                identifier: { "company.page." + $0.rawValue })
-            .padding(.horizontal, atum.kit.space(.s4))
-            .padding(.bottom, atum.kit.space(.s2))
     }
 
     // MARK: Channel sections (TS-13)

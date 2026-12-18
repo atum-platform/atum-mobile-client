@@ -27,18 +27,20 @@ route, no price, and no link out. App Review 3.1.1 stays clean.
   `companies/{id}/store/catalog` and `companies/{id}/agents`, GET only, with
   the profile header allowed on those two paths alone. Bearer custody, the
   single 401 refresh, redirect refusal and `NativeDispatchGate` are as for
-  the theme route. 403, 404 and malformed or non-200 answers throw
-  `CompanyMarketplaceRefused`, which hides the page and is never treated as a
-  fatal error.
+  the theme route. A 403 or 404 on either route hides the page as soon as
+  response headers arrive. Malformed responses also hide it. A timeout,
+  rate limit or temporary server outage (408, 429, 500, 502, 503, 504) follows
+  the transport failure policy.
 - `AtumNativeAPI/CompanyMarketplaceStore.swift` mirrors
   `CompanyWorkspaceThemeStore`. It keeps a per-company cache for one account,
   with the generation and dispatch gate captured before yielding. Bind,
   sign-out and a new client wipe the cache and drop reads in flight.
   `A → Personal → B` never leaks. Failure handling:
-  - A refused catalog marks that company unavailable.
-  - A transport failure on the first read also marks it unavailable.
-  - A later transport failure keeps the last answer, with `refreshFailed` set.
-  - A failed team read keeps the catalog with no agents.
+  - A refusal on either read discards the cached answer for that company.
+  - An initial catalog outage marks the company unavailable. A later outage
+    retains the last answer and sets `refreshFailed`.
+  - A team outage shows the fresh catalog and a warning. It retains the
+    company's previous agents when present.
   - `isAvailable(for:)` is true only for the open company, and only when it
     has a visible card or a team agent, so the page is never a dead tab.
 - `AtumNativeAPI/CompanyMarketplaceCopy.swift`: the 17 strings locked by the
@@ -70,7 +72,29 @@ route, no price, and no link out. App Review 3.1.1 stays clean.
 No `x-atum-capabilities`, `CompanyList`/`CompanySnapshot`, `MARKETING_VERSION`
 or `ios/project.yml` change.
 
-## Verification
+## Review and fixes
+
+- The general company transport cannot bypass the GET-only profile header.
+  The public item decoder accepts additive fields, including a dual audience.
+  Company items may also have a null install. A present install must match
+  the item ID. The personal decoder keeps its existing rules. Both company
+  timestamps require UTC and a valid calendar date.
+- A retained pull action captures the company and binding generation.
+  Cancellation propagates to its read. A directory or full refresh waits
+  for the Marketplace read when the same company stays open.
+- A company change resets the detail sheet. A refresh dismisses a changed
+  or removed item. Large text stacks catalog rows, allows header and badge
+  wrapping, and gives a wide tab strip horizontal scrolling.
+- Five additional regression tests cover public item additions, generic
+  transport rejection, both routes' outage and refusal behavior, late team
+  answers, stale page actions and cancelled pulls. Checked all 85 translations
+  against the original copy brief and verified sole app target membership.
+  The focused Swift 6 simulator check uses the real API, Kit, visual system,
+  theme, sheet helpers and tab strip with surrounding app dependencies stubbed.
+  The installed SDK is 27.2 with a 26.0 deployment target. Device layout and
+  the archived bundle still require the release lane.
+
+## Initial verification before review
 
 - `swift test --package-path ios`: all 4,001 tests passed (AtumDesignTests
   2,123, AtumChatTests 1,666, AtumDriveTests 102, AtumTelemetryTests 50,

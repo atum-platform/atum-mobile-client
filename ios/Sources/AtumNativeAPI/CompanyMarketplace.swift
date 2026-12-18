@@ -26,6 +26,16 @@ public enum CompanyStoreContract {
     static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         try NativeAPI.decode(type, from: data, forbidden: forbiddenFields)
     }
+
+    // This profile requires UTC. Round-trip whole seconds to reject normalized
+    // calendar dates, retaining the original fractional precision on the model.
+    static func validateUTC(_ timestamp: NativeTimestamp?) throws {
+        guard let timestamp else { return }
+        let seconds = String(timestamp.rawValue.prefix(19)) + "Z"
+        guard timestamp.rawValue.hasSuffix("Z"),
+              let date = try? Date(seconds, strategy: .iso8601),
+              date.formatted(.iso8601) == seconds else { throw ContractViolation.invalidValue }
+    }
 }
 
 /// One company Store item: the shared Store item plus the company profile's
@@ -44,11 +54,16 @@ public struct CompanyStoreCatalogItem: Decodable, Equatable, Identifiable, Senda
     public var isVisible: Bool { ownership.state != .available || deliverable }
 
     public init(from decoder: Decoder) throws {
-        item = try StoreCatalogItem(from: decoder)
+        // The public Store validator treats an explicit null install as absent.
+        item = try StoreCatalogItem(from: decoder, allowsNullInstall: true)
+        if let install = item.install, item.itemID != "skill/" + install.id {
+            throw ContractViolation.invariant
+        }
         guard let deliverable = item.deliverable, let ownership = item.ownership,
               let accent = CompanyWorkspaceThemeColor(hex: item.accent) else {
             throw ContractViolation.missingField
         }
+        try CompanyStoreContract.validateUTC(ownership.until)
         self.deliverable = deliverable
         self.ownership = ownership
         self.accent = accent
@@ -131,6 +146,7 @@ public struct CompanyStoreAgent: Decodable, Equatable, Identifiable, Sendable {
         try storeText(itemID, maximum: 128)
         state = try c.value("state")
         renewAt = try c.nullableStoreTimestamp("renewAt")
+        try CompanyStoreContract.validateUTC(renewAt)
     }
 }
 
@@ -178,7 +194,7 @@ public struct CompanyMarketplaceSnapshot: Equatable, Sendable {
     public func catalogTitle(for agent: CompanyStoreAgent) -> StoreLocalizedCopy? { titles[agent.itemID] }
 }
 
-/// The catalog answered something other than a usable 200 (403, 404, malformed,
+/// Either route answered something other than a usable 200 (403, 404, malformed,
 /// foreign). It hides the page; only a transport failure keeps a prior answer.
 public struct CompanyMarketplaceRefused: Error, Equatable {}
 

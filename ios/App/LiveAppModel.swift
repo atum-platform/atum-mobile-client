@@ -8090,7 +8090,7 @@ final class LiveAppModel {
         }
         // P-4b: the company Store can change (a hire, a visit ending) without a company switch.
         if marketplaceGeneration == marketplace.generation, marketplaceCompanyID == marketplace.activeCompanyID {
-            marketplace.scheduleRefresh()
+            await marketplace.refreshNow()
         }
     }
 

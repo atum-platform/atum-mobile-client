@@ -79,6 +79,21 @@ final class CompanyMarketplaceTests: XCTestCase {
         XCTAssertTrue(empty.viewer.canAct)
     }
 
+    func testPublicStoreAdditionsAndNullableInstallAreAcceptedOnlyWhereAllowed() throws {
+        let data = try catalogData(firstItemEdited {
+            $0["audiences"] = ["personal", "company"]
+            $0["presentation"] = ["revision": 2]
+            $0["install"] = NSNull()
+        })
+        let catalog = try CompanyStoreCatalog.decode(data)
+        XCTAssertNil(catalog.items[0].item.install)
+        XCTAssertThrowsError(try StoreWire.decode(StoreCatalogResponse.self, from: data))
+        XCTAssertThrowsError(try CompanyStoreCatalog.decode(catalogData(firstItemEdited {
+            $0["offer"] = NSNull()
+            $0["install"] = ["source": "hermes_hub", "id": "official/other/skill"]
+        })))
+    }
+
     func testFrozenAgentsDecode() throws {
         let agents = try CompanyStoreAgents.decode(fixtureData("agents")).agents
         XCTAssertEqual(agents.map(\.name), ["Planner", "Researcher"])
@@ -148,6 +163,8 @@ final class CompanyMarketplaceTests: XCTestCase {
             ("missing avatar", firstAgentEdited { $0["avatar"] = nil }),
             ("missing matrixUserId", firstAgentEdited { $0["matrixUserId"] = nil }),
             ("bad renewAt", firstAgentEdited { $0["renewAt"] = "tomorrow" }),
+            ("invalid date", firstAgentEdited { $0["renewAt"] = "2026-02-30T10:00:00Z" }),
+            ("non-UTC offset", firstAgentEdited { $0["renewAt"] = "2026-02-28T10:00:00+01:00" }),
             ("bad state", firstAgentEdited { $0["state"] = "hired" }),
             ("bad agentId", firstAgentEdited { $0["agentId"] = "not-a-uuid" }),
             ("empty name", firstAgentEdited { $0["name"] = "" }),
@@ -246,7 +263,11 @@ final class CompanyMarketplaceTests: XCTestCase {
         // 403, 404 and a malformed 200 are refusals, never a fatal error.
         let notFound = try fixtureData("404")
         for (status, body) in [(403, notFound), (404, notFound), (200, Data("{}".utf8))] {
-            MarketplaceURLProtocol.state.handler = { _ in (status, ["Content-Type": "application/json"], body) }
+            // Refusals are final at the headers, even with an unusable error body.
+            MarketplaceURLProtocol.state.handler = { _ in
+                let headers = status == 403 ? ["Content-Length": "9999999"] : ["Content-Type": "application/json"]
+                return (status, headers, body)
+            }
             do {
                 _ = try await client.companyStoreCatalog(companyID: companyID, isCurrent: { true })
                 XCTFail("Expected refusal for \(status)")
@@ -270,7 +291,8 @@ final class CompanyMarketplaceTests: XCTestCase {
         XCTAssertEqual(MarketplaceURLProtocol.state.requestCount, sent)
 
         // Only the two read routes are accepted by the transport.
-        for suffix in ["store/purchases", "store/entitlements", "store/receipts", "store", "agents/x"] {
+        for suffix in ["store/purchases", "store/purchases/\(Self.companyB)", "store/entitlements",
+                       "store/entitlements/\(Self.companyB)/cancel", "store/receipts", "store", "agents/x"] {
             do {
                 _ = try await client.companyStoreHTTP(companyID: companyID, suffix: suffix,
                                                       maximumResponseBodyBytes: 1_024, isCurrent: { true })
@@ -287,6 +309,55 @@ final class CompanyMarketplaceTests: XCTestCase {
         NativeDomainClient(testAuthorization: { _ in "bearer-token-1" },
                            protocolClasses: [MarketplaceURLProtocol.self],
                            onAuthenticationFailure: { _ in })
+    }
+
+    @MainActor
+    func testGenericCompanyTransportCannotBypassStoreProfileOrWrite() async throws {
+        let client = makeClient()
+        for suffix in ["store/catalog", "agents"] {
+            let url = try client.companyURL(NativeID(Self.companyA), suffix: suffix)
+            for method in ["GET", "POST", "PATCH", "PUT", "DELETE"] {
+                do {
+                    _ = try await client.companyData(url: url, method: method,
+                                                     body: method == "GET" ? nil : Data("{}".utf8))
+                    XCTFail("Unexpected \(method) to \(suffix)")
+                } catch {}
+            }
+        }
+        XCTAssertEqual(MarketplaceURLProtocol.state.requestCount, 0)
+    }
+
+    @MainActor
+    func testRefreshDistinguishesTransientOutageFromRefusalOnEitherRoute() async throws {
+        let catalog = try fixtureData("catalog"), agents = try fixtureData("agents")
+        let store = CompanyMarketplaceStore()
+        store.bind(accountID: "owner", api: makeClient())
+        store.select(companyID: try NativeID(Self.companyA))
+        for suffix in ["store/catalog", "agents"] {
+            for status in [403, 404] {
+                MarketplaceURLProtocol.state.handler = { request in
+                    (200, ["Content-Type": "application/json"],
+                     request.url!.path.hasSuffix("agents") ? agents : catalog)
+                }
+                await store.refreshNow()
+                XCTAssertEqual(store.active?.agents.count, 2)
+                XCTAssertEqual(store.active?.refreshFailed, false)
+                for failure in [503, status] {
+                    MarketplaceURLProtocol.state.handler = { request in
+                        if request.url!.path.hasSuffix(suffix) { return (failure, [:], Data()) }
+                        return (200, ["Content-Type": "application/json"], catalog)
+                    }
+                    await store.refreshNow()
+                    if failure == 503 {
+                        XCTAssertEqual(store.active?.agents.count, 2)
+                        XCTAssertEqual(store.active?.refreshFailed, true)
+                    } else {
+                        XCTAssertNil(store.active)
+                        XCTAssertFalse(store.isAvailable(for: Self.companyA))
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Store scope & races
@@ -452,12 +523,12 @@ final class CompanyMarketplaceTests: XCTestCase {
         await api.waitForCatalogCalls(1)
         try api.answerCatalog(a, with: .success(CompanyStoreCatalog.decode(fixtureData("catalog"))))
         await api.waitForAgentCalls(1)
-        try api.answerAgents(a, with: .failure(CompanyMarketplaceRefused()))
+        try api.answerAgents(a, with: .failure(URLError(.timedOut)))
         await first.value
         XCTAssertTrue(store.isAvailable(for: Self.companyA))
         XCTAssertEqual(store.active?.agents, [])
         XCTAssertEqual(store.active?.visibleItems.count, 4)
-        XCTAssertEqual(store.active?.refreshFailed, false)
+        XCTAssertEqual(store.active?.refreshFailed, true)
 
         // A later transport failure keeps the last answer, marked.
         let offline = try XCTUnwrap(store.scheduleRefresh())
@@ -484,6 +555,52 @@ final class CompanyMarketplaceTests: XCTestCase {
         await refused.value
         XCTAssertFalse(store.isAvailable(for: Self.companyA))
         XCTAssertNil(store.active)
+    }
+
+    @MainActor
+    func testQueuedPageRefreshAndLateRosterCannotCrossBindings() async throws {
+        let a = try NativeID(Self.companyA)
+        let api = DeferredMarketplaceAPI()
+        let store = CompanyMarketplaceStore()
+        store.bind(accountID: "owner", api: api)
+        store.select(companyID: a)
+        let epoch = store.generation
+        let reading = Task { await store.refreshNow(for: Self.companyA, generation: epoch) }
+        await api.waitForCatalogCalls(1)
+        try api.answerCatalog(a, with: .success(catalog(only: "skill/notes")))
+        await api.waitForAgentCalls(1)
+        store.bind(accountID: "owner", api: makeClient())
+        store.select(companyID: a)
+        try api.answerAgents(a, with: .success(CompanyStoreAgents.decode(fixtureData("agents"))))
+        await reading.value
+        XCTAssertNil(store.active)
+        await store.refreshNow(for: Self.companyA, generation: epoch)
+        await store.refreshNow(for: Self.companyB, generation: store.generation)
+        XCTAssertEqual(MarketplaceURLProtocol.state.requestCount, 0)
+    }
+
+    @MainActor
+    func testCancelledPullDoesNotAdoptLateRosterOrBlockNextRefresh() async throws {
+        let a = try NativeID(Self.companyA)
+        let api = DeferredMarketplaceAPI()
+        let store = CompanyMarketplaceStore()
+        store.bind(accountID: "owner", api: api)
+        store.select(companyID: a)
+        let pull = Task { await store.refreshNow() }
+        await api.waitForCatalogCalls(1)
+        try api.answerCatalog(a, with: .success(catalog(only: "skill/notes")))
+        await api.waitForAgentCalls(1)
+        pull.cancel()
+        try api.answerAgents(a, with: .success(CompanyStoreAgents.decode(fixtureData("agents"))))
+        await pull.value
+        XCTAssertNil(store.active)
+        let next = Task { await store.refreshNow() }
+        await api.waitForCatalogCalls(2)
+        try api.answerCatalog(a, with: .success(catalog(only: "agent/planner")))
+        await api.waitForAgentCalls(2)
+        try api.answerAgents(a, with: .success(CompanyStoreAgents(agents: [])))
+        await next.value
+        XCTAssertEqual(store.active?.visibleItems.map(\.id), ["agent/planner"])
     }
 
     @MainActor

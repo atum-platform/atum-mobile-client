@@ -49,6 +49,10 @@ public struct StoreCatalogItem: Decodable, Equatable, Identifiable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
+        try self.init(from: decoder, allowsNullInstall: false)
+    }
+
+    init(from decoder: Decoder, allowsNullInstall: Bool) throws {
         let c = try decoder.container(keyedBy: Field.self)
         itemID = try c.string("itemId", minimum: 1, maximum: 128,
             pattern: "(skill|agent|pet)/[a-z0-9][a-z0-9_/-]{0,119}")
@@ -73,7 +77,8 @@ public struct StoreCatalogItem: Decodable, Equatable, Identifiable, Sendable {
         offer = try c.nullable("offer")
         ownership = try c.optional("ownership")
         deliverable = try c.optional("deliverable")
-        install = try c.optional("install")
+        install = allowsNullInstall ? try c.decodeIfPresent(StoreHubInstall.self, forKey: Field("install"))
+                                    : try c.optional("install")
         guard install == nil || (kind == .skill && offer == nil) else { throw ContractViolation.invariant }
     }
 }

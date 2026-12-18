@@ -11,10 +11,8 @@ import Foundation
 ///   Personal or B.
 /// - A new account, a sign-out or a new client wipes the cache and bumps
 ///   `generation`, so every answer from the prior scope is dropped.
-/// - A refused catalog (403, 404, malformed, foreign) hides the page for that
-///   company. A transport failure hides it too, unless an earlier answer is
-///   held, which stays on screen marked `refreshFailed`. A failed team read
-///   keeps the catalog with no agents.
+/// - A refusal on either route hides the page. A transient outage keeps the
+///   last good data with a warning. A first team outage can show the catalog alone.
 @MainActor public final class CompanyMarketplaceStore: ObservableObject {
     public enum Entry: Equatable, Sendable {
         case loaded(CompanyMarketplaceSnapshot)
@@ -69,7 +67,18 @@ import Foundation
 
     /// Pull to refresh: re-reads the open company and waits for the answer.
     public func refreshNow() async {
-        await scheduleRefresh()?.value
+        guard !Task.isCancelled, let read = scheduleRefresh() else { return }
+        await withTaskCancellationHandler {
+            await read.value
+        } onCancel: {
+            read.cancel()
+        }
+    }
+
+    /// A refresh action retained by SwiftUI must still belong to its original page.
+    public func refreshNow(for companyID: String, generation: UInt64) async {
+        guard generation == self.generation, activeCompanyID?.rawValue == companyID else { return }
+        await refreshNow()
     }
 
     /// Capture the open company and client before yielding. A queued read must
@@ -90,19 +99,31 @@ import Foundation
                 catalog = try await api.companyStoreCatalog(companyID: companyID, isCurrent: isCurrent)
             } catch {
                 guard !Self.isDropped(error), isCurrent(), let self else { return }
-                self.recordFailure(companyID, keepsPrior: !(error is CompanyMarketplaceRefused))
+                self.recordFailure(companyID, keepsPrior: Self.isTransient(error))
                 return
             }
             guard isCurrent() else { return }
-            var agents: [CompanyStoreAgent] = []
+            let agents: [CompanyStoreAgent]
+            var teamUnavailable = false
             do {
                 agents = try await api.companyStoreAgents(companyID: companyID, isCurrent: isCurrent).agents
             } catch {
-                if Self.isDropped(error) { return }
-                // The catalog stands on its own; the team section just stays empty.
+                guard !Self.isDropped(error), isCurrent(), let self else { return }
+                guard Self.isTransient(error) else {
+                    self.recordFailure(companyID, keepsPrior: false)
+                    return
+                }
+                if case let .loaded(previous)? = self.cache[companyID] {
+                    agents = previous.agents
+                } else {
+                    agents = []
+                }
+                teamUnavailable = true
             }
             guard isCurrent(), let self else { return }
-            self.cache[companyID] = .loaded(CompanyMarketplaceSnapshot(catalog: catalog, agents: agents))
+            var snapshot = CompanyMarketplaceSnapshot(catalog: catalog, agents: agents)
+            snapshot.refreshFailed = teamUnavailable
+            self.cache[companyID] = .loaded(snapshot)
             self.publishActive()
         }
         reads[companyID] = read
@@ -111,7 +132,11 @@ import Foundation
 
     private static func isDropped(_ error: any Error) -> Bool {
         if error is CancellationError || error is NativeDispatchBlocked { return true }
-        return (error as? NativeDomainClientFailure) == .cancelled
+        return (error as? NativeDomainClientFailure) == .cancelled || (error as? URLError)?.code == .cancelled
+    }
+
+    private static func isTransient(_ error: any Error) -> Bool {
+        error is URLError || (error as? NativeDomainClientFailure) == .transportUnavailable
     }
 
     private func recordFailure(_ companyID: NativeID, keepsPrior: Bool) {

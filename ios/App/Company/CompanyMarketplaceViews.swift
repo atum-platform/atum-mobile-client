@@ -44,6 +44,11 @@ struct CompanyMarketplacePage: View {
             CompanyMarketplaceDetailSheet(design: design, item: item)
                 .atumDesign(visual: atum)
         }
+        .onChange(of: store.active) { _, snapshot in
+            if let detail, snapshot?.visibleItems.contains(detail) != true {
+                self.detail = nil
+            }
+        }
     }
 
     private func list(_ snapshot: CompanyMarketplaceSnapshot) -> some View {
@@ -87,7 +92,9 @@ struct CompanyMarketplacePage: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .refreshable { await store.refreshNow() }
+        .refreshable { [store, companyID, generation = store.generation] in
+            await store.refreshNow(for: companyID, generation: generation)
+        }
     }
 
     private func header(_ title: String, id: String) -> some View {
@@ -95,6 +102,8 @@ struct CompanyMarketplacePage: View {
             .font(kit.font(.callout).weight(.semibold))
             .foregroundStyle(atum.kitColor(.ink2, scheme: scheme))
             .textCase(nil)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier(id)
     }
@@ -159,11 +168,16 @@ private struct CompanyMarketplaceItemRow: View {
     let item: CompanyStoreCatalogItem
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { atum.kit }
 
     var body: some View {
-        HStack(alignment: .top, spacing: kit.space(.s3)) {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: kit.space(.s3)))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: kit.space(.s3)))
+        layout {
             CompanyMarketplaceGlyph(design: design, item: item, base: 44)
             VStack(alignment: .leading, spacing: kit.space(.s1)) {
                 Text(verbatim: item.item.title.localized(locale: design.locale))
@@ -176,10 +190,12 @@ private struct CompanyMarketplaceItemRow: View {
                 CompanyMarketplaceBadges(design: design, item: item)
                     .padding(.top, kit.space(.s1))
             }
-            Spacer(minLength: 0)
-            Image(atum.symbol(.chevronRight))
-                .foregroundStyle(atum.kitColor(.ink3, scheme: scheme))
-                .accessibilityHidden(true)
+            if !stacked {
+                Spacer(minLength: 0)
+                Image(atum.symbol(.chevronRight))
+                    .foregroundStyle(atum.kitColor(.ink3, scheme: scheme))
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.vertical, kit.space(.s1))
         .frame(minHeight: 44)
@@ -358,7 +374,8 @@ private struct CompanyMarketplacePill: View {
         Text(verbatim: label)
             .font(kit.font(.caption).weight(.semibold))
             .foregroundStyle(theme?.accentText.color ?? kit.color(ink, scheme: scheme))
-            .lineLimit(2)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, kit.space(.s2))
             .padding(.vertical, kit.space(.s1))
             .background(theme?.accentSoft.color ?? kit.color(fill, scheme: scheme), in: Capsule())

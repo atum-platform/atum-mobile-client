@@ -2630,7 +2630,8 @@ public struct AgentsRead: Sendable {
               !isCompanyBotProfilePath(url.path) || (method == "GET" && body == nil) || (method == "POST" && body != nil),
               !isCompanyBotHandlePath(url.path) || (method == "POST" && body != nil),
               !isCompanyThemePath(url.path) || (method == "GET" && body == nil),
-              !isCompanyStorePath(url.path) || (method == "GET" && body == nil),
+              !isCompanyStorePath(url.path) || (method == "GET" && body == nil && companyWire == nil
+                  && extraHeaders == [CompanyStoreContract.headerName: CompanyStoreContract.headerValue]),
               !isCompanyBotHandleCheckPath(url.path) || (method == "GET" && body == nil),
               !isCompanyWorkPath(url.path)
                   || (url.path.hasSuffix("/work") ? (method == "GET" && body == nil) : (method == "POST" && body != nil)),
@@ -3062,6 +3063,7 @@ public struct AgentsRead: Sendable {
               let url = try? companyURL(companyID, suffix: suffix), isCompanyStorePath(url.path) else {
             throw NativeDomainClientFailure.invalidRequest
         }
+        let transient: Set<Int> = [408, 429, 500, 502, 503, 504]
         try requireActiveTask()
         guard isCurrent() else { throw NativeDispatchBlocked() }
         var token = try await authorize(isCurrent: isCurrent)
@@ -3071,9 +3073,13 @@ public struct AgentsRead: Sendable {
                                            maximumRequestBodyBytes: 0,
                                            maximumResponseBodyBytes: maximumResponseBodyBytes,
                                            extraHeaders: [CompanyStoreContract.headerName: CompanyStoreContract.headerValue],
-                                           allowNonJSONStatuses: [401, 403, 404],
+                                           allowNonJSONStatuses: transient.union([401, 403, 404]),
                                            dispatchGate: isCurrent, isCurrent: isCurrent)
             try requireActiveTask()
+            guard isCurrent() else { throw NativeDispatchBlocked() }
+            if transient.contains(result.status) {
+                throw NativeDomainClientFailure.transportUnavailable
+            }
             guard result.status == 401 else { return (result.status, result.headers, result.body) }
             if attempt == 1 {
                 if isCurrent() { reportTerminalRejection(token) }
@@ -3745,6 +3751,14 @@ private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelega
         guard let response = response as? HTTPURLResponse, response.url == request.url else {
             completionHandler(.cancel)
             finish(.failure(NativeDomainClientFailure.invalidResponse))
+            return
+        }
+        // An interrupted error body must never turn an explicit access denial
+        // into a transport outage that would keep a cached Marketplace visible.
+        if (response.statusCode == 403 || response.statusCode == 404),
+           request.value(forHTTPHeaderField: CompanyStoreContract.headerName) == CompanyStoreContract.headerValue {
+            completionHandler(.cancel)
+            finish(.failure(CompanyMarketplaceRefused()))
             return
         }
         // RFC 9110: 304 Not Modified carries no message body and may omit Content-Type.
