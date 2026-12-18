@@ -143,6 +143,9 @@ struct TeamSpaceActions {
     /// The company bot profile in the overview's AI section (M2b). Nil keeps the
     /// legacy Chief of Staff card.
     var botProfile: CompanyBotProfileActions?
+    /// The workspace accent in the overview's Workspace tab (Slice T `T-M2`, owners
+    /// and admins). Nil keeps the tab undrawn.
+    var workspaceTheme: CompanyWorkspaceThemeActions?
     /// Team Space › Work (`atum.company-work/1`, Mobile M1c): nil or
     /// `presentation.workAvailable == false` keeps the Work page completely hidden.
     var companyWork: CompanyWorkActions?
@@ -306,7 +309,9 @@ struct TeamSpaceScreen: View {
               let workspace = presentation.workspace else { return }
         defer { actions.settingsRequestShown?(request.serial) }
         let menu = presentation.menu
-        let tabs = CompanySettingsSections.available(people: menu.members, workspace: false, billing: false)
+        let tabs = CompanySettingsSections.available(people: menu.members,
+                                                     workspace: menu.settings && actions.workspaceTheme != nil,
+                                                     billing: false)
         guard workspace.id == request.companyID, menu.overview || menu.settings,
               tabs.contains(request.tab), overview == nil else { return }
         overview = OverviewPresentation(initialSection: request.tab)
@@ -426,7 +431,8 @@ struct TeamSpaceScreen: View {
                                      loadMatrixThumbnail: actions.loadMatrixThumbnail,
                                      leave: { confirmsLeave = true },
                                      peopleRoles: actions.peopleRoles,
-                                     botProfile: actions.botProfile)
+                                     botProfile: actions.botProfile,
+                                     workspaceTheme: actions.workspaceTheme)
                     .atumDesign(visual: atum)
             }
         }

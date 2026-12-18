@@ -147,6 +147,8 @@ final class TeamSpaceStructureTests: XCTestCase {
         XCTAssertEqual(allowed, CompanyMenuAllowed(overview: true, members: true, leave: true),
                        "no invite, settings or wallet for a member, and no create while the platform says no")
         XCTAssertEqual(model.menuAllowed(companyID: nil), CompanyMenuAllowed())
+        XCTAssertEqual(model.menuAllowed(companyID: companyA, workspaceThemeAvailable: true), allowed,
+                       "a member never gets Company settings, even once the theme answered")
         XCTAssertEqual(model.viewerRole(companyID: companyA), model.copy?.role(.member))
     }
 

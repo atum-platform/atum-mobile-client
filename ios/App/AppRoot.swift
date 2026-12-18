@@ -2456,7 +2456,9 @@ private struct TeamSpaceTabHost: View {
                 menu: model.companyWorkspace.menuAllowed(
                     companyID: displayedCompanyID,
                     inviteAvailable: model.companyWorkspace.inviteAbilities(
-                        companyID: displayedCompanyID).invite),
+                        companyID: displayedCompanyID).invite,
+                    // Slice T `T-M2`: Company settings once the displayed company's theme answered.
+                    workspaceThemeAvailable: workspaceTheme.theme(for: displayedCompanyID) != nil),
                 viewerRole: displayedCompanyID.flatMap {
                     model.companyWorkspace.viewerRole(companyID: $0)
                 },
@@ -2547,6 +2549,7 @@ private struct TeamSpaceTabHost: View {
                     isCurrent: { model.isCompanyPeopleRolesScopeCurrent($0) },
                     currentScope: { model.currentCompanyPeopleRolesScope(companyID: $0) }),
                 botProfile: shell.companyBotProfileActions,
+                workspaceTheme: CompanyWorkspaceThemeActions(store: workspaceTheme),
                 companyWork: CompanyWorkActions(
                     store: companyWorkStore,
                     roster: { model.companyWorkRoster(companyID: $0) }),
@@ -2624,6 +2627,14 @@ private struct TeamSpaceTabHost: View {
 private struct AccountSheetHost: View {
     let shell: RootShell
     let account: LiveAccountSummary
+    /// Slice T `T-M2`: Settings › Team Space offers Workspace once the open company's theme answered.
+    @ObservedObject private var workspaceTheme: CompanyWorkspaceThemeStore
+
+    init(shell: RootShell, account: LiveAccountSummary) {
+        self.shell = shell
+        self.account = account
+        _workspaceTheme = ObservedObject(wrappedValue: shell.model.companyWorkspaceTheme)
+    }
 
     private var model: LiveAppModel { shell.model }
     private var router: Router { shell.router }
@@ -2722,7 +2733,9 @@ private struct AccountSheetHost: View {
                           companyName: model.companyWorkspace.switcherEntries(signals: companySignals)
                               .first(where: \.isActive)?.title,
                           menu: model.companyWorkspace.menuAllowed(
-                              companyID: model.companyWorkspace.activeCompanyID))
+                              companyID: model.companyWorkspace.activeCompanyID,
+                              workspaceThemeAvailable: workspaceTheme.theme(
+                                  for: model.companyWorkspace.activeCompanyID) != nil))
                           .gated(by: teamSpaceGate),
                       // The hand-off is bound to the company the section shows.
                       openTeamSpace: { tab in

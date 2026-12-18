@@ -155,6 +155,8 @@ struct CompanyOverviewSheet: View {
     /// The company bot profile (REQ-TEAMSPACE-SLACK-UX-NAMED-BOT-01 M2b). Nil keeps
     /// the legacy Chief of Staff card.
     var botProfile: CompanyBotProfileActions? = nil
+    /// The workspace accent (Slice T `T-M2`). Nil keeps the Workspace tab undrawn.
+    var workspaceTheme: CompanyWorkspaceThemeActions? = nil
 
     @State private var chosenSection: CompanySettingsSection?
     @Environment(\.dismiss) private var dismiss
@@ -168,10 +170,11 @@ struct CompanyOverviewSheet: View {
     }
 
     /// People, Workspace, AI and Billing, one at a time (desktop #114). The phone draws
-    /// no workspace settings (policy, logo, projects) or wallet yet, so it has People
-    /// (once the member snapshot is read) and AI.
+    /// People (once the member snapshot is read), Workspace (owners and admins, once the
+    /// company's theme is read: its accent) and AI; Billing is not drawn yet.
     private var sections: [CompanySettingsSection] {
-        CompanySettingsSections.available(people: menu.members, workspace: false, billing: false)
+        CompanySettingsSections.available(people: menu.members, workspace: menu.settings && workspaceTheme != nil,
+                                          billing: false)
     }
 
     /// The chosen section while the viewer still has it, else the first one there.
@@ -253,6 +256,14 @@ struct CompanyOverviewSheet: View {
                         .listRowBackground(atum.color(.cell, scheme: scheme))
                         .accessibilityIdentifier("company.overview.members")
                     }
+                }
+
+                // Owners and admins: the logo-derived workspace accent (Slice T `T-M2`).
+                if section == .workspace, let workspaceTheme {
+                    CompanyWorkspaceThemeSettingsSection(design: design, companyID: workspace.id, logoURI: logoURI,
+                                                         actions: workspaceTheme, store: workspaceTheme.store,
+                                                         loadMatrixThumbnail: loadMatrixThumbnail)
+                        .id("workspace.theme.\(workspaceTheme.generation)." + workspace.id)
                 }
 
                 // The company bot (M2b): its owner-set name, handle and portrait for
