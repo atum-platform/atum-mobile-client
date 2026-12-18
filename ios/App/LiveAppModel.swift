@@ -8262,8 +8262,9 @@ final class LiveAppModel {
     /// media. Only an `mxc://` answer the company wire accepts is returned, and
     /// only while the same session and admin scope hold.
     func uploadCompanyLogo(_ data: Data, mimeType: String) async -> String? {
-        guard let matrix = liveMatrix, ["image/jpeg", "image/png"].contains(mimeType), !data.isEmpty else { return nil }
         let admin = companyWorkspaceAdmin
+        guard let matrix = liveMatrix, admin.accountID == matrix.runtime.ticket.session.userID,
+              ["image/jpeg", "image/png"].contains(mimeType), !data.isEmpty else { return nil }
         let generation = admin.generation
         let session = matrix.sessionEpoch
         do {

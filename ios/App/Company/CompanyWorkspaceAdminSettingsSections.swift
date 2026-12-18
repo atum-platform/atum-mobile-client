@@ -18,6 +18,7 @@ import UniformTypeIdentifiers
 struct CompanyWorkspaceAdminActions {
     let store: CompanyWorkspaceAdminStore
     let generation: UInt64
+    let isActiveAdmin: @MainActor (String) -> Bool
     /// Prepared logo bytes to this account's Matrix media; only an `mxc://` answer, else nil.
     let uploadLogo: @MainActor (_ data: Data, _ mimeType: String) async -> String?
     /// The company's logo as its rooms show it now (before any saved override).
@@ -26,14 +27,21 @@ struct CompanyWorkspaceAdminActions {
     let onLogoUpdated: @MainActor (_ companyID: String, _ avatarURI: String) -> Void
 
     @MainActor init(store: CompanyWorkspaceAdminStore,
+                    isActiveAdmin: @escaping @MainActor (String) -> Bool,
                     uploadLogo: @escaping @MainActor (_ data: Data, _ mimeType: String) async -> String?,
                     roomLogoURI: @escaping @MainActor (_ companyID: String) -> String?,
                     onLogoUpdated: @escaping @MainActor (_ companyID: String, _ avatarURI: String) -> Void) {
         self.store = store
         generation = store.generation
+        self.isActiveAdmin = isActiveAdmin
         self.uploadLogo = uploadLogo
         self.roomLogoURI = roomLogoURI
         self.onLogoUpdated = onLogoUpdated
+    }
+
+    @MainActor func isCurrent(companyID: String) -> Bool {
+        !Task.isCancelled && store.isCurrent(generation: generation) && isActiveAdmin(companyID)
+            && store.state(for: companyID)?.role != .member
     }
 }
 
@@ -147,7 +155,7 @@ struct CompanyWorkspaceLogoSettingsSection: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-    private var isCurrent: Bool { !Task.isCancelled && store.isCurrent(generation: actions.generation) }
+    private var isCurrent: Bool { actions.isCurrent(companyID: companyID) }
     private var busy: Bool { preparing || saving || store.isMutating(companyID: companyID) }
 
     private func text(_ key: CompanyWorkspaceAdminCopy.Key) -> String {
@@ -296,6 +304,8 @@ struct CompanyWorkspaceLogoSettingsSection: View {
 
     private func run(_ photo: CompanyLogoPhoto, company: NativeID) async {
         defer { saving = false }
+        // The task may first run after the sheet's company or session changed.
+        guard isCurrent else { return }
         // An upload failure is safe to retry with the same photo: nothing was sent to the company.
         guard let uri = await actions.uploadLogo(photo.data, photo.mimeType) else {
             if isCurrent { show(.uploadFailed) }
@@ -359,7 +369,7 @@ struct CompanyWorkspacePolicySettingsSection: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-    private var isCurrent: Bool { !Task.isCancelled && store.isCurrent(generation: actions.generation) }
+    private var isCurrent: Bool { actions.isCurrent(companyID: companyID) }
     private var busy: Bool { running || store.isMutating(companyID: companyID) }
 
     private func text(_ key: CompanyWorkspaceAdminCopy.Key) -> String {
@@ -435,10 +445,13 @@ struct CompanyWorkspacePolicySettingsSection: View {
         shown = next
         running = true
         Task {
+            defer {
+                running = false
+                shown = nil
+            }
+            guard isCurrent else { return }
             let outcome = await store.updateChannelCreationPolicy(companyID: company, policy: next)
-            running = false
             // Saved: the store holds the answer. Refused: roll back to it.
-            shown = nil
             guard isCurrent else { return }
             switch outcome {
             case .saved: show(.saved)

@@ -2420,6 +2420,8 @@ private struct TeamSpaceTabHost: View {
     var body: some View {
         let rooms = model.cachedProductRooms()
         let companySignals = model.companyWorkspace.roomSignals(from: rooms)
+        let roomLogos = model.companyWorkspace.logoURIs(from: rooms)
+        let adminGeneration = workspaceAdmin.generation
         let roomActivity = rooms.reduce(into: [String: Date]()) { result, room in
             if let date = room.latestEventAt { result[room.id] = date }
         }
@@ -2456,15 +2458,15 @@ private struct TeamSpaceTabHost: View {
                 canCreate: model.companyWorkspace.canCreate,
                 appIconCount: home.appIconCount,
                 // A logo saved here shows at once, until the company's rooms catch up.
-                logos: workspaceAdmin.logoURIs(merging: model.companyWorkspace.logoURIs(from: rooms)),
+                logos: workspaceAdmin.logoURIs(merging: roomLogos),
                 menu: model.companyWorkspace.menuAllowed(
                     companyID: displayedCompanyID,
                     inviteAvailable: model.companyWorkspace.inviteAbilities(
                         companyID: displayedCompanyID).invite,
                     // Slice T `T-M2`: Company settings once the displayed company's theme answered,
                     // or its administration read did (logo and channel policy).
-                    workspaceThemeAvailable: workspaceTheme.theme(for: displayedCompanyID) != nil
-                        || workspaceAdmin.state(for: displayedCompanyID) != nil),
+                    workspaceThemeAvailable: workspaceAdmin.state(for: displayedCompanyID)?.role.canManage
+                        ?? (workspaceTheme.theme(for: displayedCompanyID) != nil)),
                 viewerRole: displayedCompanyID.flatMap {
                     model.companyWorkspace.viewerRole(companyID: $0)
                 },
@@ -2558,6 +2560,8 @@ private struct TeamSpaceTabHost: View {
                 workspaceTheme: CompanyWorkspaceThemeActions(store: workspaceTheme),
                 workspaceAdmin: CompanyWorkspaceAdminActions(
                     store: workspaceAdmin,
+                    isActiveAdmin: { workspaceTheme.activeCompanyID?.rawValue == $0
+                        && model.companyWorkspace.viewerIsActiveAdmin(companyID: $0) },
                     uploadLogo: { await model.uploadCompanyLogo($0, mimeType: $1) },
                     roomLogoURI: { model.companyWorkspace.logoURIs(from: model.cachedProductRooms())[$0] },
                     onLogoUpdated: { companyID, _ in model.companyLogoUpdated(companyID: companyID) }),
@@ -2574,11 +2578,16 @@ private struct TeamSpaceTabHost: View {
         // Workspace settings: an active owner or admin opening a company reads its
         // administration snapshot, so Company settings can offer the channel policy
         // even where the theme route is absent. Everyone else sends nothing.
-        .task(id: "\(workspaceAdmin.generation).\(displayedCompanyID ?? "")"
+        .task(id: "\(adminGeneration).\(displayedCompanyID ?? "")"
                   + ".\(model.companyWorkspace.viewerIsActiveAdmin(companyID: displayedCompanyID))") {
-            guard model.companyWorkspace.viewerIsActiveAdmin(companyID: displayedCompanyID),
+            guard !Task.isCancelled, workspaceAdmin.isCurrent(generation: adminGeneration),
+                  model.companyWorkspace.viewerIsActiveAdmin(companyID: displayedCompanyID),
                   let company = displayedCompanyID.flatMap({ try? NativeID($0) }) else { return }
             await workspaceAdmin.refresh(companyID: company)?.value
+        }
+        .onChange(of: roomLogos, initial: true) { _, logos in
+            guard workspaceAdmin.isCurrent(generation: adminGeneration) else { return }
+            workspaceAdmin.reconcileRoomLogos(logos)
         }
         .navigationDestination(for: String.self) { roomID in
             LiveChatHost(shell: shell, roomID: roomID)
@@ -2757,9 +2766,9 @@ private struct AccountSheetHost: View {
                               .first(where: \.isActive)?.title,
                           menu: model.companyWorkspace.menuAllowed(
                               companyID: model.companyWorkspace.activeCompanyID,
-                              workspaceThemeAvailable: workspaceTheme.theme(
-                                  for: model.companyWorkspace.activeCompanyID) != nil
-                                   || workspaceAdmin.state(for: model.companyWorkspace.activeCompanyID) != nil))
+                              workspaceThemeAvailable: workspaceAdmin.state(
+                                  for: model.companyWorkspace.activeCompanyID)?.role.canManage
+                                  ?? (workspaceTheme.theme(for: model.companyWorkspace.activeCompanyID) != nil)))
                           .gated(by: teamSpaceGate),
                       // The hand-off is bound to the company the section shows.
                       openTeamSpace: { tab in

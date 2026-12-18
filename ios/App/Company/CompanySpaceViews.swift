@@ -352,7 +352,8 @@ struct CompanyOverviewSheet: View {
         // Owners and admins: the administration read (channel policy) answers before
         // Workspace is opened, and again on every open so the generation is fresh.
         .task(id: "admin." + workspace.id) {
-            guard menu.settings, let workspaceAdmin, let company = try? NativeID(workspace.id) else { return }
+            guard menu.settings, let workspaceAdmin, workspaceAdmin.isCurrent(companyID: workspace.id),
+                  let company = try? NativeID(workspace.id) else { return }
             await workspaceAdmin.store.refresh(companyID: company)?.value
         }
     }

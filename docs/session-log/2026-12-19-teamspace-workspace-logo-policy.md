@@ -27,3 +27,20 @@ Verification covers the Swift package suite, Swift 6 parsing, a focused
 simulator typecheck of the new sections with stand-ins, project registration,
 design lint, the locked copy and the public boundary. Live photo picking,
 VoiceOver and the full app target still need simulator or device acceptance.
+
+## Review fixes
+
+Queued settings work now rechecks the captured account and client generation
+before starting. The editor verifies the open company and active admin role
+before uploading and again before sending the saved URI. Matrix media must
+belong to the same account. A member role from administration overrides a
+stale admin entry in the company directory.
+
+The repeated-save test reproduced two stale logos after three saves made
+before the room received its first logo. The store now remembers intermediate
+URIs until the room shows the latest save or another writer's logo. A missing
+room during a company switch does not acknowledge the save. Tests cover
+catch-up, changing back to an earlier logo, member refusal and sign-out.
+An ImageIO check of the production preparer produced 512×512 JPEG and PNG
+output with matching media types. A Swift 6 simulator typecheck covered the
+settings sections and extracted wiring with stand-ins for host dependencies.

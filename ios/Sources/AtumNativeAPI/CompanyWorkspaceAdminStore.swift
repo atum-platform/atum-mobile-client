@@ -32,8 +32,8 @@ public struct CompanyWorkspaceAdminState: Equatable, Sendable {
 public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
     public let uri: String
     public let avatarRevision: Int64
-    /// The logo shown when the save started; while the room still shows it, the saved one wins.
-    public let replacing: String?
+    /// The room's original logo and any earlier saves still propagating to it.
+    let replacing: Set<String?>
 }
 
 /// Team Space › Workspace settings (REQ-TEAMSPACE-WORKSPACE-LOGO-POLICY-01): the
@@ -54,7 +54,7 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
     /// Companies with a write in flight (at most one write per company).
     @Published public private(set) var mutatingCompanyIDs = Set<NativeID>()
     public private(set) var accountID: String?
-    public private(set) var generation: UInt64 = 0
+    @Published public private(set) var generation: UInt64 = 0
 
     private var api: (any CompanyWorkspaceAdminAPI)?
     private var reads = [NativeID: Task<Void, Never>]()
@@ -89,8 +89,19 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
     /// replaced, else the room's own (which also wins once anyone changes it again).
     public func logoURI(for companyID: String?, roomLogoURI: String?) -> String? {
         guard accountID != nil, let id = Self.id(companyID), let saved = logoOverrides[id],
-              saved.replacing == roomLogoURI else { return roomLogoURI }
+              saved.replacing.contains(roomLogoURI) else { return roomLogoURI }
         return saved.uri
+    }
+
+    /// Retire a save once the room reaches it or shows a different writer's logo.
+    /// Missing rooms during a company switch are not an acknowledgement.
+    public func reconcileRoomLogos(_ logos: [String: String]) {
+        for (id, saved) in logoOverrides {
+            guard let uri = logos[id.rawValue] else { continue }
+            if uri == saved.uri || !saved.replacing.contains(uri) {
+                logoOverrides[id] = nil
+            }
+        }
     }
 
     /// Company ID → logo, with every logo saved here applied by `logoURI(for:roomLogoURI:)`.
@@ -232,9 +243,12 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
                           replacing: String? = nil) async -> CompanyWorkspaceAdminOutcome<CompanyAvatarSetResponse> {
         let epoch = generation
         guard accountID != nil, let api, !mutatingCompanyIDs.contains(companyID),
+              states[companyID]?.role != .member,
               let request = try? CompanyAvatarSetRequest(requestId: requestID, avatarUri: avatarURI)
         else { return .failed }
         let isCurrent: NativeDispatchGate = { [weak self] in self?.generation == epoch }
+        // The room can acknowledge the previous save while this POST is in flight.
+        let prior = logoOverrides[companyID]
         mutatingCompanyIDs.insert(companyID)
         let result: CompanyWorkspaceAdminResult<CompanyAvatarSetResponse>?
         do {
@@ -247,12 +261,17 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
         switch result {
         case let .success(answer):
             guard answer.companyId == companyID, answer.avatarUri == avatarURI else { return .failed }
-            if let prior = logoOverrides[companyID], prior.avatarRevision > answer.avatarRevision {
-                return .saved(answer)
+            var pending: Set<String?> = [replacing]
+            if let prior {
+                guard prior.avatarRevision <= answer.avatarRevision else { return .saved(answer) }
+                if prior.replacing.contains(replacing) {
+                    pending.formUnion(prior.replacing)
+                    pending.insert(prior.uri)
+                }
             }
             logoOverrides[companyID] = CompanyWorkspaceLogoOverride(uri: answer.avatarUri,
                                                                      avatarRevision: answer.avatarRevision,
-                                                                     replacing: replacing)
+                                                                     replacing: pending)
             return .saved(answer)
         case .forbidden: return .forbidden
         case .conflict: return .conflict

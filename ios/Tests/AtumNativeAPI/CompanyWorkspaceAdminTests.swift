@@ -539,6 +539,9 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         let (store, api, a) = try await readyStore(role: "member")
         XCTAssertNotNil(store.policy(for: Self.companyA))
         XCTAssertFalse(store.canManagePolicy(companyID: Self.companyA))
+        let logo = await store.setAvatar(companyID: a, avatarURI: Self.logo)
+        XCTAssertEqual(logo, .failed)
+        XCTAssertTrue(api.avatarRequests.isEmpty)
         let outcome = await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly)
         XCTAssertEqual(outcome, .failed)
         XCTAssertEqual(api.policyRequests.count, 0)
@@ -699,6 +702,40 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         let invalid = await store.setAvatar(companyID: a, avatarURI: "https://example.com/logo.png")
         XCTAssertEqual(invalid, .failed)
         XCTAssertEqual(api.avatarRequests.count, 4)
+    }
+
+    @MainActor
+    func testRepeatedLogoSavesStayAheadOfDelayedRoomUpdates() async throws {
+        let (store, api, a) = try await readyStore()
+        let second = "mxc://matrix.atumplatform.com/Second"
+        let third = "mxc://matrix.atumplatform.com/Third"
+        // The room still has no logo while all three changes commit.
+        for (index, uri) in [Self.logo, second, third].enumerated() {
+            let write = Task { await store.setAvatar(companyID: a, avatarURI: uri, replacing: nil) }
+            await api.waitForAvatarWrites(index + 1)
+            let answer = try Self.avatarAnswer(uri: uri, revision: index + 1)
+            try api.answerAvatar(index, with: .success(.success(answer)))
+            let result = await write.value
+            XCTAssertEqual(result, .saved(answer))
+        }
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: nil), third)
+        for delayed in [Self.logo, second] {
+            store.reconcileRoomLogos([Self.companyA: delayed])
+            XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: delayed), third)
+            XCTAssertEqual(store.logoURI(for: Self.companyB, roomLogoURI: delayed), delayed)
+        }
+        store.reconcileRoomLogos([Self.companyB: second])
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: second), third)
+        store.reconcileRoomLogos([Self.companyA: third])
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: second), second,
+                       "a later deliberate change back to a previous logo wins")
+        let write = Task { await store.setAvatar(companyID: a, avatarURI: Self.logo, replacing: second) }
+        await api.waitForAvatarWrites(4)
+        try api.answerAvatar(3, with: .success(.success(Self.avatarAnswer(revision: 4))))
+        _ = await write.value
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: second), Self.logo)
+        store.signOut()
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: second), second)
     }
 
     @MainActor
