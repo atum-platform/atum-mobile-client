@@ -67,8 +67,9 @@ struct TeamSpacePresentation: Equatable {
     var menu = CompanyMenuAllowed()
     /// The viewer's role in the open company, for the overview.
     var viewerRole: String?
-    /// The company Store answers with something to get (Marketplace page). The
-    /// phone has no company Store read yet, so this stays false.
+    /// P-4b: the open company's Store (`atum.company-store/1`) answered with a
+    /// team agent or a card to show (`CompanyMarketplaceStore.isAvailable(for:)`),
+    /// so the Marketplace page is there (never a dead tab).
     var marketplaceAvailable = false
     /// Team Space › Work (`atum.company-work/1`, Mobile M1c): strictly
     /// default-OFF / hidden while capability is absent or `store.entryState == .hidden`.
@@ -145,6 +146,9 @@ struct TeamSpaceActions {
     /// Team Space › Work (`atum.company-work/1`, Mobile M1c): nil or
     /// `presentation.workAvailable == false` keeps the Work page completely hidden.
     var companyWork: CompanyWorkActions?
+    /// Team Space › Marketplace (`atum.company-store/1`, P-4b, browse only): nil or
+    /// `presentation.marketplaceAvailable == false` keeps the page completely hidden.
+    var companyMarketplace: CompanyMarketplaceActions?
 }
 
 /// Bridge handed from `TeamSpaceTabHost` into `TeamSpaceScreen` for Team Space › Work.
@@ -224,9 +228,14 @@ struct TeamSpaceScreen: View {
     private var locale: Locale { Locale(identifier: design.locale) }
     private var needle: String? { TeamSpaceSearch.needle(query, locale: locale) }
 
+    /// P-4b: the Marketplace page needs both the store's answer and its actions.
+    private var marketplaceShown: Bool {
+        presentation.marketplaceAvailable && actions.companyMarketplace != nil
+    }
+
     private var pageTabs: [CompanySpaceTab] {
         CompanySpaceTabs.ids(
-            marketplaceAvailable: presentation.marketplaceAvailable,
+            marketplaceAvailable: marketplaceShown,
             workAvailable: presentation.workAvailable && actions.companyWork != nil
         )
     }
@@ -236,7 +245,7 @@ struct TeamSpaceScreen: View {
             get: {
                 CompanySpaceTabs.effective(
                     presentation.workspace.flatMap { pages[$0.id] },
-                    marketplaceAvailable: presentation.marketplaceAvailable,
+                    marketplaceAvailable: marketplaceShown,
                     workAvailable: presentation.workAvailable && actions.companyWork != nil
                 )
             },
@@ -348,6 +357,14 @@ struct TeamSpaceScreen: View {
                       let companyID = try? NativeID(workspace.id) {
                 CompanyWorkRootView(design: design, store: companyWork.store, companyID: companyID,
                                     roster: companyWork.roster(workspace.id))
+            } else if let workspace = presentation.workspace,
+                      page.wrappedValue == .marketplace,
+                      marketplaceShown,
+                      let companyMarketplace = actions.companyMarketplace {
+                CompanyMarketplacePage(design: design, store: companyMarketplace.store, companyID: workspace.id,
+                                       loadMatrixThumbnail: actions.loadMatrixThumbnail)
+                    .id(companyMarketplace.store.generation)
+                    .id(workspace.id)
             } else {
                 list
             }
@@ -399,7 +416,7 @@ struct TeamSpaceScreen: View {
                                      logoURI: presentation.logos[workspace.id],
                                      viewerRole: presentation.viewerRole, menu: presentation.menu,
                                      initialSection: destination.initialSection,
-                                     marketplaceAvailable: presentation.marketplaceAvailable,
+                                     marketplaceAvailable: marketplaceShown,
                                      loadMatrixThumbnail: actions.loadMatrixThumbnail,
                                      leave: { confirmsLeave = true },
                                      peopleRoles: actions.peopleRoles,
@@ -1089,12 +1106,25 @@ struct TeamSpaceScreen: View {
     /// view menu, which read as settings (owner, 7 Dec 2026). The strip keeps the
     /// menu's identifiers: `company.pages`, and `company.page.<tab>` per tab.
     private var surfaceTabs: some View {
+        ViewThatFits(in: .horizontal) {
+            pageStrip(fills: true)
+            // A fourth page or larger text can exceed the header width.
+            ScrollView(.horizontal) {
+                pageStrip(fills: false)
+            }
+            .scrollIndicators(.hidden)
+            .defaultScrollAnchor(page.wrappedValue == .marketplace ? .trailing : .leading, for: .initialOffset)
+        }
+        .padding(.horizontal, atum.kit.space(.s4))
+        .padding(.bottom, atum.kit.space(.s2))
+    }
+
+    private func pageStrip(fills: Bool) -> some View {
         TeamSpaceSegmentedTabs(design: design, items: pageTabs, selection: page,
                                label: team.pagesLabel, containerIdentifier: "company.pages",
+                               fills: fills,
                                title: { team.page($0) },
                                identifier: { "company.page." + $0.rawValue })
-            .padding(.horizontal, atum.kit.space(.s4))
-            .padding(.bottom, atum.kit.space(.s2))
     }
 
     // MARK: Channel sections (TS-13)

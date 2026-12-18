@@ -1,0 +1,249 @@
+{
+  "catalog": {
+    "profile": "atum.company-store/1",
+    "viewer": {
+      "canAct": false
+    },
+    "items": [
+      {
+        "itemId": "skill/summarize",
+        "kind": "skill",
+        "title": {
+          "en": "Summarize",
+          "vi": "Tóm tắt"
+        },
+        "summary": {
+          "en": "Summarize for the team",
+          "vi": "Tóm tắt cho nhóm"
+        },
+        "description": {
+          "en": "A calm helper: Summarize.",
+          "vi": "Một trợ lý điềm tĩnh: Tóm tắt."
+        },
+        "tryPrompt": {
+          "en": "Summarize this thread.",
+          "vi": "Tóm tắt chuỗi này."
+        },
+        "needs": [],
+        "glyph": "📝",
+        "accent": "#2F6FDE",
+        "featured": false,
+        "sortOrder": 10,
+        "offer": {
+          "id": "c0a4b000-0000-4000-8000-000000000202",
+          "version": 1,
+          "priceMicroProtons": 0,
+          "scope": "agent",
+          "billingInterval": "one_time",
+          "delivery": "cloud"
+        },
+        "audiences": [
+          "company"
+        ],
+        "deliverable": true,
+        "ownership": {
+          "state": "available",
+          "source": null,
+          "assistantIds": [],
+          "until": null
+        }
+      },
+      {
+        "itemId": "pet/otter",
+        "kind": "pet",
+        "title": {
+          "en": "Otter",
+          "vi": "Rái cá"
+        },
+        "summary": {
+          "en": "Otter for the team",
+          "vi": "Rái cá cho nhóm"
+        },
+        "description": {
+          "en": "A calm helper: Otter.",
+          "vi": "Một trợ lý điềm tĩnh: Rái cá."
+        },
+        "tryPrompt": {
+          "en": "Say hello.",
+          "vi": "Chào nhé."
+        },
+        "needs": [],
+        "glyph": "🐾",
+        "accent": "#a0522d",
+        "featured": false,
+        "sortOrder": 20,
+        "offer": {
+          "id": "c0a4b000-0000-4000-8000-000000000203",
+          "version": 2,
+          "priceMicroProtons": 0,
+          "scope": "account",
+          "billingInterval": "one_time",
+          "delivery": "bundled"
+        },
+        "audiences": [
+          "company"
+        ],
+        "deliverable": false,
+        "ownership": {
+          "state": "available",
+          "source": null,
+          "assistantIds": [],
+          "until": null
+        }
+      },
+      {
+        "itemId": "agent/planner",
+        "kind": "agent",
+        "title": {
+          "en": "Planner",
+          "vi": "Lập kế hoạch"
+        },
+        "summary": {
+          "en": "Planner for the team",
+          "vi": "Lập kế hoạch cho nhóm"
+        },
+        "description": {
+          "en": "A calm helper: Planner.",
+          "vi": "Một trợ lý điềm tĩnh: Lập kế hoạch."
+        },
+        "tryPrompt": {
+          "en": "Plan our week.",
+          "vi": "Lên kế hoạch tuần này."
+        },
+        "needs": [],
+        "glyph": "🧭",
+        "accent": "#3a7d44",
+        "featured": false,
+        "sortOrder": 5,
+        "offer": null,
+        "audiences": [
+          "company"
+        ],
+        "deliverable": false,
+        "ownership": {
+          "state": "visiting",
+          "source": "visit",
+          "assistantIds": [],
+          "until": "2026-12-31T00:00:00.000Z"
+        }
+      },
+      {
+        "itemId": "skill/notes",
+        "kind": "skill",
+        "title": {
+          "en": "Notes",
+          "vi": "Ghi chú"
+        },
+        "summary": {
+          "en": "Notes for the team",
+          "vi": "Ghi chú cho nhóm"
+        },
+        "description": {
+          "en": "A calm helper: Notes.",
+          "vi": "Một trợ lý điềm tĩnh: Ghi chú."
+        },
+        "tryPrompt": {
+          "en": "Take notes on this.",
+          "vi": "Ghi chú việc này."
+        },
+        "needs": [],
+        "glyph": "✦",
+        "accent": "#6b4fbb",
+        "featured": false,
+        "sortOrder": 10,
+        "offer": null,
+        "audiences": [
+          "company"
+        ],
+        "deliverable": false,
+        "ownership": {
+          "state": "owned",
+          "source": "promo",
+          "assistantIds": [],
+          "until": null
+        }
+      },
+      {
+        "itemId": "agent/researcher",
+        "kind": "agent",
+        "title": {
+          "en": "Researcher",
+          "vi": "Nghiên cứu"
+        },
+        "summary": {
+          "en": "Researcher for the team",
+          "vi": "Nghiên cứu cho nhóm"
+        },
+        "description": {
+          "en": "A calm helper: Researcher.",
+          "vi": "Một trợ lý điềm tĩnh: Nghiên cứu."
+        },
+        "tryPrompt": {
+          "en": "Research this topic.",
+          "vi": "Tìm hiểu chủ đề này."
+        },
+        "needs": [],
+        "glyph": "🔎",
+        "accent": "#204060",
+        "featured": true,
+        "sortOrder": 0,
+        "offer": {
+          "id": "c0a4b000-0000-4000-8000-000000000201",
+          "version": 1,
+          "priceMicroProtons": 1000000,
+          "renewalPriceMicroProtons": 1000000,
+          "scope": "agent",
+          "billingInterval": "month",
+          "delivery": "cloud"
+        },
+        "audiences": [
+          "company"
+        ],
+        "deliverable": true,
+        "ownership": {
+          "state": "owned",
+          "source": "purchase",
+          "assistantIds": [
+            "c0a4b000-0000-4000-8000-000000000101"
+          ],
+          "until": null
+        }
+      }
+    ]
+  },
+  "agents": {
+    "agents": [
+      {
+        "agentId": "c0a4b000-0000-4000-8000-000000000102",
+        "matrixUserId": null,
+        "name": "Planner",
+        "avatar": null,
+        "itemId": "agent/planner",
+        "state": "preparing",
+        "renewAt": null
+      },
+      {
+        "agentId": "c0a4b000-0000-4000-8000-000000000101",
+        "matrixUserId": "@researcher_bot:atum.example",
+        "name": "Researcher",
+        "avatar": "mxc://atum.example/researcher",
+        "itemId": "agent/researcher",
+        "state": "ready",
+        "renewAt": "2027-01-18T00:00:00.000Z"
+      }
+    ]
+  },
+  "emptyCatalog": {
+    "profile": "atum.company-store/1",
+    "viewer": {
+      "canAct": true
+    },
+    "items": []
+  },
+  "emptyAgents": {
+    "agents": []
+  },
+  "404": {
+    "error": "matrix_404"
+  }
+}
