@@ -2548,7 +2548,8 @@ private struct TeamSpaceTabHost: View {
                 companyWork: CompanyWorkActions(
                     store: companyWorkStore,
                     roster: { model.companyWorkRoster(companyID: $0) }),
-                companyMarketplace: CompanyMarketplaceActions(store: marketplace)
+                companyMarketplace: CompanyMarketplaceActions(store: marketplace),
+                companyBoard: CompanyBoardActions(store: model.companyBoard)
             )
         )
         // Slice T: only the displayed company's own theme, never another

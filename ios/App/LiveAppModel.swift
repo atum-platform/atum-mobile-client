@@ -8081,6 +8081,9 @@ final class LiveAppModel {
         let marketplace = companyMarketplace
         let marketplaceGeneration = marketplace.generation
         let marketplaceCompanyID = marketplace.activeCompanyID
+        let board = companyBoard
+        let boardGeneration = board.generation
+        let boardCompanyID = board.activeCompanyID
         await companyWorkspace.refresh()
         // A refresh can change or remove the open company (left, removed).
         syncCompanyPeopleRoles()
@@ -8091,6 +8094,10 @@ final class LiveAppModel {
         // P-4b: the company Store can change (a hire, a visit ending) without a company switch.
         if marketplaceGeneration == marketplace.generation, marketplaceCompanyID == marketplace.activeCompanyID {
             await marketplace.refreshNow()
+        }
+        // Board 1.1: teammates move cards without a company switch.
+        if boardGeneration == board.generation, boardCompanyID == board.activeCompanyID {
+            board.scheduleRefresh()
         }
     }
 
@@ -8212,6 +8219,7 @@ final class LiveAppModel {
         publishCompanyBotIdentity()
         syncCompanyWorkspaceTheme(owner: owner, client: client)
         syncCompanyMarketplace(owner: owner, client: client)
+        syncCompanyBoard(owner: owner, client: client)
         if store.state == .idle, store.companyID != nil, client != nil {
             let generation = store.currentGeneration
             Task { @MainActor [weak store] in
@@ -8253,6 +8261,23 @@ final class LiveAppModel {
         marketplace.select(companyID: companyID)
         // Opening or switching to a company re-reads its Marketplace; the cached one shows meanwhile.
         marketplace.scheduleRefresh()
+    }
+
+    // MARK: Team Space Board (`atum.company-board/1.1`)
+
+    /// The open company's Board, cached per company for this account. Bound with
+    /// the Marketplace to (account, domain client, open Team Space company);
+    /// Personal space selects nil, and sign-out (owner nil) wipes it.
+    @ObservationIgnored let companyBoard = CompanyBoardStore()
+
+    private func syncCompanyBoard(owner: String?, client: NativeDomainClient?) {
+        let board = companyBoard
+        board.bind(accountID: owner, api: client)
+        let companyID = owner == nil ? nil : botCompanyID.flatMap { try? NativeID($0) }
+        guard board.activeCompanyID != companyID else { return }
+        board.select(companyID: companyID)
+        // Opening or switching to a company re-reads its Board; the cached one shows meanwhile.
+        board.scheduleRefresh()
     }
 
     func bindCompanyBot(_ store: LiveConversationStore, roomID: String) {
