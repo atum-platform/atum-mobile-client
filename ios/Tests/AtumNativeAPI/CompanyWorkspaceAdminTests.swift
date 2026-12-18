@@ -1,0 +1,1069 @@
+import Combine
+import Foundation
+import XCTest
+@testable import AtumNativeAPI
+
+/// REQ-TEAMSPACE-WORKSPACE-LOGO-POLICY-01: the closed `administration`, `policy`
+/// and `set-avatar` contracts, the client's fixed routes and wires, the
+/// per-company admin store (scope, monotonic generations, conflicts without
+/// replay, one write at a time) and the locked five-locale copy.
+final class CompanyWorkspaceAdminTests: XCTestCase {
+    private static let companyA = "0a0a0a0a-0000-4000-8000-00000000000a"
+    private static let companyB = "0b0b0b0b-0000-4000-8000-00000000000b"
+    private static let invitationID = "1c1c1c1c-0000-4000-8000-00000000001c"
+    private static let requestID = "2d2d2d2d-0000-4000-8000-00000000002d"
+    private static let ownerRef = String(repeating: "o", count: 43)
+    private static let adminRef = String(repeating: "A", count: 42) + "_"
+    private static let logo = "mxc://matrix.atumplatform.com/AbCdEf_123-xyz"
+
+    override func tearDown() {
+        AdminURLProtocol.state.reset()
+        super.tearDown()
+    }
+
+    // MARK: - Builders
+
+    private static func snapshotObject(companyID: String = companyA, role: String = "admin", generation: Int = 3,
+                                       channelCreation: String = "members") -> [String: Any] {
+        [
+            "schemaVersion": 4,
+            "company": [
+                "id": companyID, "displayName": "Acme", "role": role, "ownerMemberRef": ownerRef,
+                "authorityGeneration": generation, "policy": ["channelCreation": channelCreation],
+            ] as [String: Any],
+            "members": [
+                ["memberRef": ownerRef, "role": "owner", "state": "active", "admissionEpoch": 1],
+                ["memberRef": adminRef, "role": "admin", "state": "active", "admissionEpoch": 2],
+            ] as [[String: Any]],
+            "invitations": [invitationObject()],
+        ]
+    }
+
+    private static func invitationObject() -> [String: Any] {
+        [
+            "id": invitationID, "companyId": companyA, "targetHandle": "casey", "role": "member",
+            "state": "pending", "createdAt": 1_700_000_000, "expiresAt": 1_700_600_000,
+            "inviter": ["handle": "owner_one", "displayName": "Owner"] as [String: Any],
+        ]
+    }
+
+    private static func data(_ object: Any) throws -> Data {
+        try JSONSerialization.data(withJSONObject: object)
+    }
+
+    private static func snapshot(companyID: String = companyA, role: String = "admin", generation: Int = 3,
+                                 channelCreation: String = "members") throws -> CompanyWorkspaceAdminSnapshot {
+        try CompanyWorkspaceAdminSnapshot.decode(data(snapshotObject(companyID: companyID, role: role,
+                                                                     generation: generation,
+                                                                     channelCreation: channelCreation)))
+    }
+
+    private static func policyAnswerObject(companyID: String = companyA, channelCreation: String = "admins_only",
+                                           generation: Int = 4, replayed: Bool = false) -> [String: Any] {
+        ["schemaVersion": 4, "companyId": companyID, "policy": ["channelCreation": channelCreation],
+         "authorityGeneration": generation, "replayed": replayed]
+    }
+
+    private static func policyAnswer(companyID: String = companyA, channelCreation: String = "admins_only",
+                                     generation: Int = 4) throws -> CompanyPolicyUpdateResponse {
+        try CompanyPolicyUpdateResponse.decode(data(policyAnswerObject(companyID: companyID,
+                                                                       channelCreation: channelCreation,
+                                                                       generation: generation)))
+    }
+
+    private static func avatarAnswerObject(companyID: String = companyA, uri: String = logo, revision: Int = 2,
+                                           replayed: Bool = false) -> [String: Any] {
+        ["schemaVersion": 8, "operation": "set_avatar", "companyId": companyID, "avatarUri": uri,
+         "avatarRevision": revision, "replayed": replayed]
+    }
+
+    private static func avatarAnswer(companyID: String = companyA, uri: String = logo,
+                                     revision: Int = 2) throws -> CompanyAvatarSetResponse {
+        try CompanyAvatarSetResponse.decode(data(avatarAnswerObject(companyID: companyID, uri: uri, revision: revision)))
+    }
+
+    private static func jsonObject(_ data: Data) throws -> NSDictionary {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+    }
+
+    // MARK: - Logo contract
+
+    func testAvatarRequestEncodesExactlyTheClosedPlatformShape() throws {
+        let request = try CompanyAvatarSetRequest(requestId: Self.requestID, avatarUri: Self.logo)
+        let object = try Self.jsonObject(request.encoded())
+        XCTAssertEqual(object, ["requestId": Self.requestID, "operation": "set_avatar", "avatarUri": Self.logo]
+            as NSDictionary)
+        XCTAssertThrowsError(try CompanyAvatarSetRequest(requestId: Self.requestID.uppercased(), avatarUri: Self.logo))
+        XCTAssertThrowsError(try CompanyAvatarSetRequest(requestId: "set-avatar-1", avatarUri: Self.logo))
+        XCTAssertThrowsError(try CompanyAvatarSetRequest(requestId: Self.requestID, avatarUri: "https://example.com/a.png"))
+        // A fresh request id is always the lowercase UUID the Platform takes.
+        XCTAssertNoThrow(try CompanyAvatarSetRequest(requestId: CompanyWorkspaceAdminContract.newRequestID(),
+                                                     avatarUri: Self.logo))
+    }
+
+    func testAvatarURIValidationIsStrictMXC() {
+        let server = String(repeating: "s", count: 255), media = String(repeating: "m", count: 255)
+        for good in [Self.logo, "mxc://a/b", "mxc://a.b-c_d/E_f-9", "mxc://\(server)/\(media)"] {
+            XCTAssertTrue(CompanyWorkspaceAdminContract.isValidAvatarURI(good), good)
+        }
+        for bad in ["", "mxc://", "mxc:///b", "mxc://a/", "mxc://a", "mxc://a/b/c", "mxc://a/b.c", "mxc://a:8448/b",
+                    "MXC://a/b", "https://a/b", "mxc://a/b\n", " mxc://a/b", "mxc://a/b ", "mxc://ä/b",
+                    "mxc://\(server)s/b", "mxc://a/\(media)m", "mxc://a/b?c", "mxc://a/b#c"] {
+            XCTAssertFalse(CompanyWorkspaceAdminContract.isValidAvatarURI(bad), bad)
+        }
+    }
+
+    func testAvatarResponseDecodesClosedSchemaVersionEight() throws {
+        let answer = try Self.avatarAnswer()
+        XCTAssertEqual(answer.companyId.rawValue, Self.companyA)
+        XCTAssertEqual(answer.avatarUri, Self.logo)
+        XCTAssertEqual(answer.avatarRevision, 2)
+        XCTAssertFalse(answer.replayed)
+        let edits: [(String, (inout [String: Any]) -> Void)] = [
+            ("schema 4", { $0["schemaVersion"] = 4 }),
+            ("schema 9", { $0["schemaVersion"] = 9 }),
+            ("operation", { $0["operation"] = "set_logo" }),
+            ("unknown key", { $0["extra"] = true }),
+            ("missing replayed", { $0["replayed"] = nil }),
+            ("numeric replayed", { $0["replayed"] = 1 }),
+            ("revision 0", { $0["avatarRevision"] = 0 }),
+            ("fractional revision", { $0["avatarRevision"] = 2.5 }),
+            ("http uri", { $0["avatarUri"] = "https://example.com/a.png" }),
+            ("bad company", { $0["companyId"] = Self.companyA.uppercased() }),
+        ]
+        for (name, edit) in edits {
+            var object = Self.avatarAnswerObject()
+            edit(&object)
+            XCTAssertThrowsError(try CompanyAvatarSetResponse.decode(Self.data(object)), name)
+        }
+    }
+
+    // MARK: - Administration contract
+
+    func testAdministrationSnapshotDecodesTheClosedWire13Answer() throws {
+        let snapshot = try Self.snapshot()
+        XCTAssertEqual(CompanyWorkspaceAdminContract.administrationSchemaVersion, 4)
+        XCTAssertEqual(snapshot.companyId.rawValue, Self.companyA)
+        XCTAssertEqual(snapshot.displayName, "Acme")
+        XCTAssertEqual(snapshot.role, .admin)
+        XCTAssertEqual(snapshot.ownerMemberRef, Self.ownerRef)
+        XCTAssertEqual(snapshot.authorityGeneration, 3)
+        XCTAssertEqual(snapshot.policy, CompanyWorkspacePolicy(channelCreation: .members))
+        XCTAssertEqual(snapshot.members.count, 2)
+        XCTAssertEqual(snapshot.invitations.first?.state, .pending)
+        XCTAssertEqual(try Self.snapshot(channelCreation: "admins_only").policy.channelCreation, .adminsOnly)
+        XCTAssertTrue(try Self.snapshot(role: "owner").role.canManage)
+        XCTAssertFalse(try Self.snapshot(role: "member").role.canManage)
+
+        // A superseded invitation names its replacement; no invitations is fine.
+        var object = Self.snapshotObject()
+        var superseded = Self.invitationObject()
+        superseded["state"] = "superseded"
+        superseded["supersededByInvitationId"] = Self.requestID
+        object["invitations"] = [superseded]
+        XCTAssertNoThrow(try CompanyWorkspaceAdminSnapshot.decode(Self.data(object)))
+        object["invitations"] = [] as [Any]
+        XCTAssertNoThrow(try CompanyWorkspaceAdminSnapshot.decode(Self.data(object)))
+    }
+
+    func testAdministrationSnapshotRejectsEveryOpenOrInconsistentAnswer() throws {
+        func company(_ change: @escaping (inout [String: Any]) -> Void) -> (inout [String: Any]) -> Void {
+            { object in
+                var company = object["company"] as! [String: Any]
+                change(&company)
+                object["company"] = company
+            }
+        }
+        func member(_ index: Int, _ change: @escaping (inout [String: Any]) -> Void) -> (inout [String: Any]) -> Void {
+            { object in
+                var members = object["members"] as! [[String: Any]]
+                change(&members[index])
+                object["members"] = members
+            }
+        }
+        func invitation(_ change: @escaping (inout [String: Any]) -> Void) -> (inout [String: Any]) -> Void {
+            { object in
+                var row = Self.invitationObject()
+                change(&row)
+                object["invitations"] = [row]
+            }
+        }
+        let rejects: [(String, (inout [String: Any]) -> Void)] = [
+            ("schema 3", { $0["schemaVersion"] = 3 }),
+            ("schema 5", { $0["schemaVersion"] = 5 }),
+            ("unknown top key", { $0["wireVersion"] = "1.3" }),
+            ("missing members", { $0["members"] = nil }),
+            ("missing invitations", { $0["invitations"] = nil }),
+            ("no members", { $0["members"] = [] as [Any] }),
+            ("unknown company key", company { $0["avatarUri"] = Self.logo }),
+            ("missing policy", company { $0["policy"] = nil }),
+            ("open policy", company { $0["policy"] = ["channelCreation": "members", "directMemberAdd": "members"] }),
+            ("unknown policy", company { $0["policy"] = ["channelCreation": "owners"] }),
+            ("generation 0", company { $0["authorityGeneration"] = 0 }),
+            ("fractional generation", company { $0["authorityGeneration"] = 3.5 }),
+            ("unknown role", company { $0["role"] = "guest" }),
+            ("empty name", company { $0["displayName"] = "" }),
+            ("long name", company { $0["displayName"] = String(repeating: "n", count: 121) }),
+            ("bad owner ref", company { $0["ownerMemberRef"] = "short" }),
+            ("owner mismatch", company { $0["ownerMemberRef"] = Self.adminRef }),
+            ("two owners", member(1) { $0["role"] = "owner" }),
+            ("no active owner", member(0) { $0["state"] = "revoking" }),
+            ("duplicate refs", member(1) { $0["memberRef"] = Self.ownerRef }),
+            ("unknown member key", member(1) { $0["handle"] = "casey" }),
+            ("member epoch 0", member(1) { $0["admissionEpoch"] = 0 }),
+            ("invited member state", member(1) { $0["state"] = "invited" }),
+            ("invitation unknown key", invitation { $0["memberRef"] = Self.adminRef }),
+            ("invitation owner role", invitation { $0["role"] = "owner" }),
+            ("invitation expires first", invitation { $0["expiresAt"] = 1_600_000_000 }),
+            ("superseded without replacement", invitation { $0["state"] = "superseded" }),
+            ("replacement without superseded", invitation { $0["supersededByInvitationId"] = Self.requestID }),
+            ("self replacement", invitation {
+                $0["state"] = "superseded"
+                $0["supersededByInvitationId"] = Self.invitationID
+            }),
+            ("bad handle", invitation { $0["targetHandle"] = "Casey" }),
+            ("open inviter", invitation { $0["inviter"] = ["handle": NSNull(), "displayName": NSNull(), "id": 1] }),
+            ("duplicate invitations", { $0["invitations"] = [Self.invitationObject(), Self.invitationObject()] }),
+        ]
+        for (name, edit) in rejects {
+            var object = Self.snapshotObject()
+            edit(&object)
+            XCTAssertThrowsError(try CompanyWorkspaceAdminSnapshot.decode(Self.data(object)), name)
+        }
+        // The snapshot's own bounds: at most 100 members.
+        var crowded = Self.snapshotObject()
+        crowded["members"] = [["memberRef": Self.ownerRef, "role": "owner", "state": "active", "admissionEpoch": 1]]
+            + (0..<100).map { index in
+                ["memberRef": String(format: "m%042d", index), "role": "member", "state": "active",
+                 "admissionEpoch": 1] as [String: Any]
+            }
+        XCTAssertThrowsError(try CompanyWorkspaceAdminSnapshot.decode(Self.data(crowded)))
+    }
+
+    // MARK: - Policy contract
+
+    func testPolicyRequestEncodesExactlyTheClosedPlatformShape() throws {
+        let request = try CompanyPolicyUpdateRequest(requestId: Self.requestID,
+                                                     policy: CompanyWorkspacePolicy(channelCreation: .adminsOnly),
+                                                     expectedAuthorityGeneration: 3)
+        XCTAssertEqual(try Self.jsonObject(request.encoded()),
+                       ["requestId": Self.requestID, "policy": ["channelCreation": "admins_only"],
+                        "expectedAuthorityGeneration": 3] as NSDictionary)
+        let members = try CompanyPolicyUpdateRequest(requestId: Self.requestID,
+                                                     policy: CompanyWorkspacePolicy(channelCreation: .members),
+                                                     expectedAuthorityGeneration: NativeAPI.maximumInteger)
+        XCTAssertEqual((try Self.jsonObject(members.encoded())["policy"] as? NSDictionary)?["channelCreation"] as? String,
+                       "members")
+        let policy = CompanyWorkspacePolicy(channelCreation: .members)
+        for generation: Int64 in [0, -1, NativeAPI.maximumInteger + 1] {
+            XCTAssertThrowsError(try CompanyPolicyUpdateRequest(requestId: Self.requestID, policy: policy,
+                                                                expectedAuthorityGeneration: generation))
+        }
+        for id in ["", "policy-1", Self.requestID.uppercased(), Self.requestID + "0"] {
+            XCTAssertThrowsError(try CompanyPolicyUpdateRequest(requestId: id, policy: policy,
+                                                                expectedAuthorityGeneration: 1), id)
+        }
+    }
+
+    func testPolicyResponseDecodesClosedSchemaVersionFour() throws {
+        let answer = try Self.policyAnswer()
+        XCTAssertEqual(answer.policy.channelCreation, .adminsOnly)
+        XCTAssertEqual(answer.authorityGeneration, 4)
+        XCTAssertFalse(answer.replayed)
+        let edits: [(String, (inout [String: Any]) -> Void)] = [
+            ("schema 8", { $0["schemaVersion"] = 8 }),
+            ("unknown key", { $0["ownerMemberRef"] = Self.ownerRef }),
+            ("open policy", { $0["policy"] = ["channelCreation": "members", "x": 1] }),
+            ("missing replayed", { $0["replayed"] = nil }),
+            ("generation 0", { $0["authorityGeneration"] = 0 }),
+            ("bad company", { $0["companyId"] = "acme" }),
+        ]
+        for (name, edit) in edits {
+            var object = Self.policyAnswerObject()
+            edit(&object)
+            XCTAssertThrowsError(try CompanyPolicyUpdateResponse.decode(Self.data(object)), name)
+        }
+    }
+
+    // MARK: - Client
+
+    @MainActor
+    private func makeClient(rejected: AdminLockedBox<Int>? = nil) -> NativeDomainClient {
+        NativeDomainClient(testAuthorization: { refresh in refresh ? "bearer-token-2" : "bearer-token-1" },
+                           protocolClasses: [AdminURLProtocol.self],
+                           onAuthenticationFailure: { _ in rejected?.mutate { $0 += 1 } })
+    }
+
+    private static func body(_ request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1_024)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+
+    private func answer(_ status: Int, _ body: Data, type: String = "application/json") {
+        AdminURLProtocol.state.handler = { _ in (status, ["Content-Type": type], body) }
+    }
+
+    @MainActor
+    func testClientReadsAdministrationOnItsFixedRouteAndWire() async throws {
+        let companyID = try NativeID(Self.companyA)
+        let body = try Self.data(Self.snapshotObject())
+        AdminURLProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.absoluteString,
+                           "https://api.atumplatform.com/api/matrix/v1/companies/\(Self.companyA)/administration")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Company-Wire"), "1.3")
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-capabilities"))
+            XCTAssertNil(Self.body(request).flatMap { $0.isEmpty ? nil : $0 })
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer bearer-token-1")
+            return (200, ["Content-Type": "application/json"], body)
+        }
+        let client = makeClient()
+        let read = try await client.companyWorkspaceAdministration(companyID: companyID, isCurrent: { true })
+        XCTAssertEqual(read, .success(try Self.snapshot()))
+
+        for (status, expected) in [(403, CompanyWorkspaceAdminResult<CompanyWorkspaceAdminSnapshot>.forbidden),
+                                   (404, .unavailable), (409, .conflict)] {
+            answer(status, Data(#"{"error":"matrix_\#(status)"}"#.utf8))
+            let refused = try await client.companyWorkspaceAdministration(companyID: companyID, isCurrent: { true })
+            XCTAssertEqual(refused, expected, "\(status)")
+        }
+        answer(404, Data("no".utf8), type: "text/html")
+        let unavailable = try await client.companyWorkspaceAdministration(companyID: companyID, isCurrent: { true })
+        XCTAssertEqual(unavailable, .unavailable)
+
+        let rejected: [(String, Int, Data)] = [
+            ("foreign company", 200, try Self.data(Self.snapshotObject(companyID: Self.companyB))),
+            ("malformed", 200, Data(#"{"schemaVersion":4}"#.utf8)),
+            ("administration off", 503, Data(#"{"error":"matrix_503"}"#.utf8)),
+            ("bad request", 400, Data(#"{"error":"matrix_400"}"#.utf8)),
+        ]
+        for (name, status, body) in rejected {
+            answer(status, body)
+            do {
+                _ = try await client.companyWorkspaceAdministration(companyID: companyID, isCurrent: { true })
+                XCTFail("\(name) must fail")
+            } catch {
+                XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse, name)
+            }
+        }
+
+        // The gate is honoured before anything is sent.
+        let sent = AdminURLProtocol.state.requestCount
+        do {
+            _ = try await client.companyWorkspaceAdministration(companyID: companyID, isCurrent: { false })
+            XCTFail("A closed gate must not dispatch")
+        } catch {}
+        XCTAssertEqual(AdminURLProtocol.state.requestCount, sent)
+    }
+
+    @MainActor
+    func testClientPostsPolicyOnceUnderWire13AndChecksTheAnswer() async throws {
+        let companyID = try NativeID(Self.companyA)
+        let request = try CompanyPolicyUpdateRequest(requestId: Self.requestID,
+                                                     policy: CompanyWorkspacePolicy(channelCreation: .adminsOnly),
+                                                     expectedAuthorityGeneration: 3)
+        let sent = AdminLockedBox<[Data]>([])
+        let saved = try Self.data(Self.policyAnswerObject())
+        AdminURLProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.absoluteString,
+                           "https://api.atumplatform.com/api/matrix/v1/companies/\(Self.companyA)/policy")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Company-Wire"), "1.3")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-capabilities"))
+            sent.mutate { $0.append(Self.body(request) ?? Data()) }
+            return (200, ["Content-Type": "application/json"], saved)
+        }
+        let client = makeClient()
+        let result = try await client.updateCompanyWorkspacePolicy(companyID: companyID, request: request,
+                                                                   isCurrent: { true })
+        XCTAssertEqual(result, .success(try Self.policyAnswer()))
+        XCTAssertEqual(sent.value.count, 1)
+        XCTAssertEqual(try Self.jsonObject(XCTUnwrap(sent.value.first)), try Self.jsonObject(request.encoded()))
+
+        answer(409, Data(#"{"error":"matrix_409"}"#.utf8))
+        let conflict = try await client.updateCompanyWorkspacePolicy(companyID: companyID, request: request,
+                                                                     isCurrent: { true })
+        XCTAssertEqual(conflict, .conflict)
+        answer(403, Data(#"{"error":"matrix_403"}"#.utf8))
+        let forbidden = try await client.updateCompanyWorkspacePolicy(companyID: companyID, request: request,
+                                                                      isCurrent: { true })
+        XCTAssertEqual(forbidden, .forbidden)
+        answer(404, Data(#"{"error":"matrix_404"}"#.utf8))
+        let unavailable = try await client.updateCompanyWorkspacePolicy(companyID: companyID, request: request,
+                                                                        isCurrent: { true })
+        XCTAssertEqual(unavailable, .unavailable)
+
+        let rejected: [(String, Int, Data)] = [
+            ("other policy", 200, try Self.data(Self.policyAnswerObject(channelCreation: "members"))),
+            ("older generation", 200, try Self.data(Self.policyAnswerObject(generation: 2))),
+            ("foreign company", 200, try Self.data(Self.policyAnswerObject(companyID: Self.companyB))),
+            ("bad request", 400, Data(#"{"error":"matrix_400"}"#.utf8)),
+            ("server error", 500, Data(#"{"error":"matrix_500"}"#.utf8)),
+            ("unavailable", 503, Data(#"{"error":"matrix_503"}"#.utf8)),
+        ]
+        for (name, status, body) in rejected {
+            answer(status, body)
+            let before = AdminURLProtocol.state.requestCount
+            do {
+                _ = try await client.updateCompanyWorkspacePolicy(companyID: companyID, request: request,
+                                                                  isCurrent: { true })
+                XCTFail("\(name) must fail")
+            } catch {
+                XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse, name)
+            }
+            XCTAssertEqual(AdminURLProtocol.state.requestCount, before + 1, "\(name) is never retried")
+        }
+        // A replayed answer for the same request is the same save.
+        answer(200, try Self.data(Self.policyAnswerObject(replayed: true)))
+        let replayed = try await client.updateCompanyWorkspacePolicy(companyID: companyID, request: request,
+                                                                     isCurrent: { true })
+        guard case let .success(value) = replayed else { return XCTFail("replayed must save") }
+        XCTAssertTrue(value.replayed)
+    }
+
+    @MainActor
+    func testClientSetsAvatarUnderWire18RefreshingTheBearerOnce() async throws {
+        let companyID = try NativeID(Self.companyA)
+        let request = try CompanyAvatarSetRequest(requestId: Self.requestID, avatarUri: Self.logo)
+        let rejected = AdminLockedBox<Int>(0)
+        let bodies = AdminLockedBox<[Data]>([])
+        let saved = try Self.data(Self.avatarAnswerObject())
+        AdminURLProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.absoluteString,
+                           "https://api.atumplatform.com/api/matrix/v1/companies/\(Self.companyA)/set-avatar")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Company-Wire"), "1.8")
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-capabilities"))
+            bodies.mutate { $0.append(Self.body(request) ?? Data()) }
+            return request.value(forHTTPHeaderField: "Authorization") == "Bearer bearer-token-2"
+                ? (200, ["Content-Type": "application/json"], saved)
+                : (401, ["Content-Type": "text/plain"], Data())
+        }
+        let client = makeClient(rejected: rejected)
+        let result = try await client.setCompanyAvatar(companyID: companyID, request: request, isCurrent: { true })
+        XCTAssertEqual(result, .success(try Self.avatarAnswer()))
+        XCTAssertEqual(bodies.value.count, 2)
+        XCTAssertEqual(bodies.value[0], bodies.value[1], "the one replay carries the same request id")
+        XCTAssertEqual(try Self.jsonObject(bodies.value[0]),
+                       ["requestId": Self.requestID, "operation": "set_avatar", "avatarUri": Self.logo] as NSDictionary)
+        XCTAssertEqual(rejected.value, 0)
+
+        answer(200, try Self.data(Self.avatarAnswerObject(uri: "mxc://matrix.atumplatform.com/Other")))
+        do {
+            _ = try await client.setCompanyAvatar(companyID: companyID, request: request, isCurrent: { true })
+            XCTFail("another URI must fail")
+        } catch {
+            XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse)
+        }
+        for (status, expected) in [(403, CompanyWorkspaceAdminResult<CompanyAvatarSetResponse>.forbidden),
+                                   (404, .unavailable), (409, .conflict)] {
+            answer(status, Data(#"{"error":"matrix_\#(status)"}"#.utf8))
+            let refused = try await client.setCompanyAvatar(companyID: companyID, request: request, isCurrent: { true })
+            XCTAssertEqual(refused, expected)
+        }
+
+        answer(401, Data(), type: "text/plain")
+        let before = AdminURLProtocol.state.requestCount
+        do {
+            _ = try await client.setCompanyAvatar(companyID: companyID, request: request, isCurrent: { true })
+            XCTFail("A terminal 401 must fail")
+        } catch {
+            XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse)
+        }
+        XCTAssertEqual(AdminURLProtocol.state.requestCount, before + 2, "exactly one refresh")
+        XCTAssertEqual(rejected.value, 1, "the refreshed bearer is reported once")
+    }
+
+    // MARK: - Store
+
+    @MainActor
+    private func readyStore(role: String = "admin", generation: Int = 3, channelCreation: String = "members")
+        async throws -> (CompanyWorkspaceAdminStore, DeferredAdminAPI, NativeID) {
+        let a = try NativeID(Self.companyA)
+        let api = DeferredAdminAPI()
+        let store = CompanyWorkspaceAdminStore()
+        store.bind(accountID: "account-1", api: api)
+        let read = try XCTUnwrap(store.refresh(companyID: a))
+        await api.waitForReads(1)
+        try api.answerRead(with: .success(.success(Self.snapshot(role: role, generation: generation,
+                                                                 channelCreation: channelCreation))))
+        await read.value
+        XCTAssertEqual(store.state(for: Self.companyA)?.authorityGeneration, Int64(generation))
+        return (store, api, a)
+    }
+
+    @MainActor
+    func testReadThenPolicyWritePublishesTheSavedPolicyWithoutARead() async throws {
+        let (store, api, a) = try await readyStore()
+        XCTAssertEqual(store.policy(for: Self.companyA)?.channelCreation, .members)
+        XCTAssertTrue(store.canManagePolicy(companyID: Self.companyA))
+        XCTAssertNil(store.policy(for: Self.companyB))
+        XCTAssertNil(store.policy(for: "not-a-company"))
+
+        let write = Task { await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly,
+                                                                   requestID: Self.requestID) }
+        await api.waitForPolicyWrites(1)
+        XCTAssertTrue(store.isMutating(companyID: Self.companyA))
+        XCTAssertEqual(api.policyRequests.first?.request,
+                       try CompanyPolicyUpdateRequest(requestId: Self.requestID,
+                                                      policy: CompanyWorkspacePolicy(channelCreation: .adminsOnly),
+                                                      expectedAuthorityGeneration: 3))
+        try api.answerPolicy(with: .success(.success(Self.policyAnswer(generation: 4))))
+        let outcome = await write.value
+        XCTAssertEqual(outcome, .saved(CompanyWorkspacePolicy(channelCreation: .adminsOnly)))
+        XCTAssertFalse(store.isMutating(companyID: Self.companyA))
+        XCTAssertEqual(store.state(for: Self.companyA),
+                       CompanyWorkspaceAdminState(role: .admin, policy: CompanyWorkspacePolicy(channelCreation: .adminsOnly),
+                                                  authorityGeneration: 4))
+        XCTAssertEqual(api.reads, 1, "a saved write is published without a re-read")
+
+        // The same policy again is already saved: nothing is sent.
+        let same = await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly)
+        XCTAssertEqual(same, .saved(CompanyWorkspacePolicy(channelCreation: .adminsOnly)))
+        XCTAssertEqual(api.policyRequests.count, 1)
+    }
+
+    @MainActor
+    func testMembersSeeNoPolicyControlAndCannotWrite() async throws {
+        let (store, api, a) = try await readyStore(role: "member")
+        XCTAssertNotNil(store.policy(for: Self.companyA))
+        XCTAssertFalse(store.canManagePolicy(companyID: Self.companyA))
+        let logo = await store.setAvatar(companyID: a, avatarURI: Self.logo)
+        XCTAssertEqual(logo, .failed)
+        XCTAssertTrue(api.avatarRequests.isEmpty)
+        let outcome = await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly)
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(api.policyRequests.count, 0)
+        // Nothing read yet for B: nothing to write against.
+        let unread = await store.updateChannelCreationPolicy(companyID: try NativeID(Self.companyB), policy: .members)
+        XCTAssertEqual(unread, .failed)
+        XCTAssertEqual(api.policyRequests.count, 0)
+    }
+
+    @MainActor
+    func testAuthorityGenerationOnlyMovesForwardAndARefusalNeverErasesASave() async throws {
+        let (store, api, a) = try await readyStore()
+        // A read in flight from before the write answers with the old generation.
+        let staleRead = try XCTUnwrap(store.refresh(companyID: a))
+        await api.waitForReads(2)
+        let write = Task { await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly) }
+        await api.waitForPolicyWrites(1)
+        try api.answerPolicy(with: .success(.success(Self.policyAnswer(generation: 4))))
+        _ = await write.value
+        try api.answerRead(with: .success(.success(Self.snapshot(generation: 3, channelCreation: "members"))))
+        await staleRead.value
+        XCTAssertEqual(store.policy(for: Self.companyA)?.channelCreation, .adminsOnly,
+                       "an older generation never overwrites a newer one")
+        XCTAssertEqual(store.state(for: Self.companyA)?.authorityGeneration, 4)
+
+        // A refusal from a read that started before a saved write does not erase it.
+        let refusedRead = try XCTUnwrap(store.refresh(companyID: a))
+        await api.waitForReads(3)
+        let second = Task { await store.updateChannelCreationPolicy(companyID: a, policy: .members) }
+        await api.waitForPolicyWrites(2)
+        try api.answerPolicy(1, with: .success(.success(Self.policyAnswer(channelCreation: "members", generation: 5))))
+        _ = await second.value
+        try api.answerRead(with: .success(.forbidden))
+        await refusedRead.value
+        XCTAssertEqual(store.state(for: Self.companyA)?.authorityGeneration, 5)
+
+        // A delayed transport error keeps what is held.
+        let lostRead = try XCTUnwrap(store.refresh(companyID: a))
+        await api.waitForReads(4)
+        try api.answerRead(with: .failure(NativeDomainClientFailure.transportUnavailable))
+        await lostRead.value
+        XCTAssertEqual(store.state(for: Self.companyA)?.authorityGeneration, 5)
+
+        // A newer read is adopted; then a fresh refusal (role lost, route off) clears it.
+        let newer = try XCTUnwrap(store.refresh(companyID: a))
+        await api.waitForReads(5)
+        try api.answerRead(with: .success(.success(Self.snapshot(generation: 9, channelCreation: "admins_only"))))
+        await newer.value
+        XCTAssertEqual(store.state(for: Self.companyA)?.authorityGeneration, 9)
+        for refusal in [CompanyWorkspaceAdminResult<CompanyWorkspaceAdminSnapshot>.unavailable, .forbidden] {
+            let expected = api.reads + 1
+            let read = try XCTUnwrap(store.refresh(companyID: a))
+            await api.waitForReads(expected)
+            try api.answerRead(with: .success(refusal))
+            await read.value
+            XCTAssertNil(store.policy(for: Self.companyA))
+        }
+    }
+
+    @MainActor
+    func testConflictAndLostAnswersRereadWithoutReplaying() async throws {
+        let (store, api, a) = try await readyStore()
+        let first = Task { await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly) }
+        await api.waitForPolicyWrites(1)
+        try api.answerPolicy(with: .success(.conflict))
+        let conflict = await first.value
+        XCTAssertEqual(conflict, .conflict)
+        await api.waitForReads(2)
+        try api.answerRead(with: .success(.success(Self.snapshot(generation: 6))))
+        while store.state(for: Self.companyA)?.authorityGeneration != 6 { await Task.yield() }
+        XCTAssertEqual(api.policyRequests.count, 1, "a conflict is never replayed")
+
+        let lost = Task { await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly) }
+        await api.waitForPolicyWrites(2)
+        XCTAssertEqual(api.policyRequests[1].request.expectedAuthorityGeneration, 6, "the next write uses the re-read")
+        try api.answerPolicy(1, with: .failure(NativeDomainClientFailure.transportUnavailable))
+        let failed = await lost.value
+        XCTAssertEqual(failed, .failed)
+        await api.waitForReads(3)
+        // The lost write had committed: the re-read shows it.
+        try api.answerRead(with: .success(.success(Self.snapshot(generation: 7, channelCreation: "admins_only"))))
+        while store.state(for: Self.companyA)?.authorityGeneration != 7 { await Task.yield() }
+        XCTAssertEqual(store.policy(for: Self.companyA)?.channelCreation, .adminsOnly)
+        XCTAssertEqual(api.policyRequests.count, 2, "a lost answer is never replayed")
+
+        // A refusal keeps the policy and does not re-read.
+        let refused = Task { await store.updateChannelCreationPolicy(companyID: a, policy: .members) }
+        await api.waitForPolicyWrites(3)
+        try api.answerPolicy(2, with: .success(.forbidden))
+        let forbidden = await refused.value
+        XCTAssertEqual(forbidden, .forbidden)
+        XCTAssertEqual(store.policy(for: Self.companyA)?.channelCreation, .adminsOnly)
+        XCTAssertEqual(api.reads, 3)
+    }
+
+    @MainActor
+    func testOneWritePerCompanyAtATime() async throws {
+        let (store, api, a) = try await readyStore()
+        let first = Task { await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly) }
+        await api.waitForPolicyWrites(1)
+        let concurrentPolicy = await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly)
+        let concurrentLogo = await store.setAvatar(companyID: a, avatarURI: Self.logo)
+        XCTAssertEqual(concurrentPolicy, .failed)
+        XCTAssertEqual(concurrentLogo, .failed)
+        XCTAssertEqual(api.policyRequests.count, 1)
+        XCTAssertEqual(api.avatarRequests.count, 0)
+
+        // Another company is not held up.
+        let b = try NativeID(Self.companyB)
+        let other = Task { await store.setAvatar(companyID: b, avatarURI: Self.logo) }
+        await api.waitForAvatarWrites(1)
+        try api.answerAvatar(with: .success(.success(Self.avatarAnswer(companyID: Self.companyB))))
+        let otherOutcome = await other.value
+        XCTAssertEqual(otherOutcome, .saved(try Self.avatarAnswer(companyID: Self.companyB)))
+
+        try api.answerPolicy(with: .success(.success(Self.policyAnswer())))
+        _ = await first.value
+        let next = Task { await store.setAvatar(companyID: a, avatarURI: Self.logo) }
+        await api.waitForAvatarWrites(2)
+        XCTAssertEqual(api.avatarRequests.count, 2)
+        try api.answerAvatar(1, with: .success(.success(Self.avatarAnswer())))
+        _ = await next.value
+    }
+
+    @MainActor
+    func testSavedLogoOverridesTheRoomUntilTheRoomMoves() async throws {
+        let (store, api, a) = try await readyStore()
+        let old = "mxc://matrix.atumplatform.com/OldLogo"
+        let write = Task { await store.setAvatar(companyID: a, avatarURI: Self.logo, requestID: Self.requestID,
+                                                 replacing: old) }
+        await api.waitForAvatarWrites(1)
+        XCTAssertEqual(api.avatarRequests.first?.request,
+                       try CompanyAvatarSetRequest(requestId: Self.requestID, avatarUri: Self.logo))
+        try api.answerAvatar(with: .success(.success(Self.avatarAnswer(revision: 3))))
+        let outcome = await write.value
+        XCTAssertEqual(outcome, .saved(try Self.avatarAnswer(revision: 3)))
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: old), Self.logo)
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: Self.logo), Self.logo)
+        let later = "mxc://matrix.atumplatform.com/LaterLogo"
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: later), later,
+                       "a later change anywhere wins")
+        XCTAssertEqual(store.logoURI(for: Self.companyB, roomLogoURI: old), old)
+        XCTAssertEqual(store.logoURIs(merging: [Self.companyA: old, Self.companyB: old]),
+                       [Self.companyA: Self.logo, Self.companyB: old])
+        XCTAssertEqual(store.logoURIs(merging: [Self.companyB: old]), [Self.companyB: old],
+                       "a logo that replaced one never shows over a room that has none")
+
+        // Refusals and a bad URI leave the logo alone.
+        for (index, refusal) in [CompanyWorkspaceAdminResult<CompanyAvatarSetResponse>.forbidden, .conflict,
+                                 .unavailable].enumerated() {
+            let refused = Task { await store.setAvatar(companyID: a, avatarURI: "mxc://matrix.atumplatform.com/No") }
+            await api.waitForAvatarWrites(index + 2)
+            try api.answerAvatar(index + 1, with: .success(refusal))
+            let result = await refused.value
+            XCTAssertNotEqual(result, .failed)
+            XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: old), Self.logo)
+        }
+        let invalid = await store.setAvatar(companyID: a, avatarURI: "https://example.com/logo.png")
+        XCTAssertEqual(invalid, .failed)
+        XCTAssertEqual(api.avatarRequests.count, 4)
+    }
+
+    @MainActor
+    func testRepeatedLogoSavesStayAheadOfDelayedRoomUpdates() async throws {
+        let (store, api, a) = try await readyStore()
+        let second = "mxc://matrix.atumplatform.com/Second"
+        let third = "mxc://matrix.atumplatform.com/Third"
+        // The room still has no logo while all three changes commit.
+        for (index, uri) in [Self.logo, second, third].enumerated() {
+            let write = Task { await store.setAvatar(companyID: a, avatarURI: uri, replacing: nil) }
+            await api.waitForAvatarWrites(index + 1)
+            let answer = try Self.avatarAnswer(uri: uri, revision: index + 1)
+            try api.answerAvatar(index, with: .success(.success(answer)))
+            let result = await write.value
+            XCTAssertEqual(result, .saved(answer))
+        }
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: nil), third)
+        for delayed in [Self.logo, second] {
+            store.reconcileRoomLogos([Self.companyA: delayed])
+            XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: delayed), third)
+            XCTAssertEqual(store.logoURI(for: Self.companyB, roomLogoURI: delayed), delayed)
+        }
+        store.reconcileRoomLogos([Self.companyB: second])
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: second), third)
+        store.reconcileRoomLogos([Self.companyA: third])
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: second), second,
+                       "a later deliberate change back to a previous logo wins")
+        let write = Task { await store.setAvatar(companyID: a, avatarURI: Self.logo, replacing: second) }
+        await api.waitForAvatarWrites(4)
+        try api.answerAvatar(3, with: .success(.success(Self.avatarAnswer(revision: 4))))
+        _ = await write.value
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: second), Self.logo)
+        store.signOut()
+        XCTAssertEqual(store.logoURI(for: Self.companyA, roomLogoURI: second), second)
+    }
+
+    @MainActor
+    func testAccountClientAndSignOutDropInFlightAnswers() async throws {
+        let (store, api, a) = try await readyStore()
+        let generation = store.generation
+        XCTAssertTrue(store.isCurrent(generation: generation))
+
+        // A read and a write in flight; the account switches.
+        let read = try XCTUnwrap(store.refresh(companyID: a))
+        await api.waitForReads(2)
+        let write = Task { await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly) }
+        await api.waitForPolicyWrites(1)
+        let api2 = DeferredAdminAPI()
+        store.bind(accountID: "account-2", api: api2)
+        XCTAssertTrue(read.isCancelled)
+        XCTAssertGreaterThan(store.generation, generation)
+        XCTAssertFalse(store.isCurrent(generation: generation))
+        XCTAssertNil(store.policy(for: Self.companyA))
+        XCTAssertFalse(store.isMutating(companyID: Self.companyA))
+        XCTAssertFalse(api.policyGates[0](), "the old gate is closed")
+        try api.answerRead(with: .success(.success(Self.snapshot(generation: 8))))
+        try api.answerPolicy(with: .success(.success(Self.policyAnswer(generation: 9))))
+        await read.value
+        let dropped = await write.value
+        XCTAssertEqual(dropped, .failed)
+        XCTAssertNil(store.state(for: Self.companyA), "a prior account's answer must not land")
+
+        // A client swap for the same account is a new scope too.
+        let logoWrite = Task { await store.setAvatar(companyID: a, avatarURI: Self.logo, replacing: nil) }
+        await api2.waitForAvatarWrites(1)
+        store.bind(accountID: "account-2", api: DeferredAdminAPI())
+        try api2.answerAvatar(with: .success(.success(Self.avatarAnswer())))
+        let swapped = await logoWrite.value
+        XCTAssertEqual(swapped, .failed)
+        XCTAssertNil(store.logoURI(for: Self.companyA, roomLogoURI: nil))
+
+        // Sign-out wipes and refuses everything.
+        store.signOut()
+        XCTAssertNil(store.accountID)
+        XCTAssertNil(store.refresh(companyID: a))
+        let signedOut = await store.setAvatar(companyID: a, avatarURI: Self.logo)
+        XCTAssertEqual(signedOut, .failed)
+        XCTAssertFalse(store.isCurrent(generation: store.generation))
+    }
+
+    @MainActor
+    func testQueuedReadCannotBorrowAReplacementClient() async throws {
+        let a = try NativeID(Self.companyA)
+        let store = CompanyWorkspaceAdminStore()
+        store.bind(accountID: "account-1", api: makeClient())
+        let read = try XCTUnwrap(store.refresh(companyID: a))
+        // Rebind before the main actor yields.
+        store.bind(accountID: "account-1", api: makeClient())
+        await read.value
+        XCTAssertTrue(read.isCancelled)
+        XCTAssertEqual(AdminURLProtocol.state.requestCount, 0)
+        XCTAssertNil(store.policy(for: Self.companyA))
+    }
+
+    @MainActor
+    func testCompanySwitchLandsALateAnswerOnlyUnderItsOwnCompany() async throws {
+        let a = try NativeID(Self.companyA), b = try NativeID(Self.companyB)
+        let api = DeferredAdminAPI()
+        let store = CompanyWorkspaceAdminStore()
+        store.bind(accountID: "account-1", api: api)
+        let aRead = try XCTUnwrap(store.refresh(companyID: a))
+        await api.waitForReads(1)
+        let bRead = try XCTUnwrap(store.refresh(companyID: b))
+        await api.waitForReads(2)
+        try api.answerRead(b, with: .success(.success(Self.snapshot(companyID: Self.companyB, generation: 2,
+                                                                     channelCreation: "admins_only"))))
+        await bRead.value
+        // A's answer arrives late (and one answer names the wrong company).
+        try api.answerRead(a, with: .success(.success(Self.snapshot(companyID: Self.companyB, generation: 99))))
+        await aRead.value
+        XCTAssertNil(store.policy(for: Self.companyA), "a foreign answer is never adopted")
+        XCTAssertEqual(store.state(for: Self.companyB)?.authorityGeneration, 2)
+        let again = try XCTUnwrap(store.refresh(companyID: a))
+        await api.waitForReads(3)
+        try api.answerRead(a, with: .success(.success(Self.snapshot(generation: 5))))
+        await again.value
+        XCTAssertEqual(store.policy(for: Self.companyA)?.channelCreation, .members)
+        XCTAssertEqual(store.policy(for: Self.companyB)?.channelCreation, .adminsOnly, "B is untouched")
+    }
+
+    // MARK: - Copy
+
+    func testAllEightyLockedTranslationsAreVerbatim() {
+        let expected: [CompanyWorkspaceAdminCopy.Key: [String]] = [
+            .logoTitle: ["Company logo", "Logo công ty", "会社ロゴ", "公司徽标", "公司標誌"],
+            .logoBody: ["Shown in the workspace switcher, channels, and workspace accent.",
+                        "Hiển thị trong trình chuyển không gian, kênh và màu nhấn.",
+                        "スペース切替、チャンネル、アクセントカラーに使われます。",
+                        "用于空间切换器、频道与工作区强调色。", "用於空間切換器、頻道與工作區強調色。"],
+            .chooseLogo: ["Choose logo", "Chọn logo", "ロゴを選ぶ", "选择徽标", "選擇標誌"],
+            .replaceLogo: ["Change logo", "Đổi logo", "ロゴを変更", "更换徽标", "更換標誌"],
+            .saveLogo: ["Save logo", "Lưu logo", "ロゴを保存", "保存徽标", "儲存標誌"],
+            .logoSaved: ["Company logo updated.", "Đã cập nhật logo công ty.", "会社ロゴを更新しました。",
+                         "公司徽标已更新。", "公司標誌已更新。"],
+            .logoPrepareFailed: ["Couldn't read that photo. Try a different image.",
+                                 "Không thể đọc ảnh này. Hãy thử ảnh khác.",
+                                 "画像を読み込めませんでした。別の画像をお試しください。",
+                                 "无法读取此图片，请换一张重试。", "無法讀取此圖片，請換一張重試。"],
+            .logoUploadFailed: ["Couldn't upload the logo. Check your connection and try again.",
+                                "Không thể tải logo lên. Kiểm tra kết nối rồi thử lại.",
+                                "ロゴをアップロードできませんでした。接続を確認してもう一度お試しください。",
+                                "无法上传徽标，请检查网络后重试。", "無法上傳標誌，請檢查網路後重試。"],
+            .policyTitle: ["Who can create channels", "Ai có thể tạo kênh", "チャンネルを作成できる人",
+                           "谁可以创建频道", "誰可以建立頻道"],
+            .policyEveryone: ["Everyone", "Mọi người", "全員", "所有人", "所有人"],
+            .policyAdmins: ["Owners & admins", "Chủ sở hữu & quản trị viên", "オーナーと管理者",
+                            "所有者和管理员", "擁有者與管理員"],
+            .policyHint: ["Applies to new channels only. Existing channels are unchanged.",
+                          "Chỉ áp dụng cho kênh mới. Các kênh hiện có không thay đổi.",
+                          "新しいチャンネルにのみ適用されます。既存のチャンネルは変わりません。",
+                          "仅适用于新频道，现有频道不受影响。", "僅適用於新頻道，現有頻道不受影響。"],
+            .policySaved: ["Channel policy updated.", "Đã cập nhật quyền tạo kênh.",
+                           "チャンネル作成ルールを更新しました。", "频道创建权限已更新。", "頻道建立權限已更新。"],
+            .policyConflict: ["Settings changed elsewhere. We refreshed them — try again.",
+                              "Cài đặt vừa thay đổi ở nơi khác. Đã làm mới — hãy thử lại.",
+                              "設定が他で変更されました。最新状態を読み込みましたので、もう一度お試しください。",
+                              "设置已在其他地方更改。已刷新，请重试。", "設定已在其他位置變更。已重新整理，請再試一次。"],
+            .policyForbidden: ["Only company owners and admins can change workspace settings.",
+                               "Chỉ chủ sở hữu và quản trị viên mới có thể đổi cài đặt không gian.",
+                               "ワークスペース設定を変更できるのはオーナーと管理者のみです。",
+                               "仅公司所有者和管理员可更改工作区设置。", "僅公司擁有者與管理員可變更工作區設定。"],
+            .policyFailed: ["Couldn't save workspace settings. Check your connection and try again.",
+                            "Không thể lưu cài đặt không gian. Kiểm tra kết nối rồi thử lại.",
+                            "ワークスペース設定を保存できませんでした。接続を確認してもう一度お試しください。",
+                            "无法保存工作区设置，请检查网络后重试。", "無法儲存工作區設定，請檢查網路後重試。"],
+        ]
+        XCTAssertEqual(CompanyWorkspaceAdminCopy.locales, ["en", "vi", "ja", "zh-Hans", "zh-Hant"])
+        XCTAssertEqual(CompanyWorkspaceAdminCopy.Key.allCases.count, 16)
+        XCTAssertEqual(Set(expected.keys), Set(CompanyWorkspaceAdminCopy.Key.allCases))
+        var checked = 0
+        for key in CompanyWorkspaceAdminCopy.Key.allCases {
+            XCTAssertEqual(CompanyWorkspaceAdminCopy.tables[key]?.count, 5, "\(key)")
+            for (offset, locale) in CompanyWorkspaceAdminCopy.locales.enumerated() {
+                XCTAssertEqual(CompanyWorkspaceAdminCopy.text(key, locale: locale), expected[key]?[offset],
+                               "\(locale) \(key)")
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 80)
+    }
+
+    func testCopyLocalesAndPolicyLabels() {
+        XCTAssertEqual(CompanyWorkspaceAdminCopy.tableLocale("zh"), "zh-Hans")
+        XCTAssertEqual(CompanyWorkspaceAdminCopy.tableLocale("zh-Hant-TW"), "zh-Hant")
+        XCTAssertEqual(CompanyWorkspaceAdminCopy.text(.logoTitle, locale: "zh"), "公司徽标")
+        XCTAssertEqual(CompanyWorkspaceAdminCopy.text(.logoTitle, locale: "fr"), "Company logo")
+        XCTAssertEqual(CompanyWorkspaceAdminCopy.policy(.members, locale: "en"), "Everyone")
+        XCTAssertEqual(CompanyWorkspaceAdminCopy.policy(.adminsOnly, locale: "ja"), "オーナーと管理者")
+        XCTAssertEqual(CompanyChannelCreationPolicy.allCases.map(\.rawValue), ["members", "admins_only"])
+    }
+
+    /// The upload gate's own HARD_BANNED and WATCH lists, read from
+    /// `scripts/verify-app-review-bundle.py` so this test never drifts from it.
+    private static func reviewTerms() throws -> [String] {
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("scripts/verify-app-review-bundle.py")
+        let source = try String(contentsOf: script, encoding: .utf8)
+        var terms: [String] = []
+        for name in ["HARD_BANNED", "WATCH"] {
+            let start = try XCTUnwrap(source.range(of: "\n\(name) = [")?.upperBound, name)
+            let end = try XCTUnwrap(source[start...].range(of: "]")?.lowerBound, name)
+            let found = source[start..<end].split(separator: "\"", omittingEmptySubsequences: false).enumerated()
+                .filter { $0.offset % 2 == 1 }.map { String($0.element) }
+            XCTAssertGreaterThan(found.count, 10, name)
+            terms += found
+        }
+        return terms.map { $0.lowercased() }
+    }
+
+    func testCopyAndSourcesCarryNoAppReviewTerms() throws {
+        let terms = try Self.reviewTerms()
+        var texts: [(String, String)] = []
+        for key in CompanyWorkspaceAdminCopy.Key.allCases {
+            for locale in CompanyWorkspaceAdminCopy.locales {
+                texts.append(("\(locale) \(key)", CompanyWorkspaceAdminCopy.text(key, locale: locale)))
+            }
+        }
+        let ios = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        for path in ["Sources/AtumNativeAPI/CompanyWorkspaceAdmin.swift",
+                     "Sources/AtumNativeAPI/CompanyWorkspaceAdminStore.swift",
+                     "Sources/AtumNativeAPI/CompanyWorkspaceAdminCopy.swift",
+                     "App/Company/CompanyWorkspaceAdminSettingsSections.swift",
+                     "Tests/AtumNativeAPI/CompanyWorkspaceAdminTests.swift"] {
+            texts.append((path, try String(contentsOf: ios.appendingPathComponent(path), encoding: .utf8)))
+        }
+        for (name, text) in texts {
+            let lowered = text.lowercased()
+            for term in terms {
+                XCTAssertFalse(lowered.contains(term), "\(name) contains \(term)")
+            }
+        }
+    }
+}
+
+/// Holds every call until the test answers it, so answers can land in any order.
+@MainActor
+private final class DeferredAdminAPI: CompanyWorkspaceAdminAPI {
+    typealias ReadResult = CompanyWorkspaceAdminResult<CompanyWorkspaceAdminSnapshot>
+    typealias PolicyResult = CompanyWorkspaceAdminResult<CompanyPolicyUpdateResponse>
+    typealias AvatarResult = CompanyWorkspaceAdminResult<CompanyAvatarSetResponse>
+
+    private var pendingReads = [(companyID: NativeID, continuation: CheckedContinuation<ReadResult, any Error>?)]()
+    private var pendingPolicies = [CheckedContinuation<PolicyResult, any Error>?]()
+    private var pendingAvatars = [CheckedContinuation<AvatarResult, any Error>?]()
+    private(set) var reads = 0
+    private(set) var policyRequests = [(companyID: NativeID, request: CompanyPolicyUpdateRequest)]()
+    private(set) var policyGates = [NativeDispatchGate]()
+    private(set) var avatarRequests = [(companyID: NativeID, request: CompanyAvatarSetRequest)]()
+
+    func companyWorkspaceAdministration(companyID: NativeID, isCurrent: @escaping NativeDispatchGate) async throws
+        -> ReadResult {
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingReads.append((companyID, continuation))
+            reads += 1
+        }
+    }
+
+    func updateCompanyWorkspacePolicy(companyID: NativeID, request: CompanyPolicyUpdateRequest,
+                                      isCurrent: @escaping NativeDispatchGate) async throws -> PolicyResult {
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingPolicies.append(continuation)
+            policyGates.append(isCurrent)
+            policyRequests.append((companyID, request))
+        }
+    }
+
+    func setCompanyAvatar(companyID: NativeID, request: CompanyAvatarSetRequest,
+                          isCurrent: @escaping NativeDispatchGate) async throws -> AvatarResult {
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingAvatars.append(continuation)
+            avatarRequests.append((companyID, request))
+        }
+    }
+
+    func waitForReads(_ count: Int) async { while reads < count { await Task.yield() } }
+    func waitForPolicyWrites(_ count: Int) async { while policyRequests.count < count { await Task.yield() } }
+    func waitForAvatarWrites(_ count: Int) async { while avatarRequests.count < count { await Task.yield() } }
+
+    /// Answers the oldest unanswered read (for `companyID` when given).
+    func answerRead(_ companyID: NativeID? = nil, with outcome: Result<ReadResult, any Error>) throws {
+        let slot = try XCTUnwrap(pendingReads.indices.first {
+            pendingReads[$0].continuation != nil && (companyID == nil || pendingReads[$0].companyID == companyID)
+        })
+        let continuation = try XCTUnwrap(pendingReads[slot].continuation)
+        pendingReads[slot].continuation = nil
+        continuation.resume(with: outcome)
+    }
+
+    func answerPolicy(_ index: Int = 0, with outcome: Result<PolicyResult, any Error>) throws {
+        let continuation = try XCTUnwrap(pendingPolicies[index])
+        pendingPolicies[index] = nil
+        continuation.resume(with: outcome)
+    }
+
+    func answerAvatar(_ index: Int = 0, with outcome: Result<AvatarResult, any Error>) throws {
+        let continuation = try XCTUnwrap(pendingAvatars[index])
+        pendingAvatars[index] = nil
+        continuation.resume(with: outcome)
+    }
+}
+
+private final class AdminURLProtocolState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _handler: ((URLRequest) -> (Int, [String: String], Data))?
+    private var _requestCount = 0
+
+    var handler: ((URLRequest) -> (Int, [String: String], Data))? {
+        get { lock.withLock { _handler } }
+        set { lock.withLock { _handler = newValue } }
+    }
+
+    var requestCount: Int { lock.withLock { _requestCount } }
+
+    func handle(_ request: URLRequest) -> (Int, [String: String], Data) {
+        let handler = lock.withLock { () -> ((URLRequest) -> (Int, [String: String], Data))? in
+            _requestCount += 1
+            return _handler
+        }
+        return handler?(request) ?? (500, [:], Data())
+    }
+
+    func reset() {
+        lock.withLock {
+            _handler = nil
+            _requestCount = 0
+        }
+    }
+}
+
+private final class AdminURLProtocol: URLProtocol {
+    static let state = AdminURLProtocolState()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let (status, headers, body) = Self.state.handle(request)
+        let url = request.url ?? URL(string: "https://api.atumplatform.com")!
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+/// What the URL protocol saw, read back on the test's actor.
+private final class AdminLockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Value
+
+    init(_ value: Value) { _value = value }
+
+    var value: Value { lock.withLock { _value } }
+
+    func mutate(_ change: (inout Value) -> Void) {
+        lock.withLock { change(&_value) }
+    }
+}

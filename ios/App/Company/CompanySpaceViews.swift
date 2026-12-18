@@ -157,6 +157,9 @@ struct CompanyOverviewSheet: View {
     var botProfile: CompanyBotProfileActions? = nil
     /// The workspace accent (Slice T `T-M2`). Nil keeps the Workspace tab undrawn.
     var workspaceTheme: CompanyWorkspaceThemeActions? = nil
+    /// The company logo and channel creation policy (REQ-TEAMSPACE-WORKSPACE-LOGO-POLICY-01).
+    /// Nil keeps both undrawn.
+    var workspaceAdmin: CompanyWorkspaceAdminActions? = nil
 
     @State private var chosenSection: CompanySettingsSection?
     @Environment(\.dismiss) private var dismiss
@@ -170,10 +173,12 @@ struct CompanyOverviewSheet: View {
     }
 
     /// People, Workspace, AI and Billing, one at a time (desktop #114). The phone draws
-    /// People (once the member snapshot is read), Workspace (owners and admins, once the
-    /// company's theme is read: its accent) and AI; Billing is not drawn yet.
+    /// People (once the member snapshot is read), Workspace (active owners and admins, once
+    /// the company's theme or administration read answered: its logo, accent and channel
+    /// policy) and AI; Billing is not drawn yet.
     private var sections: [CompanySettingsSection] {
-        CompanySettingsSections.available(people: menu.members, workspace: menu.settings && workspaceTheme != nil,
+        CompanySettingsSections.available(people: menu.members,
+                                          workspace: menu.settings && (workspaceTheme != nil || workspaceAdmin != nil),
                                           billing: false)
     }
 
@@ -258,12 +263,28 @@ struct CompanyOverviewSheet: View {
                     }
                 }
 
+                // Owners and admins: the company logo (REQ-TEAMSPACE-WORKSPACE-LOGO-POLICY-01).
+                if section == .workspace, let workspaceAdmin {
+                    CompanyWorkspaceLogoSettingsSection(design: design, companyID: workspace.id,
+                                                        companyName: workspace.title, logoURI: logoURI,
+                                                        actions: workspaceAdmin, store: workspaceAdmin.store,
+                                                        loadMatrixThumbnail: loadMatrixThumbnail)
+                        .id("workspace.logo.\(workspaceAdmin.generation)." + workspace.id)
+                }
+
                 // Owners and admins: the logo-derived workspace accent (Slice T `T-M2`).
                 if section == .workspace, let workspaceTheme {
                     CompanyWorkspaceThemeSettingsSection(design: design, companyID: workspace.id, logoURI: logoURI,
                                                          actions: workspaceTheme, store: workspaceTheme.store,
                                                          loadMatrixThumbnail: loadMatrixThumbnail)
                         .id("workspace.theme.\(workspaceTheme.generation)." + workspace.id)
+                }
+
+                // Owners and admins, once `/administration` answered: who can create channels.
+                if section == .workspace, let workspaceAdmin {
+                    CompanyWorkspacePolicySettingsSection(design: design, companyID: workspace.id,
+                                                          actions: workspaceAdmin, store: workspaceAdmin.store)
+                        .id("workspace.policy.\(workspaceAdmin.generation)." + workspace.id)
                 }
 
                 // The company bot (M2b): its owner-set name, handle and portrait for
@@ -327,6 +348,13 @@ struct CompanyOverviewSheet: View {
         // The bot profile answers before AI is opened (a failed read is asked again here).
         .task(id: "bot." + workspace.id) {
             await botProfile?.refresh(companyID: workspace.id)
+        }
+        // Owners and admins: the administration read (channel policy) answers before
+        // Workspace is opened, and again on every open so the generation is fresh.
+        .task(id: "admin." + workspace.id) {
+            guard menu.settings, let workspaceAdmin, workspaceAdmin.isCurrent(companyID: workspace.id),
+                  let company = try? NativeID(workspace.id) else { return }
+            await workspaceAdmin.store.refresh(companyID: company)?.value
         }
     }
 }
