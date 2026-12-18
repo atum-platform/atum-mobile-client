@@ -98,6 +98,14 @@ final class AgentDeskBellUITests: TranscriptUITestCase {
             XCTFail("Pause switch did not come into the sheet's tap area: \(boundedHierarchy(app))")
             return
         }
+        // The reveal can end on a swipe that is still decelerating; a tap on a
+        // moving scroll view only stops it. Wait for the knob to come to rest.
+        var knobFrame = CGRect.null
+        XCTAssertTrue(waitFor(5) {
+            let frame = knob.frame
+            defer { knobFrame = frame }
+            return knob.isHittable && frame == knobFrame
+        }, "Pause switch never came to rest on screen: \(boundedHierarchy(app))")
         let probeCount = probeLines("agent-desk.txt").count
         knob.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(waitFor(3) { (pause.value as? String) == "1" }, "Pause did not move: \(boundedHierarchy(app))")

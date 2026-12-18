@@ -2620,6 +2620,7 @@ public struct AgentsRead: Sendable {
                          allowNonJSONStatuses: Set<Int> = [],
                          canSend: DeskSendCheck? = nil,
                          dispatchGate: NativeDispatchGate? = nil,
+                         workspaceAdminRoute: CompanyWorkspaceAdminRoute? = nil,
                          isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
         guard isApprovedURL(url), isBearerToken(token), ["DELETE", "GET", "PATCH", "POST", "PUT"].contains(method),
               method != "PATCH" || isPersonalContactItemPath(url.path) || isCompanyMemberDescriptionPath(url.path),
@@ -2631,9 +2632,12 @@ public struct AgentsRead: Sendable {
               !isCompanyBotHandlePath(url.path) || (method == "POST" && body != nil),
               !isCompanyThemePath(url.path) || (method == "GET" && body == nil) || (method == "PUT" && body != nil),
               companyWorkspaceAdminRoute(url.path).map({ route in
-                  route.method == method && route.wire == companyWire && extraHeaders.isEmpty
+                  // Workspace administration is reachable only through `companyWorkspaceAdminHTTP`,
+                  // never through the general company transport (`companyData`/`companyAnswer`).
+                  route == workspaceAdminRoute
+                      && route.method == method && route.wire == companyWire && extraHeaders.isEmpty
                       && (method == "GET") == (body == nil)
-              }) ?? true,
+              }) ?? (workspaceAdminRoute == nil),
               !isCompanyStorePath(url.path) || (method == "GET" && body == nil && companyWire == nil
                   && extraHeaders == [CompanyStoreContract.headerName: CompanyStoreContract.headerValue]),
               !isCompanyBoardPath(url.path) || (companyWire == nil
@@ -3091,7 +3095,8 @@ public struct AgentsRead: Sendable {
     }
 
     /// Workspace settings: `GET /administration` and `POST /policy` under
-    /// `Atum-Company-Wire: 1.3`, `POST /set-avatar` under `1.8`. Fixed routes only,
+    /// `Atum-Company-Wire: 1.3`, `POST /set-avatar` under `1.8`, and the owner's
+    /// `POST /role-change` and `POST /ownership/transfer` under `1.3`. Fixed routes only,
     /// the same bearer custody, one 401 refresh (a 401 is answered before anything
     /// is applied, so its single replay carries the same `requestId`), redirect
     /// refusal and `NativeDispatchGate`. Any other status is returned as is and
@@ -3115,7 +3120,8 @@ public struct AgentsRead: Sendable {
                                                : CompanyWorkspaceAdminContract.maximumRequestBodyBytes,
                                            maximumResponseBodyBytes: route.maximumResponseBodyBytes,
                                            allowNonJSONStatuses: [401, 403, 404, 409],
-                                           dispatchGate: isCurrent, isCurrent: isCurrent)
+                                           dispatchGate: isCurrent, workspaceAdminRoute: route,
+                                           isCurrent: isCurrent)
             try requireActiveTask()
             guard result.status == 401 else { return (result.status, result.headers, result.body) }
             if attempt == 1 {
@@ -3518,7 +3524,13 @@ public struct AgentsRead: Sendable {
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
                     "invite-links", "ai", "email-invitations", "people-roles", "bot-profile", "work",
-                    "theme", "agents", "board", "administration", "policy", "set-avatar"].contains(parts[1])
+                    "theme", "agents", "board", "administration", "policy", "set-avatar",
+                    "role-change"].contains(parts[1])
+        }
+        // Team Space › People (wire 1.3): ownership/transfer, owner only, through
+        // `companyWorkspaceAdminHTTP` alone (`perform` fences the general transport).
+        if parts[1] == "ownership" {
+            return parts.count == 3 && parts[2] == "transfer"
         }
         // Team Space › Board (`atum.company-board/1.1`): board/commands and board/cards/{id}.
         if parts[1] == "board" {
@@ -3600,14 +3612,15 @@ public struct AgentsRead: Sendable {
         return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "bot-profile"
     }
 
-    /// Workspace settings: exactly `companies/{id}/administration`, `/policy` and `/set-avatar`.
+    /// Workspace settings: exactly `companies/{id}/administration`, `/policy`, `/set-avatar`,
+    /// `/role-change` and `/ownership/transfer`.
     private func companyWorkspaceAdminRoute(_ path: String) -> CompanyWorkspaceAdminRoute? {
         let prefix = Self.companiesURL.path + "/"
         guard path.hasPrefix(prefix) else { return nil }
         let parts = path.dropFirst(prefix.count)
             .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 2, (try? NativeID(parts[0])) != nil else { return nil }
-        return CompanyWorkspaceAdminRoute(rawValue: parts[1])
+        guard (2...3).contains(parts.count), (try? NativeID(parts[0])) != nil else { return nil }
+        return CompanyWorkspaceAdminRoute(rawValue: parts.dropFirst().joined(separator: "/"))
     }
 
     private func isCompanyThemePath(_ path: String) -> Bool {

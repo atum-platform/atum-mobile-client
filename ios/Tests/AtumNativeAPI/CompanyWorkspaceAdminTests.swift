@@ -14,6 +14,8 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     private static let requestID = "2d2d2d2d-0000-4000-8000-00000000002d"
     private static let ownerRef = String(repeating: "o", count: 43)
     private static let adminRef = String(repeating: "A", count: 42) + "_"
+    private static let memberRef = String(repeating: "m", count: 42) + "-"
+    private static let goneRef = String(repeating: "g", count: 43)
     private static let logo = "mxc://matrix.atumplatform.com/AbCdEf_123-xyz"
 
     override func tearDown() {
@@ -24,19 +26,30 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     // MARK: - Builders
 
     private static func snapshotObject(companyID: String = companyA, role: String = "admin", generation: Int = 3,
-                                       channelCreation: String = "members") -> [String: Any] {
+                                       channelCreation: String = "members", owner: String = ownerRef,
+                                       members: [[String: Any]]? = nil) -> [String: Any] {
         [
             "schemaVersion": 4,
             "company": [
-                "id": companyID, "displayName": "Acme", "role": role, "ownerMemberRef": ownerRef,
+                "id": companyID, "displayName": "Acme", "role": role, "ownerMemberRef": owner,
                 "authorityGeneration": generation, "policy": ["channelCreation": channelCreation],
             ] as [String: Any],
-            "members": [
+            "members": members ?? [
                 ["memberRef": ownerRef, "role": "owner", "state": "active", "admissionEpoch": 1],
                 ["memberRef": adminRef, "role": "admin", "state": "active", "admissionEpoch": 2],
             ] as [[String: Any]],
             "invitations": [invitationObject()],
         ]
+    }
+
+    /// The owner's roster: the owner, an admin, a member and a member on the way
+    /// out. `owner` names who holds ownership; a previous owner stays on as an admin.
+    private static func ownerRoster(owner: String = ownerRef, memberRole: String = "member") -> [[String: Any]] {
+        func row(_ ref: String, _ role: String, _ state: String = "active", epoch: Int) -> [String: Any] {
+            ["memberRef": ref, "role": ref == owner ? "owner" : role, "state": state, "admissionEpoch": epoch]
+        }
+        return [row(ownerRef, "admin", epoch: 1), row(adminRef, "admin", epoch: 2),
+                row(memberRef, memberRole, epoch: 3), row(goneRef, "member", "revoking", epoch: 4)]
     }
 
     private static func invitationObject() -> [String: Any] {
@@ -52,10 +65,68 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     }
 
     private static func snapshot(companyID: String = companyA, role: String = "admin", generation: Int = 3,
-                                 channelCreation: String = "members") throws -> CompanyWorkspaceAdminSnapshot {
+                                 channelCreation: String = "members", owner: String = ownerRef,
+                                 members: [[String: Any]]? = nil) throws -> CompanyWorkspaceAdminSnapshot {
         try CompanyWorkspaceAdminSnapshot.decode(data(snapshotObject(companyID: companyID, role: role,
                                                                      generation: generation,
-                                                                     channelCreation: channelCreation)))
+                                                                     channelCreation: channelCreation,
+                                                                     owner: owner, members: members)))
+    }
+
+    /// `spec/company-workspace/v1.3/fixtures/role-change.request.json`.
+    private static let roleChangeRequestFixture = """
+        {"requestId":"2d2d2d2d-0000-4000-8000-00000000002d",\
+        "memberRef":"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-",\
+        "role":"admin","expectedAuthorityGeneration":3}
+        """
+
+    /// `spec/company-workspace/v1.3/fixtures/role-change.response.json`.
+    private static let roleChangeResponseFixture = """
+        {"schemaVersion":4,"companyId":"0a0a0a0a-0000-4000-8000-00000000000a",\
+        "memberRef":"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-","role":"admin",\
+        "ownerMemberRef":"ooooooooooooooooooooooooooooooooooooooooooo",\
+        "authorityGeneration":4,"replayed":false}
+        """
+
+    /// `spec/company-workspace/v1.3/fixtures/ownership-transfer.request.json`.
+    private static let ownershipTransferRequestFixture = """
+        {"requestId":"2d2d2d2d-0000-4000-8000-00000000002d",\
+        "targetMemberRef":"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-",\
+        "expectedAuthorityGeneration":3}
+        """
+
+    /// `spec/company-workspace/v1.3/fixtures/ownership-transfer.response.json`.
+    private static let ownershipTransferResponseFixture = """
+        {"schemaVersion":4,"companyId":"0a0a0a0a-0000-4000-8000-00000000000a",\
+        "previousOwnerMemberRef":"ooooooooooooooooooooooooooooooooooooooooooo",\
+        "ownerMemberRef":"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-",\
+        "previousOwnerRole":"admin","authorityGeneration":4,"replayed":false}
+        """
+
+    private static func roleAnswerObject(companyID: String = companyA, memberRef: String = memberRef,
+                                         role: String = "admin", owner: String = ownerRef, generation: Int = 4,
+                                         replayed: Bool = false) -> [String: Any] {
+        ["schemaVersion": 4, "companyId": companyID, "memberRef": memberRef, "role": role,
+         "ownerMemberRef": owner, "authorityGeneration": generation, "replayed": replayed]
+    }
+
+    private static func roleAnswer(companyID: String = companyA, memberRef: String = memberRef,
+                                   role: String = "admin", generation: Int = 4) throws -> CompanyRoleChangeResponse {
+        try CompanyRoleChangeResponse.decode(data(roleAnswerObject(companyID: companyID, memberRef: memberRef,
+                                                                   role: role, generation: generation)))
+    }
+
+    private static func transferAnswerObject(companyID: String = companyA, previous: String = ownerRef,
+                                             owner: String = memberRef, previousRole: String = "admin",
+                                             generation: Int = 4, replayed: Bool = false) -> [String: Any] {
+        ["schemaVersion": 4, "companyId": companyID, "previousOwnerMemberRef": previous, "ownerMemberRef": owner,
+         "previousOwnerRole": previousRole, "authorityGeneration": generation, "replayed": replayed]
+    }
+
+    private static func transferAnswer(companyID: String = companyA, owner: String = memberRef,
+                                       generation: Int = 4) throws -> CompanyOwnershipTransferResponse {
+        try CompanyOwnershipTransferResponse.decode(data(transferAnswerObject(companyID: companyID, owner: owner,
+                                                                              generation: generation)))
     }
 
     private static func policyAnswerObject(companyID: String = companyA, channelCreation: String = "admins_only",
@@ -525,7 +596,9 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         XCTAssertFalse(store.isMutating(companyID: Self.companyA))
         XCTAssertEqual(store.state(for: Self.companyA),
                        CompanyWorkspaceAdminState(role: .admin, policy: CompanyWorkspacePolicy(channelCreation: .adminsOnly),
-                                                  authorityGeneration: 4))
+                                                  authorityGeneration: 4, ownerMemberRef: Self.ownerRef,
+                                                  members: try Self.snapshot().members),
+                       "a policy save keeps the roster it was read with")
         XCTAssertEqual(api.reads, 1, "a saved write is published without a re-read")
 
         // The same policy again is already saved: nothing is sent.
@@ -822,9 +895,623 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         XCTAssertEqual(store.policy(for: Self.companyB)?.channelCreation, .adminsOnly, "B is untouched")
     }
 
+    // MARK: - Role change and ownership transfer contracts (REQ-TEAMSPACE-ADMIN-ROLES-OWNERSHIP-01)
+
+    func testRoleChangeRequestMatchesTheFixtureAndItsClosedShape() throws {
+        let request = try CompanyRoleChangeRequest(requestId: Self.requestID, memberRef: Self.memberRef, role: .admin,
+                                                   expectedAuthorityGeneration: 3)
+        let object = try Self.jsonObject(request.encoded())
+        XCTAssertEqual(object, try Self.jsonObject(Data(Self.roleChangeRequestFixture.utf8)))
+        XCTAssertEqual(Set(object.allKeys.compactMap { $0 as? String }),
+                       ["requestId", "memberRef", "role", "expectedAuthorityGeneration"])
+        let demote = try CompanyRoleChangeRequest(requestId: Self.requestID, memberRef: Self.adminRef, role: .member,
+                                                  expectedAuthorityGeneration: NativeAPI.maximumInteger)
+        XCTAssertEqual(try Self.jsonObject(demote.encoded())["role"] as? String, "member")
+        XCTAssertEqual(CompanyAssignableRole.allCases.map(\.rawValue), ["admin", "member"])
+        XCTAssertEqual(CompanyAssignableRole.admin.workspaceRole, .admin)
+        XCTAssertEqual(CompanyAssignableRole.member.workspaceRole, .member)
+        XCTAssertThrowsError(try JSONDecoder().decode(CompanyAssignableRole.self, from: Data(#""owner""#.utf8)))
+        for generation: Int64 in [0, -1, NativeAPI.maximumInteger + 1] {
+            XCTAssertThrowsError(try CompanyRoleChangeRequest(requestId: Self.requestID, memberRef: Self.memberRef,
+                                                              role: .admin, expectedAuthorityGeneration: generation))
+        }
+        for id in ["", "role-1", Self.requestID.uppercased(), Self.requestID + "0"] {
+            XCTAssertThrowsError(try CompanyRoleChangeRequest(requestId: id, memberRef: Self.memberRef, role: .admin,
+                                                              expectedAuthorityGeneration: 1), id)
+        }
+        for ref in ["", "short", Self.memberRef + "m", String(repeating: "m", count: 42) + "="] {
+            XCTAssertThrowsError(try CompanyRoleChangeRequest(requestId: Self.requestID, memberRef: ref, role: .admin,
+                                                              expectedAuthorityGeneration: 1), ref)
+        }
+    }
+
+    func testRoleChangeResponseMatchesTheFixtureAndRejectsEveryOpenAnswer() throws {
+        let answer = try CompanyRoleChangeResponse.decode(Data(Self.roleChangeResponseFixture.utf8))
+        XCTAssertEqual(answer, try Self.roleAnswer())
+        XCTAssertEqual(answer.companyId.rawValue, Self.companyA)
+        XCTAssertEqual(answer.memberRef, Self.memberRef)
+        XCTAssertEqual(answer.role, .admin)
+        XCTAssertEqual(answer.ownerMemberRef, Self.ownerRef)
+        XCTAssertEqual(answer.authorityGeneration, 4)
+        XCTAssertFalse(answer.replayed)
+        XCTAssertEqual(try Self.roleAnswer(role: "member").role, .member)
+        let edits: [(String, (inout [String: Any]) -> Void)] = [
+            ("schema 3", { $0["schemaVersion"] = 3 }),
+            ("schema 8", { $0["schemaVersion"] = 8 }),
+            ("unknown key", { $0["previousRole"] = "member" }),
+            ("missing replayed", { $0["replayed"] = nil }),
+            ("missing owner", { $0["ownerMemberRef"] = nil }),
+            ("owner role", { $0["role"] = "owner" }),
+            ("unknown role", { $0["role"] = "guest" }),
+            ("bad member ref", { $0["memberRef"] = "short" }),
+            ("bad owner ref", { $0["ownerMemberRef"] = "short" }),
+            ("generation 0", { $0["authorityGeneration"] = 0 }),
+            ("fractional generation", { $0["authorityGeneration"] = 4.5 }),
+            ("bad company", { $0["companyId"] = "acme" }),
+        ]
+        for (name, edit) in edits {
+            var object = Self.roleAnswerObject()
+            edit(&object)
+            XCTAssertThrowsError(try CompanyRoleChangeResponse.decode(Self.data(object)), name)
+        }
+    }
+
+    func testOwnershipTransferRequestMatchesTheFixtureAndItsClosedShape() throws {
+        let request = try CompanyOwnershipTransferRequest(requestId: Self.requestID, targetMemberRef: Self.memberRef,
+                                                          expectedAuthorityGeneration: 3)
+        let object = try Self.jsonObject(request.encoded())
+        XCTAssertEqual(object, try Self.jsonObject(Data(Self.ownershipTransferRequestFixture.utf8)))
+        XCTAssertEqual(Set(object.allKeys.compactMap { $0 as? String }),
+                       ["requestId", "targetMemberRef", "expectedAuthorityGeneration"])
+        for generation: Int64 in [0, -1, NativeAPI.maximumInteger + 1] {
+            XCTAssertThrowsError(try CompanyOwnershipTransferRequest(requestId: Self.requestID,
+                                                                     targetMemberRef: Self.memberRef,
+                                                                     expectedAuthorityGeneration: generation))
+        }
+        XCTAssertThrowsError(try CompanyOwnershipTransferRequest(requestId: "move-1", targetMemberRef: Self.memberRef,
+                                                                 expectedAuthorityGeneration: 1))
+        XCTAssertThrowsError(try CompanyOwnershipTransferRequest(requestId: Self.requestID, targetMemberRef: "short",
+                                                                 expectedAuthorityGeneration: 1))
+    }
+
+    func testOwnershipTransferResponseMatchesTheFixtureAndKeepsThePlatformRefine() throws {
+        let answer = try CompanyOwnershipTransferResponse.decode(Data(Self.ownershipTransferResponseFixture.utf8))
+        XCTAssertEqual(answer, try Self.transferAnswer())
+        XCTAssertEqual(answer.previousOwnerMemberRef, Self.ownerRef)
+        XCTAssertEqual(answer.ownerMemberRef, Self.memberRef)
+        XCTAssertEqual(answer.previousOwnerRole, .admin)
+        XCTAssertEqual(answer.authorityGeneration, 4)
+        let edits: [(String, (inout [String: Any]) -> Void)] = [
+            ("same refs", { $0["ownerMemberRef"] = Self.ownerRef }),
+            ("previous owner a member", { $0["previousOwnerRole"] = "member" }),
+            ("previous owner still owner", { $0["previousOwnerRole"] = "owner" }),
+            ("missing previous role", { $0["previousOwnerRole"] = nil }),
+            ("schema 3", { $0["schemaVersion"] = 3 }),
+            ("schema 5", { $0["schemaVersion"] = 5 }),
+            ("unknown key", { $0["role"] = "admin" }),
+            ("missing replayed", { $0["replayed"] = nil }),
+            ("bad previous ref", { $0["previousOwnerMemberRef"] = "short" }),
+            ("bad owner ref", { $0["ownerMemberRef"] = "short" }),
+            ("generation 0", { $0["authorityGeneration"] = 0 }),
+            ("bad company", { $0["companyId"] = Self.companyA.uppercased() }),
+        ]
+        for (name, edit) in edits {
+            var object = Self.transferAnswerObject()
+            edit(&object)
+            XCTAssertThrowsError(try CompanyOwnershipTransferResponse.decode(Self.data(object)), name)
+        }
+    }
+
+    // MARK: - Role change and ownership transfer client
+
+    func testOwnerRoutesAreFixedPostsUnderWire13() {
+        XCTAssertEqual(CompanyWorkspaceAdminRoute.roleChange.rawValue, "role-change")
+        XCTAssertEqual(CompanyWorkspaceAdminRoute.ownershipTransfer.rawValue, "ownership/transfer")
+        for route in [CompanyWorkspaceAdminRoute.roleChange, .ownershipTransfer] {
+            XCTAssertEqual(route.method, "POST")
+            XCTAssertEqual(route.wire, .v1_3)
+            XCTAssertEqual(route.maximumResponseBodyBytes, CompanyWorkspaceAdminContract.maximumMutationResponseBodyBytes)
+        }
+    }
+
+    @MainActor
+    func testClientChangesRoleOnceOnItsFixedRouteAndChecksTheAnswer() async throws {
+        let companyID = try NativeID(Self.companyA)
+        let request = try CompanyRoleChangeRequest(requestId: Self.requestID, memberRef: Self.memberRef, role: .admin,
+                                                   expectedAuthorityGeneration: 3)
+        let sent = AdminLockedBox<[Data]>([])
+        let saved = Data(Self.roleChangeResponseFixture.utf8)
+        AdminURLProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.absoluteString,
+                           "https://api.atumplatform.com/api/matrix/v1/companies/\(Self.companyA)/role-change")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Company-Wire"), "1.3")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-capabilities"))
+            sent.mutate { $0.append(Self.body(request) ?? Data()) }
+            return (200, ["Content-Type": "application/json"], saved)
+        }
+        let client = makeClient()
+        let result = try await client.changeCompanyMemberRole(companyID: companyID, request: request, isCurrent: { true })
+        XCTAssertEqual(result, .success(try Self.roleAnswer()))
+        XCTAssertEqual(sent.value.count, 1)
+        XCTAssertEqual(try Self.jsonObject(XCTUnwrap(sent.value.first)),
+                       try Self.jsonObject(Data(Self.roleChangeRequestFixture.utf8)))
+
+        for (status, expected) in [(403, CompanyWorkspaceAdminResult<CompanyRoleChangeResponse>.forbidden),
+                                   (404, .unavailable), (409, .conflict)] {
+            answer(status, Data(#"{"error":"matrix_\#(status)"}"#.utf8))
+            let refused = try await client.changeCompanyMemberRole(companyID: companyID, request: request,
+                                                                   isCurrent: { true })
+            XCTAssertEqual(refused, expected, "\(status)")
+        }
+        let rejected: [(String, Int, Data)] = [
+            ("other member", 200, try Self.data(Self.roleAnswerObject(memberRef: Self.adminRef))),
+            ("other role", 200, try Self.data(Self.roleAnswerObject(role: "member"))),
+            ("older generation", 200, try Self.data(Self.roleAnswerObject(generation: 2))),
+            ("foreign company", 200, try Self.data(Self.roleAnswerObject(companyID: Self.companyB))),
+            ("policy answer", 200, try Self.data(Self.policyAnswerObject())),
+            ("bad request", 400, Data(#"{"error":"matrix_400"}"#.utf8)),
+            ("server error", 500, Data(#"{"error":"matrix_500"}"#.utf8)),
+            ("unavailable", 503, Data(#"{"error":"matrix_503"}"#.utf8)),
+        ]
+        for (name, status, body) in rejected {
+            answer(status, body)
+            let before = AdminURLProtocol.state.requestCount
+            do {
+                _ = try await client.changeCompanyMemberRole(companyID: companyID, request: request, isCurrent: { true })
+                XCTFail("\(name) must fail")
+            } catch {
+                XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse, name)
+            }
+            XCTAssertEqual(AdminURLProtocol.state.requestCount, before + 1, "\(name) is never retried")
+        }
+        // The gate is honoured before anything is sent.
+        let before = AdminURLProtocol.state.requestCount
+        do {
+            _ = try await client.changeCompanyMemberRole(companyID: companyID, request: request, isCurrent: { false })
+            XCTFail("A closed gate must not dispatch")
+        } catch {}
+        XCTAssertEqual(AdminURLProtocol.state.requestCount, before)
+    }
+
+    @MainActor
+    func testClientTransfersOwnershipOnTheSlashRouteRefreshingTheBearerOnce() async throws {
+        let companyID = try NativeID(Self.companyA)
+        let request = try CompanyOwnershipTransferRequest(requestId: Self.requestID, targetMemberRef: Self.memberRef,
+                                                          expectedAuthorityGeneration: 3)
+        let rejected = AdminLockedBox<Int>(0)
+        let bodies = AdminLockedBox<[Data]>([])
+        let saved = Data(Self.ownershipTransferResponseFixture.utf8)
+        AdminURLProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.absoluteString,
+                           "https://api.atumplatform.com/api/matrix/v1/companies/\(Self.companyA)/ownership/transfer")
+            XCTAssertEqual(request.url?.path.hasSuffix("/ownership-transfer"), false)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Company-Wire"), "1.3")
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-capabilities"))
+            bodies.mutate { $0.append(Self.body(request) ?? Data()) }
+            return request.value(forHTTPHeaderField: "Authorization") == "Bearer bearer-token-2"
+                ? (200, ["Content-Type": "application/json"], saved)
+                : (401, ["Content-Type": "text/plain"], Data())
+        }
+        let client = makeClient(rejected: rejected)
+        let result = try await client.transferCompanyOwnership(companyID: companyID, request: request,
+                                                               isCurrent: { true })
+        XCTAssertEqual(result, .success(try Self.transferAnswer()))
+        XCTAssertEqual(bodies.value.count, 2)
+        XCTAssertEqual(bodies.value[0], bodies.value[1], "the one replay carries the same request id")
+        XCTAssertEqual(try Self.jsonObject(bodies.value[0]),
+                       try Self.jsonObject(Data(Self.ownershipTransferRequestFixture.utf8)))
+        XCTAssertEqual(rejected.value, 0)
+
+        for (status, expected) in [(403, CompanyWorkspaceAdminResult<CompanyOwnershipTransferResponse>.forbidden),
+                                   (404, .unavailable), (409, .conflict)] {
+            answer(status, Data(#"{"error":"matrix_\#(status)"}"#.utf8))
+            let refused = try await client.transferCompanyOwnership(companyID: companyID, request: request,
+                                                                    isCurrent: { true })
+            XCTAssertEqual(refused, expected, "\(status)")
+        }
+        let wrong: [(String, Data)] = [
+            ("other owner", try Self.data(Self.transferAnswerObject(owner: Self.adminRef))),
+            ("older generation", try Self.data(Self.transferAnswerObject(generation: 2))),
+            ("foreign company", try Self.data(Self.transferAnswerObject(companyID: Self.companyB))),
+            ("same refs", try Self.data(Self.transferAnswerObject(previous: Self.memberRef))),
+        ]
+        for (name, body) in wrong {
+            answer(200, body)
+            do {
+                _ = try await client.transferCompanyOwnership(companyID: companyID, request: request, isCurrent: { true })
+                XCTFail("\(name) must fail")
+            } catch {
+                XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse, name)
+            }
+        }
+        answer(401, Data(), type: "text/plain")
+        let before = AdminURLProtocol.state.requestCount
+        do {
+            _ = try await client.transferCompanyOwnership(companyID: companyID, request: request, isCurrent: { true })
+            XCTFail("A terminal 401 must fail")
+        } catch {
+            XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse)
+        }
+        XCTAssertEqual(AdminURLProtocol.state.requestCount, before + 2, "exactly one refresh")
+        XCTAssertEqual(rejected.value, 1)
+    }
+
+    /// `companies/{id}/role-change` and `/ownership/transfer` (and the other
+    /// administration routes) are fenced off the general company transport.
+    @MainActor
+    func testGeneralCompanyTransportCannotReachTheAdministrationRoutes() async throws {
+        let companyID = try NativeID(Self.companyA)
+        AdminURLProtocol.state.handler = { _ in (200, ["Content-Type": "application/json"], Data("{}".utf8)) }
+        let client = makeClient()
+        let roleBody = try CompanyRoleChangeRequest(requestId: Self.requestID, memberRef: Self.memberRef, role: .admin,
+                                                    expectedAuthorityGeneration: 3).encoded()
+        let transferBody = try CompanyOwnershipTransferRequest(requestId: Self.requestID,
+                                                               targetMemberRef: Self.memberRef,
+                                                               expectedAuthorityGeneration: 3).encoded()
+        for (suffix, body) in [("role-change", roleBody), ("ownership/transfer", transferBody),
+                               ("ownership-transfer", transferBody), ("ownership", transferBody),
+                               ("ownership/transfer/now", transferBody), ("policy", roleBody),
+                               ("set-avatar", roleBody)] {
+            let url = try client.companyURL(companyID, suffix: suffix)
+            for wire in [CompanyWire.v1_3, .v1_1, .v1_8] {
+                do {
+                    _ = try await client.companyData(url: url, method: "POST", body: body, wire: wire)
+                    XCTFail("\(suffix) under \(wire.rawValue) must not leave the general transport")
+                } catch {}
+            }
+        }
+        do {
+            _ = try await client.companyData(url: try client.companyURL(companyID, suffix: "administration"),
+                                             method: "GET", body: nil, wire: .v1_3)
+            XCTFail("administration must not leave the general transport")
+        } catch {}
+        XCTAssertEqual(AdminURLProtocol.state.requestCount, 0, "nothing was sent")
+    }
+
+    // MARK: - Role change and ownership transfer store
+
+    @MainActor
+    private func readyOwnerStore(role: String = "owner") async throws
+        -> (CompanyWorkspaceAdminStore, DeferredAdminAPI, NativeID) {
+        let a = try NativeID(Self.companyA)
+        let api = DeferredAdminAPI()
+        let store = CompanyWorkspaceAdminStore()
+        store.bind(accountID: "account-1", api: api)
+        let read = try XCTUnwrap(store.refresh(companyID: a))
+        await api.waitForReads(1)
+        try api.answerRead(with: .success(.success(Self.snapshot(role: role, members: Self.ownerRoster()))))
+        await read.value
+        XCTAssertEqual(store.state(for: Self.companyA)?.members.count, 4)
+        return (store, api, a)
+    }
+
+    @MainActor
+    func testRefreshCarriesTheOwnerAndTheRoster() async throws {
+        let (store, _, _) = try await readyOwnerStore()
+        let state = try XCTUnwrap(store.state(for: Self.companyA))
+        XCTAssertEqual(state.role, .owner)
+        XCTAssertEqual(state.ownerMemberRef, Self.ownerRef)
+        XCTAssertEqual(state.members, try Self.snapshot(role: "owner", members: Self.ownerRoster()).members)
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.ownerRef), .owner)
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.adminRef), .admin)
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.memberRef), .member)
+        XCTAssertNil(store.memberRole(companyID: Self.companyA, memberRef: Self.goneRef), "inactive")
+        XCTAssertNil(store.memberRole(companyID: Self.companyA, memberRef: String(repeating: "z", count: 43)))
+        XCTAssertNil(store.memberRole(companyID: Self.companyB, memberRef: Self.memberRef))
+        // Older callers still build a state without a roster.
+        let bare = CompanyWorkspaceAdminState(role: .owner, policy: CompanyWorkspacePolicy(channelCreation: .members),
+                                              authorityGeneration: 1)
+        XCTAssertEqual(bare.ownerMemberRef, "")
+        XCTAssertTrue(bare.members.isEmpty)
+        XCTAssertFalse(bare.isManageableTarget(Self.memberRef))
+    }
+
+    @MainActor
+    func testOwnerPromotesAMemberAndDemotesAnAdmin() async throws {
+        let (store, api, a) = try await readyOwnerStore()
+        XCTAssertTrue(store.canManageMemberAccess(companyID: Self.companyA, memberRef: Self.memberRef))
+        XCTAssertTrue(store.canManageMemberAccess(companyID: Self.companyA, memberRef: Self.adminRef))
+
+        let promote = Task { await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin,
+                                                          requestID: Self.requestID) }
+        await api.waitForRoleWrites(1)
+        XCTAssertTrue(store.isMutating(companyID: Self.companyA))
+        XCTAssertEqual(api.roleRequests.first?.request,
+                       try CompanyRoleChangeRequest(requestId: Self.requestID, memberRef: Self.memberRef, role: .admin,
+                                                    expectedAuthorityGeneration: 3))
+        try api.answerRole(with: .success(.success(Self.roleAnswer(generation: 4))))
+        let promoted = await promote.value
+        XCTAssertEqual(promoted, .saved(try Self.roleAnswer(generation: 4)))
+        XCTAssertFalse(store.isMutating(companyID: Self.companyA))
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.memberRef), .admin)
+        XCTAssertEqual(store.state(for: Self.companyA)?.authorityGeneration, 4)
+        XCTAssertEqual(store.state(for: Self.companyA)?.role, .owner)
+        XCTAssertEqual(store.state(for: Self.companyA)?.ownerMemberRef, Self.ownerRef)
+        XCTAssertEqual(api.reads, 1, "a saved change is published without a re-read")
+
+        let demote = Task { await store.changeMemberRole(companyID: a, memberRef: Self.adminRef, role: .member) }
+        await api.waitForRoleWrites(2)
+        XCTAssertEqual(api.roleRequests[1].request.expectedAuthorityGeneration, 4, "the next write uses the saved one")
+        try api.answerRole(1, with: .success(.success(Self.roleAnswer(memberRef: Self.adminRef, role: "member",
+                                                                      generation: 5))))
+        let demoted = await demote.value
+        guard case let .saved(answer) = demoted else { return XCTFail("the demotion must save") }
+        XCTAssertEqual(answer.role, .member)
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.adminRef), .member)
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.memberRef), .admin)
+        XCTAssertEqual(store.state(for: Self.companyA)?.authorityGeneration, 5)
+        XCTAssertTrue(store.canManageMemberAccess(companyID: Self.companyA, memberRef: Self.adminRef))
+        XCTAssertFalse(store.canManageMemberAccess(companyID: Self.companyB, memberRef: Self.memberRef))
+        XCTAssertEqual(api.reads, 1)
+    }
+
+    @MainActor
+    func testOwnerTransfersOwnershipAndStaysOnAsAdmin() async throws {
+        let (store, api, a) = try await readyOwnerStore()
+        let transfer = Task { await store.transferOwnership(companyID: a, targetMemberRef: Self.memberRef,
+                                                            requestID: Self.requestID) }
+        await api.waitForTransfers(1)
+        XCTAssertTrue(store.isMutating(companyID: Self.companyA))
+        XCTAssertEqual(api.transferRequests.first?.request,
+                       try CompanyOwnershipTransferRequest(requestId: Self.requestID, targetMemberRef: Self.memberRef,
+                                                           expectedAuthorityGeneration: 3))
+        try api.answerTransfer(with: .success(.success(Self.transferAnswer(generation: 4))))
+        let outcome = await transfer.value
+        XCTAssertEqual(outcome, .saved(try Self.transferAnswer(generation: 4)))
+        XCTAssertFalse(store.isMutating(companyID: Self.companyA))
+        let state = try XCTUnwrap(store.state(for: Self.companyA))
+        XCTAssertEqual(state.role, .admin, "the previous owner stays on as an admin")
+        XCTAssertEqual(state.ownerMemberRef, Self.memberRef)
+        XCTAssertEqual(state.authorityGeneration, 4)
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.memberRef), .owner)
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.ownerRef), .admin)
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.adminRef), .admin)
+        XCTAssertFalse(store.canManageMemberAccess(companyID: Self.companyA, memberRef: Self.adminRef),
+                       "an admin no longer manages roles")
+        XCTAssertTrue(store.canManagePolicy(companyID: Self.companyA))
+
+        // The roster is confirmed in the background.
+        await api.waitForReads(2)
+        try api.answerRead(with: .success(.success(Self.snapshot(role: "admin", generation: 5, owner: Self.memberRef,
+                                                                 members: Self.ownerRoster(owner: Self.memberRef)))))
+        while store.state(for: Self.companyA)?.authorityGeneration != 5 { await Task.yield() }
+        XCTAssertEqual(store.state(for: Self.companyA)?.ownerMemberRef, Self.memberRef)
+        XCTAssertEqual(store.state(for: Self.companyA)?.role, .admin)
+
+        // As an admin, nothing more is sent.
+        let again = await store.transferOwnership(companyID: a, targetMemberRef: Self.adminRef)
+        let role = await store.changeMemberRole(companyID: a, memberRef: Self.adminRef, role: .member)
+        XCTAssertEqual(again, .failed)
+        XCTAssertEqual(role, .failed)
+        XCTAssertEqual(api.transferRequests.count, 1)
+        XCTAssertTrue(api.roleRequests.isEmpty)
+    }
+
+    @MainActor
+    func testOnlyTheOwnerManagesActiveMembersOtherThanThemselves() async throws {
+        for role in ["admin", "member"] {
+            let (store, api, a) = try await readyOwnerStore(role: role)
+            XCTAssertFalse(store.canManageMemberAccess(companyID: Self.companyA, memberRef: Self.memberRef), role)
+            XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.memberRef), .member)
+            let change = await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin)
+            let transfer = await store.transferOwnership(companyID: a, targetMemberRef: Self.memberRef)
+            XCTAssertEqual(change, .failed, role)
+            XCTAssertEqual(transfer, .failed, role)
+            XCTAssertTrue(api.roleRequests.isEmpty, role)
+            XCTAssertTrue(api.transferRequests.isEmpty, role)
+        }
+
+        let (store, api, a) = try await readyOwnerStore()
+        // The owner themself, a member on the way out, a stranger and a malformed ref.
+        for target in [Self.ownerRef, Self.goneRef, String(repeating: "z", count: 43), "short"] {
+            XCTAssertFalse(store.canManageMemberAccess(companyID: Self.companyA, memberRef: target), target)
+            let change = await store.changeMemberRole(companyID: a, memberRef: target, role: .admin)
+            let transfer = await store.transferOwnership(companyID: a, targetMemberRef: target)
+            XCTAssertEqual(change, .failed, target)
+            XCTAssertEqual(transfer, .failed, target)
+        }
+        // Nothing read for B yet: nothing to write against.
+        let unread = await store.changeMemberRole(companyID: try NativeID(Self.companyB), memberRef: Self.memberRef,
+                                                  role: .admin)
+        XCTAssertEqual(unread, .failed)
+        XCTAssertFalse(store.canManageMemberAccess(companyID: nil, memberRef: Self.memberRef))
+        XCTAssertFalse(store.canManageMemberAccess(companyID: "not-a-company", memberRef: Self.memberRef))
+        XCTAssertTrue(api.roleRequests.isEmpty)
+        XCTAssertTrue(api.transferRequests.isEmpty)
+        XCTAssertFalse(store.isMutating(companyID: Self.companyA))
+
+        store.signOut()
+        XCTAssertFalse(store.canManageMemberAccess(companyID: Self.companyA, memberRef: Self.memberRef))
+        XCTAssertNil(store.memberRole(companyID: Self.companyA, memberRef: Self.memberRef))
+    }
+
+    @MainActor
+    func testRoleConflictRefusalAndLostAnswersRereadWithoutReplaying() async throws {
+        let (store, api, a) = try await readyOwnerStore()
+        // 409: someone else promoted them meanwhile.
+        let first = Task { await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin) }
+        await api.waitForRoleWrites(1)
+        try api.answerRole(with: .success(.conflict))
+        let conflict = await first.value
+        XCTAssertEqual(conflict, .conflict)
+        XCTAssertFalse(store.isMutating(companyID: Self.companyA))
+        await api.waitForReads(2)
+        try api.answerRead(with: .success(.success(Self.snapshot(role: "owner", generation: 6,
+                                                                 members: Self.ownerRoster(memberRole: "admin")))))
+        while store.state(for: Self.companyA)?.authorityGeneration != 6 { await Task.yield() }
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.memberRef), .admin)
+        XCTAssertEqual(api.roleRequests.count, 1, "a conflict is never replayed")
+
+        // A lost answer: re-read, never replay.
+        let lost = Task { await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .member) }
+        await api.waitForRoleWrites(2)
+        XCTAssertEqual(api.roleRequests[1].request.expectedAuthorityGeneration, 6, "the next write uses the re-read")
+        try api.answerRole(1, with: .failure(NativeDomainClientFailure.transportUnavailable))
+        let failed = await lost.value
+        XCTAssertEqual(failed, .failed)
+        await api.waitForReads(3)
+        try api.answerRead(with: .success(.success(Self.snapshot(role: "owner", generation: 7,
+                                                                 members: Self.ownerRoster()))))
+        while store.state(for: Self.companyA)?.authorityGeneration != 7 { await Task.yield() }
+        XCTAssertEqual(store.memberRole(companyID: Self.companyA, memberRef: Self.memberRef), .member,
+                       "the lost write had committed")
+        XCTAssertEqual(api.roleRequests.count, 2, "a lost answer is never replayed")
+
+        // An answer naming another member is not adopted; the roster is re-read.
+        let misnamed = Task { await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin) }
+        await api.waitForRoleWrites(3)
+        try api.answerRole(2, with: .success(.success(Self.roleAnswer(memberRef: Self.adminRef, role: "admin",
+                                                                      generation: 8))))
+        let misnamedOutcome = await misnamed.value
+        XCTAssertEqual(misnamedOutcome, .failed)
+        XCTAssertEqual(store.state(for: Self.companyA)?.authorityGeneration, 7)
+        await api.waitForReads(4)
+        try api.answerRead(with: .success(.success(Self.snapshot(role: "owner", generation: 8,
+                                                                 members: Self.ownerRoster()))))
+        while store.state(for: Self.companyA)?.authorityGeneration != 8 { await Task.yield() }
+
+        // 404: nothing re-read.
+        let off = Task { await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin) }
+        await api.waitForRoleWrites(4)
+        try api.answerRole(3, with: .success(.unavailable))
+        let unavailable = await off.value
+        XCTAssertEqual(unavailable, .unavailable)
+        XCTAssertEqual(api.reads, 4)
+
+        // 403: the viewer was demoted elsewhere; the re-read retires the owner controls.
+        let refused = Task { await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin) }
+        await api.waitForRoleWrites(5)
+        try api.answerRole(4, with: .success(.forbidden))
+        let forbidden = await refused.value
+        XCTAssertEqual(forbidden, .forbidden)
+        await api.waitForReads(5)
+        try api.answerRead(with: .success(.success(Self.snapshot(role: "admin", generation: 9, owner: Self.adminRef,
+                                                                 members: Self.ownerRoster(owner: Self.adminRef)))))
+        while store.state(for: Self.companyA)?.authorityGeneration != 9 { await Task.yield() }
+        XCTAssertFalse(store.canManageMemberAccess(companyID: Self.companyA, memberRef: Self.memberRef))
+        XCTAssertEqual(api.roleRequests.count, 5)
+    }
+
+    @MainActor
+    func testTransferConflictRefusalAndLostAnswersRereadWithoutReplaying() async throws {
+        let (store, api, a) = try await readyOwnerStore()
+        for (index, refusal) in [CompanyWorkspaceAdminResult<CompanyOwnershipTransferResponse>.conflict,
+                                 .forbidden].enumerated() {
+            let move = Task { await store.transferOwnership(companyID: a, targetMemberRef: Self.memberRef) }
+            await api.waitForTransfers(index + 1)
+            try api.answerTransfer(index, with: .success(refusal))
+            let outcome = await move.value
+            XCTAssertEqual(outcome, refusal == .conflict ? .conflict : .forbidden)
+            XCTAssertFalse(store.isMutating(companyID: Self.companyA))
+            await api.waitForReads(index + 2)
+            let generation = 4 + index
+            try api.answerRead(with: .success(.success(Self.snapshot(role: "owner", generation: generation,
+                                                                     members: Self.ownerRoster()))))
+            while store.state(for: Self.companyA)?.authorityGeneration != Int64(generation) { await Task.yield() }
+            XCTAssertEqual(store.state(for: Self.companyA)?.role, .owner)
+            XCTAssertEqual(store.state(for: Self.companyA)?.ownerMemberRef, Self.ownerRef)
+        }
+
+        // 404: nothing re-read, nothing moved.
+        let off = Task { await store.transferOwnership(companyID: a, targetMemberRef: Self.memberRef) }
+        await api.waitForTransfers(3)
+        try api.answerTransfer(2, with: .success(.unavailable))
+        let unavailable = await off.value
+        XCTAssertEqual(unavailable, .unavailable)
+        XCTAssertEqual(api.reads, 3)
+        XCTAssertEqual(store.state(for: Self.companyA)?.role, .owner)
+
+        // A lost answer: the re-read shows the transfer had committed.
+        let lost = Task { await store.transferOwnership(companyID: a, targetMemberRef: Self.memberRef) }
+        await api.waitForTransfers(4)
+        XCTAssertEqual(api.transferRequests[3].request.expectedAuthorityGeneration, 5)
+        try api.answerTransfer(3, with: .failure(NativeDomainClientFailure.transportUnavailable))
+        let failed = await lost.value
+        XCTAssertEqual(failed, .failed)
+        await api.waitForReads(4)
+        try api.answerRead(with: .success(.success(Self.snapshot(role: "admin", generation: 6, owner: Self.memberRef,
+                                                                 members: Self.ownerRoster(owner: Self.memberRef)))))
+        while store.state(for: Self.companyA)?.authorityGeneration != 6 { await Task.yield() }
+        XCTAssertEqual(store.state(for: Self.companyA)?.role, .admin)
+        XCTAssertEqual(store.state(for: Self.companyA)?.ownerMemberRef, Self.memberRef)
+        XCTAssertFalse(store.canManageMemberAccess(companyID: Self.companyA, memberRef: Self.adminRef))
+        XCTAssertEqual(api.transferRequests.count, 4, "never replayed")
+    }
+
+    @MainActor
+    func testAccountOrClientSwitchDropsInFlightRoleAndTransferAnswers() async throws {
+        let (store, api, a) = try await readyOwnerStore()
+        let change = Task { await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin) }
+        await api.waitForRoleWrites(1)
+        XCTAssertTrue(store.isMutating(companyID: Self.companyA))
+        let api2 = DeferredAdminAPI()
+        store.bind(accountID: "account-2", api: api2)
+        XCTAssertFalse(store.isMutating(companyID: Self.companyA), "the rebind clears the lock")
+        XCTAssertFalse(api.roleGates[0](), "the old gate is closed")
+        try api.answerRole(with: .success(.success(Self.roleAnswer())))
+        let dropped = await change.value
+        XCTAssertEqual(dropped, .failed)
+        XCTAssertNil(store.state(for: Self.companyA), "a prior account's answer must not land")
+        XCTAssertNil(store.memberRole(companyID: Self.companyA, memberRef: Self.memberRef))
+        XCTAssertEqual(api.reads, 1)
+        XCTAssertEqual(api2.reads, 0, "a dropped answer re-reads nothing")
+
+        // A client swap for the same account mid-transfer is a new scope too.
+        let read = try XCTUnwrap(store.refresh(companyID: a))
+        await api2.waitForReads(1)
+        try api2.answerRead(with: .success(.success(Self.snapshot(role: "owner", members: Self.ownerRoster()))))
+        await read.value
+        XCTAssertTrue(store.canManageMemberAccess(companyID: Self.companyA, memberRef: Self.memberRef))
+        let transfer = Task { await store.transferOwnership(companyID: a, targetMemberRef: Self.memberRef) }
+        await api2.waitForTransfers(1)
+        store.bind(accountID: "account-2", api: DeferredAdminAPI())
+        XCTAssertFalse(api2.transferGates[0]())
+        try api2.answerTransfer(with: .success(.success(Self.transferAnswer())))
+        let swapped = await transfer.value
+        XCTAssertEqual(swapped, .failed)
+        XCTAssertNil(store.state(for: Self.companyA))
+        XCTAssertTrue(store.mutatingCompanyIDs.isEmpty)
+        XCTAssertEqual(api2.reads, 1)
+    }
+
+    @MainActor
+    func testADoubleTapSendsOneMemberAccessWrite() async throws {
+        let (store, api, a) = try await readyOwnerStore()
+        let first = Task { await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin) }
+        await api.waitForRoleWrites(1)
+        let second = await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin)
+        let transfer = await store.transferOwnership(companyID: a, targetMemberRef: Self.memberRef)
+        let policy = await store.updateChannelCreationPolicy(companyID: a, policy: .adminsOnly)
+        XCTAssertEqual(second, .failed)
+        XCTAssertEqual(transfer, .failed)
+        XCTAssertEqual(policy, .failed)
+        XCTAssertEqual(api.roleRequests.count, 1)
+        XCTAssertTrue(api.transferRequests.isEmpty)
+        XCTAssertTrue(api.policyRequests.isEmpty)
+        try api.answerRole(with: .success(.success(Self.roleAnswer())))
+        _ = await first.value
+
+        // A transfer in flight holds every other write for the company.
+        let move = Task { await store.transferOwnership(companyID: a, targetMemberRef: Self.memberRef) }
+        await api.waitForTransfers(1)
+        let blocked = await store.changeMemberRole(companyID: a, memberRef: Self.adminRef, role: .member)
+        let twice = await store.transferOwnership(companyID: a, targetMemberRef: Self.adminRef)
+        XCTAssertEqual(blocked, .failed)
+        XCTAssertEqual(twice, .failed)
+        XCTAssertEqual(api.roleRequests.count, 1)
+        XCTAssertEqual(api.transferRequests.count, 1)
+        try api.answerTransfer(with: .success(.success(Self.transferAnswer(generation: 5))))
+        _ = await move.value
+        await api.waitForReads(2)
+        try api.answerRead(with: .success(.conflict))
+    }
+
     // MARK: - Copy
 
-    func testAllEightyLockedTranslationsAreVerbatim() {
+    func testAllOneHundredSixtyLockedTranslationsAreVerbatim() {
         let expected: [CompanyWorkspaceAdminCopy.Key: [String]] = [
             .logoTitle: ["Company logo", "Logo công ty", "会社ロゴ", "公司徽标", "公司標誌"],
             .logoBody: ["Shown in the workspace switcher, channels, and workspace accent.",
@@ -867,9 +1554,54 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
                             "Không thể lưu cài đặt không gian. Kiểm tra kết nối rồi thử lại.",
                             "ワークスペース設定を保存できませんでした。接続を確認してもう一度お試しください。",
                             "无法保存工作区设置，请检查网络后重试。", "無法儲存工作區設定，請檢查網路後重試。"],
+            // REQ-TEAMSPACE-ADMIN-ROLES-OWNERSHIP-01, verbatim from the Neon lock.
+            .memberAccessTitle: ["Workspace access", "Quyền trong không gian", "ワークスペース権限", "工作区权限",
+                                 "工作區權限"],
+            .makeAdminAction: ["Make admin", "Đặt làm quản trị viên", "管理者にする", "设为管理员", "設為管理員"],
+            .removeAdminAction: ["Remove admin", "Gỡ quyền quản trị", "管理者を解除", "取消管理员", "取消管理員"],
+            .transferOwnershipAction: ["Transfer ownership", "Chuyển quyền sở hữu", "オーナー権限を移譲",
+                                       "转让所有权", "轉讓所有權"],
+            .memberAccessHint: ["Admins can invite members, change workspace settings, and edit role details.",
+                                "Quản trị viên có thể mời thành viên, đổi cài đặt không gian và sửa chi tiết vai trò.",
+                                "管理者はメンバー招待、ワークスペース設定の変更、役割の詳細編集ができます。",
+                                "管理员可以邀请成员、更改工作区设置和编辑角色详情。",
+                                "管理員可以邀請成員、變更工作區設定與編輯角色詳情。"],
+            .transferConfirmTitle: ["Transfer ownership?", "Chuyển quyền sở hữu?", "オーナー権限を移譲しますか？",
+                                    "转让所有权？", "轉讓所有權？"],
+            .transferConfirmBody: ["%@ will become the workspace owner, and your role will change to admin.",
+                                   "%@ sẽ trở thành chủ sở hữu không gian, còn vai trò của bạn sẽ chuyển thành quản trị viên.",
+                                   "%@がワークスペースのオーナーになり、あなたの役割は管理者に変わります。",
+                                   "%@将成为工作区所有者，你的角色将变为管理员。",
+                                   "%@將成為工作區擁有者，你的角色將變更為管理員。"],
+            .transferConfirmAction: ["Transfer ownership", "Chuyển quyền sở hữu", "移譲する", "确认转让", "確認轉讓"],
+            .cancelAction: ["Cancel", "Hủy", "キャンセル", "取消", "取消"],
+            .rolePromotedNotice: ["Updated role to admin.", "Đã cập nhật vai trò thành quản trị viên.",
+                                  "役割を管理者に更新しました。", "已将角色更新为管理员。", "已將角色更新為管理員。"],
+            .roleDemotedNotice: ["Updated role to member.", "Đã cập nhật vai trò thành thành viên.",
+                                 "役割をメンバーに更新しました。", "已将角色更新为成员。", "已將角色更新為成員。"],
+            .ownershipTransferredNotice: ["Ownership transferred. Your role is now admin.",
+                                          "Đã chuyển quyền sở hữu. Vai trò của bạn hiện là quản trị viên.",
+                                          "オーナー権限を移譲しました。あなたの役割は管理者になりました。",
+                                          "所有权已转让，你的角色现为管理员。", "所有權已轉讓，你的角色現為管理員。"],
+            .memberRoleConflict: ["Roles changed elsewhere. We refreshed them — try again.",
+                                  "Vai trò vừa thay đổi ở nơi khác. Đã làm mới — hãy thử lại.",
+                                  "役割が他で変更されました。最新状態を読み込みましたので、もう一度お試しください。",
+                                  "角色已在其他地方更改。已刷新，请重试。", "角色已在其他位置變更。已重新整理，請再試一次。"],
+            .memberRoleForbidden: ["Only the workspace owner can change admin roles or transfer ownership.",
+                                   "Chỉ chủ sở hữu không gian mới có thể đổi quyền quản trị hoặc chuyển quyền sở hữu.",
+                                   "管理者ロールの変更やオーナー権限の移譲はオーナーのみ可能です。",
+                                   "仅工作区所有者可更改管理员角色或转让所有权。", "僅工作區擁有者可變更管理員角色或轉讓所有權。"],
+            .memberRoleFailed: ["Couldn't update that role. Check your connection and try again.",
+                                "Không thể cập nhật vai trò. Kiểm tra kết nối rồi thử lại.",
+                                "役割を更新できませんでした。接続を確認してもう一度お試しください。",
+                                "无法更新角色，请检查网络后重试。", "無法更新角色，請檢查網路後重試。"],
+            .transferFailed: ["Couldn't transfer ownership. Check your connection and try again.",
+                              "Không thể chuyển quyền sở hữu. Kiểm tra kết nối rồi thử lại.",
+                              "オーナー権限を移譲できませんでした。接続を確認してもう一度お試しください。",
+                              "无法转让所有权，请检查网络后重试。", "無法轉讓所有權，請檢查網路後重試。"],
         ]
         XCTAssertEqual(CompanyWorkspaceAdminCopy.locales, ["en", "vi", "ja", "zh-Hans", "zh-Hant"])
-        XCTAssertEqual(CompanyWorkspaceAdminCopy.Key.allCases.count, 16)
+        XCTAssertEqual(CompanyWorkspaceAdminCopy.Key.allCases.count, 32)
         XCTAssertEqual(Set(expected.keys), Set(CompanyWorkspaceAdminCopy.Key.allCases))
         var checked = 0
         for key in CompanyWorkspaceAdminCopy.Key.allCases {
@@ -880,7 +1612,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
                 checked += 1
             }
         }
-        XCTAssertEqual(checked, 80)
+        XCTAssertEqual(checked, 160)
     }
 
     func testCopyLocalesAndPolicyLabels() {
@@ -926,6 +1658,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
                      "Sources/AtumNativeAPI/CompanyWorkspaceAdminStore.swift",
                      "Sources/AtumNativeAPI/CompanyWorkspaceAdminCopy.swift",
                      "App/Company/CompanyWorkspaceAdminSettingsSections.swift",
+                     "App/Company/CompanyPeopleRolesViews.swift",
                      "Tests/AtumNativeAPI/CompanyWorkspaceAdminTests.swift"] {
             texts.append((path, try String(contentsOf: ios.appendingPathComponent(path), encoding: .utf8)))
         }
@@ -944,14 +1677,22 @@ private final class DeferredAdminAPI: CompanyWorkspaceAdminAPI {
     typealias ReadResult = CompanyWorkspaceAdminResult<CompanyWorkspaceAdminSnapshot>
     typealias PolicyResult = CompanyWorkspaceAdminResult<CompanyPolicyUpdateResponse>
     typealias AvatarResult = CompanyWorkspaceAdminResult<CompanyAvatarSetResponse>
+    typealias RoleResult = CompanyWorkspaceAdminResult<CompanyRoleChangeResponse>
+    typealias TransferResult = CompanyWorkspaceAdminResult<CompanyOwnershipTransferResponse>
 
     private var pendingReads = [(companyID: NativeID, continuation: CheckedContinuation<ReadResult, any Error>?)]()
     private var pendingPolicies = [CheckedContinuation<PolicyResult, any Error>?]()
     private var pendingAvatars = [CheckedContinuation<AvatarResult, any Error>?]()
+    private var pendingRoles = [CheckedContinuation<RoleResult, any Error>?]()
+    private var pendingTransfers = [CheckedContinuation<TransferResult, any Error>?]()
     private(set) var reads = 0
     private(set) var policyRequests = [(companyID: NativeID, request: CompanyPolicyUpdateRequest)]()
     private(set) var policyGates = [NativeDispatchGate]()
     private(set) var avatarRequests = [(companyID: NativeID, request: CompanyAvatarSetRequest)]()
+    private(set) var roleRequests = [(companyID: NativeID, request: CompanyRoleChangeRequest)]()
+    private(set) var roleGates = [NativeDispatchGate]()
+    private(set) var transferRequests = [(companyID: NativeID, request: CompanyOwnershipTransferRequest)]()
+    private(set) var transferGates = [NativeDispatchGate]()
 
     func companyWorkspaceAdministration(companyID: NativeID, isCurrent: @escaping NativeDispatchGate) async throws
         -> ReadResult {
@@ -981,9 +1722,31 @@ private final class DeferredAdminAPI: CompanyWorkspaceAdminAPI {
         }
     }
 
+    func changeCompanyMemberRole(companyID: NativeID, request: CompanyRoleChangeRequest,
+                                 isCurrent: @escaping NativeDispatchGate) async throws -> RoleResult {
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingRoles.append(continuation)
+            roleGates.append(isCurrent)
+            roleRequests.append((companyID, request))
+        }
+    }
+
+    func transferCompanyOwnership(companyID: NativeID, request: CompanyOwnershipTransferRequest,
+                                  isCurrent: @escaping NativeDispatchGate) async throws -> TransferResult {
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingTransfers.append(continuation)
+            transferGates.append(isCurrent)
+            transferRequests.append((companyID, request))
+        }
+    }
+
     func waitForReads(_ count: Int) async { while reads < count { await Task.yield() } }
     func waitForPolicyWrites(_ count: Int) async { while policyRequests.count < count { await Task.yield() } }
     func waitForAvatarWrites(_ count: Int) async { while avatarRequests.count < count { await Task.yield() } }
+    func waitForRoleWrites(_ count: Int) async { while roleRequests.count < count { await Task.yield() } }
+    func waitForTransfers(_ count: Int) async { while transferRequests.count < count { await Task.yield() } }
 
     /// Answers the oldest unanswered read (for `companyID` when given).
     func answerRead(_ companyID: NativeID? = nil, with outcome: Result<ReadResult, any Error>) throws {
@@ -1004,6 +1767,18 @@ private final class DeferredAdminAPI: CompanyWorkspaceAdminAPI {
     func answerAvatar(_ index: Int = 0, with outcome: Result<AvatarResult, any Error>) throws {
         let continuation = try XCTUnwrap(pendingAvatars[index])
         pendingAvatars[index] = nil
+        continuation.resume(with: outcome)
+    }
+
+    func answerRole(_ index: Int = 0, with outcome: Result<RoleResult, any Error>) throws {
+        let continuation = try XCTUnwrap(pendingRoles[index])
+        pendingRoles[index] = nil
+        continuation.resume(with: outcome)
+    }
+
+    func answerTransfer(_ index: Int = 0, with outcome: Result<TransferResult, any Error>) throws {
+        let continuation = try XCTUnwrap(pendingTransfers[index])
+        pendingTransfers[index] = nil
         continuation.resume(with: outcome)
     }
 }

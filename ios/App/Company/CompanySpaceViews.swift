@@ -157,8 +157,9 @@ struct CompanyOverviewSheet: View {
     var botProfile: CompanyBotProfileActions? = nil
     /// The workspace accent (Slice T `T-M2`). Nil keeps the Workspace tab undrawn.
     var workspaceTheme: CompanyWorkspaceThemeActions? = nil
-    /// The company logo and channel creation policy (REQ-TEAMSPACE-WORKSPACE-LOGO-POLICY-01).
-    /// Nil keeps both undrawn.
+    /// The company logo and channel creation policy (REQ-TEAMSPACE-WORKSPACE-LOGO-POLICY-01),
+    /// and the owner's admin toggle and ownership transfer in People
+    /// (REQ-TEAMSPACE-ADMIN-ROLES-OWNERSHIP-01). Nil keeps all of them undrawn.
     var workspaceAdmin: CompanyWorkspaceAdminActions? = nil
 
     @State private var chosenSection: CompanySettingsSection?
@@ -245,7 +246,8 @@ struct CompanyOverviewSheet: View {
                     Section {
                         NavigationLink {
                             CompanyPeopleDestination(design: design, workspace: workspace, actions: peopleRoles,
-                                                     loadMatrixThumbnail: loadMatrixThumbnail)
+                                                     loadMatrixThumbnail: loadMatrixThumbnail,
+                                                     workspaceAdmin: workspaceAdmin)
                         } label: {
                             HStack(spacing: 12) {
                                 Image(atum.symbol(.users)).accessibilityHidden(true)

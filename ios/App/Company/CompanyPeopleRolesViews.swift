@@ -8,7 +8,9 @@ import SwiftUI
 // their server-authorized Team Space role (Owner, Admin, Member), the
 // channels they lead, and two descriptive details: job title and reporting
 // line. Owners and admins may edit those two details; nobody edits a
-// membership role or a channel lead here.
+// channel lead here. Only the owner, through `/administration` wire 1.3
+// (REQ-TEAMSPACE-ADMIN-ROLES-OWNERSHIP-01), may make another active member an
+// admin or a member, or transfer ownership to them.
 //
 // Fail closed: until the People & roles service has answered for the open
 // company, or while it is off (`404`), the existing People list is drawn
@@ -182,11 +184,15 @@ struct CompanyPeopleDestination: View {
     let workspace: CompanyWorkspacePresentation
     let actions: CompanyPeopleRolesActions?
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
+    /// The owner's admin toggle and ownership transfer (REQ-TEAMSPACE-ADMIN-ROLES-OWNERSHIP-01).
+    /// Nil keeps every person's sheet read only.
+    var workspaceAdmin: CompanyWorkspaceAdminActions? = nil
 
     var body: some View {
         if let actions {
             CompanyPeopleRolesDirectoryView(design: design, workspace: workspace, actions: actions,
-                                            loadMatrixThumbnail: loadMatrixThumbnail)
+                                            loadMatrixThumbnail: loadMatrixThumbnail,
+                                            workspaceAdmin: workspaceAdmin)
         } else {
             CompanyMembersView(design: design, members: workspace.members, isLoading: workspace.membersLoading,
                                loadMatrixThumbnail: loadMatrixThumbnail)
@@ -205,6 +211,7 @@ struct CompanyPeopleRolesDirectoryView: View {
     let workspace: CompanyWorkspacePresentation
     let actions: CompanyPeopleRolesActions
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
+    let workspaceAdmin: CompanyWorkspaceAdminActions?
 
     @ObservedObject private var store: CompanyPeopleRolesStore
     @State private var scope: CompanyPeopleRolesScope?
@@ -214,11 +221,13 @@ struct CompanyPeopleRolesDirectoryView: View {
     @Environment(\.colorScheme) private var scheme
 
     init(design: LiveDesign, workspace: CompanyWorkspacePresentation, actions: CompanyPeopleRolesActions,
-         loadMatrixThumbnail: ((String, Int) async -> Data?)?) {
+         loadMatrixThumbnail: ((String, Int) async -> Data?)?,
+         workspaceAdmin: CompanyWorkspaceAdminActions? = nil) {
         self.design = design
         self.workspace = workspace
         self.actions = actions
         self.loadMatrixThumbnail = loadMatrixThumbnail
+        self.workspaceAdmin = workspaceAdmin
         _store = ObservedObject(wrappedValue: actions.store)
     }
 
@@ -275,7 +284,8 @@ struct CompanyPeopleRolesDirectoryView: View {
             if let scope = effectiveScope {
                 CompanyPersonRoleDetailSheet(design: design, memberRef: selection.id, inputs: inputs,
                                              actions: actions, scope: scope,
-                                             loadMatrixThumbnail: loadMatrixThumbnail) { selected = nil }
+                                             loadMatrixThumbnail: loadMatrixThumbnail,
+                                             workspaceAdmin: workspaceAdmin) { selected = nil }
                     .atumDesign(visual: atum)
             }
         }
@@ -542,7 +552,8 @@ struct CompanyPeopleRolesBadge: View {
 // MARK: - Person details
 
 /// One person's role, channel leads, job title and reporting line. Owners and
-/// admins get "Edit role details".
+/// admins get "Edit role details"; the owner also gets Workspace access (the
+/// admin toggle and ownership transfer) on any other active member.
 struct CompanyPersonRoleDetailSheet: View {
     let design: LiveDesign
     let memberRef: String
@@ -550,21 +561,26 @@ struct CompanyPersonRoleDetailSheet: View {
     let actions: CompanyPeopleRolesActions
     let scope: CompanyPeopleRolesScope
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
+    let workspaceAdmin: CompanyWorkspaceAdminActions?
     let close: () -> Void
 
     @ObservedObject private var store: CompanyPeopleRolesStore
     @State private var editing: CompanyMemberDescriptionEditorRequest?
+    /// Outlives the access controls, so a transfer's confirmation stays after they hide.
+    @State private var accessNotice: CompanyMemberAccessNotice?
     @Environment(\.colorScheme) private var scheme
 
     init(design: LiveDesign, memberRef: String, inputs: CompanyPeopleRolesInputs,
          actions: CompanyPeopleRolesActions, scope: CompanyPeopleRolesScope,
-         loadMatrixThumbnail: ((String, Int) async -> Data?)?, close: @escaping () -> Void) {
+         loadMatrixThumbnail: ((String, Int) async -> Data?)?,
+         workspaceAdmin: CompanyWorkspaceAdminActions? = nil, close: @escaping () -> Void) {
         self.design = design
         self.memberRef = memberRef
         self.inputs = inputs
         self.actions = actions
         self.scope = scope
         self.loadMatrixThumbnail = loadMatrixThumbnail
+        self.workspaceAdmin = workspaceAdmin
         self.close = close
         _store = ObservedObject(wrappedValue: actions.store)
     }
@@ -650,25 +666,19 @@ struct CompanyPersonRoleDetailSheet: View {
                 .accessibilityIdentifier("company.person.header")
             }
 
-            Section {
-                HStack(spacing: atum.kit.space(.s2)) {
-                    Text(verbatim: copy(.membershipRoleLabel))
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                    Spacer(minLength: 0)
-                    CompanyRolePill(design: design, role: CompanyPeopleRolesCopy.role(row.role, design: design),
-                                    isAdmin: row.isOwnerOrAdmin)
+            CompanyWorkspaceAdminReader(workspaceAdmin: workspaceAdmin) { admin in
+                let manages = canManageAccess(row, admin: admin)
+                let role = displayedRole(row, admin: admin)
+                roleSection(row, role: role, managesAccess: manages)
+                if let admin, manages || (accessNotice != nil && isAccessCurrent(row, admin: admin)) {
+                    CompanyMemberAccessSection(design: design, companyID: inputs.companyID, row: row,
+                                               admin: admin, peopleRoles: actions, peopleScope: scope,
+                                               canManage: manages,
+                                               role: admin.store.memberRole(companyID: inputs.companyID,
+                                                                            memberRef: row.id),
+                                               notice: $accessNotice)
                 }
-                .frame(minHeight: 44)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("company.person.role")
-                valueRow(label: copy(.titleLabel), value: row.title, empty: copy(.noTitleSet),
-                         identifier: "company.person.title")
-                valueRow(label: copy(.reportsToLabel), value: row.reportsToName, empty: copy(.noManagerSet),
-                         identifier: "company.person.reportsTo")
-            } footer: {
-                Text(verbatim: copy(.membershipRoleReadOnlyNote))
             }
-            .listRowBackground(atum.color(.cell, scheme: scheme))
 
             if row.isChannelLead {
                 Section {
@@ -712,6 +722,56 @@ struct CompanyPersonRoleDetailSheet: View {
         .listStyle(.insetGrouped)
     }
 
+    /// Membership role, job title and reporting line. The read-only note stays for
+    /// everyone but the owner looking at a member they can promote, demote or hand
+    /// ownership to.
+    private func roleSection(_ row: CompanyPeopleRolesRow, role: CompanyPersonRole, managesAccess: Bool) -> some View {
+        Section {
+            HStack(spacing: atum.kit.space(.s2)) {
+                Text(verbatim: copy(.membershipRoleLabel))
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                Spacer(minLength: 0)
+                CompanyRolePill(design: design, role: CompanyPeopleRolesCopy.role(role, design: design),
+                                isAdmin: role == .owner || role == .admin)
+            }
+            .frame(minHeight: 44)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("company.person.role")
+            valueRow(label: copy(.titleLabel), value: row.title, empty: copy(.noTitleSet),
+                     identifier: "company.person.title")
+            valueRow(label: copy(.reportsToLabel), value: row.reportsToName, empty: copy(.noManagerSet),
+                     identifier: "company.person.reportsTo")
+        } footer: {
+            if !managesAccess {
+                Text(verbatim: copy(.membershipRoleReadOnlyNote))
+            }
+        }
+        .listRowBackground(atum.color(.cell, scheme: scheme))
+    }
+
+    /// The admin bridge while its scope and this company hold, never for the viewer's own row.
+    private func isAccessCurrent(_ row: CompanyPeopleRolesRow, admin: CompanyWorkspaceAdminActions) -> Bool {
+        !row.isSelf && isLive && admin.isCurrent(companyID: inputs.companyID)
+    }
+
+    /// The owner, on an active member other than the owner, once `/administration` answered.
+    private func canManageAccess(_ row: CompanyPeopleRolesRow, admin: CompanyWorkspaceAdminActions?) -> Bool {
+        guard let admin, isAccessCurrent(row, admin: admin) else { return false }
+        return admin.store.canManageMemberAccess(companyID: inputs.companyID, memberRef: row.id)
+    }
+
+    /// The administration read's role when it knows this member (it moves at once
+    /// with a saved change), else People & roles' own.
+    private func displayedRole(_ row: CompanyPeopleRolesRow, admin: CompanyWorkspaceAdminActions?) -> CompanyPersonRole {
+        guard let admin, isLive, admin.store.isCurrent(generation: admin.generation),
+              let role = admin.store.memberRole(companyID: inputs.companyID, memberRef: row.id) else { return row.role }
+        switch role {
+        case .owner: return .owner
+        case .admin: return .admin
+        case .member: return .member
+        }
+    }
+
     private func valueRow(label: String, value: String?, empty: String, identifier: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: atum.kit.space(.s2)) {
             Text(verbatim: label)
@@ -734,6 +794,206 @@ struct CompanyPersonRoleDetailSheet: View {
 struct CompanyMemberDescriptionEditorRequest: Identifiable {
     let session: CompanyMemberDescriptionEditSession
     var id: String { session.memberRef }
+}
+
+// MARK: - Workspace access (the owner)
+
+/// What the last admin toggle or ownership transfer came to.
+enum CompanyMemberAccessNotice: Equatable {
+    case promoted, demoted, transferred, conflict, forbidden, roleFailed, transferFailed
+
+    var key: CompanyWorkspaceAdminCopy.Key {
+        switch self {
+        case .promoted: .rolePromotedNotice
+        case .demoted: .roleDemotedNotice
+        case .transferred: .ownershipTransferredNotice
+        case .conflict: .memberRoleConflict
+        case .forbidden: .memberRoleForbidden
+        case .roleFailed: .memberRoleFailed
+        case .transferFailed: .transferFailed
+        }
+    }
+
+    var isAlert: Bool {
+        switch self {
+        case .promoted, .demoted, .transferred: false
+        case .conflict, .forbidden, .roleFailed, .transferFailed: true
+        }
+    }
+}
+
+/// Hands `content` the admin bridge, observing its store so the person's sheet
+/// redraws when `/administration` or a saved change moves; with no bridge it
+/// draws `content(nil)` and observes nothing.
+private struct CompanyWorkspaceAdminReader<Content: View>: View {
+    let workspaceAdmin: CompanyWorkspaceAdminActions?
+    @ViewBuilder let content: (CompanyWorkspaceAdminActions?) -> Content
+
+    var body: some View {
+        if let workspaceAdmin {
+            CompanyWorkspaceAdminObserving(store: workspaceAdmin.store) { content(workspaceAdmin) }
+        } else {
+            content(nil)
+        }
+    }
+}
+
+private struct CompanyWorkspaceAdminObserving<Content: View>: View {
+    @ObservedObject var store: CompanyWorkspaceAdminStore
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
+/// The owner's Make admin / Remove admin and Transfer ownership for one active
+/// member, and the outcome of the last one. After a transfer the viewer is an
+/// admin: the buttons hide and only the confirmation stays.
+private struct CompanyMemberAccessSection: View {
+    let design: LiveDesign
+    let companyID: String
+    let row: CompanyPeopleRolesRow
+    let admin: CompanyWorkspaceAdminActions
+    let peopleRoles: CompanyPeopleRolesActions
+    let peopleScope: CompanyPeopleRolesScope
+    let canManage: Bool
+    /// The member's role as `/administration` has it.
+    let role: CompanyWorkspaceRole?
+    @Binding var notice: CompanyMemberAccessNotice?
+
+    private enum Running { case role, transfer }
+
+    @State private var running: Running?
+    @State private var confirmingTransfer = false
+    @Environment(\.colorScheme) private var scheme
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var busy: Bool { running != nil || admin.store.isMutating(companyID: companyID) }
+
+    private func text(_ key: CompanyWorkspaceAdminCopy.Key) -> String {
+        CompanyWorkspaceAdminCopy.text(key, locale: design.locale)
+    }
+
+    var body: some View {
+        Section {
+            if canManage, let role, role != .owner {
+                roleToggle(role)
+                transferButton
+            }
+            if let notice {
+                Text(verbatim: text(notice.key))
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(notice.isAlert ? .danger : .soft, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .accessibilityIdentifier("company.person.access.notice")
+            }
+        } header: {
+            Text(verbatim: text(.memberAccessTitle))
+                .accessibilityAddTraits(.isHeader)
+        } footer: {
+            if canManage {
+                Text(verbatim: text(.memberAccessHint))
+                    .accessibilityIdentifier("company.person.access.hint")
+            }
+        }
+        .listRowBackground(atum.color(.cell, scheme: scheme))
+        .accessibilityIdentifier("company.person.access")
+    }
+
+    private func roleToggle(_ role: CompanyWorkspaceRole) -> some View {
+        let next: CompanyAssignableRole = role == .admin ? .member : .admin
+        return Button {
+            change(to: next)
+        } label: {
+            HStack(spacing: atum.kit.space(.s2)) {
+                if running == .role {
+                    ProgressView()
+                } else {
+                    Image(atum.symbol(.shield)).accessibilityHidden(true)
+                }
+                Text(verbatim: text(next == .admin ? .makeAdminAction : .removeAdminAction))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .disabled(busy)
+        .accessibilityIdentifier("company.person.roleToggle")
+    }
+
+    private var transferButton: some View {
+        Button(role: .destructive) {
+            guard !busy else { return }
+            confirmingTransfer = true
+        } label: {
+            HStack(spacing: atum.kit.space(.s2)) {
+                if running == .transfer {
+                    ProgressView()
+                } else {
+                    Image(atum.symbol(.keyRound)).accessibilityHidden(true)
+                }
+                Text(verbatim: text(.transferOwnershipAction))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .disabled(busy)
+        .accessibilityIdentifier("company.person.transferOwnership")
+        .alert(Text(verbatim: text(.transferConfirmTitle)), isPresented: $confirmingTransfer) {
+            Button(role: .cancel) {} label: { Text(verbatim: text(.cancelAction)) }
+            Button(role: .destructive) { transfer() } label: { Text(verbatim: text(.transferConfirmAction)) }
+        } message: {
+            Text(verbatim: String(format: text(.transferConfirmBody), row.name))
+        }
+    }
+
+    // MARK: Actions
+
+    private func change(to next: CompanyAssignableRole) {
+        guard canManage, !busy, admin.isCurrent(companyID: companyID) else { return }
+        notice = nil
+        running = .role
+        Task {
+            defer { running = nil }
+            let outcome = await admin.changeMemberRole(companyID: companyID, memberRef: row.id, role: next,
+                                                       peopleRoles: peopleRoles, peopleScope: peopleScope)
+            guard admin.store.isCurrent(generation: admin.generation) else { return }
+            switch outcome {
+            case let .saved(answer): show(answer.role == .admin ? .promoted : .demoted)
+            case .conflict: show(.conflict)
+            case .forbidden: show(.forbidden)
+            case .unavailable, .failed: show(.roleFailed)
+            }
+        }
+    }
+
+    private func transfer() {
+        guard canManage, !busy, admin.isCurrent(companyID: companyID) else { return }
+        notice = nil
+        running = .transfer
+        Task {
+            defer { running = nil }
+            let outcome = await admin.transferOwnership(companyID: companyID, targetMemberRef: row.id,
+                                                        peopleRoles: peopleRoles, peopleScope: peopleScope)
+            guard admin.store.isCurrent(generation: admin.generation) else { return }
+            switch outcome {
+            case .saved: show(.transferred)
+            case .conflict: show(.conflict)
+            case .forbidden: show(.forbidden)
+            case .unavailable, .failed: show(.transferFailed)
+            }
+        }
+    }
+
+    private func show(_ next: CompanyMemberAccessNotice) {
+        notice = next
+        AccessibilityNotification.Announcement(text(next.key)).post()
+    }
 }
 
 // MARK: - Editor (owners and admins)

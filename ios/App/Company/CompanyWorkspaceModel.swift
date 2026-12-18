@@ -1872,3 +1872,56 @@ private final class CompanyNotesSelfNoRedirect: NSObject, URLSessionTaskDelegate
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async
         -> URLRequest? { nil }
 }
+
+// MARK: - Team Space › People: member admin role and ownership transfer
+
+/// REQ-TEAMSPACE-ADMIN-ROLES-OWNERSHIP-01: the owner's admin toggle and atomic
+/// ownership transfer, fenced on the admin store's scope before and after the
+/// write. A saved change re-reads People & roles for the same company so the
+/// directory's role pills move with it.
+extension CompanyWorkspaceAdminActions {
+    @MainActor
+    func changeMemberRole(companyID: String, memberRef: String, role: CompanyAssignableRole,
+                          peopleRoles: CompanyPeopleRolesActions? = nil,
+                          peopleScope: CompanyPeopleRolesScope? = nil) async
+        -> CompanyWorkspaceAdminOutcome<CompanyRoleChangeResponse> {
+        guard isCurrent(companyID: companyID), let company = try? NativeID(companyID) else { return .failed }
+        let outcome = await store.changeMemberRole(companyID: company, memberRef: memberRef, role: role)
+        guard isStillCurrent(companyID: companyID) else { return .failed }
+        if case .saved = outcome {
+            refreshPeopleRoles(company: company, peopleRoles: peopleRoles, scope: peopleScope)
+        }
+        return outcome
+    }
+
+    @MainActor
+    func transferOwnership(companyID: String, targetMemberRef: String,
+                           peopleRoles: CompanyPeopleRolesActions? = nil,
+                           peopleScope: CompanyPeopleRolesScope? = nil) async
+        -> CompanyWorkspaceAdminOutcome<CompanyOwnershipTransferResponse> {
+        guard isCurrent(companyID: companyID), let company = try? NativeID(companyID) else { return .failed }
+        let outcome = await store.transferOwnership(companyID: company, targetMemberRef: targetMemberRef)
+        guard isStillCurrent(companyID: companyID) else { return .failed }
+        if case .saved = outcome {
+            refreshPeopleRoles(company: company, peopleRoles: peopleRoles, scope: peopleScope)
+        }
+        return outcome
+    }
+
+    /// After the write: the same account, client and open company. The viewer's
+    /// own role may have moved (owner to admin), so the role is not re-checked.
+    @MainActor
+    private func isStillCurrent(companyID: String) -> Bool {
+        store.isCurrent(generation: generation) && isActiveAdmin(companyID)
+    }
+
+    @MainActor
+    private func refreshPeopleRoles(company: NativeID, peopleRoles: CompanyPeopleRolesActions?,
+                                    scope: CompanyPeopleRolesScope?) {
+        guard let peopleRoles, let scope, scope.companyID == company, peopleRoles.isCurrent(scope) else { return }
+        Task { @MainActor in
+            guard peopleRoles.isCurrent(scope) else { return }
+            await peopleRoles.store.refresh()
+        }
+    }
+}

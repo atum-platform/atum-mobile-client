@@ -9,6 +9,15 @@ import Foundation
 //   POST /api/matrix/v1/companies/{companyId}/policy          Atum-Company-Wire: 1.3
 //   POST /api/matrix/v1/companies/{companyId}/set-avatar      Atum-Company-Wire: 1.8
 //
+// Team Space › People (REQ-TEAMSPACE-ADMIN-ROLES-OWNERSHIP-01): the owner's
+// member admin toggle and the atomic ownership transfer.
+//
+//   POST /api/matrix/v1/companies/{companyId}/role-change         Atum-Company-Wire: 1.3
+//   POST /api/matrix/v1/companies/{companyId}/ownership/transfer  Atum-Company-Wire: 1.3
+//
+// Platform `CompanyRoleChange13Request/ResponseSchema` and
+// `CompanyOwnershipTransfer13Request/ResponseSchema` (schemaVersion 4).
+//
 // Platform `packages/protocol/src/company-workspace.ts`:
 // `CompanyAdminSnapshot13ResponseSchema`, `CompanyPolicyUpdate13Request/ResponseSchema`
 // (schemaVersion 4, `COMPANY_WORKSPACE_13_SCHEMA_VERSION`) and
@@ -55,11 +64,14 @@ public enum CompanyWorkspaceAdminContract {
     public static func newRequestID() -> String { UUID().uuidString.lowercased() }
 }
 
-/// The three fixed routes, each with its one method and wire.
+/// The fixed routes, each with its one method and wire. Raw values are the
+/// path under `companies/{companyId}/` (the transfer route has two segments).
 public enum CompanyWorkspaceAdminRoute: String, Sendable, CaseIterable {
     case administration
     case policy
     case setAvatar = "set-avatar"
+    case roleChange = "role-change"
+    case ownershipTransfer = "ownership/transfer"
 
     public var method: String { self == .administration ? "GET" : "POST" }
 
@@ -111,6 +123,18 @@ public enum CompanyWorkspaceRole: String, Equatable, Sendable, Decodable {
     public var canManage: Bool { self != .member }
 }
 
+/// Platform `CompanyAssignableRole13Schema`: the roles an owner can give a member.
+public enum CompanyAssignableRole: String, Equatable, Sendable, Codable, CaseIterable {
+    case admin, member
+
+    public var workspaceRole: CompanyWorkspaceRole {
+        switch self {
+        case .admin: .admin
+        case .member: .member
+        }
+    }
+}
+
 // MARK: - Administration read
 
 /// One `CompanyMember13Schema` row.
@@ -121,6 +145,18 @@ public struct CompanyWorkspaceAdminMember: Equatable, Sendable, Decodable {
     public let role: CompanyWorkspaceRole
     public let state: State
     public let admissionEpoch: Int64
+
+    public init(memberRef: String, role: CompanyWorkspaceRole, state: State, admissionEpoch: Int64) {
+        self.memberRef = memberRef
+        self.role = role
+        self.state = state
+        self.admissionEpoch = admissionEpoch
+    }
+
+    /// The same row with another role.
+    public func with(role: CompanyWorkspaceRole) -> Self {
+        Self(memberRef: memberRef, role: role, state: state, admissionEpoch: admissionEpoch)
+    }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.openFields()
@@ -338,6 +374,148 @@ public struct CompanyAvatarSetResponse: Equatable, Sendable, Decodable {
     }
 }
 
+// MARK: - Role change
+
+/// `POST /companies/{companyId}/role-change` body: exactly `CompanyRoleChange13RequestSchema`.
+public struct CompanyRoleChangeRequest: Equatable, Sendable, Encodable {
+    public let requestId: NativeID
+    public let memberRef: String
+    public let role: CompanyAssignableRole
+    public let expectedAuthorityGeneration: Int64
+
+    public init(requestId: String, memberRef: String, role: CompanyAssignableRole,
+                expectedAuthorityGeneration: Int64) throws {
+        guard (1...NativeAPI.maximumInteger).contains(expectedAuthorityGeneration) else {
+            throw ContractViolation.invalidValue
+        }
+        self.requestId = try NativeID(requestId)
+        self.memberRef = try CompanyMemberRef.checked(memberRef)
+        self.role = role
+        self.expectedAuthorityGeneration = expectedAuthorityGeneration
+    }
+
+    private enum CodingKeys: String, CodingKey { case requestId, memberRef, role, expectedAuthorityGeneration }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(requestId, forKey: .requestId)
+        try container.encode(memberRef, forKey: .memberRef)
+        try container.encode(role, forKey: .role)
+        try container.encode(expectedAuthorityGeneration, forKey: .expectedAuthorityGeneration)
+    }
+
+    /// The JSON body, bounded by `maximumRequestBodyBytes`.
+    public func encoded() throws -> Data {
+        let data = try JSONEncoder().encode(self)
+        guard data.count <= CompanyWorkspaceAdminContract.maximumRequestBodyBytes else {
+            throw ContractViolation.invalidValue
+        }
+        return data
+    }
+}
+
+/// `CompanyRoleChange13ResponseSchema`.
+public struct CompanyRoleChangeResponse: Equatable, Sendable, Decodable {
+    public let companyId: NativeID
+    public let memberRef: String
+    public let role: CompanyAssignableRole
+    public let ownerMemberRef: String
+    public let authorityGeneration: Int64
+    public let replayed: Bool
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.openFields()
+        try fields.closed(["schemaVersion", "companyId", "memberRef", "role", "ownerMemberRef",
+                           "authorityGeneration", "replayed"])
+        guard try fields.integer("schemaVersion") == CompanyWorkspaceAdminContract.administrationSchemaVersion else {
+            throw ContractViolation.invalidValue
+        }
+        companyId = try fields.value("companyId")
+        memberRef = try CompanyMemberRef.checked(fields.value("memberRef"))
+        role = try fields.value("role")
+        ownerMemberRef = try CompanyMemberRef.checked(fields.value("ownerMemberRef"))
+        authorityGeneration = try fields.integer("authorityGeneration", minimum: 1)
+        replayed = try fields.value("replayed")
+    }
+
+    public static func decode(_ data: Data) throws -> Self {
+        try NativeAPI.decode(Self.self, from: data)
+    }
+}
+
+// MARK: - Ownership transfer
+
+/// `POST /companies/{companyId}/ownership/transfer` body: exactly
+/// `CompanyOwnershipTransfer13RequestSchema`.
+public struct CompanyOwnershipTransferRequest: Equatable, Sendable, Encodable {
+    public let requestId: NativeID
+    public let targetMemberRef: String
+    public let expectedAuthorityGeneration: Int64
+
+    public init(requestId: String, targetMemberRef: String, expectedAuthorityGeneration: Int64) throws {
+        guard (1...NativeAPI.maximumInteger).contains(expectedAuthorityGeneration) else {
+            throw ContractViolation.invalidValue
+        }
+        self.requestId = try NativeID(requestId)
+        self.targetMemberRef = try CompanyMemberRef.checked(targetMemberRef)
+        self.expectedAuthorityGeneration = expectedAuthorityGeneration
+    }
+
+    private enum CodingKeys: String, CodingKey { case requestId, targetMemberRef, expectedAuthorityGeneration }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(requestId, forKey: .requestId)
+        try container.encode(targetMemberRef, forKey: .targetMemberRef)
+        try container.encode(expectedAuthorityGeneration, forKey: .expectedAuthorityGeneration)
+    }
+
+    /// The JSON body, bounded by `maximumRequestBodyBytes`.
+    public func encoded() throws -> Data {
+        let data = try JSONEncoder().encode(self)
+        guard data.count <= CompanyWorkspaceAdminContract.maximumRequestBodyBytes else {
+            throw ContractViolation.invalidValue
+        }
+        return data
+    }
+}
+
+/// `CompanyOwnershipTransfer13ResponseSchema`: the previous owner always stays
+/// on as an admin, and the Platform's `refine` keeps the two refs distinct.
+public struct CompanyOwnershipTransferResponse: Equatable, Sendable, Decodable {
+    public static let previousOwnerRole = CompanyAssignableRole.admin
+
+    public let companyId: NativeID
+    public let previousOwnerMemberRef: String
+    public let ownerMemberRef: String
+    public let previousOwnerRole: CompanyAssignableRole
+    public let authorityGeneration: Int64
+    public let replayed: Bool
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.openFields()
+        try fields.closed(["schemaVersion", "companyId", "previousOwnerMemberRef", "ownerMemberRef",
+                           "previousOwnerRole", "authorityGeneration", "replayed"])
+        guard try fields.integer("schemaVersion") == CompanyWorkspaceAdminContract.administrationSchemaVersion else {
+            throw ContractViolation.invalidValue
+        }
+        companyId = try fields.value("companyId")
+        previousOwnerMemberRef = try CompanyMemberRef.checked(fields.value("previousOwnerMemberRef"))
+        ownerMemberRef = try CompanyMemberRef.checked(fields.value("ownerMemberRef"))
+        guard try fields.value("previousOwnerRole", as: String.self) == Self.previousOwnerRole.rawValue else {
+            throw ContractViolation.invalidValue
+        }
+        previousOwnerRole = Self.previousOwnerRole
+        authorityGeneration = try fields.integer("authorityGeneration", minimum: 1)
+        replayed = try fields.value("replayed")
+        guard previousOwnerMemberRef != ownerMemberRef else { throw ContractViolation.invariant }
+    }
+
+    public static func decode(_ data: Data) throws -> Self {
+        try NativeAPI.decode(Self.self, from: data)
+    }
+}
+
 // MARK: - Client
 
 /// What one administration call came to. `403` is `.forbidden`, `409` is
@@ -361,6 +539,14 @@ public enum CompanyWorkspaceAdminResult<Value: Equatable & Sendable>: Equatable,
     func setCompanyAvatar(companyID: NativeID, request: CompanyAvatarSetRequest,
                           isCurrent: @escaping NativeDispatchGate) async throws
         -> CompanyWorkspaceAdminResult<CompanyAvatarSetResponse>
+    /// Owner only. `200` must name this company, the member and the requested role.
+    func changeCompanyMemberRole(companyID: NativeID, request: CompanyRoleChangeRequest,
+                                 isCurrent: @escaping NativeDispatchGate) async throws
+        -> CompanyWorkspaceAdminResult<CompanyRoleChangeResponse>
+    /// Owner only. `200` must name this company and the requested new owner.
+    func transferCompanyOwnership(companyID: NativeID, request: CompanyOwnershipTransferRequest,
+                                  isCurrent: @escaping NativeDispatchGate) async throws
+        -> CompanyWorkspaceAdminResult<CompanyOwnershipTransferResponse>
 }
 
 extension NativeDomainClient: CompanyWorkspaceAdminAPI {
@@ -400,6 +586,36 @@ extension NativeDomainClient: CompanyWorkspaceAdminAPI {
         return try Self.adminResult(result.status) {
             guard let answer = try? CompanyAvatarSetResponse.decode(result.body), answer.companyId == companyID,
                   answer.avatarUri == request.avatarUri else { return nil }
+            return answer
+        }
+    }
+
+    public func changeCompanyMemberRole(companyID: NativeID, request: CompanyRoleChangeRequest,
+                                        isCurrent: @escaping NativeDispatchGate) async throws
+        -> CompanyWorkspaceAdminResult<CompanyRoleChangeResponse> {
+        let body: Data
+        do { body = try request.encoded() } catch { throw NativeDomainClientFailure.invalidRequest }
+        let result = try await companyWorkspaceAdminHTTP(companyID: companyID, route: .roleChange, body: body,
+                                                         isCurrent: isCurrent)
+        return try Self.adminResult(result.status) {
+            guard let answer = try? CompanyRoleChangeResponse.decode(result.body), answer.companyId == companyID,
+                  answer.memberRef == request.memberRef, answer.role == request.role,
+                  answer.authorityGeneration >= request.expectedAuthorityGeneration else { return nil }
+            return answer
+        }
+    }
+
+    public func transferCompanyOwnership(companyID: NativeID, request: CompanyOwnershipTransferRequest,
+                                         isCurrent: @escaping NativeDispatchGate) async throws
+        -> CompanyWorkspaceAdminResult<CompanyOwnershipTransferResponse> {
+        let body: Data
+        do { body = try request.encoded() } catch { throw NativeDomainClientFailure.invalidRequest }
+        let result = try await companyWorkspaceAdminHTTP(companyID: companyID, route: .ownershipTransfer, body: body,
+                                                         isCurrent: isCurrent)
+        return try Self.adminResult(result.status) {
+            guard let answer = try? CompanyOwnershipTransferResponse.decode(result.body),
+                  answer.companyId == companyID, answer.ownerMemberRef == request.targetMemberRef,
+                  answer.authorityGeneration >= request.expectedAuthorityGeneration else { return nil }
             return answer
         }
     }
