@@ -1882,46 +1882,41 @@ private final class CompanyNotesSelfNoRedirect: NSObject, URLSessionTaskDelegate
 extension CompanyWorkspaceAdminActions {
     @MainActor
     func changeMemberRole(companyID: String, memberRef: String, role: CompanyAssignableRole,
-                          peopleRoles: CompanyPeopleRolesActions? = nil,
-                          peopleScope: CompanyPeopleRolesScope? = nil) async
+                          peopleRoles: CompanyPeopleRolesActions,
+                          peopleScope: CompanyPeopleRolesScope) async
         -> CompanyWorkspaceAdminOutcome<CompanyRoleChangeResponse> {
-        guard isCurrent(companyID: companyID), let company = try? NativeID(companyID) else { return .failed }
-        let outcome = await store.changeMemberRole(companyID: company, memberRef: memberRef, role: role)
-        guard isStillCurrent(companyID: companyID) else { return .failed }
-        if case .saved = outcome {
-            refreshPeopleRoles(company: company, peopleRoles: peopleRoles, scope: peopleScope)
-        }
+        let current = accessGate(companyID: companyID, people: peopleRoles, scope: peopleScope)
+        guard current(), isCurrent(companyID: companyID) else { return .failed }
+        let outcome = await store.changeMemberRole(companyID: peopleScope.companyID, memberRef: memberRef,
+                                                   role: role, isActive: current)
+        guard current() else { return .failed }
+        if case .saved = outcome { peopleRoles.store.refreshAfterAccessChange() }
         return outcome
     }
 
     @MainActor
     func transferOwnership(companyID: String, targetMemberRef: String,
-                           peopleRoles: CompanyPeopleRolesActions? = nil,
-                           peopleScope: CompanyPeopleRolesScope? = nil) async
+                           peopleRoles: CompanyPeopleRolesActions,
+                           peopleScope: CompanyPeopleRolesScope) async
         -> CompanyWorkspaceAdminOutcome<CompanyOwnershipTransferResponse> {
-        guard isCurrent(companyID: companyID), let company = try? NativeID(companyID) else { return .failed }
-        let outcome = await store.transferOwnership(companyID: company, targetMemberRef: targetMemberRef)
-        guard isStillCurrent(companyID: companyID) else { return .failed }
-        if case .saved = outcome {
-            refreshPeopleRoles(company: company, peopleRoles: peopleRoles, scope: peopleScope)
-        }
+        let current = accessGate(companyID: companyID, people: peopleRoles, scope: peopleScope)
+        guard current(), isCurrent(companyID: companyID) else { return .failed }
+        let outcome = await store.transferOwnership(companyID: peopleScope.companyID, targetMemberRef: targetMemberRef,
+                                                    isActive: current)
+        guard current() else { return .failed }
+        if case .saved = outcome { peopleRoles.store.refreshAfterAccessChange() }
         return outcome
     }
 
-    /// After the write: the same account, client and open company. The viewer's
-    /// own role may have moved (owner to admin), so the role is not re-checked.
+    /// Recheck the sheet's binding at dispatch (including after bearer lookup)
+    /// and on return. A successful transfer leaves the viewer an active admin.
     @MainActor
-    private func isStillCurrent(companyID: String) -> Bool {
-        store.isCurrent(generation: generation) && isActiveAdmin(companyID)
-    }
-
-    @MainActor
-    private func refreshPeopleRoles(company: NativeID, peopleRoles: CompanyPeopleRolesActions?,
-                                    scope: CompanyPeopleRolesScope?) {
-        guard let peopleRoles, let scope, scope.companyID == company, peopleRoles.isCurrent(scope) else { return }
-        Task { @MainActor in
-            guard peopleRoles.isCurrent(scope) else { return }
-            await peopleRoles.store.refresh()
+    func accessGate(companyID: String, people: CompanyPeopleRolesActions,
+                    scope: CompanyPeopleRolesScope) -> NativeDispatchGate {
+        { [store, generation, isActiveAdmin, directory = people.store, isLive = people.isCurrent] in
+            store.isCurrent(generation: generation) && store.accountID == directory.owner
+                && scope.companyID.rawValue == companyID && directory.activeCompanyID == scope.companyID
+                && isLive(scope) && isActiveAdmin(companyID)
         }
     }
 }

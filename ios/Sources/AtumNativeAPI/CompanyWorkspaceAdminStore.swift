@@ -84,8 +84,10 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
 
     private var api: (any CompanyWorkspaceAdminAPI)?
     private var reads = [NativeID: Task<Void, Never>]()
-    /// Bumped by every saved policy write, so a read that started before it cannot erase it.
+    /// Bumped by every saved authority write, so an earlier read cannot erase it.
     private var savedWrites = [NativeID: UInt64]()
+    /// A refusal clears the visible roster, but cannot make an older owner snapshot current again.
+    private var authorityFloor = [NativeID: Int64]()
 
     public init() {}
 
@@ -169,6 +171,7 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
         for read in reads.values { read.cancel() }
         reads.removeAll()
         savedWrites.removeAll()
+        authorityFloor.removeAll()
         if !states.isEmpty { states.removeAll() }
         if !logoOverrides.isEmpty { logoOverrides.removeAll() }
         if !mutatingCompanyIDs.isEmpty { mutatingCompanyIDs.removeAll() }
@@ -203,6 +206,8 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
             switch answer {
             case let .success(snapshot):
                 guard snapshot.companyId == companyID else { return }
+                if self.savedWrites[companyID, default: 0] != writesBefore,
+                   snapshot.authorityGeneration <= self.authorityFloor[companyID, default: 0] { return }
                 self.adopt(CompanyWorkspaceAdminState(snapshot: snapshot), companyID: companyID)
             case .forbidden, .unavailable:
                 // A delayed refusal must not erase a write saved meanwhile.
@@ -323,15 +328,16 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
     /// the read's `authorityGeneration`. Sent once; a conflict, refusal or lost
     /// answer re-reads the roster, never replays.
     public func changeMemberRole(companyID: NativeID, memberRef: String, role: CompanyAssignableRole,
-                                 requestID: String = CompanyWorkspaceAdminContract.newRequestID())
+                                 requestID: String = CompanyWorkspaceAdminContract.newRequestID(),
+                                 isActive: @escaping NativeDispatchGate = { true })
         async -> CompanyWorkspaceAdminOutcome<CompanyRoleChangeResponse> {
         let epoch = generation
-        guard let account = accountID, let api, !mutatingCompanyIDs.contains(companyID),
+        guard isActive(), let account = accountID, let api, !mutatingCompanyIDs.contains(companyID),
               let current = states[companyID], current.role == .owner, current.isManageableTarget(memberRef),
               let request = try? CompanyRoleChangeRequest(requestId: requestID, memberRef: memberRef, role: role,
                                                           expectedAuthorityGeneration: current.authorityGeneration)
         else { return .failed }
-        let isCurrent: NativeDispatchGate = { [weak self] in self?.generation == epoch }
+        let isCurrent: NativeDispatchGate = { [weak self] in self?.generation == epoch && isActive() }
         mutatingCompanyIDs.insert(companyID)
         let result: Result<CompanyWorkspaceAdminResult<CompanyRoleChangeResponse>, any Error>
         do {
@@ -345,7 +351,11 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
         mutatingCompanyIDs.remove(companyID)
         switch result {
         case let .success(.success(answer)):
-            guard answer.companyId == companyID, answer.memberRef == memberRef else {
+            guard answer.companyId == companyID, answer.memberRef == memberRef,
+                  answer.ownerMemberRef == current.ownerMemberRef else {
+                // A role change cannot also move ownership. Do not splice two rosters.
+                if answer.companyId == companyID, answer.ownerMemberRef != current.ownerMemberRef,
+                   states[companyID] == current { states[companyID] = nil }
                 refresh(companyID: companyID)
                 return .failed
             }
@@ -358,7 +368,8 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
                   companyID: companyID)
             return .saved(answer)
         case .success(.forbidden):
-            // The viewer may no longer own the company: re-read so the controls retire.
+            // Retire the refused authority even if the follow-up read is offline.
+            if states[companyID] == current { states[companyID] = nil }
             refresh(companyID: companyID)
             return .forbidden
         case .success(.unavailable):
@@ -379,16 +390,17 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
     /// write; the viewer stays on as an admin. Sent once; a conflict, refusal or
     /// lost answer re-reads the roster, never replays.
     public func transferOwnership(companyID: NativeID, targetMemberRef: String,
-                                  requestID: String = CompanyWorkspaceAdminContract.newRequestID())
+                                  requestID: String = CompanyWorkspaceAdminContract.newRequestID(),
+                                  isActive: @escaping NativeDispatchGate = { true })
         async -> CompanyWorkspaceAdminOutcome<CompanyOwnershipTransferResponse> {
         let epoch = generation
-        guard let account = accountID, let api, !mutatingCompanyIDs.contains(companyID),
+        guard isActive(), let account = accountID, let api, !mutatingCompanyIDs.contains(companyID),
               let current = states[companyID], current.role == .owner, current.isManageableTarget(targetMemberRef),
               let request = try? CompanyOwnershipTransferRequest(
                   requestId: requestID, targetMemberRef: targetMemberRef,
                   expectedAuthorityGeneration: current.authorityGeneration)
         else { return .failed }
-        let isCurrent: NativeDispatchGate = { [weak self] in self?.generation == epoch }
+        let isCurrent: NativeDispatchGate = { [weak self] in self?.generation == epoch && isActive() }
         mutatingCompanyIDs.insert(companyID)
         let result: Result<CompanyWorkspaceAdminResult<CompanyOwnershipTransferResponse>, any Error>
         do {
@@ -401,7 +413,10 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
         mutatingCompanyIDs.remove(companyID)
         switch result {
         case let .success(.success(answer)):
-            guard answer.companyId == companyID, answer.ownerMemberRef == targetMemberRef else {
+            guard answer.companyId == companyID, answer.ownerMemberRef == targetMemberRef,
+                  answer.previousOwnerMemberRef == current.ownerMemberRef else {
+                if answer.companyId == companyID, answer.previousOwnerMemberRef != current.ownerMemberRef,
+                   states[companyID] == current { states[companyID] = nil }
                 refresh(companyID: companyID)
                 return .failed
             }
@@ -423,6 +438,7 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
             refresh(companyID: companyID)
             return .saved(answer)
         case .success(.forbidden):
+            if states[companyID] == current { states[companyID] = nil }
             refresh(companyID: companyID)
             return .forbidden
         case .success(.unavailable):
@@ -445,7 +461,8 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
 
     /// Stores `state` unless the held one is at a newer authority generation.
     private func adopt(_ state: CompanyWorkspaceAdminState, companyID: NativeID) {
-        if let prior = states[companyID], prior.authorityGeneration > state.authorityGeneration { return }
+        guard state.authorityGeneration >= authorityFloor[companyID, default: 0] else { return }
+        authorityFloor[companyID] = state.authorityGeneration
         if states[companyID] != state { states[companyID] = state }
     }
 

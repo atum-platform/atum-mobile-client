@@ -286,6 +286,7 @@ struct CompanyPeopleRolesDirectoryView: View {
                                              actions: actions, scope: scope,
                                              loadMatrixThumbnail: loadMatrixThumbnail,
                                              workspaceAdmin: workspaceAdmin) { selected = nil }
+                    .id(scope)
                     .atumDesign(visual: atum)
             }
         }
@@ -677,6 +678,7 @@ struct CompanyPersonRoleDetailSheet: View {
                                                role: admin.store.memberRole(companyID: inputs.companyID,
                                                                             memberRef: row.id),
                                                notice: $accessNotice)
+                        .id(admin.generation)
                 }
             }
 
@@ -751,7 +753,8 @@ struct CompanyPersonRoleDetailSheet: View {
 
     /// The admin bridge while its scope and this company hold, never for the viewer's own row.
     private func isAccessCurrent(_ row: CompanyPeopleRolesRow, admin: CompanyWorkspaceAdminActions) -> Bool {
-        !row.isSelf && isLive && admin.isCurrent(companyID: inputs.companyID)
+        !row.isSelf && admin.accessGate(companyID: inputs.companyID, people: actions, scope: scope)()
+            && admin.isCurrent(companyID: inputs.companyID)
     }
 
     /// The owner, on an active member other than the owner, once `/administration` answered.
@@ -954,15 +957,26 @@ private struct CompanyMemberAccessSection: View {
 
     // MARK: Actions
 
+    /// The alert may still hold the view that presented it. Check live authority
+    /// and the original People scope again when confirming.
+    private var accessIsCurrent: Bool {
+        admin.accessGate(companyID: companyID, people: peopleRoles, scope: peopleScope)()
+    }
+
+    private var mayAct: Bool {
+        canManage && !busy && accessIsCurrent
+            && admin.store.canManageMemberAccess(companyID: companyID, memberRef: row.id)
+    }
+
     private func change(to next: CompanyAssignableRole) {
-        guard canManage, !busy, admin.isCurrent(companyID: companyID) else { return }
+        guard mayAct else { return }
         notice = nil
         running = .role
         Task {
             defer { running = nil }
             let outcome = await admin.changeMemberRole(companyID: companyID, memberRef: row.id, role: next,
                                                        peopleRoles: peopleRoles, peopleScope: peopleScope)
-            guard admin.store.isCurrent(generation: admin.generation) else { return }
+            guard accessIsCurrent else { return }
             switch outcome {
             case let .saved(answer): show(answer.role == .admin ? .promoted : .demoted)
             case .conflict: show(.conflict)
@@ -973,14 +987,14 @@ private struct CompanyMemberAccessSection: View {
     }
 
     private func transfer() {
-        guard canManage, !busy, admin.isCurrent(companyID: companyID) else { return }
+        guard mayAct else { return }
         notice = nil
         running = .transfer
         Task {
             defer { running = nil }
             let outcome = await admin.transferOwnership(companyID: companyID, targetMemberRef: row.id,
                                                         peopleRoles: peopleRoles, peopleScope: peopleScope)
-            guard admin.store.isCurrent(generation: admin.generation) else { return }
+            guard accessIsCurrent else { return }
             switch outcome {
             case .saved: show(.transferred)
             case .conflict: show(.conflict)
