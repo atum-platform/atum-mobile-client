@@ -87,11 +87,11 @@ struct TeamSpaceSegmentedTabs<Value: Hashable>: View {
     }
 }
 
-/// The Board page. The phone has no board read yet (the platform's `board-*`
-/// native routes, TS later), so it shows the desktop board's own unavailable
-/// state rather than an empty board that would look real. Its toolbar holds
-/// Board · List and Mine over that state, as desktop draws its board header
-/// over the unavailable board (`company-board.tsx`, W4-E7).
+/// The Board page: Board · List, Mine and New card over the open company's
+/// live Board (`atum.company-board/1.1`, `CompanyBoardViews.swift`). Without a
+/// Board store (scripted hosts) or while the Board cannot be read (403, 404,
+/// outage on first read), it keeps the desktop board's own unavailable state
+/// rather than an empty board that would look real (`company-board.tsx`, W4-E7).
 struct CompanyBoardPage: View {
     let design: LiveDesign
     let companyID: String
@@ -101,85 +101,33 @@ struct CompanyBoardPage: View {
     @Binding var preference: CompanyBoardPreference
     /// The viewer's own member (desktop `viewerMemberRef`); Mine needs one.
     let viewerMemberRef: String?
-    @Environment(\.colorScheme) private var scheme
-    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-    private var team: TeamSpaceCopy { TeamSpaceCopy(design: design) }
+    /// The live Board; nil keeps the unavailable state.
+    var board: CompanyBoardActions? = nil
+    /// The company's members, for owner names and faces.
+    var members: [CompanyMemberRow] = []
+    var loadMatrixThumbnail: ((String, Int) async -> Data?)? = nil
 
     var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-            ContentUnavailableView {
-                Text(verbatim: team.boardUnavailable)
-                    .font(.body)
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+        Group {
+            if let board {
+                CompanyBoardLiveView(design: design, store: board.store, generation: board.generation,
+                                     companyID: companyID,
+                                     selectedCardID: $selectedCardID, preference: $preference,
+                                     viewerMemberRef: viewerMemberRef, members: members,
+                                     loadMatrixThumbnail: loadMatrixThumbnail)
+                    .id(board.generation)
+            } else {
+                VStack(spacing: 0) {
+                    CompanyBoardToolbar(design: design, preference: $preference,
+                                        viewerMemberRef: viewerMemberRef, onCreate: nil)
+                    CompanyBoardUnavailableState(design: design)
+                }
             }
-            .frame(maxHeight: .infinity)
-            .accessibilityIdentifier("company.board.unavailable")
         }
         // Contain children so TeamSpaceScreen's `.accessibilityIdentifier("teamSpace.screen")`
         // names this page container rather than overwriting `company.board.toolbar` and
         // `company.board.unavailable` on its direct children.
         .accessibilityElement(children: .contain)
-    }
-
-    /// Desktop's board header: the Board · List switch, then Mine. Stacks
-    /// cleanly when accessibility text sizes exceed one horizontal row.
-    private var toolbar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: atum.kit.space(.s2)) {
-                boardViewTabs
-                mineToggle
-                Spacer(minLength: 0)
-            }
-            VStack(alignment: .leading, spacing: atum.kit.space(.s2)) {
-                boardViewTabs
-                mineToggle
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, atum.kit.space(.s4))
-        .padding(.vertical, atum.kit.space(.s2))
-        .sensoryFeedback(.selection, trigger: preference)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("company.board.toolbar")
-    }
-
-    private var boardViewTabs: some View {
-        TeamSpaceSegmentedTabs(design: design, items: CompanyBoardView.allCases,
-                               selection: viewSelection, label: team.boardViews,
-                               containerIdentifier: "company.board.views", fills: false,
-                               title: { team.boardView($0) },
-                               identifier: { "company.board.view." + $0.rawValue })
-            .fixedSize()
-    }
-
-    @ViewBuilder private var mineToggle: some View {
-        if viewerMemberRef != nil {
-            Toggle(isOn: mineSelection) {
-                Label { Text(verbatim: team.mine) } icon: { Image(atum.symbol(.user)) }
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .frame(minHeight: 36)
-            }
-            .toggleStyle(.button)
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .tint(atum.color(.actionStrong, scheme: scheme))
-            .fixedSize()
-            .frame(minHeight: 44)
-            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-            .accessibilityShowsLargeContentViewer()
-            .accessibilityIdentifier("company.board.mine")
-        }
-    }
-
-    private var viewSelection: Binding<CompanyBoardView> {
-        Binding(get: { preference.view }, set: { preference = preference.selecting($0) })
-    }
-
-    private var mineSelection: Binding<Bool> {
-        Binding(get: { preference.mineOn(viewer: viewerMemberRef) },
-                set: { _ in preference = preference.togglingMine(viewer: viewerMemberRef) })
     }
 }
 

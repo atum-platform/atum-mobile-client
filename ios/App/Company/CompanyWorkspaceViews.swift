@@ -149,6 +149,9 @@ struct TeamSpaceActions {
     /// Team Space › Marketplace (`atum.company-store/1`, P-4b, browse only): nil or
     /// `presentation.marketplaceAvailable == false` keeps the page completely hidden.
     var companyMarketplace: CompanyMarketplaceActions?
+    /// Team Space › Board (`atum.company-board/1.1`): nil keeps the Board page on
+    /// its honest unavailable state (`company.board.unavailable`).
+    var companyBoard: CompanyBoardActions?
 }
 
 /// Bridge handed from `TeamSpaceTabHost` into `TeamSpaceScreen` for Team Space › Work.
@@ -349,7 +352,10 @@ struct TeamSpaceScreen: View {
             } else if presentation.workspace != nil, page.wrappedValue == .board {
                 CompanyBoardPage(design: design, companyID: presentation.workspace?.id ?? "",
                                  selectedCardID: boardCard, preference: boardPreference,
-                                 viewerMemberRef: viewerMemberRef)
+                                 viewerMemberRef: viewerMemberRef, board: actions.companyBoard,
+                                 members: presentation.workspace?.members ?? [],
+                                 loadMatrixThumbnail: actions.loadMatrixThumbnail)
+                    .id(presentation.workspace?.id)
             } else if let workspace = presentation.workspace,
                       page.wrappedValue == .work,
                       presentation.workAvailable,

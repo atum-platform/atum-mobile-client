@@ -2399,12 +2399,14 @@ private struct TeamSpaceTabHost: View {
     @ObservedObject private var workspaceTheme: CompanyWorkspaceThemeStore
     /// P-4b: the open company's Marketplace (`atum.company-store/1`, browse only).
     @ObservedObject private var marketplace: CompanyMarketplaceStore
+    @ObservedObject private var board: CompanyBoardStore
 
     init(shell: RootShell) {
         self.shell = shell
         _companyWorkStore = ObservedObject(wrappedValue: shell.model.companyWorkStore)
         _workspaceTheme = ObservedObject(wrappedValue: shell.model.companyWorkspaceTheme)
         _marketplace = ObservedObject(wrappedValue: shell.model.companyMarketplace)
+        _board = ObservedObject(wrappedValue: shell.model.companyBoard)
     }
 
     private var model: LiveAppModel { shell.model }
@@ -2548,7 +2550,8 @@ private struct TeamSpaceTabHost: View {
                 companyWork: CompanyWorkActions(
                     store: companyWorkStore,
                     roster: { model.companyWorkRoster(companyID: $0) }),
-                companyMarketplace: CompanyMarketplaceActions(store: marketplace)
+                companyMarketplace: CompanyMarketplaceActions(store: marketplace),
+                companyBoard: CompanyBoardActions(store: board, generation: board.generation)
             )
         )
         // Slice T: only the displayed company's own theme, never another

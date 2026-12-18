@@ -2632,6 +2632,10 @@ public struct AgentsRead: Sendable {
               !isCompanyThemePath(url.path) || (method == "GET" && body == nil),
               !isCompanyStorePath(url.path) || (method == "GET" && body == nil && companyWire == nil
                   && extraHeaders == [CompanyStoreContract.headerName: CompanyStoreContract.headerValue]),
+              !isCompanyBoardPath(url.path) || (companyWire == nil
+                  && extraHeaders == [CompanyBoardContract.headerName: CompanyBoardContract.headerValue]
+                  && (url.path.hasSuffix("/board/commands") ? (method == "POST" && body != nil)
+                                                            : (method == "GET" && body == nil))),
               !isCompanyBotHandleCheckPath(url.path) || (method == "GET" && body == nil),
               !isCompanyWorkPath(url.path)
                   || (url.path.hasSuffix("/work") ? (method == "GET" && body == nil) : (method == "POST" && body != nil)),
@@ -2710,6 +2714,11 @@ public struct AgentsRead: Sendable {
                   if name == CompanyStoreContract.headerName {
                       return value == CompanyStoreContract.headerValue && method == "GET"
                           && isCompanyStorePath(url.path) && companyWire == nil
+                  }
+                  // Team Space › Board 1.1: its page, card and commands routes only.
+                  if name == CompanyBoardContract.headerName {
+                      return value == CompanyBoardContract.headerValue && isCompanyBoardPath(url.path)
+                          && companyWire == nil
                   }
                   if name == CompanyInviteReadiness.profileHeader {
                       return value == CompanyInviteReadiness.profile && method == "GET"
@@ -3090,6 +3099,49 @@ public struct AgentsRead: Sendable {
         throw NativeDomainClientFailure.invalidResponse
     }
 
+    /// Team Space › Board 1.1 (`X-Atum-Company-Board: 1.1`): the page read, one
+    /// card read and the commands write, nothing else. Same bearer custody,
+    /// single 401 refresh, redirect refusal and `NativeDispatchGate` as the Store
+    /// read. A timeout, rate limit or server outage is a transport failure; a
+    /// 403 or 404 is final at the response headers (`CompanyBoardRefused`).
+    func companyBoardHTTP(companyID: NativeID, route: CompanyBoardRoute, body: Data?,
+                          isCurrent: @escaping NativeDispatchGate) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        guard let base = try? companyURL(companyID, suffix: route.suffix), isCompanyBoardPath(base.path),
+              (route.method == "GET") == (body == nil),
+              (body?.count ?? 0) <= CompanyBoardContract.maximumRequestBodyBytes,
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        components.queryItems = route.queryItems
+        guard let url = components.url, isApprovedURL(url) else { throw NativeDomainClientFailure.invalidRequest }
+        let transient: Set<Int> = [408, 429, 500, 502, 503, 504]
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        var token = try await authorize(isCurrent: isCurrent)
+        for attempt in 0..<2 {
+            try requireActiveTask()
+            let result = try await perform(url: url, token: token, method: route.method, body: body,
+                                           maximumRequestBodyBytes: CompanyBoardContract.maximumRequestBodyBytes,
+                                           maximumResponseBodyBytes: route.maximumResponseBodyBytes,
+                                           extraHeaders: [CompanyBoardContract.headerName: CompanyBoardContract.headerValue],
+                                           allowNonJSONStatuses: transient.union([400, 401, 403, 404, 409]),
+                                           dispatchGate: isCurrent, isCurrent: isCurrent)
+            try requireActiveTask()
+            guard isCurrent() else { throw NativeDispatchBlocked() }
+            if transient.contains(result.status) {
+                throw NativeDomainClientFailure.transportUnavailable
+            }
+            guard result.status == 401 else { return (result.status, result.headers, result.body) }
+            if attempt == 1 {
+                if isCurrent() { reportTerminalRejection(token) }
+                return (result.status, result.headers, result.body)
+            }
+            token = try await authorize(rejecting: MatrixBearerRejection(accessToken: token), isCurrent: isCurrent)
+        }
+        throw NativeDomainClientFailure.invalidResponse
+    }
+
     /// Fixed-origin, no-redirect, single-flight-401-refresh transport for
     /// Team Space › Work (`atum.company-work/1`) Platform routes:
     /// `GET /company-capabilities` (`Atum-Company-Work: 1` ONLY) and
@@ -3226,6 +3278,22 @@ public struct AgentsRead: Sendable {
         return url
     }
 
+    /// `includeArchived=false&limit=100[&cursor=…]`, each once and in that order.
+    static func isCompanyBoardPageQuery(_ query: [URLQueryItem], raw: String?) -> Bool {
+        guard query.count == 2 || query.count == 3,
+              query[0] == URLQueryItem(name: "includeArchived", value: "false"),
+              query[1] == URLQueryItem(name: "limit", value: String(CompanyBoardContract.pageLimit)) else {
+            return false
+        }
+        var expected = "includeArchived=false&limit=\(CompanyBoardContract.pageLimit)"
+        if query.count == 3 {
+            guard query[2].name == "cursor", let cursor = query[2].value,
+                  CompanyBoardContract.isCursor(cursor) else { return false }
+            expected += "&cursor=" + cursor
+        }
+        return raw == expected
+    }
+
     private func isApprovedURL(_ url: URL) -> Bool {
         guard url.scheme == "https", url.host == "api.atumplatform.com", url.port == nil,
               url.user == nil, url.password == nil, url.fragment == nil else { return false }
@@ -3279,6 +3347,10 @@ public struct AgentsRead: Sendable {
                   let handle = query[0].value,
                   CompanyBotProfileContract.isValidHandleCheckQuery(handle) else { return false }
             return true
+        }
+        // Board 1.1 page: its fixed open-cards query, a full page and an optional cursor.
+        if dynamicCompanyPath, url.path.hasSuffix("/board"), isCompanyBoardPath(url.path) {
+            return Self.isCompanyBoardPageQuery(query, raw: url.query)
         }
         if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicPersonalContactPath || dynamicWorkPhonePath { return url.query == nil }
         // `/agents` takes exactly one fixed query: the open catalog (0535).
@@ -3381,7 +3453,11 @@ public struct AgentsRead: Sendable {
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
                     "invite-links", "ai", "email-invitations", "people-roles", "bot-profile", "work",
-                    "theme", "agents"].contains(parts[1])
+                    "theme", "agents", "board"].contains(parts[1])
+        }
+        // Team Space › Board (`atum.company-board/1.1`): board/commands and board/cards/{id}.
+        if parts[1] == "board" {
+            return isCompanyBoardPath(path)
         }
         // Team Space › Marketplace (`atum.company-store/1`, P-4b): store/catalog only.
         if parts[1] == "store" {
@@ -3465,6 +3541,22 @@ public struct AgentsRead: Sendable {
         let parts = path.dropFirst(prefix.count)
             .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "theme"
+    }
+
+    /// Board 1.1: exactly `companies/{id}/board`, `companies/{id}/board/cards/{cardId}`
+    /// and `companies/{id}/board/commands`.
+    private func isCompanyBoardPath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, (try? NativeID(parts[0])) != nil, parts[1] == "board" else { return false }
+        switch parts.count {
+        case 2: return true
+        case 3: return parts[2] == "commands"
+        case 4: return parts[2] == "cards" && (try? NativeID(parts[3])) != nil
+        default: return false
+        }
     }
 
     /// P-4b: exactly `companies/{id}/store/catalog` and `companies/{id}/agents`.
@@ -3759,6 +3851,14 @@ private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelega
            request.value(forHTTPHeaderField: CompanyStoreContract.headerName) == CompanyStoreContract.headerValue {
             completionHandler(.cancel)
             finish(.failure(CompanyMarketplaceRefused()))
+            return
+        }
+        // The Board's denials are final at the headers too: a truncated error body
+        // must not read as an outage that keeps a cached board on screen.
+        if (response.statusCode == 403 || response.statusCode == 404),
+           request.value(forHTTPHeaderField: CompanyBoardContract.headerName) == CompanyBoardContract.headerValue {
+            completionHandler(.cancel)
+            finish(.failure(CompanyBoardRefused(accessDenied: true)))
             return
         }
         // RFC 9110: 304 Not Modified carries no message body and may omit Content-Type.

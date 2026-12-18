@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "companyId": "77000000-0000-4000-8000-000000000001",
+  "boardId": "77000000-0000-4000-8000-000000000002",
+  "cardId": "77000000-0000-4000-8000-000000000010",
+  "displayKey": "tsk_LAUNCH8A",
+  "revision": 5,
+  "title": "Send launch draft",
+  "description": "Review the launch checklist with Mai.",
+  "status": "to_do",
+  "accepted": true,
+  "owners": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+  "primaryOwner": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "participants": [],
+  "due": {"kind":"date","date":"2026-10-30","timeZone":"Asia/Ho_Chi_Minh","originalText":"Friday"},
+  "projectId": "77000000-0000-4000-8000-000000000003",
+  "citations": [],
+  "conversation": null,
+  "publicationScope": {"kind":"company"},
+  "fieldProvenance": {
+    "title": {"origin":"human","actor":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"at":"2026-10-27T02:00:00Z","references":[{"kind":"board_event","eventId":"77000000-0000-4000-8000-000000000020","at":"2026-10-27T02:00:00Z"}]},
+    "description": {"origin":"human","actor":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"at":"2026-10-29T02:02:00Z","references":[{"kind":"board_event","eventId":"77000000-0000-4000-8000-000000000025","at":"2026-10-29T02:02:00Z"}]},
+    "owners": {"origin":"human","actor":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"at":"2026-10-27T02:01:00Z","references":[{"kind":"board_event","eventId":"77000000-0000-4000-8000-000000000021","at":"2026-10-27T02:01:00Z"}]},
+    "due": {"origin":"human","actor":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"at":"2026-10-27T02:01:00Z","references":[{"kind":"board_event","eventId":"77000000-0000-4000-8000-000000000021","at":"2026-10-27T02:01:00Z"}]},
+    "status": {"origin":"human","actor":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"at":"2026-10-27T02:00:00Z","references":[{"kind":"board_event","eventId":"77000000-0000-4000-8000-000000000020","at":"2026-10-27T02:00:00Z"}]},
+    "projectTag": {"origin":"human","actor":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"at":"2026-10-27T02:01:00Z","references":[{"kind":"board_event","eventId":"77000000-0000-4000-8000-000000000021","at":"2026-10-27T02:01:00Z"}]}
+  },
+  "origin": "human",
+  "createdBy": {"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+  "createdAt": "2026-10-27T02:00:00Z",
+  "updatedBy": {"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+  "updatedAt": "2026-10-29T02:02:00Z",
+  "archived": false,
+  "canEdit": true,
+  "canPropose": true,
+  "canAccept": false,
+  "canArchive": true,
+  "canUndo": true,
+  "priority": "high",
+  "checklist": [
+    {"itemId":"77000000-0000-4000-8000-000000000101","text":"Confirm launch audience","done":true,"order":0,"completedBy":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"completedAt":"2026-10-29T02:01:00Z"},
+    {"itemId":"77000000-0000-4000-8000-000000000102","text":"Send final draft","done":false,"order":1,"completedBy":null,"completedAt":null}
+  ],
+  "attachments": [
+    {"attachmentId":"77000000-0000-4000-8000-000000000111","file":{"v":2,"company_id":"77000000-0000-4000-8000-000000000001","audience":{"kind":"channel","channel_id":"77000000-0000-4000-8000-000000000013","visibility":"private"},"file_id":"77000000-0000-4000-8000-000000000112","revision":1,"name":"launch-plan.pdf","content_type":"application/pdf","size":4096,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"addedBy":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"addedAt":"2026-10-29T02:02:00Z"}
+  ],
+  "extensionProvenance": {
+    "priority": {"origin":"human","actor":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"at":"2026-10-29T02:00:00Z","references":[{"kind":"board_event","eventId":"77000000-0000-4000-8000-000000000023","at":"2026-10-29T02:00:00Z"}]},
+    "checklist": {"origin":"human","actor":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"at":"2026-10-29T02:01:00Z","references":[{"kind":"board_event","eventId":"77000000-0000-4000-8000-000000000024","at":"2026-10-29T02:01:00Z"}]},
+    "attachments": {"origin":"human","actor":{"kind":"human","memberRef":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"at":"2026-10-29T02:02:00Z","references":[{"kind":"board_event","eventId":"77000000-0000-4000-8000-000000000025","at":"2026-10-29T02:02:00Z"}]}
+  }
+}
