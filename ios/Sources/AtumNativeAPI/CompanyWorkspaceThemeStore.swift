@@ -21,8 +21,7 @@ import Foundation
 
     private var api: (any CompanyWorkspaceThemeAPI)?
     private var cache = [NativeID: CompanyWorkspaceThemeTokens]()
-    private var latestRequest = [NativeID: UInt64]()
-    private var requestSerial: UInt64 = 0
+    private var reads = [NativeID: Task<Void, Never>]()
 
     public init() {}
 
@@ -40,7 +39,8 @@ import Foundation
         self.api = nextAPI
         generation &+= 1
         cache.removeAll()
-        latestRequest.removeAll()
+        for read in reads.values { read.cancel() }
+        reads.removeAll()
         activeCompanyID = nil
         publishActive()
     }
@@ -54,33 +54,34 @@ import Foundation
         publishActive()
     }
 
-    /// Re-reads the open company's theme (on open, switch, or company refresh).
-    public func refreshActive() async {
-        guard let activeCompanyID else { return }
-        await refresh(companyID: activeCompanyID)
-    }
-
-    public func refresh(companyID: NativeID) async {
-        guard accountID != nil, let api else { return }
+    /// Capture the open company and client before yielding. A queued read must
+    /// never borrow a replacement account's authorization.
+    @discardableResult
+    public func scheduleRefresh() -> Task<Void, Never>? {
+        guard let companyID = activeCompanyID, let api else { return nil }
         let epoch = generation
-        requestSerial &+= 1
-        let serial = requestSerial
-        latestRequest[companyID] = serial
+        reads[companyID]?.cancel()
         let isCurrent: NativeDispatchGate = { [weak self] in
-            self?.generation == epoch && self?.latestRequest[companyID] == serial
+            self?.generation == epoch && !Task.isCancelled
         }
-        let tokens: CompanyWorkspaceThemeTokens?
-        do {
-            let view = try await api.companyWorkspaceTheme(companyID: companyID, isCurrent: isCurrent)
-            tokens = view.companyId == companyID ? view.theme.activeTokens : nil
-        } catch is CancellationError, is NativeDispatchBlocked, NativeDomainClientFailure.cancelled {
-            return
-        } catch {
-            tokens = nil
+        let read = Task { @MainActor [weak self] in
+            guard isCurrent() else { return }
+            defer { if isCurrent() { self?.reads[companyID] = nil } }
+            let tokens: CompanyWorkspaceThemeTokens?
+            do {
+                let view = try await api.companyWorkspaceTheme(companyID: companyID, isCurrent: isCurrent)
+                tokens = view.companyId == companyID ? view.theme.activeTokens : nil
+            } catch is CancellationError, is NativeDispatchBlocked, NativeDomainClientFailure.cancelled {
+                return
+            } catch {
+                tokens = nil
+            }
+            guard isCurrent(), let self else { return }
+            self.cache[companyID] = tokens
+            self.publishActive()
         }
-        guard isCurrent() else { return }
-        cache[companyID] = tokens
-        publishActive()
+        reads[companyID] = read
+        return read
     }
 
     private func publishActive() {

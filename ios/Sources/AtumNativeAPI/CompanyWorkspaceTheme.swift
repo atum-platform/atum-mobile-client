@@ -95,7 +95,7 @@ public struct CompanyWorkspaceTheme: Equatable, Sendable, Decodable {
         avatarRevision = try c.integer("avatarRevision")
         themeRevision = try c.integer("themeRevision")
         tokens = try c.nullable("tokens")
-        guard state != .derived || tokens != nil else { throw ContractViolation.invariant }
+        guard (state == .derived) == (tokens != nil) else { throw ContractViolation.invariant }
     }
 }
 

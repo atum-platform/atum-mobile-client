@@ -55,6 +55,28 @@ Pushed chat rooms are outside the modifier and stay neutral.
   on the project, the iOS project/design-lint/app-review Python suites and
   design lint: passed. No `xcodebuild` on the MacBook Air.
 
+## Review fixes
+
+- Matched the Shell discriminated union. Both `off` and `neutral` require
+  explicit null tokens. The new test failed on both states with a palette
+  before the fix. Zero revisions remain valid, UUIDs are lowercase as in
+  Shell, and RGB hex digits accept either case.
+- The store now captures the selected company and client before scheduling
+  the read. Previously the task could start after a rebind and send the old
+  company ID with the replacement account's client. A rebind cancels all
+  reads and a newer read cancels only the same company's predecessor.
+  Responses that ignore cancellation still have to pass the dispatch gate.
+- Full product refresh now shares the directory and theme refresh with
+  Team Space. A logo change on the same company replaces the published
+  palette without clearing it while the request runs.
+- 388 focused Swift tests passed, including 12 theme tests covering queued
+  reads, delayed replies, client replacement and publisher updates. All 39
+  project, design and review hygiene tests passed. Swift 6 parsing and a
+  focused simulator typecheck used the real package modules and stubbed
+  surrounding app dependencies. The fixture matches Platform byte for byte.
+  Selected tab contrast measured 4.53:1 in both appearances, and the lowest
+  Kit text contrast on the sample wash was 5.61:1.
+
 ## Follow-ups
 
 - Device/visual QA of light and dark, Reduce Transparency and large Dynamic

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import AtumNativeAPI
@@ -66,13 +67,28 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
             XCTAssertNil(view.theme.tokens)
             XCTAssertNil(view.theme.activeTokens, key)
         }
-        // Tokens on a non-derived state are never painted.
-        let offWithTokens = try derivedData { object in
-            var theme = object["theme"] as! [String: Any]
-            theme["state"] = "off"
-            object["theme"] = theme
+    }
+
+    func testNonDerivedStatesRequireExplicitNullTokensAndAllowZeroRevisions() throws {
+        for state in ["off", "neutral"] {
+            var object = try XCTUnwrap(fixture()["derived"] as? [String: Any])
+            var theme = try XCTUnwrap(object["theme"] as? [String: Any])
+            theme["state"] = state
+            theme["avatarRevision"] = 0
+            theme["themeRevision"] = 0
+            func decode() throws -> CompanyWorkspaceTheme {
+                object["theme"] = theme
+                return try CompanyWorkspaceThemeView.decode(JSONSerialization.data(withJSONObject: object)).theme
+            }
+            XCTAssertThrowsError(try decode(), state)
+            theme["tokens"] = nil
+            XCTAssertThrowsError(try decode(), state)
+            theme["tokens"] = NSNull()
+            let decoded = try decode()
+            XCTAssertEqual(decoded.avatarRevision, 0)
+            XCTAssertEqual(decoded.themeRevision, 0)
+            XCTAssertNil(decoded.tokens)
         }
-        XCTAssertNil(try CompanyWorkspaceThemeView.decode(offWithTokens).theme.activeTokens)
     }
 
     func testHexParserAcceptsOnlyStrictSixDigitHex() {
@@ -118,6 +134,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
             ("derived without tokens", editTheme { $0["tokens"] = NSNull() }),
             ("derived missing tokens", editTheme { $0["tokens"] = nil }),
             ("bad company id", { $0["companyId"] = "not-a-company" }),
+            ("uppercase company id", { $0["companyId"] = Self.companyA.uppercased() }),
         ]
         for (name, edit) in rejects {
             XCTAssertThrowsError(try CompanyWorkspaceThemeView.decode(derivedData(edit)), name)
@@ -134,6 +151,8 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(request.url?.path, "/api/matrix/v1/companies/\(Self.fixtureCompanyID)/theme")
             XCTAssertNil(request.url?.query)
+            XCTAssertNil(request.httpBody)
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-capabilities"))
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer bearer-token-1")
             return (200, ["Content-Type": "application/json"], derived)
         }
@@ -191,7 +210,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         store.bind(accountID: "account-1", api: api)
 
         store.select(companyID: a)
-        let aRead = Task { await store.refresh(companyID: a) }
+        let aRead = try XCTUnwrap(store.scheduleRefresh())
         await api.waitForCalls(1)
 
         store.select(companyID: nil) // Personal
@@ -199,7 +218,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         XCTAssertNil(store.tokens(for: Self.companyA))
 
         store.select(companyID: b)
-        let bRead = Task { await store.refresh(companyID: b) }
+        let bRead = try XCTUnwrap(store.scheduleRefresh())
         await api.waitForCalls(2)
         try api.answer(b, with: .success(view(b, accent: "#112233")))
         await bRead.value
@@ -227,18 +246,19 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         let store = CompanyWorkspaceThemeStore()
         store.bind(accountID: "account-1", api: api)
         store.select(companyID: a)
-        let first = Task { await store.refresh(companyID: a) }
+        let first = try XCTUnwrap(store.scheduleRefresh())
         await api.waitForCalls(1)
         try api.answer(a, with: .success(view(a, accent: "#aa0000")))
         await first.value
         XCTAssertNotNil(store.activeTokens)
 
         // Account switch wipes at once; the prior account's in-flight answer is dropped.
-        let stale = Task { await store.refresh(companyID: a) }
+        let stale = try XCTUnwrap(store.scheduleRefresh())
         await api.waitForCalls(2)
         let generation = store.generation
         let api2 = DeferredThemeAPI()
         store.bind(accountID: "account-2", api: api2)
+        XCTAssertTrue(stale.isCancelled)
         XCTAssertGreaterThan(store.generation, generation)
         XCTAssertNil(store.activeCompanyID)
         XCTAssertNil(store.activeTokens)
@@ -248,14 +268,61 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         XCTAssertNil(store.activeTokens, "a prior account's answer must not land")
 
         // Sign-out wipes and refuses to select anything.
-        let next = Task { await store.refresh(companyID: a) }
+        let next = try XCTUnwrap(store.scheduleRefresh())
         await api2.waitForCalls(1)
         store.signOut()
+        XCTAssertTrue(next.isCancelled)
         try api2.answer(a, with: .success(view(a, accent: "#cc0000")))
         await next.value
         XCTAssertNil(store.accountID)
         store.select(companyID: a)
         XCTAssertNil(store.activeCompanyID)
+        XCTAssertNil(store.activeTokens)
+    }
+
+    @MainActor
+    func testQueuedReadCannotBorrowReplacementAccountOrClient() async throws {
+        let a = try NativeID(Self.companyA)
+        let store = CompanyWorkspaceThemeStore()
+        store.bind(accountID: "account-1", api: makeClient())
+        for account in ["account-2", "account-2"] {
+            store.select(companyID: a)
+            let read = try XCTUnwrap(store.scheduleRefresh())
+            // Rebind before the main actor yields, even with the same selected company.
+            store.bind(accountID: account, api: makeClient())
+            store.select(companyID: a)
+            await read.value
+            XCTAssertTrue(read.isCancelled)
+            XCTAssertEqual(ThemeURLProtocol.state.requestCount, 0)
+            XCTAssertNil(store.activeTokens)
+        }
+    }
+
+    @MainActor
+    func testSameCompanyLogoRefreshPublishesWithoutClearingAndClientSwapRetiresRead() async throws {
+        let a = try NativeID(Self.companyA)
+        let store = CompanyWorkspaceThemeStore()
+        let api = DeferredThemeAPI()
+        store.bind(accountID: "account-1", api: api)
+        store.select(companyID: a)
+        var painted: [CompanyWorkspaceThemeColor?] = []
+        let observation = store.$activeTokens.sink { painted.append($0?.light.accent) }
+        defer { observation.cancel() }
+        for (index, hex) in ["#112233", "#445566"].enumerated() {
+            let read = try XCTUnwrap(store.scheduleRefresh())
+            await api.waitForCalls(index + 1)
+            try api.answer(a, with: .success(view(a, accent: hex)))
+            await read.value
+        }
+        XCTAssertEqual(painted, [nil, Self.color("#112233"), Self.color("#445566")])
+        let stale = try XCTUnwrap(store.scheduleRefresh())
+        await api.waitForCalls(3)
+        store.bind(accountID: "account-1", api: DeferredThemeAPI())
+        store.select(companyID: a)
+        XCTAssertTrue(stale.isCancelled)
+        XCTAssertNil(store.activeTokens)
+        try api.answer(a, with: .success(view(a, accent: "#778899")))
+        await stale.value
         XCTAssertNil(store.activeTokens)
     }
 
@@ -268,7 +335,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
 
         // B has a theme.
         store.select(companyID: b)
-        let bRead = Task { await store.refresh(companyID: b) }
+        let bRead = try XCTUnwrap(store.scheduleRefresh())
         await api.waitForCalls(1)
         try api.answer(b, with: .success(view(b, accent: "#112233")))
         await bRead.value
@@ -287,7 +354,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
             .success(try view(b, accent: "#ff0000")), // foreign company
         ]
         for (index, outcome) in outcomes.enumerated() {
-            let read = Task { await store.refresh(companyID: a) }
+            let read = try XCTUnwrap(store.scheduleRefresh())
             calls += 1
             await api.waitForCalls(calls)
             try api.answer(a, with: outcome)
@@ -309,9 +376,9 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         let store = CompanyWorkspaceThemeStore()
         store.bind(accountID: "account-1", api: api)
         store.select(companyID: a)
-        let older = Task { await store.refresh(companyID: a) }
+        let older = try XCTUnwrap(store.scheduleRefresh())
         await api.waitForCalls(1)
-        let newer = Task { await store.refresh(companyID: a) }
+        let newer = try XCTUnwrap(store.scheduleRefresh())
         await api.waitForCalls(2)
         try api.answer(a, index: 1, with: .success(view(a, accent: "#222222")))
         await newer.value

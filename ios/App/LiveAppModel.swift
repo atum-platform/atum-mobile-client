@@ -8072,11 +8072,24 @@ final class LiveAppModel {
             isDefaultChannel: claim.isDefault)
     }
 
-    func refreshCompanyWorkspace() async {
-        configureCompanyWorkspaceIfNeeded()
+    /// Both a full product refresh and Team Space pull-to-refresh can change
+    /// the company logo without changing the selected company.
+    private func refreshCompanyDirectory() async {
+        let theme = companyWorkspaceTheme
+        let generation = theme.generation
+        let companyID = theme.activeCompanyID
         await companyWorkspace.refresh()
         // A refresh can change or remove the open company (left, removed).
         syncCompanyPeopleRoles()
+        // A new binding already scheduled its own read.
+        if generation == theme.generation, companyID == theme.activeCompanyID {
+            theme.scheduleRefresh()
+        }
+    }
+
+    func refreshCompanyWorkspace() async {
+        configureCompanyWorkspaceIfNeeded()
+        await refreshCompanyDirectory()
         // REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: any bound company re-reads its
         // bot (a failed first read too), so a server rename reaches Team Space
         // without a visit to Settings › AI.
@@ -8087,8 +8100,6 @@ final class LiveAppModel {
                 await self.companyBotProfile.refresh()
             }
         }
-        // Slice T: a company refresh (logo included) re-reads the open company's theme.
-        Task { @MainActor [weak self] in await self?.companyWorkspaceTheme.refreshActive() }
         syncCompanyWork(probeCapabilities: true, forceReprobe: true)
         await refreshCompanyNotesSelf()
     }
@@ -8216,9 +8227,7 @@ final class LiveAppModel {
         guard theme.activeCompanyID != companyID else { return }
         theme.select(companyID: companyID)
         // Opening or switching to a company re-reads its theme; the cached one paints meanwhile.
-        if let companyID {
-            Task { @MainActor [weak theme] in await theme?.refresh(companyID: companyID) }
-        }
+        theme.scheduleRefresh()
     }
 
     func bindCompanyBot(_ store: LiveConversationStore, roomID: String) {
@@ -8651,7 +8660,7 @@ final class LiveAppModel {
         async let domainRefresh: Void = refreshDomainReads()
         async let recoveryRefresh: Void = refreshRecoveryState()
         async let firstRunRefresh: Void = refreshFirstRunMarker()
-        async let companyRefresh: Void = companyWorkspace.refresh()
+        async let companyRefresh: Void = refreshCompanyDirectory()
         _ = await (matrixRefresh, domainRefresh, recoveryRefresh, firstRunRefresh, companyRefresh)
         pruneRevealedHiddenRooms()
         requestHandles(for: liveMatrix?.rooms.filter { $0.isDirect }.flatMap(\.memberUserIDs) ?? [])
