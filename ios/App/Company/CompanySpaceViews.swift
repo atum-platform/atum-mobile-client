@@ -36,6 +36,8 @@ struct TeamSpaceSegmentedTabs<Value: Hashable>: View {
 
     @Namespace private var pill
     @Environment(\.colorScheme) private var scheme
+    /// Slice T: a themed company's chosen tab is `accentText` on `accentSoft`.
+    @Environment(\.companyWorkspaceTheme) private var workspaceTheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
     var body: some View {
@@ -56,10 +58,12 @@ struct TeamSpaceSegmentedTabs<Value: Hashable>: View {
 
     private func tab(_ item: Value) -> some View {
         let selected = item == selection
+        let theme = workspaceTheme?.palette(scheme)
         return Button { selection = item } label: {
             Text(verbatim: title(item))
                 .font(.subheadline.weight(selected ? .semibold : .medium))
-                .foregroundStyle(atum.color(selected ? .ink : .soft, scheme: scheme))
+                .foregroundStyle(selected ? theme?.accentText.color ?? atum.color(.ink, scheme: scheme)
+                                 : atum.color(.soft, scheme: scheme))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .padding(.horizontal, atum.kit.space(.s4))
@@ -67,7 +71,7 @@ struct TeamSpaceSegmentedTabs<Value: Hashable>: View {
                 .background {
                     if selected {
                         Capsule()
-                            .fill(atum.color(.cell, scheme: scheme))
+                            .fill(theme?.accentSoft.color ?? atum.color(.cell, scheme: scheme))
                             .overlay(Capsule().strokeBorder(atum.color(.frame, scheme: scheme), lineWidth: 0.5))
                             .matchedGeometryEffect(id: "selection", in: pill)
                     }

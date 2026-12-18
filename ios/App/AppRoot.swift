@@ -2395,10 +2395,13 @@ private struct StoreTabHost: View {
 private struct TeamSpaceTabHost: View {
     let shell: RootShell
     @ObservedObject private var companyWorkStore: CompanyWorkStore
+    /// Slice T: the open company's logo-derived theme (Team Space root only).
+    @ObservedObject private var workspaceTheme: CompanyWorkspaceThemeStore
 
     init(shell: RootShell) {
         self.shell = shell
         _companyWorkStore = ObservedObject(wrappedValue: shell.model.companyWorkStore)
+        _workspaceTheme = ObservedObject(wrappedValue: shell.model.companyWorkspaceTheme)
     }
 
     private var model: LiveAppModel { shell.model }
@@ -2542,6 +2545,9 @@ private struct TeamSpaceTabHost: View {
                     roster: { model.companyWorkRoster(companyID: $0) })
             )
         )
+        // Slice T: only the displayed company's own theme, never another
+        // company's, and nil (neutral) whenever no company is displayed.
+        .companyWorkspaceTheme(workspaceTheme.tokens(for: displayedCompanyID), design: design)
         .navigationDestination(for: String.self) { roomID in
             LiveChatHost(shell: shell, roomID: roomID)
                 .toolbarVisibility(.hidden, for: .tabBar)

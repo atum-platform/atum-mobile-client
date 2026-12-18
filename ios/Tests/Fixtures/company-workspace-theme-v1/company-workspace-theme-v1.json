@@ -1,0 +1,97 @@
+{
+  "403": {
+    "error": "matrix_403"
+  },
+  "409": {
+    "error": "matrix_409",
+    "avatarRevision": 2,
+    "themeRevision": 1
+  },
+  "set": {
+    "action": "set",
+    "swatches": [
+      {
+        "l": 0.5,
+        "c": 0.2,
+        "h": 90
+      },
+      {
+        "l": 0.61,
+        "c": 0.18,
+        "h": 245
+      }
+    ],
+    "selection": 1,
+    "expectedAvatarRevision": 1,
+    "expectedThemeRevision": 0,
+    "requestId": "theme-set-1"
+  },
+  "derived": {
+    "companyId": "06580000-0000-4000-8000-000000000002",
+    "theme": {
+      "state": "derived",
+      "avatarRevision": 1,
+      "themeRevision": 1,
+      "tokens": {
+        "light": {
+          "accent": "#00436e",
+          "onAccent": "#ffffff",
+          "accentText": "#0071b4",
+          "accentSoft": "#e1f1ff",
+          "focusRing": "#0090e3",
+          "sidebarWash": "#f3f9ff"
+        },
+        "dark": {
+          "accent": "#86c8ff",
+          "onAccent": "#18191d",
+          "accentText": "#0093e6",
+          "accentSoft": "#172836",
+          "focusRing": "#006faf",
+          "sidebarWash": "#141b22"
+        }
+      }
+    }
+  },
+  "neutral": {
+    "companyId": "06580000-0000-4000-8000-000000000002",
+    "theme": {
+      "state": "neutral",
+      "avatarRevision": 2,
+      "themeRevision": 1,
+      "tokens": null
+    }
+  },
+  "reset": {
+    "action": "reset",
+    "expectedAvatarRevision": 2,
+    "expectedThemeRevision": 1,
+    "requestId": "theme-reset-1"
+  },
+  "off": {
+    "companyId": "06580000-0000-4000-8000-000000000002",
+    "theme": {
+      "state": "off",
+      "avatarRevision": 2,
+      "themeRevision": 2,
+      "tokens": null
+    }
+  },
+  "neutralPalette": {
+    "light": {
+      "accent": "#404040",
+      "onAccent": "#ffffff",
+      "accentText": "#6c6c6c",
+      "accentSoft": "#eeeeee",
+      "focusRing": "#8a8a8a",
+      "sidebarWash": "#f8f8f8"
+    },
+    "dark": {
+      "accent": "#c1c1c1",
+      "onAccent": "#18191d",
+      "accentText": "#8c8c8c",
+      "accentSoft": "#262626",
+      "focusRing": "#6a6a6a",
+      "sidebarWash": "#1b1b1b"
+    }
+  }
+}

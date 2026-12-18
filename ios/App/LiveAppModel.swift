@@ -8087,6 +8087,8 @@ final class LiveAppModel {
                 await self.companyBotProfile.refresh()
             }
         }
+        // Slice T: a company refresh (logo included) re-reads the open company's theme.
+        Task { @MainActor [weak self] in await self?.companyWorkspaceTheme.refreshActive() }
         syncCompanyWork(probeCapabilities: true, forceReprobe: true)
         await refreshCompanyNotesSelf()
     }
@@ -8190,12 +8192,32 @@ final class LiveAppModel {
         }
         store.selectCompany(owner == nil ? nil : botCompanyID.flatMap { try? NativeID($0) })
         publishCompanyBotIdentity()
+        syncCompanyWorkspaceTheme(owner: owner, client: client)
         if store.state == .idle, store.companyID != nil, client != nil {
             let generation = store.currentGeneration
             Task { @MainActor [weak store] in
                 guard let store, store.currentGeneration == generation, store.state == .idle else { return }
                 await store.refresh()
             }
+        }
+    }
+
+    // MARK: Team Space workspace theme (Slice T, `T-M`, render only)
+
+    /// The open company's logo-derived theme, cached per company for this account.
+    /// Bound with the bot profile to (account, domain client, open Team Space
+    /// company); Personal space selects nil, so it always paints neutral.
+    @ObservationIgnored let companyWorkspaceTheme = CompanyWorkspaceThemeStore()
+
+    private func syncCompanyWorkspaceTheme(owner: String?, client: NativeDomainClient?) {
+        let theme = companyWorkspaceTheme
+        theme.bind(accountID: owner, api: client)
+        let companyID = owner == nil ? nil : botCompanyID.flatMap { try? NativeID($0) }
+        guard theme.activeCompanyID != companyID else { return }
+        theme.select(companyID: companyID)
+        // Opening or switching to a company re-reads its theme; the cached one paints meanwhile.
+        if let companyID {
+            Task { @MainActor [weak theme] in await theme?.refresh(companyID: companyID) }
         }
     }
 
