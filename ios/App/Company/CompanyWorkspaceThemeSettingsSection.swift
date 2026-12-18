@@ -13,6 +13,12 @@ import SwiftUI
 /// Bridge handed from `TeamSpaceTabHost` into the company sheet's Workspace tab.
 struct CompanyWorkspaceThemeActions {
     let store: CompanyWorkspaceThemeStore
+    let generation: UInt64
+
+    @MainActor init(store: CompanyWorkspaceThemeStore) {
+        self.store = store
+        generation = store.generation
+    }
 }
 
 /// The logo, downsampled to a 64×64 sRGB straight-alpha RGBA buffer off the
@@ -97,20 +103,21 @@ struct CompanyWorkspaceThemeSettingsSection: View {
     }
 
     private enum Notice: Equatable {
-        case saved, resetSaved, noColor, forbidden, conflict, failed
+        case saved(CompanyWorkspaceTheme.State), forbidden, conflict, failed
 
         var key: CompanyWorkspaceThemeCopy.Key {
             switch self {
-            case .saved: .savedNotice
-            case .resetSaved: .resetSavedNotice
-            case .noColor: .noColorNotice
+            case let .saved(state): CompanyWorkspaceThemeCopy.savedNotice(for: state)
             case .forbidden: .forbiddenNotice
             case .conflict: .conflictNotice
             case .failed: .failedNotice
             }
         }
 
-        var isAlert: Bool { ![.saved, .resetSaved, .noColor].contains(self) }
+        var isAlert: Bool {
+            if case .saved = self { return false }
+            return true
+        }
     }
 
     private enum Command { case apply, reset }
@@ -124,6 +131,9 @@ struct CompanyWorkspaceThemeSettingsSection: View {
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var theme: CompanyWorkspaceTheme? { store.theme(for: companyID) }
+    private var isCurrent: Bool {
+        !Task.isCancelled && store.isCurrent(companyID: companyID, generation: actions.generation)
+    }
     private var busy: Bool { running != nil || store.writingCompanyID != nil }
     private var logoKey: String? { logoURI.map { CompanyLogoSwatchCache.key(companyID: companyID, logoURI: $0) } }
     private var swatches: [CompanyWorkspaceThemeSwatch] {
@@ -286,7 +296,7 @@ struct CompanyWorkspaceThemeSettingsSection: View {
 
     private var applyButton: some View {
         Button {
-            Task { await run(.apply) }
+            start(.apply)
         } label: {
             HStack(spacing: atum.kit.space(.s2)) {
                 if running == .apply { ProgressView().controlSize(.small) }
@@ -302,7 +312,7 @@ struct CompanyWorkspaceThemeSettingsSection: View {
 
     private func resetButton(_ theme: CompanyWorkspaceTheme) -> some View {
         Button {
-            Task { await run(.reset) }
+            start(.reset)
         } label: {
             HStack(spacing: atum.kit.space(.s2)) {
                 if running == .reset { ProgressView().controlSize(.small) }
@@ -316,31 +326,36 @@ struct CompanyWorkspaceThemeSettingsSection: View {
         .accessibilityIdentifier("company.workspace.theme.reset")
     }
 
-    private func run(_ command: Command) async {
-        guard !busy, theme != nil, let company = try? NativeID(companyID) else { return }
+    private func start(_ command: Command) {
+        guard isCurrent, !busy, let theme, let company = try? NativeID(companyID) else { return }
         running = command
         notice = nil
+        Task { await run(command, company: company, original: theme) }
+    }
+
+    private func run(_ command: Command, company: NativeID, original: CompanyWorkspaceTheme) async {
         defer { running = nil }
         let action: CompanyWorkspaceThemeWriteAction
-        var extracted = [CompanyWorkspaceThemeSwatch]()
+        guard isCurrent else { return }
         switch command {
         case .reset:
             action = .reset
         case .apply:
             // A logo with no distinct colour still saves: the server keeps the workspace neutral.
             guard let found = await currentSwatches() else {
-                show(.failed)
+                if isCurrent { show(.failed) }
                 return
             }
-            extracted = found
             action = .set(swatches: found, selection: min(selectedIndex, max(0, found.count - 1)))
         }
-        let outcome = await actions.store.write(companyID: company, action: action)
-        // The sheet moved to another company while the write was in flight.
-        guard company.rawValue == companyID else { return }
+        // A slow logo read must never borrow a new session or newer revisions.
+        guard isCurrent else { return }
+        guard theme == original else { show(.conflict); return }
+        let outcome = await store.write(companyID: company, action: action)
+        guard isCurrent else { return }
         switch outcome {
-        case .saved:
-            show(command == .reset ? .resetSaved : extracted.isEmpty ? .noColor : .saved)
+        case let .saved(saved):
+            show(.saved(saved.state))
         case .forbidden: show(.forbidden)
         case .conflict: show(.conflict)
         case .failed: show(.failed)
@@ -356,18 +371,23 @@ struct CompanyWorkspaceThemeSettingsSection: View {
 
     /// The open logo's swatches, decoding it now when it has not been read yet.
     private func currentSwatches() async -> [CompanyWorkspaceThemeSwatch]? {
-        if let logo, logo.key == logoKey, let swatches = logo.swatches { return swatches }
+        if let logo, logo.key != logoKey { return nil }
+        if let swatches = logo?.swatches { return swatches }
         await loadSwatches()
         guard let logo, logo.key == logoKey else { return nil }
         return logo.swatches
     }
 
     private func loadSwatches() async {
+        guard isCurrent else { return }
         guard let logoURI, let key = logoKey else {
             logo = nil
             return
         }
-        if logo?.key != key { selectedIndex = 0 }
+        if logo?.key != key {
+            selectedIndex = 0
+            logo = LogoSwatches(key: key, swatches: nil)
+        }
         if let cached = CompanyLogoSwatchCache.shared[key] {
             logo = LogoSwatches(key: key, swatches: cached)
             return
@@ -375,11 +395,11 @@ struct CompanyWorkspaceThemeSettingsSection: View {
         var found: [CompanyWorkspaceThemeSwatch]?
         if let loadMatrixThumbnail,
            let data = await loadMatrixThumbnail(logoURI, CompanyLogoSwatchExtractor.thumbnailPixelSide) {
+            guard isCurrent, logo?.key == key else { return }
             found = await CompanyLogoSwatchExtractor.swatches(from: data)
         }
+        guard isCurrent, logo?.key == key else { return }
         if let found { CompanyLogoSwatchCache.shared[key] = found }
-        // Another logo or company is shown now.
-        guard logoKey == key else { return }
         logo = LogoSwatches(key: key, swatches: found)
     }
 }

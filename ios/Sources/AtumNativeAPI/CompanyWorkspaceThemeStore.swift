@@ -60,6 +60,11 @@ public enum CompanyWorkspaceThemeWriteOutcome: Equatable, Sendable {
         return activeTheme
     }
 
+    /// Check the scope captured by a settings action before asynchronous logo work.
+    public func isCurrent(companyID: String, generation: UInt64) -> Bool {
+        self.generation == generation && activeCompanyID?.rawValue == companyID
+    }
+
     /// Binds the account and its client. Any change wipes every cached theme.
     public func bind(accountID: String?, api: (any CompanyWorkspaceThemeAPI)?) {
         let nextAPI = accountID == nil ? nil : api

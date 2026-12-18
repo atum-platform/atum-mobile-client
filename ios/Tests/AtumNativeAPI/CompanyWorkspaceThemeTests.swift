@@ -666,6 +666,31 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
     }
 
     @MainActor
+    func testPendingLogoActionCannotBorrowTheSameCompanyAfterRebinding() async throws {
+        let (store, api, a) = try await readyStore()
+        let original = store.generation
+        XCTAssertTrue(store.isCurrent(companyID: a.rawValue, generation: original))
+        store.select(companyID: try NativeID(Self.companyB))
+        XCTAssertFalse(store.isCurrent(companyID: a.rawValue, generation: original))
+        store.bind(accountID: "account-2", api: api)
+        store.select(companyID: a)
+        XCTAssertFalse(store.isCurrent(companyID: a.rawValue, generation: original))
+        let second = store.generation
+        store.bind(accountID: "account-2", api: DeferredThemeAPI())
+        store.select(companyID: a)
+        XCTAssertFalse(store.isCurrent(companyID: a.rawValue, generation: second))
+        let third = store.generation
+        store.signOut()
+        XCTAssertFalse(store.isCurrent(companyID: a.rawValue, generation: third))
+    }
+
+    func testSavedNoticeFollowsTheServerState() {
+        XCTAssertEqual(CompanyWorkspaceThemeCopy.savedNotice(for: .derived), .savedNotice)
+        XCTAssertEqual(CompanyWorkspaceThemeCopy.savedNotice(for: .neutral), .noColorNotice)
+        XCTAssertEqual(CompanyWorkspaceThemeCopy.savedNotice(for: .off), .resetSavedNotice)
+    }
+
+    @MainActor
     func testSetThenResetPublishTheSavedThemeAtOnceWithoutAReread() async throws {
         let (store, api, a) = try await readyStore()
         XCTAssertNil(store.activeTokens)

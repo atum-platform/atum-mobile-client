@@ -263,7 +263,7 @@ struct CompanyOverviewSheet: View {
                     CompanyWorkspaceThemeSettingsSection(design: design, companyID: workspace.id, logoURI: logoURI,
                                                          actions: workspaceTheme, store: workspaceTheme.store,
                                                          loadMatrixThumbnail: loadMatrixThumbnail)
-                        .id("workspace.theme." + workspace.id)
+                        .id("workspace.theme.\(workspaceTheme.generation)." + workspace.id)
                 }
 
                 // The company bot (M2b): its owner-set name, handle and portrait for

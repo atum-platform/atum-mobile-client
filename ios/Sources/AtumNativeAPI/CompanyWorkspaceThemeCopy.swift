@@ -35,6 +35,15 @@ public enum CompanyWorkspaceThemeCopy {
         }
     }
 
+    /// The server can keep a nonempty selection neutral (for example at avatar revision zero).
+    public static func savedNotice(for state: CompanyWorkspaceTheme.State) -> Key {
+        switch state {
+        case .derived: .savedNotice
+        case .neutral: .noColorNotice
+        case .off: .resetSavedNotice
+        }
+    }
+
     /// One swatch's VoiceOver label; `index` is 1-based.
     public static func swatchAccessibility(index: Int, total: Int, locale: String) -> String {
         text(.swatchAccessibility, locale: locale)
