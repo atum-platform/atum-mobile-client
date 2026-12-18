@@ -93,7 +93,13 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
 
     private var api: (any CompanyBoardAPI)?
     private var cache = [NativeID: Entry]()
-    private var reads = [NativeID: Task<Void, Never>]()
+    private struct Read {
+        let id: UUID
+        let task: Task<Void, Never>
+        // Only changes concurrent with this read survive omission from its pages.
+        var changed = Set<NativeID>()
+    }
+    private var reads = [NativeID: Read]()
     /// Cards this phone archived, by revision, so an older page cannot bring one back.
     private var archived = [NativeID: [NativeID: Int64]]()
 
@@ -123,7 +129,7 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
         generation &+= 1
         cache.removeAll()
         archived.removeAll()
-        for read in reads.values { read.cancel() }
+        for read in reads.values { read.task.cancel() }
         reads.removeAll()
         activeCompanyID = nil
         publishActive()
@@ -138,6 +144,11 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
         publishActive()
     }
 
+    /// Capture the page's generation when constructing a SwiftUI action, before queuing it.
+    public func isCurrent(companyID: String, generation: UInt64) -> Bool {
+        generation == self.generation && activeCompanyID?.rawValue == companyID
+    }
+
     /// Pull to refresh: re-reads the open company's board and waits for it.
     public func refreshNow() async {
         guard !Task.isCancelled, let read = scheduleRefresh() else { return }
@@ -150,7 +161,7 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
 
     /// A refresh action retained by SwiftUI must still belong to its original page.
     public func refreshNow(for companyID: String, generation: UInt64) async {
-        guard generation == self.generation, activeCompanyID?.rawValue == companyID else { return }
+        guard isCurrent(companyID: companyID, generation: generation) else { return }
         await refreshNow()
     }
 
@@ -162,18 +173,19 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
     public func scheduleRefresh() -> Task<Void, Never>? {
         guard let companyID = activeCompanyID, let api else { return nil }
         let epoch = generation
-        reads[companyID]?.cancel()
+        let readID = UUID()
+        reads[companyID]?.task.cancel()
         let isCurrent: NativeDispatchGate = { [weak self] in
-            self?.generation == epoch && !Task.isCancelled
+            self?.reads[companyID]?.id == readID && self?.generation == epoch && !Task.isCancelled
         }
         let read = Task { @MainActor [weak self] in
-            guard isCurrent() else { return }
             defer {
-                if isCurrent(), let self {
+                if let self, self.reads[companyID]?.id == readID {
                     self.reads[companyID] = nil
                     self.publishActive()
                 }
             }
+            guard isCurrent() else { return }
             var board: CompanyBoardSummary?
             var cards = [CompanyBoardCard]()
             var seen = Set<NativeID>()
@@ -198,7 +210,7 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
             guard isCurrent(), let self, let board else { return }
             self.land(CompanyBoardSnapshot(board: board, cards: cards), for: companyID)
         }
-        reads[companyID] = read
+        reads[companyID] = Read(id: readID, task: read)
         publishActive()
         return read
     }
@@ -208,14 +220,21 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
     /// A board link names a card not on the open board yet: read it alone.
     /// Returns nil when it cannot be read or the scope moved on.
     public func loadCard(companyID: NativeID, cardID: NativeID) async -> CompanyBoardCard? {
-        guard let api, activeCompanyID == companyID else { return nil }
+        guard let api, activeCompanyID == companyID, !Task.isCancelled,
+              case .loaded? = cache[companyID] else { return nil }
         let epoch = generation
-        let isCurrent: NativeDispatchGate = { [weak self] in self?.generation == epoch }
-        guard let card = try? await api.companyBoardCard(companyID: companyID, cardID: cardID,
-                                                         isCurrent: isCurrent),
-              generation == epoch else { return nil }
-        reconcile(card, in: companyID)
-        return card.archived ? nil : card
+        let isCurrent: NativeDispatchGate = { [weak self] in
+            self?.generation == epoch && self?.activeCompanyID == companyID && !Task.isCancelled
+        }
+        do {
+            let card = try await api.companyBoardCard(companyID: companyID, cardID: cardID, isCurrent: isCurrent)
+            guard isCurrent(), card.companyID == companyID, card.cardID == cardID else { return nil }
+            reconcile(card, in: companyID)
+            return snapshot(for: companyID.rawValue)?.card(id: cardID.rawValue)
+        } catch {
+            if generation == epoch { handleDenial(error, in: companyID) }
+            return nil
+        }
     }
 
     // MARK: Commands
@@ -227,7 +246,14 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
 
     /// Edits title, description, status or priority at the card's current revision.
     public func patchCard(_ card: CompanyBoardCard, _ patch: CompanyBoardPatch) async -> CompanyBoardMutationOutcome {
-        await send(card) { .patch(expectedRevision: $0, patch) }
+        // Do not silently rebase a text draft over a teammate's intervening edit.
+        if let current = snapshot(for: card.companyID.rawValue)?.card(id: card.id),
+           current.revision != card.revision,
+           (patch.title != nil && current.title != card.title
+            || patch.description != nil && current.description != card.description) {
+            return .conflict(current)
+        }
+        return await send(card) { .patch(expectedRevision: $0, patch) }
     }
 
     /// Accepts a Suggested card into To do (or In progress, Blocked).
@@ -241,6 +267,15 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
         await send(card) { .checklist(expectedRevision: $0, .setDone(itemID: item.itemID, done: !item.done)) }
     }
 
+    public func addChecklistItem(_ card: CompanyBoardCard, text: String) async -> CompanyBoardMutationOutcome {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let current = snapshot(for: card.companyID.rawValue)?.card(id: card.id) else { return .failed }
+        return await send(current) {
+            .checklist(expectedRevision: $0, .add(itemID: CompanyBoardCommand.newID(), text: text,
+                                                 order: current.checklist.count))
+        }
+    }
+
     public func archiveCard(_ card: CompanyBoardCard) async -> CompanyBoardMutationOutcome {
         await send(card) { .archive(expectedRevision: $0) }
     }
@@ -250,28 +285,35 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
     private func send(_ card: CompanyBoardCard,
                       _ operation: @escaping (Int64) -> CompanyBoardCommand.Operation) async
         -> CompanyBoardMutationOutcome {
-        guard card.companyID == activeCompanyID else { return .failed }
-        let current = snapshot(for: card.companyID.rawValue)?.card(id: card.id) ?? card
+        guard card.companyID == activeCompanyID,
+              let current = snapshot(for: card.companyID.rawValue)?.card(id: card.id) else { return .failed }
         return await dispatch(cardID: current.cardID) { _ in operation(current.revision) }
     }
 
     private func dispatch(cardID: NativeID = CompanyBoardCommand.newID(),
                       _ operation: (NativeID) -> CompanyBoardCommand.Operation) async -> CompanyBoardMutationOutcome {
-        guard let companyID = activeCompanyID, let api,
+        guard let companyID = activeCompanyID, let api, case .loaded? = cache[companyID],
               let command = try? CompanyBoardCommand(cardID: cardID, operation: operation(cardID)) else {
             return .failed
         }
         let epoch = generation
         // A dismissed sheet must not stop a command it already sent; only a new scope drops it.
-        let isCurrent: NativeDispatchGate = { [weak self] in self?.generation == epoch }
+        let isCurrent: NativeDispatchGate = { [weak self] in
+            guard let self else { return false }
+            return self.generation == epoch && self.snapshot(for: companyID.rawValue) != nil
+        }
         let result: CompanyBoardCommandResult
         do {
             result = try await api.companyBoardCommand(companyID: companyID, command: command, isCurrent: isCurrent)
         } catch {
-            return generation == epoch ? .failed : .dropped
+            guard generation == epoch else { return .dropped }
+            handleDenial(error, in: companyID)
+            return activeCompanyID == companyID ? .failed : .dropped
         }
         guard generation == epoch else { return .dropped }
+        guard result.card.companyID == companyID, result.card.cardID == cardID else { return .failed }
         reconcile(result.card, in: companyID)
+        guard isCurrent() else { return .dropped }
         switch result {
         case let .applied(card, _): return .applied(card)
         case let .conflict(card, _, _): return .conflict(card)
@@ -281,8 +323,11 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
     // MARK: Cache
 
     private func reconcile(_ card: CompanyBoardCard, in companyID: NativeID) {
+        guard case var .loaded(snapshot)? = cache[companyID], card.boardID == snapshot.board.boardID,
+              card.revision > (archived[companyID]?[card.cardID] ?? 0),
+              card.revision >= (snapshot.card(id: card.id)?.revision ?? 0) else { return }
         if card.archived { archived[companyID, default: [:]][card.cardID] = card.revision }
-        guard case var .loaded(snapshot)? = cache[companyID] else { return }
+        reads[companyID]?.changed.insert(card.cardID)
         snapshot.reconcile(card)
         cache[companyID] = .loaded(snapshot)
         publishActive()
@@ -292,11 +337,17 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
     /// already seen at a newer revision (or archived) keeps that state.
     private func land(_ fresh: CompanyBoardSnapshot, for companyID: NativeID) {
         var next = fresh
-        if case let .loaded(previous)? = cache[companyID] {
+        if case let .loaded(previous)? = cache[companyID], previous.board.boardID == fresh.board.boardID {
             let known = Dictionary(uniqueKeysWithValues: previous.cards.map { ($0.cardID, $0) })
             next.cards = next.cards.map { card in
                 guard let newer = known[card.cardID], newer.revision > card.revision else { return card }
                 return newer
+            }
+            if let changed = reads[companyID]?.changed, !changed.isEmpty {
+                let listed = Set(fresh.cards.map(\.cardID))
+                next.cards.insert(contentsOf: previous.cards.filter {
+                    changed.contains($0.cardID) && !listed.contains($0.cardID)
+                }, at: 0)
             }
         }
         let gone = archived[companyID] ?? [:]
@@ -312,6 +363,12 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
 
     private static func isTransient(_ error: any Error) -> Bool {
         error is URLError || (error as? NativeDomainClientFailure) == .transportUnavailable
+    }
+
+    private func handleDenial(_ error: any Error, in companyID: NativeID) {
+        guard (error as? CompanyBoardRefused)?.accessDenied == true else { return }
+        reads.removeValue(forKey: companyID)?.task.cancel()
+        recordFailure(companyID, keepsPrior: false)
     }
 
     private func recordFailure(_ companyID: NativeID, keepsPrior: Bool) {

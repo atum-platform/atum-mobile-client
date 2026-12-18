@@ -8091,14 +8091,14 @@ final class LiveAppModel {
         if generation == theme.generation, companyID == theme.activeCompanyID {
             theme.scheduleRefresh()
         }
+        // Start the board alongside the Store so one slow read cannot delay the other.
+        let boardRead = boardGeneration == board.generation && boardCompanyID == board.activeCompanyID
+            ? board.scheduleRefresh() : nil
         // P-4b: the company Store can change (a hire, a visit ending) without a company switch.
         if marketplaceGeneration == marketplace.generation, marketplaceCompanyID == marketplace.activeCompanyID {
             await marketplace.refreshNow()
         }
-        // Board 1.1: teammates move cards without a company switch.
-        if boardGeneration == board.generation, boardCompanyID == board.activeCompanyID {
-            board.scheduleRefresh()
-        }
+        await boardRead?.value
     }
 
     func refreshCompanyWorkspace() async {

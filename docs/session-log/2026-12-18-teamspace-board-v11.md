@@ -155,3 +155,31 @@ or `ios/project.yml` change.
   columns, and archived cards (`includeArchived=true`).
 - Re-generate `ios/Tests/Fixtures/company-board-v1.1/` if the Platform
   contract changes.
+
+## Single-pass review of 881c814d
+
+- The Board host now observes the store and passes the binding generation by
+  value. The page, link resolver, pull-to-refresh and both sheets check that
+  generation and the displayed company before using a queued action. Create
+  opens detail after dismissal. Directory refresh starts the Board read with
+  Marketplace and awaits the Board result.
+- Each page read owns its cancellation cleanup and tracks cards reconciled
+  during that read. An old page cannot remove a concurrent create or link
+  result. Later independent pages can still remove cards. Archive revisions
+  also fence individual card results. A 403 or 404 on any route hides the
+  cached board and retires a pending refresh.
+- The client accepts a matching stale revision projection on HTTP 200 or 409.
+  The native handler normally returns HTTP 200. A plain 409 error lacks a
+  projection and remains a failed command. The draft keeps its original text
+  so a refresh cannot turn unchanged text into a patch or silently overwrite
+  another member's change. Checklist add uses the current count and a fresh
+  item ID. Its field and button reuse the locked placeholder and Create key.
+- The focused suite passed all 26 Board tests. New coverage includes channel
+  and file citations in both provenance objects, both file versions, instant
+  due dates, HTTP conflicts, cancellation, client replacement, simultaneous
+  denial and refresh, archive, create and text races. All 13 JSON fixtures
+  matched Platform bytes and all 140 translations matched the original brief.
+  The six Python suites passed 57 tests. The project parsed with 1,291 unique
+  object IDs. Swift 6 simulator typechecking covered the Board views and
+  extracted page with package modules and app dependencies. Full app linking,
+  interactive VoiceOver and device layout checks remain on the release lane.

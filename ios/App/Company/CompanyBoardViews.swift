@@ -15,6 +15,7 @@ import SwiftUI
 /// Board page on its unavailable state (scripted hosts, no client).
 struct CompanyBoardActions {
     let store: CompanyBoardStore
+    let generation: UInt64
 }
 
 /// The open card, as the detail sheet's item.
@@ -26,6 +27,7 @@ private struct CompanyBoardCardSelection: Identifiable, Equatable {
 struct CompanyBoardLiveView: View {
     let design: LiveDesign
     @ObservedObject var store: CompanyBoardStore
+    let generation: UInt64
     let companyID: String
     @Binding var selectedCardID: String?
     @Binding var preference: CompanyBoardPreference
@@ -34,6 +36,7 @@ struct CompanyBoardLiveView: View {
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
 
     @State private var showsCreate = false
+    @State private var createdID: String?
     @Environment(\.colorScheme) private var scheme
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -65,29 +68,45 @@ struct CompanyBoardLiveView: View {
         }
         // Each Board page read starts fresh; a read already in flight is left alone.
         .task(id: companyID) {
-            if state != .loading { store.scheduleRefresh() }
+            guard !Task.isCancelled, store.isCurrent(companyID: companyID, generation: generation) else { return }
+            if state != .loading, let read = store.scheduleRefresh() {
+                await read.value
+                if !Task.isCancelled, !read.isCancelled, state == .unavailable,
+                   store.isCurrent(companyID: companyID, generation: generation) { selectedCardID = nil }
+            }
         }
         // A board link names a card this board has not read: read it alone, or let go.
         .task(id: LinkRead(cardID: selectedCardID, loaded: isLoaded)) {
-            guard let cardID = selectedCardID, case let .loaded(snapshot) = state,
+            guard store.isCurrent(companyID: companyID, generation: generation),
+                  let cardID = selectedCardID, case let .loaded(snapshot) = state,
                   snapshot.card(id: cardID) == nil else { return }
             guard let company = try? NativeID(companyID), let card = try? NativeID(cardID),
                   await store.loadCard(companyID: company, cardID: card) != nil else {
-                if !Task.isCancelled, selectedCardID == cardID { selectedCardID = nil }
+                if !Task.isCancelled, store.isCurrent(companyID: companyID, generation: generation),
+                   selectedCardID == cardID { selectedCardID = nil }
                 return
             }
         }
         .onChange(of: state == .unavailable) { _, unavailable in
-            if unavailable { selectedCardID = nil }
+            if unavailable {
+                selectedCardID = nil
+                showsCreate = false
+            }
         }
         .atumSheet(item: selection) { selected in
-            CompanyBoardCardDetailSheet(design: design, store: store, companyID: companyID, cardID: selected.id,
+            CompanyBoardCardDetailSheet(design: design, store: store, generation: generation,
+                                        companyID: companyID, cardID: selected.id,
                                         members: members, loadMatrixThumbnail: loadMatrixThumbnail)
                 .atumDesign(visual: atum)
         }
-        .atumSheet(isPresented: $showsCreate) {
-            CompanyBoardCreateSheet(design: design, store: store, companyID: companyID) { card in
-                selectedCardID = card.id
+        .atumSheet(isPresented: $showsCreate, onDismiss: {
+            defer { createdID = nil }
+            if let createdID, isLoaded, store.isCurrent(companyID: companyID, generation: generation) {
+                selectedCardID = createdID
+            }
+        }) {
+            CompanyBoardCreateSheet(design: design, store: store, generation: generation, companyID: companyID) { card in
+                createdID = card.id
             }
             .atumDesign(visual: atum)
         }
@@ -124,7 +143,7 @@ struct CompanyBoardLiveView: View {
     }
 
     private func refresh() async {
-        await store.refreshNow(for: companyID, generation: store.generation)
+        await store.refreshNow(for: companyID, generation: generation)
     }
 
     private func open(_ card: CompanyBoardCard) { selectedCardID = card.id }
@@ -413,13 +432,19 @@ private struct CompanyBoardCardSummary: View {
                         CompanyBoardPriorityPill(design: design, priority: card.priority)
                     }
                     if let due = card.due {
-                        Label { Text(verbatim: due.originalText).lineLimit(1) } icon: { Image(atum.symbol(.clock)) }
+                        Label { Text(verbatim: due.originalText).lineLimit(stacked ? nil : 1) } icon: {
+                            Image(atum.symbol(.clock))
+                        }
+                        .accessibilityLabel(Text(verbatim: CompanyBoardCopy.text(.dueLabel, locale: design.locale)))
+                        .accessibilityValue(Text(verbatim: due.originalText))
                     }
                     if !card.checklist.isEmpty {
                         let progress = card.checklistProgress
                         Label { Text(verbatim: "\(progress.done)/\(progress.total)").monospacedDigit() } icon: {
                             Image(atum.symbol(.checkCircle))
                         }
+                        .accessibilityLabel(Text(verbatim: CompanyBoardCopy.text(.checklistLabel, locale: design.locale)))
+                        .accessibilityValue(Text(verbatim: "\(progress.done)/\(progress.total)"))
                     }
                     if !stacked { Spacer(minLength: 0) }
                     CompanyBoardOwnerFaces(card: card, members: members, loadMatrixThumbnail: loadMatrixThumbnail)
@@ -516,6 +541,7 @@ private struct CompanyBoardOwnerFaces: View {
 struct CompanyBoardCardDetailSheet: View {
     let design: LiveDesign
     @ObservedObject var store: CompanyBoardStore
+    let generation: UInt64
     let companyID: String
     let cardID: String
     let members: [CompanyMemberRow]
@@ -525,12 +551,12 @@ struct CompanyBoardCardDetailSheet: View {
 
     @State private var titleDraft = ""
     @State private var notesDraft = ""
-    /// The revision the drafts were taken from.
-    @State private var draftRevision: Int64?
+    @State private var draftBase: CompanyBoardCard?
+    @State private var itemDraft = ""
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var notice: Notice?
     @State private var busy = false
     @State private var confirmsArchive = false
-    @State private var seen = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
 
@@ -551,8 +577,8 @@ struct CompanyBoardCardDetailSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    if let card, card.canEdit, isDirty(card) {
-                        Button(text(.saveAction)) { save(card) }
+                    if let card, card.canEdit, let draftBase, isDirty(draftBase) {
+                        Button(text(.saveAction)) { save(draftBase) }
                             .disabled(busy || !canSave)
                             .accessibilityIdentifier("company.board.detail.save")
                     } else {
@@ -568,11 +594,12 @@ struct CompanyBoardCardDetailSheet: View {
         .onAppear { if let card { take(card) } }
         .onChange(of: card?.revision) { _, _ in
             guard let card else { return }
-            // A newer card replaces drafts the person has not changed (or after our own command).
-            if draftRevision == nil || !isDirty(card) { take(card) }
+            // Compare against the original text. A refresh must not turn untouched text into an edit.
+            if let draftBase, isDirty(draftBase) { return }
+            take(card)
         }
         .onChange(of: card == nil) { _, gone in
-            if gone, seen { dismiss() }
+            if gone, draftBase != nil { dismiss() }
         }
         .confirmationDialog(text(.archiveAction), isPresented: $confirmsArchive, titleVisibility: .hidden) {
             Button(text(.archiveAction), role: .destructive) {
@@ -647,7 +674,7 @@ struct CompanyBoardCardDetailSheet: View {
             if card.due != nil || !CompanyBoardMembers.owners(card, in: members).isEmpty {
                 Section { facts(card) }
             }
-            if !card.checklist.isEmpty { checklist(card) }
+            if card.canEdit || !card.checklist.isEmpty { checklist(card) }
             if !card.attachments.isEmpty { attachments(card) }
             if card.canArchive {
                 Section {
@@ -660,6 +687,7 @@ struct CompanyBoardCardDetailSheet: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .disabled(busy)
     }
 
     @ViewBuilder private func status(_ card: CompanyBoardCard) -> some View {
@@ -740,8 +768,28 @@ struct CompanyBoardCardDetailSheet: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!card.canEdit || busy)
+                .accessibilityLabel(Text(verbatim: item.text))
                 .accessibilityAddTraits(item.done ? .isSelected : [])
                 .accessibilityIdentifier("company.board.detail.checklist.\(item.id)")
+            }
+            if card.canEdit, card.checklist.count < CompanyBoardContract.checklistLimit {
+                HStack {
+                    TextField(text(.cardTitlePlaceholder), text: $itemDraft, axis: .vertical)
+                        .onChange(of: itemDraft) { _, value in
+                            itemDraft = Self.bounded(value, CompanyBoardContract.checklistTextLimit)
+                        }
+                        .accessibilityIdentifier("company.board.detail.checklist.text")
+                    Button {
+                        let value = itemDraft
+                        run(addingItem: true) { await store.addChecklistItem(card, text: value) }
+                    } label: {
+                        Image(atum.symbol(.plus)).frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(itemDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel(Text(verbatim: text(.createAction)))
+                    .accessibilityIdentifier("company.board.detail.checklist.add")
+                }
             }
         } header: {
             let progress = card.checklistProgress
@@ -757,13 +805,16 @@ struct CompanyBoardCardDetailSheet: View {
     private func attachments(_ card: CompanyBoardCard) -> some View {
         Section {
             ForEach(card.attachments) { attachment in
-                HStack(spacing: kit.space(.s3)) {
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: kit.space(.s1)))
+                    : AnyLayout(HStackLayout(spacing: kit.space(.s3)))
+                layout {
                     Image(atum.symbol(.file))
                         .foregroundStyle(kit.color(.ink2, scheme: scheme))
                         .accessibilityHidden(true)
                     Text(verbatim: attachment.file.name)
                         .foregroundStyle(kit.color(.ink, scheme: scheme))
-                        .lineLimit(2)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(attachment.file.size, format: .byteCount(style: .file))
                         .font(kit.font(.caption).weight(.semibold))
@@ -786,20 +837,19 @@ struct CompanyBoardCardDetailSheet: View {
     private var canSave: Bool { !trimmedTitle.isEmpty }
 
     private func isDirty(_ card: CompanyBoardCard) -> Bool {
-        trimmedTitle != card.title || trimmedNotes != (card.description ?? "")
+        titleDraft != card.title || notesDraft != (card.description ?? "")
     }
 
     private func take(_ card: CompanyBoardCard) {
-        seen = true
         titleDraft = card.title
         notesDraft = card.description ?? ""
-        draftRevision = card.revision
+        draftBase = card
     }
 
     private func save(_ card: CompanyBoardCard) {
         var patch = CompanyBoardPatch()
-        if trimmedTitle != card.title { patch.title = trimmedTitle }
-        if trimmedNotes != (card.description ?? "") { patch.description = .some(trimmedNotes.isEmpty ? nil : trimmedNotes) }
+        if titleDraft != card.title { patch.title = trimmedTitle }
+        if notesDraft != (card.description ?? "") { patch.description = .some(trimmedNotes.isEmpty ? nil : trimmedNotes) }
         guard !patch.isEmpty else { return }
         run(resetsDrafts: true) { await store.patchCard(card, patch) }
     }
@@ -820,20 +870,23 @@ struct CompanyBoardCardDetailSheet: View {
 
     /// Runs one command at a time and says what happened. A conflict shows the
     /// latest card (the store already holds it) and resets the drafts to it.
-    private func run(resetsDrafts: Bool = false,
+    private func run(resetsDrafts: Bool = false, addingItem: Bool = false,
                      _ command: @escaping @MainActor () async -> CompanyBoardMutationOutcome) {
         guard !busy else { return }
         busy = true
         notice = nil
         Task { @MainActor in
+            guard store.isCurrent(companyID: companyID, generation: generation) else { return }
             let outcome = await command()
+            guard store.isCurrent(companyID: companyID, generation: generation) else { return }
             busy = false
             switch outcome {
             case let .applied(updated):
-                if updated.archived { dismiss() } else if resetsDrafts { take(updated) }
+                if addingItem { itemDraft = "" }
+                if updated.archived { dismiss() } else if resetsDrafts { take(card ?? updated) }
             case let .conflict(current):
                 notice = .conflict
-                take(current)
+                take(card ?? current)
             case .failed:
                 notice = .failed
             case .dropped:
@@ -857,6 +910,7 @@ struct CompanyBoardCardDetailSheet: View {
 struct CompanyBoardCreateSheet: View {
     let design: LiveDesign
     @ObservedObject var store: CompanyBoardStore
+    let generation: UInt64
     let companyID: String
     let created: (CompanyBoardCard) -> Void
 
@@ -878,6 +932,7 @@ struct CompanyBoardCreateSheet: View {
                 Section {
                     TextField(text(.cardTitlePlaceholder), text: $title)
                         .font(kit.font(.bodyStrong))
+                        .disabled(busy)
                         .focused($focused)
                         .submitLabel(.done)
                         .onSubmit { create() }
@@ -901,7 +956,7 @@ struct CompanyBoardCreateSheet: View {
             .scrollContentBackground(.hidden)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(design.text("src.matrix.chat-copy.copies.cancel")) { dismiss() }
+                    Button(design.text("src.matrix.chat-copy.copies.cancel")) { dismiss() }.disabled(busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if busy {
@@ -918,6 +973,7 @@ struct CompanyBoardCreateSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("company.board.create.sheet")
+        .interactiveDismissDisabled(busy)
         .onAppear { focused = true }
     }
 
@@ -927,12 +983,14 @@ struct CompanyBoardCreateSheet: View {
         failed = false
         let value = trimmed
         Task { @MainActor in
+            guard store.isCurrent(companyID: companyID, generation: generation) else { return }
             let outcome = await store.createCard(title: value)
+            guard store.isCurrent(companyID: companyID, generation: generation) else { return }
             busy = false
             switch outcome {
             case let .applied(card):
-                dismiss()
                 created(card)
+                dismiss()
             case .dropped:
                 dismiss()
             case .conflict, .failed:

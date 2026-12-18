@@ -190,6 +190,7 @@ public struct CompanyBoardDue: Decodable, Equatable, Sendable {
             throw ContractViolation.invalidValue
         }
         timeZone = try c.boardText("timeZone", minimum: 3, maximum: 64)
+        guard TimeZone(identifier: timeZone) != nil else { throw ContractViolation.invalidValue }
         originalText = try c.boardText("originalText", minimum: 1, maximum: 160)
     }
 }
@@ -567,7 +568,7 @@ public struct CompanyBoardCommand: Encodable, Equatable, Sendable {
         case let .create(title):
             _ = try CompanyBoardContract.text(title, minimum: 1, maximum: CompanyBoardContract.titleLimit)
         case let .patch(revision, patch):
-            guard revision >= 1, !patch.isEmpty else { throw ContractViolation.invalidValue }
+            guard (1...NativeAPI.maximumInteger).contains(revision), !patch.isEmpty else { throw ContractViolation.invalidValue }
             if let title = patch.title {
                 _ = try CompanyBoardContract.text(title, minimum: 1, maximum: CompanyBoardContract.titleLimit)
             }
@@ -576,11 +577,11 @@ public struct CompanyBoardCommand: Encodable, Equatable, Sendable {
                                                   maximum: CompanyBoardContract.descriptionLimit)
             }
         case let .accept(revision, status):
-            guard revision >= 1, [.toDo, .inProgress, .blocked].contains(status) else {
+            guard (1...NativeAPI.maximumInteger).contains(revision), [.toDo, .inProgress, .blocked].contains(status) else {
                 throw ContractViolation.invalidValue
             }
         case let .checklist(revision, mutation):
-            guard revision >= 1 else { throw ContractViolation.invalidValue }
+            guard (1...NativeAPI.maximumInteger).contains(revision) else { throw ContractViolation.invalidValue }
             if case let .add(_, text, order) = mutation {
                 _ = try CompanyBoardContract.text(text, minimum: 1, maximum: CompanyBoardContract.checklistTextLimit)
                 guard (0..<CompanyBoardContract.checklistLimit).contains(order) else {
@@ -588,7 +589,7 @@ public struct CompanyBoardCommand: Encodable, Equatable, Sendable {
                 }
             }
         case let .archive(revision):
-            guard revision >= 1 else { throw ContractViolation.invalidValue }
+            guard (1...NativeAPI.maximumInteger).contains(revision) else { throw ContractViolation.invalidValue }
         }
         self.requestID = requestID
         self.cardID = cardID
@@ -719,7 +720,11 @@ public enum CompanyBoardCommandResult: Decodable, Equatable, Sendable {
 /// The Board answered something other than a usable 200: 403, 404, 400, a
 /// malformed body, or one for another company or card. It shows the board's
 /// unavailable state (a read) or a failed action (a command).
-public struct CompanyBoardRefused: Error, Equatable {}
+public struct CompanyBoardRefused: Error, Equatable {
+    /// Only an explicit HTTP 403/404 revokes a cached board on a card or command route.
+    let accessDenied: Bool
+    init(accessDenied: Bool = false) { self.accessDenied = accessDenied }
+}
 
 /// The three Board routes the phone may reach.
 public enum CompanyBoardRoute: Equatable, Sendable {
@@ -792,9 +797,16 @@ extension NativeDomainClient: CompanyBoardAPI {
         do { body = try command.body() } catch { throw NativeDomainClientFailure.invalidRequest }
         let result = try await companyBoardHTTP(companyID: companyID, route: .commands, body: body,
                                                 isCurrent: isCurrent)
-        guard result.status == 200, let answer = try? CompanyBoardCommandResult.decode(result.body),
+        guard [200, 409].contains(result.status), let answer = try? CompanyBoardCommandResult.decode(result.body),
               answer.card.companyID == companyID, answer.card.cardID == command.cardID else {
             throw CompanyBoardRefused()
+        }
+        // A plain 409 error has no projection. Never treat a 409 as applied.
+        switch answer {
+        case .applied:
+            guard result.status == 200 else { throw CompanyBoardRefused() }
+        case let .conflict(_, expected, _):
+            guard expected == command.expectedRevision else { throw CompanyBoardRefused() }
         }
         return answer
     }

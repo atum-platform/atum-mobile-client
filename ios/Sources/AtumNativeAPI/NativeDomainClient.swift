@@ -3858,7 +3858,7 @@ private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelega
         if (response.statusCode == 403 || response.statusCode == 404),
            request.value(forHTTPHeaderField: CompanyBoardContract.headerName) == CompanyBoardContract.headerValue {
             completionHandler(.cancel)
-            finish(.failure(CompanyBoardRefused()))
+            finish(.failure(CompanyBoardRefused(accessDenied: true)))
             return
         }
         // RFC 9110: 304 Not Modified carries no message body and may omit Content-Type.

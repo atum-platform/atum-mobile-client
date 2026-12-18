@@ -110,10 +110,12 @@ struct CompanyBoardPage: View {
     var body: some View {
         Group {
             if let board {
-                CompanyBoardLiveView(design: design, store: board.store, companyID: companyID,
+                CompanyBoardLiveView(design: design, store: board.store, generation: board.generation,
+                                     companyID: companyID,
                                      selectedCardID: $selectedCardID, preference: $preference,
                                      viewerMemberRef: viewerMemberRef, members: members,
                                      loadMatrixThumbnail: loadMatrixThumbnail)
+                    .id(board.generation)
             } else {
                 VStack(spacing: 0) {
                     CompanyBoardToolbar(design: design, preference: $preference,

@@ -224,6 +224,9 @@ final class CompanyBoardTests: XCTestCase {
                 items[0]["file"] = file
                 card["attachments"] = items
             }),
+            ("invalid time zone", {
+                $0["due"] = ["kind": "date", "date": "2026-12-18", "timeZone": "Unknown/Nowhere", "originalText": "soon"]
+            }),
             ("unknown due kind", { $0["due"] = ["kind": "week", "timeZone": "UTC", "originalText": "soon"] }),
         ]
         for (name, edit) in edits {
@@ -346,6 +349,7 @@ final class CompanyBoardTests: XCTestCase {
             .checklist(expectedRevision: 5, .add(itemID: card, text: "", order: 0)),
             .checklist(expectedRevision: 5, .add(itemID: card, text: "x", order: 50)),
             .archive(expectedRevision: 0),
+            .archive(expectedRevision: NativeAPI.maximumInteger + 1),
         ]
         for operation in refused {
             XCTAssertThrowsError(try CompanyBoardCommand(cardID: card, operation: operation), "\(operation)")
@@ -774,11 +778,14 @@ final class CompanyBoardTests: XCTestCase {
         api.holdCommands = true
         let pending = Task { await store.patchCard(card, CompanyBoardPatch(title: "Renamed")) }
         await api.waitForCommandCalls(1)
+        store.select(companyID: nil)
+        XCTAssertFalse(try XCTUnwrap(api.lastCommandGate)())
         store.select(companyID: b)
         await store.refreshNow()
         try api.answerCommand(with: .success(.applied(self.card(cardObject { $0["title"] = "Renamed"; $0["revision"] = 6 }),
                                                       duplicate: false)))
-        _ = await pending.value
+        let staleOutcome = await pending.value
+        XCTAssertEqual(staleOutcome, .dropped)
         XCTAssertEqual(store.snapshot(for: Self.companyB)?.cards, [])
         store.select(companyID: a)
         XCTAssertEqual(store.snapshot(for: Self.companyA)?.cards.first?.title, "Renamed")
@@ -807,6 +814,184 @@ final class CompanyBoardTests: XCTestCase {
         XCTAssertNil(missing)
         let elsewhere = await store.loadCard(companyID: try Self.id(Self.companyB), cardID: try Self.id(linked))
         XCTAssertNil(elsewhere, "only the open company's links are read")
+    }
+
+    func testChannelCardWithBothFileVersionsAndCitedProvenance() throws {
+        var value = try cardObject()
+        let channel = "77000000-0000-4000-8000-000000000013"
+        let instant = "2026-10-29T02:02:00.123456789Z"
+        value["due"] = ["kind": "instant", "at": instant, "timeZone": "Asia/Ho_Chi_Minh", "originalText": "Now"]
+        value["conversation"] = ["channelId": channel, "threadRootEventId": "$root"]
+        value["publicationScope"] = ["kind": "channel", "channelId": channel, "historyScope": "shared",
+                                     "admissionGeneration": 1, "scopeDigest": String(repeating: "a", count: 64)] as [String: Any]
+        let modern = try XCTUnwrap((value["attachments"] as? [[String: Any]])?.first)
+        var legacy = modern
+        var file = try XCTUnwrap(legacy["file"] as? [String: Any])
+        file["v"] = 1
+        file["channel_id"] = channel
+        file["audience"] = nil
+        legacy["file"] = file
+        legacy["attachmentId"] = "77000000-0000-4000-8000-000000000113"
+        value["attachments"] = [modern, legacy]
+        let citations: [[String: Any]] = [
+            ["kind": "channel", "sourceId": Self.boardA, "channelId": channel,
+             "eventId": "$original", "revisionEventId": "$edit", "at": instant],
+            ["kind": "company_file", "sourceId": Self.cardA, "channelId": channel, "file": file],
+            ["kind": "company_file", "sourceId": Self.companyA, "channelId": channel,
+             "file": try XCTUnwrap(modern["file"])],
+        ]
+        value["citations"] = citations
+        for (key, field) in [("fieldProvenance", "title"), ("extensionProvenance", "attachments")] {
+            var fields = try XCTUnwrap(value[key] as? [String: Any])
+            var source = try XCTUnwrap(fields[field] as? [String: Any])
+            source["references"] = citations
+            fields[field] = source
+            value[key] = fields
+        }
+        let decoded = try XCTUnwrap(page(cards: [value]).cards.first)
+        XCTAssertEqual(decoded.due?.kind, .instant)
+        XCTAssertEqual(decoded.due?.value, instant)
+        XCTAssertEqual(decoded.attachments.map(\.file.version), [2, 1])
+        XCTAssertEqual(try CompanyBoardCommandResult.decode(data(appliedObject(value))).card, decoded)
+    }
+
+    @MainActor
+    func testOnlyMatchingStaleProjectionIsAcceptedOnHTTPConflict() async throws {
+        let client = makeClient()
+        let company = try Self.id(Self.companyA)
+        let command = try CompanyBoardCommand(cardID: Self.id(Self.cardA),
+                                               operation: .archive(expectedRevision: 5))
+        let conflict = try fixtureData("stale-conflict.response.json")
+        for status in [200, 409] {
+            BoardURLProtocol.state.handler = { _ in (status, ["Content-Type": "application/json"], conflict) }
+            let result = try await client.companyBoardCommand(companyID: company, command: command, isCurrent: { true })
+            guard case .conflict(_, 5, 6) = result else { return XCTFail("Missing current card") }
+        }
+        var mismatched = try object("stale-conflict.response.json")
+        mismatched["expectedCardRevision"] = 4
+        for invalid in [try data(appliedObject(cardObject())), try data(mismatched),
+                        Data(#"{"schemaVersion":1,"error":{"code":"conflict"}}"#.utf8)] {
+            BoardURLProtocol.state.handler = { _ in (409, ["Content-Type": "application/json"], invalid) }
+            do {
+                _ = try await client.companyBoardCommand(companyID: company, command: command, isCurrent: { true })
+                XCTFail("409 without a matching stale projection")
+            } catch { XCTAssertTrue(error is CompanyBoardRefused) }
+        }
+    }
+
+    @MainActor
+    func testDeniedCardAndCommandInvalidateEvenDuringRefresh() async throws {
+        let api = DeferredBoardAPI(), store = CompanyBoardStore()
+        let a = try Self.id(Self.companyA)
+        store.bind(accountID: "a", api: api)
+        store.select(companyID: a)
+        let original = try page(cards: [cardObject()])
+        let item = try XCTUnwrap(original.cards.first)
+        for command in [true, false] {
+            api.pageHandler = { _, _ in original }
+            await store.refreshNow()
+            api.pageHandler = nil
+            let count = api.pageCalls
+            let read = try XCTUnwrap(store.scheduleRefresh())
+            await api.waitForPageCalls(count + 1)
+            if command {
+                api.commandHandler = { _, _ in throw CompanyBoardRefused(accessDenied: true) }
+                _ = await store.archiveCard(item)
+            } else {
+                api.cardHandler = { _, _ in throw CompanyBoardRefused(accessDenied: true) }
+                _ = await store.loadCard(companyID: a, cardID: item.cardID)
+            }
+            XCTAssertEqual(store.state(for: Self.companyA), .unavailable)
+            try api.answerPage(a, with: .success(original))
+            await read.value
+            XCTAssertEqual(store.state(for: Self.companyA), .unavailable)
+        }
+    }
+
+    @MainActor
+    func testStaleRefreshCannotLoseCreateOrResurrectArchiveThroughLink() async throws {
+        let api = DeferredBoardAPI(), store = CompanyBoardStore()
+        let a = try Self.id(Self.companyA)
+        store.bind(accountID: "a", api: api)
+        store.select(companyID: a)
+        let empty = try page(cards: [])
+        api.pageHandler = { _, _ in empty }
+        await store.refreshNow()
+        api.pageHandler = nil
+        let read = try XCTUnwrap(store.scheduleRefresh())
+        await api.waitForPageCalls(2)
+        api.commandHandler = { _, command in
+            .applied(try self.card(self.cardObject(id: command.cardID.rawValue)), duplicate: false)
+        }
+        guard case let .applied(created) = await store.createCard(title: "Draft") else { return XCTFail() }
+        try api.answerPage(a, with: .success(empty))
+        await read.value
+        XCTAssertEqual(store.snapshot(for: Self.companyA)?.cards, [created])
+        api.commandHandler = { _, command in
+            guard case let .checklist(5, .add(_, text, order)) = command.operation else { throw CompanyBoardRefused() }
+            XCTAssertEqual(text, "Next")
+            XCTAssertEqual(order, created.checklist.count)
+            return .applied(created, duplicate: false)
+        }
+        let added = await store.addChecklistItem(created, text: " Next ")
+        XCTAssertEqual(added, .applied(created))
+        api.commandHandler = { _, _ in
+            .applied(try self.card(self.cardObject(id: created.id, revision: 6, archived: true)), duplicate: false)
+        }
+        _ = await store.archiveCard(created)
+        api.cardHandler = { _, _ in created }
+        let stale = await store.loadCard(companyID: a, cardID: created.cardID)
+        XCTAssertNil(stale)
+        XCTAssertEqual(store.snapshot(for: Self.companyA)?.cards, [])
+    }
+
+    @MainActor
+    func testCancelledReadAndReplacedPageCannotDispatchOrOverwriteRefreshedText() async throws {
+        let api = DeferredBoardAPI(), store = CompanyBoardStore()
+        let a = try Self.id(Self.companyA)
+        store.bind(accountID: "a", api: api)
+        store.select(companyID: a)
+        let read = try XCTUnwrap(store.scheduleRefresh())
+        read.cancel()
+        await read.value
+        XCTAssertFalse(store.activeLoading)
+        XCTAssertEqual(api.pageCalls, 0)
+        let generation = store.generation
+        let original = try card(cardObject())
+        let edited = try page(cards: [cardObject(id: Self.cardA, title: "New", revision: 6)])
+        api.pageHandler = { _, _ in edited }
+        await store.refreshNow()
+        let stale = await store.patchCard(original, CompanyBoardPatch(title: "Older draft"))
+        XCTAssertEqual(stale, .conflict(try XCTUnwrap(edited.cards.first)))
+        XCTAssertTrue(api.commands.isEmpty)
+        store.select(companyID: try Self.id(Self.companyB))
+        XCTAssertFalse(store.isCurrent(companyID: Self.companyA, generation: generation))
+        store.bind(accountID: "a", api: DeferredBoardAPI())
+        store.select(companyID: a)
+        XCTAssertFalse(store.isCurrent(companyID: Self.companyA, generation: generation))
+        await store.refreshNow(for: Self.companyA, generation: generation)
+        XCTAssertNil(store.active)
+    }
+
+    @MainActor
+    func testLinkedCardCannotLandAfterSameCompanyClientReplacement() async throws {
+        let api = DeferredBoardAPI(), store = CompanyBoardStore()
+        let a = try Self.id(Self.companyA)
+        store.bind(accountID: "a", api: api)
+        store.select(companyID: a)
+        let empty = try page(cards: [])
+        api.pageHandler = { _, _ in empty }
+        await store.refreshNow()
+        let oldCard = try card(cardObject())
+        api.cardHandler = { [weak api] _, _ in
+            store.bind(accountID: "a", api: DeferredBoardAPI())
+            store.select(companyID: a)
+            XCTAssertFalse(try XCTUnwrap(api?.lastCardGate)())
+            return oldCard
+        }
+        let result = await store.loadCard(companyID: a, cardID: oldCard.cardID)
+        XCTAssertNil(result)
+        XCTAssertNil(store.active)
     }
 
     // MARK: - Snapshot
@@ -927,6 +1112,8 @@ private final class DeferredBoardAPI: CompanyBoardAPI {
     var cardHandler: ((NativeID, NativeID) throws -> CompanyBoardCard)?
     var commandHandler: ((NativeID, CompanyBoardCommand) throws -> CompanyBoardCommandResult)?
     var holdCommands = false
+    var lastCommandGate: NativeDispatchGate?
+    var lastCardGate: NativeDispatchGate?
 
     func companyBoardPage(companyID: NativeID, cursor: String?,
                           isCurrent: @escaping NativeDispatchGate) async throws -> CompanyBoardPage {
@@ -943,6 +1130,7 @@ private final class DeferredBoardAPI: CompanyBoardAPI {
     func companyBoardCard(companyID: NativeID, cardID: NativeID,
                           isCurrent: @escaping NativeDispatchGate) async throws -> CompanyBoardCard {
         guard isCurrent() else { throw NativeDispatchBlocked() }
+        lastCardGate = isCurrent
         guard let cardHandler else { throw CompanyBoardRefused() }
         return try cardHandler(companyID, cardID)
     }
@@ -950,6 +1138,7 @@ private final class DeferredBoardAPI: CompanyBoardAPI {
     func companyBoardCommand(companyID: NativeID, command: CompanyBoardCommand,
                              isCurrent: @escaping NativeDispatchGate) async throws -> CompanyBoardCommandResult {
         guard isCurrent() else { throw NativeDispatchBlocked() }
+        lastCommandGate = isCurrent
         commands.append(command)
         if holdCommands {
             return try await withCheckedThrowingContinuation { heldCommand = $0 }
