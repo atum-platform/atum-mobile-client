@@ -97,6 +97,8 @@
   ],
   "max_blob_bytes": 10485760,
   "reviewed_blobs": {
+    "ios/Tests/Fixtures/calls-v1/README.md": "2ac7784160b625e68aa7c93c59aa23ec7a0ea81c987b25e6e3b19d35808c3bd5",
+    "ios/Tests/Fixtures/calls-v1/contract.json": "1951eaf90f74b6634aa09d68b344507bf673408684442046f9edacd94e8fc52d",
     "ios/Tests/Fixtures/work-phone-v1/fixtures/vectors/approval-evidence.vectors.json": "2d87f6e0134f69654197d9c3e6c4c019e285635c93d907667dbe5307d7bd6aae",
     "ios/Tests/Fixtures/work-route-v1.7/fixtures/1.7/host-set-forbidden-path.request.reject.json": "ef9ab6890b6cd25432ef0afa8ce65e89d61e4a1a24d3c752a8142761a70d8750",
     "ios/Tests/Fixtures/work-route-v1.7/fixtures/1.7/project-classify-forbidden-path.request.reject.json": "6958db1ae395ffe81e7a2131caef29d71c4a01db9d7c949b88746373c7547f68",
@@ -114,6 +116,7 @@
     "(?:^|/)scripts/releases/(?!versioning\\.py$|commit_build\\.py$)"
   ],
   "reviewed_secret_blobs": {
+    "ios/Tests/Fixtures/calls-v1/fixtures/token.ok.json": "8f700125897ca8edc369ba989bbd39bbf99907a27c7caaf63bfd8ed273f221a3",
     "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/hosts-reply-without-read.response.reject.json": "faa23716894c8e4bfc8033ba62f0bf99fff7c27de580151d3dfb28b2e0ddc524",
     "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/hosts.response.accept.json": "0def5d713704286a57e2294c457996846ec97621f504dc3ebc30ac44a016a69d",
     "ios/Tests/Fixtures/work-phone-v1/fixtures/platform/mint.response.accept.json": "f2bdb4fab1df39460413d6c7411e2c75571f3e659d220e34cc4b59c9d5cda675",

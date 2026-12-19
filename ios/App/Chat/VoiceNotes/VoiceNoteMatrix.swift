@@ -51,6 +51,7 @@ extension LiveMatrixSession {
     func voiceNoteConsent(room: Room, assistantID: String, confirmed: VoiceNoteProvider?,
                           isCurrent: @MainActor () -> Bool) async throws -> VoiceNoteTranscription.Decision {
         try await requireVoiceNoteAssistantRoom(room, assistantID: assistantID)
+        guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
         let provider = try await voiceNoteProvider(assistantID: assistantID)
         guard isCurrent(), room.membership() == .joined, room.activeMembersCount() == 2 else {
             throw VoiceNoteMatrixError.unavailable
@@ -107,17 +108,11 @@ extension LiveMatrixSession {
         return nil
     }
 
-    func sendVoiceNote(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, room: Room,
-                       verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool) async throws -> String {
-        try await VoiceNoteMatrixSend.send(
-            note, provider: provider, room: room, verifiedEncrypted: verifiedEncrypted,
-            isCurrent: isCurrent, readEncryption: { try await self.voiceNoteEncryption(room) },
-            upload: { bytes in
-                try self.runtime.requireCurrent()
-                return try await self.runtime.client.uploadMedia(
-                    mimeType: "application/octet-stream", data: bytes, progressWatcher: nil
-                )
-            }
+    /// The composer's encrypted attachment upload (`VoiceNoteDeliveryCoordinator`).
+    func uploadVoiceNoteMedia(_ ciphertext: Data) async throws -> String {
+        try runtime.requireCurrent()
+        return try await runtime.client.uploadMedia(
+            mimeType: "application/octet-stream", data: ciphertext, progressWatcher: nil
         )
     }
 
@@ -405,7 +400,7 @@ enum VoiceNoteMatrixSend {
         // Persist ambiguous state before submission so termination cannot erase it.
         try willSubmit()
         let eventID = try await room.sendRaw(eventType: "m.room.message", content: content)
-        onRawSendCompleted?(room.id(), eventID)
+        if isCurrent() { onRawSendCompleted?(room.id(), eventID) }
         return eventID
     }
 
