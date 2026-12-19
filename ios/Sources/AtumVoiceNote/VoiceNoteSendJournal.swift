@@ -90,6 +90,15 @@ public struct VoiceNoteSendRecord: Codable, Equatable, Sendable {
         case posted(eventID: String)
     }
 
+    /// Only a submitted note needs to outlive its temporary preview.
+    struct Recovery: Codable, Equatable, Sendable {
+        let scope: VoiceNoteRecoveryScope
+        let protectedGeneration: Int64?
+        let bytes: Data
+        let duration: Int
+        let waveform: [UInt16]
+    }
+    var recovery: Recovery?
     public private(set) var v = 1
     public let draftID: UUID
     public let accountID: String
@@ -102,7 +111,7 @@ public struct VoiceNoteSendRecord: Codable, Equatable, Sendable {
     /// scans history back to it.
     public internal(set) var boundary: String?
     public internal(set) var submission: Submission = .pending
-    /// Submissions so far, kept when an absent echo returns to `.pending`.
+    /// Submissions so far, including attempts whose response was lost.
     public internal(set) var submissions = 0
     /// Monotonic: once the room was proven encrypted, never send in clear.
     public internal(set) var requiresEncryption = false
@@ -117,6 +126,16 @@ public struct VoiceNoteSendRecord: Codable, Equatable, Sendable {
     }
 
     var key: VoiceNoteSendKey { .init(accountID: accountID, roomID: roomID, draftID: draftID) }
+}
+
+public struct VoiceNoteRecoveryScope: Codable, Equatable, Sendable {
+    public let installationID: UUID
+    public let assistantID: String?
+
+    public init(installationID: UUID, assistantID: String?) {
+        self.installationID = installationID
+        self.assistantID = assistantID
+    }
 }
 
 /// Crash-safe, account-scoped composer voice-send journal: one atomic,
@@ -141,12 +160,12 @@ public final class VoiceNoteSendJournal: Sendable {
         root.appendingPathComponent(Self.digest(Data(accountID.utf8)), isDirectory: true)
     }
 
-    private func roomDirectory(_ key: VoiceNoteSendKey) -> URL {
-        accountDirectory(key.accountID).appendingPathComponent(Self.digest(Data(key.roomID.utf8)), isDirectory: true)
+    private func roomDirectory(_ accountID: String, _ roomID: String) -> URL {
+        accountDirectory(accountID).appendingPathComponent(Self.digest(Data(roomID.utf8)), isDirectory: true)
     }
 
     private func url(_ key: VoiceNoteSendKey) -> URL {
-        roomDirectory(key).appendingPathComponent(key.draftID.uuidString.lowercased() + ".json")
+        roomDirectory(key.accountID, key.roomID).appendingPathComponent(key.draftID.uuidString.lowercased() + ".json")
     }
 
     public func record(_ key: VoiceNoteSendKey) throws -> VoiceNoteSendRecord? {
@@ -159,13 +178,13 @@ public final class VoiceNoteSendJournal: Sendable {
     }
 
     func save(_ record: VoiceNoteSendRecord) throws {
-        let directory = roomDirectory(record.key)
+        let directory = roomDirectory(record.accountID, record.roomID)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: Self.directoryAttributes)
         var excluded = root
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try? excluded.setResourceValues(values)
+        try excluded.setResourceValues(values)
         try JSONEncoder().encode(record).write(to: url(record.key), options: Self.writeOptions)
     }
 
@@ -180,16 +199,45 @@ public final class VoiceNoteSendJournal: Sendable {
         catch CocoaError.fileNoSuchFile {}
     }
 
-    /// Entries whose draft is gone (a relaunch discards temporary previews).
+    public func removeAll() throws {
+        do { try FileManager.default.removeItem(at: root) }
+        catch CocoaError.fileNoSuchFile {}
+    }
+
+    /// Rebuild the preview from the submitted bytes, never from a new recording.
+    public func recover(accountID: String, roomID: String, scope: VoiceNoteRecoveryScope,
+                        now: Date = Date()) throws -> (draft: VoiceNoteDraft, protectedGeneration: Int64?)? {
+        let directory = roomDirectory(accountID, roomID)
+        let files: [URL]
+        do { files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+        var latest: VoiceNoteSendRecord?
+        for file in files where file.pathExtension == "json" {
+            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                  let entry = try record(.init(accountID: accountID, roomID: roomID, draftID: id)),
+                  case .unconfirmed = entry.submission, entry.recovery?.scope == scope,
+                  now.timeIntervalSince(entry.updatedAt) < Self.retention,
+                  entry.updatedAt > (latest?.updatedAt ?? .distantPast) else { continue }
+            latest = entry
+        }
+        guard let latest, let saved = latest.recovery else { return nil }
+        guard Self.digest(saved.bytes) == latest.digest,
+              let metadata = VoiceNoteMetadata(duration: saved.duration, waveform: saved.waveform)
+        else { throw VoiceNoteDeliveryError.invalidState }
+        let ogg = try VoiceNoteFile(extension: "ogg")
+        try saved.bytes.write(to: ogg.url, options: Self.writeOptions)
+        let preview = try VoiceNoteAudio.playbackFile(ogg: ogg.url)
+        return (VoiceNoteDraft(id: latest.draftID, preview: preview, bytes: saved.bytes, metadata: metadata),
+                saved.protectedGeneration)
+    }
+
+    /// A locked phone can make a protected entry temporarily unreadable.
     public func pruneExpired(now: Date) {
         let manager = FileManager.default
         guard let files = manager.enumerator(at: root, includingPropertiesForKeys: nil) else { return }
         for case let file as URL in files where file.pathExtension == "json" {
             guard let data = try? Data(contentsOf: file),
-                  let record = try? JSONDecoder().decode(VoiceNoteSendRecord.self, from: data) else {
-                try? manager.removeItem(at: file)
-                continue
-            }
+                  let record = try? JSONDecoder().decode(VoiceNoteSendRecord.self, from: data) else { continue }
             if now.timeIntervalSince(record.updatedAt) >= Self.retention { try? manager.removeItem(at: file) }
         }
     }
@@ -204,7 +252,7 @@ public final class VoiceNoteSendJournal: Sendable {
 
     private static var writeOptions: Data.WritingOptions {
         #if os(iOS)
-        [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        [.atomic, .completeFileProtection]
         #else
         [.atomic]
         #endif
@@ -273,7 +321,8 @@ public struct VoiceNoteDeliveryOperations {
 
     public typealias Submit = @MainActor (
         _ media: VoiceNoteSendRecord.UploadedMedia, _ provider: VoiceNoteProvider?, _ verifiedEncrypted: Bool,
-        _ extra: [String: Any], _ willSubmit: @MainActor @Sendable () throws -> Void
+        _ extra: [String: Any], _ observeEncryption: @MainActor @Sendable (_ encrypted: Bool) throws -> Void,
+        _ willSubmit: @MainActor @Sendable () throws -> Void
     ) async throws -> String
 
     /// Consent, AI consent, protected memory and room admission. Runs first
@@ -285,13 +334,22 @@ public struct VoiceNoteDeliveryOperations {
     let reconcile: @MainActor (_ boundary: String?, _ draftID: UUID) async throws -> VoiceNoteReconcileResult
     /// Must call `willSubmit` immediately before `sendRaw`.
     let submit: Submit
+    let isCurrent: @MainActor () -> Bool
+    let recoveryScope: VoiceNoteRecoveryScope
+    let protectedGeneration: @MainActor () -> Int64?
 
     public init(admit: @escaping @MainActor () async throws -> VoiceNoteDeliveryAdmission,
                 prepare: @escaping @MainActor () throws -> PreparedUpload,
                 upload: @escaping @MainActor (Data) async throws -> String,
                 latestEvent: @escaping @MainActor () async throws -> String?,
                 reconcile: @escaping @MainActor (_ boundary: String?, _ draftID: UUID) async throws -> VoiceNoteReconcileResult,
+                isCurrent: @escaping @MainActor () -> Bool,
+                recoveryScope: VoiceNoteRecoveryScope,
+                protectedGeneration: @escaping @MainActor () -> Int64?,
                 submit: @escaping Submit) {
+        self.isCurrent = isCurrent
+        self.recoveryScope = recoveryScope
+        self.protectedGeneration = protectedGeneration
         self.admit = admit
         self.prepare = prepare
         self.upload = upload
@@ -307,6 +365,9 @@ public struct VoiceNoteDeliveryOperations {
 @MainActor
 public struct VoiceNoteDeliveryCoordinator {
     public static let maximumSubmissions = 2
+    // Same settling interval as CaptureEventSend. Positive echoes are safe immediately.
+    public static let absenceDelay: TimeInterval = 120
+    private static var inFlight = Set<VoiceNoteSendKey>()
     private let journal: VoiceNoteSendJournal
     private let now: @MainActor @Sendable () -> Date
 
@@ -317,87 +378,120 @@ public struct VoiceNoteDeliveryCoordinator {
 
     public func deliver(_ draft: VoiceNoteDraft, key: VoiceNoteSendKey,
                         operations: VoiceNoteDeliveryOperations) async throws -> VoiceNoteDeliveryOutcome {
-        guard key.draftID == draft.id else { throw VoiceNoteDeliveryError.invalidState }
-        let digest = VoiceNoteSendJournal.digest(draft.bytes)
-        guard try journal.record(key).map({ $0.digest == digest }) ?? true else {
+        func checkCurrent() throws {
+            try Task.checkCancellation()
+            guard operations.isCurrent() else { throw VoiceNoteDeliveryError.invalidState }
+        }
+        try checkCurrent()
+        guard key.draftID == draft.id, Self.inFlight.insert(key).inserted else {
             throw VoiceNoteDeliveryError.invalidState
         }
+        defer { Self.inFlight.remove(key) }
+        let digest = VoiceNoteSendJournal.digest(draft.bytes)
+        let original = try journal.record(key)
+        if let original {
+            guard original.digest == digest, original.v == 1,
+                  original.recovery == nil || original.recovery?.scope == operations.recoveryScope
+            else { throw VoiceNoteDeliveryError.invalidState }
+        }
 
-        // Never cached across retries: a revoked grant stops even a reconcile.
+        let admission = try await operations.admit()
+        try checkCurrent()
         let provider: VoiceNoteProvider?
         let verifiedEncrypted: Bool
-        switch try await operations.admit() {
+        switch admission {
         case let .transcriptionRequired(value): return .transcriptionRequired(value)
         case .transcriptionUnavailable: return .transcriptionUnavailable
         case let .admitted(value, encrypted):
             provider = value
             verifiedEncrypted = encrypted
         }
-        try Task.checkCancellation()
-
-        var record = try journal.record(key) ?? VoiceNoteSendRecord(key: key, digest: digest, now: now())
-        guard record.digest == digest else { throw VoiceNoteDeliveryError.invalidState }
+        guard try journal.record(key) == original else { throw VoiceNoteDeliveryError.invalidState }
+        var record = original ?? VoiceNoteSendRecord(key: key, digest: digest, now: now())
+        if verifiedEncrypted && !record.requiresEncryption {
+            record.requiresEncryption = true
+            try write(&record)
+        }
         switch record.submission {
         case let .posted(eventID):
             try? journal.remove(key)
             return .alreadySent(eventID: eventID)
-        case .unconfirmed:
-            switch try await operations.reconcile(record.boundary, key.draftID) {
+        case let .unconfirmed(attemptAt, attempts):
+            guard attempts == record.submissions, attempts > 0, record.uploadedMedia != nil else {
+                throw VoiceNoteDeliveryError.invalidState
+            }
+            let scanStarted = now()
+            let result = try await operations.reconcile(record.boundary, key.draftID)
+            try checkCurrent()
+            guard try journal.record(key) == record else { throw VoiceNoteDeliveryError.invalidState }
+            switch result {
             case let .found(eventID):
                 settle(&record, eventID: eventID)
                 return .reconciled(eventID: eventID)
             case .incomplete:
                 throw VoiceNoteDeliveryError.unresolved
             case .absent:
-                guard record.submissions < Self.maximumSubmissions else {
-                    throw VoiceNoteDeliveryError.attemptsExhausted
+                guard attempts < Self.maximumSubmissions else { throw VoiceNoteDeliveryError.attemptsExhausted }
+                guard scanStarted.timeIntervalSince(attemptAt) >= Self.absenceDelay else {
+                    throw VoiceNoteDeliveryError.unresolved
                 }
-                record.submission = .pending
-                try write(&record)
+                // Stay unconfirmed until the next willSubmit. A failed final
+                // check must not exempt the next tap from reconciliation.
             }
         case .pending:
-            break
+            guard record.submissions == 0 else { throw VoiceNoteDeliveryError.invalidState }
         }
 
         guard !record.requiresEncryption || verifiedEncrypted else { throw VoiceNoteDeliveryError.encryptionDowngrade }
-        // Retain an upgrade even when this send fails.
-        if verifiedEncrypted, !record.requiresEncryption {
-            record.requiresEncryption = true
-            try write(&record)
-        }
-        if record.boundary == nil {
-            record.boundary = try await operations.latestEvent()
+        if record.submissions == 0 && record.boundary == nil {
+            let before = try journal.record(key)
+            let boundary = try await operations.latestEvent()
+            try checkCurrent()
+            guard try journal.record(key) == before else { throw VoiceNoteDeliveryError.invalidState }
+            record.boundary = boundary
             try write(&record)
         }
         if record.uploadedMedia == nil {
             let prepared = try operations.prepare()
             let url = try await operations.upload(prepared.ciphertext)
+            try checkCurrent()
+            guard try journal.record(key) == record, url.hasPrefix("mxc://") else {
+                throw VoiceNoteDeliveryError.invalidState
+            }
             record.uploadedMedia = .init(url: url, descriptorJSON: prepared.descriptorJSON)
             try write(&record)
         }
         guard let media = record.uploadedMedia else { throw VoiceNoteDeliveryError.invalidState }
 
-        let expected = record
-        let journal = journal, now = now
+        let observeEncryption: @MainActor @Sendable (Bool) throws -> Void = { encrypted in
+            try checkCurrent()
+            guard !record.requiresEncryption || encrypted else { throw VoiceNoteDeliveryError.encryptionDowngrade }
+            // Keep a late upgrade even if the SDK cache disagrees and prevents submission.
+            if encrypted && !record.requiresEncryption {
+                guard try journal.record(key) == record else { throw VoiceNoteDeliveryError.invalidState }
+                record.requiresEncryption = true
+                try write(&record)
+            }
+        }
         let eventID = try await operations.submit(media, provider, verifiedEncrypted,
-                                                  VoiceNoteSendMarker.extra(for: key.draftID)) {
-            // Persist ambiguity before sendRaw: a lost response, cancellation
-            // or process death all leave `.unconfirmed` on disk.
-            guard var current = try journal.record(key), current == expected,
+                                                  VoiceNoteSendMarker.extra(for: key.draftID), observeEncryption) {
+            try checkCurrent()
+            guard var current = try journal.record(key), current == record,
                   current.submissions < Self.maximumSubmissions else {
                 throw VoiceNoteDeliveryError.invalidState
             }
+            current.recovery = .init(scope: operations.recoveryScope, protectedGeneration: operations.protectedGeneration(),
+                                     bytes: draft.bytes, duration: draft.metadata.duration, waveform: draft.metadata.waveform)
             current.submissions += 1
             current.submission = .unconfirmed(attemptAt: now(), attempts: current.submissions)
             current.updatedAt = now()
             try journal.save(current)
         }
-        // sendRaw returned the event: that is the delivery, whatever the file says.
-        if var submitted = try? journal.record(key) {
-            settle(&submitted, eventID: eventID)
-        } else {
-            try? journal.remove(key)
-        }
+        try checkCurrent()
+        guard var submitted = try journal.record(key), submitted.digest == digest,
+              case .unconfirmed = submitted.submission, submitted.submissions == record.submissions + 1
+        else { throw VoiceNoteDeliveryError.invalidState }
+        settle(&submitted, eventID: eventID)
         return .sent(eventID: eventID)
     }
 
@@ -413,6 +507,7 @@ public struct VoiceNoteDeliveryCoordinator {
 
     /// The entry is finished; keep `.posted` only if removal fails.
     private func settle(_ record: inout VoiceNoteSendRecord, eventID: String) {
+        record.recovery = nil
         record.submission = .posted(eventID: eventID)
         do { try journal.remove(record.key) } catch { try? write(&record) }
     }

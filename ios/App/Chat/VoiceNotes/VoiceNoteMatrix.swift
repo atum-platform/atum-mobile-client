@@ -51,6 +51,7 @@ extension LiveMatrixSession {
     func voiceNoteConsent(room: Room, assistantID: String, confirmed: VoiceNoteProvider?,
                           isCurrent: @MainActor () -> Bool) async throws -> VoiceNoteTranscription.Decision {
         try await requireVoiceNoteAssistantRoom(room, assistantID: assistantID)
+        guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
         let provider = try await voiceNoteProvider(assistantID: assistantID)
         guard isCurrent(), room.membership() == .joined, room.activeMembersCount() == 2 else {
             throw VoiceNoteMatrixError.unavailable
@@ -399,7 +400,7 @@ enum VoiceNoteMatrixSend {
         // Persist ambiguous state before submission so termination cannot erase it.
         try willSubmit()
         let eventID = try await room.sendRaw(eventType: "m.room.message", content: content)
-        onRawSendCompleted?(room.id(), eventID)
+        if isCurrent() { onRawSendCompleted?(room.id(), eventID) }
         return eventID
     }
 

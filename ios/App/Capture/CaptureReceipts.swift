@@ -253,6 +253,7 @@ enum CaptureReconcile {
             try Task.checkCancellation()
             let page = try await read(token)
             for entry in page.chunk {
+                if case .voiceNote = match, !CaptureRoom.isMatrixID(entry.event_id, sigil: 36) { return .incomplete }
                 if entry.event_id == boundary { return unresolved ? .incomplete : .absent }
                 guard entry.sender == sender,
                       entry.type == "m.room.encrypted" || entry.type == "m.room.message" else { continue }
@@ -286,27 +287,40 @@ extension LiveMatrixSession {
     }
 
     func captureReconcile(roomID: String, sender: String, match: CaptureReconcile.Match,
-                          boundary: String?) async throws -> CaptureReconcile.Result {
+                          boundary: String?, isCurrent: @MainActor () -> Bool = { true }) async throws -> CaptureReconcile.Result {
+        func checkScope() throws {
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CaptureRoomFailure.unavailable }
+        }
+        try checkScope()
         let room = try room(id: roomID)
         return try await CaptureReconcile.scan(sender: sender, match: match, boundary: boundary,
-                                               read: { try await self.captureHistory(roomID: roomID, from: $0) },
-                                               decrypt: { id in
+                                               read: { token in
+            try checkScope()
+            let page = try await self.captureHistory(roomID: roomID, from: token)
+            try checkScope()
+            return page
+        }, decrypt: { id in
+            try checkScope()
             var configuration = SDKTimelineSource.configuration
             configuration.focus = .event(eventId: id, numContextEvents: 0,
                                          threadMode: .automatic(hideThreadedEvents: false))
             configuration.trackReadReceipts = .disabled
             configuration.filter = .all
-            if let timeline = try? await room.timelineWithConfiguration(configuration: configuration),
-               let event = try? await timeline.getEventTimelineItemByEventId(eventId: id) {
+            let timeline = try? await room.timelineWithConfiguration(configuration: configuration)
+            try checkScope()
+            if let event = try? await timeline?.getEventTimelineItemByEventId(eventId: id) {
+                try checkScope()
                 guard event.isRemote, event.sender == sender else { return nil }
                 for json in [event.lazyProvider.debugInfo().originalJson, event.lazyProvider.latestJson()].compactMap({ $0 }) {
                     if let decrypted = try? CaptureReconcile.DecryptedEvent(json: json) { return decrypted }
                 }
             }
             // Reactions and redactions can be folded into other timeline items.
-            try Task.checkCancellation()
-            guard let event = try? await room.loadOrFetchEvent(eventId: id),
-                  event.eventId() == id, event.senderId() == sender, let content = try? event.content() else { return nil }
+            try checkScope()
+            let loaded = try? await room.loadOrFetchEvent(eventId: id)
+            try checkScope()
+            guard let event = loaded, event.eventId() == id, event.senderId() == sender, let content = try? event.content() else { return nil }
             switch content {
             case .messageLike(.roomEncrypted), .messageLike(.roomMessage): return nil
             default: return .nonMessage

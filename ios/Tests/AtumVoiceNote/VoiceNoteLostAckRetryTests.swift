@@ -46,11 +46,16 @@ final class VoiceNoteLostAckRetryTests: XCTestCase {
 
         // Background, process death, relaunch: nothing in memory survives.
         server.submitMode = .accept
-        let restored = VoiceNoteDraft(id: draft.id, preview: try VoiceNoteFile(extension: "ogg"),
-                                      bytes: draft.bytes, metadata: draft.metadata)
-        let relaunched = makeEngine(server: server, journal: VoiceNoteSendJournal(directory: directory),
-                                    recorder: StubRecorder())
-        relaunched.restore(restored)
+        let reopened = VoiceNoteSendJournal(directory: directory)
+        XCTAssertNil(try reopened.recover(accountID: account, roomID: room,
+                                          scope: .init(installationID: UUID(), assistantID: nil)))
+        let recovered = try XCTUnwrap(reopened.recover(accountID: account, roomID: room, scope: server.scope))
+        XCTAssertEqual(recovered.draft.id, draft.id)
+        XCTAssertEqual(recovered.draft.bytes, draft.bytes)
+        XCTAssertEqual(recovered.protectedGeneration, 7)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recovered.draft.preview.url.path))
+        let relaunched = makeEngine(server: server, journal: reopened, recorder: StubRecorder())
+        relaunched.restore(recovered.draft)
         let consentBefore = server.consentChecks
         await relaunched.send()
 
@@ -134,6 +139,7 @@ final class VoiceNoteLostAckRetryTests: XCTestCase {
         let key = VoiceNoteSendKey(accountID: account, roomID: room, draftID: draft.id)
         let uploaded = try XCTUnwrap(journal.record(key)?.uploadedMedia)
 
+        server.now.addTimeInterval(121)
         server.submitMode = .accept
         let consentBefore = server.consentChecks
         await engine.send()
@@ -144,7 +150,7 @@ final class VoiceNoteLostAckRetryTests: XCTestCase {
         XCTAssertEqual(server.serverEvents, 1)
         XCTAssertEqual(server.agentTurns, 1)
         XCTAssertEqual(server.uploadCount, 1)
-        XCTAssertEqual(server.submittedURLs, [uploaded.url, uploaded.url])
+        XCTAssertEqual(server.submittedMedia, [uploaded, uploaded])
         XCTAssertEqual(server.completed, server.acceptedEventIDs)
     }
 
@@ -155,6 +161,9 @@ final class VoiceNoteLostAckRetryTests: XCTestCase {
                                 recorder: StubRecorder())
         engine.restore(try syntheticDraft())
         await engine.send()
+        await engine.send()
+        XCTAssertEqual(server.sendRawCalls, 1, "the first request can still be in flight")
+        server.now.addTimeInterval(121)
         await engine.send()
         XCTAssertEqual(server.sendRawCalls, 2)
         server.submitMode = .accept
@@ -270,6 +279,7 @@ final class VoiceNoteLostAckRetryTests: XCTestCase {
         XCTAssertEqual(try journal.record(key)?.requiresEncryption, true)
 
         server.submitMode = .accept
+        server.now.addTimeInterval(121)
         server.roomEncrypted = false
         server.admission = .admitted(provider: .groq, verifiedEncrypted: false)
         await engine.send()
@@ -374,6 +384,88 @@ final class VoiceNoteLostAckRetryTests: XCTestCase {
         XCTAssertNotNil(try journal.record(fresh))
     }
 
+    func testScopeChangeDuringUploadReconcileOrRawSendCannotResurrectOrComplete() async throws {
+        for stage in ["upload", "reconcile", "send"] {
+            let server = FakeHomeserver(sender: account)
+            let journal = VoiceNoteSendJournal(directory: directory)
+            let engine = makeEngine(server: server, journal: journal, recorder: StubRecorder())
+            let draft = try syntheticDraft()
+            let key = VoiceNoteSendKey(accountID: account, roomID: room, draftID: draft.id)
+            engine.restore(draft)
+            let invalidate = { [weak server, account] in
+                server?.current = false
+                try journal.removeAccount(account)
+            }
+            switch stage {
+            case "upload": server.afterUpload = invalidate
+            case "reconcile":
+                server.submitMode = .dropResponse
+                await engine.send()
+                server.afterReconcile = invalidate
+            default: server.afterAccept = invalidate
+            }
+            await engine.send()
+            XCTAssertFalse(server.current)
+            XCTAssertNil(try journal.record(key))
+            XCTAssertTrue(server.completed.isEmpty)
+            XCTAssertEqual(server.sendRawCalls, stage == "upload" ? 0 : 1)
+        }
+    }
+
+    func testFinalEncryptionUpgradeAndFailedResubmitKeepOriginalAmbiguity() async throws {
+        let server = FakeHomeserver(sender: account)
+        server.admission = .admitted(provider: .groq, verifiedEncrypted: false)
+        server.submitMode = .rejectBeforeAccept
+        let journal = VoiceNoteSendJournal(directory: directory)
+        let engine = makeEngine(server: server, journal: journal, recorder: StubRecorder())
+        let draft = try syntheticDraft()
+        let key = VoiceNoteSendKey(accountID: account, roomID: room, draftID: draft.id)
+        engine.restore(draft)
+        await engine.send()
+        XCTAssertEqual(try journal.record(key)?.requiresEncryption, true)
+        server.now.addTimeInterval(121)
+        server.roomEncrypted = false
+        await engine.send()
+        XCTAssertEqual(server.sendRawCalls, 1)
+        guard case .unconfirmed(_, 1)? = try journal.record(key)?.submission else { return XCTFail() }
+        server.roomEncrypted = true
+        server.admission = .admitted(provider: .groq, verifiedEncrypted: true)
+        server.submitMode = .accept
+        await engine.send()
+        XCTAssertEqual(server.reconcileCount, 2)
+        XCTAssertEqual(server.serverEvents, 1)
+        XCTAssertEqual(server.uploadCount, 1)
+    }
+
+    func testUpgradeBeforeSDKRefusalAndAtomicSubmissionBeforeCancellation() async throws {
+        let journal = VoiceNoteSendJournal(directory: directory)
+        let server = FakeHomeserver(sender: account)
+        server.admission = .admitted(provider: .groq, verifiedEncrypted: false)
+        server.sdkCacheMismatch = true
+        let engine = makeEngine(server: server, journal: journal, recorder: StubRecorder())
+        let draft = try syntheticDraft()
+        let key = VoiceNoteSendKey(accountID: account, roomID: room, draftID: draft.id)
+        engine.restore(draft)
+        await engine.send()
+        XCTAssertEqual(try journal.record(key)?.submission, .pending)
+        XCTAssertEqual(try journal.record(key)?.requiresEncryption, true)
+        XCTAssertEqual(server.sendRawCalls, 0)
+        server.sdkCacheMismatch = false
+        server.admission = .admitted(provider: .groq, verifiedEncrypted: true)
+        server.beforeSendRaw = { [weak engine] in
+            engine?.cancel()
+            guard case .unconfirmed(_, 1)? = try journal.record(key)?.submission else { return XCTFail() }
+        }
+        server.submitMode = .dropResponse
+        await engine.send()
+        XCTAssertEqual(server.sendRawCalls, 1)
+        guard case .error(.sendFailed, draft: _?) = engine.state else { return XCTFail() }
+        await engine.send()
+        XCTAssertEqual(server.sendRawCalls, 1)
+        XCTAssertEqual(server.agentTurns, 1)
+        XCTAssertEqual(server.completed, server.acceptedEventIDs)
+    }
+
     // MARK: Helpers
 
     private func syntheticDraft() throws -> VoiceNoteDraft {
@@ -389,7 +481,7 @@ final class VoiceNoteLostAckRetryTests: XCTestCase {
         let account = account, room = room
         let engine = VoiceNoteEngine(recorder: recorder, microphone: MicrophoneLease()) { draft, _ in
             let key = VoiceNoteSendKey(accountID: account, roomID: room, draftID: draft.id)
-            let outcome = try await VoiceNoteDeliveryCoordinator(journal: journal)
+            let outcome = try await VoiceNoteDeliveryCoordinator(journal: journal, now: { server.now })
                 .deliver(draft, key: key, operations: server.operations())
             if let eventID = outcome.eventID { server.completed.append(eventID) }
             return outcome.sendResult
@@ -434,6 +526,14 @@ private final class FakeHomeserver {
     }
 
     let sender: String
+    let scope = VoiceNoteRecoveryScope(installationID: UUID(), assistantID: "@assistant:synthetic.test")
+    var now = Date()
+    var current = true
+    var sdkCacheMismatch = false
+    var beforeSendRaw: (() throws -> Void)?
+    var afterUpload: (() throws -> Void)?
+    var afterReconcile: (() throws -> Void)?
+    var afterAccept: (() throws -> Void)?
     var submitMode = SubmitMode.accept
     var admission = VoiceNoteDeliveryAdmission.admitted(provider: .groq, verifiedEncrypted: true)
     var aiConsentDenied = false
@@ -449,7 +549,7 @@ private final class FakeHomeserver {
     private(set) var uploadCount = 0
     private(set) var sendRawCalls = 0
     private(set) var reconcileCount = 0
-    private(set) var submittedURLs: [String] = []
+    private(set) var submittedMedia: [VoiceNoteSendRecord.UploadedMedia] = []
     var completed: [String] = []
 
     init(sender: String) {
@@ -461,7 +561,7 @@ private final class FakeHomeserver {
         events.filter { (try? JSONSerialization.jsonObject(with: $0.content) as? [String: Any])?["msgtype"] as? String == "m.audio" }
     }
     var serverEvents: Int { audioEvents.count }
-    var agentTurns: Int { audioEvents.count }
+    private(set) var agentTurns = 0
     var acceptedEventIDs: [String] { audioEvents.map(\.id) }
 
     func operations() -> VoiceNoteDeliveryOperations {
@@ -475,11 +575,13 @@ private final class FakeHomeserver {
             upload: { _ in
                 if self.uploadFails { throw FakeNetworkError.uploadFailed }
                 self.uploadCount += 1
+                try self.afterUpload?()
                 return "mxc://synthetic.test/media\(self.uploadCount)"
             },
             latestEvent: { self.events.last?.id },
             reconcile: { boundary, id in
                 self.reconcileCount += 1
+                try self.afterReconcile?()
                 if self.historyPageFails { throw FakeNetworkError.historyUnavailable }
                 var unresolved = false
                 for event in self.events.reversed() {
@@ -490,14 +592,20 @@ private final class FakeHomeserver {
                 }
                 return .incomplete
             },
-            submit: { media, provider, verifiedEncrypted, extra, willSubmit in
+            isCurrent: { self.current },
+            recoveryScope: scope,
+            protectedGeneration: { 7 },
+            submit: { media, provider, verifiedEncrypted, extra, observeEncryption, willSubmit in
                 // `VoiceNoteMatrixSend.sendMessage`: encryption is read again
                 // right before `willSubmit`, then `sendRaw`.
                 self.encryptionChecks += 1
                 guard !verifiedEncrypted || self.roomEncrypted else { throw FakeNetworkError.forbidden }
+                try observeEncryption(self.roomEncrypted)
+                if self.sdkCacheMismatch { throw FakeNetworkError.forbidden }
                 try willSubmit()
+                try self.beforeSendRaw?()
                 self.sendRawCalls += 1
-                self.submittedURLs.append(media.url)
+                self.submittedMedia.append(media)
                 switch self.submitMode {
                 case .rejectBeforeAccept: throw FakeNetworkError.timedOut
                 case .accept, .dropResponse: break
@@ -511,6 +619,8 @@ private final class FakeHomeserver {
                 self.events.append(Event(id: id, sender: self.sender,
                                          content: try JSONSerialization.data(withJSONObject: content),
                                          encrypted: self.roomEncrypted))
+                self.agentTurns += 1
+                try self.afterAccept?()
                 if self.submitMode == .dropResponse { throw FakeNetworkError.timedOut }
                 return id
             }

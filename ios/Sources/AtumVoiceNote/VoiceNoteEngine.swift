@@ -159,7 +159,7 @@ public final class VoiceNoteEngine: ObservableObject {
 
     /// A draft retained across a relaunch returns as a failed send, so the
     /// next `send()` reconciles any earlier submission before it retries.
-    func restore(_ draft: VoiceNoteDraft) {
+    public func restore(_ draft: VoiceNoteDraft) {
         guard case .idle = state else { return }
         state = .error(.sendFailed, draft: draft)
     }

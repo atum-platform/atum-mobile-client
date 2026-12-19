@@ -214,21 +214,28 @@ final class LiveConversationStore: ConversationStore {
     /// Consent (`admit`, then the REL-B2 fence) runs first on every call.
     func sendVoiceNote(_ draft: VoiceNoteDraft, journal: VoiceNoteSendJournal, room: Room,
                        matrix: LiveMatrixSession,
-                       admit: @escaping @MainActor () async throws -> VoiceNoteDeliveryAdmission,
+                       recoveryScope: VoiceNoteRecoveryScope,
+                       protectedGeneration: @escaping @MainActor () -> Int64?,
+                       admit: @escaping @MainActor (@escaping @MainActor () -> Bool) async throws -> VoiceNoteDeliveryAdmission,
                        isCurrent: @escaping @MainActor () -> Bool) async throws -> VoiceNoteSendResult {
         guard allowsVoiceNoteComposer, let controller, roomIsCurrent?() == true, isCurrent(),
               let note = draft.outgoing(filename: "Voice note.ogg")
         else { throw VoiceNoteMatrixError.unavailable }
+        let opened = generation, epoch = matrix.sessionEpoch
         let current: @MainActor () -> Bool = { [weak self, weak controller] in
             guard let self, let controller else { return false }
-            return self.allowsVoiceNoteComposer && self.controller === controller
+            return self.allowsVoiceNoteComposer && self.controller === controller && self.generation == opened
+                && matrix.sessionEpoch == epoch && matrix.runtime.ticket.session.userID == self.ownUserID
+                && room.id() == self.roomID && room.ownUserId() == self.ownUserID && room.membership() == .joined
+                && (self.kind != .assistant || room.activeMembersCount() == 2)
                 && self.roomIsCurrent?() == true && isCurrent()
         }
         let roomID = roomID, sender = ownUserID
         let key = VoiceNoteSendKey(accountID: sender, roomID: roomID, draftID: draft.id)
         let outcome = try await VoiceNoteDeliveryCoordinator(journal: journal).deliver(draft, key: key, operations: .init(
             admit: { [weak self] in
-                let admission = try await admit()
+                let admission = try await admit(current)
+                guard current() else { throw VoiceNoteMatrixError.unavailable }
                 guard case .admitted = admission else { return admission }
                 // REL-B2: a voice note meets the same dispatch fence as text.
                 guard let self else { throw VoiceNoteMatrixError.unavailable }
@@ -253,23 +260,29 @@ final class LiveConversationStore: ConversationStore {
             reconcile: { boundary, id in
                 guard current() else { throw VoiceNoteMatrixError.unavailable }
                 switch try await matrix.captureReconcile(roomID: roomID, sender: sender, match: .voiceNote(id),
-                                                         boundary: boundary) {
+                                                         boundary: boundary, isCurrent: current) {
                 case let .found(eventID): return .found(eventID)
                 case .absent: return .absent
                 case .incomplete: return .incomplete
                 }
             },
-            submit: { media, provider, verifiedEncrypted, extra, willSubmit in
+            isCurrent: current, recoveryScope: recoveryScope, protectedGeneration: protectedGeneration,
+            submit: { media, provider, verifiedEncrypted, extra, observeEncryption, willSubmit in
                 let descriptor = try JSONDecoder().decode(VoiceNoteMatrixSend.Descriptor.self, from: media.descriptorJSON)
                 return try await VoiceNoteMatrixSend.send(
                     prepared: descriptor, metadata: note.metadata, filename: note.filename, provider: provider,
                     url: media.url, extra: extra, room: room, verifiedEncrypted: verifiedEncrypted,
-                    isCurrent: current, readEncryption: { try await matrix.voiceNoteEncryption(room) },
+                    isCurrent: current, readEncryption: {
+                        let finalEncryption = try await matrix.voiceNoteEncryption(room)
+                        try observeEncryption(finalEncryption)
+                        return finalEncryption
+                    },
                     willSubmit: willSubmit
                 )
             }
         ))
         guard let eventID = outcome.eventID else { return outcome.sendResult }
+        guard current() else { return .sent }
         // A direct send already told the Apple bridge (`sendMessage`).
         if case .reconciled = outcome { VoiceNoteMatrixSend.onRawSendCompleted?(roomID, eventID) }
         if !isClosed, kind == .assistant {
