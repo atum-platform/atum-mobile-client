@@ -1,0 +1,1146 @@
+{
+  "contract_id": "atum.calls",
+  "version": 1,
+  "status": "frozen",
+  "row": "REQ-CALLS-VIDEO-MATRIX-RTC-01 Phase 1 slice P2: admission, guard, and the F-11 / F-3 client contract",
+  "sources": [
+    "Plan - Human-to-Human Voice & Video Calls, Rev 3 (2026-12-08): sections 3.2, 3.4, 3.5, 3.7 and the P2 row of section 4",
+    "Phase 1 Architecture Addendum - F-11 + F-10 + F-3, Rev 3 (2026-12-10): sections 3.1, 3.3, 3.4 and 4"
+  ],
+  "providers": [
+    "deploy/chat/atum_invite_guard.py (Synapse module, call branch)",
+    "deploy/chat/rtc_admission.py (admission engine)",
+    "deploy/chat/rtc_gate.py and its signer (token route)"
+  ],
+  "consumers": [
+    "Atum Desktop (D1-D4)",
+    "Atum iOS (M1, M2)"
+  ],
+  "pack_files": [
+    "README.md",
+    "contract.json",
+    "fixtures/call-member.join.json",
+    "fixtures/call-member.leave.json",
+    "fixtures/call-member.leave.nonempty.reject.json",
+    "fixtures/call-member.no-device.reject.json",
+    "fixtures/enable.ok.already-on.json",
+    "fixtures/enable.ok.enabled.json",
+    "fixtures/enable.ok.unknown-status.reject.json",
+    "fixtures/enable.request.json",
+    "fixtures/ended-call-membership.live-again.reject.json",
+    "fixtures/ended-call-membership.sequence.json",
+    "fixtures/error.gate.identity-mismatch.json",
+    "fixtures/error.gate.registry-unknown.json",
+    "fixtures/error.module.device-unverified.json",
+    "fixtures/error.module.rate-limit.json",
+    "fixtures/error.module.with-reason.reject.json",
+    "fixtures/internal.cleanup-result.json",
+    "fixtures/internal.request.cleanup.json",
+    "fixtures/internal.request.room-facts.json",
+    "fixtures/internal.request.sender.reject.json",
+    "fixtures/internal.room-facts.json",
+    "fixtures/slot.failed-persist.sequence.json",
+    "fixtures/slot.held-after-leave.reject.json",
+    "fixtures/slot.sequence.json",
+    "fixtures/slot.unadmitted-live.reject.json",
+    "fixtures/token.ok.json",
+    "fixtures/token.request.json",
+    "fixtures/token.request.no-member.reject.json",
+    "fixtures/token.request.user-id.reject.json"
+  ],
+  "event_types": {
+    "call_member": "org.matrix.msc3401.call.member",
+    "refused_member_aliases": [
+      "m.call.member",
+      "m.rtc.member"
+    ],
+    "ring": "org.matrix.msc4075.rtc.notification",
+    "decline": "org.matrix.msc4310.rtc.decline",
+    "power_levels": "m.room.power_levels"
+  },
+  "rules": {
+    "room_encryption_required": false,
+    "non_human_prefixes": [
+      "@agent-",
+      "@app-"
+    ],
+    "base_conditions": [
+      "ordinary_human_room",
+      "every_member_human_and_registry_known",
+      "every_member_local",
+      "every_joined_member_in_cohort_while_gate_on"
+    ],
+    "enablement": [
+      "base_conditions",
+      "requester_joined",
+      "requester_may_send_power_levels"
+    ],
+    "call_start": [
+      "base_conditions",
+      "two_joined_humans",
+      "explicit_call_member_entry_met_by_every_joined_human"
+    ]
+  },
+  "actions": {
+    "join": {
+      "state_key_ownership": true,
+      "call_start_rule": true,
+      "live_membership": false,
+      "capacity": true,
+      "session_start_budget": true
+    },
+    "refresh": {
+      "state_key_ownership": true,
+      "call_start_rule": true,
+      "live_membership": true,
+      "capacity": false,
+      "session_start_budget": false
+    },
+    "leave": {
+      "state_key_ownership": true,
+      "call_start_rule": false,
+      "live_membership": false,
+      "capacity": false,
+      "session_start_budget": false
+    },
+    "token": {
+      "state_key_ownership": false,
+      "call_start_rule": true,
+      "live_membership": true,
+      "capacity": false,
+      "session_start_budget": false
+    },
+    "maintain": {
+      "state_key_ownership": false,
+      "call_start_rule": true,
+      "live_membership": true,
+      "capacity": false,
+      "session_start_budget": false
+    }
+  },
+  "reasons": {
+    "admission": {
+      "not_owner": 403,
+      "not_joined": 403,
+      "not_human": 403,
+      "mixed_room": 403,
+      "calls_not_enabled": 403,
+      "no_peer": 403,
+      "calls_off": 403,
+      "call_full": 403,
+      "no_membership": 403,
+      "identity_mismatch": 403,
+      "registry_unknown": 503,
+      "insufficient_power": 403
+    },
+    "module": {
+      "unsupported_type": 403,
+      "rate_limited": 429,
+      "calls_restricted": 403,
+      "conflict": 409,
+      "invalid_room": 400,
+      "no_membership": 403,
+      "device_unverified": 403,
+      "invalid_hmac": 401,
+      "invalid_json": 400,
+      "invalid_request": 400
+    }
+  },
+  "limits": {
+    "max_participants": 12,
+    "slot_reservation_ttl_seconds": 30,
+    "session_starts_per_window": 6,
+    "session_start_window_seconds": 60,
+    "power_level_cas_ttl_seconds": 10,
+    "enable_attempts": 3,
+    "token_max_lifetime_seconds": 600,
+    "unknown_ceiling_seconds": 900,
+    "internal_hmac_max_skew_seconds": 60,
+    "membership_default_expires_ms": 14400000,
+    "ring_lifetime_ms": 30000,
+    "max_event_delay_seconds": 30,
+    "max_delayed_events_per_user": 8,
+    "token_no_membership_retries": 3,
+    "token_no_membership_retry_window_ms": 2000,
+    "token_retry_after_cap_seconds": 5,
+    "token_max_attempts": 3,
+    "media_key_deadline_seconds": 15,
+    "max_held_keys": 32
+  },
+  "state_key": {
+    "format": "<prefix><sender>_<device>_m.call",
+    "application": "m.call",
+    "prefix": "_",
+    "unprefixed_room_version_pattern": "^org\\.matrix\\.msc(3757|3779)\\b",
+    "vectors": [
+      {
+        "sender": "@alice_smith:atumplatform.com",
+        "device_id": "DEV_ICE_1",
+        "room_version": "10",
+        "state_key": "_@alice_smith:atumplatform.com_DEV_ICE_1_m.call"
+      },
+      {
+        "sender": "@alice_smith:atumplatform.com",
+        "device_id": "DEV_ICE_1",
+        "room_version": "12",
+        "state_key": "_@alice_smith:atumplatform.com_DEV_ICE_1_m.call"
+      },
+      {
+        "sender": "@alice_smith:atumplatform.com",
+        "device_id": "DEV_ICE_1",
+        "room_version": "org.matrix.msc3757.10",
+        "state_key": "@alice_smith:atumplatform.com_DEV_ICE_1_m.call"
+      },
+      {
+        "sender": "@alice_smith:atumplatform.com",
+        "device_id": "DEV_ICE_1",
+        "room_version": "org.matrix.msc3779.default",
+        "state_key": "@alice_smith:atumplatform.com_DEV_ICE_1_m.call"
+      }
+    ],
+    "refused_vectors": [
+      {
+        "sender": "@bob:atumplatform.com",
+        "room_version": "10",
+        "state_key": "_@alice_smith:atumplatform.com_DEV_ICE_1_m.call",
+        "why": "another user's key"
+      },
+      {
+        "sender": "@alice_smith:atumplatform.com",
+        "room_version": "10",
+        "state_key": "@alice_smith:atumplatform.com_DEV_ICE_1_m.call",
+        "why": "the other prefix form"
+      },
+      {
+        "sender": "@alice_smith:atumplatform.com",
+        "room_version": "org.matrix.msc3757.10",
+        "state_key": "_@alice_smith:atumplatform.com_DEV_ICE_1_m.call",
+        "why": "the other prefix form"
+      },
+      {
+        "sender": "@alice_smith:atumplatform.com",
+        "room_version": "10",
+        "state_key": "_@alice_smith:atumplatform.com__m.call",
+        "why": "empty device"
+      },
+      {
+        "sender": "@alice_smith:atumplatform.com",
+        "room_version": "10",
+        "state_key": "_@alice_smith:atumplatform.com_DEV_ICE_1_m.other",
+        "why": "another application"
+      }
+    ]
+  },
+  "routes": {
+    "enable": "/_synapse/client/atum/rtc/v1/enable",
+    "internal": "/_synapse/client/atum/rtc/v1/internal",
+    "token": "/_synapse/client/atum/rtc/v1/get_token"
+  },
+  "internal_hmac": {
+    "timestamp_header": "X-Atum-Rtc-Timestamp",
+    "signature_header": "X-Atum-Rtc-Signature",
+    "context": "atum.rtc.internal/v1",
+    "actions": [
+      "room_facts",
+      "cleanup"
+    ],
+    "vector": {
+      "note": "A published test vector. The secret is not used anywhere.",
+      "secret": "atum-calls-v1-published-test-vector-not-a-secret",
+      "method": "POST",
+      "path": "/_synapse/client/atum/rtc/v1/internal",
+      "timestamp": 1796860800,
+      "body": "{\"action\":\"room_facts\",\"room_id\":\"!calls-v1-vector:atumplatform.com\"}",
+      "signature": "1ac01e2a35001f0b168aeb6e6a2e307fcb4963ce3f78e90af689c6e5576bc865"
+    }
+  },
+  "token_endpoint": {
+    "method": "POST",
+    "path": "/_synapse/client/atum/rtc/v1/get_token",
+    "identity_mode": "direct",
+    "jwt_sub": "MXID:deviceID",
+    "livekit_room": "room_id",
+    "error_code_fields": [
+      "reason",
+      "error"
+    ],
+    "errors": [
+      {
+        "status": 403,
+        "code": "device_unverified",
+        "handling": "terminal"
+      },
+      {
+        "status": 403,
+        "code": "identity_mismatch",
+        "handling": "terminal"
+      },
+      {
+        "status": 403,
+        "code": "not_joined",
+        "handling": "terminal"
+      },
+      {
+        "status": 403,
+        "code": "not_human",
+        "handling": "terminal"
+      },
+      {
+        "status": 403,
+        "code": "mixed_room",
+        "handling": "terminal"
+      },
+      {
+        "status": 403,
+        "code": "calls_not_enabled",
+        "handling": "terminal"
+      },
+      {
+        "status": 403,
+        "code": "no_peer",
+        "handling": "terminal"
+      },
+      {
+        "status": 403,
+        "code": "calls_off",
+        "handling": "terminal"
+      },
+      {
+        "status": 403,
+        "code": "no_membership",
+        "handling": "retry_three_times_over_two_seconds"
+      },
+      {
+        "status": 503,
+        "code": "registry_unknown",
+        "handling": "bounded_backoff"
+      },
+      {
+        "status": 503,
+        "code": "signer_unavailable",
+        "handling": "bounded_backoff"
+      },
+      {
+        "status": 503,
+        "code": "synapse_unavailable",
+        "handling": "bounded_backoff"
+      },
+      {
+        "status": 429,
+        "code": "M_LIMIT_EXCEEDED",
+        "handling": "bounded_backoff"
+      }
+    ]
+  },
+  "client": {
+    "c_f11": "A device sends a media key only to a recipient device that is present in its local crypto store. A device that is not present gets no key and is retried when the store changes. There is no plaintext path and no unencrypted-media path.",
+    "key_echo": "The first time the adapter hands the SDK a key from peer device X for X's current membership (so the key passed every §3.8 check), it re-sends to X, once, the newest ledger payload addressed to X.",
+    "states": [
+      "contract_broken",
+      "keys_unavailable",
+      "key_target_unknown",
+      "sender_device_unknown"
+    ],
+    "server_guarantee": "F11-8"
+  },
+  "types": {
+    "mxid": {
+      "type": "string",
+      "min": 4,
+      "max": 255,
+      "pattern": "@[^:\\s]+:[^\\s]+"
+    },
+    "room_id": {
+      "type": "string",
+      "min": 2,
+      "max": 255,
+      "pattern": "![^:/\\\\\\s]+:[^/\\\\\\s]+|![A-Za-z0-9_-]+"
+    },
+    "device_id": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[!-~](?:[ -~]*[!-~])?"
+    },
+    "reason_code": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[a-z][a-z0-9_]*"
+    },
+    "errcode": {
+      "type": "string",
+      "min": 3,
+      "max": 64,
+      "pattern": "[A-Z][A-Z0-9_.]*"
+    },
+    "any": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "ref": "any"
+          }
+        },
+        {
+          "type": "object",
+          "additional": {
+            "ref": "any"
+          }
+        }
+      ]
+    }
+  },
+  "directions": {
+    "client_to_homeserver": {
+      "forbidden_fields": [
+        "user_id",
+        "claimed_user_id",
+        "sender",
+        "access_token",
+        "jwt",
+        "*secret*"
+      ]
+    },
+    "homeserver_to_client": {
+      "forbidden_fields": [
+        "access_token",
+        "as_token",
+        "hs_token",
+        "*secret*"
+      ]
+    },
+    "gate_to_module": {
+      "forbidden_fields": [
+        "sender",
+        "user_id",
+        "access_token",
+        "as_token",
+        "hs_token",
+        "jwt",
+        "*secret*"
+      ]
+    },
+    "module_to_gate": {
+      "forbidden_fields": [
+        "access_token",
+        "as_token",
+        "hs_token",
+        "jwt",
+        "*secret*"
+      ]
+    },
+    "member_to_room": {
+      "forbidden_fields": [
+        "access_token",
+        "jwt",
+        "*secret*"
+      ]
+    }
+  },
+  "messages": {
+    "token.request": {
+      "direction": "client_to_homeserver",
+      "schema": {
+        "type": "object",
+        "required": {
+          "room_id": {
+            "ref": "room_id"
+          },
+          "slot_id": {
+            "const": "m.call#ROOM"
+          },
+          "member": {
+            "type": "object",
+            "required": {
+              "id": {
+                "type": "string",
+                "min": 6,
+                "max": 511,
+                "pattern": "@[^:\\s]+:[^\\s]+:[!-~](?:[ -~]*[!-~])?"
+              },
+              "claimed_device_id": {
+                "ref": "device_id"
+              }
+            }
+          }
+        }
+      }
+    },
+    "token.ok": {
+      "direction": "homeserver_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "url": {
+            "type": "string",
+            "min": 6,
+            "max": 2048,
+            "pattern": "wss?://[^\\s?#]+"
+          },
+          "jwt": {
+            "type": "string",
+            "min": 5,
+            "max": 4096,
+            "pattern": "[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"
+          }
+        }
+      }
+    },
+    "error.gate": {
+      "direction": "homeserver_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "errcode": {
+            "ref": "errcode"
+          },
+          "reason": {
+            "ref": "reason_code"
+          },
+          "error": {
+            "type": "string",
+            "min": 1,
+            "max": 256
+          }
+        }
+      }
+    },
+    "error.module": {
+      "direction": "homeserver_to_client",
+      "schema": {
+        "type": "object",
+        "required": {
+          "errcode": {
+            "ref": "errcode"
+          },
+          "error": {
+            "type": "string",
+            "min": 1,
+            "max": 256
+          }
+        },
+        "optional": {
+          "retry_after_ms": {
+            "type": "integer",
+            "min": 0
+          }
+        }
+      }
+    },
+    "enable.request": {
+      "direction": "client_to_homeserver",
+      "schema": {
+        "type": "object",
+        "required": {
+          "room_id": {
+            "ref": "room_id"
+          }
+        }
+      }
+    },
+    "enable.ok": {
+      "direction": "homeserver_to_client",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": {
+              "status": {
+                "const": "enabled"
+              },
+              "room_id": {
+                "ref": "room_id"
+              },
+              "event_id": {
+                "type": "string",
+                "min": 2,
+                "max": 255,
+                "pattern": "\\$[^\\s]+"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": {
+              "status": {
+                "const": "already_on"
+              },
+              "room_id": {
+                "ref": "room_id"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "internal.request": {
+      "direction": "gate_to_module",
+      "schema": {
+        "type": "object",
+        "required": {
+          "action": {
+            "enum": [
+              "room_facts",
+              "cleanup"
+            ]
+          },
+          "room_id": {
+            "ref": "room_id"
+          }
+        }
+      }
+    },
+    "internal.room_facts": {
+      "direction": "module_to_gate",
+      "schema": {
+        "type": "object",
+        "required": {
+          "room_id": {
+            "ref": "room_id"
+          },
+          "room_version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "min": 1,
+                "max": 64
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "room_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "min": 1,
+                "max": 255
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "has_peer_bot_audience": {
+            "type": "boolean"
+          },
+          "joined_users": {
+            "type": "array",
+            "items": {
+              "ref": "mxid"
+            },
+            "unique": true,
+            "max": 4096
+          },
+          "invited_users": {
+            "type": "array",
+            "items": {
+              "ref": "mxid"
+            },
+            "unique": true,
+            "max": 4096
+          },
+          "creators": {
+            "type": "array",
+            "items": {
+              "ref": "mxid"
+            },
+            "unique": true,
+            "max": 4096
+          },
+          "power_levels": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additional": {
+                  "ref": "any"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "memberships": {
+            "type": "array",
+            "max": 4096,
+            "items": {
+              "type": "object",
+              "required": {
+                "state_key": {
+                  "type": "string",
+                  "min": 1,
+                  "max": 1024
+                },
+                "sender": {
+                  "ref": "mxid"
+                },
+                "device_id": {
+                  "ref": "device_id"
+                },
+                "expires_ms": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "min": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "membership_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "min": 1,
+                      "max": 1024
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "authority": {
+            "type": "object",
+            "required": {
+              "bot_registry_known": {
+                "type": "boolean"
+              },
+              "bot_mxids": {
+                "type": "array",
+                "items": {
+                  "ref": "mxid"
+                },
+                "unique": true,
+                "max": 4096
+              },
+              "cohort_enabled": {
+                "type": "boolean"
+              },
+              "cohort_known": {
+                "type": "boolean"
+              },
+              "cohort_users": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "ref": "mxid"
+                    },
+                    "unique": true,
+                    "max": 4096
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kill_switch": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "internal.cleanup_result": {
+      "direction": "module_to_gate",
+      "schema": {
+        "type": "object",
+        "required": {
+          "ok": {
+            "type": "boolean"
+          },
+          "room_id": {
+            "ref": "room_id"
+          },
+          "cleared": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "min": 1,
+              "max": 1024
+            },
+            "unique": true
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": {
+                "state_key": {
+                  "type": "string",
+                  "min": 1,
+                  "max": 1024
+                },
+                "sender": {
+                  "ref": "mxid"
+                },
+                "error": {
+                  "type": "string",
+                  "max": 2048
+                },
+                "permanent": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "permanent_only": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "call_member.content": {
+      "direction": "member_to_room",
+      "schema": {
+        "type": "object",
+        "required": {
+          "device_id": {
+            "ref": "device_id"
+          }
+        },
+        "optional": {
+          "application": {
+            "const": "m.call"
+          },
+          "expires": {
+            "type": "integer",
+            "min": 1
+          },
+          "created_ts": {
+            "type": "integer",
+            "min": 0
+          },
+          "expires_ts": {
+            "type": "integer",
+            "min": 0
+          },
+          "membershipID": {
+            "type": "string",
+            "min": 1,
+            "max": 1024
+          }
+        },
+        "additional": {
+          "ref": "any"
+        }
+      }
+    },
+    "call_member.leave": {
+      "direction": "member_to_room",
+      "schema": {
+        "type": "object",
+        "maxProperties": 0,
+        "additional": {
+          "ref": "any"
+        }
+      }
+    }
+  },
+  "invariants": [],
+  "state_machines": {
+    "slot": {
+      "states": [
+        "free",
+        "reserved",
+        "live"
+      ],
+      "initial": [
+        "free"
+      ],
+      "terminal": [],
+      "transitions": [
+        [
+          "free",
+          "reserved",
+          "join_admitted"
+        ],
+        [
+          "reserved",
+          "live",
+          "membership_live"
+        ],
+        [
+          "reserved",
+          "free",
+          "membership_left"
+        ],
+        [
+          "reserved",
+          "free",
+          "calls_off"
+        ],
+        [
+          "reserved",
+          "free",
+          "reservation_expired"
+        ],
+        [
+          "live",
+          "live",
+          "refresh"
+        ],
+        [
+          "live",
+          "free",
+          "membership_left"
+        ],
+        [
+          "live",
+          "free",
+          "membership_expired"
+        ],
+        [
+          "live",
+          "free",
+          "calls_off"
+        ]
+      ]
+    },
+    "ended_call_membership": {
+      "states": [
+        "live",
+        "ended",
+        "cleared",
+        "expired"
+      ],
+      "initial": [
+        "live"
+      ],
+      "terminal": [
+        "cleared",
+        "expired"
+      ],
+      "transitions": [
+        [
+          "live",
+          "ended",
+          "calls_off"
+        ],
+        [
+          "ended",
+          "ended",
+          "cleanup_refused_by_power_levels"
+        ],
+        [
+          "ended",
+          "ended",
+          "calls_on"
+        ],
+        [
+          "ended",
+          "cleared",
+          "owner_leave_sent"
+        ],
+        [
+          "ended",
+          "expired",
+          "expires_passed"
+        ]
+      ]
+    }
+  },
+  "require_illegal_transition_per_machine": true,
+  "fixtures": [
+    {
+      "file": "fixtures/call-member.join.json",
+      "message": "call_member.content",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/call-member.leave.json",
+      "message": "call_member.leave",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/call-member.leave.nonempty.reject.json",
+      "message": "call_member.leave",
+      "expect": "reject",
+      "violation": "bound"
+    },
+    {
+      "file": "fixtures/call-member.no-device.reject.json",
+      "message": "call_member.content",
+      "expect": "reject",
+      "violation": "missing"
+    },
+    {
+      "file": "fixtures/enable.ok.already-on.json",
+      "message": "enable.ok",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/enable.ok.enabled.json",
+      "message": "enable.ok",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/enable.ok.unknown-status.reject.json",
+      "message": "enable.ok",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/enable.request.json",
+      "message": "enable.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/ended-call-membership.live-again.reject.json",
+      "machine": "ended_call_membership",
+      "expect": "reject",
+      "violation": "transition"
+    },
+    {
+      "file": "fixtures/ended-call-membership.sequence.json",
+      "machine": "ended_call_membership",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error.gate.identity-mismatch.json",
+      "message": "error.gate",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error.gate.registry-unknown.json",
+      "message": "error.gate",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error.module.device-unverified.json",
+      "message": "error.module",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error.module.rate-limit.json",
+      "message": "error.module",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error.module.with-reason.reject.json",
+      "message": "error.module",
+      "expect": "reject",
+      "violation": "unknown_field"
+    },
+    {
+      "file": "fixtures/internal.cleanup-result.json",
+      "message": "internal.cleanup_result",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/internal.request.cleanup.json",
+      "message": "internal.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/internal.request.room-facts.json",
+      "message": "internal.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/internal.request.sender.reject.json",
+      "message": "internal.request",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/internal.room-facts.json",
+      "message": "internal.room_facts",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/slot.failed-persist.sequence.json",
+      "machine": "slot",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/slot.held-after-leave.reject.json",
+      "machine": "slot",
+      "expect": "reject",
+      "violation": "transition"
+    },
+    {
+      "file": "fixtures/slot.sequence.json",
+      "machine": "slot",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/slot.unadmitted-live.reject.json",
+      "machine": "slot",
+      "expect": "reject",
+      "violation": "transition"
+    },
+    {
+      "file": "fixtures/token.ok.json",
+      "message": "token.ok",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/token.request.json",
+      "message": "token.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/token.request.no-member.reject.json",
+      "message": "token.request",
+      "expect": "reject",
+      "violation": "missing"
+    },
+    {
+      "file": "fixtures/token.request.user-id.reject.json",
+      "message": "token.request",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    }
+  ],
+  "reservation": {
+    "counted_once_with_its_live_membership": true,
+    "ends_on": [
+      "membership_left",
+      "calls_off",
+      "reservation_expired"
+    ],
+    "ended_by_admitting_a_leave": false,
+    "grants_ring_or_suppresses_budget_after_it_ended": false
+  },
+  "cleanup": {
+    "sent_as": "state_key_owner",
+    "exemption": false,
+    "refused_by_power_levels": {
+      "reported_as": "failed[].permanent",
+      "all_permanent": "permanent_only",
+      "gate": "stops_retrying"
+    },
+    "ended_call_membership": {
+      "live_again": false,
+      "cleared_as_owner_by": [
+        "turn_on_calls_resource",
+        "internal_room_facts",
+        "internal_cleanup"
+      ],
+      "record": "module_process",
+      "cleared_only_while": "key_holds_the_recorded_event_and_no_join_admitted",
+      "join_on_key_while_clear_in_flight": "conflict"
+    }
+  }
+}

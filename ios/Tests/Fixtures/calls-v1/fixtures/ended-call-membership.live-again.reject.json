@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "live",
+      "to": "ended",
+      "event": "calls_off"
+    },
+    {
+      "from": "ended",
+      "to": "live",
+      "event": "calls_on"
+    }
+  ]
+}

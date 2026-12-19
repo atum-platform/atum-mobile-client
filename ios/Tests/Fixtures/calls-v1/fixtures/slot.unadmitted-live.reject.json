@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "free",
+      "to": "live",
+      "event": "membership_live"
+    }
+  ]
+}

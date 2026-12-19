@@ -1,0 +1,43 @@
+{
+  "room_id": "!calls-v1-vector:atumplatform.com",
+  "room_version": "10",
+  "room_type": null,
+  "has_peer_bot_audience": false,
+  "joined_users": [
+    "@alice_smith:atumplatform.com",
+    "@bob:atumplatform.com"
+  ],
+  "invited_users": [],
+  "creators": [],
+  "power_levels": {
+    "users": {
+      "@alice_smith:atumplatform.com": 100
+    },
+    "users_default": 0,
+    "state_default": 50,
+    "events": {
+      "org.matrix.msc3401.call.member": 0,
+      "m.room.power_levels": 100
+    }
+  },
+  "memberships": [
+    {
+      "state_key": "_@alice_smith:atumplatform.com_DEV_ICE_1_m.call",
+      "sender": "@alice_smith:atumplatform.com",
+      "device_id": "DEV_ICE_1",
+      "expires_ms": 1796875200000,
+      "membership_id": null
+    }
+  ],
+  "authority": {
+    "bot_registry_known": true,
+    "bot_mxids": [],
+    "cohort_enabled": true,
+    "cohort_known": true,
+    "cohort_users": [
+      "@alice_smith:atumplatform.com",
+      "@bob:atumplatform.com"
+    ],
+    "kill_switch": false
+  }
+}
