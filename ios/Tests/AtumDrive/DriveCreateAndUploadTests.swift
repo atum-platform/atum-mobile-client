@@ -1142,8 +1142,7 @@ final class DriveCreateAndUploadTests: XCTestCase {
         await model.waitForUploads()
         XCTAssertEqual(model.uploads.first?.state, .queued, "429 too_many_uploads must keep row in .queued (uploadQueued)")
 
-        try await Task.sleep(nanoseconds: 80_000_000)
-        await model.waitForUploads()
+        try await waitForScheduledUploads(model) { attempts >= 2 }
         XCTAssertEqual(attempts, 2)
         XCTAssertEqual(model.uploads.first?.state, .completed)
     }
@@ -2396,10 +2395,12 @@ final class DriveCreateAndUploadTests: XCTestCase {
         XCTAssertFalse(inProgress.isSealedUnknown, "must NEVER persist isSealedUnknown unless server sealed it")
         XCTAssertTrue(inProgress.hasServerOperation)
 
-        try await Task.sleep(nanoseconds: 100_000_000)
-        await model.waitForUploads()
+        try await waitForScheduledUploads(model) { attempts >= 2 }
         XCTAssertEqual(attempts, 2)
-        XCTAssertEqual(seenKeys[0], seenKeys[1])
+        XCTAssertEqual(seenKeys.count, 2)
+        if seenKeys.count == 2 {
+            XCTAssertEqual(seenKeys[0], seenKeys[1])
+        }
         XCTAssertEqual(seenResumes, [false, true])
         XCTAssertEqual(model.uploads.first?.state, .completed)
     }
@@ -2780,11 +2781,23 @@ final class DriveCreateAndUploadTests: XCTestCase {
         XCTAssertEqual(attempts, 1, "New enqueue and listing refresh must NOT bypass Retry-After deadline")
 
         // After Retry-After elapses, the timer resumes and drains both queued uploads cleanly.
-        try await Task.sleep(nanoseconds: 280_000_000)
-        await model.waitForUploads()
+        try await waitForScheduledUploads(model) { attempts >= 3 }
         XCTAssertEqual(attempts, 3)
         XCTAssertEqual(startedNames, ["first.txt", "first.txt", "second.txt"])
         XCTAssertTrue(model.uploads.allSatisfy { $0.state == .completed })
+    }
+
+    private func waitForScheduledUploads(
+        _ model: DriveFeatureModel,
+        timeout: TimeInterval = 5.0,
+        until condition: () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            try await Task.sleep(nanoseconds: 25_000_000)
+            await model.waitForUploads()
+        }
+        await model.waitForUploads()
     }
 }
 
