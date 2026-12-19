@@ -1,0 +1,14 @@
+{
+  "application": "m.call",
+  "call_id": "",
+  "device_id": "DEV_ICE_1",
+  "expires": 14400000,
+  "created_ts": 1796860800000,
+  "scope": "m.room",
+  "foci_preferred": [
+    {
+      "type": "livekit",
+      "livekit_service_url": "https://chat.atumplatform.com"
+    }
+  ]
+}

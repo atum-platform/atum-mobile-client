@@ -1,0 +1,8 @@
+{
+  "room_id": "!calls-v1-vector:atumplatform.com",
+  "slot_id": "m.call#ROOM",
+  "member": {
+    "id": "@alice_smith:atumplatform.com:DEV_ICE_1",
+    "claimed_device_id": "DEV_ICE_1"
+  }
+}

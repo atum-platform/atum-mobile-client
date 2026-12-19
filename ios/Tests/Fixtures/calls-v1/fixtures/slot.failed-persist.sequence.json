@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "free",
+      "to": "reserved",
+      "event": "join_admitted"
+    },
+    {
+      "from": "reserved",
+      "to": "free",
+      "event": "reservation_expired"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "url": "wss://atum-calls.livekit.example",
+  "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ2ZWN0b3IifQ.c2lnbmF0dXJl"
+}

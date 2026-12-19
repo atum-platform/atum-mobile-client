@@ -1,0 +1,16 @@
+{
+  "ok": false,
+  "room_id": "!calls-v1-vector:atumplatform.com",
+  "cleared": [
+    "_@alice_smith:atumplatform.com_DEV_ICE_1_m.call"
+  ],
+  "failed": [
+    {
+      "state_key": "_@bob:atumplatform.com_BOBPHONE_m.call",
+      "sender": "@bob:atumplatform.com",
+      "error": "User level 0 < required 50",
+      "permanent": true
+    }
+  ],
+  "permanent_only": true
+}
