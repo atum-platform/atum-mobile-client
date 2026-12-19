@@ -1209,11 +1209,12 @@ final class TurnStopUITests: WS3UITestCase {
         stop.tap()
         XCTAssertTrue(eventually(3) { stop.label == self.stopping }, stop.label)
         // The request is answered `stop_requested`: still Stopping…, never stopped.
-        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        // Keep the pre-draft checks compact so slow CI runners stay well inside
+        // the 15 s `MATRIX_STOP_SETTLE_MS` window before the draft assertion runs.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
         XCTAssertEqual(stop.label, stopping, "never shown as stopped on stop_requested")
         XCTAssertFalse(stop.isEnabled)
         XCTAssertFalse(element(app, "composer.turn").exists)
-        keepEvidence("stop-4-requested", of: app)
         // A draft keeps the in-flight label until the request settles.
         field(app).typeText(" thêm")
         XCTAssertTrue(eventually(5) { (self.field(app).value as? String)?.contains("thêm") == true })

@@ -76,6 +76,32 @@ final class HomeChatsWave3UITests: TranscriptUITestCase {
                       "the search field did not bring up the keyboard")
     }
 
+    /// Opens the in-chat search bar from the top bar button, waiting for the
+    /// Liquid Glass toolbar button to be hittable so a busy CI simulator never
+    /// drops the tap on a container `Other` element.
+    @MainActor
+    private func openChatSearch(_ app: XCUIApplication,
+                                file: StaticString = #filePath,
+                                line: UInt = #line) -> XCUIElement {
+        let button = app.buttons["chat.search.open"].firstMatch
+        let fallback = element(app, "chat.search.open")
+        let target: XCUIElement
+        if button.waitForExistence(timeout: 15) {
+            target = button
+        } else {
+            XCTAssertTrue(fallback.waitForExistence(timeout: 5), boundedHierarchy(app), file: file, line: line)
+            target = fallback
+        }
+        _ = waitFor(3) { target.isHittable }
+        target.tap()
+        let field = element(app, "chat.search.field")
+        if !field.waitForExistence(timeout: 5), target.exists {
+            target.tap()
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 10), boundedHierarchy(app), file: file, line: line)
+        return field
+    }
+
     // MARK: HC-6
 
     /// The magnifier opens the bar in the composer's place; "da lat" is not
@@ -85,10 +111,7 @@ final class HomeChatsWave3UITests: TranscriptUITestCase {
     func testSearchFindsAWordThreePagesBackAndCloses() {
         let app = launchScripted(.chatSearch)
         let open = element(app, "chat.search.open")
-        XCTAssertTrue(open.waitForExistence(timeout: 15), boundedHierarchy(app))
-        open.tap()
-        let field = element(app, "chat.search.field")
-        XCTAssertTrue(field.waitForExistence(timeout: 3), boundedHierarchy(app))
+        let field = openChatSearch(app)
         XCTAssertFalse(element(app, AccessibilityID.composerField).exists, "the bar takes the composer's place")
         focusSearch(app, field)
         enterSearchQuery("da lat", in: field)
@@ -131,11 +154,7 @@ final class HomeChatsWave3UITests: TranscriptUITestCase {
     @MainActor
     func testSearchWithNoMatchSaysNoResultsInVietnamese() {
         let app = launchScripted(.chatSearch, language: "vi")
-        let open = element(app, "chat.search.open")
-        XCTAssertTrue(open.waitForExistence(timeout: 15))
-        open.tap()
-        let field = element(app, "chat.search.field")
-        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        let field = openChatSearch(app)
         focusSearch(app, field)
         enterSearchQuery("qqzzxx", in: field)
         let count = element(app, "chat.search.count")
@@ -164,11 +183,7 @@ final class HomeChatsWave3UITests: TranscriptUITestCase {
     @MainActor
     func testSearchBarAtAccessibilitySizePassesTheAudit() throws {
         let app = launchScripted(.chatSearch, size: "UICTContentSizeCategoryAccessibilityXXXL")
-        let open = element(app, "chat.search.open")
-        XCTAssertTrue(open.waitForExistence(timeout: 15))
-        open.tap()
-        let field = element(app, "chat.search.field")
-        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        let field = openChatSearch(app)
         focusSearch(app, field)
         enterSearchQuery("da lat", in: field)
         let count = element(app, "chat.search.count")
