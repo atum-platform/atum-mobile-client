@@ -400,10 +400,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
                 // fence any pre-denial GET already in flight so it cannot restore
                 // stale admin permissions, and start a fresh post-denial role read.
                 writePermissionRevoked = true
-                refreshNonce &+= 1
-                refreshTask?.cancel()
-                refreshTask = nil
-                rereadAfterWriteDenial(epoch: epoch)
+                refreshAfterAccessChange()
             }
             throw failure
         }
@@ -418,10 +415,16 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
             && (externalScopeCheck?(expectedOwner, expectedCompanyID) ?? true)
     }
 
-    /// The re-read after a `403` save, in the same binding only.
-    private func rereadAfterWriteDenial(epoch: UInt64) {
-        Task { @MainActor [weak self] in
-            guard let self, self.generation == epoch else { return }
+    /// A saved role change, transfer or denied edit needs a GET started after
+    /// the write. Joining an earlier GET can restore the previous permissions.
+    @discardableResult
+    public func refreshAfterAccessChange() -> Task<Void, Never> {
+        refreshNonce &+= 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        let epoch = generation, nonce = refreshNonce
+        return Task { @MainActor [weak self] in
+            guard let self, self.generation == epoch, self.refreshNonce == nonce else { return }
             await self.refresh()
         }
     }

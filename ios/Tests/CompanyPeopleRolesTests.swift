@@ -1135,6 +1135,33 @@ final class CompanyPeopleRolesTests: XCTestCase {
     }
 
     @MainActor
+    func testAccessChangeReplacesEarlierReadAndCannotFollowAClientSwitch() async throws {
+        let api = MockCompanyPeopleRolesAPI()
+        let store = CompanyPeopleRolesStore()
+        store.bind(owner: "@alice:chat.example", api: api)
+        store.selectCompany(Self.companyID)
+        let before = try Self.makeResponse(companyID: Self.companyID, viewerRole: .owner)
+        let after = try Self.makeResponse(companyID: Self.companyID, viewerRole: .admin)
+        var pending: CheckedContinuation<CompanyPeopleRolesResponse, Never>?
+        api.onRead = { _ in await withCheckedContinuation { pending = $0 } }
+        let earlier = Task { await store.refresh() }
+        while pending == nil { await Task.yield() }
+        api.onRead = { _ in after }
+        let confirmation = store.refreshAfterAccessChange()
+        pending?.resume(returning: before)
+        await earlier.value
+        await confirmation.value
+        XCTAssertEqual(store.viewer?.role, .admin)
+
+        let replacement = MockCompanyPeopleRolesAPI()
+        replacement.onRead = { _ in XCTFail("A queued read used the replacement client"); return before }
+        let queued = store.refreshAfterAccessChange()
+        store.setAPI(replacement)
+        await queued.value
+        XCTAssertEqual(store.viewer?.role, .admin)
+    }
+
+    @MainActor
     func testViewerCanEditDescriptionsByRoleAndState() async throws {
         let api = MockCompanyPeopleRolesAPI()
         let store = CompanyPeopleRolesStore()

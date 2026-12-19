@@ -1872,3 +1872,51 @@ private final class CompanyNotesSelfNoRedirect: NSObject, URLSessionTaskDelegate
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async
         -> URLRequest? { nil }
 }
+
+// MARK: - Team Space › People: member admin role and ownership transfer
+
+/// REQ-TEAMSPACE-ADMIN-ROLES-OWNERSHIP-01: the owner's admin toggle and atomic
+/// ownership transfer, fenced on the admin store's scope before and after the
+/// write. A saved change re-reads People & roles for the same company so the
+/// directory's role pills move with it.
+extension CompanyWorkspaceAdminActions {
+    @MainActor
+    func changeMemberRole(companyID: String, memberRef: String, role: CompanyAssignableRole,
+                          peopleRoles: CompanyPeopleRolesActions,
+                          peopleScope: CompanyPeopleRolesScope) async
+        -> CompanyWorkspaceAdminOutcome<CompanyRoleChangeResponse> {
+        let current = accessGate(companyID: companyID, people: peopleRoles, scope: peopleScope)
+        guard current(), isCurrent(companyID: companyID) else { return .failed }
+        let outcome = await store.changeMemberRole(companyID: peopleScope.companyID, memberRef: memberRef,
+                                                   role: role, isActive: current)
+        guard current() else { return .failed }
+        if case .saved = outcome { peopleRoles.store.refreshAfterAccessChange() }
+        return outcome
+    }
+
+    @MainActor
+    func transferOwnership(companyID: String, targetMemberRef: String,
+                           peopleRoles: CompanyPeopleRolesActions,
+                           peopleScope: CompanyPeopleRolesScope) async
+        -> CompanyWorkspaceAdminOutcome<CompanyOwnershipTransferResponse> {
+        let current = accessGate(companyID: companyID, people: peopleRoles, scope: peopleScope)
+        guard current(), isCurrent(companyID: companyID) else { return .failed }
+        let outcome = await store.transferOwnership(companyID: peopleScope.companyID, targetMemberRef: targetMemberRef,
+                                                    isActive: current)
+        guard current() else { return .failed }
+        if case .saved = outcome { peopleRoles.store.refreshAfterAccessChange() }
+        return outcome
+    }
+
+    /// Recheck the sheet's binding at dispatch (including after bearer lookup)
+    /// and on return. A successful transfer leaves the viewer an active admin.
+    @MainActor
+    func accessGate(companyID: String, people: CompanyPeopleRolesActions,
+                    scope: CompanyPeopleRolesScope) -> NativeDispatchGate {
+        { [store, generation, isActiveAdmin, directory = people.store, isLive = people.isCurrent] in
+            store.isCurrent(generation: generation) && store.accountID == directory.owner
+                && scope.companyID.rawValue == companyID && directory.activeCompanyID == scope.companyID
+                && isLive(scope) && isActiveAdmin(companyID)
+        }
+    }
+}
