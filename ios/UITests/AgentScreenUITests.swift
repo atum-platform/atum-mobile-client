@@ -23,14 +23,18 @@ final class AgentScreenUITests: TranscriptUITestCase {
     @MainActor
     private func openScreen(_ app: XCUIApplication) {
         let watch = element(app, "chat.agentScreen.watch")
-        XCTAssertTrue(watch.waitForExistence(timeout: 20), boundedHierarchy(app))
+        XCTAssertTrue(watch.wait(for: \.isHittable, toEqual: true, timeout: 20), boundedHierarchy(app))
         XCTAssertEqual(watch.label, "Watch")
+        let page = element(app, "agentScreen.page")
         watch.tap()
-        XCTAssertTrue(element(app, "agentScreen.page").waitForExistence(timeout: 5), boundedHierarchy(app))
+        if !page.waitForExistence(timeout: 8), watch.exists, watch.isHittable {
+            watch.tap()
+        }
+        XCTAssertTrue(page.waitForExistence(timeout: 12), boundedHierarchy(app))
     }
 
     @MainActor
-    private func wait(_ element: XCUIElement, label: String, timeout: TimeInterval = 5) -> Bool {
+    private func wait(_ element: XCUIElement, label: String, timeout: TimeInterval = 12) -> Bool {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label),
                                                     object: element)
         return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed

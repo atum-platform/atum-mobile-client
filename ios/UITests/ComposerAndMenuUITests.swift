@@ -1186,8 +1186,12 @@ final class TurnStopUITests: WS3UITestCase {
         // hit shape 4 pt beyond above and below.
         XCTAssertGreaterThanOrEqual(stop.frame.width, 44)
         keepEvidence("stop-1-working", of: app)
+        let stopFrame = stop.frame
+        let stopPoint = app.windows.firstMatch
+            .coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: stopFrame.midX, dy: stopFrame.midY))
         stop.tap()
-        stop.tap()  // a second tap while the request is out sends nothing
+        stopPoint.tap()  // a second tap while the request is out sends nothing
         // The scripted route answers in 0.4 s, shorter than one element query
         // on a loaded simulator, so the transient Stopping… is proved by
         // `testStopRequestedSaysStoppingThenSettles`, where it lasts 15 s.
