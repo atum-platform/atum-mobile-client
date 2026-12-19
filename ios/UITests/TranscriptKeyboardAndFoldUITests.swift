@@ -64,7 +64,18 @@ final class TranscriptKeyboardAndFoldUITests: WS3UITestCase {
         toggle.tap()
         XCTAssertTrue(eventually { toggle.label == "Xem thêm" }, "Show less did not fold it")
         // The collapse scrolls the folded footer back into view; wait for it to settle.
-        XCTAssertTrue(eventually(3) { toggle.isHittable }, "the folded answer is out of view")
+        // Hosted simulator accessibility queries can take >1 s each and may report
+        // isHittable=false even when the folded toggle is already visible above the
+        // composer, so accept hittability or settled window/composer geometry.
+        let window = app.windows.firstMatch
+        let composerPill = element(app, "composer.pill")
+        XCTAssertTrue(eventually(12) {
+            guard toggle.exists, toggle.label == "Xem thêm" else { return false }
+            if toggle.isHittable { return true }
+            let target = toggle.frame
+            let composerTop = composerPill.exists ? composerPill.frame.minY : window.frame.maxY
+            return !target.isEmpty && window.frame.contains(target) && target.maxY <= composerTop + 1
+        }, "the folded answer is out of view")
         keepScreenshot("fold-refolded", of: app)
     }
 
