@@ -107,17 +107,11 @@ extension LiveMatrixSession {
         return nil
     }
 
-    func sendVoiceNote(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, room: Room,
-                       verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool) async throws -> String {
-        try await VoiceNoteMatrixSend.send(
-            note, provider: provider, room: room, verifiedEncrypted: verifiedEncrypted,
-            isCurrent: isCurrent, readEncryption: { try await self.voiceNoteEncryption(room) },
-            upload: { bytes in
-                try self.runtime.requireCurrent()
-                return try await self.runtime.client.uploadMedia(
-                    mimeType: "application/octet-stream", data: bytes, progressWatcher: nil
-                )
-            }
+    /// The composer's encrypted attachment upload (`VoiceNoteDeliveryCoordinator`).
+    func uploadVoiceNoteMedia(_ ciphertext: Data) async throws -> String {
+        try runtime.requireCurrent()
+        return try await runtime.client.uploadMedia(
+            mimeType: "application/octet-stream", data: ciphertext, progressWatcher: nil
         )
     }
 

@@ -805,6 +805,13 @@ final class LiveAppModel {
     /// teardown, and account switch so cross-account state can never bleed.
     @ObservationIgnored private let chatMemoryBridge = ChatMemoryDomainBridge()
     @ObservationIgnored private(set) lazy var chatMemoryStore = ChatMemoryStore(client: chatMemoryBridge)
+    /// REQ-VOICE-RETRY-LOST-ACK-01: the composer voice-send journal, keyed by
+    /// account, room and draft. Every sign-out removes the account's entries.
+    @ObservationIgnored private(set) lazy var voiceNoteSendJournal: VoiceNoteSendJournal = {
+        let journal = VoiceNoteSendJournal()
+        journal.pruneExpired(now: Date())
+        return journal
+    }()
     @ObservationIgnored private var chatMemoryControllers = [ChatMemoryRoomKey: ChatMemoryRoomController]()
 
     private func syncChatMemoryScope(clientReplaced: Bool = false) {
@@ -1705,6 +1712,9 @@ final class LiveAppModel {
             lockedCaptureOwner = nil
             resetRetiredCaptureState()
             VoiceCaptureTranscriptionConsentCache.clear(for: current.runtime.ticket.session.userID)
+            // REQ-VOICE-RETRY-LOST-ACK-01: the conversation (and any draft) is
+            // closed, so the account's composer voice-send journal goes too.
+            try? voiceNoteSendJournal.removeAccount(current.runtime.ticket.session.userID)
             // The only way `BotIdentityCache` entries leave: this account signs out.
             botIdentityCacheStore.clear(Self.botIdentityScope(current.runtime))
             botIdentityCache = nil
@@ -5035,76 +5045,88 @@ final class LiveAppModel {
                         && self.voiceNoteDestination(for: store) == destination
                         && (try? matrix.runtime.requireCurrent()) != nil
                 }
-                guard isCurrent(), let note = draft.outgoing(filename: "Voice note.ogg") else {
+                guard isCurrent(), draft.outgoing(filename: "Voice note.ogg") != nil else {
                     throw VoiceNoteMatrixError.unavailable
                 }
                 let room = try matrix.room(id: store.roomID)
-                let provider: VoiceNoteProvider?
-                let verifiedEncrypted: Bool
-                let memoryGate: NativeDispatchGate?
-                switch destination {
-                case .people:
-                    memoryGate = nil
-                    let nonPeople = self.knownAgentAndBotUserIDs
-                    try await matrix.requireVoiceNotePeopleRoom(room, knownNonPeople: nonPeople)
-                    verifiedEncrypted = try await matrix.voiceNoteEncryption(room)
-                    guard self.knownAgentAndBotUserIDs == nonPeople else { throw VoiceNoteMatrixError.unavailable }
-                    provider = nil
-                case let .assistant(userID):
-                    let memory = self.chatMemoryStore
-                    let epoch = memory.accountEpoch
-                    let key = ChatMemoryRoomKey(accountID: store.ownUserID, roomID: store.roomID)
-                    guard self.context?.runtime.ticket.session.userID == key.accountID else {
-                        throw VoiceNoteMatrixError.unavailable
-                    }
-                    if protectedRecording?.url != draft.preview.url { protectedRecording = nil }
-                    if memory.requiresProtectedSendAuthorization(roomID: key.roomID) {
-                        if protectedRecording?.generation == nil {
-                            let generation = memory.isComposerHeld(roomID: key.roomID)
-                                || memory.pendingReplay(for: key.roomID) != nil
-                                ? nil : memory.roomSnapshot(for: key.roomID)?.generation
-                            protectedRecording = (draft.preview.url, generation)
-                        }
-                    }
-                    guard !memory.isComposerHeld(roomID: key.roomID),
-                          memory.pendingReplay(for: key.roomID) == nil else {
-                        throw VoiceNoteMatrixError.unavailable
-                    }
-                    let consent = try await Self.assistantVoiceNoteConsent(admitsDispatch: {
-                        await self.aiConsentAdmitsDispatch(roomID: store.roomID, context: store.aiConsentContext)
-                    }, isCurrent: {
-                        isCurrent() && self.aiProviderConsent == .allowed
-                    }, load: { current in
-                        try await matrix.voiceNoteConsent(room: room, assistantID: userID,
-                                                          confirmed: confirmed, isCurrent: current)
-                    })
-                    switch consent {
-                    case .unavailable: return .transcriptionUnavailable
-                    case let .required(value): return .transcriptionRequired(value)
-                    case let .allowed(value): provider = value
-                    }
-                    verifiedEncrypted = try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: userID)
-                    guard isCurrent(), memory.accountEpoch == epoch else { throw VoiceNoteMatrixError.unavailable }
-                    if let recording = protectedRecording {
-                        guard memory.activeAccountID == key.accountID, let intended = recording.generation,
-                              case .allow = await memory.authorizeProtectedSend(
-                                  roomID: key.roomID, intendedGeneration: intended) else {
+                var memoryGate: NativeDispatchGate?
+                // REQ-VOICE-RETRY-LOST-ACK-01: every attempt, including a retry
+                // that only reconciles a lost acknowledgement, passes this first.
+                let admit: @MainActor () async throws -> VoiceNoteDeliveryAdmission = { [weak self, weak store] in
+                    guard let self, let store else { throw VoiceNoteMatrixError.unavailable }
+                    let provider: VoiceNoteProvider?
+                    let verifiedEncrypted: Bool
+                    switch destination {
+                    case .people:
+                        memoryGate = nil
+                        let nonPeople = self.knownAgentAndBotUserIDs
+                        try await matrix.requireVoiceNotePeopleRoom(room, knownNonPeople: nonPeople)
+                        verifiedEncrypted = try await matrix.voiceNoteEncryption(room)
+                        guard self.knownAgentAndBotUserIDs == nonPeople else { throw VoiceNoteMatrixError.unavailable }
+                        provider = nil
+                    case let .assistant(userID):
+                        let memory = self.chatMemoryStore
+                        let epoch = memory.accountEpoch
+                        let key = ChatMemoryRoomKey(accountID: store.ownUserID, roomID: store.roomID)
+                        guard self.context?.runtime.ticket.session.userID == key.accountID else {
                             throw VoiceNoteMatrixError.unavailable
                         }
-                        memoryGate = memory.releaseStillCurrent(for: key)
-                    } else {
-                        memoryGate = store.allowsOrdinarySend
+                        if protectedRecording?.url != draft.preview.url { protectedRecording = nil }
+                        if memory.requiresProtectedSendAuthorization(roomID: key.roomID) {
+                            if protectedRecording?.generation == nil {
+                                let generation = memory.isComposerHeld(roomID: key.roomID)
+                                    || memory.pendingReplay(for: key.roomID) != nil
+                                    ? nil : memory.roomSnapshot(for: key.roomID)?.generation
+                                protectedRecording = (draft.preview.url, generation)
+                            }
+                        }
+                        guard !memory.isComposerHeld(roomID: key.roomID),
+                              memory.pendingReplay(for: key.roomID) == nil else {
+                            throw VoiceNoteMatrixError.unavailable
+                        }
+                        let consent = try await Self.assistantVoiceNoteConsent(admitsDispatch: {
+                            await self.aiConsentAdmitsDispatch(roomID: store.roomID, context: store.aiConsentContext)
+                        }, isCurrent: {
+                            isCurrent() && self.aiProviderConsent == .allowed
+                        }, load: { current in
+                            try await matrix.voiceNoteConsent(room: room, assistantID: userID,
+                                                              confirmed: confirmed, isCurrent: current)
+                        })
+                        switch consent {
+                        case .unavailable: return .transcriptionUnavailable
+                        case let .required(value): return .transcriptionRequired(value)
+                        case let .allowed(value): provider = value
+                        }
+                        verifiedEncrypted = try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: userID)
+                        guard isCurrent(), memory.accountEpoch == epoch else { throw VoiceNoteMatrixError.unavailable }
+                        if let recording = protectedRecording {
+                            guard memory.activeAccountID == key.accountID, let intended = recording.generation,
+                                  case .allow = await memory.authorizeProtectedSend(
+                                      roomID: key.roomID, intendedGeneration: intended) else {
+                                throw VoiceNoteMatrixError.unavailable
+                            }
+                            memoryGate = memory.releaseStillCurrent(for: key)
+                        } else {
+                            memoryGate = store.allowsOrdinarySend
+                        }
                     }
+                    guard isCurrent(), memoryGate?() != false else { throw VoiceNoteMatrixError.unavailable }
+                    return .admitted(provider: provider, verifiedEncrypted: verifiedEncrypted)
                 }
-                guard isCurrent(), memoryGate?() != false else { throw VoiceNoteMatrixError.unavailable }
-                try await store.sendVoiceNote(note, provider: provider, verifiedEncrypted: verifiedEncrypted,
-                                              room: room, matrix: matrix) {
+                let result = try await store.sendVoiceNote(draft, journal: self.voiceNoteSendJournal, room: room,
+                                                           matrix: matrix, admit: admit) {
                     isCurrent() && memoryGate?() != false
                 }
-                protectedRecording = nil
-                return .sent
+                if result == .sent { protectedRecording = nil }
+                return result
             }
         )
+        let journal = voiceNoteSendJournal
+        let accountID = store.ownUserID, roomID = store.roomID
+        engine.onDiscard = { draft in
+            VoiceNoteDeliveryCoordinator(journal: journal)
+                .discard(VoiceNoteSendKey(accountID: accountID, roomID: roomID, draftID: draft.id))
+        }
         store.voiceNoteEngine = engine
         return engine
     }
