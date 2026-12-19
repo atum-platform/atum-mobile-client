@@ -104,27 +104,33 @@ final class DriveRevampUITests: AtumUITestCase {
         // a closed menu, so each attempt runs the full path (open, Group,
         // choice) and a miss anywhere dismisses and starts again, up to three
         // times.
+        var sawGroup = false
         for attempt in 1...3 where !chosen {
             openSortMenu(app)
             let group = menuItem(app, words.group)
-            XCTAssertTrue(group.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable Group menu")
-            group.tap()
-            var open = submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 8)
-            if !open, group.exists, group.isHittable {
+            if group.wait(for: \.isHittable, toEqual: true, timeout: 15) {
+                sawGroup = true
                 group.tap()
-                open = submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 8)
+                var open = submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 8)
+                if !open, group.exists, group.isHittable {
+                    group.tap()
+                    open = submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 8)
+                }
+                opened = opened || open
+                if open, button.wait(for: \.isHittable, toEqual: true, timeout: 5) {
+                    button.tap()
+                    chosen = true
+                    continue
+                }
             }
-            opened = opened || open
-            if open, button.wait(for: \.isHittable, toEqual: true, timeout: 5) {
-                button.tap()
-                chosen = true
-            } else if attempt < 3 {
+            if attempt < 3 {
                 // Close whatever menu is left before reopening.
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
                 _ = app.buttons["drive.sortMenu"].firstMatch
                     .wait(for: \.isHittable, toEqual: true, timeout: 5)
             }
         }
+        XCTAssertTrue(sawGroup, "no tappable Group menu")
         XCTAssertTrue(opened, "Group menu did not open")
         XCTAssertTrue(chosen, "no tappable group choice \(label)")
     }
