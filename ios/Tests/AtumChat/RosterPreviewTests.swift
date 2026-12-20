@@ -637,4 +637,297 @@ final class RosterPreviewBackfillTests: XCTestCase {
         XCTAssertEqual(result.entry, emoteCandidate.entry)
         XCTAssertEqual(result.preview.content, .text(seedBody))
     }
+
+    // MARK: - Lean-Down Slice 2: Bounded Startup Fan-Out, Watch Cap & Fast Path
+
+    func testStartupFallbackCapsToTopFifteenVisibleRoomsInPriorityOrder() async {
+        XCTAssertEqual(RosterPreview.startupReadConcurrency, 4)
+        XCTAssertEqual(RosterPreview.startupTimelineFallbackLimit, 15)
+
+        // 60 rooms all lacking a valid native summary: only the top 15 visible rooms
+        // may open a cold-start fallback Timeline, ordered by openRoomID -> cached order
+        // -> favourite -> latestTimestamp desc -> roomID.
+        let allNeedingFallback = (1...60).map { i in
+            RosterPreview.StartupFallbackCandidate(
+                roomID: String(format: "!r%02d:example.test", i),
+                needsTimelineFallback: true,
+                isFavourite: i == 50,
+                latestTimestamp: UInt64(i * 10)
+            )
+        }
+        let prioritized = ["!r03:example.test", "app:shortcut", "!r01:example.test"]
+        let selected = RosterPreview.startupFallbackRoomIDs(
+            candidates: allNeedingFallback,
+            prioritizedRoomIDs: prioritized,
+            openRoomID: "!r42:example.test"
+        )
+        XCTAssertEqual(selected.count, 15)
+        XCTAssertEqual(Array(selected.prefix(4)), [
+            "!r42:example.test", // openRoomID first
+            "!r03:example.test", // prioritized cached order
+            "!r01:example.test",
+            "!r50:example.test", // favourite next
+        ])
+        XCTAssertEqual(selected[4], "!r60:example.test") // highest recency remaining
+
+        // When 12 of the top 15 visible rooms resolve natively and only 3 need fallback,
+        // rooms #16..#60 below the fold must NEVER open fallback timelines.
+        let topNeedingFallback: Set<Int> = [60, 55, 50]
+        let mixed = (1...60).map { i in
+            RosterPreview.StartupFallbackCandidate(
+                roomID: String(format: "!r%02d:example.test", i),
+                needsTimelineFallback: i <= 45 || topNeedingFallback.contains(i),
+                isFavourite: false,
+                latestTimestamp: UInt64(i * 10)
+            )
+        }
+        let filtered = RosterPreview.startupFallbackRoomIDs(candidates: mixed)
+        XCTAssertEqual(filtered, ["!r60:example.test", "!r55:example.test", "!r50:example.test"])
+
+        // BoundedConcurrency respects startupReadConcurrency == 4 and preserves order.
+        actor Tracker {
+            var active = 0
+            var peak = 0
+            func enter() { active += 1; if active > peak { peak = active } }
+            func exit() { active -= 1 }
+            func maxPeak() -> Int { peak }
+        }
+        let tracker = Tracker()
+        let inputs = Array(0..<30)
+        let outputs = await BoundedConcurrency.map(inputs, limit: RosterPreview.startupReadConcurrency) { value in
+            await tracker.enter()
+            try? await Task.sleep(for: .milliseconds(2))
+            await tracker.exit()
+            return value * 2
+        }
+        XCTAssertEqual(outputs, inputs.map { $0 * 2 })
+        let peak = await tracker.maxPeak()
+        XCTAssertLessThanOrEqual(peak, RosterPreview.startupReadConcurrency)
+        XCTAssertGreaterThanOrEqual(peak, 2)
+    }
+
+    func testPreviewWatchRoomIDsCapsToTopTwentyPlusOpenRoomAndPrioritizesPush() {
+        let ordered = (1...45).map { String(format: "!r%02d:example.test", $0) }
+        // No open room: exact top 20.
+        let top20 = RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: nil)
+        XCTAssertEqual(top20.count, RosterPreview.subscriptionLimit)
+        XCTAssertEqual(top20, Array(ordered.prefix(20)))
+
+        // Open room already inside top 20: deduplicated, count stays 20.
+        let openInside = RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: "!r05:example.test")
+        XCTAssertEqual(openInside.count, 20)
+        XCTAssertTrue(openInside.contains("!r05:example.test"))
+
+        // Open room outside top 20: top 20 + openRoomID (count 21).
+        let openOutside = RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: "!r35:example.test")
+        XCTAssertEqual(openOutside.count, 21)
+        XCTAssertEqual(Array(openOutside.prefix(20)), Array(ordered.prefix(20)))
+        XCTAssertEqual(openOutside.last, "!r35:example.test")
+
+        // Push-tapped room outside top 20 enters the active watch set immediately within the cap.
+        let pushed = RosterPreview.previewWatchRoomIDs(
+            ordered: ordered, openRoomID: nil, pushedRoomIDs: ["!r40:example.test"]
+        )
+        XCTAssertEqual(pushed.count, 20)
+        XCTAssertEqual(pushed.first, "!r40:example.test")
+        XCTAssertFalse(pushed.contains("!r20:example.test"))
+
+        // Non-Matrix IDs and duplicates are ignored; limit == 0 keeps only openRoomID.
+        XCTAssertEqual(
+            RosterPreview.previewWatchRoomIDs(
+                ordered: ["app:reader", "!a:example.test", "!a:example.test"],
+                openRoomID: "!open:example.test", limit: 0
+            ),
+            ["!open:example.test"]
+        )
+        XCTAssertEqual(RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: nil, limit: 0), [])
+    }
+
+    func testWatchEvictionPreservesQuietRoomPreviewAndResetsBackfillSlot() throws {
+        var policy = RosterPreview()
+        var backfill = RosterPreviewBackfill()
+        let quietRoom = "!quiet:example.test"
+        let verified = RowPreview.LatestEvent.Candidate(
+            preview: .init(text: "Saved answer", content: .text("Saved answer"),
+                           senderID: "@assistant:example.test", timestamp: 500),
+            originalJSON: nil, backingEventIDs: ["$saved"]
+        )
+        _ = policy.resolve(roomID: quietRoom, joined: true, window: .init(candidates: [verified]))
+
+        // After watch eviction, the room has no live Timeline window; quiet room must NOT go blank.
+        let offscreen = policy.resolve(roomID: quietRoom, joined: true, window: .init(), native: .awaitingEvent)
+        XCTAssertEqual(offscreen.state, .resolved)
+        XCTAssertEqual(offscreen.entry, verified.entry)
+        XCTAssertTrue(offscreen.isRetained)
+        XCTAssertFalse(offscreen.needsBackfill)
+
+        // Eviction resets backfill pending/page state cleanly so re-entering top-20 can backfill fresh.
+        let evictedRoom = "!evicted:example.test"
+        backfill.update(roomID: evictedRoom, needsBackfill: true, now: 0)
+        let attempt = try XCTUnwrap(backfill.start(now: 150))
+        XCTAssertTrue(backfill.beginPage(attempt))
+        backfill.reset(roomID: evictedRoom)
+        XCTAssertFalse(backfill.isCurrent(attempt))
+        XCTAssertFalse(backfill.beginPage(attempt))
+        backfill.finish(attempt)
+        backfill.update(roomID: evictedRoom, needsBackfill: true, now: 200)
+        XCTAssertNil(backfill.start(now: 349))
+        let reentered = try XCTUnwrap(backfill.start(now: 350))
+        XCTAssertTrue(backfill.beginPage(reentered))
+    }
+
+    func testOrdinaryCleanMsgLikeEventsResolveDirectlyWithoutFallbackTimeline() {
+        let sender = "@alice:example.test"
+        let room = "!clean:example.test"
+        let contents: [RowPreview.Content] = [
+            .text("Good morning!"),
+            .image,
+            .video,
+            .audio,
+            .file(name: "report.pdf"),
+            .sticker,
+            .undecryptable,
+        ]
+        for (index, content) in contents.enumerated() {
+            let preview = RowPreview.LatestEvent(
+                text: content == .text("Good morning!") ? "Good morning!" : nil,
+                content: content,
+                senderID: sender,
+                senderName: "Alice",
+                isOwn: false,
+                isNotice: false,
+                isTextMessage: content == .text("Good morning!"),
+                sendState: .sent,
+                timestamp: UInt64(1_000 + index)
+            )
+            XCTAssertFalse(
+                RosterPreview.requiresRawValidation(preview: preview, isEdited: false, isCustomMessageType: false),
+                "Clean \(content) should use native fast path"
+            )
+            var policy = RosterPreview()
+            let native = RosterPreview.NativeSummary(
+                candidate: .init(preview: preview, originalJSON: nil, backingEventIDs: []),
+                requiresRawValidation: false
+            )
+            // Empty window proves zero fallback Timeline open was needed.
+            let resolved = policy.resolve(roomID: room, joined: true, window: .init(), native: native)
+            XCTAssertEqual(resolved.state, .resolved)
+            XCTAssertEqual(resolved.preview, preview)
+            XCTAssertFalse(resolved.needsBackfill)
+
+            // When a live watched timeline later arrives at the same timestamp, it upgrades backingEventIDs.
+            let timelineCandidate = RowPreview.LatestEvent.Candidate(
+                preview: preview, originalJSON: nil, backingEventIDs: ["$evt-\(index)"]
+            )
+            let upgraded = policy.resolve(
+                roomID: room, joined: true,
+                window: .init(candidates: [timelineCandidate]),
+                native: native
+            )
+            XCTAssertEqual(upgraded.entry?.backingEventIDs, ["$evt-\(index)"])
+        }
+    }
+
+    func testSidecarsNoticesEditsRedactionsAndProtocolEventsStillRequireRawValidation() {
+        let sender = "@assistant:example.test"
+        let notice = RowPreview.LatestEvent(
+            text: "Voice transcript: hi", content: .text("Voice transcript: hi"),
+            senderID: sender, isNotice: true, isTextMessage: false, timestamp: 100
+        )
+        let emptyFallback = RowPreview.LatestEvent(
+            text: "", content: .text(""), senderID: sender, isNotice: true, isTextMessage: false, timestamp: 101
+        )
+        let deliveryNotice = RowPreview.LatestEvent(
+            text: "Uncertain\nContact support@atumplatform.com",
+            content: .text("Uncertain\nContact support@atumplatform.com"),
+            senderID: sender, isNotice: true, isTextMessage: false, timestamp: 102
+        )
+        let redacted = RowPreview.LatestEvent(content: .redacted, senderID: sender, timestamp: 103)
+        let invisibleReceipt = RowPreview.LatestEvent(
+            text: "\u{2063}", content: .text("\u{2063}"), senderID: sender, isTextMessage: true, timestamp: 104
+        )
+        let greetingSeed = RowPreview.LatestEvent(
+            text: "io.atum.first-run.greeting/1 en Minh",
+            content: .text("io.atum.first-run.greeting/1 en Minh"),
+            senderID: "@owner:example.test", isOwn: true, isTextMessage: true, timestamp: 105
+        )
+        let plainText = RowPreview.LatestEvent(
+            text: "Edited body", content: .text("Edited body"), senderID: sender, isTextMessage: true, timestamp: 106
+        )
+        let missingSender = RowPreview.LatestEvent(
+            text: "Hello", content: .text("Hello"), senderID: nil, isTextMessage: true, timestamp: 107
+        )
+        let missingTimestamp = RowPreview.LatestEvent(
+            text: "Hello", content: .text("Hello"), senderID: sender, isTextMessage: true, timestamp: nil
+        )
+
+        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: notice))
+        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: emptyFallback))
+        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: deliveryNotice))
+        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: redacted))
+        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: invisibleReceipt))
+        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: greetingSeed))
+        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: plainText, isEdited: true))
+        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: plainText, isCustomMessageType: true))
+        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: missingSender))
+        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: missingTimestamp))
+    }
+
+    func testTimelineVetoSuppressesHiddenTextEvenWhenNativeUsedFastPathAndRespectsRedactions() {
+        let room = "!proto:example.test"
+        let prior = RowPreview.LatestEvent.Candidate(
+            preview: .init(text: "Real answer", content: .text("Real answer"),
+                           senderID: "@assistant:example.test", timestamp: 10),
+            originalJSON: nil, backingEventIDs: ["$real"]
+        )
+        let hiddenLearningJSON = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Learned it","io.atum.work_answer":{"learning":{"saved":true}}}}"#
+        let hiddenLearningPreview = RowPreview.LatestEvent(
+            text: "Learned it", content: .text("Learned it"),
+            senderID: "@assistant:example.test", isTextMessage: true, timestamp: 20
+        )
+        let hiddenCandidate = RowPreview.LatestEvent.Candidate(
+            preview: hiddenLearningPreview, originalJSON: hiddenLearningJSON, backingEventIDs: ["$learn"]
+        )
+        let fastNative = RosterPreview.NativeSummary(
+            candidate: .init(preview: hiddenLearningPreview, originalJSON: nil, backingEventIDs: []),
+            requiresRawValidation: false
+        )
+
+        // Loaded timeline vetoes hidden text even if native used fast path, walking back to prior answer.
+        var policy = RosterPreview()
+        let walkedBack = policy.resolve(
+            roomID: room, joined: true,
+            window: .init(candidates: [prior, hiddenCandidate]),
+            native: fastNative
+        )
+        XCTAssertEqual(walkedBack.entry, prior.entry)
+
+        // If hidden text was temporarily retained before timeline loaded and is the sole event at room start,
+        // the loaded timeline evicts it cleanly to confirmedEmpty.
+        var solePolicy = RosterPreview()
+        _ = solePolicy.resolve(roomID: room, joined: true, window: .init(), native: fastNative)
+        let cleared = solePolicy.resolve(
+            roomID: room, joined: true,
+            window: .init(candidates: [hiddenCandidate], reachesStart: true),
+            native: fastNative
+        )
+        XCTAssertNil(cleared.entry)
+        XCTAssertEqual(cleared.state, .confirmedEmpty)
+
+        // Once a redaction is observed in the room, an un-ID'd fast-path native summary is never trusted blindly.
+        var redactedPolicy = RosterPreview()
+        redactedPolicy.recordRedactions(["$redacted"], in: room)
+        let cleanPreview = RowPreview.LatestEvent(
+            text: "Might be redacted", content: .text("Might be redacted"),
+            senderID: "@alice:example.test", isTextMessage: true, timestamp: 30
+        )
+        let unverified = redactedPolicy.resolve(
+            roomID: room, joined: true, window: .init(),
+            native: .init(candidate: .init(preview: cleanPreview, originalJSON: nil, backingEventIDs: []),
+                          requiresRawValidation: false)
+        )
+        XCTAssertNil(unverified.entry)
+        XCTAssertEqual(unverified.state, .unresolved)
+        XCTAssertTrue(unverified.needsBackfill)
+    }
 }
