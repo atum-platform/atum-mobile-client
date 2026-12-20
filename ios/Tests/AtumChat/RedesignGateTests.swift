@@ -8,12 +8,12 @@ final class RedesignGateTests: XCTestCase {
     private let facts: [RedesignFact] = [.yes, .no, .unknown, .stale]
     private let spaces: [RedesignSpace?] = [.personal, .company, nil]
 
-    /// T2: the labelled bar, the floating mark, the status accessory and the
-    /// space switch ship; Work never does in this build.
-    func testThisBuildShipsTheT2FeaturesAndNeverWork() {
-        XCTAssertEqual(RedesignGate.releaseFeatures, [.labelledBar, .floatingMark, .statusAccessory, .spaceSwitch])
-        XCTAssertFalse(RedesignGate.releaseFeatures.contains(.work))
-        XCTAssertEqual(RedesignFeature.work.contract, .server(supported: []))
+    /// T2 + RD-7: client-only redesign features ship alongside server-gated
+    /// Personal Work (`work_relay` contract v1).
+    func testThisBuildShipsTheT2FeaturesAndServerGatedWork() {
+        XCTAssertEqual(RedesignGate.releaseFeatures, [.labelledBar, .floatingMark, .statusAccessory, .spaceSwitch, .work])
+        XCTAssertTrue(RedesignGate.releaseFeatures.contains(.work))
+        XCTAssertEqual(RedesignFeature.work.contract, .server(supported: [1]))
         for feature in [RedesignFeature.labelledBar, .floatingMark, .statusAccessory, .spaceSwitch] {
             XCTAssertEqual(feature.contract, .clientOnly, "\(feature)")
         }
@@ -62,17 +62,26 @@ final class RedesignGateTests: XCTestCase {
                        .off(.account))
     }
 
-    /// Work is not in this build: off for every input, whatever the server
-    /// advertises, and never drawn, with or without Team space.
-    func testWorkIsNeverAvailableOrDrawnInThisBuild() {
+    /// Work is strictly fail-closed: available ONLY when compiled in,
+    /// server-negotiated contract == 1, signed in, entitled, in personal space,
+    /// and never alongside the legacy Team Space tab.
+    func testWorkTruthTableAndTeamSpaceExclusion() {
         for entitlement in facts {
             for account in facts {
                 for space in spaces {
                     for contract in [nil, 0, 1, 2, 99] as [Int?] {
                         let gate = RedesignGate(entitlement: entitlement, account: account,
                                                 negotiatedContract: contract)
-                        XCTAssertEqual(gate.availability(.work, space: space), .off(.notInThisBuild))
-                        XCTAssertFalse(gate.drawsWorkTab(teamSpaceTabShown: false, space: space))
+                        let expected: RedesignAvailability =
+                            contract != 1 ? .off(.contract)
+                            : account != .yes ? .off(.account)
+                            : space != .personal ? .off(.space)
+                            : entitlement != .yes ? .off(.entitlement)
+                            : .available
+                        XCTAssertEqual(gate.availability(.work, space: space), expected,
+                                       "\(entitlement) \(account) \(String(describing: space)) \(String(describing: contract))")
+                        XCTAssertEqual(gate.drawsWorkTab(teamSpaceTabShown: false, space: space),
+                                       expected == .available)
                         XCTAssertFalse(gate.drawsWorkTab(teamSpaceTabShown: true, space: space))
                     }
                 }
@@ -80,21 +89,25 @@ final class RedesignGateTests: XCTestCase {
         }
     }
 
-    /// A server that advertises a capability early never turns on a feature
-    /// whose contract this client does not implement, even when compiled in.
+    /// A server that advertises no contract or an unsupported version never
+    /// turns Work on; supported contract v1 enables it in personal space only.
     func testServerFeatureNeedsASupportedNegotiatedContract() {
         let compiled: Set<RedesignFeature> = [.labelledBar, .work]
-        for contract in [nil, 0, 1, 2] as [Int?] {
+        for contract in [nil, 0, 2, 99] as [Int?] {
             let gate = RedesignGate(entitlement: .yes, account: .yes, negotiatedContract: contract, compiledIn: compiled)
             XCTAssertEqual(gate.availability(.work, space: .personal), .off(.contract))
         }
+        let supported = RedesignGate(entitlement: .yes, account: .yes, negotiatedContract: 1, compiledIn: compiled)
+        XCTAssertEqual(supported.availability(.work, space: .personal), .available)
+        XCTAssertEqual(supported.availability(.work, space: .company), .off(.space))
     }
 
     /// A3: five destinations are never drawn. Even an available Work is not
     /// drawn while the Team space tab is shown.
     func testWorkNeverJoinsATeamSpaceBar() {
         XCTAssertEqual(RedesignFeature.work.spaces, [.personal])
-        let gate = RedesignGate.off
+        let gate = RedesignGate(signedIn: true, betaFeatures: true, negotiatedContract: 1)
+        XCTAssertTrue(gate.drawsWorkTab(teamSpaceTabShown: false, space: .personal))
         XCTAssertFalse(gate.drawsWorkTab(teamSpaceTabShown: true, space: .personal))
     }
 

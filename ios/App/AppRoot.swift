@@ -776,10 +776,16 @@ private struct RootShell {
 
     /// The redesign's availability check (plan A1). T1: the signed-in
     /// account's beta features are the rollout entitlement (false when
-    /// unknown), and the root bar is the personal one until RD-5.
+    /// unknown), and RD-7 `.work` additionally requires a live `/me`
+    /// `capabilities.account.work_relay` matching `MobileWorkContract.workPhoneID`
+    /// with `entitled == true` (fail-closed for public/App Review accounts).
     var redesignGate: RedesignGate {
         let signedIn: Bool = if case .signedIn = model.stage { true } else { false }
-        return RedesignGate(signedIn: signedIn, betaFeatures: model.betaFeatures)
+        let workRelay = model.mobileWorkStore.capabilities?.account.workRelay
+        let negotiatedWorkContract: Int? = (workRelay?.contract == MobileWorkContract.workPhoneID
+                                            && workRelay?.entitled == true) ? 1 : nil
+        return RedesignGate(signedIn: signedIn, betaFeatures: model.betaFeatures,
+                            negotiatedContract: negotiatedWorkContract)
     }
 
     /// A route into a company room without beta features (REL-B1): a
@@ -1809,6 +1815,9 @@ private struct SignedInShell: View {
                 let wasCompany = router.spaceScope.isCompany
                 router.setTeamSpaceHidden(teamSpaceGate.isHidden)
                 if wasCompany, !router.spaceScope.isCompany { shell.reopenDisplayedRetainedRoom() }
+                if model.betaFeatures, model.mobileWorkStore.capabilities == nil, model.accountConnection != .offline {
+                    Task { await model.mobileWorkStore.refreshCapabilities() }
+                }
             }
             // RD-5: avatar space switching for a signed-in beta account only
             // (`RedesignGate`, `.spaceSwitch`); everyone else keeps today's
@@ -1829,9 +1838,13 @@ private struct SignedInShell: View {
                 if !on { model.mobileWorkStore.closeThread() }
             }
             // RD-7 D-3: propagate connectivity loss immediately so memory-only
-            // Work content and outcomes wipe as soon as the phone goes offline.
+            // Work content and outcomes wipe as soon as the phone goes offline,
+            // and probe `/me` work_relay capabilities once back online.
             .onChange(of: model.accountConnection == .offline, initial: true) { _, offline in
                 model.mobileWorkStore.handleConnectivityChanged(isOffline: offline)
+                if !offline, model.betaFeatures, model.mobileWorkStore.capabilities == nil {
+                    Task { await model.mobileWorkStore.refreshCapabilities() }
+                }
             }
             // A Work route carries the old phone's host and thread identifiers.
             .onChange(of: model.mobileWorkStore.accountGeneration) { _, _ in

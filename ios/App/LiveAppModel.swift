@@ -10457,6 +10457,9 @@ final class LiveAppModel {
             )
             guard self.mobileWorkBoundScope != nextScope else {
                 self.mobileWorkStore.handleConnectivityChanged(isOffline: self.accountConnection == .offline)
+                if self.betaFeatures, self.mobileWorkStore.capabilities == nil, self.accountConnection != .offline {
+                    await self.mobileWorkStore.refreshCapabilities()
+                }
                 return
             }
             self.mobileWorkBoundScope = nextScope
@@ -10470,6 +10473,9 @@ final class LiveAppModel {
                 keys: vault.store(for: registration.namespace)
             )
             self.mobileWorkStore.handleConnectivityChanged(isOffline: self.accountConnection == .offline)
+            if self.betaFeatures, self.accountConnection != .offline {
+                await self.mobileWorkStore.refreshCapabilities()
+            }
         }
     }
 
