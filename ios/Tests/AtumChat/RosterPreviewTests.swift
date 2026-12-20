@@ -638,7 +638,7 @@ final class RosterPreviewBackfillTests: XCTestCase {
         XCTAssertEqual(result.preview.content, .text(seedBody))
     }
 
-    // MARK: - Lean-Down Slice 2: Bounded Startup Fan-Out, Watch Cap & Fast Path
+    // MARK: - Lean-Down Slice 2: Bounded Startup Fan-Out, Watch Cap & Validation
 
     func testStartupFallbackCapsToTopFifteenVisibleRoomsInPriorityOrder() async {
         XCTAssertEqual(RosterPreview.startupReadConcurrency, 4)
@@ -706,7 +706,7 @@ final class RosterPreviewBackfillTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(peak, 2)
     }
 
-    func testPreviewWatchRoomIDsCapsToTopTwentyPlusOpenRoomAndPrioritizesPush() {
+    func testPreviewWatchRoomIDsCapsToTwentyIncludingOpenRoomAndPrioritizesPush() {
         let ordered = (1...45).map { String(format: "!r%02d:example.test", $0) }
         // No open room: exact top 20.
         let top20 = RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: nil)
@@ -718,11 +718,11 @@ final class RosterPreviewBackfillTests: XCTestCase {
         XCTAssertEqual(openInside.count, 20)
         XCTAssertTrue(openInside.contains("!r05:example.test"))
 
-        // Open room outside top 20: top 20 + openRoomID (count 21).
+        // Open room outside top 20: reserve one of the 20 slots.
         let openOutside = RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: "!r35:example.test")
-        XCTAssertEqual(openOutside.count, 21)
-        XCTAssertEqual(Array(openOutside.prefix(20)), Array(ordered.prefix(20)))
-        XCTAssertEqual(openOutside.last, "!r35:example.test")
+        XCTAssertEqual(openOutside.count, 20)
+        XCTAssertEqual(Array(openOutside.dropFirst()), Array(ordered.prefix(19)))
+        XCTAssertEqual(openOutside.first, "!r35:example.test")
 
         // Push-tapped room outside top 20 enters the active watch set immediately within the cap.
         let pushed = RosterPreview.previewWatchRoomIDs(
@@ -732,13 +732,13 @@ final class RosterPreviewBackfillTests: XCTestCase {
         XCTAssertEqual(pushed.first, "!r40:example.test")
         XCTAssertFalse(pushed.contains("!r20:example.test"))
 
-        // Non-Matrix IDs and duplicates are ignored; limit == 0 keeps only openRoomID.
+        // Non-Matrix IDs and duplicates are ignored; zero capacity admits no watch.
         XCTAssertEqual(
             RosterPreview.previewWatchRoomIDs(
                 ordered: ["app:reader", "!a:example.test", "!a:example.test"],
                 openRoomID: "!open:example.test", limit: 0
             ),
-            ["!open:example.test"]
+            []
         )
         XCTAssertEqual(RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: nil, limit: 0), [])
     }
@@ -776,158 +776,86 @@ final class RosterPreviewBackfillTests: XCTestCase {
         XCTAssertTrue(backfill.beginPage(reentered))
     }
 
-    func testOrdinaryCleanMsgLikeEventsResolveDirectlyWithoutFallbackTimeline() {
-        let sender = "@alice:example.test"
-        let room = "!clean:example.test"
-        let contents: [RowPreview.Content] = [
-            .text("Good morning!"),
-            .image,
-            .video,
-            .audio,
-            .file(name: "report.pdf"),
-            .sticker,
-            .undecryptable,
+    func testNativeBodyCannotPublishBeforeRawValidationOrResurrectAfterEviction() throws {
+        let room = "!room:test"
+        let clean = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Update"}}"#
+        let hidden = [
+            #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Update","io.atum.work_request":{"intent":"learning"}}}"#,
+            #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Update","io.atum.work_answer":{"learning":true}}}"#,
+            #"{"type":"m.room.message","content":{"msgtype":"io.atum.work_learning","body":"Update"}}"#,
+            #"{"type":"m.room.message","content":{"msgtype":"m.image","io.atum.voice_transcript":null}}"#
         ]
-        for (index, content) in contents.enumerated() {
-            let preview = RowPreview.LatestEvent(
-                text: content == .text("Good morning!") ? "Good morning!" : nil,
-                content: content,
-                senderID: sender,
-                senderName: "Alice",
-                isOwn: false,
-                isNotice: false,
-                isTextMessage: content == .text("Good morning!"),
-                sendState: .sent,
-                timestamp: UInt64(1_000 + index)
-            )
-            XCTAssertFalse(
-                RosterPreview.requiresRawValidation(preview: preview, isEdited: false, isCustomMessageType: false),
-                "Clean \(content) should use native fast path"
-            )
+        for content in [RowPreview.Content.text("Update"), .image, .sticker, .file(name: "Update")] {
+            let preview = RowPreview.LatestEvent(content: content, senderID: "@a:test", timestamp: 20)
+            let native = RosterPreview.NativeSummary(unverified: preview, local: false)
             var policy = RosterPreview()
-            let native = RosterPreview.NativeSummary(
-                candidate: .init(preview: preview, originalJSON: nil, backingEventIDs: []),
-                requiresRawValidation: false
-            )
-            // Empty window proves zero fallback Timeline open was needed.
-            let resolved = policy.resolve(roomID: room, joined: true, window: .init(), native: native)
-            XCTAssertEqual(resolved.state, .resolved)
-            XCTAssertEqual(resolved.preview, preview)
-            XCTAssertFalse(resolved.needsBackfill)
-
-            // When a live watched timeline later arrives at the same timestamp, it upgrades backingEventIDs.
-            let timelineCandidate = RowPreview.LatestEvent.Candidate(
-                preview: preview, originalJSON: nil, backingEventIDs: ["$evt-\(index)"]
-            )
-            let upgraded = policy.resolve(
-                roomID: room, joined: true,
-                window: .init(candidates: [timelineCandidate]),
-                native: native
-            )
-            XCTAssertEqual(upgraded.entry?.backingEventIDs, ["$evt-\(index)"])
+            XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init(), native: native).entry)
+            XCTAssertNil(RosterPreview.timelineCandidate(preview: preview, original: nil, latest: nil,
+                                                          backingEventIDs: ["$event"], local: false))
+            for marker in hidden {
+                for (original, latest) in [(marker, clean), (clean, marker)] {
+                    let item = try XCTUnwrap(RosterPreview.timelineCandidate(
+                        preview: preview, original: original, latest: latest,
+                        backingEventIDs: ["$event", "$edit"], local: false))
+                    let result = policy.resolve(roomID: room, joined: true, window: .init(candidates: [item]),
+                                                native: native)
+                    XCTAssertNil(result.entry)
+                    XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init(), native: native).entry)
+                }
+            }
+            let item = try XCTUnwrap(RosterPreview.timelineCandidate(
+                preview: preview, original: clean, latest: clean, backingEventIDs: ["$event", "$edit"], local: false))
+            let visible = policy.resolve(roomID: room, joined: true, window: .init(candidates: [item]), native: native)
+            XCTAssertEqual(visible.entry, item.entry)
+            XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: .init(), native: native).entry, item.entry)
+            policy.recordRedactions(["$edit"], in: room)
+            XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init(), native: native).entry)
         }
     }
 
-    func testSidecarsNoticesEditsRedactionsAndProtocolEventsStillRequireRawValidation() {
-        let sender = "@assistant:example.test"
-        let notice = RowPreview.LatestEvent(
-            text: "Voice transcript: hi", content: .text("Voice transcript: hi"),
-            senderID: sender, isNotice: true, isTextMessage: false, timestamp: 100
-        )
-        let emptyFallback = RowPreview.LatestEvent(
-            text: "", content: .text(""), senderID: sender, isNotice: true, isTextMessage: false, timestamp: 101
-        )
-        let deliveryNotice = RowPreview.LatestEvent(
-            text: "Uncertain\nContact support@atumplatform.com",
-            content: .text("Uncertain\nContact support@atumplatform.com"),
-            senderID: sender, isNotice: true, isTextMessage: false, timestamp: 102
-        )
-        let redacted = RowPreview.LatestEvent(content: .redacted, senderID: sender, timestamp: 103)
-        let invisibleReceipt = RowPreview.LatestEvent(
-            text: "\u{2063}", content: .text("\u{2063}"), senderID: sender, isTextMessage: true, timestamp: 104
-        )
-        let greetingSeed = RowPreview.LatestEvent(
-            text: "io.atum.first-run.greeting/1 en Minh",
-            content: .text("io.atum.first-run.greeting/1 en Minh"),
-            senderID: "@owner:example.test", isOwn: true, isTextMessage: true, timestamp: 105
-        )
-        let plainText = RowPreview.LatestEvent(
-            text: "Edited body", content: .text("Edited body"), senderID: sender, isTextMessage: true, timestamp: 106
-        )
-        let missingSender = RowPreview.LatestEvent(
-            text: "Hello", content: .text("Hello"), senderID: nil, isTextMessage: true, timestamp: 107
-        )
-        let missingTimestamp = RowPreview.LatestEvent(
-            text: "Hello", content: .text("Hello"), senderID: sender, isTextMessage: true, timestamp: nil
-        )
-
-        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: notice))
-        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: emptyFallback))
-        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: deliveryNotice))
-        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: redacted))
-        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: invisibleReceipt))
-        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: greetingSeed))
-        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: plainText, isEdited: true))
-        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: plainText, isCustomMessageType: true))
-        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: missingSender))
-        XCTAssertTrue(RosterPreview.requiresRawValidation(preview: missingTimestamp))
+    func testInvisibleReceiptAndUnverifiedLocalEchoCannotReplaceVisibleRow() {
+        let preview = RowPreview.LatestEvent(content: .text("\u{2063}"), isOwn: true, timestamp: 20)
+        XCTAssertNil(RosterPreview.timelineCandidate(preview: preview, original: nil, latest: nil,
+                                                     backingEventIDs: [], local: true))
+        var policy = RosterPreview()
+        let visible = RosterPreview.Entry(.init(content: .text("Visible"), senderID: "@a:test", timestamp: 10),
+                                          backingEventIDs: ["$visible"])
+        policy.restoreStartupEntry(visible, for: "!room:test")
+        let native = RosterPreview.NativeSummary(unverified: preview, local: true)
+        XCTAssertEqual(policy.resolve(roomID: "!room:test", joined: true, window: .init(), native: native).entry, visible)
+        policy.updateIgnored(["@a:test"])
+        XCTAssertNil(policy.resolve(roomID: "!room:test", joined: true, window: .init(), native: native).entry)
     }
 
-    func testTimelineVetoSuppressesHiddenTextEvenWhenNativeUsedFastPathAndRespectsRedactions() {
-        let room = "!proto:example.test"
-        let prior = RowPreview.LatestEvent.Candidate(
-            preview: .init(text: "Real answer", content: .text("Real answer"),
-                           senderID: "@assistant:example.test", timestamp: 10),
-            originalJSON: nil, backingEventIDs: ["$real"]
-        )
-        let hiddenLearningJSON = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Learned it","io.atum.work_answer":{"learning":{"saved":true}}}}"#
-        let hiddenLearningPreview = RowPreview.LatestEvent(
-            text: "Learned it", content: .text("Learned it"),
-            senderID: "@assistant:example.test", isTextMessage: true, timestamp: 20
-        )
-        let hiddenCandidate = RowPreview.LatestEvent.Candidate(
-            preview: hiddenLearningPreview, originalJSON: hiddenLearningJSON, backingEventIDs: ["$learn"]
-        )
-        let fastNative = RosterPreview.NativeSummary(
-            candidate: .init(preview: hiddenLearningPreview, originalJSON: nil, backingEventIDs: []),
-            requiresRawValidation: false
-        )
+    func testRapidPushesDisplaceOrdinaryWatchesUntilHydrated() {
+        let rooms = (0..<60).map { "!\($0):test" }
+        let pushed = Array(rooms.suffix(3))
+        let watches = RosterPreview.previewWatchRoomIDs(ordered: rooms, openRoomID: rooms[42], pushedRoomIDs: pushed)
+        XCTAssertEqual(watches.count, 20)
+        XCTAssertEqual(Array(watches.prefix(4)), [rooms[42]] + pushed)
+        XCTAssertEqual(RosterPreview.previewWatchRoomIDs(ordered: rooms, openRoomID: nil), Array(rooms.prefix(20)))
+    }
 
-        // Loaded timeline vetoes hidden text even if native used fast path, walking back to prior answer.
+    func testHiddenEditInvalidatesRetainedAndOlderOpenWindowEvenAfterEviction() throws {
+        let preview = RowPreview.LatestEvent(content: .text("Update"), senderID: "@a:test", timestamp: 20)
+        let original = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Update"}}"#
+        let edit = #"{"type":"m.room.message","content":{"msgtype":"m.text","io.atum.voice_transcript":null}}"#
+        let visible = try XCTUnwrap(RosterPreview.timelineCandidate(
+            preview: preview, original: original, latest: nil, backingEventIDs: ["$original"], local: false))
+        let hidden = try XCTUnwrap(RosterPreview.timelineCandidate(
+            preview: preview, original: original, latest: edit, backingEventIDs: ["$original", "$edit"], local: false))
         var policy = RosterPreview()
-        let walkedBack = policy.resolve(
-            roomID: room, joined: true,
-            window: .init(candidates: [prior, hiddenCandidate]),
-            native: fastNative
-        )
-        XCTAssertEqual(walkedBack.entry, prior.entry)
-
-        // If hidden text was temporarily retained before timeline loaded and is the sole event at room start,
-        // the loaded timeline evicts it cleanly to confirmedEmpty.
-        var solePolicy = RosterPreview()
-        _ = solePolicy.resolve(roomID: room, joined: true, window: .init(), native: fastNative)
-        let cleared = solePolicy.resolve(
-            roomID: room, joined: true,
-            window: .init(candidates: [hiddenCandidate], reachesStart: true),
-            native: fastNative
-        )
-        XCTAssertNil(cleared.entry)
-        XCTAssertEqual(cleared.state, .confirmedEmpty)
-
-        // Once a redaction is observed in the room, an un-ID'd fast-path native summary is never trusted blindly.
-        var redactedPolicy = RosterPreview()
-        redactedPolicy.recordRedactions(["$redacted"], in: room)
-        let cleanPreview = RowPreview.LatestEvent(
-            text: "Might be redacted", content: .text("Might be redacted"),
-            senderID: "@alice:example.test", isTextMessage: true, timestamp: 30
-        )
-        let unverified = redactedPolicy.resolve(
-            roomID: room, joined: true, window: .init(),
-            native: .init(candidate: .init(preview: cleanPreview, originalJSON: nil, backingEventIDs: []),
-                          requiresRawValidation: false)
-        )
-        XCTAssertNil(unverified.entry)
-        XCTAssertEqual(unverified.state, .unresolved)
-        XCTAssertTrue(unverified.needsBackfill)
+        policy.restoreStartupEntry(visible.entry, for: "!r:test")
+        let resolution = policy.resolve(roomID: "!r:test", joined: true, window: .init(candidates: [hidden]),
+                                        openWindow: .init(candidates: [visible]))
+        XCTAssertNil(resolution.entry)
+        XCTAssertEqual(resolution.state, .invalidated)
+        XCTAssertNil(policy.retainedEntry(for: "!r:test"))
+        policy.updateIgnored(["@a:test"])
+        policy.clearDisplayEvidence()
+        XCTAssertNil(policy.resolve(roomID: "!r:test", joined: true, window: .init(candidates: [visible])).entry)
+        policy.deactivate()
+        XCTAssertEqual(policy.resolve(roomID: "!r:test", joined: true, window: .init(candidates: [visible])).entry,
+                       visible.entry)
     }
 }
