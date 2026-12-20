@@ -118,10 +118,10 @@ final class MobileWorkContractFixtureTests: XCTestCase {
         XCTAssertEqual(rejected, 4)
     }
 
-    func testCapabilityGateFailsClosedAcrossAllFourCombinationsAndKeepsRedesignWorkOff() throws {
-        // RedesignGate.releaseFeatures MUST stay OFF for `.work` in 7a.
-        XCTAssertFalse(RedesignGate.releaseFeatures.contains(.work))
-        XCTAssertEqual(RedesignFeature.work.contract, .server(supported: []))
+    func testCapabilityGateFailsClosedAcrossAllFourCombinationsAndNegotiatesContractV1() throws {
+        // RD-7: `.work` is compiled in and gated strictly by server contract v1 + entitlement.
+        XCTAssertTrue(RedesignGate.releaseFeatures.contains(.work))
+        XCTAssertEqual(RedesignFeature.work.contract, .server(supported: [1]))
 
         let pack = "mobile-native-api-v1.6"
         let headerAbsent = try MobileWorkNativeMeResponse.decode(
@@ -137,44 +137,49 @@ final class MobileWorkContractFixtureTests: XCTestCase {
             try packData(pack, "fixtures/me/native.header-present-enabled-entitled.accept.json")
         )
 
-        // With default releaseFeatures (`.work` not compiled live), ALL 4 stay OFF.
+        // When `.work` is explicitly excluded from `compiledIn`, ALL 4 stay `.notInThisBuild`.
         for me in [headerAbsent, flagOff, notEntitled, entitled] {
             XCTAssertEqual(
-                MobileWorkCapabilityGate.evaluate(me: me, accountSignedIn: true, space: .personal),
+                MobileWorkCapabilityGate.evaluate(me: me, accountSignedIn: true, space: .personal, compiledIn: []),
                 .off(.notInThisBuild)
             )
-            let gate = MobileWorkCapabilityGate.redesignGate(me: me, accountSignedIn: true)
-            XCTAssertFalse(gate.isAvailable(.work, space: .personal))
+            let offGate = MobileWorkCapabilityGate.redesignGate(me: me, accountSignedIn: true, compiledIn: [])
+            XCTAssertFalse(offGate.isAvailable(.work, space: .personal))
         }
 
-        // Even when `.work` is passed in `compiledIn` for test evaluation:
-        let testCompiled: Set<RedesignFeature> = [.work]
+        // With default releaseFeatures (`.work` compiled in + contract v1):
         // 1. Header absent -> off
         XCTAssertEqual(
-            MobileWorkCapabilityGate.evaluate(me: headerAbsent, accountSignedIn: true, space: .personal, compiledIn: testCompiled),
+            MobileWorkCapabilityGate.evaluate(me: headerAbsent, accountSignedIn: true, space: .personal),
             .off(.capabilityAbsent)
         )
+        XCTAssertFalse(MobileWorkCapabilityGate.redesignGate(me: headerAbsent, accountSignedIn: true).isAvailable(.work, space: .personal))
         // 2. Flag off (account: {}) -> off
         XCTAssertEqual(
-            MobileWorkCapabilityGate.evaluate(me: flagOff, accountSignedIn: true, space: .personal, compiledIn: testCompiled),
+            MobileWorkCapabilityGate.evaluate(me: flagOff, accountSignedIn: true, space: .personal),
             .off(.capabilityAbsent)
         )
-        // 3. Enabled but entitled: false -> off
+        XCTAssertFalse(MobileWorkCapabilityGate.redesignGate(me: flagOff, accountSignedIn: true).isAvailable(.work, space: .personal))
+        // 3. Enabled but entitled: false (public/App Review) -> off
         XCTAssertEqual(
-            MobileWorkCapabilityGate.evaluate(me: notEntitled, accountSignedIn: true, space: .personal, compiledIn: testCompiled),
+            MobileWorkCapabilityGate.evaluate(me: notEntitled, accountSignedIn: true, space: .personal),
             .off(.notEntitled)
         )
+        XCTAssertFalse(MobileWorkCapabilityGate.redesignGate(me: notEntitled, accountSignedIn: true).isAvailable(.work, space: .personal))
         // 4. Enabled & entitled: true, personal space, signed in -> enabled; company space or signed out -> off
         XCTAssertEqual(
-            MobileWorkCapabilityGate.evaluate(me: entitled, accountSignedIn: true, space: .personal, compiledIn: testCompiled),
+            MobileWorkCapabilityGate.evaluate(me: entitled, accountSignedIn: true, space: .personal),
             .enabled(revision: "cap-rev-1")
         )
+        let liveGate = MobileWorkCapabilityGate.redesignGate(me: entitled, accountSignedIn: true)
+        XCTAssertTrue(liveGate.isAvailable(.work, space: .personal))
+        XCTAssertFalse(liveGate.isAvailable(.work, space: .company))
         XCTAssertEqual(
-            MobileWorkCapabilityGate.evaluate(me: entitled, accountSignedIn: true, space: .company, compiledIn: testCompiled),
+            MobileWorkCapabilityGate.evaluate(me: entitled, accountSignedIn: true, space: .company),
             .off(.spaceDisallowed)
         )
         XCTAssertEqual(
-            MobileWorkCapabilityGate.evaluate(me: entitled, accountSignedIn: false, space: .personal, compiledIn: testCompiled),
+            MobileWorkCapabilityGate.evaluate(me: entitled, accountSignedIn: false, space: .personal),
             .off(.accountUnavailable)
         )
     }

@@ -100,6 +100,33 @@ final class Router: RouterOpening {
         case store
         case teamSpace
         case work
+        /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: a company space's own pages in the
+        /// bar (RD-5 only, `spaceScope.isCompany`). Its Chat page stays `.home`
+        /// on `teamSpacePath`, so every company room route lands on Chats.
+        case companyBoard
+        case companyWork
+        case companyMarketplace
+
+        /// The Team Space page a company-only tab draws; nil for Chats and
+        /// every personal or legacy tab.
+        var companyPage: CompanySpaceTab? {
+            switch self {
+            case .companyBoard: .board
+            case .companyWork: .work
+            case .companyMarketplace: .marketplace
+            case .home, .drive, .store, .teamSpace, .work: nil
+            }
+        }
+
+        /// The tab that draws `page` in a company space; Chat is Chats (`.home`).
+        static func company(_ page: CompanySpaceTab) -> Tab {
+            switch page {
+            case .chat: .home
+            case .board: .companyBoard
+            case .work: .companyWork
+            case .marketplace: .companyMarketplace
+            }
+        }
     }
     /// Store destinations live on `storePath`, so a shelf route that resets
     /// the path also leaves them (#101).
@@ -172,6 +199,10 @@ final class Router: RouterOpening {
         didSet {
             if spaceScope != oldValue {
                 isVoiceMarkChooserPresented = false
+                // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: a company page's stack
+                // belongs to the company it was opened in.
+                resetCompanyPagePaths()
+                enforceCompanyPageScope()
                 onTeamSpaceChange?()
             }
         }
@@ -181,7 +212,12 @@ final class Router: RouterOpening {
     /// bottom tab. Defaults to `false` so existing behavior is unchanged until
     /// RD-5 UI is mounted.
     private(set) var spaceSwitchEnabled = false {
-        didSet { if spaceSwitchEnabled != oldValue { onTeamSpaceChange?() } }
+        didSet {
+            if spaceSwitchEnabled != oldValue {
+                enforceCompanyPageScope()
+                onTeamSpaceChange?()
+            }
+        }
     }
     /// RD-7: whether the personal Work destination is gated on for the active
     /// account. Defaults to `false`; strictly personal-only and mutually
@@ -192,6 +228,84 @@ final class Router: RouterOpening {
     var storePath = NavigationPath()
     var teamSpacePath = NavigationPath()
     var workPath = NavigationPath()
+    /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: each company page tab keeps its own
+    /// stack, so switching Chats · Board · Work · Marketplace keeps each one's
+    /// place. Company rooms never push here (they open on Chats).
+    var companyBoardPath = NavigationPath()
+    var companyWorkPath = NavigationPath()
+    var companyMarketplacePath = NavigationPath()
+
+    /// Company page tabs exist only while a company space is shown.
+    var allowsCompanyPageSelection: Bool { spaceSwitchEnabled && spaceScope.isCompany }
+
+    /// A company page tab outside a company space falls back to Chats, so the
+    /// bar never holds a selection it does not draw.
+    private func enforceCompanyPageScope() {
+        guard selectedTab.companyPage != nil, !allowsCompanyPageSelection else { return }
+        selectedTab = .home
+    }
+
+    private func resetCompanyPagePaths() {
+        if !companyBoardPath.isEmpty { companyBoardPath = NavigationPath() }
+        if !companyWorkPath.isEmpty { companyWorkPath = NavigationPath() }
+        if !companyMarketplacePath.isEmpty { companyMarketplacePath = NavigationPath() }
+    }
+
+    private func resetCompanyPagePath(for tab: Tab) {
+        switch tab {
+        case .companyBoard: if !companyBoardPath.isEmpty { companyBoardPath = NavigationPath() }
+        case .companyWork: if !companyWorkPath.isEmpty { companyWorkPath = NavigationPath() }
+        case .companyMarketplace:
+            if !companyMarketplacePath.isEmpty { companyMarketplacePath = NavigationPath() }
+        case .home, .drive, .store, .teamSpace, .work: break
+        }
+    }
+
+    /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the shell reports the open company's
+    /// pages (`CompanySpaceTabs.ids`). A selected page the company does not
+    /// have (another company without Marketplace or Work, or Work turned off)
+    /// falls back to Chats, never a blank tab.
+    func reconcileCompanyPages(_ pages: [CompanySpaceTab]) {
+        guard let page = selectedTab.companyPage, !pages.contains(page) else { return }
+        resetCompanyPagePath(for: selectedTab)
+        claimNavigation()
+        selectedTab = .home
+    }
+
+    /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: a company page from outside its tab
+    /// (a `#atum-board/...` link opens Board). The company becomes the scope
+    /// only when it is a confirmed membership; otherwise nothing moves. The
+    /// same company keeps its Chats stack (the channel the link was tapped
+    /// in stays under Chats); another company's retained stack is cleared.
+    @discardableResult
+    func showCompanyPage(_ page: CompanySpaceTab, companyID: String,
+                         confirmedCompanyIDs: Set<String>? = nil) -> Bool {
+        guard spaceSwitchEnabled else { return false }
+        guard case let .scopedChats(targetScope) = spaceRouting.companyDestination(
+            companyID: companyID,
+            currentScope: spaceScope,
+            confirmedCompanyIDs: confirmedCompanyIDs
+        ) else { return false }
+        claimNavigation()
+        dismissPresentation()
+        hasActivePresentation = false
+        if SpaceScopedRouting.shouldClearRetainedCompanyNavigation(
+            whenSelecting: targetScope,
+            hasRetainedCompanyNavigation: teamSpaceRoomID != nil || !teamSpacePath.isEmpty || retainedCompanyID != nil,
+            retainedCompanyID: retainedCompanyID
+        ) {
+            teamSpacePath = NavigationPath()
+            teamSpaceRoomID = nil
+            retainedCompanyID = nil
+            pendingTeamSpaceSettings = nil
+            teamSpaceSettingsRequest = nil
+        }
+        spaceScope = targetScope
+        let tab = Tab.company(page)
+        resetCompanyPagePath(for: tab)
+        selectedTab = tab
+        return true
+    }
 
     /// Whether the personal Work tab may be selected right now.
     var allowsWorkTabSelection: Bool {
@@ -656,6 +770,8 @@ final class Router: RouterOpening {
     func beginRoomSwitch(to tab: Tab) {
         guard tab != .teamSpace || spaceRouting.allowsTeamSpaceTabSelection else { return }
         guard tab != .work || allowsWorkTabSelection else { return }
+        // Rooms never open on a company page tab; they open on Chats.
+        guard tab.companyPage == nil else { return }
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
@@ -724,7 +840,7 @@ final class Router: RouterOpening {
             return homeRoomID.map { .chat(roomID: $0) } ?? .homeRoot
         case .teamSpace:
             return teamSpaceRoomID.map { .chat(roomID: $0) } ?? .other
-        case .drive, .store, .work:
+        case .drive, .store, .work, .companyBoard, .companyWork, .companyMarketplace:
             return .other
         }
     }
@@ -739,7 +855,7 @@ final class Router: RouterOpening {
             if spaceSwitchEnabled, spaceScope.isCompany { return activeScopedCompanyRoomID }
             return homeRoomID
         case .teamSpace: return teamSpaceRoomID
-        case .drive, .store, .work: return nil
+        case .drive, .store, .work, .companyBoard, .companyWork, .companyMarketplace: return nil
         }
     }
 
@@ -883,6 +999,7 @@ final class Router: RouterOpening {
         storePath = NavigationPath()
         teamSpacePath = NavigationPath()
         workPath = NavigationPath()
+        resetCompanyPagePaths()
         homeRoomID = nil
         teamSpaceRoomID = nil
         retainedCompanyID = nil
@@ -991,6 +1108,7 @@ final class Router: RouterOpening {
     func select(tab: Tab) {
         guard tab != .teamSpace || spaceRouting.allowsTeamSpaceTabSelection else { return }
         guard tab != .work || allowsWorkTabSelection else { return }
+        guard tab.companyPage == nil || allowsCompanyPageSelection else { return }
         claimNavigation()
         guard selectedTab == tab else {
             selectedTab = tab
@@ -1027,6 +1145,9 @@ final class Router: RouterOpening {
         case .work:
             guard !workPath.isEmpty else { return }
             workPath = NavigationPath()
+        case .companyBoard, .companyWork, .companyMarketplace:
+            // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: a re-tap pops that page's stack only.
+            resetCompanyPagePath(for: tab)
         }
     }
 
@@ -1041,7 +1162,7 @@ final class Router: RouterOpening {
             if spaceSwitchEnabled, spaceScope.isCompany { return activeScopedCompanyRoomID }
             return homeRoomID
         case .teamSpace: return teamSpaceRoomID
-        case .drive, .store, .work: return nil
+        case .drive, .store, .work, .companyBoard, .companyWork, .companyMarketplace: return nil
         }
     }
 
@@ -1225,10 +1346,16 @@ final class Router: RouterOpening {
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
+        // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: company A → company B keeps the
+        // selected company page (Board is in every company); the shell's
+        // `reconcileCompanyPages` drops it to Chats if B lacks it. Entering a
+        // company from Personal opens Chats; leaving one falls back to Chats
+        // (`enforceCompanyPageScope`).
+        let keptCompanyPage = spaceScope.isCompany && resolved.isCompany && selectedTab.companyPage != nil
         spaceScope = resolved
         if resolved.isCompany {
             workPath = NavigationPath()
-            selectedTab = .home
+            if !keptCompanyPage { selectedTab = .home }
         }
     }
 

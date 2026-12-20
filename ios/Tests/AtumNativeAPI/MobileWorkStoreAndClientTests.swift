@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Observation
 import XCTest
 @testable import AtumNativeAPI
 
@@ -67,6 +68,8 @@ private final class StubKeyVault: PhoneApprovalKeyVault, @unchecked Sendable {
 
 private final class ScriptedWorkPlatform: MobileWorkPlatformAPI, @unchecked Sendable {
     var meResponse: MobileWorkNativeMeResponse?
+    var beforeMeResponse: (@MainActor () async -> Void)?
+    var hostsCalls = 0
     var hostsResponse: MobileWorkHostsResponse?
     var hostsDelay: Duration = .zero
     var mintEndpoint = "https://mac-a.work-tunnel.atum.test"
@@ -87,6 +90,7 @@ private final class ScriptedWorkPlatform: MobileWorkPlatformAPI, @unchecked Send
     ) async throws -> MobileWorkNativeMeResponse {
         guard dispatchGate() else { throw NativeDispatchBlocked() }
         guard let meResponse else { throw MobileWorkClientFailure.transportUnavailable }
+        await beforeMeResponse?()
         return meResponse
     }
 
@@ -112,6 +116,7 @@ private final class ScriptedWorkPlatform: MobileWorkPlatformAPI, @unchecked Send
         phoneID: NativeID, dispatchGate: @escaping NativeDispatchGate
     ) async throws -> MobileWorkHostsResponse {
         guard dispatchGate() else { throw NativeDispatchBlocked() }
+        hostsCalls += 1
         if hostsDelay > .zero { try await Task.sleep(for: hostsDelay) }
         guard let hostsResponse else { throw MobileWorkClientFailure.transportUnavailable }
         return hostsResponse
@@ -448,6 +453,78 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
     }
 
     // MARK: - Store: Account Generation Fencing & Zero Cross-Account Leakage
+
+    private func workMe(beta: Bool = true, entitled: Bool = true, principal: NativeID? = nil) -> MobileWorkNativeMeResponse {
+        MobileWorkNativeMeResponse(issuer: "https://auth.atum.test/", subject: "sub1",
+                                   principal: principal ?? ownerID, betaFeatures: beta,
+                                   capabilities: .init(revision: "r1", account: .init(workRelay: .init(entitled: entitled))))
+    }
+
+    func testUnenrolledPhoneDiscoversWorkWithoutHostOrDoorAccess() async {
+        let store = MobileWorkStore()
+        let platform = ScriptedWorkPlatform()
+        store.bindForDiscovery(accountID: "acct-A", ownerPrincipal: ownerID, platform: platform)
+        for response in [nil, workMe(beta: false), workMe(entitled: false), workMe(principal: hostID)] {
+            platform.meResponse = response
+            await store.refreshCapabilities()
+            XCTAssertNil(store.capabilities)
+            store.activateEnrolledPhone(phoneID: phoneID, phoneEpoch: 1,
+                                        door: ScriptedWorkDoor(), keys: SoftwareWorkKeyStore())
+            XCTAssertNil(store.phoneID)
+        }
+        let observed = LockBox(false)
+        withObservationTracking {
+            _ = store.capabilities?.account.workRelay
+        } onChange: {
+            observed.set(true)
+        }
+        platform.meResponse = workMe()
+        await store.refreshCapabilities()
+        XCTAssertTrue(observed.get())
+        XCTAssertEqual(store.capabilities?.account.workRelay?.entitled, true)
+        XCTAssertNil(store.phoneID)
+        await store.refreshHosts()
+        await store.refreshThreadsFirstPage(hostID: hostID, group: .needsYou)
+        XCTAssertEqual(platform.hostsCalls, 0)
+        XCTAssertEqual(platform.mintCalls, 0)
+        store.activateEnrolledPhone(phoneID: phoneID, phoneEpoch: 1,
+                                    door: ScriptedWorkDoor(), keys: SoftwareWorkKeyStore())
+        XCTAssertEqual(store.phoneID, phoneID)
+        XCTAssertNotNil(store.capabilities)
+    }
+
+    func testOfflineAndAccountChangeFenceLateWorkEntitlement() async {
+        let store = MobileWorkStore()
+        let platform = ScriptedWorkPlatform()
+        platform.meResponse = workMe()
+        platform.hostsResponse = MobileWorkHostsResponse(revision: 1, hosts: [makeHost(liveness: .online)])
+        store.rebind(accountID: "acct-A", ownerPrincipal: ownerID, phoneID: phoneID,
+                     platform: platform, door: ScriptedWorkDoor(), keys: SoftwareWorkKeyStore())
+        await store.refreshCapabilities()
+        await store.refreshHosts()
+        store.selectHost(hostID)
+        XCTAssertNotNil(store.capabilities)
+        XCTAssertEqual(store.hosts.count, 1)
+
+        var pending: CheckedContinuation<Void, Never>?
+        platform.beforeMeResponse = { await withCheckedContinuation { pending = $0 } }
+        let probe = Task { await store.refreshCapabilities() }
+        await waitUntil { pending != nil }
+        XCTAssertNotNil(pending)
+        store.handleConnectivityChanged(isOffline: true)
+        XCTAssertNil(store.capabilities)
+        XCTAssertTrue(store.hosts.isEmpty)
+        XCTAssertNil(store.selectedHostID)
+        store.handleConnectivityChanged(isOffline: false)
+        pending?.resume()
+        await probe.value
+        XCTAssertNil(store.capabilities)
+
+        platform.beforeMeResponse = { store.reset() }
+        await store.refreshCapabilities()
+        XCTAssertNil(store.accountID)
+        XCTAssertNil(store.capabilities)
+    }
 
     func testAccountSwitchFencesInFlightReadsAndClearsAllState() async throws {
         let platformA = ScriptedWorkPlatform()

@@ -25,7 +25,6 @@ struct WorkTabRootView: View {
     @State private var group: P.Group = .needsYou
     @State private var query = ""
     @State private var statusFilter: P.StatusFilter = .all
-    @State private var capabilityChecked = false
     @State private var hostsLoaded = false
     @State private var pairingTarget: WorkPairingTarget?
 
@@ -54,7 +53,7 @@ struct WorkTabRootView: View {
     private var entitled: Bool { store.capabilities?.account.workRelay?.entitled == true }
 
     private var rootState: P.RootState {
-        P.rootState(isOffline: store.isOffline, capabilityKnown: capabilityChecked || store.capabilities != nil,
+        P.rootState(isOffline: store.isOffline, capabilityKnown: store.capabilities != nil,
                     entitled: entitled, hostsLoaded: hostsLoaded, hostsFailed: store.hostsLoadFailed,
                     hostCount: store.hosts.count, selectedHost: selectedPhase, list: listPhase)
     }
@@ -125,7 +124,7 @@ struct WorkTabRootView: View {
             WorkThreadDetailView(design: design, store: store, route: route)
         }
         .accessibilityIdentifier(P.AccessibilityID.root)
-        .task { await bootstrap() }
+        .task { await reload() }
         .onChange(of: group) { _, _ in
             if (snapshot.state == .idle || snapshot.state == .refreshing), !store.isOffline {
                 Task { await refreshList() }
@@ -389,12 +388,6 @@ struct WorkTabRootView: View {
         if let id = store.selectedHostID, store.hosts.contains(where: { $0.deviceServiceId == id }) { return }
         let ready = store.hosts.first { store.hostRowState(for: $0) == .ready }
         if let host = ready ?? store.hosts.first { store.selectHost(host.deviceServiceId) }
-    }
-
-    private func bootstrap() async {
-        if store.capabilities == nil { await store.refreshCapabilities() }
-        capabilityChecked = true
-        await reload()
     }
 
     private func reload() async {

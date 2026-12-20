@@ -19,16 +19,17 @@ public enum RedesignFeature: String, CaseIterable, Sendable {
     /// RD-5: the avatar space switch that re-scopes the root bar between
     /// personal and confirmed company spaces.
     case spaceSwitch
-    /// RD-7: the Work destination. Not implemented in this build, so never
-    /// available (A3: it is drawn only once Team space has left the bar).
+    /// RD-7: the Personal Work destination (T3 Code mobile graft). Strictly
+    /// gated by server-negotiated `work_relay` contract v1 + entitlement and
+    /// personal space only (A3: never drawn alongside the legacy Team Space tab).
     case work
 
     /// Which server contract the feature needs before it can turn on.
     public var contract: RedesignContract {
         switch self {
         case .labelledBar, .floatingMark, .statusAccessory, .spaceSwitch: .clientOnly
-        // P-0/P-1: this client supports no Work contract version yet.
-        case .work: .server(supported: [])
+        // P-1: requires server-negotiated `work_relay` contract v1 + entitlement.
+        case .work: .server(supported: [1])
         }
     }
 
@@ -97,11 +98,11 @@ public enum RedesignAvailability: Equatable, Sendable {
 /// missing, stale or undecodable is off. The gate is presentation only; the
 /// platform still authorizes every server action.
 public struct RedesignGate: Equatable, Sendable {
-    /// The features implemented and switched live in this release build (T2).
-    /// Work (RD-7) stays out until its Platform contracts ship; its contract
-    /// also lists no supported version, so it is off twice over.
+    /// The features implemented and available in this release build (T2 + RD-7).
+    /// Work (RD-7) remains fail-closed behind server-negotiated `work_relay`
+    /// contract v1 (`negotiatedContract == 1`) + internal entitlement.
     public static let releaseFeatures: Set<RedesignFeature> = [.labelledBar, .floatingMark, .statusAccessory,
-                                                                .spaceSwitch]
+                                                                .spaceSwitch, .work]
 
     public var entitlement: RedesignFact
     public var account: RedesignFact
@@ -118,10 +119,13 @@ public struct RedesignGate: Equatable, Sendable {
         self.compiledIn = compiledIn
     }
 
-    /// T1's inputs: a signed-in account whose rollout entitlement is its
-    /// native `/me` `betaFeatures` (false when unknown or signed out).
-    public init(signedIn: Bool, betaFeatures: Bool) {
-        self.init(entitlement: betaFeatures ? .yes : .no, account: signedIn ? .yes : .unknown)
+    /// T1/RD-7 wiring: the signed-in account's native `/me` `betaFeatures`
+    /// gates client-only redesign features, and `negotiatedContract` (set to `1`
+    /// only when `/me` `capabilities.account.work_relay` matches the supported
+    /// contract and `entitled == true`) gates `.work`.
+    public init(signedIn: Bool, betaFeatures: Bool, negotiatedContract: Int? = nil) {
+        self.init(entitlement: betaFeatures ? .yes : .no, account: signedIn ? .yes : .unknown,
+                  negotiatedContract: negotiatedContract)
     }
 
     /// Nothing is available: the gate for a shell that knows nothing yet.
