@@ -160,6 +160,14 @@ struct TeamSpaceActions {
     var companyBoard: CompanyBoardActions?
 }
 
+extension EnvironmentValues {
+    /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the one company page a Team Space
+    /// root draws, set by `RootTabs` on each company tab of a company space
+    /// (RD-5), where the pages are the bar's own tabs. Nil is the legacy
+    /// Team Space tab, which keeps every page under its strip.
+    @Entry var teamSpacePinnedPage: CompanySpaceTab? = nil
+}
+
 /// Bridge handed from `TeamSpaceTabHost` into `TeamSpaceScreen` for Team Space › Work.
 struct CompanyWorkActions {
     let store: CompanyWorkStore
@@ -228,6 +236,9 @@ struct TeamSpaceScreen: View {
     /// RD-5: in a company space the header leads with the company's tile,
     /// which opens the space switcher (Personal is one tap away).
     @Environment(\.spaceSwitch) private var spaceSwitch
+    /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the page this root draws when the
+    /// company's pages are the bar's tabs; nil keeps the strip under the row.
+    @Environment(\.teamSpacePinnedPage) private var pinnedPage
     /// The channel row's "#" column grows with its text style.
     @ScaledMetric(relativeTo: .title3) private var hashColumn: CGFloat = 28
 
@@ -249,17 +260,31 @@ struct TeamSpaceScreen: View {
         )
     }
 
+    /// This root reads the company's structure (Activity, Threads, Saved,
+    /// the directory refresh and the app-icon count) and answers Settings'
+    /// hand-off: the legacy root, or the Chats tab of a company space. The
+    /// Board, Work and Marketplace tabs read only their own page.
+    private var ownsCompanyStructure: Bool {
+        pinnedPage == nil || pinnedPage == .chat
+    }
+
+    /// A board link opens on the legacy root or on the Board tab only.
+    private var handlesBoardLinks: Bool {
+        pinnedPage == nil || pinnedPage == .board
+    }
+
     private var page: Binding<CompanySpaceTab> {
         Binding(
             get: {
-                CompanySpaceTabs.effective(
+                if let pinnedPage { return pinnedPage }
+                return CompanySpaceTabs.effective(
                     presentation.workspace.flatMap { pages[$0.id] },
                     marketplaceAvailable: marketplaceShown,
                     workAvailable: presentation.workAvailable && actions.companyWork != nil
                 )
             },
             set: { tab in
-                guard let id = presentation.workspace?.id else { return }
+                guard pinnedPage == nil, let id = presentation.workspace?.id else { return }
                 pages[id] = tab
             })
     }
@@ -290,7 +315,7 @@ struct TeamSpaceScreen: View {
     /// Desktop's board-link effect (company-workspace.tsx:1631): once the company is
     /// listed, select it, show its Board page with the link's card (or none), then clear.
     private func applyBoardLink() {
-        guard let request = presentation.boardLinkRequest else { return }
+        guard handlesBoardLinks, let request = presentation.boardLinkRequest else { return }
         let companyID = request.target.companyID
         guard presentation.switcher.contains(where: { $0.id == companyID }) else { return }
         guard presentation.workspace?.id == companyID else {
@@ -308,7 +333,7 @@ struct TeamSpaceScreen: View {
     /// It waits while no company is open yet; it is dropped when another
     /// company is open, or when this member can no longer open that tab.
     private func applySettingsRequest() {
-        guard let request = presentation.settingsRequest,
+        guard ownsCompanyStructure, let request = presentation.settingsRequest,
               let workspace = presentation.workspace else { return }
         defer { actions.settingsRequestShown?(request.serial) }
         let menu = presentation.menu
@@ -380,6 +405,11 @@ struct TeamSpaceScreen: View {
                                        loadMatrixThumbnail: actions.loadMatrixThumbnail)
                     .id(companyMarketplace.store.generation)
                     .id(workspace.id)
+            } else if page.wrappedValue != .chat {
+                // A company tab whose page has just gone (the bar falls back to
+                // Chats on its next pass): the ground, never the channel list.
+                Color.clear
+                    .accessibilityHidden(true)
             } else {
                 list
             }
@@ -424,6 +454,10 @@ struct TeamSpaceScreen: View {
             if activePage == .work {
                 actions.companyWork?.store.enforceViewFreshness()
             }
+        }
+        // A pinned Work tab never changes page: showing the tab is its activation.
+        .onAppear {
+            if pinnedPage == .work { actions.companyWork?.store.enforceViewFreshness() }
         }
         .atumSheet(item: $overview) { destination in
             if let workspace = presentation.workspace {
@@ -483,17 +517,18 @@ struct TeamSpaceScreen: View {
         .onChange(of: presentation.workspace?.id) { _, _ in
             // People & roles follows the open company at once: the old
             // company's roster is wiped and its late answers dropped.
-            actions.peopleRoles?.sync()
+            if ownsCompanyStructure { actions.peopleRoles?.sync() }
             applyBoardLink()
             applySettingsRequest()
         }
         .onChange(of: presentation.switcher.map(\.id)) { _, _ in applyBoardLink() }
         .task(id: presentation.workspace?.id) {
             query = ""
+            guard ownsCompanyStructure else { return }
             await reloadStructure()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await reloadStructure() } }
+            if phase == .active, ownsCompanyStructure { Task { await reloadStructure() } }
         }
         .atumSheet(isPresented: $showsSwitcher) {
             CompanySwitcherSheet(design: design, presentation: presentation, actions: actions,
@@ -615,9 +650,12 @@ struct TeamSpaceScreen: View {
         } message: {
             Text(verbatim: copy.leaveMessage)
         }
-        .task { await actions.refresh() }
+        .task {
+            guard ownsCompanyStructure else { return }
+            await actions.refresh()
+        }
         .task(id: AppIconUpdate(count: presentation.appIconCount, isActive: scenePhase == .active)) {
-            guard scenePhase == .active, !presentation.isLoading,
+            guard ownsCompanyStructure, scenePhase == .active, !presentation.isLoading,
                   let setAppIconBadge = actions.setAppIconBadge else { return }
             await setAppIconBadge(presentation.appIconCount)
         }
@@ -949,7 +987,9 @@ struct TeamSpaceScreen: View {
         if showsHeader {
             VStack(spacing: 0) {
                 rootHeaderRow
-                if presentation.workspace != nil {
+                // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: with the pages in the bar
+                // (a company space) the row stands alone, as Home's does.
+                if presentation.workspace != nil, pinnedPage == nil {
                     surfaceTabs
                 }
             }

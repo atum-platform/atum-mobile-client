@@ -1,4 +1,5 @@
 import AtumChat
+import AtumNativeAPI
 import Combine
 import SwiftUI
 import UIKit
@@ -45,6 +46,14 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// tab may appear once the legacy Team Space tab is absent. Defaults to
     /// `false` so existing callers and non-Work builds stay unchanged.
     let showsWorkTab: Bool
+    /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the open company's pages
+    /// (`CompanySpaceTabs.ids`), drawn as the bar's tabs in a company space.
+    /// Chats and Board are always there; Work and Marketplace only while the
+    /// company has them. Ignored outside a company space.
+    let companyPages: [CompanySpaceTab]
+    /// Slice T: the open company's theme; its accent marks the bar's
+    /// selection in a company space only. Nil keeps the app's ink.
+    let companyTheme: CompanyWorkspaceThemeTokens?
     private let home: () -> HomeContent
     private let drive: () -> DriveContent
     private let store: () -> StoreContent
@@ -73,6 +82,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
          accessoryProviders: [any RootAccessoryProvider] = [],
          openAccessory: @escaping (RootAccessoryItem.Route) -> Void = { _ in },
          showsWorkTab: Bool = false,
+         companyPages: [CompanySpaceTab] = CompanySpaceTabs.ids(marketplaceAvailable: false),
+         companyTheme: CompanyWorkspaceThemeTokens? = nil,
          @ViewBuilder home: @escaping () -> HomeContent,
          @ViewBuilder drive: @escaping () -> DriveContent,
          @ViewBuilder store: @escaping () -> StoreContent,
@@ -92,6 +103,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         self.accessoryProviders = accessoryProviders
         self.openAccessory = openAccessory
         self.showsWorkTab = showsWorkTab
+        self.companyPages = companyPages
+        self.companyTheme = companyTheme
         self.home = home
         self.drive = drive
         self.store = store
@@ -120,7 +133,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         TabView(selection: selection) {
             tab(.home) {
                 if companyScope {
-                    NavigationStack(path: $router.teamSpacePath) { teamSpace() }
+                    NavigationStack(path: $router.teamSpacePath) { companyPage(.chat) }
+                        .tint(neutralTint)
                 } else {
                     NavigationStack(path: $router.homePath) { home() }
                 }
@@ -130,20 +144,42 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
             if !companyScope {
                 tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
             }
-            if hasFourthDestination, onVoiceCapture != nil, markRole == nil {
+            if hasFourthDestination, drawsVoiceHero, markRole == nil {
                 voiceHeroTab()
             }
             if !companyScope {
                 tab(.store) { NavigationStack(path: $router.storePath) { store() } }
             }
+            // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: a company space's own pages are
+            // the bar's tabs (Chats · Board · Work · Marketplace), each on its
+            // own stack, instead of a strip under the header. Work and
+            // Marketplace only while the company has them (`companyPages`).
+            if drawsCompanyPage(.board) {
+                tab(.companyBoard) {
+                    NavigationStack(path: $router.companyBoardPath) { companyPage(.board) }
+                        .tint(neutralTint)
+                }
+            }
+            if drawsCompanyPage(.work) {
+                tab(.companyWork) {
+                    NavigationStack(path: $router.companyWorkPath) { companyPage(.work) }
+                        .tint(neutralTint)
+                }
+            }
+            if drawsCompanyPage(.marketplace) {
+                tab(.companyMarketplace) {
+                    NavigationStack(path: $router.companyMarketplacePath) { companyPage(.marketplace) }
+                        .tint(neutralTint)
+                }
+            }
             if showsTeamSpaceTab {
                 tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
             } else if drawsWorkTab {
                 tab(.work) { NavigationStack(path: $router.workPath) { work() } }
-            } else if onVoiceCapture != nil, markRole == nil {
+            } else if drawsVoiceHero, markRole == nil {
                 voiceHeroTab()
             }
-            if onVoiceCapture != nil, let markRole {
+            if drawsVoiceHero, let markRole {
                 voiceMarkTab(role: markRole)
             }
         }
@@ -151,6 +187,11 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         // explicitly rather than left to the system default. Today's bar is
         // unchanged.
         .tabBarMinimizeBehavior(labelledBar || markRole != nil ? .never : .automatic)
+        // Slice T: a themed company's accent marks the bar's selection in its
+        // own space only. Each company tab's content gets the app's neutral
+        // ink back (`neutralTint`); its Team Space root re-applies the accent
+        // itself (`companyWorkspaceTheme`). Personal keeps the app's tint.
+        .tint(companyAccent ?? neutralTint)
         .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { barWidth = $0 }
         .modifier(RootAccessoryMount(design: design, providers: accessoryProviders,
                                      isSuppressed: activeTabHidesBar, open: openAccessory))
@@ -221,7 +262,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// action without touching `Router`, so no stack pops, Home does not
     /// scroll and an in-flight room open is not cancelled.
     private var selection: Binding<RootTabSlot> {
-        Binding(get: { .destination(router.selectedTab) },
+        Binding(get: { .destination(drawnSelection) },
                 set: { RootTabSelection.select($0, router: router, voiceCapture: fireVoiceCapture) })
     }
 
@@ -237,6 +278,29 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         router.spaceSwitchEnabled && router.spaceScope.isCompany
     }
 
+    /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: one company page's tab content, the
+    /// shell's Team Space host told which page it draws (no strip under its
+    /// header). Each tab mounts its own host, so each keeps its own state.
+    private func companyPage(_ page: CompanySpaceTab) -> some View {
+        teamSpace().environment(\.teamSpacePinnedPage, page)
+    }
+
+    /// A company page's tab is drawn in a company space while the company has
+    /// that page (the same rule as `Router.Tab.barOrder`).
+    private func drawsCompanyPage(_ page: CompanySpaceTab) -> Bool {
+        companyScope && companyPages.contains(page)
+    }
+
+    /// The app's neutral tint (the shell root's ink), handed back to the
+    /// company tabs' content under the bar's company accent.
+    private var neutralTint: Color { design.color("ink", scheme: scheme) }
+
+    /// Slice T: the company accent for the bar, only in a company space.
+    private var companyAccent: Color? {
+        guard companyScope, let companyTheme else { return nil }
+        return companyTheme.palette(scheme).accent.color
+    }
+
     /// RD-7 / REQ-SPACE-WORK-SPLIT-01: Work appears strictly in personal space
     /// when gated on and never alongside the legacy Team Space tab (A3).
     private var drawsWorkTab: Bool {
@@ -246,9 +310,9 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// Ordered bar slots: the destinations, plus the hero when the shell has
     /// a capture action.
     private var slots: [RootTabSlot] {
-        RootTabSlot.slotOrder(showingTeamSpace: showsTeamSpaceTab, showingVoiceHero: onVoiceCapture != nil,
+        RootTabSlot.slotOrder(showingTeamSpace: showsTeamSpaceTab, showingVoiceHero: drawsVoiceHero,
                               placement: markPlacement, showingPersonalTabs: !companyScope,
-                              showingWork: drawsWorkTab)
+                              showingWork: drawsWorkTab, companyPages: companyPages)
     }
 
     /// RD-3: where the hero sits. Trailing only when the gate is on and the
@@ -262,7 +326,23 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         markPlacement == .trailing ? VoiceMarkRole.prominent : nil
     }
 
+    /// The selected destination as drawn: a company page this bar does not
+    /// draw (in the moment before `Router.reconcileCompanyPages` runs) shows
+    /// Chats, never a selection without a tab.
+    private var drawnSelection: Router.Tab {
+        let tab = router.selectedTab
+        guard tab.companyPage != nil, !slots.contains(.destination(tab)) else { return tab }
+        return .home
+    }
+
+    /// A10: the bar draws the voice hero (or mark) only with a capture
+    /// action and never in a company space, whatever the host passes.
+    private var drawsVoiceHero: Bool {
+        onVoiceCapture != nil && !companyScope
+    }
+
     private func fireVoiceCapture() {
+        guard !companyScope else { return }
         voiceHeroTap.fire(onVoiceCapture)
     }
 
@@ -273,6 +353,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         case .home: (router.spaceSwitchEnabled && router.spaceScope.isCompany) ? !router.teamSpacePath.isEmpty : !router.homePath.isEmpty
         case .teamSpace: !router.teamSpacePath.isEmpty
         case .drive, .store, .work: false
+        // Company rooms open on Chats; these stacks push no chat.
+        case .companyBoard, .companyWork, .companyMarketplace: false
         }
     }
 
@@ -414,7 +496,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
             // exported title under the icon at 350 pt and up. A `.fill`
             // custom symbol must not be picked up by the bar's automatic fill
             // variant, so variants are pinned off.
-            let icon = tabIcon(atum.symbol(glyph(for: kind, selected: selected)))
+            let icon = tabIcon(symbolName(for: kind, selected: selected, atum: atum))
             if showsTitles {
                 Label { Text(verbatim: title) } icon: { icon }
                     .environment(\.symbolVariants, .none)
@@ -469,19 +551,30 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     }
 
     /// The Kit's Phosphor chat-circle, folder-simple, compass and briefcase:
-    /// Light at rest, Fill for the selected tab (STYLE §8).
-    private func glyph(for tab: Router.Tab, selected: Bool) -> AtumGlyph {
+    /// Light at rest, Fill for the selected tab (STYLE §8). Nil for the
+    /// company Board and Marketplace tabs, which use curated Phosphor Light
+    /// names (`CompanyPageGlyph`).
+    private func glyph(for tab: Router.Tab, selected: Bool) -> AtumGlyph? {
         switch tab {
         case .home: selected ? .messageCircleFilled : .messageCircle
         case .drive: selected ? .folderFilled : .folder
         case .store: selected ? .compassFilled : .compass
-        case .teamSpace, .work: selected ? .briefcaseFilled : .briefcase
+        case .teamSpace, .work, .companyWork: selected ? .briefcaseFilled : .briefcase
+        case .companyBoard, .companyMarketplace: nil
         }
+    }
+
+    /// The bar image's asset name: the tab's Kit glyph, else the company
+    /// page's curated Phosphor symbol (it has no Fill cut; the system tint
+    /// marks the selection).
+    private func symbolName(for tab: Router.Tab, selected: Bool, atum: AtumVisualSystem) -> String {
+        if let glyph = glyph(for: tab, selected: selected) { return atum.symbol(glyph) }
+        return CompanyPageGlyph.asset(for: tab.companyPage ?? .board, design: design)
     }
 
     private func isAvailable(_ tab: Router.Tab) -> Bool {
         switch tab {
-        case .home, .store, .work: true
+        case .home, .store, .work, .companyBoard, .companyWork, .companyMarketplace: true
         case .drive: availability.state(for: .drive) == .available
         case .teamSpace: availability.state(for: .teamSpace) == .available
         }
@@ -562,6 +655,11 @@ enum PhoneTabCopy {
         case .store: design.text("src.matrix.mobile-device-copy.mobileDeviceCopy.uiStore")
         case .teamSpace: teamTitle(design)
         case .work: design.text(MobileWorkPresentation.PinnedKey.work.rawValue)
+        // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the company pages keep the names
+        // their strip used (`TeamSpaceCopy.page`); Chats stays Chats.
+        case .companyBoard: TeamSpaceCopy(design: design).page(.board)
+        case .companyWork: TeamSpaceCopy(design: design).page(.work)
+        case .companyMarketplace: TeamSpaceCopy(design: design).page(.marketplace)
         }
     }
 
@@ -577,6 +675,29 @@ enum PhoneTabCopy {
         case .drive: design.text("src.matrix.drive-copy.matrixDriveCopy.title")
         case .teamSpace: teamTitle(design)
         }
+    }
+}
+
+/// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the company Board and Marketplace tabs'
+/// glyphs. The Kit export has no alias for either, so they are curated
+/// Phosphor Light names bundled in `Assets.xcassets/Phosphor` (the same set
+/// `AppPanelGlyph` reads): columns for the board's lanes, storefront for the
+/// company Store. A missing asset falls back to the briefcase.
+@MainActor
+enum CompanyPageGlyph {
+    static func name(for page: CompanySpaceTab) -> String? {
+        switch page {
+        case .board: "columns"
+        case .marketplace: "storefront"
+        case .chat, .work: nil
+        }
+    }
+
+    static func asset(for page: CompanySpaceTab, design: LiveDesign) -> String {
+        if let name = name(for: page), PhosphorSymbols.curatedNames.contains(name) {
+            return "ph." + name
+        }
+        return design.symbol(AtumGlyph.briefcase.rawValue)
     }
 }
 
@@ -1100,10 +1221,12 @@ enum RootTabSlot: Hashable, Sendable {
     static func slotOrder(showingTeamSpace: Bool, showingVoiceHero: Bool,
                           placement: VoiceMarkPlacement = .hero,
                           showingPersonalTabs: Bool = true,
-                          showingWork: Bool = false) -> [RootTabSlot] {
+                          showingWork: Bool = false,
+                          companyPages: [CompanySpaceTab] = []) -> [RootTabSlot] {
         let destinations = Router.Tab.barOrder(showingTeamSpace: showingTeamSpace,
                                                showingPersonalTabs: showingPersonalTabs,
-                                               showingWork: showingWork)
+                                               showingWork: showingWork,
+                                               companyPages: companyPages)
         var slots = destinations.map(RootTabSlot.destination)
         guard showingVoiceHero else { return slots }
         slots.insert(.voiceCapture, at: placement.index(destinationCount: destinations.count))
@@ -1152,10 +1275,14 @@ extension Router.Tab {
     /// beta features Team Space is not in the bar (REL-B1). The drawn order,
     /// with the voice hero, is `RootTabSlot.slotOrder`.
     static func barOrder(showingTeamSpace: Bool, showingPersonalTabs: Bool = true,
-                         showingWork: Bool = false) -> [Router.Tab] {
-        // RD-5 / REQ-SPACE-WORK-SPLIT-01: a company space draws its Chats alone
-        // (no personal Drive, Discover, or Work on the phone yet).
-        guard showingPersonalTabs else { return [.home] }
+                         showingWork: Bool = false,
+                         companyPages: [CompanySpaceTab] = []) -> [Router.Tab] {
+        // RD-5 / REQ-SPACE-WORK-SPLIT-01: a company space draws no personal
+        // Drive, Discover, or Work. REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: it draws
+        // its own pages instead, Chats first (`CompanySpaceTabs.ids` order).
+        guard showingPersonalTabs else {
+            return [.home] + companyPages.map(Router.Tab.company).filter { $0 != .home }
+        }
         if showingTeamSpace {
             // A3: five destinations are never drawn; Work only appears once the
             // legacy Team Space tab is gone.
@@ -1171,6 +1298,9 @@ extension Router.Tab {
         case .store: "store"
         case .teamSpace: PhoneTab.teamSpace.rawValue
         case .work: "work"
+        case .companyBoard: "company.board"
+        case .companyWork: "company.work"
+        case .companyMarketplace: "company.marketplace"
         }
     }
 }

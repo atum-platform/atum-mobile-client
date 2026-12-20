@@ -151,8 +151,11 @@ struct DiagnosticScreenReader: View {
             return .store
         case .drive:
             return .drive
-        case .work:
+        case .work, .companyWork:
             return .work
+        // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: a company space's Board and Marketplace tabs.
+        case .companyBoard, .companyMarketplace:
+            return .teamSpace
         }
     }
 }

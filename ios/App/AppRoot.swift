@@ -1932,6 +1932,9 @@ private struct RootTabsHost: View {
 
     @State private var markDestinations: [CaptureDestination] = []
     @State private var markSelectedID: String?
+    /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the open company's pages and theme
+    /// for the bar, read by `CompanyBarObserver`.
+    @State private var companyBar = CompanyBarState()
 
     private var model: LiveAppModel { shell.model }
     private var router: Router { shell.router }
@@ -1978,7 +1981,9 @@ private struct RootTabsHost: View {
                 // Settings › Voice capture, the Recordings list.
                 if route == .recordings { router.presentSettings(.legacy("voiceCapture")) }
             },
-            showsWorkTab: showsWorkTab
+            showsWorkTab: showsWorkTab,
+            companyPages: companyBar.pages,
+            companyTheme: companyBar.theme
         ) {
             HomeTabHost(shell: shell, account: account)
         } drive: {
@@ -2008,6 +2013,12 @@ private struct RootTabsHost: View {
         .background {
             VoiceMarkDestinationObserver(model: model, enabled: floatingMark && !companyScope,
                                          destinations: $markDestinations, selectedID: $markSelectedID)
+            CompanyBarObserver(shell: shell, state: $companyBar)
+        }
+        // A company page the open company no longer has (another company
+        // without Marketplace or Work, or Work hidden) falls back to Chats.
+        .onChange(of: companyBar.pages, initial: true) { _, pages in
+            router.reconcileCompanyPages(pages)
         }
         // The company a space names is the one Team Space shows.
         .onChange(of: router.spaceScope, initial: true) { _, scope in
@@ -2078,6 +2089,54 @@ private struct WorkTabHost: View {
 /// RD-3: the personal capture destinations the mark's hold offers, read in
 /// this invisible leaf (the list scans the joined rooms) and handed up only
 /// when it changes.
+/// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: what a company space's bar draws. Chats
+/// and Board always; Work and Marketplace while the open company has them.
+private struct CompanyBarState: Equatable {
+    var pages: [CompanySpaceTab] = CompanySpaceTabs.ids(marketplaceAvailable: false)
+    var theme: CompanyWorkspaceThemeTokens?
+}
+
+/// Reads the open company's Work, Marketplace and theme stores for the bar,
+/// so `RootTabsHost`'s body re-runs only when what the bar draws changed (the
+/// `VoiceMarkDestinationObserver` pattern). The answers are the displayed
+/// company's own, as `TeamSpaceTabHost` reads them; Personal reads nothing.
+private struct CompanyBarObserver: View {
+    let shell: RootShell
+    @Binding var state: CompanyBarState
+    @ObservedObject private var work: CompanyWorkStore
+    @ObservedObject private var marketplace: CompanyMarketplaceStore
+    @ObservedObject private var theme: CompanyWorkspaceThemeStore
+
+    init(shell: RootShell, state: Binding<CompanyBarState>) {
+        self.shell = shell
+        _state = state
+        _work = ObservedObject(wrappedValue: shell.model.companyWorkStore)
+        _marketplace = ObservedObject(wrappedValue: shell.model.companyMarketplace)
+        _theme = ObservedObject(wrappedValue: shell.model.companyWorkspaceTheme)
+    }
+
+    var body: some View {
+        let router = shell.router
+        let companyID: String? = if router.spaceSwitchEnabled, let scopedID = router.spaceScope.companyID,
+                                    shell.model.companyWorkspace.confirmedCompanyIDs.contains(scopedID) {
+            scopedID
+        } else {
+            nil
+        }
+        let next = CompanyBarState(
+            pages: CompanySpaceTabs.ids(
+                marketplaceAvailable: marketplace.isAvailable(for: companyID),
+                workAvailable: companyID.flatMap { try? NativeID($0) }.map { work.isEntryVisible(for: $0) } ?? false),
+            theme: theme.tokens(for: companyID))
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: next, initial: true) { _, value in
+                if state != value { state = value }
+            }
+    }
+}
+
 private struct VoiceMarkDestinationObserver: View {
     let model: LiveAppModel
     let enabled: Bool
@@ -3050,7 +3109,9 @@ private struct LiveChatHost: View {
                         let confirmed = model.companyWorkspace.confirmedCompanyIDs
                         guard confirmed.contains(target.companyID),
                               model.companyWorkspace.requestBoardLink(target) else { return }
-                        router.showTeamSpaceRoot(companyID: target.companyID, confirmedCompanyIDs: confirmed)
+                        // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the company's Board tab,
+                        // whose root opens the card; the chat stays under Chats.
+                        router.showCompanyPage(.board, companyID: target.companyID, confirmedCompanyIDs: confirmed)
                     } else if model.companyWorkspace.requestBoardLink(target) {
                         router.showTeamSpaceRoot()
                     }

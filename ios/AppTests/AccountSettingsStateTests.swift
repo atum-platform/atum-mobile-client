@@ -784,17 +784,38 @@ final class SettingsRouteTests: XCTestCase {
         XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: true), [.home, .drive, .store, .teamSpace])
     }
 
-    /// RD-5 (A1/A10): a company space draws its Chats alone: no personal
-    /// Drive or Discover, and no voice mark (the shell passes no capture
-    /// action there).
-    func testCompanySpaceBarIsChatsAlone() {
+    /// RD-5 (A1/A10): a company space draws no personal Drive or Discover,
+    /// and no voice mark. REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: it draws the
+    /// company's own pages instead, Chats first; with no pages reported it
+    /// is Chats alone, as before.
+    func testCompanySpaceBarIsChatsThenTheCompanyPages() {
         for showingTeamSpace in [false, true] {
             XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: showingTeamSpace, showingPersonalTabs: false),
                            [.home])
+            XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: showingTeamSpace, showingPersonalTabs: false,
+                                               companyPages: CompanySpaceTabs.ids(marketplaceAvailable: false)),
+                           [.home, .companyBoard])
         }
         XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: false,
                                              showingPersonalTabs: false),
                        [.destination(.home)])
+        let all = CompanySpaceTabs.ids(marketplaceAvailable: true, workAvailable: true)
+        XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: false,
+                                             showingPersonalTabs: false, companyPages: all),
+                       [.destination(.home), .destination(.companyBoard), .destination(.companyWork),
+                        .destination(.companyMarketplace)])
+        XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: false,
+                                             showingPersonalTabs: false, companyPages: all).map(\.identifier),
+                       ["chats", "company.board", "company.work", "company.marketplace"])
+        XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: false, showingPersonalTabs: false,
+                                           companyPages: CompanySpaceTabs.ids(marketplaceAvailable: true)),
+                       [.home, .companyBoard, .companyMarketplace], "no Work without its capability")
+        XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: false, showingPersonalTabs: false,
+                                           companyPages: CompanySpaceTabs.ids(marketplaceAvailable: false,
+                                                                              workAvailable: true)),
+                       [.home, .companyBoard, .companyWork], "no Marketplace without the Store's answer")
+        // Personal never draws a company page, whatever the company reports.
+        XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: false, companyPages: all), [.home, .drive, .store])
     }
 
     /// Slice C: one ordered source for the drawn slots and their pinned
@@ -1065,5 +1086,185 @@ final class IgnoredPeopleLoadTests: XCTestCase {
         XCTAssertFalse(recordedCalls[0].1)
         XCTAssertEqual(recordedCalls[1].0, "@lan:atum.test")
         XCTAssertFalse(recordedCalls[1].1)
+    }
+}
+
+/// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: a company space's pages are the bar's own
+/// tabs. Chats stays `.home` on `teamSpacePath`, so company rooms (a push, a
+/// channel tap) land on Chats; Board, Work and Marketplace keep their own
+/// stacks; a page the company lacks falls back to Chats; Personal never holds
+/// a company page; the voice mark stays personal-only (A10).
+@MainActor
+final class TeamSpaceBottomNavTests: XCTestCase {
+    private func companyRouter(_ id: String = "anka") -> Router {
+        let router = Router()
+        router.setSpaceSwitchEnabled(true)
+        router.selectSpace(.company(id: id), confirmedCompanyIDs: ["anka", "studio"])
+        XCTAssertEqual(router.spaceScope, .company(id: id))
+        return router
+    }
+
+    func testTheCompanyPagesMapOntoTheirTabs() {
+        XCTAssertEqual(CompanySpaceTab.allCases.map(Router.Tab.company),
+                       [.home, .companyBoard, .companyWork, .companyMarketplace])
+        XCTAssertEqual(CompanySpaceTab.allCases.map { Router.Tab.company($0).companyPage },
+                       [nil, .board, .work, .marketplace])
+        for tab in [Router.Tab.home, .drive, .store, .teamSpace, .work] {
+            XCTAssertNil(tab.companyPage, "\(tab) is not a company page")
+        }
+    }
+
+    func testCompanyPagesAreSelectableOnlyInACompanySpace() {
+        let personal = Router()
+        personal.setSpaceSwitchEnabled(true)
+        personal.select(tab: .companyBoard)
+        XCTAssertEqual(personal.selectedTab, .home, "Personal has no Board tab")
+        let legacy = Router()
+        legacy.select(tab: .companyMarketplace)
+        XCTAssertEqual(legacy.selectedTab, .home, "the legacy bar keeps its pages under the strip")
+
+        let router = companyRouter()
+        for tab in [Router.Tab.companyBoard, .companyWork, .companyMarketplace, .home] {
+            router.select(tab: tab)
+            XCTAssertEqual(router.selectedTab, tab)
+        }
+        XCTAssertFalse(router.allowsWorkTabSelection, "the personal Work tab stays personal")
+    }
+
+    func testEachCompanyPageKeepsItsStackAndARetapPopsOnlyThatOne() {
+        let router = companyRouter()
+        router.openTeamSpace(roomId: "!general:atum.test", companyID: "anka", confirmedCompanyIDs: ["anka"])
+        router.select(tab: .companyWork)
+        router.companyWorkPath.append("thread")
+        router.select(tab: .companyBoard)
+        XCTAssertEqual(router.teamSpacePath.count, 1, "Chats keeps its channel")
+        XCTAssertEqual(router.companyWorkPath.count, 1, "Work keeps its thread")
+        router.select(tab: .companyWork)
+        router.select(tab: .companyWork)
+        XCTAssertTrue(router.companyWorkPath.isEmpty, "a re-tap pops Work to its root")
+        XCTAssertEqual(router.teamSpacePath.count, 1, "a re-tap of Work leaves Chats alone")
+        router.select(tab: .home)
+        router.select(tab: .home)
+        XCTAssertTrue(router.teamSpacePath.isEmpty, "a re-tap pops Chats to the channel list")
+        XCTAssertNil(router.teamSpaceRoomID)
+    }
+
+    func testAPushOrChannelOpenFromAnotherPageLandsOnChats() {
+        let router = companyRouter()
+        router.select(tab: .companyMarketplace)
+        XCTAssertEqual(router.pushScreen, .other, "no chat is on screen on Marketplace")
+        XCTAssertNil(router.activeRoomID)
+        XCTAssertFalse(router.isViewingCompanyChats)
+        router.openTeamSpace(roomId: "!general:atum.test", companyID: "anka", confirmedCompanyIDs: ["anka"])
+        XCTAssertEqual(router.selectedTab, .home)
+        XCTAssertEqual(router.teamSpaceRoomID, "!general:atum.test")
+        XCTAssertEqual(router.pushScreen, .chat(roomID: "!general:atum.test"))
+        router.select(tab: .companyBoard)
+        XCTAssertNil(router.activeRoomID, "Board shows no room")
+        XCTAssertTrue(router.stageColdTeamSpaceRoom(roomID: "!design:atum.test", companyID: "anka",
+                                                    confirmedCompanyIDs: ["anka"]))
+        XCTAssertEqual(router.selectedTab, .home, "a cold notification opens on Chats")
+        XCTAssertEqual(router.teamSpaceRoomID, "!design:atum.test")
+    }
+
+    func testABoardLinkOpensTheBoardTabAndKeepsTheChannelUnderChats() {
+        let router = companyRouter()
+        router.openTeamSpace(roomId: "!general:atum.test", companyID: "anka", confirmedCompanyIDs: ["anka"])
+        XCTAssertTrue(router.showCompanyPage(.board, companyID: "anka", confirmedCompanyIDs: ["anka"]))
+        XCTAssertEqual(router.selectedTab, .companyBoard)
+        XCTAssertEqual(router.teamSpacePath.count, 1, "the channel the link was in stays under Chats")
+        XCTAssertEqual(router.teamSpaceRoomID, "!general:atum.test")
+
+        // Another company's board: that company becomes the scope, A's stack goes.
+        XCTAssertTrue(router.showCompanyPage(.board, companyID: "studio", confirmedCompanyIDs: ["anka", "studio"]))
+        XCTAssertEqual(router.spaceScope, .company(id: "studio"))
+        XCTAssertEqual(router.selectedTab, .companyBoard)
+        XCTAssertTrue(router.teamSpacePath.isEmpty)
+        XCTAssertNil(router.teamSpaceRoomID)
+
+        // From Personal, too; an unconfirmed company moves nothing.
+        router.selectSpace(.personal)
+        XCTAssertEqual(router.selectedTab, .home)
+        XCTAssertFalse(router.showCompanyPage(.board, companyID: "gone", confirmedCompanyIDs: ["anka"]))
+        XCTAssertEqual(router.spaceScope, .personal)
+        XCTAssertTrue(router.showCompanyPage(.board, companyID: "anka", confirmedCompanyIDs: ["anka"]))
+        XCTAssertEqual(router.spaceScope, .company(id: "anka"))
+        XCTAssertEqual(router.selectedTab, .companyBoard)
+
+        // Without space switching (the legacy tab) the router never opens a company page tab.
+        let legacy = Router()
+        XCTAssertFalse(legacy.showCompanyPage(.board, companyID: "anka", confirmedCompanyIDs: ["anka"]))
+        XCTAssertEqual(legacy.selectedTab, .home)
+    }
+
+    func testAPageTheCompanyLacksFallsBackToChats() {
+        let router = companyRouter()
+        router.select(tab: .companyMarketplace)
+        router.reconcileCompanyPages(CompanySpaceTabs.ids(marketplaceAvailable: true))
+        XCTAssertEqual(router.selectedTab, .companyMarketplace, "a page the company has stays")
+        router.reconcileCompanyPages(CompanySpaceTabs.ids(marketplaceAvailable: false))
+        XCTAssertEqual(router.selectedTab, .home, "no Marketplace: Chats, never a blank tab")
+
+        router.select(tab: .companyWork)
+        router.companyWorkPath.append("thread")
+        router.reconcileCompanyPages(CompanySpaceTabs.ids(marketplaceAvailable: true, workAvailable: false))
+        XCTAssertEqual(router.selectedTab, .home, "Work hidden: Chats")
+        XCTAssertTrue(router.companyWorkPath.isEmpty, "the hidden page's stack goes with it")
+
+        router.select(tab: .companyBoard)
+        router.reconcileCompanyPages(CompanySpaceTabs.ids(marketplaceAvailable: false))
+        XCTAssertEqual(router.selectedTab, .companyBoard, "Board is in every company")
+    }
+
+    func testSwitchingCompaniesKeepsAPageAndPersonalNeverHoldsOne() {
+        let router = companyRouter()
+        router.select(tab: .companyBoard)
+        router.companyBoardPath.append("card")
+        router.selectSpace(.company(id: "studio"), confirmedCompanyIDs: ["anka", "studio"])
+        XCTAssertEqual(router.selectedTab, .companyBoard, "company A → B keeps Board")
+        XCTAssertTrue(router.companyBoardPath.isEmpty, "A's Board stack does not cross into B")
+
+        router.select(tab: .companyMarketplace)
+        router.selectSpace(.personal)
+        XCTAssertEqual(router.selectedTab, .home, "Personal falls back to Chats")
+        XCTAssertNil(router.selectedTab.companyPage)
+        router.selectSpace(.company(id: "anka"), confirmedCompanyIDs: ["anka", "studio"])
+        XCTAssertEqual(router.selectedTab, .home, "entering a company from Personal opens Chats")
+
+        router.select(tab: .companyWork)
+        router.setSpaceSwitchEnabled(false)
+        XCTAssertEqual(router.selectedTab, .home, "turning space switching off leaves no company page")
+        XCTAssertEqual(router.spaceScope, .personal)
+    }
+
+    func testLosingTheCompanyOrTheAccountLeavesNoCompanyPage() {
+        let revoked = companyRouter()
+        revoked.select(tab: .companyBoard)
+        revoked.reconcileSpaceScope(confirmedCompanyIDs: [])
+        XCTAssertEqual(revoked.spaceScope, .personal)
+        XCTAssertEqual(revoked.selectedTab, .home)
+
+        let hidden = companyRouter()
+        hidden.select(tab: .companyMarketplace)
+        hidden.setTeamSpaceHidden(true)
+        XCTAssertEqual(hidden.selectedTab, .home)
+
+        let reset = companyRouter()
+        reset.select(tab: .companyWork)
+        reset.companyWorkPath.append("thread")
+        reset.resetAccountScope()
+        XCTAssertEqual(reset.selectedTab, .home)
+        XCTAssertTrue(reset.companyWorkPath.isEmpty)
+    }
+
+    /// A10: the company bar never offers recording, from any page.
+    func testTheVoiceMarkStaysPersonalOnly() {
+        let router = companyRouter()
+        for tab in [Router.Tab.home, .companyBoard, .companyWork, .companyMarketplace] {
+            router.select(tab: tab)
+            XCTAssertFalse(router.presentVoiceMarkChooser(), "no chooser on \(tab)")
+        }
+        XCTAssertEqual(SpaceCapturePolicy.evaluate(scope: router.spaceScope, entryPoint: .inApp),
+                       .refused(.companySpaceRecordingDisabled))
     }
 }
