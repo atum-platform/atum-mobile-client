@@ -1,5 +1,6 @@
 import AtumChat
 import AtumNativeAPI
+import AtumVoiceNote
 import Foundation
 import Network
 
@@ -277,14 +278,16 @@ final class CaptureDelivery {
             intake: @escaping @MainActor (CaptureIntake) async throws -> CaptureJob,
             status: @escaping @MainActor (Int64) async throws -> [CaptureJob]
         ) {
-            self.ensureRoom = ensureRoom
-            self.upload = { bytes, roomID, _, _, _ in try await upload(bytes, roomID) }
-            self.latestEvent = latestEvent
-            self.sendCapture = sendCapture
-            self.sendReceipt = sendReceipt
-            self.reconcile = reconcile
-            self.intake = intake
-            self.status = status
+            self.init(
+                ensureRoom: ensureRoom,
+                uploadWithProgress: { bytes, roomID, _, _, _ in try await upload(bytes, roomID) },
+                latestEvent: latestEvent,
+                sendCapture: sendCapture,
+                sendReceipt: sendReceipt,
+                reconcile: reconcile,
+                intake: intake,
+                status: status
+            )
         }
 
         init(
@@ -339,15 +342,17 @@ final class CaptureDelivery {
                                                  @MainActor () throws -> Void) async throws -> String,
             reconcile: @escaping @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result
         ) {
-            self.resolveTarget = resolveTarget
-            self.admitsAIConsent = admitsAIConsent
-            self.consentRevision = consentRevision
-            self.checkTranscriptionConsent = checkTranscriptionConsent
-            self.verifyAssistantRoom = verifyAssistantRoom
-            self.upload = { bytes, target, _, _, _ in try await upload(bytes, target) }
-            self.latestEvent = latestEvent
-            self.sendVoiceNote = sendVoiceNote
-            self.reconcile = reconcile
+            self.init(
+                resolveTarget: resolveTarget,
+                admitsAIConsent: admitsAIConsent,
+                consentRevision: consentRevision,
+                checkTranscriptionConsent: checkTranscriptionConsent,
+                verifyAssistantRoom: verifyAssistantRoom,
+                uploadWithProgress: { bytes, target, _, _, _ in try await upload(bytes, target) },
+                latestEvent: latestEvent,
+                sendVoiceNote: sendVoiceNote,
+                reconcile: reconcile
+            )
         }
 
         init(
@@ -487,6 +492,7 @@ final class CaptureDelivery {
     private let statusStore: CaptureStatusStore
     private let evidenceStore: CaptureDeliveryEvidenceStore
     private var preflightCache = VerifiedDestinationPreflightCache()
+    private var onInvalidateRoomCache: (@MainActor (String?) -> Void)?
     private var delivering = false
     private var polling = false
     private var postingReceipts = false
@@ -539,6 +545,7 @@ final class CaptureDelivery {
     /// (e.g. on consent revocation, destination change, or sign-out).
     func invalidatePreflightCache(roomID: String? = nil) {
         preflightCache.invalidate(roomID: roomID)
+        onInvalidateRoomCache?(roomID)
     }
 
     /// Normalizes any non-held owned clips stranded in `.uploading` (e.g. after
@@ -640,11 +647,13 @@ final class CaptureDelivery {
                         attemptID: attemptID,
                         onProgress: onProgress
                     )
-                    guard Self.isLocalMedia(url, userID: owner.account.userID) else { throw Failure.invalidUpload }
+                    guard VoiceNoteEncryptedAttachment.isLocalMedia(url, userID: owner.account.userID) else {
+                        throw Failure.invalidUpload
+                    }
                     return url
                 },
                 latestEvent: { roomID in
-                    try await matrix.captureHistory(roomID: roomID, from: nil, limit: 1).chunk.first?.event_id
+                    try await matrix.latestRoomEventID(roomID: roomID)
                 },
                 sendVoiceNote: { note, descriptor, provider, url, target, verifiedEncrypted, marker, willSubmit in
                     let room = try matrix.room(id: target.roomID)
@@ -674,59 +683,9 @@ final class CaptureDelivery {
             isCurrent: isCurrent,
             backoffJitterUnit: { Double.random(in: 0...1) }
         )
-    }
-
-    convenience init(queue: CaptureQueue, root: URL, owner: CaptureQueue.Owner, matrix: LiveMatrixSession,
-                     room: CaptureRoom, intake: CaptureIntakeClient, isCurrent: @escaping NativeDispatchGate) {
-        self.init(queue: queue, root: root, owner: owner, operations: Operations(
-            ensureRoom: { try await room.ensure() },
-            uploadWithProgress: { bytes, roomID, recordingID, attemptID, onProgress in
-                guard try await matrix.requirePrivateCaptureRoom(matrix.room(id: roomID)) else {
-                    throw CaptureRoomFailure.notPrivate
-                }
-                let client = matrix.runtime.client
-                let limit = try await client.getMaxMediaUploadSize()
-                guard UInt64(bytes.count) <= limit else { throw Failure.mediaTooLarge }
-                try matrix.runtime.requireCurrent()
-                guard isCurrent() else { throw Failure.admission }
-                let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 180)
-                let url = try await Self.uploadMedia(
-                    bytes,
-                    request: request,
-                    recordingID: recordingID,
-                    attemptID: attemptID,
-                    onProgress: onProgress
-                )
-                guard Self.isLocalMedia(url, userID: owner.account.userID) else { throw Failure.invalidUpload }
-                return url
-            },
-            latestEvent: { roomID in
-                try await matrix.captureHistory(roomID: roomID, from: nil, limit: 1).chunk.first?.event_id
-            },
-            sendCapture: { note, descriptor, url, roomID, marker, willSubmit in
-                let room = try matrix.room(id: roomID)
-                let extra = try JSONSerialization.jsonObject(with: JSONEncoder().encode(marker))
-                return try await VoiceNoteMatrixSend.send(
-                    prepared: descriptor, metadata: note.metadata, filename: note.filename, url: url,
-                    extra: [CaptureEventContent.key: extra], room: room, verifiedEncrypted: true,
-                    isCurrent: isCurrent, readEncryption: { try await matrix.requirePrivateCaptureRoom(room) },
-                    willSubmit: willSubmit
-                )
-            },
-            sendReceipt: { message, roomID, willSubmit in
-                let room = try matrix.room(id: roomID)
-                return try await VoiceNoteMatrixSend.sendMessage(
-                    message, room: room, verifiedEncrypted: true, isCurrent: isCurrent,
-                    readEncryption: { try await matrix.requirePrivateCaptureRoom(room) }, willSubmit: willSubmit
-                )
-            },
-            reconcile: { roomID, match, boundary in
-                try await matrix.captureReconcile(roomID: roomID, sender: owner.account.userID,
-                                                  match: match, boundary: boundary)
-            },
-            intake: { try await intake.intake($0) },
-            status: { try await intake.status(since: $0) }
-        ), isCurrent: isCurrent)
+        onInvalidateRoomCache = { [weak matrix] roomID in
+            matrix?.invalidateVoiceNoteAssistantRoomCache(roomID: roomID)
+        }
     }
 
     func jobs() throws -> [CaptureJob] {
@@ -806,7 +765,7 @@ final class CaptureDelivery {
                     logDeliveryItem("item_waiting", code: deferral ?? "deferred")
                 }
             } catch Failure.admission {
-                preflightCache.invalidate()
+                invalidatePreflightCache()
                 try requireCurrent()
                 logDeliveryItem("item_waiting", code: "admission")
             } catch {
@@ -1012,7 +971,7 @@ final class CaptureDelivery {
         let target: CaptureDestination
         switch try await assistantOps.resolveTarget(item) {
         case .pendingHydration:
-            preflightCache.invalidate(roomID: item.targetRoomID)
+            invalidatePreflightCache(roomID: item.targetRoomID)
             return
         case .unavailable:
             throw Failure.roomChanged
@@ -1028,15 +987,7 @@ final class CaptureDelivery {
         // consent proofs as composer voice notes, fenced on the locally observed
         // consent revision at every upload and send boundary.
         let consentRev = assistantOps.consentRevision()
-        guard await assistantOps.admitsAIConsent(target.roomID) else {
-            preflightCache.invalidate(roomID: target.roomID)
-            return
-        }
-        try requireCurrent()
-        guard assistantOps.consentRevision() == consentRev else {
-            preflightCache.invalidate()
-            return
-        }
+        guard try await admitsConsentRevision(consentRev, roomID: target.roomID, using: assistantOps) else { return }
 
         // A warm proof may only expedite the opaque ciphertext upload.
         // The key-bearing message always requires fresh proofs after upload.
@@ -1061,16 +1012,7 @@ final class CaptureDelivery {
         let note = try Self.note(files: files, metadata: metadata, filename: filename)
         let prepared = try CapturePreparedFiles.loadOrPrepare(note: note, files: files)
         if progress.mxc == nil {
-            guard assistantOps.consentRevision() == consentRev,
-                  await assistantOps.admitsAIConsent(target.roomID) else {
-                preflightCache.invalidate()
-                return
-            }
-            try requireCurrent()
-            guard assistantOps.consentRevision() == consentRev else {
-                preflightCache.invalidate()
-                return
-            }
+            guard try await admitsConsentRevision(consentRev, roomID: target.roomID, using: assistantOps) else { return }
             try queue.updateDelivery(id: item.id, owner: item.owner) { $0.state = .uploading }
             defer {
                 if isCurrent(), queue.item(id: item.id, owner: item.owner)?.state == .uploading {
@@ -1104,35 +1046,23 @@ final class CaptureDelivery {
         }
         guard let url = progress.mxc else { throw CaptureQueue.Failure.invalidState }
 
-        if progress.send.state == .unconfirmed {
-            let result = try await assistantOps.reconcile(target.roomID, .capture(item.id), progress.boundary)
-            try requireCurrent()
-            try progress.send.reconcile(result)
-            progress.acknowledge(.historyCheck, at: now())
-            try CaptureProtectedFiles.write(progress, at: file)
-        }
+        try await reconcileUnconfirmedSend(item: item, roomID: target.roomID, progress: &progress,
+                                           file: file, reconcile: assistantOps.reconcile)
         if progress.send.state == .pending {
             // A grant, membership or selected assistant can change during upload.
-            guard assistantOps.consentRevision() == consentRev,
-                  await assistantOps.admitsAIConsent(target.roomID) else {
-                preflightCache.invalidate()
-                return
-            }
-            try requireCurrent()
-            guard assistantOps.consentRevision() == consentRev else {
-                preflightCache.invalidate()
-                return
-            }
+            guard try await admitsConsentRevision(consentRev, roomID: target.roomID, using: assistantOps) else { return }
 
             let beforeProof = progress
             if progress.boundary == nil {
                 progress.boundary = try await assistantOps.latestEvent(target.roomID)
                 try requireCurrent()
                 guard assistantOps.consentRevision() == consentRev else {
-                    preflightCache.invalidate()
+                    invalidatePreflightCache()
                     return
                 }
             }
+            // Key-bearing send always requires a fresh server room proof after upload.
+            onInvalidateRoomCache?(target.roomID)
             let (provider, verifiedEncrypted) = try await verifyDestination(target, using: assistantOps, revision: consentRev)
             guard progress.requiresEncryption != true || verifiedEncrypted else {
                 throw VoiceNoteMatrixError.unavailable
@@ -1176,6 +1106,39 @@ final class CaptureDelivery {
         guard progress.send.eventID != nil else { return }
         try finishAssistantDelivery(item, progress: progress, file: file,
                                     assistantUserID: target.assistantUserID, roomID: target.roomID)
+    }
+
+    private func admitsConsentRevision(_ revision: UInt64, roomID: String,
+                                       using ops: AssistantDeliveryOperations) async throws -> Bool {
+        guard ops.consentRevision() == revision else {
+            invalidatePreflightCache()
+            return false
+        }
+        guard await ops.admitsAIConsent(roomID) else {
+            invalidatePreflightCache(roomID: roomID)
+            return false
+        }
+        try requireCurrent()
+        guard ops.consentRevision() == revision else {
+            invalidatePreflightCache()
+            return false
+        }
+        return true
+    }
+
+    private func reconcileUnconfirmedSend(
+        item: CaptureQueue.Item,
+        roomID: String,
+        progress: inout Progress,
+        file: URL,
+        reconcile: @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result
+    ) async throws {
+        guard progress.send.state == .unconfirmed else { return }
+        let result = try await reconcile(roomID, .capture(item.id), progress.boundary)
+        try requireCurrent()
+        try progress.send.reconcile(result)
+        progress.acknowledge(.historyCheck, at: now())
+        try CaptureProtectedFiles.write(progress, at: file)
     }
 
     /// Direct delivery has no capture job: persist the ACK before the queue drops the media.
@@ -1581,13 +1544,8 @@ final class CaptureDelivery {
         }
         guard let url = progress.mxc, let locale = progress.locale else { throw CaptureQueue.Failure.invalidState }
 
-        if progress.send.state == .unconfirmed {
-            let result = try await operations.reconcile(roomID, .capture(item.id), progress.boundary)
-            try requireCurrent()
-            try progress.send.reconcile(result)
-            progress.acknowledge(.historyCheck, at: now())
-            try CaptureProtectedFiles.write(progress, at: file)
-        }
+        try await reconcileUnconfirmedSend(item: item, roomID: roomID, progress: &progress,
+                                           file: file, reconcile: operations.reconcile)
         if progress.send.state == .pending {
             progress.boundary = try await operations.latestEvent(roomID)
             try requireCurrent()
@@ -1725,9 +1683,9 @@ final class CaptureDelivery {
         }
         if assistantOperations != nil {
             if hold == .roomChanged || hold == .transcriptionConsentRequired {
-                preflightCache.invalidate()
+                invalidatePreflightCache()
             } else {
-                preflightCache.invalidate(roomID: item.targetRoomID)
+                invalidatePreflightCache(roomID: item.targetRoomID)
             }
         }
         // The manifest is the durable hold. A stale journal date cannot make it
@@ -1847,15 +1805,14 @@ final class CaptureDelivery {
             try await CaptureIntakeClient.perform($0, resourceTimeout: 300)
         }
     ) async throws -> String {
-        struct Uploaded: Decodable { let content_uri: String }
-        var request = request
-        request.httpMethod = "POST"
-        request.httpBody = bytes
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        let (data, status) = try await transport(request)
-        if status == 413 { throw Failure.mediaTooLarge }
-        guard status == 200 else { throw Failure.invalidUpload }
-        return try JSONDecoder().decode(Uploaded.self, from: data).content_uri
+        try await uploadMedia(
+            bytes,
+            request: request,
+            recordingID: UUID(),
+            attemptID: UUID(),
+            onProgress: nil,
+            transport: transport
+        )
     }
 
     static func uploadMedia(
@@ -1866,28 +1823,21 @@ final class CaptureDelivery {
         onProgress: (@MainActor @Sendable (UploadTransferProgress) -> Void)?,
         transport: (@MainActor (URLRequest) async throws -> (Data, Int))? = nil
     ) async throws -> String {
-        struct Uploaded: Decodable { let content_uri: String }
         var request = request
         request.httpMethod = "POST"
         request.httpBody = bytes
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let totalExpected = Int64(bytes.count)
-        let rawProgress: (@Sendable (Int64, Int64) -> Void)?
-        if let onProgress {
-            rawProgress = { @Sendable sent, expected in
-                let total = expected > 0 ? expected : totalExpected
+        let rawProgress: (@Sendable (Int64, Int64) -> Void)? = onProgress.map { handler in
+            { @Sendable sent, expected in
                 let progress = UploadTransferProgress(
                     recordingID: recordingID,
                     attemptID: attemptID,
                     bytesSent: sent,
-                    totalBytes: total
+                    totalBytes: expected > 0 ? expected : totalExpected
                 )
-                Task { @MainActor in
-                    onProgress(progress)
-                }
+                Task { @MainActor in handler(progress) }
             }
-        } else {
-            rawProgress = nil
         }
         let (data, status): (Data, Int)
         if let transport {
@@ -1899,16 +1849,13 @@ final class CaptureDelivery {
                 onProgress: rawProgress
             )
         }
-        if status == 413 { throw Failure.mediaTooLarge }
-        guard status == 200 else { throw Failure.invalidUpload }
-        return try JSONDecoder().decode(Uploaded.self, from: data).content_uri
-    }
-
-    private static func isLocalMedia(_ value: String, userID: String) -> Bool {
-        guard let separator = userID.firstIndex(of: ":"), value.hasPrefix("mxc://") else { return false }
-        let parts = value.dropFirst("mxc://".count).split(separator: "/", omittingEmptySubsequences: false)
-        return parts.count == 2 && parts[0] == userID[userID.index(after: separator)...]
-            && parts[1].wholeMatch(of: #/[a-zA-Z0-9_-]+/#) != nil
+        do {
+            return try VoiceNoteEncryptedAttachment.decodeUploadResponse(data, status: status)
+        } catch VoiceNoteMediaUploadError.mediaTooLarge {
+            throw Failure.mediaTooLarge
+        } catch VoiceNoteMediaUploadError.invalidUpload {
+            throw Failure.invalidUpload
+        }
     }
 }
 

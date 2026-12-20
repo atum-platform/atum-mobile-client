@@ -1,9 +1,9 @@
 import AtumChat
-import CommonCrypto
-import CryptoKit
+import AtumVoiceNote
 import Foundation
 import MatrixRustSDK
-import Security
+
+typealias VoiceNoteAssistantRoom = AtumVoiceNote.VoiceNoteAssistantRoom
 
 enum VoiceNoteDestination: Equatable {
     case people
@@ -15,6 +15,14 @@ enum VoiceNoteMatrixError: Error {
 }
 
 extension LiveMatrixSession {
+    private static let voiceNoteAssistantRoomCache = VoiceNoteAssistantRoomVerifier.Cache()
+
+    /// Invalidates cached verified assistant-room ownership (e.g. on consent
+    /// revocation, target change, sign-out, or before a post-upload key send).
+    func invalidateVoiceNoteAssistantRoomCache(roomID: String? = nil) {
+        Self.voiceNoteAssistantRoomCache.invalidate(targetRoomID: roomID)
+    }
+
     /// Reads only the assistant's MSC4133 provider profile and per-assistant
     /// transcription grant, without repeating `requireVoiceNoteAssistantRoom`.
     /// Used by `CaptureDelivery` so room verification and consent lookup run
@@ -116,6 +124,12 @@ extension LiveMatrixSession {
         )
     }
 
+    /// Single-event room history boundary for lost-ack reconciliation (shared by
+    /// composer voice notes and voice capture).
+    func latestRoomEventID(roomID: String) async throws -> String? {
+        try await captureHistory(roomID: roomID, from: nil, limit: 1).chunk.first?.event_id
+    }
+
     func voiceNoteEncryption(_ room: Room) async throws -> Bool {
         guard let roomID = Self.pathSegment(room.id()) else { throw VoiceNoteMatrixError.unavailable }
         let (data, status) = try await authenticatedHomeserverRequest(
@@ -156,54 +170,107 @@ extension LiveMatrixSession {
     }
 
     /// Like desktop's turn admission, resolve markers from the server's
-    /// joined-room set, including rooms this device has yet to sync.
+    /// joined-room set (including rooms this device has yet to sync), while
+    /// avoiding an N+1 `/state` HTTP storm via local SDK state filtering,
+    /// fail-fast target verification, bounded concurrency (4), and
+    /// session/publication-scoped ownership caching.
     @discardableResult
-    func requireVoiceNoteAssistantRoom(_ room: Room, assistantID: String) async throws -> Bool {
+    func requireVoiceNoteAssistantRoom(
+        _ room: Room,
+        assistantID: String,
+        bypassCache: Bool = false
+    ) async throws -> Bool {
         let owner = room.ownUserId()
         let target = room.id()
-        guard owner != assistantID, room.membership() == .joined, room.activeMembersCount() == 2 else {
-            throw VoiceNoteMatrixError.unavailable
-        }
-        struct JoinedRooms: Decodable { let joined_rooms: [String] }
-        let (data, status) = try await authenticatedHomeserverRequest(path: "/_matrix/client/v3/joined_rooms")
-        guard status == 200 else { throw VoiceNoteMatrixError.unavailable }
-        let joined = Set(try JSONDecoder().decode(JoinedRooms.self, from: data).joined_rooms)
-        guard joined.contains(target) else { throw VoiceNoteMatrixError.unavailable }
+        let sessionID = UInt64(bitPattern: Int64(Int(bitPattern: ObjectIdentifier(self))))
+        let rowsByID = Dictionary(uniqueKeysWithValues: rooms.map { ($0.roomID, $0) })
 
-        let candidates = try await withThrowingTaskGroup(of: VoiceNoteAssistantRoom?.self) { group in
-            for id in joined where id != target {
-                group.addTask { @Sendable in
-                    try await self.readVoiceNoteAssistantCandidate(id, owner: owner, assistant: assistantID)
+        do {
+            return try await VoiceNoteAssistantRoomVerifier.verify(
+                targetRoomID: target,
+                owner: owner,
+                assistantID: assistantID,
+                currentScope: {
+                    .init(
+                        sessionID: sessionID,
+                        sessionEpoch: self.sessionEpoch,
+                        accountUserID: owner,
+                        roomPublication: self.roomPublication
+                    )
+                },
+                localCachedEncryption: { SDKTimelineSource.cachedEncryption(of: room) },
+                bypassCache: bypassCache,
+                cache: Self.voiceNoteAssistantRoomCache,
+                isTargetStillJoinedWithTwoMembers: {
+                    room.membership() == .joined && room.activeMembersCount() == 2
+                },
+                fetchJoinedRooms: {
+                    struct JoinedRooms: Decodable { let joined_rooms: [String] }
+                    let (data, status) = try await self.authenticatedHomeserverRequest(
+                        path: "/_matrix/client/v3/joined_rooms"
+                    )
+                    guard status == 200 else { throw VoiceNoteMatrixError.unavailable }
+                    return Set(try JSONDecoder().decode(JoinedRooms.self, from: data).joined_rooms)
+                },
+                inspectLocalRoom: { id in
+                    await self.localVoiceNoteAssistantRoomHint(
+                        roomID: id,
+                        row: rowsByID[id],
+                        owner: owner,
+                        assistant: assistantID
+                    )
+                },
+                fetchRoomState: { id, isTarget in
+                    try await self.fetchVoiceNoteRoomState(id, isTarget: isTarget)
                 }
-            }
-            var rooms: [VoiceNoteAssistantRoom] = []
-            for try await candidate in group {
-                if let candidate { rooms.append(candidate) }
-            }
-            return rooms
-        }
-        guard let current = try await readVoiceNoteAssistantRoom(target, owner: owner, assistant: assistantID, isTarget: true),
-              current.admitsTurn(otherRooms: candidates),
-              room.membership() == .joined, room.activeMembersCount() == 2 else {
+            )
+        } catch VoiceNoteMatrixCoreError.unavailable {
             throw VoiceNoteMatrixError.unavailable
         }
-        return current.encrypted
     }
 
-    private func readVoiceNoteAssistantCandidate(_ id: String, owner: String,
-                                                assistant: String) async throws -> VoiceNoteAssistantRoom? {
-        // The create event is immutable. Unknown rooms still need a server read.
-        if let cached = try runtime.client.getRoom(roomId: id),
-           let create = try? await cached.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
-           let fields = (try? JSONSerialization.jsonObject(with: Data(create.contentJson.utf8))) as? [String: Any],
-           fields["type"] as? String != "io.atum.assistant" {
-            return nil
+    private func localVoiceNoteAssistantRoomHint(
+        roomID: String,
+        row: LiveMatrixRoomRow?,
+        owner: String,
+        assistant: String
+    ) async -> VoiceNoteAssistantRoomVerifier.LocalRoomHint {
+        if let row {
+            let rowHint = VoiceNoteAssistantRoomVerifier.localHint(
+                roomType: row.roomType,
+                hasCreateState: row.hasCreateState,
+                activeMemberCount: row.memberCount,
+                knownMemberUserIDs: row.memberUserIDs + row.sampledMemberUserIDs,
+                owner: owner,
+                assistant: assistant
+            )
+            if rowHint == .excluded { return .excluded }
         }
-        return try await readVoiceNoteAssistantRoom(id, owner: owner, assistant: assistant, isTarget: false)
+        guard let cached = try? runtime.client.getRoom(roomId: roomID) else {
+            return .unknown
+        }
+        let activeCount = cached.activeMembersCount()
+        if activeCount > 2 { return .excluded }
+
+        var hasCreateState = row?.hasCreateState ?? false
+        var roomType = row?.roomType
+        if let create = try? await cached.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
+           let fields = (try? JSONSerialization.jsonObject(with: Data(create.contentJson.utf8))) as? [String: Any] {
+            hasCreateState = true
+            roomType = fields["type"] as? String
+        }
+        let memberKeys: [String] = (try? await cached.stateEvents(eventType: .roomMember))?.map(\.stateKey) ?? []
+        return VoiceNoteAssistantRoomVerifier.localHint(
+            roomType: roomType,
+            hasCreateState: hasCreateState,
+            activeMemberCount: activeCount,
+            knownMemberUserIDs: memberKeys,
+            owner: owner,
+            assistant: assistant
+        )
     }
 
-    private func readVoiceNoteAssistantRoom(_ id: String, owner: String, assistant: String,
-                                           isTarget: Bool) async throws -> VoiceNoteAssistantRoom? {
+    private func fetchVoiceNoteRoomState(_ id: String, isTarget: Bool) async throws -> Data? {
         guard let path = Self.pathSegment(id) else { throw VoiceNoteMatrixError.unavailable }
         let (data, status) = try await authenticatedHomeserverRequest(path: "/_matrix/client/v3/rooms/\(path)/state")
         if !isTarget, status == 403 || status == 404,
@@ -211,8 +278,7 @@ extension LiveMatrixSession {
             return nil
         }
         guard status == 200 else { throw VoiceNoteMatrixError.unavailable }
-        return try VoiceNoteAssistantRoom(roomID: id, owner: owner, assistant: assistant,
-                                          state: data, allowAssistantInvite: !isTarget)
+        return data
     }
 }
 
@@ -224,139 +290,21 @@ private struct VoiceNoteMatrixErrorResponse: Decodable {
     }
 }
 
-struct VoiceNoteAssistantRoom: Sendable {
-    private struct StateEvent: Decodable {
-        let type: String
-        let state_key: String
-        let sender: String?
-        let content: Content
-
-        struct Content: Decodable {
-            let type: String?
-            let membership: String?
-            let history_visibility: String?
-            let algorithm: String?
-            let marker: Marker?
-
-            private enum CodingKeys: String, CodingKey { case type, membership, history_visibility, algorithm }
-
-            init(from decoder: Decoder) throws {
-                let fields = try decoder.container(keyedBy: CodingKeys.self)
-                type = try? fields.decode(String.self, forKey: .type)
-                membership = try? fields.decode(String.self, forKey: .membership)
-                history_visibility = try? fields.decode(String.self, forKey: .history_visibility)
-                algorithm = try? fields.decode(String.self, forKey: .algorithm)
-                marker = try? Marker(from: decoder)
-            }
-        }
-    }
-
-    private struct Marker: Decodable, Sendable {
-        enum Role: String, Decodable, Sendable { case main, earlier }
-        let v: Int
-        let role: Role
-        let main: String
-        let at: Int64
-
-        func isValid(for roomID: String) -> Bool {
-            v == 1 && (0...9_007_199_254_740_991).contains(at)
-                && main.utf8.count <= 255
-                && main.wholeMatch(of: #/![A-Za-z0-9_=\/+.-]+:[A-Za-z0-9_.:-]+/#) != nil
-                && (role == .earlier || main == roomID)
-        }
-    }
-
-    let roomID: String
-    let encrypted: Bool
-    private let marker: Marker?
-
-    /// The full state includes departed members, which the SDK's joined and
-    /// invited member iterator cannot rule out.
-    init?(roomID: String, owner: String, assistant: String, state data: Data,
-          allowAssistantInvite: Bool = false) throws {
-        let state = try JSONDecoder().decode([StateEvent].self, from: data)
-        let members = state.filter { $0.type == "m.room.member" }
-        func event(_ type: String) -> StateEvent? {
-            state.first { $0.type == type && $0.state_key.isEmpty }
-        }
-
-        let history = event("m.room.history_visibility")?.content.history_visibility
-        let encryption = event("m.room.encryption")
-        let privateHistory = if let encryption {
-            encryption.content.algorithm == "m.megolm.v1.aes-sha2" && history == "joined"
-        } else {
-            history == "invited" || history == "joined"
-        }
-        let assistantMembership = members.first { $0.state_key == assistant }?.content.membership
-        guard owner != assistant, event("m.room.create")?.content.type == "io.atum.assistant", privateHistory,
-              event("io.atum.company_private_cos") == nil, members.count == 2,
-              members.contains(where: { $0.state_key == owner && $0.content.membership == "join" }),
-              assistantMembership == "join" || (allowAssistantInvite && assistantMembership == "invite") else {
-            return nil
-        }
-        self.roomID = roomID
-        encrypted = encryption != nil
-        if let event = event("io.atum.conversation"), event.sender == owner,
-           let marker = event.content.marker, marker.isValid(for: roomID) {
-            self.marker = marker
-        } else {
-            self.marker = nil
-        }
-    }
-
-    func admitsTurn(otherRooms: [Self]) -> Bool {
-        guard marker?.role != .earlier else { return false }
-        for other in otherRooms {
-            guard let contender = other.marker, contender.role == .main else { continue }
-            guard let marker, marker.at > contender.at
-                    || (marker.at == contender.at && roomID < other.roomID) else {
-                return false
-            }
-        }
-        return true
-    }
-}
-
 enum VoiceNoteMatrixSend {
     /// REQ-APPLE-INTEGRATIONS-01: told each raw send's room and event ID so a
     /// voice-only owner turn gets its `io.atum.origin` hint (raw sends skip
     /// the client send queue). Nil unless the Apple bridge runs.
     @MainActor static var onRawSendCompleted: (@MainActor (_ roomID: String, _ eventID: String) -> Void)?
 
-    struct Prepared: Sendable {
-        let ciphertext: Data
-        let descriptor: Descriptor
-
-        init(ciphertext: Data, descriptor: Descriptor) throws {
-            guard ciphertext.count == descriptor.bytes,
-                  Descriptor.digest(ciphertext) == descriptor.sha256 else { throw VoiceNoteMatrixError.unavailable }
-            self.ciphertext = ciphertext
-            self.descriptor = descriptor
-        }
-    }
-
-    struct Descriptor: Codable, Equatable, Sendable {
-        struct Key: Codable, Equatable, Sendable {
-            var kty = "oct"
-            var alg = "A256CTR"
-            let k: String
-            var key_ops = ["encrypt", "decrypt"]
-            var ext = true
-        }
-
-        let key: Key
-        let iv: String
-        let sha256: String
-        let bytes: Int
-
-        fileprivate static func digest(_ ciphertext: Data) -> String {
-            VoiceNoteEncryptedMedia.base64(Data(SHA256.hash(data: ciphertext)))
-        }
-    }
+    typealias Prepared = VoiceNoteEncryptedAttachment.Prepared
+    typealias Descriptor = VoiceNoteEncryptedAttachment.Descriptor
 
     static func prepare(_ note: OutgoingVoiceNote) throws -> Prepared {
-        let media = try VoiceNoteEncryptedMedia(note.bytes)
-        return try Prepared(ciphertext: media.ciphertext, descriptor: media.descriptor)
+        do {
+            return try VoiceNoteEncryptedAttachment.prepare(note)
+        } catch {
+            throw VoiceNoteMatrixError.unavailable
+        }
     }
 
     @MainActor
@@ -370,8 +318,8 @@ enum VoiceNoteMatrixSend {
         let prepared = try prepare(note)
         let url = try await upload(prepared.ciphertext)
         return try await send(prepared: prepared.descriptor, metadata: note.metadata, filename: note.filename,
-                           provider: provider, url: url, room: room, verifiedEncrypted: verifiedEncrypted,
-                           isCurrent: isCurrent, readEncryption: readEncryption)
+                              provider: provider, url: url, room: room, verifiedEncrypted: verifiedEncrypted,
+                              isCurrent: isCurrent, readEncryption: readEncryption)
     }
 
     @MainActor
@@ -406,73 +354,13 @@ enum VoiceNoteMatrixSend {
 
     static func content(prepared: Descriptor, metadata: VoiceNoteMetadata, filename: String,
                         provider: VoiceNoteProvider? = nil, url: String, extra: [String: Any] = [:]) throws -> String {
-        var content: [String: Any] = [
-            "msgtype": "m.audio",
-            "body": filename,
-            "filename": filename,
-            "info": ["duration": metadata.duration, "size": prepared.bytes, "mimetype": VoiceNoteFormat.mimeType],
-            "org.matrix.msc3245.voice": [String: String](),
-            "org.matrix.msc1767.audio": ["duration": metadata.duration, "waveform": metadata.waveform],
-            "file": [
-                "url": url, "v": "v2", "iv": prepared.iv,
-                "key": try JSONSerialization.jsonObject(with: JSONEncoder().encode(prepared.key)),
-                "hashes": ["sha256": prepared.sha256]
-            ]
-        ]
-        if let provider { content[VoiceNoteFormat.providerKey] = provider.rawValue }
-        content.merge(extra) { existing, _ in existing }
-        return String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
-    }
-}
-
-/// Matrix encrypted attachment v2. The AES-CTR key is unique to each
-/// upload, and the IV starts with a random 64-bit nonce and a zero counter.
-private struct VoiceNoteEncryptedMedia {
-    let ciphertext: Data
-    private let key: Data
-    private let iv: Data
-
-    init(_ plaintext: Data) throws {
-        var random = [UInt8](repeating: 0, count: 40)
-        guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else {
-            throw VoiceNoteMatrixError.unavailable
-        }
-        let key = Data(random.prefix(32))
-        let iv = Data(random.suffix(8)) + Data(repeating: 0, count: 8)
-        var cryptor: CCCryptorRef?
-        let created = key.withUnsafeBytes { keyBytes in
-            iv.withUnsafeBytes { ivBytes in
-                CCCryptorCreateWithMode(CCOperation(kCCEncrypt), CCMode(kCCModeCTR),
-                                       CCAlgorithm(kCCAlgorithmAES), CCPadding(ccNoPadding),
-                                       ivBytes.baseAddress, keyBytes.baseAddress, keyBytes.count,
-                                       nil, 0, 0, CCModeOptions(kCCModeOptionCTR_BE), &cryptor)
-            }
-        }
-        guard created == kCCSuccess, let cryptor else { throw VoiceNoteMatrixError.unavailable }
-        defer { CCCryptorRelease(cryptor) }
-
-        var ciphertext = Data(count: plaintext.count)
-        var written = 0
-        let status = ciphertext.withUnsafeMutableBytes { output in
-            plaintext.withUnsafeBytes { input in
-                CCCryptorUpdate(cryptor, input.baseAddress, input.count, output.baseAddress, output.count, &written)
-            }
-        }
-        guard status == kCCSuccess, written == plaintext.count else { throw VoiceNoteMatrixError.unavailable }
-        self.ciphertext = ciphertext
-        self.key = key
-        self.iv = iv
-    }
-
-    var descriptor: VoiceNoteMatrixSend.Descriptor {
-        let encodedKey = Self.base64(key)
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-        return .init(key: .init(k: encodedKey), iv: Self.base64(iv),
-                     sha256: VoiceNoteMatrixSend.Descriptor.digest(ciphertext), bytes: ciphertext.count)
-    }
-
-    fileprivate static func base64(_ data: Data) -> String {
-        data.base64EncodedString().replacingOccurrences(of: "=", with: "")
+        try VoiceNoteEncryptedAttachment.messageContent(
+            prepared: prepared,
+            metadata: metadata,
+            filename: filename,
+            provider: provider,
+            url: url,
+            extra: extra
+        )
     }
 }
