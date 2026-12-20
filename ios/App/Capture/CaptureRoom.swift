@@ -15,7 +15,6 @@ final class CaptureRoom {
         let register: @MainActor (String) async throws -> Void
     }
 
-    private struct Pointer: Codable { let roomId: String }
     private let operations: Operations
     private var ensuring: Task<String, Error>?
     private var candidate: String?
@@ -24,28 +23,18 @@ final class CaptureRoom {
         self.operations = operations
     }
 
+    /// Retired `io.atum.capture_room` creation path: live voice capture delivers
+    /// directly into the chosen cloud assistant's verified Matrix room and never
+    /// creates or registers dedicated capture rooms. Kept as a fail-closed stub
+    /// for session wiring until `LiveCaptureSession` drops the unused property.
     convenience init(matrix: LiveMatrixSession, intake: CaptureIntakeClient) {
         self.init(operations: Operations(
-            read: {
-                guard let json = try await matrix.serverGlobalAccountData(eventType: Self.marker) else { return nil }
-                return try JSONDecoder().decode(Pointer.self, from: Data(json.utf8)).roomId
-            },
-            isJoined: { try await matrix.captureJoinedRooms().contains($0) },
-            create: { try await matrix.createCaptureRoom() },
-            write: { roomID in
-                try matrix.runtime.requireCurrent()
-                let data = try JSONEncoder().encode(Pointer(roomId: roomID))
-                try await matrix.runtime.client.setAccountData(eventType: Self.marker,
-                                                               content: String(decoding: data, as: UTF8.self))
-            },
-            leave: { roomID in
-                let path = try matrix.captureRoomPath(roomID)
-                let (_, status) = try await matrix.authenticatedHomeserverRequest(
-                    path: path + "/leave", method: "POST", body: Data("{}".utf8)
-                )
-                guard status == 200 else { throw CaptureRoomFailure.unavailable }
-            },
-            register: { try await intake.register(roomID: $0) }
+            read: { nil },
+            isJoined: { _ in false },
+            create: { throw CaptureRoomFailure.unavailable },
+            write: { _ in throw CaptureRoomFailure.unavailable },
+            leave: { _ in throw CaptureRoomFailure.unavailable },
+            register: { _ in throw CaptureRoomFailure.unavailable }
         ))
     }
 
@@ -113,53 +102,11 @@ final class CaptureRoom {
 enum CaptureRoomFailure: Error { case unavailable, notPrivate }
 
 extension LiveMatrixSession {
-    func captureJoinedRooms() async throws -> Set<String> {
-        struct Joined: Decodable { let joined_rooms: [String] }
-        let (data, status) = try await authenticatedHomeserverRequest(path: "/_matrix/client/v3/joined_rooms")
-        guard status == 200 else { throw CaptureRoomFailure.unavailable }
-        return Set(try JSONDecoder().decode(Joined.self, from: data).joined_rooms)
-    }
-
     func captureRoomPath(_ id: String) throws -> String {
         guard CaptureRoom.isRoomID(id), let segment = Self.pathSegment(id) else {
             throw CaptureRoomFailure.unavailable
         }
         return "/_matrix/client/v3/rooms/" + segment
-    }
-
-    func createCaptureRoom() async throws -> String {
-        struct Created: Decodable { let room_id: String }
-        // The SDK's CreateRoomParameters has no initial state field. Create
-        // the marker with encryption and membership policy in one Matrix write.
-        let body: [String: Any] = [
-            "name": String(localized: "capture.room.name", defaultValue: "Voice capture", table: "CaptureLocalizable"),
-            "topic": String(localized: "capture.room.topic", defaultValue: "Your voice captures", table: "CaptureLocalizable"),
-            "preset": "private_chat",
-            "visibility": "private",
-            "invite": [String](),
-            "initial_state": [
-                ["type": "m.room.encryption", "state_key": "", "content": ["algorithm": "m.megolm.v1.aes-sha2"]],
-                ["type": "m.room.join_rules", "state_key": "", "content": ["join_rule": "invite"]],
-                ["type": "m.room.history_visibility", "state_key": "", "content": ["history_visibility": "joined"]],
-                ["type": CaptureRoom.marker, "state_key": "", "content": ["v": 1]]
-            ] as [[String: Any]]
-        ]
-        let (data, status) = try await authenticatedHomeserverRequest(
-            path: "/_matrix/client/v3/createRoom", method: "POST", body: JSONSerialization.data(withJSONObject: body)
-        )
-        guard status == 200 else { throw CaptureRoomFailure.unavailable }
-        let room = try JSONDecoder().decode(Created.self, from: data).room_id
-        guard CaptureRoom.isRoomID(room) else { throw CaptureRoomFailure.unavailable }
-        return room
-    }
-
-    func requirePrivateCaptureRoom(_ room: Room) async throws -> Bool {
-        let path = try captureRoomPath(room.id())
-        let (data, status) = try await authenticatedHomeserverRequest(path: path + "/state")
-        guard status == 200 else { throw CaptureRoomFailure.unavailable }
-        guard try CaptureRoomProof.isValid(data, owner: runtime.client.userId()),
-              room.membership() == .joined, room.activeMembersCount() == 1 else { throw CaptureRoomFailure.notPrivate }
-        return true
     }
 
     /// Reads the retired `io.atum.capture_room` pointer from the SDK's synced
