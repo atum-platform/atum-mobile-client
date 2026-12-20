@@ -197,6 +197,10 @@ final class LiveAppModel {
     /// client (`MobileWorkDoorClient`), and hardware-backed Secure Enclave
     /// P-256 approval keys (`SecureEnclavePhoneKeyStore`).
     let mobileWorkStore = MobileWorkStore()
+    /// REQ-MOBILE-WORK-GRAFT-NAV-01: Real T3 Code mobile web graft store,
+    /// account-generation fenced and backed by MAS Bearer mobile-sync routes
+    /// plus direct tunnel browser-session exchange.
+    let workMobileSyncStore = WorkMobileSyncStore()
     @ObservationIgnored private let mobileWorkDoor = MobileWorkDoorClient()
     @ObservationIgnored private var mobileWorkBindTask: Task<Void, Never>?
     @ObservationIgnored private var mobileWorkBindGeneration: UInt64 = 0
@@ -484,6 +488,7 @@ final class LiveAppModel {
                 // The outgoing client cannot be paired with the new context.
                 // publishSignedIn and the new domain client activate Work.
                 resetMobileWorkStore()
+                workMobileSyncStore.reset()
                 resetCompanyWorkForAccountSwitch()
                 // Only a newly bound client may serve the next account.
                 clearChatMemoryAccountScope()
@@ -775,6 +780,7 @@ final class LiveAppModel {
             syncCompanyPeopleRoles()
             rebindPhoneApprovals()
             rebindMobileWorkStore()
+            rebindWorkMobileSyncStore()
             resetCompanyWorkForAccountSwitch()
             syncCompanyWork(probeCapabilities: true)
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
@@ -1537,6 +1543,7 @@ final class LiveAppModel {
             if !deletingAccount, !startedPhoneCleanup, context?.installation == installation,
                !signOutInProgress, case .signedIn = stage {
                 rebindMobileWorkStore()
+                rebindWorkMobileSyncStore()
                 syncCompanyWork(probeCapabilities: true, forceReprobe: true)
             }
         }
@@ -10195,6 +10202,7 @@ final class LiveAppModel {
             accountAccessFenced = false
         }
         rebindMobileWorkStore()
+        rebindWorkMobileSyncStore()
         syncCompanyWork(probeCapabilities: true)
         lockedCaptureOwner = nil
         launchFailureOutcome = nil
@@ -10345,6 +10353,7 @@ final class LiveAppModel {
         officialAccountsCadence.activate(nil)
         resetFounderState()
         resetMobileWorkStore()
+        workMobileSyncStore.reset()
         resetCompanyWorkForSignOut()
     }
 
@@ -10390,11 +10399,28 @@ final class LiveAppModel {
     func syncMobileWorkAccess() {
         let offline = accountConnection == .offline
         mobileWorkStore.handleConnectivityChanged(isOffline: offline)
+        workMobileSyncStore.handleConnectivityChanged(isOffline: offline)
         if betaFeatures && !offline {
             if mobileWorkBindTask == nil { rebindMobileWorkStore() }
+            rebindWorkMobileSyncStore()
         } else {
             resetMobileWorkStore()
+            if !betaFeatures { workMobileSyncStore.reset() }
         }
+    }
+
+    private func rebindWorkMobileSyncStore() {
+        guard !signOutInProgress, !accountAccessFenced,
+              case let .signedIn(account) = stage,
+              let client = domainClient,
+              let current = context,
+              appAccountInstallationID == current.installation.id,
+              account.matrixUserID == current.runtime.ticket.session.userID else {
+            workMobileSyncStore.reset()
+            return
+        }
+        workMobileSyncStore.bind(accountID: account.matrixUserID, platform: client)
+        workMobileSyncStore.handleConnectivityChanged(isOffline: accountConnection == .offline)
     }
 
     /// An unenrolled phone may negotiate /me, but only an active registration
@@ -13814,6 +13840,7 @@ final class LiveAppModel {
         accountAccessFenced = true
         syncCompanyBotProfile()
         resetMobileWorkStore()
+        workMobileSyncStore.reset()
         resetCompanyWorkForSignOut()
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: resolvedDefaults)
@@ -15525,6 +15552,7 @@ extension LiveAppModel {
         syncCompanyBotProfile()
         liveMatrix?.cancelPushRoomObservation()
         resetMobileWorkStore()
+        workMobileSyncStore.reset()
         resetCompanyWorkForSignOut()
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: captureDefaults)

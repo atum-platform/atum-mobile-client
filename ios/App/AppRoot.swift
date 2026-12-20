@@ -1837,7 +1837,9 @@ private struct SignedInShell: View {
             // Catch an access change between publishSignedIn and mounting the
             // shell, without dispatching a second initial /me request.
             .onChange(of: model.betaFeatures && model.accountConnection != .offline, initial: true) { _, enabled in
-                if enabled || model.mobileWorkStore.accountID != nil { model.syncMobileWorkAccess() }
+                if enabled || model.mobileWorkStore.accountID != nil || model.workMobileSyncStore.accountID != nil {
+                    model.syncMobileWorkAccess()
+                }
             }
             // A Work route carries the old phone's host and thread identifiers.
             .onChange(of: model.mobileWorkStore.accountGeneration) { _, _ in
@@ -2079,19 +2081,16 @@ private struct RootTabsHost: View {
     }
 }
 
-/// RD-7: the personal Work tab's root view, mounted only when
-/// `RedesignGate.drawsWorkTab` is enabled in personal space.
+/// RD-7 / REQ-MOBILE-WORK-GRAFT-NAV-01: the personal Work tab's root view,
+/// mounted only when `RedesignGate.drawsWorkTab` is enabled in personal space.
+/// Mounts the real T3 Code mobile web graft directly without any phone-approval gate.
 private struct WorkTabHost: View {
     let shell: RootShell
 
     var body: some View {
-        let store = shell.model.mobileWorkStore
-        if store.phoneID == nil, let approvals = shell.model.phoneApprovals {
-            PhoneApprovalSettingsPage(design: shell.design, model: approvals)
-        } else {
-            WorkTabRootView(design: shell.design, store: store)
-                .id(store.accountGeneration)
-        }
+        let store = shell.model.workMobileSyncStore
+        WorkT3WebGraftView(design: shell.design, store: store)
+            .id(store.accountGeneration)
     }
 }
 
