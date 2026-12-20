@@ -389,6 +389,17 @@ public final class MobileWorkStore {
 
     // MARK: - Account Binding, Reset & Privacy Lifecycle
 
+    /// Account discovery is allowed before the user chooses to enroll this phone.
+    /// No device identity, Door transport or signing keys are available in this state.
+    public func bindForDiscovery(accountID: String, ownerPrincipal: NativeID,
+                                 platform: any MobileWorkPlatformAPI) {
+        reset()
+        self.accountID = accountID
+        self.ownerPrincipal = ownerPrincipal
+        self.platform = platform
+        self.keyWipePending = hasPendingWipeForBoundOwner()
+    }
+
     public func rebind(
         accountID: String,
         ownerPrincipal: NativeID,
@@ -398,15 +409,23 @@ public final class MobileWorkStore {
         door: any MobileWorkDoorAPI,
         keys: any PhoneApprovalKeyStore
     ) {
-        reset()
-        self.accountID = accountID
-        self.ownerPrincipal = ownerPrincipal
+        bindForDiscovery(accountID: accountID, ownerPrincipal: ownerPrincipal, platform: platform)
+        bindPhone(phoneID: phoneID, phoneEpoch: phoneEpoch, door: door, keys: keys)
+    }
+
+    /// Upgrade discovery only after this account's live /me has authorized Work.
+    public func activateEnrolledPhone(phoneID: NativeID, phoneEpoch: Int64,
+                                      door: any MobileWorkDoorAPI, keys: any PhoneApprovalKeyStore) {
+        guard capabilities != nil, !isOffline, self.phoneID == nil, !isCurrentOwnerKeyWipePending else { return }
+        bindPhone(phoneID: phoneID, phoneEpoch: phoneEpoch, door: door, keys: keys)
+    }
+
+    private func bindPhone(phoneID: NativeID, phoneEpoch: Int64,
+                           door: any MobileWorkDoorAPI, keys: any PhoneApprovalKeyStore) {
         self.phoneID = phoneID
         self.phoneEpoch = phoneEpoch
-        self.platform = platform
         self.door = door
         self.keys = keys
-        self.keyWipePending = hasPendingWipeForBoundOwner()
     }
 
     /// Immediately fences all in-flight operations, cancels live polling & expiry timers,
@@ -517,6 +536,13 @@ public final class MobileWorkStore {
     public func handleConnectivityChanged(isOffline: Bool) {
         self.isOffline = isOffline
         if isOffline {
+            // A reconnect must negotiate a new entitlement before restoring any host.
+            accountGeneration &+= 1
+            capabilities = nil
+            hostsRevision = 0
+            hosts = []
+            hostsLoadFailed = false
+            selectedHostID = nil
             invalidateAllHostsContent(listState: .offline, detailState: .offline, clearAssertions: true)
         }
     }
@@ -639,18 +665,19 @@ public final class MobileWorkStore {
     }
 
     public func refreshCapabilities(account: OIDCRestoredAccount? = nil) async {
-        guard let platform else { return }
+        guard let platform, !isOffline, !Task.isCancelled else { return }
         let gen = accountGeneration
         let gate = makeAccountGate(generation: gen, allowWhileWipePending: true)
-        do {
-            let me = try await platform.fetchWorkCapabilities(account: account, dispatchGate: gate)
-            guard accountGeneration == gen else { return }
-            capabilities = me.capabilities
-        } catch {
-            guard accountGeneration == gen else { return }
-            // Fail closed on any refresh error.
+        let me = try? await platform.fetchWorkCapabilities(account: account, dispatchGate: gate)
+        guard accountGeneration == gen, !Task.isCancelled else { return }
+        // The shell's beta flag can come from a previous session. Require the
+        // live answer for the bound principal to agree before exposing Work.
+        guard let me, me.principal == ownerPrincipal, me.betaFeatures,
+              MobileWorkCapabilityGate.evaluate(me: me, accountSignedIn: true, space: .personal).isEnabled else {
             capabilities = nil
+            return
         }
+        capabilities = me.capabilities
     }
 
     public func refreshHosts() async {

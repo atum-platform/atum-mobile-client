@@ -206,9 +206,9 @@ final class LiveAppModel {
         let clientID: ObjectIdentifier
         let accountID: String
         let ownerPrincipal: NativeID
-        let phoneID: NativeID
-        let phoneEpoch: Int64
-        let keyNamespace: String
+        let phoneID: NativeID?
+        let phoneEpoch: Int64?
+        let keyNamespace: String?
     }
 
     @MainActor
@@ -10385,12 +10385,25 @@ final class LiveAppModel {
         mobileWorkStore.reset()
     }
 
-    /// Rebinds `mobileWorkStore` to the active signed-in account's
-    /// `NativeDomainClient` (`MobileWorkPlatformAPI`), `MobileWorkDoorClient`,
-    /// and hardware-backed Secure Enclave approval keys (`SecureEnclavePhoneKeyStore`).
-    /// Fails closed (resets the store) if no domain client, reconciled owner
-    /// principal, or active phone-approval registration is present.
+    /// The binding task owns discovery. An access change cancels the old
+    /// probe before it can publish into the next account or online session.
+    func syncMobileWorkAccess() {
+        let offline = accountConnection == .offline
+        mobileWorkStore.handleConnectivityChanged(isOffline: offline)
+        if betaFeatures && !offline {
+            if mobileWorkBindTask == nil { rebindMobileWorkStore() }
+        } else {
+            resetMobileWorkStore()
+        }
+    }
+
+    /// An unenrolled phone may negotiate /me, but only an active registration
+    /// supplies the device identity, Door client and Secure Enclave keys.
     private func rebindMobileWorkStore() {
+        // Keep the setup page mounted while the first enrollment is running.
+        // A bound signer must still be retired at the start of any mutation.
+        if phoneApprovals?.busy == .settingUp, mobileWorkBoundScope?.phoneID == nil,
+           mobileWorkStore.capabilities != nil { return }
         mobileWorkBindGeneration &+= 1
         mobileWorkBindTask?.cancel()
         mobileWorkBindTask = nil
@@ -10422,6 +10435,9 @@ final class LiveAppModel {
         }
 
         mobileWorkBindTask = Task { @MainActor [weak self] in
+            defer {
+                if self?.mobileWorkBindGeneration == generation { self?.mobileWorkBindTask = nil }
+            }
             let registration = await PhoneApprovalLive.registration(owner: accountID)
             guard let self,
                   !Task.isCancelled,
@@ -10441,10 +10457,13 @@ final class LiveAppModel {
                 self.resetMobileWorkStore()
                 return
             }
-            guard let registration, registration.owner == accountID,
-                  let phoneID = try? NativeID(registration.deviceServiceId.uuidString.lowercased()) else {
-                self.mobileWorkBoundScope = nil
-                self.mobileWorkStore.reset()
+            guard self.betaFeatures, self.accountConnection != .offline else {
+                self.resetMobileWorkStore()
+                return
+            }
+            let phoneID = registration.flatMap { try? NativeID($0.deviceServiceId.uuidString.lowercased()) }
+            guard registration == nil || (registration?.owner == accountID && phoneID != nil) else {
+                self.resetMobileWorkStore()
                 return
             }
             let nextScope = MobileWorkBoundScope(
@@ -10452,30 +10471,28 @@ final class LiveAppModel {
                 accountID: accountID,
                 ownerPrincipal: ownerPrincipal,
                 phoneID: phoneID,
-                phoneEpoch: registration.enrollmentEpoch,
-                keyNamespace: registration.namespace.value
+                phoneEpoch: registration?.enrollmentEpoch,
+                keyNamespace: registration?.namespace.value
             )
-            guard self.mobileWorkBoundScope != nextScope else {
-                self.mobileWorkStore.handleConnectivityChanged(isOffline: self.accountConnection == .offline)
-                if self.betaFeatures, self.mobileWorkStore.capabilities == nil, self.accountConnection != .offline {
-                    await self.mobileWorkStore.refreshCapabilities()
+            let store = self.mobileWorkStore
+            if self.mobileWorkBoundScope != nextScope {
+                // A first enrollment for the same owner can upgrade the existing
+                // discovery binding in place, keeping the selected Work tab.
+                if self.mobileWorkBoundScope == nil || self.mobileWorkBoundScope?.phoneID != nil {
+                    store.bindForDiscovery(accountID: accountID, ownerPrincipal: ownerPrincipal, platform: client)
                 }
-                return
+                self.mobileWorkBoundScope = nextScope
             }
-            self.mobileWorkBoundScope = nextScope
-            self.mobileWorkStore.rebind(
-                accountID: accountID,
-                ownerPrincipal: ownerPrincipal,
-                phoneID: phoneID,
-                phoneEpoch: registration.enrollmentEpoch,
-                platform: client,
-                door: self.mobileWorkDoor,
-                keys: vault.store(for: registration.namespace)
-            )
-            self.mobileWorkStore.handleConnectivityChanged(isOffline: self.accountConnection == .offline)
-            if self.betaFeatures, self.accountConnection != .offline {
-                await self.mobileWorkStore.refreshCapabilities()
+            store.handleConnectivityChanged(isOffline: false)
+            if store.capabilities == nil {
+                await store.refreshCapabilities(account: ownerAccount)
             }
+            guard !Task.isCancelled, self.mobileWorkBindGeneration == generation,
+                  self.betaFeatures, self.accountConnection != .offline,
+                  store.capabilities != nil, store.phoneID == nil,
+                  let registration, let phoneID else { return }
+            store.activateEnrolledPhone(phoneID: phoneID, phoneEpoch: registration.enrollmentEpoch,
+                                        door: self.mobileWorkDoor, keys: vault.store(for: registration.namespace))
         }
     }
 

@@ -90,3 +90,36 @@ lone "Chats" tab:
 - Device pass: light/dark accent on the glass bar, Reduce Transparency, large
   Dynamic Type with titles on/off, tab-bar hide on channel push, header with
   no strip gap.
+
+## Combined 1.0.34 review and fix
+
+Reviewed the native Team Space tabs and server-gated Personal Work together
+on top of `bece58b3`. The scripted Team Space UI tests select the legacy
+tab in `ScriptedHomeHost.applyDebugSurface`, so their existing page strip
+assertions still apply. Native tab selection, paths, Board links, membership
+changes and voice capture restrictions remain covered by the router tests.
+
+Two Personal Work failures were reproduced by tracing the binding lifecycle.
+
+- `PhoneApprovalLifecycle.refresh` returns the current status without a
+  registration. Only the explicit setup action enrolls a phone. Resetting
+  the store for an unenrolled account made its capability request a no-op.
+  Discovery now binds the reconciled account and platform first. The live
+  answer must match the principal, beta flag, entitlement and contract.
+  The Work tab presents the existing Phone Approval setup page until the
+  first enrollment completes. Only then can the live binding attach Door
+  and signing keys. No automatic enrollment or new copy was added.
+- Offline invalidation retained the entitlement and hosts, skipping the
+  reconnect check. It now clears both and fences late responses. The
+  cancellable model binding owns discovery across startup, beta changes,
+  registration changes and reconnect. The shell observes the store directly.
+  Account and client changes, sign-out and beta loss invalidate the binding.
+
+The 26 focused Work store/client tests passed, including observation of the
+first entitlement, denied and mismatched accounts, discovery without a
+phone or host access, enrollment, and late completion after offline or reset.
+Swift 6 simulator checks use the package modules, real router, tab bar, Work
+and enrollment views, and extracted binding and shell code with unrelated
+dependencies stubbed. The build host still needs to run the app and UI tests,
+verify fresh phone setup against the internal audience, and inspect the
+packaged artifact. Local source review does not establish TestFlight delivery.

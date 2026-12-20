@@ -1815,9 +1815,6 @@ private struct SignedInShell: View {
                 let wasCompany = router.spaceScope.isCompany
                 router.setTeamSpaceHidden(teamSpaceGate.isHidden)
                 if wasCompany, !router.spaceScope.isCompany { shell.reopenDisplayedRetainedRoom() }
-                if model.betaFeatures, model.mobileWorkStore.capabilities == nil, model.accountConnection != .offline {
-                    Task { await model.mobileWorkStore.refreshCapabilities() }
-                }
             }
             // RD-5: avatar space switching for a signed-in beta account only
             // (`RedesignGate`, `.spaceSwitch`); everyone else keeps today's
@@ -1837,14 +1834,10 @@ private struct SignedInShell: View {
                 router.setWorkTabEnabled(on)
                 if !on { model.mobileWorkStore.closeThread() }
             }
-            // RD-7 D-3: propagate connectivity loss immediately so memory-only
-            // Work content and outcomes wipe as soon as the phone goes offline,
-            // and probe `/me` work_relay capabilities once back online.
-            .onChange(of: model.accountConnection == .offline, initial: true) { _, offline in
-                model.mobileWorkStore.handleConnectivityChanged(isOffline: offline)
-                if !offline, model.betaFeatures, model.mobileWorkStore.capabilities == nil {
-                    Task { await model.mobileWorkStore.refreshCapabilities() }
-                }
+            // Catch an access change between publishSignedIn and mounting the
+            // shell, without dispatching a second initial /me request.
+            .onChange(of: model.betaFeatures && model.accountConnection != .offline, initial: true) { _, enabled in
+                if enabled || model.mobileWorkStore.accountID != nil { model.syncMobileWorkAccess() }
             }
             // A Work route carries the old phone's host and thread identifiers.
             .onChange(of: model.mobileWorkStore.accountGeneration) { _, _ in
@@ -2092,10 +2085,13 @@ private struct WorkTabHost: View {
     let shell: RootShell
 
     var body: some View {
-        WorkTabRootView(design: shell.design, store: shell.model.mobileWorkStore)
-            // Re-run bootstrap if the tab appeared before the async bind, or
-            // the client or phone changed while the tab was mounted.
-            .id(shell.model.mobileWorkStore.accountGeneration)
+        let store = shell.model.mobileWorkStore
+        if store.phoneID == nil, let approvals = shell.model.phoneApprovals {
+            PhoneApprovalSettingsPage(design: shell.design, model: approvals)
+        } else {
+            WorkTabRootView(design: shell.design, store: store)
+                .id(store.accountGeneration)
+        }
     }
 }
 
