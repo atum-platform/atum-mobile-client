@@ -623,7 +623,11 @@ final class CaptureDelivery {
                 },
                 verifyAssistantRoom: { target in
                     let room = try matrix.room(id: target.roomID)
-                    return try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: target.assistantUserID)
+                    // The delivery preflight already caches upload eligibility.
+                    // Never authorize the key-bearing send from a cached proof.
+                    return try await matrix.requireVoiceNoteAssistantRoom(
+                        room, assistantID: target.assistantUserID, bypassCache: true
+                    )
                 },
                 uploadWithProgress: { bytes, target, recordingID, attemptID, onProgress in
                     let rev = consentRevision()
@@ -1061,8 +1065,6 @@ final class CaptureDelivery {
                     return
                 }
             }
-            // Key-bearing send always requires a fresh server room proof after upload.
-            onInvalidateRoomCache?(target.roomID)
             let (provider, verifiedEncrypted) = try await verifyDestination(target, using: assistantOps, revision: consentRev)
             guard progress.requiresEncryption != true || verifiedEncrypted else {
                 throw VoiceNoteMatrixError.unavailable
@@ -1801,9 +1803,7 @@ final class CaptureDelivery {
     static func uploadMedia(
         _ bytes: Data,
         request: URLRequest,
-        transport: @MainActor (URLRequest) async throws -> (Data, Int) = {
-            try await CaptureIntakeClient.perform($0, resourceTimeout: 300)
-        }
+        transport: (@MainActor (URLRequest) async throws -> (Data, Int))? = nil
     ) async throws -> String {
         try await uploadMedia(
             bytes,

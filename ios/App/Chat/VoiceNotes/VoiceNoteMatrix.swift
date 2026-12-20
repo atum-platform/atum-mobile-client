@@ -15,11 +15,14 @@ enum VoiceNoteMatrixError: Error {
 }
 
 extension LiveMatrixSession {
-    private static let voiceNoteAssistantRoomCache = VoiceNoteAssistantRoomVerifier.Cache()
+    // A deallocated session's object address may be reused by its successor.
+    private static weak var voiceNoteCacheOwner: LiveMatrixSession?
+    private static var voiceNoteAssistantRoomCache = VoiceNoteAssistantRoomVerifier.Cache()
 
     /// Invalidates cached verified assistant-room ownership (e.g. on consent
     /// revocation, target change, sign-out, or before a post-upload key send).
     func invalidateVoiceNoteAssistantRoomCache(roomID: String? = nil) {
+        guard Self.voiceNoteCacheOwner === self else { return }
         Self.voiceNoteAssistantRoomCache.invalidate(targetRoomID: roomID)
     }
 
@@ -58,7 +61,9 @@ extension LiveMatrixSession {
     /// Account data and all media/event operations stay inside the SDK.
     func voiceNoteConsent(room: Room, assistantID: String, confirmed: VoiceNoteProvider?,
                           isCurrent: @MainActor () -> Bool) async throws -> VoiceNoteTranscription.Decision {
-        try await requireVoiceNoteAssistantRoom(room, assistantID: assistantID)
+        // Only a read-only consent lookup can use a warm proof. Grant writes,
+        // actual turn admission and Apple bridge requests require server state.
+        try await requireVoiceNoteAssistantRoom(room, assistantID: assistantID, bypassCache: confirmed != nil)
         guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
         let provider = try await voiceNoteProvider(assistantID: assistantID)
         guard isCurrent(), room.membership() == .joined, room.activeMembersCount() == 2 else {
@@ -178,12 +183,17 @@ extension LiveMatrixSession {
     func requireVoiceNoteAssistantRoom(
         _ room: Room,
         assistantID: String,
-        bypassCache: Bool = false
+        bypassCache: Bool = true
     ) async throws -> Bool {
+        try runtime.requireCurrent()
+        if Self.voiceNoteCacheOwner !== self {
+            Self.voiceNoteAssistantRoomCache = VoiceNoteAssistantRoomVerifier.Cache()
+            Self.voiceNoteCacheOwner = self
+        }
         let owner = room.ownUserId()
         let target = room.id()
         let sessionID = UInt64(bitPattern: Int64(Int(bitPattern: ObjectIdentifier(self))))
-        let rowsByID = Dictionary(uniqueKeysWithValues: rooms.map { ($0.roomID, $0) })
+        let rowsByID = Dictionary(rooms.map { ($0.roomID, $0) }, uniquingKeysWith: { first, _ in first })
 
         do {
             return try await VoiceNoteAssistantRoomVerifier.verify(
@@ -194,7 +204,7 @@ extension LiveMatrixSession {
                     .init(
                         sessionID: sessionID,
                         sessionEpoch: self.sessionEpoch,
-                        accountUserID: owner,
+                        accountUserID: self.runtime.ticket.session.userID,
                         roomPublication: self.roomPublication
                     )
                 },
@@ -202,7 +212,7 @@ extension LiveMatrixSession {
                 bypassCache: bypassCache,
                 cache: Self.voiceNoteAssistantRoomCache,
                 isTargetStillJoinedWithTwoMembers: {
-                    room.membership() == .joined && room.activeMembersCount() == 2
+                    (try? self.runtime.requireCurrent()) != nil && room.membership() == .joined && room.activeMembersCount() == 2
                 },
                 fetchJoinedRooms: {
                     struct JoinedRooms: Decodable { let joined_rooms: [String] }
@@ -235,38 +245,23 @@ extension LiveMatrixSession {
         owner: String,
         assistant: String
     ) async -> VoiceNoteAssistantRoomVerifier.LocalRoomHint {
-        if let row {
-            let rowHint = VoiceNoteAssistantRoomVerifier.localHint(
-                roomType: row.roomType,
-                hasCreateState: row.hasCreateState,
-                activeMemberCount: row.memberCount,
-                knownMemberUserIDs: row.memberUserIDs + row.sampledMemberUserIDs,
-                owner: owner,
-                assistant: assistant
-            )
-            if rowHint == .excluded { return .excluded }
+        // A nil display type can mean malformed or oversized create content.
+        // Only an explicit non-assistant type is conclusive at the roster layer.
+        if let row, row.hasCreateState, let type = row.roomType, type != "io.atum.assistant" {
+            return .excluded
         }
-        guard let cached = try? runtime.client.getRoom(roomId: roomID) else {
-            return .unknown
-        }
-        let activeCount = cached.activeMembersCount()
-        if activeCount > 2 { return .excluded }
-
-        var hasCreateState = row?.hasCreateState ?? false
-        var roomType = row?.roomType
-        if let create = try? await cached.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
+        guard let cached = try? runtime.client.getRoom(roomId: roomID) else { return .unknown }
+        var hasCreateState = row?.hasCreateState == true && row?.roomType != nil
+        if !hasCreateState,
+           let create = try? await cached.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
            let fields = (try? JSONSerialization.jsonObject(with: Data(create.contentJson.utf8))) as? [String: Any] {
+            guard fields["type"] as? String == "io.atum.assistant" else { return .excluded }
             hasCreateState = true
-            roomType = fields["type"] as? String
         }
-        let memberKeys: [String] = (try? await cached.stateEvents(eventType: .roomMember))?.map(\.stateKey) ?? []
+        let keys = (try? await cached.stateEvents(eventType: .roomMember))?.map(\.stateKey) ?? []
         return VoiceNoteAssistantRoomVerifier.localHint(
-            roomType: roomType,
-            hasCreateState: hasCreateState,
-            activeMemberCount: activeCount,
-            knownMemberUserIDs: memberKeys,
-            owner: owner,
-            assistant: assistant
+            roomType: hasCreateState ? "io.atum.assistant" : nil, hasCreateState: hasCreateState,
+            memberStateKeys: keys, owner: owner, assistant: assistant
         )
     }
 

@@ -247,15 +247,8 @@ public struct VoiceNoteAssistantRoom: Sendable {
     }
 }
 
-/// Eliminates the unbounded N+1 `/joined_rooms` -> `/state` HTTP storm on
-/// assistant voice note sends while preserving 100% of desktop turn-admission
-/// and E2EE downgrade-fencing invariants:
-/// 1. Local immutable-state filtering skips non-`io.atum.assistant` rooms,
-///    rooms with >2 active members, and rooms with any member outside `{owner, assistant}`.
-/// 2. Target room `/state` is verified fail-fast before scanning candidates.
-/// 3. Remaining candidate/unknown room `/state` fetches are bounded to concurrency 4.
-/// 4. Verified ownership is cached per `(sessionID, sessionEpoch, accountUserID, roomPublication)`
-///    with TTL + instant invalidation on scope change, E2EE mismatch, or failure.
+/// Verify the target first, then check possible competitors with bounded
+/// concurrency. Only a read-only preflight may reuse a cached proof.
 public enum VoiceNoteAssistantRoomVerifier {
     public static let maxConcurrentStateFetches = 4
     public static let defaultCacheTTL: TimeInterval = 30
@@ -280,11 +273,19 @@ public enum VoiceNoteAssistantRoomVerifier {
 
     @MainActor
     public final class Cache {
-        private struct Key: Hashable { let assistantID: String; let targetRoomID: String }
-        private struct Entry: Equatable { let encrypted: Bool; let verifiedAt: Date }
+        private struct Entry {
+            let scope: CacheScope
+            let assistantID: String
+            let targetRoomID: String
+            let encrypted: Bool
+            let verifiedAt: Date
+        }
 
-        private var scope: CacheScope?
-        private var entries: [Key: Entry] = [:]
+        // Matrix encryption is irreversible. Evicting a short-lived admission
+        // must not forget a previous encrypted proof for the same room.
+        fileprivate var encryptedRooms: Set<String> = []
+        private var entry: Entry?
+        fileprivate var pending: [String: UUID] = [:]
         private let ttl: TimeInterval
         private let now: @MainActor () -> Date
 
@@ -294,58 +295,34 @@ public enum VoiceNoteAssistantRoomVerifier {
             self.now = now
         }
 
-        public func lookup(scope: CacheScope, assistantID: String, targetRoomID: String,
-                           localCachedEncryption: Bool?) -> Bool? {
-            if self.scope != scope {
-                self.scope = scope
-                entries.removeAll()
-                return nil
-            }
-            let key = Key(assistantID: assistantID, targetRoomID: targetRoomID)
-            guard let entry = entries[key] else { return nil }
+        fileprivate func lookup(scope: CacheScope, assistantID: String, targetRoomID: String,
+                                localCachedEncryption: Bool?) -> Bool? {
+            guard let entry, entry.scope == scope, entry.assistantID == assistantID,
+                  entry.targetRoomID == targetRoomID, localCachedEncryption == entry.encrypted else { return nil }
             let age = now().timeIntervalSince(entry.verifiedAt)
-            guard age >= 0, age < ttl,
-                  let localCachedEncryption, localCachedEncryption == entry.encrypted else {
-                entries.removeValue(forKey: key)
-                return nil
-            }
-            return entry.encrypted
+            return age >= 0 && age < ttl ? entry.encrypted : nil
         }
 
-        public func store(scope: CacheScope, assistantID: String, targetRoomID: String, encrypted: Bool) {
-            if self.scope != scope {
-                self.scope = scope
-                entries.removeAll()
-            }
-            entries[Key(assistantID: assistantID, targetRoomID: targetRoomID)] = Entry(
-                encrypted: encrypted, verifiedAt: now()
-            )
+        fileprivate func store(scope: CacheScope, assistantID: String, targetRoomID: String, encrypted: Bool) {
+            entry = Entry(scope: scope, assistantID: assistantID, targetRoomID: targetRoomID,
+                          encrypted: encrypted, verifiedAt: now())
         }
 
-        public func invalidate(assistantID: String? = nil, targetRoomID: String? = nil) {
-            entries = entries.filter { key, _ in
-                let matchesAssistant = assistantID.map { key.assistantID == $0 } ?? true
-                let matchesRoom = targetRoomID.map { key.targetRoomID == $0 } ?? true
-                return !(matchesAssistant && matchesRoom)
-            }
-        }
-
-        public func invalidateAll() {
-            scope = nil
-            entries.removeAll()
+        /// A pending request must not repopulate the cache after invalidation
+        /// or overwrite a newer proof (including a newer failed verification).
+        public func invalidate(targetRoomID: String? = nil) {
+            if let targetRoomID { pending[targetRoomID] = nil } else { pending.removeAll() }
+            if targetRoomID == nil || entry?.targetRoomID == targetRoomID { entry = nil }
         }
     }
 
-    /// Classifies a non-target joined room strictly from immutable/monotonic local facts:
-    /// `m.room.create` `type` is immutable, and `m.room.member` state keys are monotonic
-    /// (departed members remain in `/state`), so any third-party member or `activeMemberCount > 2`
-    /// permanently disqualifies `members.count == 2` with `{owner, assistant}`.
-    public static func localHint(roomType: String?, hasCreateState: Bool, activeMemberCount: UInt64?,
-                                 knownMemberUserIDs: [String], owner: String, assistant: String) -> LocalRoomHint {
+    /// Only use decoded create state and actual member event keys. Counts,
+    /// roster samples and heroes are summaries, not membership history.
+    public static func localHint(roomType: String?, hasCreateState: Bool,
+                                 memberStateKeys: [String], owner: String, assistant: String) -> LocalRoomHint {
         if hasCreateState, roomType != "io.atum.assistant" { return .excluded }
-        if let activeMemberCount, activeMemberCount > 2 { return .excluded }
-        if knownMemberUserIDs.contains(where: { !$0.isEmpty && $0 != owner && $0 != assistant }) { return .excluded }
-        return (hasCreateState && roomType == "io.atum.assistant") ? .candidate : .unknown
+        if memberStateKeys.contains(where: { !$0.isEmpty && $0 != owner && $0 != assistant }) { return .excluded }
+        return hasCreateState ? .candidate : .unknown
     }
 
     @MainActor
@@ -355,7 +332,7 @@ public enum VoiceNoteAssistantRoomVerifier {
         assistantID: String,
         currentScope: @MainActor () -> CacheScope,
         localCachedEncryption: @MainActor () -> Bool?,
-        bypassCache: Bool = false,
+        bypassCache: Bool = true,
         cache: Cache? = nil,
         maxConcurrency: Int = maxConcurrentStateFetches,
         isTargetStillJoinedWithTwoMembers: @MainActor () -> Bool,
@@ -363,55 +340,70 @@ public enum VoiceNoteAssistantRoomVerifier {
         inspectLocalRoom: @MainActor (_ roomID: String) async -> LocalRoomHint,
         fetchRoomState: @Sendable @escaping (_ roomID: String, _ isTarget: Bool) async throws -> Data?
     ) async throws -> Bool {
-        guard owner != assistantID, isTargetStillJoinedWithTwoMembers() else {
-            cache?.invalidate(assistantID: assistantID, targetRoomID: targetRoomID)
+        try Task.checkCancellation()
+        let initialScope = currentScope()
+        guard owner == initialScope.accountUserID, owner != assistantID, isTargetStillJoinedWithTwoMembers() else {
+            cache?.invalidate(targetRoomID: targetRoomID)
             throw VoiceNoteMatrixCoreError.unavailable
         }
-        let initialScope = currentScope()
+        let initialEncryption = localCachedEncryption()
+        if initialEncryption == true { cache?.encryptedRooms.insert(targetRoomID) }
         if !bypassCache, let cache,
            let cachedEncrypted = cache.lookup(scope: initialScope, assistantID: assistantID,
                                               targetRoomID: targetRoomID,
-                                              localCachedEncryption: localCachedEncryption()) {
+                                              localCachedEncryption: initialEncryption),
+           cachedEncrypted || !cache.encryptedRooms.contains(targetRoomID) {
             return cachedEncrypted
         }
 
-        do {
-            let joined = try await fetchJoinedRooms()
-            guard joined.contains(targetRoomID),
-                  let targetData = try await fetchRoomState(targetRoomID, true),
-                  let current = try VoiceNoteAssistantRoom(roomID: targetRoomID, owner: owner,
-                                                           assistant: assistantID, state: targetData,
-                                                           allowAssistantInvite: false),
-                  current.canAdmitTurn else {
-                throw VoiceNoteMatrixCoreError.unavailable
-            }
-
-            var remoteCandidates: [String] = []
-            for roomID in joined.sorted() where roomID != targetRoomID {
-                if await inspectLocalRoom(roomID) != .excluded {
-                    remoteCandidates.append(roomID)
-                }
-            }
-
-            let candidates = try await boundedThrowingMap(remoteCandidates, limit: maxConcurrency) { roomID in
-                guard let data = try await fetchRoomState(roomID, false) else { return nil as VoiceNoteAssistantRoom? }
-                return try VoiceNoteAssistantRoom(roomID: roomID, owner: owner, assistant: assistantID,
-                                                  state: data, allowAssistantInvite: true)
-            }.compactMap { $0 }
-
-            guard current.admitsTurn(otherRooms: candidates), isTargetStillJoinedWithTwoMembers() else {
-                throw VoiceNoteMatrixCoreError.unavailable
-            }
-            // Only cache if scope did not advance while remote verification was in flight.
-            if let cache, currentScope() == initialScope {
-                cache.store(scope: initialScope, assistantID: assistantID,
-                            targetRoomID: targetRoomID, encrypted: current.encrypted)
-            }
-            return current.encrypted
-        } catch {
-            cache?.invalidate(assistantID: assistantID, targetRoomID: targetRoomID)
-            throw error
+        cache?.invalidate(targetRoomID: targetRoomID)
+        let request = UUID()
+        cache?.pending[targetRoomID] = request
+        defer {
+            if cache?.pending[targetRoomID] == request { cache?.pending[targetRoomID] = nil }
         }
+        let joined = try await fetchJoinedRooms()
+        guard joined.contains(targetRoomID),
+              let targetData = try await fetchRoomState(targetRoomID, true),
+              let current = try VoiceNoteAssistantRoom(roomID: targetRoomID, owner: owner,
+                                                       assistant: assistantID, state: targetData,
+                                                       allowAssistantInvite: false),
+              current.canAdmitTurn else {
+            throw VoiceNoteMatrixCoreError.unavailable
+        }
+
+        if current.encrypted { cache?.encryptedRooms.insert(targetRoomID) }
+        var remoteCandidates: [String] = []
+        for roomID in joined where roomID != targetRoomID {
+            try Task.checkCancellation()
+            if await inspectLocalRoom(roomID) != .excluded {
+                remoteCandidates.append(roomID)
+            }
+        }
+
+        let candidates = try await boundedThrowingMap(remoteCandidates, limit: maxConcurrency) { roomID in
+            guard let data = try await fetchRoomState(roomID, false) else { return nil as VoiceNoteAssistantRoom? }
+            return try VoiceNoteAssistantRoom(roomID: roomID, owner: owner, assistant: assistantID,
+                                              state: data, allowAssistantInvite: true)
+        }.compactMap { $0 }
+
+        try Task.checkCancellation()
+        guard cache == nil || cache?.pending[targetRoomID] == request,
+              currentScope() == initialScope, isTargetStillJoinedWithTwoMembers(),
+              current.admitsTurn(otherRooms: candidates) else {
+            throw VoiceNoteMatrixCoreError.unavailable
+        }
+        let local = localCachedEncryption()
+        if local == true { cache?.encryptedRooms.insert(targetRoomID) }
+        guard current.encrypted || (initialEncryption != true && local != true &&
+            cache?.encryptedRooms.contains(targetRoomID) != true) else {
+            throw VoiceNoteMatrixCoreError.unavailable
+        }
+        if let cache, local == current.encrypted {
+            cache.store(scope: initialScope, assistantID: assistantID,
+                        targetRoomID: targetRoomID, encrypted: current.encrypted)
+        }
+        return current.encrypted
     }
 
     private static func boundedThrowingMap<Input: Sendable, Output: Sendable>(
@@ -419,31 +411,19 @@ public enum VoiceNoteAssistantRoomVerifier {
         _ transform: @escaping @Sendable (Input) async throws -> Output
     ) async throws -> [Output] {
         let cap = max(1, limit)
-        guard inputs.count > 1, cap > 1 else {
-            var outputs: [Output] = []
-            outputs.reserveCapacity(inputs.count)
-            for input in inputs {
+        return try await withThrowingTaskGroup(of: Output.self) { group in
+            var remaining = inputs.makeIterator()
+            var results = [Output]()
+            // Candidate order is immaterial. Refill a slot only when its read finishes.
+            for _ in 0..<min(cap, inputs.count) {
+                if let input = remaining.next() { group.addTask { try await transform(input) } }
+            }
+            while let result = try await group.next() {
                 try Task.checkCancellation()
-                outputs.append(try await transform(input))
+                results.append(result)
+                if let input = remaining.next() { group.addTask { try await transform(input) } }
             }
-            return outputs
-        }
-        return try await withThrowingTaskGroup(of: (Int, Output).self) { group in
-            var outputs = [Output?](repeating: nil, count: inputs.count)
-            var next = 0
-            while next < min(cap, inputs.count) {
-                let index = next
-                next += 1
-                group.addTask { (index, try await transform(inputs[index])) }
-            }
-            while let (index, output) = try await group.next() {
-                outputs[index] = output
-                guard next < inputs.count else { continue }
-                let following = next
-                next += 1
-                group.addTask { (following, try await transform(inputs[following])) }
-            }
-            return outputs.compactMap { $0 }
+            return results
         }
     }
 }

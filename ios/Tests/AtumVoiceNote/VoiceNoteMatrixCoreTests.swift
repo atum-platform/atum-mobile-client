@@ -1,5 +1,6 @@
 import AtumChat
 @testable import AtumVoiceNote
+import CryptoKit
 import Foundation
 import XCTest
 
@@ -24,8 +25,7 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
             localHints[id] = VoiceNoteAssistantRoomVerifier.localHint(
                 roomType: index.isMultiple(of: 2) ? nil : "io.atum.company.channel",
                 hasCreateState: true,
-                activeMemberCount: 2,
-                knownMemberUserIDs: [owner, "@human-\(index):test"],
+                memberStateKeys: [owner, "@human-\(index):test"],
                 owner: owner,
                 assistant: assistant
             )
@@ -38,8 +38,7 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
             localHints[id] = VoiceNoteAssistantRoomVerifier.localHint(
                 roomType: "io.atum.assistant",
                 hasCreateState: true,
-                activeMemberCount: 2,
-                knownMemberUserIDs: [owner, "@other-assistant-\(index):test"],
+                memberStateKeys: [owner, "@other-assistant-\(index):test"],
                 owner: owner,
                 assistant: assistant
             )
@@ -49,8 +48,7 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
         localHints[olderSameAssistant] = VoiceNoteAssistantRoomVerifier.localHint(
             roomType: "io.atum.assistant",
             hasCreateState: true,
-            activeMemberCount: 2,
-            knownMemberUserIDs: [owner, assistant],
+            memberStateKeys: [owner, assistant],
             owner: owner,
             assistant: assistant
         )
@@ -121,7 +119,6 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
             inspectLocalRoom: { _ in .unknown },
             fetchRoomState: { roomID, isTarget in
                 await tracker.begin(roomID)
-                defer { Task { await tracker.end() } }
                 try await Task.sleep(nanoseconds: tracker.delay)
                 await tracker.finishSync()
                 return isTarget ? targetState : nonAssistantState
@@ -180,7 +177,7 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
     // MARK: - Session-Scoped Cache & Strict Invalidation
 
     func testCacheHitsWithinScopeAndInvalidatesOnSessionAccountRoomListE2EEFailureAndTTL() async throws {
-        let target = "!target:test"
+        var target = "!target:test"
         var now = Date(timeIntervalSince1970: 1_800_000_000)
         let cache = VoiceNoteAssistantRoomVerifier.Cache(ttl: 30, now: { now })
 
@@ -195,7 +192,10 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
 
         func runVerify(bypassCache: Bool = false) async throws -> Bool {
             let currentEncrypted = serverEncrypted
-            let superseded = targetSuperseded
+            let targetState = try assistantStateJSON(
+                roomID: target, role: targetSuperseded ? "earlier" : "main",
+                main: targetSuperseded ? "!newer:test" : target, at: 10, encrypted: currentEncrypted
+            )
             return try await VoiceNoteAssistantRoomVerifier.verify(
                 targetRoomID: target,
                 owner: owner,
@@ -212,13 +212,7 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
                 inspectLocalRoom: { _ in .excluded },
                 fetchRoomState: { roomID, _ in
                     await tracker.record(roomID)
-                    return try self.assistantStateJSON(
-                        roomID: roomID,
-                        role: superseded ? "earlier" : "main",
-                        main: superseded ? "!newer:test" : roomID,
-                        at: 10,
-                        encrypted: currentEncrypted
-                    )
+                    return targetState
                 }
             )
         }
@@ -278,33 +272,41 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
         // 6. E2EE downgrade / mismatch guard: localCachedEncryption flips to false or nil -> MUST re-verify!
         localEncryption = false
         serverEncrypted = false
+        do {
+            _ = try await runVerify()
+            XCTFail("A late plaintext result cannot erase a proven encryption requirement")
+        } catch VoiceNoteMatrixCoreError.unavailable {}
+        XCTAssertEqual(joinedRoomCalls, 6)
+
+        // A different room that has always been plaintext is still valid.
+        target = "!s2:test"
         let r6 = try await runVerify()
         XCTAssertFalse(r6, "Valid unencrypted S2 assistant room must re-verify and return false")
-        XCTAssertEqual(joinedRoomCalls, 6)
+        XCTAssertEqual(joinedRoomCalls, 7)
 
         // Warm hit for valid unencrypted S2 cloud assistant room.
         let r6Warm = try await runVerify()
         XCTAssertFalse(r6Warm)
-        XCTAssertEqual(joinedRoomCalls, 6)
+        XCTAssertEqual(joinedRoomCalls, 7)
 
         // Nil/unknown local encryption state never trusts cache.
         localEncryption = nil
         let r7 = try await runVerify()
         XCTAssertFalse(r7)
-        XCTAssertEqual(joinedRoomCalls, 7)
+        XCTAssertEqual(joinedRoomCalls, 8)
 
         // Restore encrypted state & warm cache.
         localEncryption = true
         serverEncrypted = true
         let r8 = try await runVerify()
         XCTAssertTrue(r8)
-        XCTAssertEqual(joinedRoomCalls, 8)
+        XCTAssertEqual(joinedRoomCalls, 9)
 
         // 7. TTL expiry forces re-verification.
         now.addTimeInterval(31)
         let r9 = try await runVerify()
         XCTAssertTrue(r9)
-        XCTAssertEqual(joinedRoomCalls, 9)
+        XCTAssertEqual(joinedRoomCalls, 10)
 
         // 8. Verification failure (via bypassCache) evicts cached entry so subsequent non-bypass MUST re-verify.
         targetSuperseded = true
@@ -312,13 +314,13 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
             _ = try await runVerify(bypassCache: true)
             XCTFail("Expected superseded room failure")
         } catch VoiceNoteMatrixCoreError.unavailable {}
-        XCTAssertEqual(joinedRoomCalls, 10)
+        XCTAssertEqual(joinedRoomCalls, 11)
 
         do {
             _ = try await runVerify(bypassCache: false)
             XCTFail("Cache entry must have been invalidated by prior verification failure")
         } catch VoiceNoteMatrixCoreError.unavailable {}
-        XCTAssertEqual(joinedRoomCalls, 11)
+        XCTAssertEqual(joinedRoomCalls, 12)
     }
 
     func testScopeAdvanceDuringInFlightVerificationDoesNotPoisonNewScopeCache() async throws {
@@ -330,24 +332,26 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
         let targetState = try assistantStateJSON(roomID: target, role: "main", at: 10, encrypted: true)
         var joinedCalls = 0
 
-        let first = try await VoiceNoteAssistantRoomVerifier.verify(
-            targetRoomID: target,
-            owner: owner,
-            assistantID: assistant,
-            currentScope: { scope },
-            localCachedEncryption: { true },
-            cache: cache,
-            isTargetStillJoinedWithTwoMembers: { true },
-            fetchJoinedRooms: {
-                joinedCalls += 1
-                // Room list mutates mid-flight!
-                scope = .init(sessionID: 1, sessionEpoch: 1, accountUserID: self.owner, roomPublication: 2)
-                return [target]
-            },
-            inspectLocalRoom: { _ in .excluded },
-            fetchRoomState: { _, _ in targetState }
-        )
-        XCTAssertTrue(first)
+        do {
+            _ = try await VoiceNoteAssistantRoomVerifier.verify(
+                targetRoomID: target,
+                owner: owner,
+                assistantID: assistant,
+                currentScope: { scope },
+                localCachedEncryption: { true },
+                cache: cache,
+                isTargetStillJoinedWithTwoMembers: { true },
+                fetchJoinedRooms: {
+                    joinedCalls += 1
+                    // Room list mutates mid-flight!
+                    scope = .init(sessionID: 1, sessionEpoch: 1, accountUserID: self.owner, roomPublication: 2)
+                    return [target]
+                },
+                inspectLocalRoom: { _ in .excluded },
+                fetchRoomState: { _, _ in targetState }
+            )
+            XCTFail("A changed publication cannot authorize the in-flight turn")
+        } catch VoiceNoteMatrixCoreError.unavailable {}
         XCTAssertEqual(joinedCalls, 1)
 
         // Next call at publication 2 must NOT get a stale cache hit from publication 1.
@@ -370,6 +374,57 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
         XCTAssertEqual(joinedCalls, 2)
     }
 
+    func testNewMainWithIncompleteLocalStateBlocksLegacyTurn() async throws {
+        let target = "!legacy:test", newer = "!newer:test"
+        let legacy = try assistantStateJSON(roomID: target)
+        let main = try assistantStateJSON(roomID: newer, role: "main", at: 2)
+        let scope = VoiceNoteAssistantRoomVerifier.CacheScope(
+            sessionID: 1, sessionEpoch: 1, accountUserID: owner, roomPublication: 1
+        )
+        do {
+            _ = try await VoiceNoteAssistantRoomVerifier.verify(
+                targetRoomID: target, owner: owner, assistantID: assistant,
+                currentScope: { scope }, localCachedEncryption: { false },
+                isTargetStillJoinedWithTwoMembers: { true }, fetchJoinedRooms: { [target, newer] },
+                inspectLocalRoom: { _ in
+                    .unknown
+                },
+                fetchRoomState: { _, isTarget in isTarget ? legacy : main }
+            )
+            XCTFail("An unknown room may be the main conversation")
+        } catch VoiceNoteMatrixCoreError.unavailable {}
+    }
+
+    func testInvalidationDuringReadPreventsRepopulation() async throws {
+        let target = "!target:test"
+        let state = try assistantStateJSON(roomID: target)
+        let scope = VoiceNoteAssistantRoomVerifier.CacheScope(
+            sessionID: 1, sessionEpoch: 1, accountUserID: owner, roomPublication: 1
+        )
+        let cache = VoiceNoteAssistantRoomVerifier.Cache()
+        var reads = 0
+        func read() async throws {
+            _ = try await VoiceNoteAssistantRoomVerifier.verify(
+                targetRoomID: target, owner: owner, assistantID: assistant,
+                currentScope: { scope }, localCachedEncryption: { false }, bypassCache: false, cache: cache,
+                isTargetStillJoinedWithTwoMembers: { true },
+                fetchJoinedRooms: {
+                    reads += 1
+                    if reads == 1 { cache.invalidate(targetRoomID: target) }
+                    return [target]
+                },
+                inspectLocalRoom: { _ in .unknown }, fetchRoomState: { _, _ in state }
+            )
+        }
+        do {
+            try await read()
+            XCTFail("An invalidated proof must not authorize the caller")
+        } catch VoiceNoteMatrixCoreError.unavailable {}
+        try await read()
+        try await read()
+        XCTAssertEqual(reads, 2)
+    }
+
     // MARK: - Unified Encrypted Attachment & Upload Core
 
     func testEncryptedAttachmentPreparesUniqueCiphertextBuildsAudioContentAndValidatesUploads() throws {
@@ -388,6 +443,21 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
         XCTAssertNotEqual(first.descriptor.key.k, second.descriptor.key.k)
         XCTAssertNotEqual(first.descriptor.iv, second.descriptor.iv)
 
+        let key = first.descriptor.key
+        XCTAssertEqual(key.kty, "oct")
+        XCTAssertEqual(key.alg, "A256CTR")
+        XCTAssertEqual(key.key_ops, ["encrypt", "decrypt"])
+        XCTAssertTrue(key.ext)
+        XCTAssertNotNil(key.k.wholeMatch(of: #/[A-Za-z0-9_-]{43}/#))
+        let iv = try XCTUnwrap(Data(base64Encoded: first.descriptor.iv + "=="))
+        XCTAssertEqual(iv.count, 16)
+        XCTAssertEqual(iv.suffix(8), Data(repeating: 0, count: 8))
+        XCTAssertEqual(first.descriptor.sha256,
+                       String(Data(SHA256.hash(data: first.ciphertext)).base64EncodedString().dropLast()))
+        XCTAssertThrowsError(try VoiceNoteEncryptedAttachment.Prepared(
+            ciphertext: second.ciphertext, descriptor: first.descriptor
+        ))
+
         let json = try VoiceNoteEncryptedAttachment.messageContent(
             prepared: first.descriptor,
             metadata: metadata,
@@ -399,7 +469,14 @@ final class VoiceNoteMatrixCoreTests: XCTestCase {
         let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         XCTAssertEqual(parsed["msgtype"] as? String, "m.audio", "Core msgtype must never be overwritten by extra")
         XCTAssertEqual(parsed[VoiceNoteFormat.providerKey] as? String, VoiceNoteProvider.openai.rawValue)
-        XCTAssertEqual((parsed["file"] as? [String: Any])?["url"] as? String, "mxc://test/abc_123-XYZ")
+        let file = try XCTUnwrap(parsed["file"] as? [String: Any])
+        XCTAssertEqual(file["url"] as? String, "mxc://test/abc_123-XYZ")
+        XCTAssertEqual(file["v"] as? String, "v2")
+        XCTAssertEqual(file["iv"] as? String, first.descriptor.iv)
+        XCTAssertEqual((file["hashes"] as? [String: String])?["sha256"], first.descriptor.sha256)
+        XCTAssertEqual((file["key"] as? [String: Any])?["k"] as? String, key.k)
+        XCTAssertEqual((parsed["io.atum.voice_note"] as? [String: Any])?["v"] as? Int, 1)
+        XCTAssertNil(parsed["url"])
 
         XCTAssertEqual(
             try VoiceNoteEncryptedAttachment.decodeUploadResponse(
@@ -476,8 +553,6 @@ private actor StateFetchTracker {
     func finishSync() {
         inFlight = max(0, inFlight - 1)
     }
-
-    func end() {}
 
     func snapshot() -> (fetched: [String], maxConcurrent: Int) {
         (fetchedRoomIDs, maxConcurrent)

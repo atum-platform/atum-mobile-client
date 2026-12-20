@@ -189,8 +189,7 @@ final class VoiceNoteMatrixTests: XCTestCase {
             VoiceNoteAssistantRoomVerifier.localHint(
                 roomType: "io.atum.assistant",
                 hasCreateState: true,
-                activeMemberCount: 2,
-                knownMemberUserIDs: ["@owner:test", "@other-assistant:test"],
+                memberStateKeys: ["@owner:test", "@other-assistant:test"],
                 owner: "@owner:test",
                 assistant: "@assistant:test"
             ),
