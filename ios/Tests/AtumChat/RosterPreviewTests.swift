@@ -637,4 +637,225 @@ final class RosterPreviewBackfillTests: XCTestCase {
         XCTAssertEqual(result.entry, emoteCandidate.entry)
         XCTAssertEqual(result.preview.content, .text(seedBody))
     }
+
+    // MARK: - Lean-Down Slice 2: Bounded Startup Fan-Out, Watch Cap & Validation
+
+    func testStartupFallbackCapsToTopFifteenVisibleRoomsInPriorityOrder() async {
+        XCTAssertEqual(RosterPreview.startupReadConcurrency, 4)
+        XCTAssertEqual(RosterPreview.startupTimelineFallbackLimit, 15)
+
+        // 60 rooms all lacking a valid native summary: only the top 15 visible rooms
+        // may open a cold-start fallback Timeline, ordered by openRoomID -> cached order
+        // -> favourite -> latestTimestamp desc -> roomID.
+        let allNeedingFallback = (1...60).map { i in
+            RosterPreview.StartupFallbackCandidate(
+                roomID: String(format: "!r%02d:example.test", i),
+                needsTimelineFallback: true,
+                isFavourite: i == 50,
+                latestTimestamp: UInt64(i * 10)
+            )
+        }
+        let prioritized = ["!r03:example.test", "app:shortcut", "!r01:example.test"]
+        let selected = RosterPreview.startupFallbackRoomIDs(
+            candidates: allNeedingFallback,
+            prioritizedRoomIDs: prioritized,
+            openRoomID: "!r42:example.test"
+        )
+        XCTAssertEqual(selected.count, 15)
+        XCTAssertEqual(Array(selected.prefix(4)), [
+            "!r42:example.test", // openRoomID first
+            "!r03:example.test", // prioritized cached order
+            "!r01:example.test",
+            "!r50:example.test", // favourite next
+        ])
+        XCTAssertEqual(selected[4], "!r60:example.test") // highest recency remaining
+
+        // When 12 of the top 15 visible rooms resolve natively and only 3 need fallback,
+        // rooms #16..#60 below the fold must NEVER open fallback timelines.
+        let topNeedingFallback: Set<Int> = [60, 55, 50]
+        let mixed = (1...60).map { i in
+            RosterPreview.StartupFallbackCandidate(
+                roomID: String(format: "!r%02d:example.test", i),
+                needsTimelineFallback: i <= 45 || topNeedingFallback.contains(i),
+                isFavourite: false,
+                latestTimestamp: UInt64(i * 10)
+            )
+        }
+        let filtered = RosterPreview.startupFallbackRoomIDs(candidates: mixed)
+        XCTAssertEqual(filtered, ["!r60:example.test", "!r55:example.test", "!r50:example.test"])
+
+        // BoundedConcurrency respects startupReadConcurrency == 4 and preserves order.
+        actor Tracker {
+            var active = 0
+            var peak = 0
+            func enter() { active += 1; if active > peak { peak = active } }
+            func exit() { active -= 1 }
+            func maxPeak() -> Int { peak }
+        }
+        let tracker = Tracker()
+        let inputs = Array(0..<30)
+        let outputs = await BoundedConcurrency.map(inputs, limit: RosterPreview.startupReadConcurrency) { value in
+            await tracker.enter()
+            try? await Task.sleep(for: .milliseconds(2))
+            await tracker.exit()
+            return value * 2
+        }
+        XCTAssertEqual(outputs, inputs.map { $0 * 2 })
+        let peak = await tracker.maxPeak()
+        XCTAssertLessThanOrEqual(peak, RosterPreview.startupReadConcurrency)
+        XCTAssertGreaterThanOrEqual(peak, 2)
+    }
+
+    func testPreviewWatchRoomIDsCapsToTwentyIncludingOpenRoomAndPrioritizesPush() {
+        let ordered = (1...45).map { String(format: "!r%02d:example.test", $0) }
+        // No open room: exact top 20.
+        let top20 = RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: nil)
+        XCTAssertEqual(top20.count, RosterPreview.subscriptionLimit)
+        XCTAssertEqual(top20, Array(ordered.prefix(20)))
+
+        // Open room already inside top 20: deduplicated, count stays 20.
+        let openInside = RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: "!r05:example.test")
+        XCTAssertEqual(openInside.count, 20)
+        XCTAssertTrue(openInside.contains("!r05:example.test"))
+
+        // Open room outside top 20: reserve one of the 20 slots.
+        let openOutside = RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: "!r35:example.test")
+        XCTAssertEqual(openOutside.count, 20)
+        XCTAssertEqual(Array(openOutside.dropFirst()), Array(ordered.prefix(19)))
+        XCTAssertEqual(openOutside.first, "!r35:example.test")
+
+        // Push-tapped room outside top 20 enters the active watch set immediately within the cap.
+        let pushed = RosterPreview.previewWatchRoomIDs(
+            ordered: ordered, openRoomID: nil, pushedRoomIDs: ["!r40:example.test"]
+        )
+        XCTAssertEqual(pushed.count, 20)
+        XCTAssertEqual(pushed.first, "!r40:example.test")
+        XCTAssertFalse(pushed.contains("!r20:example.test"))
+
+        // Non-Matrix IDs and duplicates are ignored; zero capacity admits no watch.
+        XCTAssertEqual(
+            RosterPreview.previewWatchRoomIDs(
+                ordered: ["app:reader", "!a:example.test", "!a:example.test"],
+                openRoomID: "!open:example.test", limit: 0
+            ),
+            []
+        )
+        XCTAssertEqual(RosterPreview.previewWatchRoomIDs(ordered: ordered, openRoomID: nil, limit: 0), [])
+    }
+
+    func testWatchEvictionPreservesQuietRoomPreviewAndResetsBackfillSlot() throws {
+        var policy = RosterPreview()
+        var backfill = RosterPreviewBackfill()
+        let quietRoom = "!quiet:example.test"
+        let verified = RowPreview.LatestEvent.Candidate(
+            preview: .init(text: "Saved answer", content: .text("Saved answer"),
+                           senderID: "@assistant:example.test", timestamp: 500),
+            originalJSON: nil, backingEventIDs: ["$saved"]
+        )
+        _ = policy.resolve(roomID: quietRoom, joined: true, window: .init(candidates: [verified]))
+
+        // After watch eviction, the room has no live Timeline window; quiet room must NOT go blank.
+        let offscreen = policy.resolve(roomID: quietRoom, joined: true, window: .init(), native: .awaitingEvent)
+        XCTAssertEqual(offscreen.state, .resolved)
+        XCTAssertEqual(offscreen.entry, verified.entry)
+        XCTAssertTrue(offscreen.isRetained)
+        XCTAssertFalse(offscreen.needsBackfill)
+
+        // Eviction resets backfill pending/page state cleanly so re-entering top-20 can backfill fresh.
+        let evictedRoom = "!evicted:example.test"
+        backfill.update(roomID: evictedRoom, needsBackfill: true, now: 0)
+        let attempt = try XCTUnwrap(backfill.start(now: 150))
+        XCTAssertTrue(backfill.beginPage(attempt))
+        backfill.reset(roomID: evictedRoom)
+        XCTAssertFalse(backfill.isCurrent(attempt))
+        XCTAssertFalse(backfill.beginPage(attempt))
+        backfill.finish(attempt)
+        backfill.update(roomID: evictedRoom, needsBackfill: true, now: 200)
+        XCTAssertNil(backfill.start(now: 349))
+        let reentered = try XCTUnwrap(backfill.start(now: 350))
+        XCTAssertTrue(backfill.beginPage(reentered))
+    }
+
+    func testNativeBodyCannotPublishBeforeRawValidationOrResurrectAfterEviction() throws {
+        let room = "!room:test"
+        let clean = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Update"}}"#
+        let hidden = [
+            #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Update","io.atum.work_request":{"intent":"learning"}}}"#,
+            #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Update","io.atum.work_answer":{"learning":true}}}"#,
+            #"{"type":"m.room.message","content":{"msgtype":"io.atum.work_learning","body":"Update"}}"#,
+            #"{"type":"m.room.message","content":{"msgtype":"m.image","io.atum.voice_transcript":null}}"#
+        ]
+        for content in [RowPreview.Content.text("Update"), .image, .sticker, .file(name: "Update")] {
+            let preview = RowPreview.LatestEvent(content: content, senderID: "@a:test", timestamp: 20)
+            let native = RosterPreview.NativeSummary(unverified: preview, local: false)
+            var policy = RosterPreview()
+            XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init(), native: native).entry)
+            XCTAssertNil(RosterPreview.timelineCandidate(preview: preview, original: nil, latest: nil,
+                                                          backingEventIDs: ["$event"], local: false))
+            for marker in hidden {
+                for (original, latest) in [(marker, clean), (clean, marker)] {
+                    let item = try XCTUnwrap(RosterPreview.timelineCandidate(
+                        preview: preview, original: original, latest: latest,
+                        backingEventIDs: ["$event", "$edit"], local: false))
+                    let result = policy.resolve(roomID: room, joined: true, window: .init(candidates: [item]),
+                                                native: native)
+                    XCTAssertNil(result.entry)
+                    XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init(), native: native).entry)
+                }
+            }
+            let item = try XCTUnwrap(RosterPreview.timelineCandidate(
+                preview: preview, original: clean, latest: clean, backingEventIDs: ["$event", "$edit"], local: false))
+            let visible = policy.resolve(roomID: room, joined: true, window: .init(candidates: [item]), native: native)
+            XCTAssertEqual(visible.entry, item.entry)
+            XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: .init(), native: native).entry, item.entry)
+            policy.recordRedactions(["$edit"], in: room)
+            XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init(), native: native).entry)
+        }
+    }
+
+    func testInvisibleReceiptAndUnverifiedLocalEchoCannotReplaceVisibleRow() {
+        let preview = RowPreview.LatestEvent(content: .text("\u{2063}"), isOwn: true, timestamp: 20)
+        XCTAssertNil(RosterPreview.timelineCandidate(preview: preview, original: nil, latest: nil,
+                                                     backingEventIDs: [], local: true))
+        var policy = RosterPreview()
+        let visible = RosterPreview.Entry(.init(content: .text("Visible"), senderID: "@a:test", timestamp: 10),
+                                          backingEventIDs: ["$visible"])
+        policy.restoreStartupEntry(visible, for: "!room:test")
+        let native = RosterPreview.NativeSummary(unverified: preview, local: true)
+        XCTAssertEqual(policy.resolve(roomID: "!room:test", joined: true, window: .init(), native: native).entry, visible)
+        policy.updateIgnored(["@a:test"])
+        XCTAssertNil(policy.resolve(roomID: "!room:test", joined: true, window: .init(), native: native).entry)
+    }
+
+    func testRapidPushesDisplaceOrdinaryWatchesUntilHydrated() {
+        let rooms = (0..<60).map { "!\($0):test" }
+        let pushed = Array(rooms.suffix(3))
+        let watches = RosterPreview.previewWatchRoomIDs(ordered: rooms, openRoomID: rooms[42], pushedRoomIDs: pushed)
+        XCTAssertEqual(watches.count, 20)
+        XCTAssertEqual(Array(watches.prefix(4)), [rooms[42]] + pushed)
+        XCTAssertEqual(RosterPreview.previewWatchRoomIDs(ordered: rooms, openRoomID: nil), Array(rooms.prefix(20)))
+    }
+
+    func testHiddenEditInvalidatesRetainedAndOlderOpenWindowEvenAfterEviction() throws {
+        let preview = RowPreview.LatestEvent(content: .text("Update"), senderID: "@a:test", timestamp: 20)
+        let original = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Update"}}"#
+        let edit = #"{"type":"m.room.message","content":{"msgtype":"m.text","io.atum.voice_transcript":null}}"#
+        let visible = try XCTUnwrap(RosterPreview.timelineCandidate(
+            preview: preview, original: original, latest: nil, backingEventIDs: ["$original"], local: false))
+        let hidden = try XCTUnwrap(RosterPreview.timelineCandidate(
+            preview: preview, original: original, latest: edit, backingEventIDs: ["$original", "$edit"], local: false))
+        var policy = RosterPreview()
+        policy.restoreStartupEntry(visible.entry, for: "!r:test")
+        let resolution = policy.resolve(roomID: "!r:test", joined: true, window: .init(candidates: [hidden]),
+                                        openWindow: .init(candidates: [visible]))
+        XCTAssertNil(resolution.entry)
+        XCTAssertEqual(resolution.state, .invalidated)
+        XCTAssertNil(policy.retainedEntry(for: "!r:test"))
+        policy.updateIgnored(["@a:test"])
+        policy.clearDisplayEvidence()
+        XCTAssertNil(policy.resolve(roomID: "!r:test", joined: true, window: .init(candidates: [visible])).entry)
+        policy.deactivate()
+        XCTAssertEqual(policy.resolve(roomID: "!r:test", joined: true, window: .init(candidates: [visible])).entry,
+                       visible.entry)
+    }
 }
