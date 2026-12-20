@@ -3547,6 +3547,10 @@
 				CODE_SIGN_ENTITLEMENTS = Widgets/AtumWidgets.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
+				EXCLUDED_SOURCE_FILE_NAMES = (
+					"$(inherited)",
+					WidgetFixtures.swift,
+				);
 				INFOPLIST_FILE = Widgets/Info.plist;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				LD_RUNPATH_SEARCH_PATHS = (

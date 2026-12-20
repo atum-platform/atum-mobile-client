@@ -556,15 +556,11 @@ final class LiveAppModel {
         phoneApprovalCleanup = PhoneApprovalLive.signOut
         oidcRevocations = OIDCRevocationJournal()
         sdkMatrixExchanges = MatrixSDKExchangeStore()
-        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
         let combinedSignIn = Bundle.main.object(forInfoDictionaryKey: "AtumCombinedSignIn") as? String == "YES"
         #if DEBUG
         sdkMatrixLoginEnabled = combinedSignIn || AtumDebugLaunch.sdkMatrixLoginPilot
         #else
         sdkMatrixLoginEnabled = combinedSignIn
-        #endif
-        #else
-        sdkMatrixLoginEnabled = false
         #endif
         self.domainClient = domainClient
     }
@@ -9531,15 +9527,11 @@ final class LiveAppModel {
                     passphrase: passphrase, marker: self.marker, using: self.transport)
             }
             func createRuntime() async throws -> (MatrixLiveRuntime, OIDCRestoredAccount, Bool) {
-                #if ATUM_MATRIX_SDK_COMBINED_OAUTH
                 try await MatrixLiveRuntime.createFromSDK(request: request, clients: clients, metadata: metadata,
                     transport: transport, presenter: makeMASPresenter(), installation: installation, store: sessionStore, marker: marker,
                     recoveryStore: recovery, directories: MatrixStoreDirectory(), reader: reader,
                     revocations: oidcRevocations, exchanges: sdkMatrixExchanges,
                     onCustodyOwnsGrant: { custodyOwnsGrant = true }, prepareGrant: prepareGrant)
-                #else
-                throw MatrixSDKLoginFailure.authorization
-                #endif
             }
             let (runtime, account, betaFeatures): (MatrixLiveRuntime, OIDCRestoredAccount, Bool)
             #if DEBUG
@@ -9965,9 +9957,6 @@ final class LiveAppModel {
                 try sdkMatrixExchanges.clear(attemptID: pending.attemptID, installation: installation)
                 return false
             }
-            #if !ATUM_MATRIX_SDK_COMBINED_OAUTH
-            guard !pending.requiresCleanupOnly else { throw MatrixCustodyFailure.recoveryRequired }
-            #endif
             let (legacyClients, metadata) = try await authenticationConfiguration()
             let clients = pending.clientID == MASProduction.combinedMatrixClientID
                 ? try MASProduction.clients(combinedMatrixGrant: true) : legacyClients
@@ -9985,11 +9974,9 @@ final class LiveAppModel {
             case .signedIn:
                 sdkMatrixRetryRequiresSignIn = true
                 LiveFlowLog.session(.continuity, outcome: "sdk_oauth_recovered_for_revocation")
-            #if ATUM_MATRIX_SDK_COMBINED_OAUTH
             case .stagedForCleanup:
                 sdkMatrixRetryRequiresSignIn = true
                 LiveFlowLog.session(.continuity, outcome: "sdk_oauth_staged_for_cleanup")
-            #endif
             }
         } catch {
             LiveAuthDiagnostics.record(phase: "sdk_matrix_exchange_recovery", error: error)
@@ -10030,13 +10017,11 @@ final class LiveAppModel {
                 do {
                     guard let record = try sdkMatrixExchanges.archived(attempt),
                           try !sdkMatrixExchanges.clearArchivedIfStaged(record, journal: oidcRevocations) else { continue }
-                    #if ATUM_MATRIX_SDK_COMBINED_OAUTH
                     let (_, metadata) = try await authenticationConfiguration()
                     let clients = try MASProduction.clients(combinedMatrixGrant: true)
                     let custody = MatrixSDKTokenCustody(journal: oidcRevocations, exchanges: sdkMatrixExchanges,
                                                         archived: record, clients: clients, metadata: metadata)
                     _ = try await recoverSDKExchange(record, custody: custody, metadata: metadata)
-                    #endif
                 } catch {
                     LiveAuthDiagnostics.record(phase: "sdk_matrix_archived_exchange_recovery", error: error)
                 }

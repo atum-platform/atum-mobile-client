@@ -5,7 +5,6 @@ let package = Package(
     name: "AtumDesign",
     platforms: [.macOS(.v13), .iOS("26.0")],
     products: [.library(name: "AtumDesign", targets: ["AtumDesign"]),
-               .library(name: "AtumPrototype", targets: ["AtumPrototype"]),
                .library(name: "AtumNativeAPI", targets: ["AtumNativeAPI"]),
                .library(name: "AtumRichText", targets: ["AtumRichText"]),
                .library(name: "AtumDrive", targets: ["AtumDrive"]),
