@@ -4,8 +4,10 @@ import Foundation
 /// A1). Each one is drawn, routed, badged or mutated only where
 /// `RedesignGate.availability` says it is available.
 public enum RedesignFeature: String, CaseIterable, Sendable {
-    /// RD-2: the root bar's destinations show their name under the icon,
-    /// icon-only below `RootBarLayout.compactWidth`.
+    /// RD-2: the redesigned root bar, which never minimises. It no longer
+    /// draws names under the icons (owner, REQ-MOBILE-WORK-GRAFT-NAV-01, 20 Dec
+    /// 2026: icon-only on mobile); the names stay the tabs' spoken labels. The
+    /// case keeps its name so the gate and its rollout are unchanged.
     case labelledBar
     /// RD-3: the voice capture mark alone on the bar's trailing edge, as the
     /// system's prominent tab (`VoiceMarkPlacement.trailing`) where the OS
@@ -151,20 +153,6 @@ public struct RedesignGate: Equatable, Sendable {
     /// Work itself is available.
     public func drawsWorkTab(teamSpaceTabShown: Bool, space: RedesignSpace?) -> Bool {
         !teamSpaceTabShown && isAvailable(.work, space: space)
-    }
-}
-
-/// RD-2: when the root bar shows its destinations' names.
-public enum RootBarLayout {
-    /// Below this width (points) the bar is icon-only, so its slots keep
-    /// their 44 pt targets at 320 pt (iPhone SE, Display Zoom).
-    public static let compactWidth: Double = 350
-
-    /// Names show only with the labelled bar available and a measured width
-    /// at or above `compactWidth`. An unmeasured bar is icon-only, as today.
-    public static func showsTitles(labelledBar: Bool, width: Double?) -> Bool {
-        guard labelledBar, let width else { return false }
-        return width >= compactWidth
     }
 }
 

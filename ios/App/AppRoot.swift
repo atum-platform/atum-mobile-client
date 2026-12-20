@@ -1974,7 +1974,7 @@ private struct RootTabsHost: View {
             teamSpaceGate: shell.teamSpaceGate,
             // A10: no in-app recording from a company space.
             onVoiceCapture: companyScope ? nil : { Task { await model.startVoiceCaptureFromHero() } },
-            labelledBar: gate.isAvailable(.labelledBar, space: space),
+            redesignedBar: gate.isAvailable(.labelledBar, space: space),
             floatingMark: floatingMark,
             markBadge: floatingMark ? capture.badge : .none,
             voiceMarkDestinations: floatingMark && !companyScope ? VoiceMarkDestinations(

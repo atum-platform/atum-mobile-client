@@ -1,24 +1,25 @@
 import AtumChat
 import XCTest
 
-/// RD-2 (plan `docs/plans/2026-12-12-ios-redesign-plan.md`): the labelled
+/// RD-2 (plan `docs/plans/2026-12-12-ios-redesign-plan.md`): the redesigned
 /// root bar for a beta account, through the real shell (`RootTabs` in the
-/// scripted Home host, `-AtumScriptedLabelledBar`). Names show at 350 pt and
-/// up and drop below; the spoken names, `phone.tab.*` identifiers, slot
-/// order, 44 pt targets, badges, re-tap, chat push and the voice hero behave
-/// as today, and the bar never minimises. Without beta features the gate is
-/// off and the bar is today's.
+/// scripted Home host, `-AtumScriptedLabelledBar`). Every bar is icon-only
+/// (owner, REQ-MOBILE-WORK-GRAFT-NAV-01: no names under the icons); the
+/// spoken names, `phone.tab.*` identifiers, slot order, 44 pt targets,
+/// badges, re-tap, chat push and the voice hero behave as today, and the
+/// redesigned bar never minimises. Without beta features the gate is off and
+/// the bar is today's.
 final class RootBarUITests: TranscriptUITestCase {
     private static let slots = ["chats", "drive", "voiceCapture", "store", "team_space"]
 
-    /// The labelled bar at the simulator's own width: same names, order,
-    /// targets and badge as today's bar.
+    /// The redesigned bar at the simulator's own width: same spoken names,
+    /// order, targets and badge as today's bar.
     @MainActor
     func testLabelledBarKeepsSpokenNamesOrderTargetsAndBadge() {
         let today = spokenNames(launchBar(labelled: false))
         let app = launchBar(labelled: true)
         keepScreenshot("root-bar-labelled", of: app)
-        XCTAssertEqual(spokenNames(app), today, "the labelled bar changed a spoken name")
+        XCTAssertEqual(spokenNames(app), today, "the redesigned bar changed a spoken name")
         assertBarShape(app, slots: Self.slots)
         XCTAssertTrue((phoneTab(app, "team_space").value as? String ?? "").contains("7"),
                       "the Team space mention mark went away")

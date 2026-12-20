@@ -103,6 +103,8 @@ enum AtumGlyph: String, Sendable, CaseIterable {
     case file = "File"
     case hash = "Hash"
     case info = "Info"
+    /// The Work tab's selected cut (Phosphor `laptop` Fill, STYLE §8).
+    case laptopFilled = "LaptopFilled"
     case messageCircleFilled = "MessageCircleFilled"
     case smiley = "Smiley"
     case sun = "Sun"

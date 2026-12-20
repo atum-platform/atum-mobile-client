@@ -13,13 +13,15 @@ public enum CompanySpaceTab: String, CaseIterable, Sendable, Equatable, Hashable
 }
 
 public enum CompanySpaceTabs {
-    /// The company's pages, in order: Chat · Board, then Work while
-    /// `atum.company-work/1` is enabled and non-hidden (default OFF), then
-    /// Marketplace while the company Store answers with something to get
-    /// (never a dead tab).
+    /// The company's pages, in order: Chat, then Work while
+    /// `atum.company-work/1` is enabled and non-hidden (default OFF) — right
+    /// after Chat, as on the desktop (REQ-MOBILE-WORK-GRAFT-NAV-01) — then
+    /// Board, then Marketplace while the company Store answers with something
+    /// to get (never a dead tab).
     public static func ids(marketplaceAvailable: Bool, workAvailable: Bool = false) -> [CompanySpaceTab] {
-        var result: [CompanySpaceTab] = [.chat, .board]
+        var result: [CompanySpaceTab] = [.chat]
         if workAvailable { result.append(.work) }
+        result.append(.board)
         if marketplaceAvailable { result.append(.marketplace) }
         return result
     }
