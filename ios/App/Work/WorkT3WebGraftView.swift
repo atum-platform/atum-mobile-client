@@ -15,7 +15,6 @@ struct WorkT3WebGraftView: View {
     let store: WorkMobileSyncStore
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.scenePhase) private var scenePhase
     @State private var webLoading = false
     @State private var webLoadFailed = false
 
@@ -46,19 +45,11 @@ struct WorkT3WebGraftView: View {
         .background(kit.color(.ground, scheme: scheme))
         .toolbar(.hidden, for: .navigationBar)
         .accessibilityIdentifier("work.graft.root")
-        .task(id: store.accountGeneration) {
-            if store.phase == .idle {
+        .task(id: store.isOffline) {
+            // Account changes remount this view. A foreground tick must not restart
+            // an exchange or bypass the one-retry limit after a /pair failure.
+            if !Task.isCancelled, store.phase == .idle {
                 await store.loadAndConnect()
-            }
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .active, store.activeSession == nil, !store.isOffline {
-                Task { await store.loadAndConnect() }
-            }
-        }
-        .onChange(of: store.isOffline) { _, offline in
-            if !offline, store.activeSession == nil {
-                Task { await store.loadAndConnect() }
             }
         }
     }
@@ -199,8 +190,12 @@ struct WorkT3WebGraftView: View {
                     WorkT3WebViewRepresentable(
                         session: session,
                         groundColor: groundUIColor,
-                        onLoadingChanged: { webLoading = $0 },
-                        onLoadFailed: { webLoadFailed = true },
+                        onLoadingChanged: { loading in
+                            if store.activeSession?.sessionNonce == session.sessionNonce { webLoading = loading }
+                        },
+                        onLoadFailed: {
+                            if store.activeSession?.sessionNonce == session.sessionNonce { webLoadFailed = true }
+                        },
                         onSessionExpired: {
                             Task { await store.handleSessionExpired(for: session.sessionNonce) }
                         }
@@ -317,7 +312,7 @@ struct WorkT3WebGraftView: View {
         switch error {
         case .server(.unauthenticated):
             return (copy.pinned(.sessionExpiredTitle), copy.pending(.errorSessionExpiredBody), .attention, true)
-        case .server(.capabilityOff):
+        case .server(.capabilityOff), .server(.callerDenied):
             return (copy.pending(.errorFeatureUnavailableTitle),
                     copy.pending(.errorFeatureUnavailableBody), .neutral, false)
         case .server(.companyHostRestricted):
@@ -400,6 +395,7 @@ private struct WorkT3WebViewRepresentable: UIViewRepresentable {
         private var urlObservation: NSKeyValueObservation?
         private var isTornDown = false
         private var didSignalExpiry = false
+        private var hasDocument = false
 
         init(
             session: WorkMobileSyncBrowserSession,
@@ -414,10 +410,10 @@ private struct WorkT3WebViewRepresentable: UIViewRepresentable {
         }
 
         func start(webView: WKWebView) {
-            onLoadingChanged(true)
-            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] view, change in
+                guard let url = change.newValue ?? nil else { return }
                 Task { @MainActor [weak self, weak view] in
-                    guard let self, let view, !self.isTornDown, let url = view.url else { return }
+                    guard let self, let view, !self.isTornDown else { return }
                     if WorkMobileSyncEndpointValidator.isSameOrigin(url, origin: self.session.originURL),
                        Self.isPairPath(url.path) {
                         view.stopLoading()
@@ -429,10 +425,15 @@ private struct WorkT3WebViewRepresentable: UIViewRepresentable {
             let originURL = session.originURL
             bootstrapTask = Task { @MainActor [weak self, weak webView] in
                 guard let self, let webView, !self.isTornDown else { return }
+                self.onLoadingChanged(true)
                 let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
                 for cookie in cookies {
                     guard !self.isTornDown, !Task.isCancelled else { return }
                     await cookieStore.setCookie(cookie)
+                    if self.isTornDown || Task.isCancelled {
+                        await cookieStore.deleteCookie(cookie)
+                        return
+                    }
                 }
                 guard !self.isTornDown, !Task.isCancelled else { return }
                 var request = URLRequest(url: originURL)
@@ -474,7 +475,7 @@ private struct WorkT3WebViewRepresentable: UIViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
         ) {
-            guard !isTornDown, let url = navigationAction.request.url else {
+            guard !isTornDown, !didSignalExpiry, let url = navigationAction.request.url else {
                 decisionHandler(.cancel)
                 return
             }
@@ -492,13 +493,54 @@ private struct WorkT3WebViewRepresentable: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            if isMainFrame,
-               navigationAction.navigationType == .linkActivated,
-               let scheme = url.scheme?.lowercased(),
-               scheme == "https" || scheme == "http" {
-                UIApplication.shared.open(url)
+            if isMainFrame, navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil {
+                openExternalLink(url)
             }
             decisionHandler(.cancel)
+            if navigationAction.targetFrame?.isMainFrame == true { refusedDocument() }
+        }
+
+        // A refused redirect may only report WebKit's policy cancellation. Leave
+        // a committed page intact, or show Retry if even the first load was refused.
+        private func refusedDocument() {
+            guard !isTornDown, !didSignalExpiry else { return }
+            onLoadingChanged(false)
+            if !hasDocument { onLoadFailed() }
+        }
+
+        private func openExternalLink(_ url: URL) {
+            guard url.user == nil, url.password == nil,
+                  case .openInApp = LinkPolicy.decision(for: url) else { return }
+            UIApplication.shared.open(url)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationResponse: WKNavigationResponse,
+            decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
+        ) {
+            guard !isTornDown, !didSignalExpiry, let url = navigationResponse.response.url,
+                  WorkMobileSyncEndpointValidator.isSameOrigin(url, origin: session.originURL) else {
+                decisionHandler(.cancel)
+                if navigationResponse.isForMainFrame { refusedDocument() }
+                return
+            }
+            if navigationResponse.isForMainFrame, Self.isPairPath(url.path) {
+                decisionHandler(.cancel)
+                triggerSessionExpiredOnce()
+                return
+            }
+            if navigationResponse.isForMainFrame,
+               let http = navigationResponse.response as? HTTPURLResponse, http.statusCode >= 400 {
+                decisionHandler(.cancel)
+                refusedDocument()
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            hasDocument = true
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -546,15 +588,15 @@ private struct WorkT3WebViewRepresentable: UIViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            guard !isTornDown, let url = navigationAction.request.url else { return nil }
+            guard !isTornDown, !didSignalExpiry, let url = navigationAction.request.url else { return nil }
             if WorkMobileSyncEndpointValidator.isSameOrigin(url, origin: session.originURL) {
                 if Self.isPairPath(url.path) {
                     triggerSessionExpiredOnce()
                 } else {
                     webView.load(URLRequest(url: url))
                 }
-            } else if let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" {
-                UIApplication.shared.open(url)
+            } else {
+                openExternalLink(url)
             }
             return nil
         }

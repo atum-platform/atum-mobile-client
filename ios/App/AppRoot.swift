@@ -1760,6 +1760,16 @@ private struct SignedInShell: View {
     private var design: LiveDesign { shell.design }
     private var companyThreads: CompanyThreadsCoordinator { shell.companyThreads }
 
+    // A replacement client can finish its /me probe between two SwiftUI updates.
+    // Include the generation so an uninterrupted true gate still rebinds the new account.
+    private var workTabGeneration: UInt64? {
+        guard router.spaceScope == .personal, shell.redesignGate.drawsWorkTab(
+            teamSpaceTabShown: !shell.teamSpaceGate.isHidden && !router.spaceSwitchEnabled,
+            space: router.spaceScope.redesignSpace
+        ) else { return nil }
+        return model.mobileWorkStore.accountGeneration
+    }
+
     var body: some View {
         RootTabsHost(shell: shell, account: account)
             .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
@@ -1827,11 +1837,10 @@ private struct SignedInShell: View {
             // RD-7 / REQ-SPACE-WORK-SPLIT-01: personal Work tab stays strictly
             // dark until `RedesignGate` enables `.work`, and never appears in a
             // company space or alongside the legacy Team Space tab.
-            .onChange(of: shell.redesignGate.drawsWorkTab(
-                teamSpaceTabShown: !shell.teamSpaceGate.isHidden && !router.spaceSwitchEnabled,
-                space: router.spaceScope.redesignSpace
-            ) && router.spaceScope == .personal, initial: true) { _, on in
+            .onChange(of: workTabGeneration, initial: true) { _, generation in
+                let on = generation != nil
                 router.setWorkTabEnabled(on)
+                model.syncWorkWebAccess(enabled: on)
                 if !on { model.mobileWorkStore.closeThread() }
             }
             // Catch an access change between publishSignedIn and mounting the

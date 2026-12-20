@@ -4,9 +4,9 @@ import XCTest
 
 // MARK: - Deterministic URLProtocol Stub
 
-private final class WorkMobileSyncStubURLProtocol: URLProtocol, @unchecked Sendable {
+private final class WorkMobileSyncStubURLProtocol: URLProtocol {
     private static let lock = NSLock()
-    private static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
+    nonisolated(unsafe) private static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
 
     static func install(_ newHandler: @escaping @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)) {
         lock.withLock { handler = newHandler }
@@ -101,7 +101,6 @@ private final class ScriptedMobileSyncTunnel: WorkMobileSyncTunnelAPI, @unchecke
     var exchangeCalls = 0
     var browserSessionCalls = 0
     var exchangeHandler: (@MainActor (URL, String) async throws -> WorkMobileSyncExchangeResponse)?
-    var sessionHandler: (@MainActor (URL, String) async throws -> [String: String])?
 
     @MainActor func exchangeDesktopPeer(
         originURL: URL,
@@ -115,7 +114,7 @@ private final class ScriptedMobileSyncTunnel: WorkMobileSyncTunnelAPI, @unchecke
         }
         return WorkMobileSyncExchangeResponse(
             bootstrapToken: "bt-\(exchangeCalls)",
-            environmentId: "env-\(originURL.host ?? "mac")",
+            environmentId: "env-\(originURL.host!.split(separator: ".")[0])",
             expiresAtMs: 1_797_778_800_000
         )
     }
@@ -124,13 +123,12 @@ private final class ScriptedMobileSyncTunnel: WorkMobileSyncTunnelAPI, @unchecke
         originURL: URL,
         bootstrapToken: String,
         dispatchGate: @escaping NativeDispatchGate
-    ) async throws -> [String: String] {
+    ) async throws -> WorkMobileSyncCookies {
         guard dispatchGate() else { throw WorkMobileSyncError.cancelled }
         browserSessionCalls += 1
-        if let sessionHandler {
-            return try await sessionHandler(originURL, bootstrapToken)
-        }
-        return ["Set-Cookie": "t3_session=session-\(browserSessionCalls); HttpOnly; Path=/; SameSite=Lax; Secure"]
+        return try WorkMobileSyncCookies(headers: [
+            "Set-Cookie": "t3_session=session-\(browserSessionCalls); HttpOnly; Path=/; SameSite=Lax; Secure"
+        ], originURL: originURL)
     }
 }
 
@@ -251,6 +249,13 @@ final class WorkMobileSyncTests: XCTestCase {
             "https://abc.atumplatform.com.evil.com",
             "https://user:pass" + "@abc.atumplatform.com",
             "https://abc.atumplatform.com:8443",
+            "https://abc.atumplatform.com:",
+            "https://abc.atumplatform.com:443",
+            "https://a.-b.atumplatform.com",
+            "https://a-.b.atumplatform.com",
+            "https://%61bc.atumplatform.com",
+            "https://abc.atumplatform.com/%2F",
+            "https://abc.atumplatform.com//",
             "https://abc.atumplatform.com/api",
             "https://abc.atumplatform.com?foo=bar",
             "https://abc.atumplatform.com#frag",
@@ -266,6 +271,12 @@ final class WorkMobileSyncTests: XCTestCase {
             }
         }
 
+        for raw in ["https://abc-123.atumplatform.com:443/", "https://abc-123.atumplatform.com:8443/",
+                    "https://abc-123.atumplatform.com.evil.com/", "https://user" + "@abc-123.atumplatform.com/",
+                    "javascript:alert(1)", "file:///pair", "https://abc-123.atumplatform.com:/"] {
+            XCTAssertFalse(WorkMobileSyncEndpointValidator.isSameOrigin(try XCTUnwrap(URL(string: raw)),
+                                                                        origin: normalized), raw)
+        }
         XCTAssertTrue(WorkMobileSyncEndpointValidator.isSameOrigin(
             URL(string: "https://abc-123.atumplatform.com/threads/42")!, origin: normalized
         ))
@@ -290,8 +301,9 @@ final class WorkMobileSyncTests: XCTestCase {
             XCTAssertEqual(request.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/work/mobile-sync/hosts")
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer initial-token")
-            XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-work-phone-contract"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
             XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-work-phone-contract"))
             let body = Data("""
             {"revision":"rev-abc","hosts":[{"deviceServiceId":"11111111-1111-4111-8111-111111111111","displayName":"Mac Air","enrollmentEpoch":1,"livenessState":"online","reachable":true,"endpoint":"https://mac-air.atumplatform.com","environmentId":"env-1","routeEpoch":1,"expiresAtMs":1797778800000}]}
             """.utf8)
@@ -310,6 +322,8 @@ final class WorkMobileSyncTests: XCTestCase {
             XCTAssertEqual(request.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/work/mobile-sync/assertion")
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer initial-token")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
             XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
             let decodedBody = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
             XCTAssertEqual(decodedBody["targetDeviceServiceId"], "11111111-1111-4111-8111-111111111111")
@@ -330,6 +344,7 @@ final class WorkMobileSyncTests: XCTestCase {
             (400, "invalid", .invalid),
             (401, "unauthenticated", .unauthenticated),
             (403, "capability_off", .capabilityOff),
+            (403, "caller_denied", .callerDenied),
             (403, "company_host_restricted", .companyHostRestricted),
             (404, "target_unknown", .targetUnknown),
             (409, "target_offline", .targetOffline),
@@ -366,7 +381,9 @@ final class WorkMobileSyncTests: XCTestCase {
             XCTAssertEqual(request.url?.absoluteString, "https://mac-air.atumplatform.com/api/atum/desktop-peer/exchange")
             XCTAssertEqual(request.httpMethod, "POST")
             let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
-            XCTAssertEqual(body["assertion"], "jwt-123")
+            XCTAssertEqual(body, ["assertion": "jwt-123"])
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
             let response = HTTPURLResponse(
                 url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
                 headerFields: ["Content-Type": "application/json"]
@@ -383,7 +400,9 @@ final class WorkMobileSyncTests: XCTestCase {
             XCTAssertEqual(request.url?.absoluteString, "https://mac-air.atumplatform.com/api/auth/browser-session")
             XCTAssertEqual(request.httpMethod, "POST")
             let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
-            XCTAssertEqual(body["credential"], "bt-xyz")
+            XCTAssertEqual(body, ["credential": "bt-xyz"])
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
             let response = HTTPURLResponse(
                 url: request.url!, statusCode: 204, httpVersion: "HTTP/1.1",
                 headerFields: ["Set-Cookie": "t3_session=abc123; HttpOnly; Path=/; SameSite=Lax; Secure"]
@@ -392,7 +411,7 @@ final class WorkMobileSyncTests: XCTestCase {
         }
 
         let cookieHeaders = try await tunnelClient.establishBrowserSession(originURL: origin, bootstrapToken: "bt-xyz")
-        let cookies = WorkMobileSyncBrowserSession.extractCookies(from: cookieHeaders, originURL: origin)
+        let cookies = cookieHeaders.cookies
         XCTAssertEqual(cookies.count, 1)
         XCTAssertEqual(cookies[0].name, "t3_session")
         XCTAssertEqual(cookies[0].value, "abc123")
@@ -415,6 +434,71 @@ final class WorkMobileSyncTests: XCTestCase {
         } catch let error as WorkMobileSyncError {
             XCTAssertEqual(error, .redirectRefused)
         }
+    }
+
+    func testOnlyLiveHostScopedWorkCookiesSurviveFoldedFields() throws {
+        let origin = try XCTUnwrap(URL(string: "https://air.atumplatform.com"))
+        let flags = "Path=/; Secure; HttpOnly; SameSite=Lax"
+        let expiry = "Expires=Wed, 21 Oct 2037 07:28:00 GMT"
+        let cookies = try WorkMobileSyncCookies(headers: [
+            "set-cookie": "other=ignored; \(expiry); \(flags), t3_session_3773=secret; \(expiry); \(flags)",
+            "Set-Cookie": "t3_session_abcdef123456=second; \(flags), t3_session=; Max-Age=0; \(flags)"
+        ], originURL: origin)
+        XCTAssertEqual(Set(cookies.cookies.map(\.name)), ["t3_session_3773", "t3_session_abcdef123456"])
+        XCTAssertTrue(cookies.cookies.allSatisfy { $0.domain == origin.host && $0.path == "/" })
+        XCTAssertFalse(String(reflecting: cookies).contains("secret"))
+        for invalid in ["other=secret; \(flags)", "t3_session=; \(flags)",
+                        "t3_session=secret; Domain=.atumplatform.com; \(flags)",
+                        "t3_session=secret; Domain=air.atumplatform.com; \(flags)",
+                        "t3_session=secret; HttpOnly; Secure; SameSite=Lax; Path=/api",
+                        "t3_session=secret; Path=/; HttpOnly; SameSite=Lax",
+                        "t3_session=secret; Path=/; Secure; SameSite=Lax",
+                        "t3_session=secret; Path=/; Secure; HttpOnly; SameSite=None",
+                        "t3_session=secret; Expires=Thu, 01 Jan 1970 00:00:00 GMT; \(flags)"] {
+            XCTAssertThrowsError(try WorkMobileSyncCookies(headers: ["Set-Cookie": invalid], originURL: origin)) {
+                XCTAssertEqual($0 as? WorkMobileSyncError, .missingSessionCookie)
+            }
+        }
+    }
+
+    @MainActor
+    func testWrongDeviceOrEnvironmentStopsBeforeNextCredential() async {
+        let platform = ScriptedMobileSyncPlatform()
+        let tunnel = ScriptedMobileSyncTunnel()
+        platform.hostsResult = .success(.init(revision: "r1", hosts: [
+            .init(deviceServiceId: "mac-a", displayName: "Mac", enrollmentEpoch: 1,
+                  livenessState: .online, reachable: true)
+        ]))
+        let store = WorkMobileSyncStore(tunnel: tunnel)
+        store.bind(accountID: "@owner:atum.test", platform: platform)
+        platform.assertionHandler = { _ in
+            .init(assertion: "secret", expiresAt: 1, endpoint: "https://mac-b.atumplatform.com",
+                  environmentId: "env-b", targetDeviceServiceId: "mac-b",
+                  targetEnrollmentEpoch: 1, targetRouteEpoch: 1)
+        }
+        await store.loadAndConnect()
+        XCTAssertEqual(store.phase, .failed(.invalidResponse))
+        XCTAssertEqual(tunnel.exchangeCalls, 0)
+        platform.assertionHandler = nil
+        tunnel.exchangeHandler = { _, _ in
+            .init(bootstrapToken: "token", environmentId: "env-b", expiresAtMs: 1)
+        }
+        await store.reload()
+        XCTAssertEqual(store.phase, .failed(.invalidResponse))
+        XCTAssertEqual(tunnel.browserSessionCalls, 0)
+    }
+
+    @MainActor
+    func testCancelledRequestLeavesRetryAvailable() async {
+        let platform = ScriptedMobileSyncPlatform()
+        platform.hostsResult = .failure(WorkMobileSyncError.cancelled)
+        let store = WorkMobileSyncStore(tunnel: ScriptedMobileSyncTunnel())
+        store.bind(accountID: "@owner:atum.test", platform: platform)
+        await store.loadAndConnect()
+        XCTAssertEqual(store.phase, .failed(.cancelled))
+        platform.hostsResult = .success(.init(revision: "r", hosts: []))
+        await store.reload()
+        XCTAssertEqual(store.phase, .noHosts)
     }
 
     // MARK: 5. Store Behavior Tests
@@ -568,7 +652,10 @@ final class WorkMobileSyncTests: XCTestCase {
         XCTAssertEqual(platform.mintCalls, 1)
 
         // First /pair redirect: silently re-mints + re-exchanges with a fresh sessionNonce.
-        await store.handleSessionExpired(for: firstSession.sessionNonce)
+        let document = Task { await store.handleSessionExpired(for: firstSession.sessionNonce) }
+        let spa = Task { await store.handleSessionExpired(for: firstSession.sessionNonce) }
+        await document.value
+        await spa.value
         guard let secondSession = store.activeSession else {
             return XCTFail("Expected refreshed session after first /pair redirect")
         }

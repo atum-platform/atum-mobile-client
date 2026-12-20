@@ -3877,6 +3877,32 @@ public extension PhoneRegistryError {
     }
 }
 
+// Reuse the bounded, redirect-refusing transport without invoking MAS authorization.
+/// No platform bearer or shared credentials are sent to the desktop.
+extension WorkMobileSyncClient {
+    static func sendTunnelRequest(
+        _ request: URLRequest, protocolClasses: [URLProtocol.Type]?, maximumBodyBytes: Int,
+        dispatchGate: @escaping NativeDispatchGate
+    ) async throws -> (status: Int, headers: [String: String], body: Data) {
+        let operation = NativeDomainBoundedOperation(
+            request: request, protocolClasses: protocolClasses, timeout: 15,
+            maximumBodyBytes: maximumBodyBytes, allowNonJSONStatuses: Set([204]).union(400...599)
+        )
+        let response: NativeDomainHTTPResponse = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled, dispatchGate() else {
+                    continuation.resume(throwing: NativeDomainClientFailure.cancelled)
+                    return
+                }
+                operation.start(continuation)
+            }
+        } onCancel: {
+            operation.cancel()
+        }
+        return (response.status, response.headers, response.body)
+    }
+}
+
 private struct NativeDomainHTTPResponse: Sendable {
     let status: Int
     let headers: [String: String]

@@ -488,7 +488,6 @@ final class LiveAppModel {
                 // The outgoing client cannot be paired with the new context.
                 // publishSignedIn and the new domain client activate Work.
                 resetMobileWorkStore()
-                workMobileSyncStore.reset()
                 resetCompanyWorkForAccountSwitch()
                 // Only a newly bound client may serve the next account.
                 clearChatMemoryAccountScope()
@@ -780,7 +779,6 @@ final class LiveAppModel {
             syncCompanyPeopleRoles()
             rebindPhoneApprovals()
             rebindMobileWorkStore()
-            rebindWorkMobileSyncStore()
             resetCompanyWorkForAccountSwitch()
             syncCompanyWork(probeCapabilities: true)
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
@@ -1543,7 +1541,6 @@ final class LiveAppModel {
             if !deletingAccount, !startedPhoneCleanup, context?.installation == installation,
                !signOutInProgress, case .signedIn = stage {
                 rebindMobileWorkStore()
-                rebindWorkMobileSyncStore()
                 syncCompanyWork(probeCapabilities: true, forceReprobe: true)
             }
         }
@@ -10202,7 +10199,6 @@ final class LiveAppModel {
             accountAccessFenced = false
         }
         rebindMobileWorkStore()
-        rebindWorkMobileSyncStore()
         syncCompanyWork(probeCapabilities: true)
         lockedCaptureOwner = nil
         launchFailureOutcome = nil
@@ -10353,7 +10349,6 @@ final class LiveAppModel {
         officialAccountsCadence.activate(nil)
         resetFounderState()
         resetMobileWorkStore()
-        workMobileSyncStore.reset()
         resetCompanyWorkForSignOut()
     }
 
@@ -10392,6 +10387,7 @@ final class LiveAppModel {
         mobileWorkBindTask = nil
         mobileWorkBoundScope = nil
         mobileWorkStore.reset()
+        workMobileSyncStore.reset()
     }
 
     /// The binding task owns discovery. An access change cancels the old
@@ -10402,15 +10398,14 @@ final class LiveAppModel {
         workMobileSyncStore.handleConnectivityChanged(isOffline: offline)
         if betaFeatures && !offline {
             if mobileWorkBindTask == nil { rebindMobileWorkStore() }
-            rebindWorkMobileSyncStore()
         } else {
             resetMobileWorkStore()
-            if !betaFeatures { workMobileSyncStore.reset() }
         }
     }
 
-    private func rebindWorkMobileSyncStore() {
-        guard !signOutInProgress, !accountAccessFenced,
+    /// Only retain tunnel credentials while the personal Work tab is entitled.
+    func syncWorkWebAccess(enabled: Bool) {
+        guard enabled, betaFeatures, !signOutInProgress, !accountAccessFenced,
               case let .signedIn(account) = stage,
               let client = domainClient,
               let current = context,
@@ -13840,7 +13835,6 @@ final class LiveAppModel {
         accountAccessFenced = true
         syncCompanyBotProfile()
         resetMobileWorkStore()
-        workMobileSyncStore.reset()
         resetCompanyWorkForSignOut()
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: resolvedDefaults)
@@ -15552,7 +15546,6 @@ extension LiveAppModel {
         syncCompanyBotProfile()
         liveMatrix?.cancelPushRoomObservation()
         resetMobileWorkStore()
-        workMobileSyncStore.reset()
         resetCompanyWorkForSignOut()
         lockedCaptureOwner = nil
         CaptureOwnerCache.clear(defaults: captureDefaults)

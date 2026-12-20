@@ -145,48 +145,37 @@ public struct WorkMobileSyncBrowserSession: Equatable, Sendable,
     public let environmentId: String
     public let expiresAtMs: Int64
     public let sessionNonce: UInt64
-    public let setCookieHeaders: [String: String]
+    let sessionCookies: WorkMobileSyncCookies
 
-    public init(
-        hostID: String,
-        hostName: String,
-        originURL: URL,
-        environmentId: String,
-        expiresAtMs: Int64,
-        sessionNonce: UInt64,
-        setCookieHeaders: [String: String]
-    ) {
-        self.hostID = hostID
-        self.hostName = hostName
-        self.originURL = originURL
-        self.environmentId = environmentId
-        self.expiresAtMs = expiresAtMs
-        self.sessionNonce = sessionNonce
-        self.setCookieHeaders = setCookieHeaders
-    }
-
-    /// Materializes `HTTPCookie` instances scoped strictly to `originURL`'s host.
-    public func makeCookies() -> [HTTPCookie] {
-        Self.extractCookies(from: setCookieHeaders, originURL: originURL)
-    }
-
-    public static func extractCookies(from headerFields: [String: String], originURL: URL) -> [HTTPCookie] {
-        guard let originHost = originURL.host?.lowercased(), !originHost.isEmpty else { return [] }
-        let parsed = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: originURL)
-        return parsed.filter { cookie in
-            let domain = cookie.domain.lowercased()
-            if domain == originHost { return true }
-            if domain.hasPrefix(".") {
-                let bare = String(domain.dropFirst())
-                return originHost == bare || originHost.hasSuffix(domain)
-            }
-            return false
-        }
-    }
+    public func makeCookies() -> [HTTPCookie] { sessionCookies.cookies }
 
     public var description: String {
         "WorkMobileSyncBrowserSession(hostID: \(hostID), originHost: \(originURL.host ?? ""), sessionNonce: \(sessionNonce), cookies: <redacted>)"
     }
+    public var debugDescription: String { description }
+}
+
+/// Only transfer live, host-only Work cookies. Foundation handles folded fields,
+/// including commas inside Expires. Desktop may suffix the name by port or instance.
+public struct WorkMobileSyncCookies: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    let cookies: [HTTPCookie]
+
+    public init(headers: [String: String], originURL: URL) throws {
+        let host = originURL.host?.lowercased()
+        cookies = headers.flatMap { key, value -> [HTTPCookie] in
+            guard key.caseInsensitiveCompare("Set-Cookie") == .orderedSame else { return [] }
+            return HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": value], for: originURL)
+        }.filter { cookie in
+            (cookie.name == "t3_session" || cookie.name.hasPrefix("t3_session_"))
+                && !cookie.value.isEmpty && cookie.domain.lowercased() == host
+                && cookie.path == "/" && cookie.isSecure && cookie.isHTTPOnly
+                && cookie.sameSitePolicy?.rawValue.lowercased() == "lax"
+                && (cookie.expiresDate.map { $0 > Date() } ?? true)
+        }
+        guard !cookies.isEmpty else { throw WorkMobileSyncError.missingSessionCookie }
+    }
+
+    public var description: String { "WorkMobileSyncCookies(<redacted>)" }
     public var debugDescription: String { description }
 }
 
@@ -196,6 +185,7 @@ public enum WorkMobileSyncServerErrorCode: String, Codable, Equatable, Sendable 
     case invalid
     case unauthenticated
     case capabilityOff = "capability_off"
+    case callerDenied = "caller_denied"
     case companyHostRestricted = "company_host_restricted"
     case targetUnknown = "target_unknown"
     case targetOffline = "target_offline"
@@ -243,47 +233,28 @@ public enum WorkMobileSyncEndpointValidator {
     /// ending in `.atumplatform.com`, no credentials/port/query/fragment/path, and returns
     /// the normalized origin URL (`https://<host>`).
     public static func validatedOriginURL(from raw: String) throws -> URL {
-        guard !raw.isEmpty,
-              raw.unicodeScalars.allSatisfy({ !CharacterSet.whitespacesAndNewlines.contains($0) }),
-              let components = URLComponents(string: raw),
-              components.scheme?.lowercased() == "https",
-              components.user == nil,
-              components.password == nil,
-              components.port == nil,
-              components.query == nil,
-              components.fragment == nil,
-              components.path.isEmpty || components.path == "/",
-              let rawHost = components.host?.lowercased(),
-              !rawHost.isEmpty,
-              rawHost.hasSuffix(allowedHostSuffix),
-              rawHost.count > allowedHostSuffix.count,
-              !rawHost.hasPrefix("."),
-              !rawHost.contains(".."),
-              rawHost.unicodeScalars.allSatisfy({
-                  ($0.value >= 97 && $0.value <= 122) || ($0.value >= 48 && $0.value <= 57)
-                      || $0 == "-" || $0 == "."
+        let canonical = raw.lowercased()
+        let host = canonical.dropFirst("https://".count).dropLast(canonical.hasSuffix("/") ? 1 : 0)
+        guard canonical.hasPrefix("https://"), host.hasSuffix(allowedHostSuffix),
+              raw.utf8.allSatisfy({ $0 < 128 }), host.count <= 253,
+              host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ label in
+                  (1...63).contains(label.count) && label.first != "-" && label.last != "-"
+                      && label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
               }),
-              let normalized = URL(string: "https://" + rawHost) else {
-            throw WorkMobileSyncError.invalidEndpoint
-        }
-        let subdomain = rawHost.dropLast(allowedHostSuffix.count)
-        guard !subdomain.isEmpty, !subdomain.hasPrefix("-"), !subdomain.hasSuffix("-") else {
+              let normalized = URL(string: "https://" + host) else {
             throw WorkMobileSyncError.invalidEndpoint
         }
         return normalized
     }
 
     public static func isSameOrigin(_ url: URL, origin: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https",
-              let host = url.host?.lowercased(),
-              let originHost = origin.host?.lowercased(),
-              host == originHost,
-              url.port == origin.port,
-              url.user == nil,
-              url.password == nil else {
-            return false
-        }
-        return true
+        guard origin.scheme == "https", let host = origin.host, origin.port == nil,
+              url.scheme?.lowercased() == "https", url.host?.lowercased() == host,
+              url.user == nil, url.password == nil, url.port == nil else { return false }
+        // URL.port also returns nil for an empty port. Compare the original authority
+        // to reject it and encoded host spellings before handing the request to WebKit.
+        let authority = url.absoluteString.dropFirst("https://".count).prefix { !"/?#".contains($0) }
+        return authority.lowercased() == host
     }
 }
 
@@ -311,7 +282,7 @@ public protocol WorkMobileSyncTunnelAPI: Sendable {
         originURL: URL,
         bootstrapToken: String,
         dispatchGate: @escaping NativeDispatchGate
-    ) async throws -> [String: String]
+    ) async throws -> WorkMobileSyncCookies
 }
 
 extension NativeDomainClient: WorkMobileSyncPlatformAPI {
@@ -389,11 +360,11 @@ extension NativeDomainClient: WorkMobileSyncPlatformAPI {
             .flatMap { WorkMobileSyncServerErrorCode(rawValue: $0.error) }
         switch status {
         case 400:
-            return .server(envelopeCode == .invalid ? .invalid : .invalid)
+            return .server(.invalid)
         case 401:
             return .server(.unauthenticated)
         case 403:
-            if let envelopeCode, [.capabilityOff, .companyHostRestricted].contains(envelopeCode) {
+            if let envelopeCode, [.capabilityOff, .callerDenied, .companyHostRestricted].contains(envelopeCode) {
                 return .server(envelopeCode)
             }
             return .server(.capabilityOff)
@@ -468,7 +439,7 @@ public final class WorkMobileSyncClient: WorkMobileSyncTunnelAPI {
         originURL: URL,
         bootstrapToken: String,
         dispatchGate: @escaping NativeDispatchGate = { true }
-    ) async throws -> [String: String] {
+    ) async throws -> WorkMobileSyncCookies {
         let validatedOrigin = try WorkMobileSyncEndpointValidator.validatedOriginURL(from: originURL.absoluteString)
         guard !bootstrapToken.isEmpty,
               let url = URL(string: Self.browserSessionPath, relativeTo: validatedOrigin)?.absoluteURL else {
@@ -479,15 +450,7 @@ public final class WorkMobileSyncClient: WorkMobileSyncTunnelAPI {
         guard response.status == 200 || response.status == 204 else {
             throw Self.mapTunnelError(status: response.status)
         }
-        var setCookieHeaders: [String: String] = [:]
-        for (key, value) in response.headers where key.caseInsensitiveCompare("Set-Cookie") == .orderedSame {
-            setCookieHeaders["Set-Cookie"] = value
-        }
-        let cookies = WorkMobileSyncBrowserSession.extractCookies(from: setCookieHeaders, originURL: validatedOrigin)
-        guard !cookies.isEmpty else {
-            throw WorkMobileSyncError.missingSessionCookie
-        }
-        return setCookieHeaders
+        return try WorkMobileSyncCookies(headers: response.headers, originURL: validatedOrigin)
     }
 
     private static func mapTunnelError(status: Int) -> WorkMobileSyncError {
@@ -515,172 +478,22 @@ public final class WorkMobileSyncClient: WorkMobileSyncTunnelAPI {
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.timeoutInterval = 15
 
-        let operation = WorkMobileSyncTunnelOperation(
-            request: request,
-            protocolClasses: protocolClasses,
-            maximumBodyBytes: Self.maxResponseBytes
-        )
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                guard !Task.isCancelled, dispatchGate() else {
-                    continuation.resume(throwing: WorkMobileSyncError.cancelled)
-                    return
-                }
-                operation.start(continuation)
-            }
-        } onCancel: {
-            operation.cancel()
+        do {
+            return try await Self.sendTunnelRequest(
+                request, protocolClasses: protocolClasses, maximumBodyBytes: Self.maxResponseBytes,
+                dispatchGate: dispatchGate
+            )
+        } catch NativeDomainClientFailure.cancelled {
+            throw WorkMobileSyncError.cancelled
+        } catch NativeDomainClientFailure.redirectRefused {
+            throw WorkMobileSyncError.redirectRefused
+        } catch NativeDomainClientFailure.authenticationRefused {
+            throw WorkMobileSyncError.server(.unauthenticated)
+        } catch NativeDomainClientFailure.transportUnavailable {
+            throw WorkMobileSyncError.transportUnavailable
+        } catch {
+            throw WorkMobileSyncError.invalidResponse
         }
-    }
-}
-
-private final class WorkMobileSyncTunnelOperation: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private let request: URLRequest
-    private let protocolClasses: [URLProtocol.Type]?
-    private let maximumBodyBytes: Int
-    private var session: URLSession?
-    private var continuation: CheckedContinuation<(status: Int, headers: [String: String], body: Data), any Error>?
-    private var status: Int?
-    private var headers: [String: String] = [:]
-    private var bytes = Data()
-    private var finished = false
-
-    init(request: URLRequest, protocolClasses: [URLProtocol.Type]?, maximumBodyBytes: Int) {
-        self.request = request
-        self.protocolClasses = protocolClasses
-        self.maximumBodyBytes = maximumBodyBytes
-    }
-
-    func start(_ continuation: CheckedContinuation<(status: Int, headers: [String: String], body: Data), any Error>) {
-        let task: URLSessionTask? = lock.withLock {
-            guard !finished else { return nil }
-            self.continuation = continuation
-            let config = URLSessionConfiguration.ephemeral
-            config.httpShouldSetCookies = false
-            config.httpCookieStorage = nil
-            config.httpCookieAcceptPolicy = .never
-            config.urlCache = nil
-            config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            config.timeoutIntervalForRequest = 15
-            config.timeoutIntervalForResource = 20
-            if let protocolClasses {
-                config.protocolClasses = protocolClasses
-            }
-            let queue = OperationQueue()
-            queue.maxConcurrentOperationCount = 1
-            let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
-            self.session = session
-            return session.dataTask(with: request)
-        }
-        guard let task else {
-            continuation.resume(throwing: WorkMobileSyncError.cancelled)
-            return
-        }
-        task.resume()
-    }
-
-    func cancel() {
-        finish(.failure(WorkMobileSyncError.cancelled))
-    }
-
-    private func finish(_ result: Result<(status: Int, headers: [String: String], body: Data), any Error>) {
-        let done: (CheckedContinuation<(status: Int, headers: [String: String], body: Data), any Error>?, URLSession?)? =
-            lock.withLock {
-                guard !finished else { return nil }
-                finished = true
-                let pair = (continuation, session)
-                continuation = nil
-                session = nil
-                status = nil
-                headers.removeAll(keepingCapacity: false)
-                bytes.removeAll(keepingCapacity: false)
-                return pair
-            }
-        guard let done else { return }
-        done.1?.invalidateAndCancel()
-        done.0?.resume(with: result)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-        finish(.failure(WorkMobileSyncError.redirectRefused))
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
-            completionHandler(.performDefaultHandling, nil)
-        } else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            finish(.failure(WorkMobileSyncError.server(.unauthenticated)))
-        }
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        dataTask: URLSessionDataTask,
-        didReceive response: URLResponse,
-        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
-    ) {
-        guard let http = response as? HTTPURLResponse else {
-            completionHandler(.cancel)
-            finish(.failure(WorkMobileSyncError.invalidResponse))
-            return
-        }
-        if let rawLength = http.value(forHTTPHeaderField: "Content-Length"),
-           let length = Int64(rawLength), length > maximumBodyBytes {
-            completionHandler(.cancel)
-            finish(.failure(WorkMobileSyncError.invalidResponse))
-            return
-        }
-        var collected: [String: String] = [:]
-        for (key, value) in http.allHeaderFields {
-            if let k = key as? String, let v = value as? String {
-                collected[k] = v
-            }
-        }
-        lock.withLock {
-            guard !finished else { return }
-            status = http.statusCode
-            headers = collected
-        }
-        completionHandler(.allow)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let oversized = lock.withLock {
-            guard !finished else { return false }
-            guard data.count <= maximumBodyBytes, bytes.count <= maximumBodyBytes - data.count else {
-                return true
-            }
-            bytes.append(data)
-            return false
-        }
-        if oversized {
-            finish(.failure(WorkMobileSyncError.invalidResponse))
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if error != nil {
-            finish(.failure(WorkMobileSyncError.transportUnavailable))
-            return
-        }
-        let result: Result<(status: Int, headers: [String: String], body: Data), any Error> = lock.withLock {
-            guard let status else { return .failure(WorkMobileSyncError.invalidResponse) }
-            return .success((status: status, headers: headers, body: bytes))
-        }
-        finish(result)
     }
 }
 
@@ -707,7 +520,10 @@ public final class WorkMobileSyncStore {
     public private(set) var hosts: [WorkMobileSyncHost] = []
     public private(set) var selectedHostID: String?
     public private(set) var phase: Phase = .idle
-    public private(set) var activeSession: WorkMobileSyncBrowserSession?
+    public var activeSession: WorkMobileSyncBrowserSession? {
+        if case let .ready(session) = phase { return session }
+        return nil
+    }
 
     public var selectedHost: WorkMobileSyncHost? {
         guard let selectedHostID else { return nil }
@@ -748,7 +564,6 @@ public final class WorkMobileSyncStore {
         hostsRevision = nil
         hosts = []
         selectedHostID = nil
-        activeSession = nil
         autoRebootstrapCount = 0
         phase = .idle
     }
@@ -770,15 +585,16 @@ public final class WorkMobileSyncStore {
     /// Loads hosts from Platform, auto-selects the first reachable online Mac (else first host),
     /// and establishes a browser session when reachable.
     public func loadAndConnect(preferredHostID: String? = nil) async {
+        guard platform != nil else { return }
+        guard !isOffline else {
+            if activeSession == nil { phase = .offline }
+            return
+        }
+        phase = .loadingHosts
         await runTracked { [weak self] gen, seq in
             guard let self else { return }
             self.autoRebootstrapCount = 0
-            guard !self.isOffline else {
-                if self.activeSession == nil { self.phase = .offline }
-                return
-            }
             guard let platform = self.platform else { return }
-            self.phase = .loadingHosts
             do {
                 let response = try await platform.fetchWorkMobileSyncHosts(
                     dispatchGate: self.gate(generation: gen, sequence: seq)
@@ -788,7 +604,6 @@ public final class WorkMobileSyncStore {
                 self.hosts = response.hosts
                 guard !response.hosts.isEmpty else {
                     self.selectedHostID = nil
-                    self.activeSession = nil
                     self.phase = .noHosts
                     return
                 }
@@ -801,12 +616,9 @@ public final class WorkMobileSyncStore {
                 await self.connect(host: chosen, generation: gen, sequence: seq)
             } catch let error as WorkMobileSyncError {
                 guard self.isCurrent(generation: gen, sequence: seq) else { return }
-                if error == .cancelled { return }
-                self.activeSession = nil
                 self.phase = .failed(error)
             } catch {
                 guard self.isCurrent(generation: gen, sequence: seq) else { return }
-                self.activeSession = nil
                 self.phase = .failed(.transportUnavailable)
             }
         }
@@ -814,12 +626,12 @@ public final class WorkMobileSyncStore {
 
     /// Manually switches to a different Mac, cancelling any stale in-flight handshake.
     public func selectHost(_ hostID: String) async {
+        guard let host = hosts.first(where: { $0.deviceServiceId == hostID }) else { return }
+        phase = .connecting(hostID: hostID)
         await runTracked { [weak self] gen, seq in
             guard let self else { return }
-            guard let host = self.hosts.first(where: { $0.deviceServiceId == hostID }) else { return }
             self.autoRebootstrapCount = 0
             self.selectedHostID = host.deviceServiceId
-            self.activeSession = nil
             guard !self.isOffline else {
                 self.phase = .offline
                 return
@@ -844,19 +656,18 @@ public final class WorkMobileSyncStore {
             inFlightTask?.cancel()
             inFlightTask = nil
             requestSequence &+= 1
-            activeSession = nil
             phase = .failed(.server(.unauthenticated))
             return
         }
+        // Retire the nonce synchronously, before runTracked can yield to another callback.
+        phase = .connecting(hostID: host.deviceServiceId)
         autoRebootstrapCount += 1
         await runTracked { [weak self] gen, seq in
             guard let self else { return }
             guard !self.isOffline else {
-                self.activeSession = nil
                 self.phase = .offline
                 return
             }
-            self.activeSession = nil
             await self.connect(host: host, generation: gen, sequence: seq)
         }
     }
@@ -889,7 +700,6 @@ public final class WorkMobileSyncStore {
     private func connect(host: WorkMobileSyncHost, generation: UInt64, sequence: UInt64) async {
         guard isCurrent(generation: generation, sequence: sequence) else { return }
         guard host.isOnlineAndReachable else {
-            activeSession = nil
             phase = .hostUnavailable(host)
             return
         }
@@ -902,6 +712,10 @@ public final class WorkMobileSyncStore {
                 dispatchGate: gate
             )
             guard isCurrent(generation: generation, sequence: sequence) else { return }
+            guard assertion.targetDeviceServiceId == host.deviceServiceId,
+                  assertion.targetEnrollmentEpoch == host.enrollmentEpoch else {
+                throw WorkMobileSyncError.invalidResponse
+            }
             let originURL = try WorkMobileSyncEndpointValidator.validatedOriginURL(from: assertion.endpoint)
             let exchange = try await tunnel.exchangeDesktopPeer(
                 originURL: originURL,
@@ -909,6 +723,9 @@ public final class WorkMobileSyncStore {
                 dispatchGate: gate
             )
             guard isCurrent(generation: generation, sequence: sequence) else { return }
+            guard exchange.environmentId == assertion.environmentId else {
+                throw WorkMobileSyncError.invalidResponse
+            }
             let cookies = try await tunnel.establishBrowserSession(
                 originURL: originURL,
                 bootstrapToken: exchange.bootstrapToken,
@@ -923,14 +740,11 @@ public final class WorkMobileSyncStore {
                 environmentId: exchange.environmentId,
                 expiresAtMs: exchange.expiresAtMs,
                 sessionNonce: sessionNonce,
-                setCookieHeaders: cookies
+                sessionCookies: cookies
             )
-            activeSession = session
             phase = .ready(session)
         } catch let error as WorkMobileSyncError {
             guard isCurrent(generation: generation, sequence: sequence) else { return }
-            if error == .cancelled { return }
-            activeSession = nil
             if case .server(.targetOffline) = error {
                 phase = .hostUnavailable(host)
             } else {
@@ -938,7 +752,6 @@ public final class WorkMobileSyncStore {
             }
         } catch {
             guard isCurrent(generation: generation, sequence: sequence) else { return }
-            activeSession = nil
             phase = .failed(.transportUnavailable)
         }
     }
@@ -949,6 +762,7 @@ public final class WorkMobileSyncStore {
         let gen = accountGeneration
         let seq = requestSequence
         let task = Task { @MainActor in
+            guard isCurrent(generation: gen, sequence: seq) else { return }
             await work(gen, seq)
         }
         inFlightTask = task
