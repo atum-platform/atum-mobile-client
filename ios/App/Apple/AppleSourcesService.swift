@@ -129,7 +129,10 @@ protocol AppleSourcesProviding: Sendable {
                         authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem
     func completeReminder(id: String, in target: AppleWriteTarget,
                           authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem
-    func searchContacts(query: String, maxRows: Int) async throws -> AppleContactsSearchResult
+    func searchContacts(query: String, maxRows: Int, preferredIDs: Set<String>) async throws -> AppleContactsSearchResult
+    /// Resets any cached `EKEventStore` state after an EventKit permission grant
+    /// or foreground return so newly granted calendars/reminders appear immediately.
+    func resetEventStore() async
 }
 
 actor LiveAppleSourcesService: AppleSourcesProviding {
@@ -137,10 +140,22 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
     static let defaultDueDays = 7
 
     // Created on first use, so an app with the bridge off never opens a store.
-    private lazy var events = EKEventStore()
+    private var _events: EKEventStore?
     private lazy var contacts = CNContactStore()
+    private var lastKnownEventKitAuth: [AppleSource: AppleSourceAuthorization] = [:]
+
+    private func eventStore() -> EKEventStore {
+        if let _events { return _events }
+        let store = EKEventStore()
+        _events = store
+        return store
+    }
 
     init() {}
+
+    func resetEventStore() async {
+        _events?.reset()
+    }
 
     // MARK: Authorization
 
@@ -159,11 +174,18 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
         // request invalidated during the hop never shows the dialog.
         guard authorize() == nil else { return authorizationStatus(for: source) }
         switch source {
-        case .calendar: _ = try? await events.requestFullAccessToEvents()
-        case .reminders: _ = try? await events.requestFullAccessToReminders()
-        case .contacts: _ = try? await contacts.requestAccess(for: .contacts)
+        case .calendar:
+            _ = try? await eventStore().requestFullAccessToEvents()
+            if authorizationStatus(for: .calendar) == .fullAccess { _events?.reset() }
+        case .reminders:
+            _ = try? await eventStore().requestFullAccessToReminders()
+            if authorizationStatus(for: .reminders) == .fullAccess { _events?.reset() }
+        case .contacts:
+            _ = try? await contacts.requestAccess(for: .contacts)
         }
-        return authorizationStatus(for: source)
+        let updated = authorizationStatus(for: source)
+        if source == .calendar || source == .reminders { lastKnownEventKitAuth[source] = updated }
+        return updated
     }
 
     static func projection(_ status: EKAuthorizationStatus) -> AppleSourceAuthorization {
@@ -189,17 +211,25 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
     }
 
     private func require(_ source: AppleSource) throws {
-        guard authorizationStatus(for: source).permitsAccess else {
+        let status = authorizationStatus(for: source)
+        guard status.permitsAccess else {
+            if source == .calendar || source == .reminders { lastKnownEventKitAuth[source] = status }
             throw AppleSourcesServiceError.notSaved(.needsPermission)
         }
+        if (source == .calendar || source == .reminders), status == .fullAccess,
+           let previous = lastKnownEventKitAuth[source], previous != .fullAccess {
+            _events?.reset()
+        }
+        if source == .calendar || source == .reminders { lastKnownEventKitAuth[source] = status }
     }
 
     // MARK: Reads
 
     func calendarEvents(from start: Date, to end: Date, maxRows: Int) async throws -> ApplePage<AppleCalendarEventRow> {
         try require(.calendar)
-        let predicate = events.predicateForEvents(withStart: start, end: end, calendars: nil)
-        let matches = events.events(matching: predicate).sorted { ($0.startDate, $0.title ?? "") < ($1.startDate, $1.title ?? "") }
+        let store = eventStore()
+        let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
+        let matches = store.events(matching: predicate).sorted { ($0.startDate, $0.title ?? "") < ($1.startDate, $1.title ?? "") }
         let rows = matches.prefix(maxRows).map {
             AppleCalendarEventRow(id: $0.eventIdentifier ?? $0.calendarItemIdentifier, title: $0.title ?? "",
                                   start: $0.startDate, end: $0.endDate, allDay: $0.isAllDay,
@@ -216,12 +246,14 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
         case .open: days.map { now.addingTimeInterval(TimeInterval($0) * 86_400) }
         case .due: now.addingTimeInterval(TimeInterval(days ?? Self.defaultDueDays) * 86_400)
         }
-        let predicate = events.predicateForIncompleteReminders(withDueDateStarting: nil, ending: ending, calendars: nil)
-        let rows: [AppleReminderRow] = await withCheckedContinuation { continuation in
-            events.fetchReminders(matching: predicate) { reminders in
-                continuation.resume(returning: (reminders ?? []).map(Self.row))
+        let store = eventStore()
+        let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: ending, calendars: nil)
+        let fetched: [AppleReminderRow]? = await withCheckedContinuation { continuation in
+            store.fetchReminders(matching: predicate) { reminders in
+                continuation.resume(returning: reminders.map { $0.map(Self.row) })
             }
         }
+        let rows = try Self.unwrapFetchedReminders(fetched)
         let sorted = rows.sorted { lhs, rhs in
             switch (Self.sortKey(lhs.due), Self.sortKey(rhs.due)) {
             case let (left?, right?) where left != right: left < right
@@ -236,6 +268,13 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
     private static func row(_ reminder: EKReminder) -> AppleReminderRow {
         AppleReminderRow(id: reminder.calendarItemIdentifier, title: reminder.title ?? "",
                          due: reminder.dueDateComponents.flatMap(due), listName: reminder.calendar?.title ?? "")
+    }
+
+    /// EventKit passes `nil` to `fetchReminders` on internal read failure.
+    /// Surface that as `readFailed` rather than silently reporting `[]`.
+    static func unwrapFetchedReminders(_ reminders: [AppleReminderRow]?) throws -> [AppleReminderRow] {
+        guard let reminders else { throw AppleSourcesServiceError.readFailed }
+        return reminders
     }
 
     private static func due(_ components: DateComponents) -> AppleReminderDue? {
@@ -260,18 +299,19 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
     // MARK: Writes
 
     func writeTarget(for args: AppleDeviceArgs) async throws -> AppleWriteTarget {
+        let store = eventStore()
         let calendar: EKCalendar?
         var itemTitle: String?
         switch args {
         case .calendarCreate:
             try require(.calendar)
-            calendar = events.defaultCalendarForNewEvents
+            calendar = store.defaultCalendarForNewEvents
         case .remindersCreate:
             try require(.reminders)
-            calendar = events.defaultCalendarForNewReminders()
+            calendar = store.defaultCalendarForNewReminders()
         case let .remindersComplete(reminderID, _):
             try require(.reminders)
-            let reminder = events.calendarItem(withIdentifier: reminderID) as? EKReminder
+            let reminder = store.calendarItem(withIdentifier: reminderID) as? EKReminder
             calendar = reminder?.calendar
             itemTitle = reminder?.title
         case .calendarEvents, .remindersList, .contactsSearch, .status:
@@ -288,7 +328,7 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
 
     private func resolve(_ target: AppleWriteTarget, for source: AppleSource) throws -> EKCalendar {
         try require(source)
-        guard let calendar = events.calendar(withIdentifier: target.calendarID), calendar.allowsContentModifications
+        guard let calendar = eventStore().calendar(withIdentifier: target.calendarID), calendar.allowsContentModifications
         else { throw AppleSourcesServiceError.notSaved(.unavailable) }
         return calendar
     }
@@ -301,8 +341,9 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
 
     func createCalendarEvent(_ args: AppleDeviceArgs.CalendarCreate, in target: AppleWriteTarget,
                              authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem {
+        let store = eventStore()
         let calendar = try resolve(target, for: .calendar)
-        let event = EKEvent(eventStore: events)
+        let event = EKEvent(eventStore: store)
         event.calendar = calendar
         event.title = args.title
         event.startDate = args.start
@@ -311,15 +352,16 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
         event.location = args.location
         event.notes = args.notes
         try Self.authorizeSave(authorize)
-        do { try events.save(event, span: .thisEvent, commit: true) } catch { throw AppleSourcesServiceError.saveFailed }
+        do { try store.save(event, span: .thisEvent, commit: true) } catch { throw AppleSourcesServiceError.saveFailed }
         return AppleSavedItem(id: event.eventIdentifier ?? event.calendarItemIdentifier, title: args.title,
                               destinationName: calendar.title)
     }
 
     func createReminder(_ args: AppleDeviceArgs.ReminderCreate, in target: AppleWriteTarget,
                         authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem {
+        let store = eventStore()
         let calendar = try resolve(target, for: .reminders)
-        let reminder = EKReminder(eventStore: events)
+        let reminder = EKReminder(eventStore: store)
         reminder.calendar = calendar
         reminder.title = args.title
         reminder.notes = args.notes
@@ -342,20 +384,21 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
             reminder.addRecurrenceRule(EKRecurrenceRule(recurrenceWith: frequency, interval: 1, end: nil))
         }
         try Self.authorizeSave(authorize)
-        do { try events.save(reminder, commit: true) } catch { throw AppleSourcesServiceError.saveFailed }
+        do { try store.save(reminder, commit: true) } catch { throw AppleSourcesServiceError.saveFailed }
         return AppleSavedItem(id: reminder.calendarItemIdentifier, title: args.title, destinationName: calendar.title)
     }
 
     func completeReminder(id: String, in target: AppleWriteTarget,
                           authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem {
+        let store = eventStore()
         let calendar = try resolve(target, for: .reminders)
-        guard let reminder = events.calendarItem(withIdentifier: id) as? EKReminder,
+        guard let reminder = store.calendarItem(withIdentifier: id) as? EKReminder,
               reminder.calendar?.calendarIdentifier == calendar.calendarIdentifier else {
             throw AppleSourcesServiceError.notSaved(.unavailable)
         }
         try Self.authorizeSave(authorize)
         reminder.isCompleted = true
-        do { try events.save(reminder, commit: true) } catch { throw AppleSourcesServiceError.saveFailed }
+        do { try store.save(reminder, commit: true) } catch { throw AppleSourcesServiceError.saveFailed }
         return AppleSavedItem(id: id, title: reminder.title ?? "", destinationName: calendar.title)
     }
 
@@ -372,7 +415,7 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
     /// (Sol R2 P2). A contact with neither a name nor an organization cannot
     /// be shown or named on the wire, so it is counted but not listed; empty
     /// values and values over the spec's 254 characters are left out.
-    func searchContacts(query: String, maxRows: Int) async throws -> AppleContactsSearchResult {
+    func searchContacts(query: String, maxRows: Int, preferredIDs: Set<String>) async throws -> AppleContactsSearchResult {
         guard authorizationStatus(for: .contacts).permitsAccess else {
             throw AppleSourcesServiceError.notSaved(.needsPermission)
         }
@@ -382,7 +425,10 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
             throw AppleSourcesServiceError.readFailed
         }
         let named = matches.lazy.filter { !($0.givenName + $0.familyName + $0.organizationName).isEmpty }
-        let candidates = named.prefix(AppleContactsSearchResult.candidateLimit(maxRows: maxRows)).map { contact in
+        // Prefer the newly approved matches before enforcing the original local list limit.
+        let ordered = preferredIDs.isEmpty ? Array(named) :
+            named.filter { preferredIDs.contains($0.identifier) } + named.filter { !preferredIDs.contains($0.identifier) }
+        let candidates = ordered.prefix(AppleContactsSearchResult.candidateLimit(maxRows: maxRows)).map { contact in
             AppleContactCandidate(
                 id: contact.identifier, givenName: contact.givenName, familyName: contact.familyName,
                 organization: contact.organizationName,

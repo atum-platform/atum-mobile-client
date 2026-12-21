@@ -1,0 +1,79 @@
+{
+  "requests": {
+    "en": "Requests",
+    "vi": "Yêu cầu",
+    "ja": "リクエスト",
+    "zh": "请求",
+    "zh-Hant": "請求"
+  },
+  "requestsExpand": {
+    "en": "Show requests",
+    "vi": "Hiện yêu cầu",
+    "ja": "リクエストを表示",
+    "zh": "显示请求",
+    "zh-Hant": "顯示請求"
+  },
+  "requestsCollapse": {
+    "en": "Hide requests",
+    "vi": "Ẩn yêu cầu",
+    "ja": "リクエストを隠す",
+    "zh": "隐藏请求",
+    "zh-Hant": "隱藏請求"
+  },
+  "invitedDirect": {
+    "en": "%1$@ wants to chat with you",
+    "vi": "%1$@ muốn trò chuyện với bạn",
+    "ja": "%1$@ さんがチャットを希望しています",
+    "zh": "%1$@ 想和你聊天",
+    "zh-Hant": "%1$@ 想和你聊天"
+  },
+  "invitedGroup": {
+    "en": "%1$@ invited you to join",
+    "vi": "%1$@ đã mời bạn tham gia",
+    "ja": "%1$@ さんから招待が届きました",
+    "zh": "%1$@ 邀请你加入",
+    "zh-Hant": "%1$@ 邀請你加入"
+  },
+  "invitedUnknown": {
+    "en": "You have an invitation",
+    "vi": "Bạn có một lời mời",
+    "ja": "招待が届いています",
+    "zh": "你收到一个邀请",
+    "zh-Hant": "你收到一個邀請"
+  },
+  "assistantAttribution": {
+    "en": "This is an assistant. It may be reaching out for someone you know.",
+    "vi": "Đây là một trợ lý. Có thể trợ lý đang liên hệ thay cho người bạn quen.",
+    "ja": "これはアシスタントです。あなたの知り合いの代わりに連絡している可能性があります。",
+    "zh": "这是一位助手，可能代表你认识的人与你联系。",
+    "zh-Hant": "這是一位助理，可能代表你認識的人與你聯絡。"
+  },
+  "declineAndBlock": {
+    "en": "Decline and block",
+    "vi": "Từ chối và chặn",
+    "ja": "辞退してブロック",
+    "zh": "拒绝并屏蔽",
+    "zh-Hant": "拒絕並封鎖"
+  },
+  "loadFailed": {
+    "en": "Couldn’t load this invitation.",
+    "vi": "Không tải được lời mời này.",
+    "ja": "この招待を読み込めませんでした。",
+    "zh": "无法加载此邀请。",
+    "zh-Hant": "無法載入此邀請。"
+  },
+  "noLongerInvited": {
+    "en": "This invitation is no longer available.",
+    "vi": "Lời mời này không còn nữa.",
+    "ja": "この招待は無効になりました。",
+    "zh": "此邀请已失效。",
+    "zh-Hant": "此邀請已失效。"
+  },
+  "actionFailed": {
+    "en": "That didn’t work. Check your connection and try again.",
+    "vi": "Chưa thực hiện được. Hãy kiểm tra kết nối rồi thử lại.",
+    "ja": "完了できませんでした。接続を確認してもう一度お試しください。",
+    "zh": "操作未完成。请检查网络连接后重试。",
+    "zh-Hant": "操作未完成。請檢查網路連線後再試一次。"
+  }
+}

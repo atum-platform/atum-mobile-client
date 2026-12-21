@@ -959,6 +959,21 @@ import XCTest
         let decodedValid = try AgentModelBootstrapWire.decode(from: validConnsData)
         XCTAssertEqual(decodedValid.accountSnapshot?.accountConnections.connections.count, 2)
 
+        for key in ["models", "devices"] {
+            var registry = try XCTUnwrap(acct["accountConnections"] as? [String: Any])
+            var rows = try XCTUnwrap(registry["connections"] as? [[String: Any]])
+            var values = try XCTUnwrap(rows[0][key] as? [[String: Any]])
+            values[0]["extra"] = true
+            rows[0][key] = values
+            registry["connections"] = rows
+            var snapshot = acct
+            snapshot["accountConnections"] = registry
+            var changed = baseObj
+            changed["accountSnapshot"] = snapshot
+            let data = try JSONSerialization.data(withJSONObject: changed)
+            XCTAssertThrowsError(try AgentModelBootstrapWire.decode(from: data))
+        }
+
         // 2. Rejects Google / non-model integration in accountSnapshot.accountConnections
         var googleAcct = acct
         googleAcct["accountConnections"] = [

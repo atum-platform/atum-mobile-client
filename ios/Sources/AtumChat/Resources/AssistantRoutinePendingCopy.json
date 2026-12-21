@@ -1,0 +1,37 @@
+{
+  "routineLoading": {
+    "en": "Loading routines…",
+    "vi": "Đang tải lịch…",
+    "ja": "ルーティンを読み込み中…",
+    "zh": "正在加载计划…",
+    "zh-Hant": "正在載入排程…"
+  },
+  "routineLoadFailed": {
+    "en": "Couldn’t load %1$@’s routines.",
+    "vi": "Không tải được lịch tự động của %1$@.",
+    "ja": "%1$@のルーティンを読み込めませんでした。",
+    "zh": "无法加载%1$@的计划。",
+    "zh-Hant": "無法載入%1$@的排程。"
+  },
+  "routineLegacyMoving": {
+    "en": "Moving old schedules.",
+    "vi": "Đang chuyển lịch cũ.",
+    "ja": "古いスケジュールを移行中です。",
+    "zh": "正在迁移旧计划。",
+    "zh-Hant": "正在移轉舊排程。"
+  },
+  "routinePreparing": {
+    "en": "Getting ready…",
+    "vi": "Đang chuẩn bị…",
+    "ja": "準備中…",
+    "zh": "正在准备…",
+    "zh-Hant": "正在準備…"
+  },
+  "routineReadOnly": {
+    "en": "View only",
+    "vi": "Chỉ xem",
+    "ja": "表示のみ",
+    "zh": "仅供参考",
+    "zh-Hant": "僅供查看"
+  }
+}

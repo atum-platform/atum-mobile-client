@@ -1,0 +1,303 @@
+{
+  "newButtonAccessibility": {
+    "en": "New",
+    "vi": "Tạo mới",
+    "ja": "新規作成",
+    "zh": "新建",
+    "zh-Hant": "新增"
+  },
+  "sheetTitle": {
+    "en": "New in Drive",
+    "vi": "Tạo mới trong Drive",
+    "ja": "Drive に新規作成",
+    "zh": "在 Drive 中新建",
+    "zh-Hant": "在 Drive 中新增"
+  },
+  "destinationInFolder": {
+    "en": "In {folder}",
+    "vi": "Trong {folder}",
+    "ja": "保存先：{folder}",
+    "zh": "位置：{folder}",
+    "zh-Hant": "位置：{folder}"
+  },
+  "newDocument": {
+    "en": "New document",
+    "vi": "Tài liệu mới",
+    "ja": "新規書類",
+    "zh": "新建文档",
+    "zh-Hant": "新增文件"
+  },
+  "newSpreadsheet": {
+    "en": "New spreadsheet",
+    "vi": "Bảng tính mới",
+    "ja": "新規スプレッドシート",
+    "zh": "新建电子表格",
+    "zh-Hant": "新增試算表"
+  },
+  "uploadFiles": {
+    "en": "Upload files",
+    "vi": "Tải tệp lên",
+    "ja": "ファイルをアップロード",
+    "zh": "上传文件",
+    "zh-Hant": "上傳檔案"
+  },
+  "scanDocument": {
+    "en": "Scan document",
+    "vi": "Quét tài liệu",
+    "ja": "書類をスキャン",
+    "zh": "扫描文档",
+    "zh-Hant": "掃描文件"
+  },
+  "emptyRootCreateBody": {
+    "en": "Tap + to add folders, documents, or files.",
+    "vi": "Chạm + để thêm thư mục, tài liệu hoặc tệp.",
+    "ja": "「+」をタップしてフォルダ、書類、ファイルを追加できます。",
+    "zh": "轻点“+”以添加文件夹、文档或文件。",
+    "zh-Hant": "點一下「+」即可新增資料夾、文件或檔案。"
+  },
+  "namePlaceholder": {
+    "en": "Enter a name",
+    "vi": "Nhập tên",
+    "ja": "名前を入力",
+    "zh": "输入名称",
+    "zh-Hant": "輸入名稱"
+  },
+  "untitledFolder": {
+    "en": "Untitled folder",
+    "vi": "Thư mục chưa đặt tên",
+    "ja": "名称未設定フォルダ",
+    "zh": "未命名文件夹",
+    "zh-Hant": "未命名資料夾"
+  },
+  "untitledDocument": {
+    "en": "Untitled document",
+    "vi": "Tài liệu chưa đặt tên",
+    "ja": "名称未設定書類",
+    "zh": "未命名文档",
+    "zh-Hant": "未命名文件"
+  },
+  "untitledSpreadsheet": {
+    "en": "Untitled spreadsheet",
+    "vi": "Bảng tính chưa đặt tên",
+    "ja": "名称未設定スプレッドシート",
+    "zh": "未命名电子表格",
+    "zh-Hant": "未命名試算表"
+  },
+  "scannedDocument": {
+    "en": "Scanned document",
+    "vi": "Tài liệu đã quét",
+    "ja": "スキャンした書類",
+    "zh": "扫描文档",
+    "zh-Hant": "掃描文件"
+  },
+  "errorNameEmpty": {
+    "en": "Enter a name to continue.",
+    "vi": "Hãy nhập tên để tiếp tục.",
+    "ja": "続行するには名前を入力してください。",
+    "zh": "请输入名称以继续。",
+    "zh-Hant": "請輸入名稱以繼續。"
+  },
+  "errorNameInvalid": {
+    "en": "Use a name without slashes or unsupported characters.",
+    "vi": "Hãy dùng tên không chứa dấu gạch chéo hoặc ký tự không hợp lệ.",
+    "ja": "スラッシュや使用できない文字を含まない名前を入力してください。",
+    "zh": "请使用不含斜杠或不支持字符的名称。",
+    "zh-Hant": "請使用不含斜線或不支援字元的名稱。"
+  },
+  "errorCreateFailed": {
+    "en": "Couldn’t create this item. Try again.",
+    "vi": "Không tạo được mục này. Hãy thử lại.",
+    "ja": "この項目を作成できませんでした。もう一度お試しください。",
+    "zh": "无法创建此项目，请重试。",
+    "zh-Hant": "無法建立此項目，請再試一次。"
+  },
+  "uploadsTitle": {
+    "en": "Uploads",
+    "vi": "Tải lên",
+    "ja": "アップロード",
+    "zh": "上传",
+    "zh-Hant": "上傳"
+  },
+  "uploadingOne": {
+    "en": "Uploading 1 item…",
+    "vi": "Đang tải lên 1 mục…",
+    "ja": "1件をアップロード中…",
+    "zh": "正在上传 1 个项目…",
+    "zh-Hant": "正在上傳 1 個項目…"
+  },
+  "uploadingCount": {
+    "en": "Uploading {count} items…",
+    "vi": "Đang tải lên {count} mục…",
+    "ja": "{count}件をアップロード中…",
+    "zh": "正在上传 {count} 个项目…",
+    "zh-Hant": "正在上傳 {count} 個項目…"
+  },
+  "uploadByteProgress": {
+    "en": "{sent} of {total}",
+    "vi": "{sent} / {total}",
+    "ja": "{sent} / {total}",
+    "zh": "{sent} / {total}",
+    "zh-Hant": "{sent} / {total}"
+  },
+  "uploadQueued": {
+    "en": "Waiting to upload",
+    "vi": "Đang chờ tải lên",
+    "ja": "アップロード待機中",
+    "zh": "等待上传",
+    "zh-Hant": "等待上傳"
+  },
+  "uploadCompleted": {
+    "en": "Uploaded",
+    "vi": "Đã tải lên",
+    "ja": "アップロード済み",
+    "zh": "已上传",
+    "zh-Hant": "已上傳"
+  },
+  "uploadPausedOffline": {
+    "en": "Waiting for connection",
+    "vi": "Đang chờ kết nối mạng",
+    "ja": "接続を待機中",
+    "zh": "等待网络连接",
+    "zh-Hant": "等待網路連線"
+  },
+  "uploadPausedOfflineDetail": {
+    "en": "You’re offline. Uploads will resume automatically when you reconnect.",
+    "vi": "Bạn đang ngoại tuyến. Tải lên sẽ tự động tiếp tục khi có mạng lại.",
+    "ja": "オフラインです。再接続するとアップロードが自動的に再開されます。",
+    "zh": "当前处于离线状态。重新连接后将自动继续上传。",
+    "zh-Hant": "目前處於離線狀態。重新連線後將自動繼續上傳。"
+  },
+  "uploadFailed": {
+    "en": "Upload failed",
+    "vi": "Tải lên thất bại",
+    "ja": "アップロード失敗",
+    "zh": "上传失败",
+    "zh-Hant": "上傳失敗"
+  },
+  "uploadFailedBody": {
+    "en": "This file couldn’t be uploaded. Try again.",
+    "vi": "Không tải tệp này lên được. Hãy thử lại.",
+    "ja": "このファイルをアップロードできませんでした。もう一度お試しください。",
+    "zh": "无法上传此文件，请重试。",
+    "zh-Hant": "無法上傳此檔案，請再試一次。"
+  },
+  "uploadFailedOne": {
+    "en": "1 upload failed",
+    "vi": "1 mục tải lên thất bại",
+    "ja": "1件のアップロードに失敗",
+    "zh": "1 个项目上传失败",
+    "zh-Hant": "1 個項目上傳失敗"
+  },
+  "uploadFailedCount": {
+    "en": "{count} uploads failed",
+    "vi": "{count} mục tải lên thất bại",
+    "ja": "{count}件のアップロードに失敗",
+    "zh": "{count} 个项目上传失败",
+    "zh-Hant": "{count} 個項目上傳失敗"
+  },
+  "errorDriveFullBody": {
+    "en": "Your Atum Drive storage is full. Free up space and try again.",
+    "vi": "Dung lượng Atum Drive của bạn đã đầy. Hãy giải phóng bớt rồi thử lại.",
+    "ja": "Atum Drive の空き容量が不足しています。空き容量を増やしてからもう一度お試しください。",
+    "zh": "你的 Atum Drive 存储空间已满。请释放空间后重试。",
+    "zh-Hant": "你的 Atum Drive 儲存空間已滿。請釋放空間後再試一次。"
+  },
+  "errorAlreadyExists": {
+    "en": "An item with this name already exists here. Choose another name.",
+    "vi": "Đã có mục cùng tên ở đây. Hãy chọn tên khác.",
+    "ja": "同じ名前の項目がすでにあります。別の名前を選んでください。",
+    "zh": "此处已存在同名项目，请换一个名称。",
+    "zh-Hant": "此處已存在同名項目，請換一個名稱。"
+  },
+  "errorFileTooLarge": {
+    "en": "This file is too large to upload to Atum Drive.",
+    "vi": "Tệp này quá lớn để tải lên Atum Drive.",
+    "ja": "このファイルは大きすぎるため、Atum Drive にアップロードできません。",
+    "zh": "此文件太大，无法上传到 Atum Drive。",
+    "zh-Hant": "此檔案太大，無法上傳到 Atum Drive。"
+  },
+  "errorFileTooLargeWithLimit": {
+    "en": "This file exceeds the {limit} upload limit.",
+    "vi": "Tệp này vượt quá giới hạn tải lên {limit}.",
+    "ja": "このファイルはアップロード上限（{limit}）を超えています。",
+    "zh": "此文件超过了 {limit} 的上传大小限制。",
+    "zh-Hant": "此檔案超過了 {limit} 的上傳大小限制。"
+  },
+  "errorWriteDenied": {
+    "en": "You don’t have permission to add items to this folder.",
+    "vi": "Bạn không có quyền thêm mục vào thư mục này.",
+    "ja": "このフォルダに項目を追加する権限がありません。",
+    "zh": "你没有权限向此文件夹添加项目。",
+    "zh-Hant": "你沒有權限將項目新增至此資料夾。"
+  },
+  "errorFileUnreadable": {
+    "en": "Couldn’t read this file. Try choosing it again.",
+    "vi": "Không đọc được tệp này. Hãy thử chọn lại.",
+    "ja": "このファイルを読み込めませんでした。もう一度選び直してください。",
+    "zh": "无法读取此文件，请重新选择。",
+    "zh-Hant": "無法讀取此檔案，請重新選擇。"
+  },
+  "errorSessionExpired": {
+    "en": "Sign in again to finish uploading to Atum Drive.",
+    "vi": "Hãy đăng nhập lại để tiếp tục tải lên Atum Drive.",
+    "ja": "Atum Drive へのアップロードを続けるには、もう一度サインインしてください。",
+    "zh": "请重新登录以继续上传到 Atum Drive。",
+    "zh-Hant": "請重新登入以繼續上傳到 Atum Drive。"
+  },
+  "cancelUpload": {
+    "en": "Cancel upload",
+    "vi": "Hủy tải lên",
+    "ja": "アップロードをキャンセル",
+    "zh": "取消上传",
+    "zh-Hant": "取消上傳"
+  },
+  "retryAllUploads": {
+    "en": "Retry all",
+    "vi": "Thử lại tất cả",
+    "ja": "すべて再試行",
+    "zh": "全部重试",
+    "zh-Hant": "全部重試"
+  },
+  "cancelAllUploads": {
+    "en": "Cancel all",
+    "vi": "Hủy tất cả",
+    "ja": "すべてキャンセル",
+    "zh": "全部取消",
+    "zh-Hant": "全部取消"
+  },
+  "cameraUsage": {
+    "en": "Atum uses the camera to scan documents and save them to Atum Drive.",
+    "vi": "Atum dùng camera để quét tài liệu và lưu vào Atum Drive.",
+    "ja": "Atum は、書類をスキャンして Atum Drive に保存するためにカメラを使用します。",
+    "zh": "Atum 会使用相机扫描文档并将其保存到 Atum Drive。",
+    "zh-Hant": "Atum 會使用相機掃描文件並將其儲存到 Atum Drive。"
+  },
+  "cameraDeniedTitle": {
+    "en": "Camera access is off",
+    "vi": "Chưa bật quyền dùng camera",
+    "ja": "カメラへのアクセスがオフです",
+    "zh": "未开启相机权限",
+    "zh-Hant": "尚未開啟相機權限"
+  },
+  "cameraDeniedBody": {
+    "en": "Allow camera access for Atum in Settings to scan documents into Atum Drive.",
+    "vi": "Hãy cho phép Atum dùng camera trong Cài đặt để quét tài liệu lưu vào Atum Drive.",
+    "ja": "書類をスキャンして Atum Drive に保存するには、設定で Atum にカメラへのアクセスを許可してください。",
+    "zh": "请在“设置”中允许 Atum 使用相机，以便扫描文档并保存到 Atum Drive。",
+    "zh-Hant": "請在「設定」中允許 Atum 使用相機，以便掃描文件並儲存到 Atum Drive。"
+  },
+  "openSettingsAction": {
+    "en": "Open Settings",
+    "vi": "Mở Cài đặt",
+    "ja": "設定を開く",
+    "zh": "打开设置",
+    "zh-Hant": "開啟設定"
+  },
+  "scanFailed": {
+    "en": "Couldn’t scan the document. Try again.",
+    "vi": "Không quét được tài liệu. Hãy thử lại.",
+    "ja": "書類をスキャンできませんでした。もう一度お試しください。",
+    "zh": "无法扫描文档，请重试。",
+    "zh-Hant": "無法掃描文件，請再試一次。"
+  }
+}

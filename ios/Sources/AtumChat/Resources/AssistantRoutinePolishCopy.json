@@ -1,0 +1,114 @@
+{
+  "routineDialogSubtitle": {
+    "en": "Your assistant does this on schedule, then messages you the result.",
+    "vi": "Trợ lý tự làm việc này theo lịch, rồi nhắn kết quả cho bạn.",
+    "ja": "アシスタントがこの作業をスケジュールどおりに行い、結果をメッセージで知らせます。",
+    "zh": "助手会按计划完成这件事，然后把结果发给你。",
+    "zh-Hant": "助理會按排程完成這件事，然後把結果傳給你。"
+  },
+  "routineNamePlaceholder": {
+    "en": "Leave empty to use the first words",
+    "vi": "Để trống, lấy từ câu đầu tiên",
+    "ja": "空欄なら最初の数語を使います",
+    "zh": "留空则使用开头几个词",
+    "zh-Hant": "留空則使用開頭幾個詞"
+  },
+  "routineEnabledHint": {
+    "en": "A turned-off routine stays saved but does not run.",
+    "vi": "Lịch tắt vẫn được lưu nhưng không chạy.",
+    "ja": "オフのルーティンは保存されたままで、実行されません。",
+    "zh": "关闭的定时任务仍会保存，但不会运行。",
+    "zh-Hant": "關閉的排程任務仍會儲存，但不會執行。"
+  },
+  "routineQuotaReached": {
+    "en": "You have %1$@ routines. Delete one to add another.",
+    "vi": "Đã đủ %1$@ lịch. Xóa bớt một lịch để thêm mới.",
+    "ja": "%1$@件の上限に達しました。1件削除すると追加できます。",
+    "zh": "已有 %1$@ 项计划。删除一项后才能添加。",
+    "zh-Hant": "已有 %1$@ 項排程。刪除一項後才能新增。"
+  },
+  "routineSuggestBrief": {
+    "en": "Morning brief",
+    "vi": "Bản tin sáng",
+    "ja": "朝のブリーフ",
+    "zh": "早间简报",
+    "zh-Hant": "早晨簡報"
+  },
+  "routineSuggestBriefInstruction": {
+    "en": "Summarise what matters today and send it to me.",
+    "vi": "Tóm tắt những việc quan trọng hôm nay và gửi cho tôi.",
+    "ja": "今日の重要なことをまとめて送ってください。",
+    "zh": "总结今天的重要事项并发给我。",
+    "zh-Hant": "總結今天的重要事項並傳送給我。"
+  },
+  "routineSaveAndRun": {
+    "en": "Save & run now",
+    "vi": "Lưu và chạy ngay",
+    "ja": "保存して今すぐ実行",
+    "zh": "保存并立即运行",
+    "zh-Hant": "儲存並立即執行"
+  },
+  "routineDailyWords": {
+    "en": "Every day at %1$@",
+    "vi": "Hằng ngày lúc %1$@",
+    "ja": "毎日 %1$@",
+    "zh": "每天 %1$@",
+    "zh-Hant": "每天 %1$@"
+  },
+  "routineWeeklyWords": {
+    "en": "%1$@ at %2$@",
+    "vi": "Thứ %1$@ lúc %2$@",
+    "ja": "%1$@ %2$@",
+    "zh": "%1$@ %2$@",
+    "zh-Hant": "%1$@ %2$@"
+  },
+  "routineMonthlyWords": {
+    "en": "Monthly on day %1$@ at %2$@",
+    "vi": "Ngày %1$@ hằng tháng lúc %2$@",
+    "ja": "毎月%1$@日 %2$@",
+    "zh": "每月 %1$@ 日 %2$@",
+    "zh-Hant": "每月 %1$@ 日 %2$@"
+  },
+  "routineOnceWords": {
+    "en": "Once, %1$@ %2$@",
+    "vi": "Một lần, %1$@ %2$@",
+    "ja": "1回、%1$@ %2$@",
+    "zh": "一次，%1$@ %2$@",
+    "zh-Hant": "一次，%1$@ %2$@"
+  },
+  "routineUnsupported": {
+    "en": "Another schedule",
+    "vi": "Lịch khác",
+    "ja": "別のスケジュール",
+    "zh": "其他计划",
+    "zh-Hant": "其他排程"
+  },
+  "routineNextToday": {
+    "en": "Next run: today %1$@",
+    "vi": "Lần tới: hôm nay %1$@",
+    "ja": "次回：今日 %1$@",
+    "zh": "下次：今天 %1$@",
+    "zh-Hant": "下次：今天 %1$@"
+  },
+  "routineNextTomorrow": {
+    "en": "Next run: tomorrow %1$@",
+    "vi": "Lần tới: ngày mai %1$@",
+    "ja": "次回：明日 %1$@",
+    "zh": "下次：明天 %1$@",
+    "zh-Hant": "下次：明天 %1$@"
+  },
+  "routineNextDate": {
+    "en": "Next run: %1$@ %2$@",
+    "vi": "Lần tới: %1$@ %2$@",
+    "ja": "次回：%1$@ %2$@",
+    "zh": "下次：%1$@ %2$@",
+    "zh-Hant": "下次：%1$@ %2$@"
+  },
+  "routineNextZone": {
+    "en": "%1$@ (%2$@)",
+    "vi": "%1$@ (%2$@)",
+    "ja": "%1$@（%2$@）",
+    "zh": "%1$@（%2$@）",
+    "zh-Hant": "%1$@（%2$@）"
+  }
+}

@@ -23,43 +23,9 @@ public enum AssistantRoutinePendingCopy {
 
     public static let locales = ["en", "ja", "vi", "zh", "zh-Hant"]
 
-    private static let tables: [String: [Key: String]] = [
-        "en": [
-            .routineLoading: "Loading routines…",
-            .routineLoadFailed: "Couldn’t load %1$@’s routines.",
-            .routineLegacyMoving: "Moving old schedules.",
-            .routinePreparing: "Getting ready…",
-            .routineReadOnly: "View only",
-        ],
-        "vi": [
-            .routineLoading: "Đang tải lịch…",
-            .routineLoadFailed: "Không tải được lịch tự động của %1$@.",
-            .routineLegacyMoving: "Đang chuyển lịch cũ.",
-            .routinePreparing: "Đang chuẩn bị…",
-            .routineReadOnly: "Chỉ xem",
-        ],
-        "ja": [
-            .routineLoading: "ルーティンを読み込み中…",
-            .routineLoadFailed: "%1$@のルーティンを読み込めませんでした。",
-            .routineLegacyMoving: "古いスケジュールを移行中です。",
-            .routinePreparing: "準備中…",
-            .routineReadOnly: "表示のみ",
-        ],
-        "zh": [
-            .routineLoading: "正在加载计划…",
-            .routineLoadFailed: "无法加载%1$@的计划。",
-            .routineLegacyMoving: "正在迁移旧计划。",
-            .routinePreparing: "正在准备…",
-            .routineReadOnly: "仅供参考",
-        ],
-        "zh-Hant": [
-            .routineLoading: "正在載入排程…",
-            .routineLoadFailed: "無法載入%1$@的排程。",
-            .routineLegacyMoving: "正在移轉舊排程。",
-            .routinePreparing: "正在準備…",
-            .routineReadOnly: "僅供查看",
-        ],
-    ]
+    private static let tables: [String: [Key: String]] = AtumCopyTable.load(
+        named: "AssistantRoutinePendingCopy", bundle: AtumCopyTable.resourceBundle
+    ).byLocale()
 
     /// The pending value in `locale` (English for a locale without a table),
     /// with `name` in place of `%1$@`.

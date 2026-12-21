@@ -7,10 +7,9 @@ import SwiftUI
 /// on screen (`card.expired`, `confirm.timedOut`). It sits above the
 /// composer, is read once by VoiceOver, and leaves by itself.
 ///
-/// The added lines must come from the device echo of `save(commit: true)`,
-/// never from the Save tap (a save can still fail). The engine has no echo
-/// hook for the UI yet: `ApplePromptPresenter.showAdded` is the seam an S4m
-/// follow-up calls after `ledger.finish(.ok)`.
+/// The added lines come from the device echo of `save(commit: true)`
+/// (`AppleSourcesEngine.lastCommittedSave` -> `ApplePromptPresenter.showAdded`),
+/// never from the Save tap (a save can still fail).
 struct AppleAddedBanner: View {
     enum Kind: Equatable, Sendable {
         case calendar

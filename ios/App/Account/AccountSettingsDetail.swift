@@ -350,7 +350,9 @@ struct AccountSettingsDetail: View {
         // Desktop's Protons wording while the wallet is read (`protons.checking`),
         // then its wallet-unavailable line. Totals only: never a paid, earned or
         // bonus figure, and never a rate (owner ruling 1).
-        if store.availability == .loading { return copy("desktop.atum.protons.checking") }
+        if store.isWalletLoading {
+            return copy("desktop.atum.protons.checking")
+        }
         return text(.walletUnavailableHelp)
     }
 
@@ -1017,7 +1019,11 @@ struct AccountSettingsDetail: View {
         // REL-B1: Google appears once its phone adapter is live. Until then
         // the row would only say "Not available yet", so it is not drawn. The
         // Apps row had no adapter at all and is gone (App Review 2.1).
-        if AccountSettingsCapabilityStatus(presentation.settingsCapabilities.google) == .live {
+        // B-S3: the live row, wherever the host passes the account's store.
+        if let google = actions.googleConnection {
+            GoogleConnectionSection(design: design, store: google)
+                .id(ObjectIdentifier(google))
+        } else if AccountSettingsCapabilityStatus(presentation.settingsCapabilities.google) == .live {
             Section {
                 statusRow(glyph: .globe, title: text(.google), value: nil,
                           identifier: "account.settings.connections.google")

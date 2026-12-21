@@ -14,6 +14,9 @@ struct AccountScreen: View {
     var store: LiveProductStoreRead
     var storeCommerce: LiveStoreCommerce?
     var refreshStore: @MainActor () async -> Void
+    var onLoadStore: (@MainActor () async -> Void)?
+    @Environment(\.domainLoadRevision) private var domainLoadRevision
+    var onLoadWallet: (@MainActor (Bool) async -> Void)?
     var openStoreRoom: (String) -> Void
     /// The owner's activity switch (`io.atum.desktop.share_activity`), on by
     /// default: public receipts and typing.
@@ -85,6 +88,8 @@ struct AccountScreen: View {
          store: LiveProductStoreRead = .unavailable,
          storeCommerce: LiveStoreCommerce? = nil,
          refreshStore: @escaping @MainActor () async -> Void = {},
+         onLoadStore: (@MainActor () async -> Void)? = nil,
+         onLoadWallet: (@MainActor (Bool) async -> Void)? = nil,
          openStoreRoom: @escaping (String) -> Void = { _ in },
          shareActivity: Bool = true,
          setShareActivity: @escaping @MainActor (Bool) async -> Bool = { _ in true },
@@ -113,6 +118,8 @@ struct AccountScreen: View {
         self.store = store
         self.storeCommerce = storeCommerce
         self.refreshStore = refreshStore
+        self.onLoadStore = onLoadStore
+        self.onLoadWallet = onLoadWallet
         self.openStoreRoom = openStoreRoom
         self.shareActivity = shareActivity
         self.setShareActivity = setShareActivity
@@ -202,7 +209,7 @@ struct AccountScreen: View {
         }
         .onChange(of: presentation.signOutFailureToken) { _, _ in signOutError = true }
         .navigationDestination(item: selectedSection) { section in
-            AccountSettingsDetail(
+            let detail = AccountSettingsDetail(
                 section: section,
                 design: design,
                 presentation: presentation,
@@ -243,6 +250,15 @@ struct AccountScreen: View {
                     openSecurity: actions.security == nil ? nil : { securityPresented = true }
                 )
             )
+            Group {
+                if section == .billing, let onLoadWallet {
+                    detail
+                        .task(id: domainLoadRevision) { await onLoadWallet(false) }
+                        .refreshable { await onLoadWallet(true) }
+                } else {
+                    detail
+                }
+            }
             .navigationDestination(isPresented: $showsStore) {
                 StoreScreen(design: design, store: store, onRefresh: refreshStore,
                             onOpenRoom: { roomID in
@@ -251,7 +267,8 @@ struct AccountScreen: View {
                             },
                             commerce: storeCommerce,
                             // Pushed in Settings: keep the bar and its back.
-                            isRoot: false)
+                            isRoot: false,
+                            onAppearLoad: onLoadStore)
             }
             .alert(copy("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
                    isPresented: $confirmsSignOut) {
