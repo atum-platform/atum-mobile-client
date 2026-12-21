@@ -289,18 +289,13 @@ public final class MobileWorkDoorClient: MobileWorkDoorAPI {
         timeout: TimeInterval,
         protocolClasses: [URLProtocol.Type]?
     ) -> URLSessionConfiguration {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        config.timeoutIntervalForRequest = timeout
         // Plan §10 / P2: resource deadline never outlives the request timeout (e.g. `wait + 10 s`).
-        config.timeoutIntervalForResource = timeout
-        config.waitsForConnectivity = false
-        if let protocolClasses { config.protocolClasses = protocolClasses }
-        return config
+        AtumHTTPTransport.ephemeralConfiguration(
+            requestTimeout: timeout,
+            resourceTimeout: timeout,
+            waitsForConnectivity: false,
+            protocolClasses: protocolClasses
+        )
     }
 
     public func threadEvents(
@@ -406,10 +401,7 @@ public final class MobileWorkDoorClient: MobileWorkDoorAPI {
     ) async throws -> Data {
         do { try Task.checkCancellation() }
         catch { throw MobileWorkClientFailure.cancelled }
-        guard !assertion.isEmpty, assertion.utf8.count <= 13_314,
-              !assertion.unicodeScalars.contains(where: {
-                  CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
-              }) else {
+        guard AtumHTTPTransport.isValidBearerToken(assertion, maxUTF8Bytes: 13_314) else {
             throw MobileWorkClientFailure.authenticationRefused
         }
         if let body, body.count > MobileWorkContract.doorRequestMaxBytes {
@@ -427,20 +419,27 @@ public final class MobileWorkDoorClient: MobileWorkDoorAPI {
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.timeoutInterval = timeout
 
-        let op = MobileWorkDoorBoundedOperation(
-            request: request, protocolClasses: protocolClasses, timeout: timeout,
-            maximumBodyBytes: MobileWorkContract.doorResponseMaxBytes
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: timeout,
+            resourceTimeout: timeout,
+            maximumBodyBytes: MobileWorkContract.doorResponseMaxBytes,
+            expectedMediaType: "application/json",
+            requireMatchingResponseURL: true,
+            refuseNonServerTrustChallenge: true,
+            waitsForConnectivity: false,
+            protocolClasses: protocolClasses
         )
-        let response: (status: Int, body: Data) = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                guard !Task.isCancelled, dispatchGate() else {
-                    continuation.resume(throwing: NativeDispatchBlocked())
-                    return
-                }
-                op.start(continuation)
-            }
-        } onCancel: {
-            op.cancel()
+        let response: AtumHTTPResponse
+        do {
+            response = try await AtumHTTPTransport.send(request, policy: policy, dispatchGate: dispatchGate)
+        } catch AtumHTTPTransportError.dispatchBlocked {
+            throw NativeDispatchBlocked()
+        } catch let error as AtumHTTPTransportError {
+            throw Self.mapTransportError(error)
+        } catch is CancellationError {
+            throw MobileWorkClientFailure.cancelled
+        } catch {
+            throw MobileWorkClientFailure.transportUnavailable
         }
         if (200..<300).contains(response.status) {
             return response.body
@@ -457,129 +456,21 @@ public final class MobileWorkDoorClient: MobileWorkDoorAPI {
         }
         throw MobileWorkClientFailure.invalidResponse
     }
-}
 
-private final class MobileWorkDoorBoundedOperation: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private let request: URLRequest
-    private let protocolClasses: [URLProtocol.Type]?
-    private let timeout: TimeInterval
-    private let maximumBodyBytes: Int
-    private var session: URLSession?
-    private var continuation: CheckedContinuation<(status: Int, body: Data), any Error>?
-    private var status: Int?
-    private var bytes = Data()
-    private var acceptedResponse = false
-    private var finished = false
-
-    init(request: URLRequest, protocolClasses: [URLProtocol.Type]?, timeout: TimeInterval, maximumBodyBytes: Int) {
-        self.request = request
-        self.protocolClasses = protocolClasses
-        self.timeout = timeout
-        self.maximumBodyBytes = maximumBodyBytes
-    }
-
-    func start(_ continuation: CheckedContinuation<(status: Int, body: Data), any Error>) {
-        let task: URLSessionTask? = lock.withLock {
-            guard !finished else { return nil }
-            self.continuation = continuation
-            let config = MobileWorkDoorClient.sessionConfiguration(timeout: timeout, protocolClasses: protocolClasses)
-            let queue = OperationQueue()
-            queue.maxConcurrentOperationCount = 1
-            let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
-            self.session = session
-            return session.dataTask(with: request)
+    private static func mapTransportError(_ error: AtumHTTPTransportError) -> MobileWorkClientFailure {
+        switch error {
+        case .cancelled:
+            return .cancelled
+        case .redirectRefused:
+            return .redirectRefused
+        case .responseTooLarge:
+            return .responseTooLarge
+        case .authenticationRefused:
+            return .authenticationRefused
+        case .invalidRequest, .invalidResponse:
+            return .invalidResponse
+        case .offline, .timedOut, .secureConnectionFailed, .transportUnavailable, .dispatchBlocked:
+            return .transportUnavailable
         }
-        guard let task else {
-            // Cancelled before any URLSessionTask was created: definitively unsent.
-            continuation.resume(throwing: NativeDispatchBlocked())
-            return
-        }
-        task.resume()
-    }
-
-    func cancel() { finish(.failure(MobileWorkClientFailure.cancelled)) }
-
-    private func finish(_ result: Result<(status: Int, body: Data), any Error>) {
-        let done: (CheckedContinuation<(status: Int, body: Data), any Error>?, URLSession?)? = lock.withLock {
-            guard !finished else { return nil }
-            finished = true
-            let pair = (continuation, session)
-            continuation = nil
-            session = nil
-            status = nil
-            bytes.removeAll(keepingCapacity: false)
-            return pair
-        }
-        guard let done else { return }
-        done.1?.invalidateAndCancel()
-        done.0?.resume(with: result)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-        finish(.failure(MobileWorkClientFailure.redirectRefused))
-    }
-
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
-            completionHandler(.performDefaultHandling, nil)
-        } else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            finish(.failure(MobileWorkClientFailure.authenticationRefused))
-        }
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let http = response as? HTTPURLResponse, http.url == request.url else {
-            completionHandler(.cancel)
-            finish(.failure(MobileWorkClientFailure.invalidResponse))
-            return
-        }
-        guard let contentType = http.value(forHTTPHeaderField: "Content-Type"),
-              let mediaType = contentType.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first,
-              mediaType.trimmingCharacters(in: .whitespacesAndNewlines)
-                  .caseInsensitiveCompare("application/json") == .orderedSame else {
-            completionHandler(.cancel)
-            finish(.failure(MobileWorkClientFailure.invalidResponse))
-            return
-        }
-        if let rawLength = http.value(forHTTPHeaderField: "Content-Length"),
-           let length = Int64(rawLength), length > maximumBodyBytes {
-            completionHandler(.cancel)
-            finish(.failure(MobileWorkClientFailure.responseTooLarge))
-            return
-        }
-        lock.withLock {
-            guard !finished else { return }
-            status = http.statusCode
-            acceptedResponse = true
-        }
-        completionHandler(.allow)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let oversized = lock.withLock {
-            guard !finished else { return false }
-            guard data.count <= maximumBodyBytes, bytes.count <= maximumBodyBytes - data.count else { return true }
-            bytes.append(data)
-            return false
-        }
-        if oversized { finish(.failure(MobileWorkClientFailure.responseTooLarge)) }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if error != nil {
-            finish(.failure(MobileWorkClientFailure.transportUnavailable))
-            return
-        }
-        let result: Result<(status: Int, body: Data), any Error> = lock.withLock {
-            guard acceptedResponse, let status else { return .failure(MobileWorkClientFailure.invalidResponse) }
-            return .success((status: status, body: bytes))
-        }
-        finish(result)
     }
 }

@@ -1838,27 +1838,28 @@ extension LiveMatrixSession {
             throw CompanyNotesSelfFailure.invalid
         }
         let session = try runtime.client.session()
-        guard var components = URLComponents(string: session.homeserverUrl), components.scheme == "https",
-              components.host?.isEmpty == false else { throw CompanyNotesSelfFailure.invalid }
-        components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path)
-            + "/_matrix/client/v3/createRoom"
-        guard let url = components.url else { throw CompanyNotesSelfFailure.invalid }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.httpMethod = "POST"
-        request.httpShouldHandleCookies = false
-        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        let transport = URLSession(configuration: configuration, delegate: CompanyNotesSelfNoRedirect(),
-                                   delegateQueue: nil)
-        defer { transport.finishTasksAndInvalidate() }
-        let (data, response) = try await transport.data(for: request)
+        let response: MatrixHomeserverHTTP.Response
+        do {
+            response = try await MatrixHomeserverHTTP.send(
+                homeserver: session.homeserverUrl,
+                percentEncodedPath: "/_matrix/client/v3/createRoom",
+                method: "POST",
+                accessToken: session.accessToken,
+                body: body,
+                contentType: "application/json",
+                acceptedStatuses: [200]
+            )
+        } catch MatrixHomeserverHTTP.Error.invalidEndpoint,
+                MatrixHomeserverHTTP.Error.invalidPath,
+                MatrixHomeserverHTTP.Error.invalidToken {
+            throw CompanyNotesSelfFailure.invalid
+        } catch MatrixHomeserverHTTP.Error.unexpectedStatus,
+                MatrixHomeserverHTTP.Error.redirectRefused,
+                MatrixHomeserverHTTP.Error.responseTooLarge {
+            throw CompanyNotesSelfFailure.refused
+        }
         try runtime.requireCurrent()
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let roomID = CompanyNotesSelf.createdRoomID(responseJSON: data) else {
+        guard let roomID = CompanyNotesSelf.createdRoomID(responseJSON: response.body) else {
             throw CompanyNotesSelfFailure.refused
         }
         return roomID
@@ -1866,12 +1867,6 @@ extension LiveMatrixSession {
 }
 
 enum CompanyNotesSelfFailure: Error { case invalid, refused }
-
-private final class CompanyNotesSelfNoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async
-        -> URLRequest? { nil }
-}
 
 // MARK: - Team Space › People: member admin role and ownership transfer
 

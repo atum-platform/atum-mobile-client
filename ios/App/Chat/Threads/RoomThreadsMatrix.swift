@@ -229,29 +229,32 @@ extension LiveMatrixSession {
         try runtime.requireCurrent()
         let session = try runtime.client.session()
         let userID = try runtime.client.userId()
-        guard var components = URLComponents(string: session.homeserverUrl), components.scheme == "https",
-              components.host?.isEmpty == false else { throw CompanyThreadsMatrixFailure.invalid }
-        let encoded = components.percentEncodedPath
-        let base = encoded.hasSuffix("/") ? String(encoded.dropLast()) : encoded
-        components.percentEncodedPath = base + "/_matrix/client/v3/user/" + Self.pathSegment(userID)
-            + "/rooms/" + Self.pathSegment(roomID) + "/account_data/"
-            + Self.pathSegment(CompanyThreadAttention.accountDataType)
-        guard let url = components.url else { throw CompanyThreadsMatrixFailure.invalid }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.httpMethod = "PUT"
-        request.httpShouldHandleCookies = false
-        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data(next.contentJSON.utf8)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        let transport = URLSession(configuration: configuration, delegate: CompanyThreadsNoRedirect(),
-                                   delegateQueue: nil)
-        defer { transport.finishTasksAndInvalidate() }
-        let (_, response) = try await transport.data(for: request)
+        guard let encodedUser = MatrixHomeserverHTTP.encodePathSegment(userID),
+              let encodedRoom = MatrixHomeserverHTTP.encodePathSegment(roomID),
+              let encodedType = MatrixHomeserverHTTP.encodePathSegment(CompanyThreadAttention.accountDataType) else {
+            throw CompanyThreadsMatrixFailure.invalid
+        }
+        let path = "/_matrix/client/v3/user/\(encodedUser)/rooms/\(encodedRoom)/account_data/\(encodedType)"
+        do {
+            _ = try await MatrixHomeserverHTTP.send(
+                homeserver: session.homeserverUrl,
+                percentEncodedPath: path,
+                method: "PUT",
+                accessToken: session.accessToken,
+                body: Data(next.contentJSON.utf8),
+                contentType: "application/json",
+                acceptedStatuses: [200]
+            )
+        } catch MatrixHomeserverHTTP.Error.invalidEndpoint,
+                MatrixHomeserverHTTP.Error.invalidPath,
+                MatrixHomeserverHTTP.Error.invalidToken {
+            throw CompanyThreadsMatrixFailure.invalid
+        } catch MatrixHomeserverHTTP.Error.unexpectedStatus,
+                MatrixHomeserverHTTP.Error.redirectRefused,
+                MatrixHomeserverHTTP.Error.responseTooLarge {
+            throw CompanyThreadsMatrixFailure.refused
+        }
         try runtime.requireCurrent()
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw CompanyThreadsMatrixFailure.refused }
     }
 
     /// Marks one thread read (desktop `readMatrixThread`): a private receipt
@@ -290,12 +293,6 @@ extension LiveMatrixSession {
                                     body: body, sentAt: Int64(clamping: event.timestamp),
                                     mentionsViewer: mentions)
     }
-
-    /// One percent-encoded path segment (Matrix IDs carry `!`, `:`, `@`, `$`).
-    private static func pathSegment(_ value: String) -> String {
-        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
-    }
 }
 
 /// Follow writes, one room at a time, and the record each one wrote. Kept
@@ -332,10 +329,4 @@ actor CompanyThreadAttentionWrites {
         tails[key] = Task { _ = await task.result }
         try await task.value
     }
-}
-
-private final class CompanyThreadsNoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async
-        -> URLRequest? { nil }
 }

@@ -10,25 +10,25 @@ public enum AgentScreenMatrixContinuation {
         guard !body.isEmpty, AgentScreenWire.isToken(transactionID),
               roomID.first == "!", (2...512).contains(roomID.utf16.count),
               !roomID.contains(where: \.isWhitespace),
-              var components = URLComponents(string: homeserver), components.scheme == "https",
-              components.host?.isEmpty == false, components.user == nil, components.password == nil,
-              components.query == nil, components.fragment == nil,
-              let room = roomID.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(
-                  CharacterSet(charactersIn: "-._~"))) else { throw AgentScreenFailure.invalidRequest }
-
-        let base = components.percentEncodedPath
-        components.percentEncodedPath = (base.hasSuffix("/") ? String(base.dropLast()) : base)
-            + "/_matrix/client/v3/rooms/\(room)/send/m.room.message/\(transactionID)"
-        guard let url = components.url else { throw AgentScreenFailure.invalidRequest }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 27)
-        request.httpMethod = "PUT"
-        request.httpShouldHandleCookies = false
-        request.setValue("Bearer " + accessToken, forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+              let room = MatrixHomeserverHTTP.encodePathSegment(roomID) else {
+            throw AgentScreenFailure.invalidRequest
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        request.httpBody = try encoder.encode(["msgtype": "m.text", "body": body])
-        return request
+        let payload = try encoder.encode(["msgtype": "m.text", "body": body])
+        do {
+            return try MatrixHomeserverHTTP.makeRequest(
+                homeserver: homeserver,
+                percentEncodedPath: "/_matrix/client/v3/rooms/\(room)/send/m.room.message/\(transactionID)",
+                method: "PUT",
+                accessToken: accessToken,
+                body: payload,
+                contentType: "application/json",
+                timeout: 27
+            )
+        } catch {
+            throw AgentScreenFailure.invalidRequest
+        }
     }
 
     public static func confirm(status: Int?, body: Data) throws {
