@@ -273,6 +273,7 @@ targets:
         Release:
           CODE_SIGN_IDENTITY: Apple Distribution
           PROVISIONING_PROFILE_SPECIFIER: Atum Mobile Widgets App Store
+          EXCLUDED_SOURCE_FILE_NAMES: [$(inherited), WidgetFixtures.swift]
   AtumWidgetsTests:
     type: bundle.unit-test
     platform: iOS

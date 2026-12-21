@@ -1,9 +1,11 @@
+#if DEBUG
 import AtumNativeAPI
 import Foundation
 import WidgetKit
 
-/// Synthetic data only (widgets.md §3.7). Gallery previews and placeholders always use these,
-/// never the user's snapshot. Tests use the same fixtures for every state.
+/// DEBUG-only synthetic fixtures for Xcode Previews and `AtumWidgetsTests` (widgets.md §3.7).
+/// Release `AtumWidgets` excludes this file and uses `WidgetGalleryPlaceholder` for WidgetKit's
+/// gallery and placeholder entries.
 enum WidgetFixtures {
     /// A fixed instant, so fixtures and tests are deterministic.
     static let referenceDate = Date(timeIntervalSince1970: 1_796_000_000)
@@ -96,16 +98,12 @@ enum WidgetFixtures {
     // MARK: Entries for the gallery and placeholders
 
     static func chatsEntry(family: WidgetFamily, date: Date, isPlaceholder: Bool = false) -> ChatsEntry {
-        let read = read(.normal, now: date)!
-        let built = WidgetTimelineBuilder.chatsEntries(read: read, family: family, now: date) { _, _, _ in nil }[0]
-        return ChatsEntry(date: date, counts: built.counts, roster: built.roster, isPlaceholder: isPlaceholder)
+        WidgetGalleryPlaceholder.chatsEntry(family: family, date: date, isPlaceholder: isPlaceholder)
     }
 
     /// `family` matters: accessories never carry the chat's identity, even in the gallery.
     static func chatEntry(family: WidgetFamily = .systemSmall, date: Date, isPlaceholder: Bool = false) -> ChatEntry {
-        let read = read(.normal, now: date)!
-        let built = WidgetTimelineBuilder.chatEntries(read: read, family: family, configured: nil, now: date) { _, _, _ in nil }[0]
-        return ChatEntry(date: date, counts: built.counts, target: built.target, isPlaceholder: isPlaceholder)
+        WidgetGalleryPlaceholder.chatEntry(family: family, date: date, isPlaceholder: isPlaceholder)
     }
 
     // MARK: Voice capture Live Activity
@@ -121,3 +119,4 @@ enum WidgetFixtures {
 
     static let activeRecording = captureState(.recording)
 }
+#endif
