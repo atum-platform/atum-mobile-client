@@ -35,7 +35,9 @@ LINK_POLICY = "ios/Sources/AtumChat/LinkPolicy.swift"
 LOCALES = {"en", "vi", "ja", "zh", "zh-Hant"}
 
 RESOURCE_ROOTS = [
-    "ios/Vendor/AtumDesign", "ios/Sources/AtumDrive/Resources", "ios/App/PushLocalizations",
+    "ios/Vendor/AtumDesign", "ios/Sources/AtumChat/Resources",
+    "ios/Sources/AtumNativeAPI/Resources", "ios/Sources/AtumDrive/Resources",
+    "ios/App/PushLocalizations",
     "ios/App/InfoPlist.xcstrings", "ios/Widgets/WidgetLocalizable.xcstrings",
     "ios/Share/ShareLocalizable.xcstrings", "ios/Shared/AtumIntents/CaptureLocalizable.xcstrings",
     "ios/App/Resources", "ios/Vendor/Notices",

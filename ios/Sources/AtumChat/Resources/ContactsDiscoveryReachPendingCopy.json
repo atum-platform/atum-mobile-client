@@ -1,0 +1,1381 @@
+{
+  "inviteAcceptTitle": {
+    "en": "Accept invitation",
+    "vi": "Chấp nhận lời mời",
+    "ja": "招待を承認",
+    "zh": "接受邀请",
+    "zh-Hant": "接受邀請"
+  },
+  "inviteAcceptFromTitle": {
+    "en": "Join %1$@ on Atum",
+    "vi": "Kết nối với %1$@ trên Atum",
+    "ja": "Atum で %1$@ とつながる",
+    "zh": "在 Atum 上与 %1$@ 建立联系",
+    "zh-Hant": "在 Atum 上與 %1$@ 建立聯繫"
+  },
+  "inviteAcceptDisclosureHeading": {
+    "en": "What happens when you accept",
+    "vi": "Điều gì xảy ra khi bạn chấp nhận",
+    "ja": "承認するとどうなるか",
+    "zh": "接受后会发生什么",
+    "zh-Hant": "接受後會發生什麼"
+  },
+  "inviteAcceptDisclosureBody": {
+    "en": "Accepting adds you and %1$@ to each other’s Personal Contacts—never to a company or Team Space. Either of you can remove or block the other anytime.",
+    "vi": "Khi chấp nhận, bạn và %1$@ sẽ được thêm vào Danh bạ cá nhân của nhau, không bao giờ vào công ty hay Không gian nhóm. Mỗi người đều có thể xóa hoặc chặn bất cứ lúc nào.",
+    "ja": "承認すると、あなたと %1$@ がお互いの個人の連絡先に追加されます。会社やチームスペースには追加されません。どちらもいつでも削除やブロックができます。",
+    "zh": "接受后，你和 %1$@ 会互相添加到各自的个人联系人中，绝不会加入公司或团队空间。双方随时都可以移除或屏蔽对方。",
+    "zh-Hant": "接受後，你與 %1$@ 會互相新增到各自的個人聯絡人中，絕不會加入公司或團隊空間。雙方隨時都可以移除或封鎖對方。"
+  },
+  "inviteAcceptDisclosureGenericBody": {
+    "en": "Accepting connects you and adds each of you to the other’s Personal Contacts—never to a company or Team Space. Either of you can remove or block the other anytime.",
+    "vi": "Khi chấp nhận, hai bạn sẽ kết nối và được thêm vào Danh bạ cá nhân của nhau, không bao giờ vào công ty hay Không gian nhóm. Mỗi người đều có thể xóa hoặc chặn bất cứ lúc nào.",
+    "ja": "承認するとつながりが成立し、お互いの個人の連絡先に追加されます。会社やチームスペースには追加されません。どちらもいつでも削除やブロックができます。",
+    "zh": "接受后会建立联系并互相添加到各自的个人联系人中，绝不会加入公司或团队空间。双方随时都可以移除或屏蔽对方。",
+    "zh-Hant": "接受後會建立聯繫並互相新增到各自的個人聯絡人中，絕不會加入公司或團隊空間。雙方隨時都可以移除或封鎖對方。"
+  },
+  "inviteAcceptDisclosureReachNote": {
+    "en": "Contacts added from invitations can’t message your assistant unless you choose Keep.",
+    "vi": "Liên hệ được thêm từ lời mời sẽ không thể nhắn tin cho trợ lý của bạn trừ khi bạn chọn Giữ lại.",
+    "ja": "招待から追加された連絡先は、あなたが「残す」を選ぶまでアシスタントにメッセージを送れません。",
+    "zh": "通过邀请添加的联系人无法给你的助手发消息，除非你选择“保留”。",
+    "zh-Hant": "透過邀請新增的聯絡人無法傳訊息給你的助理，除非你選擇「保留」。"
+  },
+  "inviteAcceptConfirmAction": {
+    "en": "Accept invitation",
+    "vi": "Chấp nhận lời mời",
+    "ja": "招待を承認",
+    "zh": "接受邀请",
+    "zh-Hant": "接受邀請"
+  },
+  "inviteAcceptAcceptingAction": {
+    "en": "Accepting…",
+    "vi": "Đang chấp nhận…",
+    "ja": "承認しています…",
+    "zh": "正在接受…",
+    "zh-Hant": "正在接受…"
+  },
+  "inviteAcceptDeclineAction": {
+    "en": "Decline",
+    "vi": "Từ chối",
+    "ja": "辞退",
+    "zh": "拒绝",
+    "zh-Hant": "拒絕"
+  },
+  "inviteAcceptPostBanner": {
+    "en": "%1$@ was added to your Personal Contacts from this invitation. You can keep, edit, or remove them anytime.",
+    "vi": "%1$@ đã được thêm vào Danh bạ cá nhân của bạn từ lời mời này. Bạn có thể giữ lại, chỉnh sửa hoặc xóa bất cứ lúc nào.",
+    "ja": "この招待により %1$@ が個人の連絡先に追加されました。いつでも残す・編集・削除ができます。",
+    "zh": "已通过此邀请将 %1$@ 添加到你的个人联系人。你随时可以保留、编辑或移除对方。",
+    "zh-Hant": "已透過此邀請將 %1$@ 新增到你的個人聯絡人。你隨時可以保留、編輯或移除對方。"
+  },
+  "inviteAcceptPostBannerGeneric": {
+    "en": "Added to your Personal Contacts from this invitation. You can keep, edit, or remove this contact anytime.",
+    "vi": "Đã thêm vào Danh bạ cá nhân của bạn từ lời mời này. Bạn có thể giữ lại, chỉnh sửa hoặc xóa liên hệ này bất cứ lúc nào.",
+    "ja": "この招待により個人の連絡先に追加されました。いつでも残す・編集・削除ができます。",
+    "zh": "已通过此邀请添加到你的个人联系人。你随时可以保留、编辑或移除此联系人。",
+    "zh-Hant": "已透過此邀請新增到你的個人聯絡人。你隨時可以保留、編輯或移除此聯絡人。"
+  },
+  "inviteAcceptedByInviteeBanner": {
+    "en": "%1$@ accepted your invitation and was added to your Personal Contacts. Choose Keep to save them.",
+    "vi": "%1$@ đã chấp nhận lời mời của bạn và được thêm vào Danh bạ cá nhân. Chọn Giữ lại để lưu liên hệ này.",
+    "ja": "%1$@ が招待を承認し、個人の連絡先に追加されました。保存するには「残す」を選んでください。",
+    "zh": "%1$@ 已接受你的邀请并添加到你的个人联系人。选择“保留”即可保存对方。",
+    "zh-Hant": "%1$@ 已接受你的邀請並新增到你的個人聯絡人。選擇「保留」即可儲存對方。"
+  },
+  "inviteAcceptPostOpenContactAction": {
+    "en": "View contact",
+    "vi": "Xem liên hệ",
+    "ja": "連絡先を表示",
+    "zh": "查看联系人",
+    "zh-Hant": "檢視聯絡人"
+  },
+  "inviteAcceptProvenanceBadge": {
+    "en": "Added via invitation",
+    "vi": "Thêm qua lời mời",
+    "ja": "招待から追加",
+    "zh": "通过邀请添加",
+    "zh-Hant": "透過邀請新增"
+  },
+  "inviteAcceptProvenanceHint": {
+    "en": "Added when an invitation was accepted. Choose Keep to save them as a personal contact.",
+    "vi": "Được thêm khi một lời mời được chấp nhận. Chọn Giữ lại để lưu làm liên hệ cá nhân.",
+    "ja": "招待の承認時に追加されました。個人の連絡先として保存するには「残す」を選んでください。",
+    "zh": "在接受邀请时自动添加。选择“保留”可将其保存为个人联系人。",
+    "zh-Hant": "在接受邀請時自動新增。選擇「保留」可將其儲存為個人聯絡人。"
+  },
+  "inviteAcceptAutoConnectSkippedNotice": {
+    "en": "Invitation accepted. You can still save %1$@ to your Personal Contacts anytime.",
+    "vi": "Đã chấp nhận lời mời. Bạn vẫn có thể lưu %1$@ vào Danh bạ cá nhân bất cứ lúc nào.",
+    "ja": "招待を承認しました。%1$@ はいつでも手動で個人の連絡先に保存できます。",
+    "zh": "已接受邀请。你随时可以手动将 %1$@ 保存到个人联系人。",
+    "zh-Hant": "已接受邀請。你隨時可以手動將 %1$@ 儲存到個人聯絡人。"
+  },
+  "inviteAcceptBookFullNotice": {
+    "en": "Invitation accepted. Your Personal Contacts list is full (500 contacts), so this person wasn’t added automatically.",
+    "vi": "Đã chấp nhận lời mời. Danh bạ cá nhân của bạn đã đầy (500 liên hệ) nên người này chưa được tự động thêm.",
+    "ja": "招待を承認しました。個人の連絡先が上限（500件）に達しているため、自動では追加されませんでした。",
+    "zh": "已接受邀请。你的个人联系人已达 500 位上限，因此未自动添加对方。",
+    "zh-Hant": "已接受邀請。你的個人聯絡人已達 500 位上限，因此未自動新增對方。"
+  },
+  "inviteAcceptErrorExpired": {
+    "en": "This invitation link is no longer valid or has already been used.",
+    "vi": "Liên kết lời mời này không còn hiệu lực hoặc đã được sử dụng.",
+    "ja": "この招待リンクは無効になっているか、すでに使用されています。",
+    "zh": "此邀请链接已失效或已被使用。",
+    "zh-Hant": "此邀請連結已失效或已被使用。"
+  },
+  "inviteAcceptErrorUnavailable": {
+    "en": "Couldn’t finish accepting this invitation right now. Check your connection and try again.",
+    "vi": "Chưa thể hoàn tất việc chấp nhận lời mời lúc này. Kiểm tra kết nối rồi thử lại.",
+    "ja": "現在この招待の承認を完了できませんでした。接続を確認してもう一度お試しください。",
+    "zh": "暂时无法完成接受此邀请。请检查网络连接后重试。",
+    "zh-Hant": "暫時無法完成接受此邀請。請檢查網路連線後再試一次。"
+  },
+  "fromInvitationsSectionTitle": {
+    "en": "From invitations",
+    "vi": "Từ lời mời",
+    "ja": "招待から",
+    "zh": "来自邀请",
+    "zh-Hant": "來自邀請"
+  },
+  "fromInvitationsSectionSubtitle": {
+    "en": "People added when an invitation was accepted. Choose Keep to save them to your contacts.",
+    "vi": "Những người được thêm khi lời mời được chấp nhận. Chọn Giữ lại để lưu họ vào danh bạ của bạn.",
+    "ja": "招待の承認時に追加された相手です。連絡先に保存するには「残す」を選んでください。",
+    "zh": "接受邀请时添加的联系人。选择“保留”将其保存到你的联系人中。",
+    "zh-Hant": "接受邀請時新增的聯絡人。選擇「保留」將其儲存到你的聯絡人中。"
+  },
+  "fromInvitationsEmptyTitle": {
+    "en": "No contacts from invitations",
+    "vi": "Chưa có liên hệ nào từ lời mời",
+    "ja": "招待から追加された連絡先はありません",
+    "zh": "暂无来自邀请的联系人",
+    "zh-Hant": "目前沒有來自邀請的聯絡人"
+  },
+  "fromInvitationsEmptyBody": {
+    "en": "People added through accepted invitations appear here until you keep or remove them.",
+    "vi": "Những người được thêm qua lời mời đã chấp nhận sẽ xuất hiện ở đây cho đến khi bạn giữ lại hoặc xóa.",
+    "ja": "承認された招待から追加された相手は、残すか削除するまでここに表示されます。",
+    "zh": "通过已接受邀请添加的人会显示在这里，直到你选择保留或移除。",
+    "zh-Hant": "透過已接受邀請新增的人會顯示在這裡，直到你選擇保留或移除。"
+  },
+  "keepAction": {
+    "en": "Keep",
+    "vi": "Giữ lại",
+    "ja": "残す",
+    "zh": "保留",
+    "zh-Hant": "保留"
+  },
+  "keepingAction": {
+    "en": "Keeping…",
+    "vi": "Đang giữ lại…",
+    "ja": "保存しています…",
+    "zh": "正在保留…",
+    "zh-Hant": "正在保留…"
+  },
+  "keepConfirmTitle": {
+    "en": "Keep %1$@ in your contacts?",
+    "vi": "Giữ %1$@ trong danh bạ của bạn?",
+    "ja": "%1$@ を連絡先に残しますか？",
+    "zh": "将 %1$@ 保留在联系人中？",
+    "zh-Hant": "將 %1$@ 保留在聯絡人中？"
+  },
+  "keepConfirmBodyReachOff": {
+    "en": "This saves %1$@ as a personal contact. Only you can see your saved contacts.",
+    "vi": "Thao tác này lưu %1$@ làm liên hệ cá nhân. Chỉ mình bạn thấy danh bạ đã lưu của mình.",
+    "ja": "%1$@ を個人の連絡先として保存します。保存した連絡先はあなたにのみ表示されます。",
+    "zh": "这会将 %1$@ 保存为个人联系人。只有你能看到自己保存的联系人。",
+    "zh-Hant": "這會將 %1$@ 儲存為個人聯絡人。只有你能看到自己儲存的聯絡人。"
+  },
+  "keepConfirmBodyReachOn": {
+    "en": "This saves %1$@ as a personal contact. Because your assistant accepts messages from saved contacts, they’ll be able to message your assistant.",
+    "vi": "Thao tác này lưu %1$@ làm liên hệ cá nhân. Vì trợ lý của bạn đang cho phép liên hệ đã lưu nhắn tin, họ sẽ có thể nhắn tin cho trợ lý của bạn.",
+    "ja": "%1$@ を個人の連絡先として保存します。保存済みの連絡先からのメッセージを受け付ける設定のため、あなたのアシスタントにメッセージを送れるようになります。",
+    "zh": "这会将 %1$@ 保存为个人联系人。由于你的助手允许已保存的联系人发消息，对方将可以给你的助手发消息。",
+    "zh-Hant": "這會將 %1$@ 儲存為個人聯絡人。由於你的助理允許已儲存的聯絡人傳訊息，對方將可以傳訊息給你的助理。"
+  },
+  "keepSuccessToast": {
+    "en": "Kept %1$@ in your Personal Contacts.",
+    "vi": "Đã giữ %1$@ trong Danh bạ cá nhân của bạn.",
+    "ja": "%1$@ を個人の連絡先に残しました。",
+    "zh": "已将 %1$@ 保留在个人联系人中。",
+    "zh-Hant": "已將 %1$@ 保留在個人聯絡人中。"
+  },
+  "keepSuccessWithReachToast": {
+    "en": "Kept %1$@ in your Personal Contacts. They can now message your assistant under your access settings.",
+    "vi": "Đã giữ %1$@ trong Danh bạ cá nhân. Giờ họ có thể nhắn tin cho trợ lý theo cài đặt quyền truy cập của bạn.",
+    "ja": "%1$@ を個人の連絡先に残しました。現在のアクセス設定に基づき、アシスタントにメッセージを送れます。",
+    "zh": "已将 %1$@ 保留在个人联系人中。对方现可根据你的访问设置给你的助手发消息。",
+    "zh-Hant": "已將 %1$@ 保留在個人聯絡人中。對方現可依據你的存取設定傳訊息給你的助理。"
+  },
+  "keepConflictReloadNotice": {
+    "en": "This contact changed on another device. Loaded the latest version.",
+    "vi": "Liên hệ này đã thay đổi trên thiết bị khác. Đã tải phiên bản mới nhất.",
+    "ja": "この連絡先は別のデバイスで更新されました。最新の内容を読み込みました。",
+    "zh": "此联系人已在其他设备上更改，已加载最新版本。",
+    "zh-Hant": "此聯絡人已在其他裝置上變更，已載入最新版本。"
+  },
+  "keepAlreadyKeptNotice": {
+    "en": "Already saved in your Personal Contacts.",
+    "vi": "Đã được lưu trong Danh bạ cá nhân của bạn.",
+    "ja": "すでに個人の連絡先に保存されています。",
+    "zh": "已保存在你的个人联系人中。",
+    "zh-Hant": "已儲存在你的個人聯絡人中。"
+  },
+  "keepErrorUnavailable": {
+    "en": "Couldn’t keep this contact right now. Try again.",
+    "vi": "Chưa thể giữ lại liên hệ này lúc này. Hãy thử lại.",
+    "ja": "現在この連絡先を残せませんでした。もう一度お試しください。",
+    "zh": "暂时无法保留此联系人，请重试。",
+    "zh-Hant": "暫時無法保留此聯絡人，請再試一次。"
+  },
+  "dismissInviteContactAction": {
+    "en": "Remove",
+    "vi": "Xóa",
+    "ja": "削除",
+    "zh": "移除",
+    "zh-Hant": "移除"
+  },
+  "dismissInviteContactConfirmTitle": {
+    "en": "Remove %1$@?",
+    "vi": "Xóa %1$@?",
+    "ja": "%1$@ を削除しますか？",
+    "zh": "移除 %1$@？",
+    "zh-Hant": "移除 %1$@？"
+  },
+  "dismissInviteContactConfirmBody": {
+    "en": "They’ll be removed from your Personal Contacts and won’t be added back automatically from invitations. Your chats won’t be affected.",
+    "vi": "Họ sẽ bị xóa khỏi Danh bạ cá nhân và sẽ không bị tự động thêm lại từ lời mời. Các cuộc trò chuyện của bạn không bị ảnh hưởng.",
+    "ja": "個人の連絡先から削除され、今後の招待でも自動的には追加されなくなります。チャットには影響しません。",
+    "zh": "对方将从你的个人联系人中移除，且以后不会通过邀请自动添加回来。你的对话不受影响。",
+    "zh-Hant": "對方將從你的個人聯絡人中移除，且日後不會透過邀請自動加回來。你的對話不受影響。"
+  },
+  "dismissInviteContactSuccessToast": {
+    "en": "Removed %1$@ from your Personal Contacts.",
+    "vi": "Đã xóa %1$@ khỏi Danh bạ cá nhân của bạn.",
+    "ja": "%1$@ を個人の連絡先から削除しました。",
+    "zh": "已将 %1$@ 从个人联系人中移除。",
+    "zh-Hant": "已將 %1$@ 從個人聯絡人中移除。"
+  },
+  "suggestionsSectionTitle": {
+    "en": "Suggested",
+    "vi": "Gợi ý",
+    "ja": "おすすめ",
+    "zh": "推荐",
+    "zh-Hant": "推薦"
+  },
+  "suggestionsSectionSubtitle": {
+    "en": "People you chat with or work alongside. Saving is private to you.",
+    "vi": "Những người bạn trò chuyện hoặc làm việc cùng. Việc lưu chỉ hiển thị riêng cho bạn.",
+    "ja": "チャットやチームで関わる相手です。保存しても相手には知られません。",
+    "zh": "与你聊天或共事的人。保存仅对你自己可见。",
+    "zh-Hant": "與你聊天或共事的人。儲存僅對你自己可見。"
+  },
+  "suggestionsEmptyTitle": {
+    "en": "No suggestions right now",
+    "vi": "Hiện chưa có gợi ý nào",
+    "ja": "現在おすすめはありません",
+    "zh": "暂时没有推荐",
+    "zh-Hant": "目前沒有推薦"
+  },
+  "suggestionsEmptyBody": {
+    "en": "People from your direct chats and Team Space who aren’t saved yet will appear here.",
+    "vi": "Những người từ cuộc trò chuyện trực tiếp và Không gian nhóm chưa được lưu sẽ xuất hiện ở đây.",
+    "ja": "ダイレクトチャットやチームスペースの相手で、まだ保存していない人がここに表示されます。",
+    "zh": "来自你的私聊和团队空间中尚未保存的人会显示在这里。",
+    "zh-Hant": "來自你的私聊和團隊空間中尚未儲存的人會顯示在這裡。"
+  },
+  "suggestionsLoading": {
+    "en": "Loading suggestions…",
+    "vi": "Đang tải gợi ý…",
+    "ja": "おすすめを読み込み中…",
+    "zh": "正在加载推荐…",
+    "zh-Hant": "正在載入推薦…"
+  },
+  "suggestionsLoadError": {
+    "en": "Couldn’t load suggestions right now. Try again.",
+    "vi": "Chưa thể tải gợi ý lúc này. Hãy thử lại.",
+    "ja": "現在おすすめを読み込めませんでした。もう一度お試しください。",
+    "zh": "暂时无法加载推荐，请重试。",
+    "zh-Hant": "暫時無法載入推薦，請再試一次。"
+  },
+  "suggestionsSaveOneAction": {
+    "en": "Save",
+    "vi": "Lưu",
+    "ja": "保存",
+    "zh": "保存",
+    "zh-Hant": "儲存"
+  },
+  "suggestionsSaveAllAction": {
+    "en": "Save all",
+    "vi": "Lưu tất cả",
+    "ja": "すべて保存",
+    "zh": "全部保存",
+    "zh-Hant": "全部儲存"
+  },
+  "suggestionsSaveAllProgress": {
+    "en": "Saving %1$lld of %2$lld…",
+    "vi": "Đang lưu %1$lld trên %2$lld…",
+    "ja": "%2$lld 件中 %1$lld 件を保存中…",
+    "zh": "正在保存 %1$lld / %2$lld…",
+    "zh-Hant": "正在儲存 %1$lld / %2$lld…"
+  },
+  "suggestionsSaveAllDone": {
+    "en": "Saved %1$lld contacts to your Personal Contacts.",
+    "vi": "Đã lưu %1$lld liên hệ vào Danh bạ cá nhân của bạn.",
+    "ja": "%1$lld 件の連絡先を個人の連絡先に保存しました。",
+    "zh": "已将 %1$lld 位联系人保存到个人联系人。",
+    "zh-Hant": "已將 %1$lld 位聯絡人儲存到個人聯絡人。"
+  },
+  "suggestionsSaveAllPartialRateLimit": {
+    "en": "Saved %1$lld contacts. Reached the hourly save limit—try saving the rest later.",
+    "vi": "Đã lưu %1$lld liên hệ. Đã chạm giới hạn lưu mỗi giờ—hãy thử lưu phần còn lại sau.",
+    "ja": "%1$lld 件の連絡先を保存しました。1時間あたりの保存上限に達したため、残りは後ほどお試しください。",
+    "zh": "已保存 %1$lld 位联系人。已达到每小时保存上限，请稍后再保存其余联系人。",
+    "zh-Hant": "已儲存 %1$lld 位聯絡人。已達到每小時儲存上限，請稍後再儲存其餘聯絡人。"
+  },
+  "suggestionsSaveAllPartialCapReached": {
+    "en": "Saved %1$lld contacts. Your Personal Contacts list reached its 500-contact limit.",
+    "vi": "Đã lưu %1$lld liên hệ. Danh bạ cá nhân của bạn đã đạt giới hạn 500 liên hệ.",
+    "ja": "%1$lld 件の連絡先を保存しました。個人の連絡先が上限の500件に達しました。",
+    "zh": "已保存 %1$lld 位联系人。你的个人联系人已达 500 位上限。",
+    "zh-Hant": "已儲存 %1$lld 位聯絡人。你的個人聯絡人已達 500 位上限。"
+  },
+  "suggestionsDismissAction": {
+    "en": "Dismiss",
+    "vi": "Bỏ qua",
+    "ja": "非表示",
+    "zh": "忽略",
+    "zh-Hant": "略過"
+  },
+  "suggestionsSourceDirectChat": {
+    "en": "From your chats",
+    "vi": "Từ cuộc trò chuyện của bạn",
+    "ja": "チャットから",
+    "zh": "来自你的对话",
+    "zh-Hant": "來自你的對話"
+  },
+  "suggestionsSourceTeamSpace": {
+    "en": "From Team Space",
+    "vi": "Từ Không gian nhóm",
+    "ja": "チームスペースから",
+    "zh": "来自团队空间",
+    "zh-Hant": "來自團隊空間"
+  },
+  "pickerEntryAction": {
+    "en": "Pick from device contacts",
+    "vi": "Chọn từ danh bạ thiết bị",
+    "ja": "端末の連絡先から選ぶ",
+    "zh": "从设备通讯录中选择",
+    "zh-Hant": "從裝置通訊錄中選擇"
+  },
+  "pickerDisclosureTitle": {
+    "en": "Pick one contact at a time",
+    "vi": "Chọn từng liên hệ một",
+    "ja": "連絡先を1人ずつ選ぶ",
+    "zh": "每次选择一位联系人",
+    "zh-Hant": "每次選擇一位聯絡人"
+  },
+  "pickerDisclosureBody": {
+    "en": "Choose a single person from your device contacts to look up their email on Atum. Atum never reads or uploads your address book.",
+    "vi": "Chọn một người từ danh bạ trên thiết bị để tìm email của họ trên Atum. Atum không bao giờ đọc hay tải lên toàn bộ danh bạ của bạn.",
+    "ja": "端末の連絡先から1人を選んで Atum 上のメールアドレスを検索します。Atum がアドレス帳全体を読み取ったりアップロードしたりすることはありません。",
+    "zh": "从设备通讯录中选择单个人，以在 Atum 上查找其邮箱。Atum 绝不会读取或上传你的整份通讯录。",
+    "zh-Hant": "從裝置通訊錄中選擇單一個人，以在 Atum 上尋找其電子郵件。Atum 絕不會讀取或上傳你的整份通訊錄。"
+  },
+  "pickerDisclosureContinueAction": {
+    "en": "Choose a contact",
+    "vi": "Chọn liên hệ",
+    "ja": "連絡先を選ぶ",
+    "zh": "选择联系人",
+    "zh-Hant": "選擇聯絡人"
+  },
+  "pickerNoEmailNotice": {
+    "en": "This contact doesn’t have an email address. Enter an email address to search or invite them.",
+    "vi": "Liên hệ này không có địa chỉ email. Nhập địa chỉ email để tìm hoặc gửi lời mời.",
+    "ja": "この連絡先にはメールアドレスがありません。検索または招待するにはメールアドレスを入力してください。",
+    "zh": "此联系人没有邮箱地址。请输入邮箱地址以查找或邀请对方。",
+    "zh-Hant": "此聯絡人沒有電子郵件地址。請輸入電子郵件地址以尋找或邀請對方。"
+  },
+  "pickerSearching": {
+    "en": "Looking up email…",
+    "vi": "Đang tìm email…",
+    "ja": "メールアドレスを検索中…",
+    "zh": "正在查找邮箱…",
+    "zh-Hant": "正在尋找電子郵件…"
+  },
+  "pickerHitTitle": {
+    "en": "Found on Atum",
+    "vi": "Tìm thấy trên Atum",
+    "ja": "Atum で見つかりました",
+    "zh": "在 Atum 上找到",
+    "zh-Hant": "在 Atum 上找到"
+  },
+  "pickerHitSaveAction": {
+    "en": "Save contact",
+    "vi": "Lưu liên hệ",
+    "ja": "連絡先に保存",
+    "zh": "保存联系人",
+    "zh-Hant": "儲存聯絡人"
+  },
+  "pickerHitMessageAction": {
+    "en": "Message",
+    "vi": "Nhắn tin",
+    "ja": "メッセージ",
+    "zh": "发消息",
+    "zh-Hant": "傳訊息"
+  },
+  "pickerUnavailableFallback": {
+    "en": "Contact picker isn’t available on this device. You can still search by email or @name.",
+    "vi": "Trình chọn danh bạ không khả dụng trên thiết bị này. Bạn vẫn có thể tìm bằng email hoặc @tên.",
+    "ja": "この端末では連絡先ピッカーを利用できません。メールまたは @ハンドルで検索できます。",
+    "zh": "此设备不支持通讯录选择器。你仍可通过邮箱或 @用户名查找。",
+    "zh-Hant": "此裝置不支援通訊錄選擇器。你仍可透過電子郵件或 @帳號尋找。"
+  },
+  "lookupNeutralMissTitle": {
+    "en": "Couldn’t show a match",
+    "vi": "Không hiển thị được kết quả khớp",
+    "ja": "一致するアカウントを表示できませんでした",
+    "zh": "无法显示匹配结果",
+    "zh-Hant": "無法顯示相符結果"
+  },
+  "lookupNeutralMissBody": {
+    "en": "No matching Atum account is available to show for this email. You can send an invitation link instead.",
+    "vi": "Hiện không có tài khoản Atum phù hợp để hiển thị cho email này. Bạn vẫn có thể gửi liên kết lời mời.",
+    "ja": "このメールアドレスに一致して表示できる Atum アカウントがありません。代わりに招待リンクを送ることができます。",
+    "zh": "无法为此邮箱显示匹配的 Atum 账号。你可以改为发送邀请链接。",
+    "zh-Hant": "無法為此電子郵件顯示相符的 Atum 帳號。你可以改為傳送邀請連結。"
+  },
+  "lookupInviteAction": {
+    "en": "Send invitation",
+    "vi": "Gửi lời mời",
+    "ja": "招待を送る",
+    "zh": "发送邀请",
+    "zh-Hant": "傳送邀請"
+  },
+  "lookupRateLimited": {
+    "en": "You’ve reached the search limit of 20 lookups per hour. Wait a while before trying again.",
+    "vi": "Bạn đã chạm giới hạn tìm kiếm 20 lần mỗi giờ. Hãy đợi một lúc trước khi thử lại.",
+    "ja": "1時間あたり20回の検索上限に達しました。しばらく待ってからもう一度お試しください。",
+    "zh": "已达到每小时 20 次的查找上限。请稍后再试。",
+    "zh-Hant": "已達到每小時 20 次的尋找上限。請稍後再試。"
+  },
+  "lookupRateLimitedWithWait": {
+    "en": "You’ve reached the search limit. Try again in %1$@.",
+    "vi": "Bạn đã chạm giới hạn tìm kiếm. Hãy thử lại sau %1$@.",
+    "ja": "検索上限に達しました。%1$@後にもう一度お試しください。",
+    "zh": "已达到查找上限。请在 %1$@ 后重试。",
+    "zh-Hant": "已達到尋找上限。請在 %1$@ 後再試一次。"
+  },
+  "lookupServiceUnavailable": {
+    "en": "Search is temporarily unavailable. Check your connection and try again.",
+    "vi": "Tính năng tìm kiếm tạm thời không khả dụng. Kiểm tra kết nối rồi thử lại.",
+    "ja": "検索は一時的に利用できません。接続を確認してもう一度お試しください。",
+    "zh": "查找服务暂时不可用。请检查网络连接后重试。",
+    "zh-Hant": "尋找服務暫時無法使用。請檢查網路連線後再試一次。"
+  },
+  "reachSectionTitle": {
+    "en": "Contacts reachability",
+    "vi": "Quyền liên hệ với trợ lý",
+    "ja": "連絡先からのアクセス",
+    "zh": "联系人访问助手",
+    "zh-Hant": "聯絡人存取助理"
+  },
+  "reachToggleTitle": {
+    "en": "Let saved contacts message my assistant",
+    "vi": "Cho phép liên hệ đã lưu nhắn tin cho trợ lý",
+    "ja": "保存済みの連絡先がアシスタントにメッセージを送るのを許可",
+    "zh": "允许已保存的联系人给我的助手发消息",
+    "zh-Hant": "允許已儲存的聯絡人傳訊息給我的助理"
+  },
+  "reachToggleSubtitleOff": {
+    "en": "Off — only you can message your assistant.",
+    "vi": "Đang tắt — chỉ mình bạn có thể nhắn tin cho trợ lý.",
+    "ja": "オフ — あなただけがアシスタントにメッセージを送れます。",
+    "zh": "已关闭 — 只有你能给助手发消息。",
+    "zh-Hant": "已關閉 — 只有你能傳訊息給助理。"
+  },
+  "reachToggleSubtitleOn": {
+    "en": "Saved contacts can message your assistant by default, capped at %1$@ per contact and %2$@ total per month.",
+    "vi": "Liên hệ đã lưu có thể nhắn tin cho trợ lý theo mặc định, giới hạn %1$@ mỗi liên hệ và tổng %2$@ mỗi tháng.",
+    "ja": "初期設定では、保存済みの連絡先が1人あたり %1$@、月間合計 %2$@ を上限にアシスタントへメッセージを送れます。",
+    "zh": "已保存的联系人默认可以给你的助手发消息，上限为每位联系人 %1$@，每月总计 %2$@。",
+    "zh-Hant": "已儲存的聯絡人預設可以傳訊息給你的助理，上限為每位聯絡人 %1$@，每月總計 %2$@。"
+  },
+  "reachOnboardingTitle": {
+    "en": "Saved contacts can message your assistant",
+    "vi": "Liên hệ đã lưu có thể nhắn tin cho trợ lý",
+    "ja": "保存済みの連絡先がアシスタントにメッセージを送れます",
+    "zh": "已保存的联系人可以给你的助手发消息",
+    "zh-Hant": "已儲存的聯絡人可以傳訊息給你的助理"
+  },
+  "reachOnboardingBody": {
+    "en": "People you save in Personal Contacts can chat with your assistant by default, capped at %1$@ per contact and %2$@ total per month from your prepaid Protons. Turn it off or block anyone anytime.",
+    "vi": "Những người bạn lưu trong Danh bạ cá nhân có thể trò chuyện với trợ lý theo mặc định, giới hạn %1$@ mỗi liên hệ và tổng %2$@ mỗi tháng từ Proton trả trước của bạn. Bạn có thể tắt hoặc chặn bất cứ lúc nào.",
+    "ja": "個人の連絡先に保存した相手は、初期設定でアシスタントとチャットできます。上限は1人あたり %1$@、月間合計 %2$@ で、プリペイドの Proton から支払われます。いつでもオフにしたり相手をブロックしたりできます。",
+    "zh": "你在个人联系人中保存的人默认可以与你的助手对话，上限为每位联系人 %1$@，每月总计 %2$@，从你的预付 Proton 中扣除。你随时可以关闭或屏蔽任何人。",
+    "zh-Hant": "你在個人聯絡人中儲存的人預設可以與你的助理對話，上限為每位聯絡人 %1$@，每月總計 %2$@，從你的預付 Proton 中扣除。你隨時可以關閉或封鎖任何人。"
+  },
+  "reachOnboardingEnableAction": {
+    "en": "Turn on",
+    "vi": "Bật",
+    "ja": "オンにする",
+    "zh": "开启",
+    "zh-Hant": "開啟"
+  },
+  "reachOnboardingNotNowAction": {
+    "en": "Not now",
+    "vi": "Để sau",
+    "ja": "あとで",
+    "zh": "暂不开启",
+    "zh-Hant": "暫不開啟"
+  },
+  "reachConfirmTitle": {
+    "en": "Allow saved contacts to message your assistant?",
+    "vi": "Cho phép liên hệ đã lưu nhắn tin cho trợ lý của bạn?",
+    "ja": "保存済みの連絡先からのメッセージを許可しますか？",
+    "zh": "允许已保存的联系人给你的助手发消息？",
+    "zh-Hant": "允許已儲存的聯絡人傳訊息給你的助理？"
+  },
+  "reachConfirmBudgetLine": {
+    "en": "Up to %1$@ per contact and at most %2$@ a month in total, from your prepaid Protons.",
+    "vi": "Tối đa %1$@ mỗi liên hệ và tổng không quá %2$@ mỗi tháng, từ Proton trả trước của bạn.",
+    "ja": "1人あたり最大 %1$@、月間合計最大 %2$@ まで、プリペイドの Proton から支払われます。",
+    "zh": "每位联系人上限 %1$@，每月总计最多 %2$@，从你的预付 Proton 中支付。",
+    "zh-Hant": "每位聯絡人上限 %1$@，每月總計最多 %2$@，從你的預付 Proton 中支付。"
+  },
+  "reachConfirmBillingLine": {
+    "en": "Replies are paid only from your prepaid Protons balance—never from a payment card or your personal plan.",
+    "vi": "Câu trả lời chỉ trừ từ số dư Proton trả trước của bạn—không bao giờ trừ từ thẻ thanh toán hay gói cá nhân.",
+    "ja": "返信の費用はプリペイドの Proton 残高からのみ支払われ、クレジットカードや個人プランには請求されません。",
+    "zh": "回复费用仅从你的预付 Proton 余额中扣除，绝不会从银行卡或个人套餐扣费。",
+    "zh-Hant": "回覆費用僅從你的預付 Proton 餘額中扣除，絕不會從付款卡或個人方案扣費。"
+  },
+  "reachConfirmFriendsLine": {
+    "en": "Your assistant answers saved contacts the same way it answers your friends.",
+    "vi": "Trợ lý trả lời liên hệ đã lưu theo cùng cách trả lời bạn bè của bạn.",
+    "ja": "アシスタントは、友人に対応するときと同じ方法で保存済みの連絡先に返信します。",
+    "zh": "助手会以回复朋友的相同方式回复已保存的联系人。",
+    "zh-Hant": "助理會以回覆朋友的相同方式回覆已儲存的聯絡人。"
+  },
+  "reachConfirmInviteKeepLine": {
+    "en": "Contacts added from invitations can’t message your assistant until you choose Keep.",
+    "vi": "Liên hệ được thêm từ lời mời chỉ có thể nhắn tin cho trợ lý sau khi bạn chọn Giữ lại.",
+    "ja": "招待から追加された連絡先は、あなたが「残す」を選ぶまでアシスタントにメッセージを送れません。",
+    "zh": "通过邀请添加的联系人需先由你选择“保留”，才能给你的助手发消息。",
+    "zh-Hant": "透過邀請新增的聯絡人需先由你選擇「保留」，才能傳訊息給你的助理。"
+  },
+  "reachConfirmVisibilityLine": {
+    "en": "Saved contacts will be able to tell you’ve saved them when they reach your assistant.",
+    "vi": "Liên hệ đã lưu sẽ biết rằng bạn đã lưu họ khi họ nhắn tin cho trợ lý của bạn.",
+    "ja": "保存済みの連絡先は、アシスタントに連絡した際に自分が保存されていることが分かります。",
+    "zh": "已保存的联系人在联系你的助手时，将能看出你已将其保存。",
+    "zh-Hant": "已儲存的聯絡人在聯絡你的助理時，將能看出你已將其儲存。"
+  },
+  "reachConfirmAction": {
+    "en": "Turn on",
+    "vi": "Bật",
+    "ja": "オンにする",
+    "zh": "开启",
+    "zh-Hant": "開啟"
+  },
+  "reachTurningOnAction": {
+    "en": "Turning on…",
+    "vi": "Đang bật…",
+    "ja": "オンにしています…",
+    "zh": "正在开启…",
+    "zh-Hant": "正在開啟…"
+  },
+  "reachTurnOffConfirmTitle": {
+    "en": "Turn off assistant access for saved contacts?",
+    "vi": "Tắt quyền nhắn tin cho trợ lý của liên hệ đã lưu?",
+    "ja": "保存済みの連絡先からのアクセスをオフにしますか？",
+    "zh": "关闭已保存联系人的助手访问？",
+    "zh-Hant": "關閉已儲存聯絡人的助理存取？"
+  },
+  "reachTurnOffConfirmBody": {
+    "en": "Saved contacts won’t be able to message your assistant anymore. Friends you added individually aren’t affected.",
+    "vi": "Liên hệ đã lưu sẽ không thể nhắn tin cho trợ lý nữa. Bạn bè bạn thêm riêng lẻ không bị ảnh hưởng.",
+    "ja": "保存済みの連絡先はアシスタントにメッセージを送れなくなります。個別に許可した友人には影響しません。",
+    "zh": "已保存的联系人将无法再给你的助手发消息。你单独添加的朋友不受影响。",
+    "zh-Hant": "已儲存的聯絡人將無法再傳訊息給你的助理。你單獨新增的朋友不受影響。"
+  },
+  "reachTurnOffConfirmAction": {
+    "en": "Turn off",
+    "vi": "Tắt",
+    "ja": "オフにする",
+    "zh": "关闭",
+    "zh-Hant": "關閉"
+  },
+  "reachDefaultsNote": {
+    "en": "On for saved contacts by default — capped at US$0.50 per contact and US$10 total per month.",
+    "vi": "Bật mặc định cho liên hệ đã lưu — giới hạn US$0.50 mỗi liên hệ và tổng US$10 mỗi tháng.",
+    "ja": "保存済みの連絡先に対して初期設定でオン — 1人あたり US$0.50、月間合計 US$10 が上限です。",
+    "zh": "默认对已保存的联系人开启 — 上限为每位联系人 US$0.50，每月总计 US$10。",
+    "zh-Hant": "預設對已儲存的聯絡人開啟 — 上限為每位聯絡人 US$0.50，每月總計 US$10。"
+  },
+  "reachBlocklistSummary": {
+    "en": "Block any contact anytime from their profile, or turn this off with one tap.",
+    "vi": "Chặn bất kỳ liên hệ nào từ trang cá nhân của họ, hoặc tắt ngay chỉ với một chạm.",
+    "ja": "相手のプロフィールからいつでもブロックでき、ワンタップでオフにもできます。",
+    "zh": "你随时可在对方资料页屏蔽任意联系人，或轻点一下即可关闭此设置。",
+    "zh-Hant": "你隨時可在對方個人檔案封鎖任何聯絡人，或輕點一下即可關閉此設定。"
+  },
+  "reachPerContactCapLabel": {
+    "en": "Monthly limit per contact",
+    "vi": "Hạn mức hằng tháng mỗi liên hệ",
+    "ja": "連絡先ごとの月間上限",
+    "zh": "每位联系人月度上限",
+    "zh-Hant": "每位聯絡人每月上限"
+  },
+  "reachMonthlyBudgetLabel": {
+    "en": "Monthly total limit",
+    "vi": "Tổng hạn mức hằng tháng",
+    "ja": "月間合計上限",
+    "zh": "每月总上限",
+    "zh-Hant": "每月總上限"
+  },
+  "reachMonthlyUsageSummary": {
+    "en": "%1$@ of %2$@ monthly limit reserved this month",
+    "vi": "Đã phân bổ %1$@ trên tổng hạn mức %2$@ tháng này",
+    "ja": "今月の月間上限 %2$@ のうち %1$@ を確保済み",
+    "zh": "本月已分配 %1$@ / 月度上限 %2$@",
+    "zh-Hant": "本月已分配 %1$@ / 每月上限 %2$@"
+  },
+  "reachMonthlySpendDetail": {
+    "en": "%1$@ spent so far this month out of your %2$@ limit.",
+    "vi": "Đã chi %1$@ trong tháng này trên tổng hạn mức %2$@.",
+    "ja": "今月の利用額は上限 %2$@ のうち %1$@ です。",
+    "zh": "本月已使用 %1$@（上限 %2$@）。",
+    "zh-Hant": "本月已使用 %1$@（上限 %2$@）。"
+  },
+  "reachNonRecyclingNote": {
+    "en": "Monthly limits reset on the 1st of each month (UTC). Removing a contact or lowering a limit doesn’t free up allowance already used this month.",
+    "vi": "Hạn mức đặt lại vào ngày mùng 1 hằng tháng (UTC). Xóa liên hệ hoặc giảm hạn mức không hoàn lại phần hạn mức đã dùng trong tháng này.",
+    "ja": "月間上限は毎月1日（UTC）にリセットされます。連絡先を削除したり上限を下げたりしても、今月分の確保済み枠は戻りません。",
+    "zh": "月度上限于每月 1 日（UTC）重置。移除联系人或调低上限不会释放本月已占用的额度。",
+    "zh-Hant": "每月上限於每月 1 日（UTC）重設。移除聯絡人或調低上限不會釋放本月已佔用的額度。"
+  },
+  "reachSaveChangesAction": {
+    "en": "Save limits",
+    "vi": "Lưu hạn mức",
+    "ja": "上限を保存",
+    "zh": "保存上限",
+    "zh-Hant": "儲存上限"
+  },
+  "reachSavingAction": {
+    "en": "Saving…",
+    "vi": "Đang lưu…",
+    "ja": "保存中…",
+    "zh": "正在保存…",
+    "zh-Hant": "正在儲存…"
+  },
+  "reachErrorBudgetBelowAllocated": {
+    "en": "Monthly total can’t be lower than the %1$@ already reserved this month. Turn off contact reachability anytime to stop new messages.",
+    "vi": "Tổng hạn mức tháng không thể thấp hơn %1$@ đã dành cho tháng này. Bạn có thể tắt quyền liên hệ bất cứ lúc nào để dừng tin nhắn mới.",
+    "ja": "月間合計は今月すでに確保された %1$@ より低くできません。新しいメッセージを止めるには、いつでもアクセスをオフにできます。",
+    "zh": "每月总上限不能低于本月已预留的 %1$@。你随时可以关闭联系人访问以停止新消息。",
+    "zh-Hant": "每月總上限不能低於本月已預留的 %1$@。你隨時可以關閉聯絡人存取以停止新訊息。"
+  },
+  "reachErrorCapAboveBudget": {
+    "en": "The per-contact limit can’t be higher than your monthly total limit.",
+    "vi": "Hạn mức mỗi liên hệ không thể cao hơn tổng hạn mức hằng tháng.",
+    "ja": "連絡先ごとの上限は月間合計上限より高くできません。",
+    "zh": "每位联系人上限不能高于每月总上限。",
+    "zh-Hant": "每位聯絡人上限不能高於每月總上限。"
+  },
+  "reachErrorFundingRequired": {
+    "en": "Add prepaid Protons to your wallet before letting saved contacts message your assistant.",
+    "vi": "Thêm Proton trả trước vào ví trước khi cho phép liên hệ đã lưu nhắn tin cho trợ lý.",
+    "ja": "保存済みの連絡先からのメッセージを許可する前に、ウォレットへプリペイドの Proton を追加してください。",
+    "zh": "允许已保存的联系人给助手发消息前，请先向钱包充值预付 Proton。",
+    "zh-Hant": "允許已儲存的聯絡人傳訊息給助理前，請先為錢包加值預付 Proton。"
+  },
+  "reachErrorPaymentSelectionRequired": {
+    "en": "Switch this assistant to prepaid Protons before turning on contact reachability.",
+    "vi": "Chuyển trợ lý này sang dùng Proton trả trước trước khi bật quyền liên hệ với trợ lý.",
+    "ja": "連絡先からのアクセスをオンにする前に、このアシスタントの支払いをプリペイドの Proton に切り替えてください。",
+    "zh": "开启联系人访问前，请先将此助手切换为预付 Proton 计费。",
+    "zh-Hant": "開啟聯絡人存取前，請先將此助理切換為預付 Proton 計費。"
+  },
+  "reachErrorAssistantNotReady": {
+    "en": "Your assistant needs to be active and running before saved contacts can message it.",
+    "vi": "Trợ lý của bạn cần đang hoạt động trước khi liên hệ đã lưu có thể nhắn tin.",
+    "ja": "保存済みの連絡先がメッセージを送れるようにするには、アシスタントが稼働中である必要があります。",
+    "zh": "你的助手需要先处于运行状态，已保存的联系人才能给它发消息。",
+    "zh-Hant": "你的助理需要先處於執行狀態，已儲存的聯絡人才能傳訊息給它。"
+  },
+  "reachErrorUnavailable": {
+    "en": "Couldn’t update contact reachability right now. Try again in a moment.",
+    "vi": "Hiện chưa cập nhật được quyền liên hệ với trợ lý. Hãy thử lại sau giây lát.",
+    "ja": "現在、連絡先からのアクセス設定を更新できませんでした。しばらくしてからもう一度お試しください。",
+    "zh": "暂时无法更新联系人访问设置，请稍后再试。",
+    "zh-Hant": "暫時無法更新聯絡人存取設定，請稍後再試。"
+  },
+  "reachReadErrorBanner": {
+    "en": "Couldn’t load assistant reachability settings. Check your connection and refresh.",
+    "vi": "Không tải được cài đặt quyền liên hệ với trợ lý. Kiểm tra kết nối rồi làm mới.",
+    "ja": "アシスタントのアクセス設定を読み込めませんでした。接続を確認して更新してください。",
+    "zh": "无法加载助手访问设置。请检查网络连接后刷新。",
+    "zh-Hant": "無法載入助理存取設定。請檢查網路連線後重新整理。"
+  },
+  "saveScreenReachDisclosure": {
+    "en": "%1$@ will be able to message your assistant.",
+    "vi": "%1$@ sẽ có thể nhắn tin cho trợ lý của bạn.",
+    "ja": "%1$@ はあなたのアシスタントにメッセージを送れるようになります。",
+    "zh": "%1$@ 将可以给你的助手发消息。",
+    "zh-Hant": "%1$@ 將可以傳訊息給你的助理。"
+  },
+  "personCardReachSectionTitle": {
+    "en": "Assistant access",
+    "vi": "Quyền truy cập trợ lý",
+    "ja": "アシスタントへのアクセス",
+    "zh": "助手访问权限",
+    "zh-Hant": "助理存取權限"
+  },
+  "personCardReachAllowedBadge": {
+    "en": "Can message your assistant",
+    "vi": "Có thể nhắn tin cho trợ lý",
+    "ja": "アシスタントにメッセージ可能",
+    "zh": "可给你的助手发消息",
+    "zh-Hant": "可傳訊息給你的助理"
+  },
+  "personCardReachNeedsKeepBadge": {
+    "en": "Keep contact to allow assistant access",
+    "vi": "Giữ lại liên hệ để cấp quyền nhắn cho trợ lý",
+    "ja": "アシスタントを許可するには「残す」を選択",
+    "zh": "保留联系人以允许访问助手",
+    "zh-Hant": "保留聯絡人以允許存取助理"
+  },
+  "personCardReachDisabledBadge": {
+    "en": "Assistant access off",
+    "vi": "Đã tắt quyền truy cập trợ lý",
+    "ja": "アシスタントへのアクセスはオフ",
+    "zh": "助手访问已关闭",
+    "zh-Hant": "助理存取已關閉"
+  },
+  "personCardReachBlockedBadge": {
+    "en": "Blocked from your assistant",
+    "vi": "Đã chặn khỏi trợ lý",
+    "ja": "アシスタントからブロック済み",
+    "zh": "已屏蔽访问助手",
+    "zh-Hant": "已封鎖存取助理"
+  },
+  "personCardReachToggleLabel": {
+    "en": "Allow messaging my assistant",
+    "vi": "Cho phép nhắn tin cho trợ lý",
+    "ja": "アシスタントへのメッセージを許可",
+    "zh": "允许给我的助手发消息",
+    "zh-Hant": "允許傳訊息給我的助理"
+  },
+  "personCardReachCapDetail": {
+    "en": "Up to %1$@ this month",
+    "vi": "Tối đa %1$@ tháng này",
+    "ja": "今月の上限 %1$@",
+    "zh": "本月上限 %1$@",
+    "zh-Hant": "本月上限 %1$@"
+  },
+  "personCardBlockAssistantAction": {
+    "en": "Block from assistant",
+    "vi": "Chặn khỏi trợ lý",
+    "ja": "アシスタントからブロック",
+    "zh": "禁止访问助手",
+    "zh-Hant": "封鎖存取助理"
+  },
+  "personCardBlockContactAction": {
+    "en": "Block contact",
+    "vi": "Chặn liên hệ",
+    "ja": "連絡先をブロック",
+    "zh": "屏蔽联系人",
+    "zh-Hant": "封鎖聯絡人"
+  },
+  "personCardUnblockAction": {
+    "en": "Unblock",
+    "vi": "Bỏ chặn",
+    "ja": "ブロックを解除",
+    "zh": "取消屏蔽",
+    "zh-Hant": "解除封鎖"
+  },
+  "blockAssistantConfirmTitle": {
+    "en": "Block %1$@ from your assistant?",
+    "vi": "Chặn %1$@ khỏi trợ lý của bạn?",
+    "ja": "%1$@ をアシスタントからブロックしますか？",
+    "zh": "禁止 %1$@ 访问你的助手？",
+    "zh-Hant": "封鎖 %1$@ 存取你的助理？"
+  },
+  "blockAssistantConfirmBody": {
+    "en": "%1$@ won’t be able to message this assistant anymore, and any active assistant chat with them will close. They won’t be told they were blocked.",
+    "vi": "%1$@ sẽ không thể nhắn tin cho trợ lý này nữa và mọi cuộc trò chuyện đang mở với trợ lý sẽ đóng lại. Họ sẽ không được thông báo rằng mình bị chặn.",
+    "ja": "%1$@ はこのアシスタントにメッセージを送れなくなり、進行中のチャットも終了します。ブロックされたことは相手に通知されません。",
+    "zh": "%1$@ 将无法再给此助手发消息，当前与助手的对话也会关闭。对方不会收到被屏蔽的通知。",
+    "zh-Hant": "%1$@ 將無法再傳訊息給此助理，目前與助理的對話也會關閉。對方不會收到被封鎖的通知。"
+  },
+  "blockAllAssistantsOption": {
+    "en": "Also block from all of my assistants",
+    "vi": "Chặn khỏi tất cả trợ lý của tôi",
+    "ja": "自分のすべてのアシスタントからもブロックする",
+    "zh": "同时禁止访问我的所有助手",
+    "zh-Hant": "同時封鎖存取我的所有助理"
+  },
+  "blockContactConfirmTitle": {
+    "en": "Block %1$@?",
+    "vi": "Chặn %1$@?",
+    "ja": "%1$@ をブロックしますか？",
+    "zh": "屏蔽 %1$@？",
+    "zh-Hant": "封鎖 %1$@？"
+  },
+  "blockContactConfirmBody": {
+    "en": "%1$@ won’t be able to message you or your assistants, and won’t be told they were blocked.",
+    "vi": "%1$@ sẽ không thể nhắn tin cho bạn hoặc trợ lý của bạn, và sẽ không được thông báo rằng mình bị chặn.",
+    "ja": "%1$@ はあなたやあなたのアシスタントにメッセージを送れなくなります。ブロックされたことは相手に通知されません。",
+    "zh": "%1$@ 将无法给你或你的助手发消息，且不会收到被屏蔽的通知。",
+    "zh-Hant": "%1$@ 將無法傳訊息給你或你的助理，且不會收到被封鎖的通知。"
+  },
+  "blockConfirmAction": {
+    "en": "Block",
+    "vi": "Chặn",
+    "ja": "ブロック",
+    "zh": "屏蔽",
+    "zh-Hant": "封鎖"
+  },
+  "blockingAction": {
+    "en": "Blocking…",
+    "vi": "Đang chặn…",
+    "ja": "ブロック中…",
+    "zh": "正在屏蔽…",
+    "zh-Hant": "正在封鎖…"
+  },
+  "blockSuccessToast": {
+    "en": "Blocked %1$@ from your assistant.",
+    "vi": "Đã chặn %1$@ khỏi trợ lý của bạn.",
+    "ja": "%1$@ をアシスタントからブロックしました。",
+    "zh": "已禁止 %1$@ 访问你的助手。",
+    "zh-Hant": "已封鎖 %1$@ 存取你的助理。"
+  },
+  "blockAllSuccessToast": {
+    "en": "Blocked %1$@ from all of your assistants.",
+    "vi": "Đã chặn %1$@ khỏi tất cả trợ lý của bạn.",
+    "ja": "%1$@ をすべてのアシスタントからブロックしました。",
+    "zh": "已禁止 %1$@ 访问你的所有助手。",
+    "zh-Hant": "已封鎖 %1$@ 存取你的所有助理。"
+  },
+  "blockContactSuccessToast": {
+    "en": "Blocked %1$@.",
+    "vi": "Đã chặn %1$@.",
+    "ja": "%1$@ をブロックしました。",
+    "zh": "已屏蔽 %1$@。",
+    "zh-Hant": "已封鎖 %1$@。"
+  },
+  "unblockConfirmTitle": {
+    "en": "Unblock %1$@?",
+    "vi": "Bỏ chặn %1$@?",
+    "ja": "%1$@ のブロックを解除しますか？",
+    "zh": "取消屏蔽 %1$@？",
+    "zh-Hant": "解除封鎖 %1$@？"
+  },
+  "unblockConfirmBody": {
+    "en": "%1$@ will no longer be blocked from reaching your assistant under your current access settings.",
+    "vi": "%1$@ sẽ không còn bị chặn tiếp cận trợ lý theo cài đặt quyền truy cập hiện tại của bạn.",
+    "ja": "%1$@ のブロックが解除され、現在のアクセス設定に応じてアシスタントへ連絡できるようになります。",
+    "zh": "将取消对 %1$@ 的屏蔽，对方可根据你当前的访问设置联系你的助手。",
+    "zh-Hant": "將解除對 %1$@ 的封鎖，對方可依據你目前的存取設定聯絡你的助理。"
+  },
+  "unblockContactConfirmBody": {
+    "en": "%1$@ will be able to message you again and reach your assistant if your access settings allow it.",
+    "vi": "%1$@ sẽ có thể nhắn tin lại cho bạn và tiếp cận trợ lý nếu cài đặt quyền truy cập của bạn cho phép.",
+    "ja": "%1$@ は再びあなたにメッセージを送れるようになり、アクセス設定に応じてアシスタントにも連絡できます。",
+    "zh": "%1$@ 将可以再次给你发消息，并在你的访问设置允许时联系你的助手。",
+    "zh-Hant": "%1$@ 將可以再次傳訊息給你，並在你的存取設定允許時聯絡你的助理。"
+  },
+  "unblockConfirmAction": {
+    "en": "Unblock",
+    "vi": "Bỏ chặn",
+    "ja": "ブロックを解除",
+    "zh": "取消屏蔽",
+    "zh-Hant": "解除封鎖"
+  },
+  "unblockSuccessToast": {
+    "en": "Unblocked %1$@.",
+    "vi": "Đã bỏ chặn %1$@.",
+    "ja": "%1$@ のブロックを解除しました。",
+    "zh": "已取消屏蔽 %1$@。",
+    "zh-Hant": "已解除封鎖 %1$@。"
+  },
+  "blockActionError": {
+    "en": "Couldn’t update block status right now. Try again.",
+    "vi": "Hiện chưa cập nhật được trạng thái chặn. Hãy thử lại.",
+    "ja": "現在ブロック状態を更新できませんでした。もう一度お試しください。",
+    "zh": "暂时无法更新屏蔽状态，请重试。",
+    "zh-Hant": "暫時無法更新封鎖狀態，請再試一次。"
+  },
+  "visitorMessageAssistantAction": {
+    "en": "Message their assistant",
+    "vi": "Nhắn tin cho trợ lý của họ",
+    "ja": "アシスタントにメッセージ",
+    "zh": "给对方的助手发消息",
+    "zh-Hant": "傳訊息給對方的助理"
+  },
+  "visitorStartingChat": {
+    "en": "Starting chat…",
+    "vi": "Đang bắt đầu trò chuyện…",
+    "ja": "チャットを開始しています…",
+    "zh": "正在开始对话…",
+    "zh-Hant": "正在開始對話…"
+  },
+  "visitorPreparingTitle": {
+    "en": "Getting the chat ready…",
+    "vi": "Đang chuẩn bị cuộc trò chuyện…",
+    "ja": "チャットを準備しています…",
+    "zh": "正在准备对话…",
+    "zh-Hant": "正在準備對話…"
+  },
+  "visitorPreparingBody": {
+    "en": "Setting up this assistant conversation. Your first message will go through shortly.",
+    "vi": "Đang thiết lập cuộc trò chuyện với trợ lý này. Tin nhắn đầu tiên của bạn sẽ được gửi ngay sau đây.",
+    "ja": "このアシスタントとの会話を準備しています。最初のメッセージはまもなく届きます。",
+    "zh": "正在准备与此助手的对话，你的第一条消息很快就会送达。",
+    "zh-Hant": "正在準備與此助理的對話，你的第一則訊息很快就會送達。"
+  },
+  "visitorRefusalUnavailable": {
+    "en": "This assistant isn’t accepting messages right now.",
+    "vi": "Trợ lý này hiện không nhận tin nhắn.",
+    "ja": "このアシスタントは現在メッセージを受け付けていません。",
+    "zh": "此助手目前不接受消息。",
+    "zh-Hant": "此助理目前不接受訊息。"
+  },
+  "visitorRefusalTryLater": {
+    "en": "This assistant can’t take new messages right now. Try again later.",
+    "vi": "Trợ lý này hiện chưa thể nhận tin nhắn mới. Hãy thử lại sau.",
+    "ja": "このアシスタントは現在新しいメッセージを受け取れません。しばらくしてからもう一度お試しください。",
+    "zh": "此助手目前无法接收新消息，请稍后再试。",
+    "zh-Hant": "此助理目前無法接收新訊息，請稍後再試。"
+  },
+  "visitorRateLimited": {
+    "en": "You’ve started several assistant chats recently. Wait a while and try again.",
+    "vi": "Bạn vừa bắt đầu nhiều cuộc trò chuyện với trợ lý gần đây. Hãy đợi một lúc rồi thử lại.",
+    "ja": "短時間に複数のアシスタントチャットを開始しました。しばらく待ってからもう一度お試しください。",
+    "zh": "你近期发起了较多助手对话，请稍后再试。",
+    "zh-Hant": "你近期發起了較多助理對話，請稍後再試。"
+  },
+  "policySectionTitle": {
+    "en": "Who can message this assistant",
+    "vi": "Ai có thể nhắn tin cho trợ lý này",
+    "ja": "このアシスタントにメッセージできる人",
+    "zh": "谁可以给此助手发消息",
+    "zh-Hant": "誰可以傳訊息給此助理"
+  },
+  "policySectionSubtitle": {
+    "en": "Choose who can start a chat with your assistant. You can change this anytime.",
+    "vi": "Chọn ai có thể bắt đầu trò chuyện với trợ lý của bạn. Bạn có thể thay đổi bất cứ lúc nào.",
+    "ja": "アシスタントとのチャットを開始できる相手を選びます。いつでも変更できます。",
+    "zh": "选择谁可以与你的助手发起对话。你随时可以更改。",
+    "zh-Hant": "選擇誰可以與你的助理發起對話。你隨時可以變更。"
+  },
+  "policyModeOnlyMeLabel": {
+    "en": "Only me",
+    "vi": "Chỉ mình tôi",
+    "ja": "自分のみ",
+    "zh": "仅限自己",
+    "zh-Hant": "僅限自己"
+  },
+  "policyModeOnlyMeHelp": {
+    "en": "Off — only you can message this assistant.",
+    "vi": "Đang tắt — chỉ mình bạn có thể nhắn tin cho trợ lý này.",
+    "ja": "オフ — あなただけがこのアシスタントにメッセージを送れます。",
+    "zh": "已关闭 — 只有你可以给此助手发消息。",
+    "zh-Hant": "已關閉 — 只有你可以傳訊息給此助理。"
+  },
+  "policyModeSavedContactsLabel": {
+    "en": "Saved contacts (Default)",
+    "vi": "Liên hệ đã lưu (Mặc định)",
+    "ja": "保存済みの連絡先（初期設定）",
+    "zh": "已保存的联系人（默认）",
+    "zh-Hant": "已儲存的聯絡人（預設）"
+  },
+  "policyModeSavedContactsHelp": {
+    "en": "Saved contacts and friends you’ve allowed can message this assistant within your monthly limits.",
+    "vi": "Liên hệ đã lưu và bạn bè bạn cho phép có thể nhắn tin cho trợ lý này trong hạn mức hằng tháng của bạn.",
+    "ja": "保存済みの連絡先と許可した友人が、月間上限の範囲内でこのアシスタントにメッセージを送れます。",
+    "zh": "已保存的联系人和你允许的朋友可以在你的月度上限内给此助手发消息。",
+    "zh-Hant": "已儲存的聯絡人和你允許的朋友可以在你的每月上限內傳訊息給此助理。"
+  },
+  "policyModeAnyoneRequestsLabel": {
+    "en": "People with a link (with my approval)",
+    "vi": "Người có liên kết (cần tôi duyệt)",
+    "ja": "リンクを知る人（要承認）",
+    "zh": "拥有链接的人（需我批准）",
+    "zh-Hant": "擁有連結的人（需我核准）"
+  },
+  "policyModeAnyoneRequestsHelp": {
+    "en": "Anyone with a link can request a chat. Your assistant replies only after you approve them, using your public bio.",
+    "vi": "Bất kỳ ai có liên kết đều có thể gửi yêu cầu trò chuyện. Trợ lý chỉ trả lời sau khi bạn duyệt, dựa trên phần giới thiệu công khai của bạn.",
+    "ja": "リンクを知る人なら誰でもチャットを申請できます。あなたが承認したあと、公開プロフィールのみを使って返信します。",
+    "zh": "拥有链接的人均可发起对话请求。经你批准后，助手才会仅依据你的公开简介进行回复。",
+    "zh-Hant": "擁有連結的人均可發起對話請求。經你核准後，助理才會僅依據你的公開簡介進行回覆。"
+  },
+  "policyModeAnyoneOpenLabel": {
+    "en": "Anyone with a link",
+    "vi": "Bất kỳ ai có liên kết",
+    "ja": "リンクを知るすべての人",
+    "zh": "拥有链接的任何人",
+    "zh-Hant": "擁有連結的任何人"
+  },
+  "policyModeAnyoneOpenHelp": {
+    "en": "Anyone with a link can message your assistant right away using your public bio, within your monthly limit.",
+    "vi": "Bất kỳ ai có liên kết đều có thể nhắn tin ngay cho trợ lý dựa trên phần giới thiệu công khai, trong hạn mức hằng tháng của bạn.",
+    "ja": "リンクを知る人は誰でも、月間上限の範囲内で公開プロフィールを使ってすぐにメッセージを送れます。",
+    "zh": "拥有链接的任何人都可以立即与助手对话，回复仅依据你的公开简介并受月度上限约束。",
+    "zh-Hant": "擁有連結的任何人都可以立即與助理對話，回覆僅依據你的公開簡介並受每月上限約束。"
+  },
+  "policyAnyoneDisclosure": {
+    "en": "Outside visitors see only your public bio. Replies are paid from your prepaid Protons within your monthly visitor limit.",
+    "vi": "Khách bên ngoài chỉ thấy phần giới thiệu công khai của bạn. Câu trả lời trừ từ Proton trả trước trong hạn mức khách hằng tháng của bạn.",
+    "ja": "外部の訪問者には公開プロフィールのみが使われます。返信は月間訪問者上限の範囲内でプリペイドの Proton から支払われます。",
+    "zh": "外部访客只能看到基于你公开简介的回复，费用在月度访客上限内从你的预付 Proton 扣除。",
+    "zh-Hant": "外部訪客只能看到基於你公開簡介的回覆，費用在每月訪客上限內從你的預付 Proton 扣除。"
+  },
+  "policyDiscoverableToggleLabel": {
+    "en": "Show in Atum directory",
+    "vi": "Hiển thị trong danh mục Atum",
+    "ja": "Atum ディレクトリに表示",
+    "zh": "在 Atum 目录中显示",
+    "zh-Hant": "在 Atum 目錄中顯示"
+  },
+  "policyDiscoverableToggleHelp": {
+    "en": "Let people find this assistant when searching Atum.",
+    "vi": "Cho phép mọi người tìm thấy trợ lý này khi tìm kiếm trên Atum.",
+    "ja": "Atum での検索結果にこのアシスタントを表示します。",
+    "zh": "允许他人在搜索 Atum 时找到此助手。",
+    "zh-Hant": "允許他人在搜尋 Atum 時找到此助理。"
+  },
+  "policyDiscoverableUnavailableNote": {
+    "en": "Directory listing isn’t available right now.",
+    "vi": "Hiện chưa thể hiển thị trong danh mục Atum.",
+    "ja": "ディレクトリへの掲載は現在利用できません。",
+    "zh": "目录展示功能目前不可用。",
+    "zh-Hant": "目錄顯示功能目前無法使用。"
+  },
+  "policyStrangerPoolCapLabel": {
+    "en": "Monthly limit for outside visitors",
+    "vi": "Hạn mức hằng tháng cho khách bên ngoài",
+    "ja": "外部訪問者の月間上限",
+    "zh": "外部访客月度上限",
+    "zh-Hant": "外部訪客每月上限"
+  },
+  "policyStrangerPoolCapHelp": {
+    "en": "Covers all replies to visitors outside your contacts each month, from your prepaid Protons.",
+    "vi": "Chi trả cho mọi câu trả lời tới khách ngoài danh bạ mỗi tháng, từ Proton trả trước của bạn.",
+    "ja": "連絡先以外の訪問者への月間返信すべてをプリペイドの Proton で上限管理します。",
+    "zh": "涵盖每月向非联系人访客发送的所有回复，从你的预付 Proton 中支付。",
+    "zh-Hant": "涵蓋每月向非聯絡人訪客傳送的所有回覆，從你的預付 Proton 中支付。"
+  },
+  "policyStrangerMaxVisitorsLabel": {
+    "en": "Maximum new visitors per month",
+    "vi": "Số khách mới tối đa mỗi tháng",
+    "ja": "1か月の新規訪問者上限",
+    "zh": "每月最多新访客数",
+    "zh-Hant": "每月最多新訪客數"
+  },
+  "policySaveAction": {
+    "en": "Save access settings",
+    "vi": "Lưu cài đặt quyền truy cập",
+    "ja": "アクセス設定を保存",
+    "zh": "保存访问设置",
+    "zh-Hant": "儲存存取設定"
+  },
+  "policySavedToast": {
+    "en": "Assistant access settings updated.",
+    "vi": "Đã cập nhật cài đặt quyền truy cập trợ lý.",
+    "ja": "アシスタントのアクセス設定を更新しました。",
+    "zh": "助手访问设置已更新。",
+    "zh-Hant": "助理存取設定已更新。"
+  },
+  "policySaveError": {
+    "en": "Couldn’t update access settings right now. Try again.",
+    "vi": "Hiện chưa cập nhật được cài đặt quyền truy cập. Hãy thử lại.",
+    "ja": "現在アクセス設定を更新できませんでした。もう一度お試しください。",
+    "zh": "暂时无法更新访问设置，请重试。",
+    "zh-Hant": "暫時無法更新存取設定，請再試一次。"
+  },
+  "strangersSectionTitle": {
+    "en": "Outside visitors",
+    "vi": "Khách bên ngoài",
+    "ja": "外部の訪問者",
+    "zh": "外部访客",
+    "zh-Hant": "外部訪客"
+  },
+  "strangersPendingHeading": {
+    "en": "Waiting for approval",
+    "vi": "Đang chờ duyệt",
+    "ja": "承認待ち",
+    "zh": "等待批准",
+    "zh-Hant": "等待核准"
+  },
+  "strangersActiveHeading": {
+    "en": "Active visitors",
+    "vi": "Khách đang trò chuyện",
+    "ja": "アクティブな訪問者",
+    "zh": "活跃访客",
+    "zh-Hant": "活躍訪客"
+  },
+  "strangersBlockedHeading": {
+    "en": "Blocked visitors",
+    "vi": "Khách đã chặn",
+    "ja": "ブロック済みの訪問者",
+    "zh": "已屏蔽的访客",
+    "zh-Hant": "已封鎖的訪客"
+  },
+  "strangersEmptyTitle": {
+    "en": "No outside visitors yet",
+    "vi": "Chưa có khách bên ngoài nào",
+    "ja": "外部の訪問者はまだいません",
+    "zh": "暂无外部访客",
+    "zh-Hant": "目前沒有外部訪客"
+  },
+  "strangersEmptyBody": {
+    "en": "People outside your contacts who message your assistant will appear here.",
+    "vi": "Những người ngoài danh bạ nhắn tin cho trợ lý của bạn sẽ xuất hiện ở đây.",
+    "ja": "連絡先以外からアシスタントにメッセージを送った相手がここに表示されます。",
+    "zh": "非联系人中给你的助手发消息的人会显示在这里。",
+    "zh-Hant": "非聯絡人中傳訊息給你的助理的人會顯示在這裡。"
+  },
+  "strangersApproveAction": {
+    "en": "Approve",
+    "vi": "Duyệt",
+    "ja": "承認",
+    "zh": "批准",
+    "zh-Hant": "核准"
+  },
+  "strangersApproveHint": {
+    "en": "Lets them chat with your assistant using only your public bio.",
+    "vi": "Cho phép họ trò chuyện với trợ lý chỉ bằng phần giới thiệu công khai của bạn.",
+    "ja": "公開プロフィールのみを使ってアシスタントとチャットできるようにします。",
+    "zh": "允许对方仅基于你的公开简介与助手对话。",
+    "zh-Hant": "允許對方僅基於你的公開簡介與助理對話。"
+  },
+  "strangersPromoteAction": {
+    "en": "Add as friend",
+    "vi": "Thêm làm bạn bè",
+    "ja": "友人として追加",
+    "zh": "转为朋友",
+    "zh-Hant": "轉為朋友"
+  },
+  "strangersPromoteConfirmTitle": {
+    "en": "Add %1$@ as a friend?",
+    "vi": "Thêm %1$@ làm bạn bè?",
+    "ja": "%1$@ を友人として追加しますか？",
+    "zh": "将 %1$@ 转为朋友？",
+    "zh-Hant": "將 %1$@ 轉為朋友？"
+  },
+  "strangersPromoteConfirmBody": {
+    "en": "%1$@ will move from public-bio visitor access to your friends access with their own monthly limit.",
+    "vi": "%1$@ sẽ chuyển từ quyền khách giới thiệu công khai sang quyền bạn bè với hạn mức hằng tháng riêng.",
+    "ja": "%1$@ は公開プロフィール限定の訪問者から、個別の月間上限を持つ友人アクセスへ切り替わります。",
+    "zh": "%1$@ 将从公开简介访客切换为朋友权限，并拥有独立的月度上限。",
+    "zh-Hant": "%1$@ 將從公開簡介訪客切換為朋友權限，並擁有獨立的每月上限。"
+  },
+  "strangersPromoteConfirmAction": {
+    "en": "Add as friend",
+    "vi": "Thêm làm bạn bè",
+    "ja": "友人として追加",
+    "zh": "转为朋友",
+    "zh-Hant": "轉為朋友"
+  },
+  "strangersDeclineAction": {
+    "en": "Decline",
+    "vi": "Từ chối",
+    "ja": "辞退",
+    "zh": "拒绝",
+    "zh-Hant": "拒絕"
+  },
+  "strangersPauseAction": {
+    "en": "Pause",
+    "vi": "Tạm dừng",
+    "ja": "一時停止",
+    "zh": "暂停",
+    "zh-Hant": "暫停"
+  },
+  "strangersResumeAction": {
+    "en": "Resume",
+    "vi": "Tiếp tục",
+    "ja": "再開",
+    "zh": "恢复",
+    "zh-Hant": "恢復"
+  },
+  "strangersApprovedToast": {
+    "en": "Approved %1$@ to chat with your assistant.",
+    "vi": "Đã duyệt %1$@ trò chuyện với trợ lý của bạn.",
+    "ja": "%1$@ のアシスタントとのチャットを承認しました。",
+    "zh": "已批准 %1$@ 与你的助手对话。",
+    "zh-Hant": "已核准 %1$@ 與你的助理對話。"
+  },
+  "strangersPromotedToast": {
+    "en": "Added %1$@ as a friend.",
+    "vi": "Đã thêm %1$@ làm bạn bè.",
+    "ja": "%1$@ を友人として追加しました。",
+    "zh": "已将 %1$@ 转为朋友。",
+    "zh-Hant": "已將 %1$@ 轉為朋友。"
+  },
+  "strangersActionError": {
+    "en": "Couldn’t update this visitor right now. Try again.",
+    "vi": "Hiện chưa cập nhật được khách này. Hãy thử lại.",
+    "ja": "現在この訪問者を更新できませんでした。もう一度お試しください。",
+    "zh": "暂时无法更新此访客状态，请重试。",
+    "zh-Hant": "暫時無法更新此訪客狀態，請再試一次。"
+  },
+  "strangerChatBanner": {
+    "en": "You’re chatting with %1$@’s assistant. Replies use only their public bio.",
+    "vi": "Bạn đang trò chuyện với trợ lý của %1$@. Câu trả lời chỉ dựa trên phần giới thiệu công khai của họ.",
+    "ja": "%1$@ のアシスタントとチャットしています。返信は公開プロフィールのみに基づきます。",
+    "zh": "你正在与 %1$@ 的助手对话。回复仅基于对方的公开简介。",
+    "zh-Hant": "你正在與 %1$@ 的助理對話。回覆僅基於對方的公開簡介。"
+  },
+  "strangerPendingBanner": {
+    "en": "Waiting for the owner to approve your chat request. Replies will appear once approved.",
+    "vi": "Đang chờ chủ sở hữu duyệt yêu cầu trò chuyện của bạn. Câu trả lời sẽ xuất hiện sau khi được duyệt.",
+    "ja": "所有者がチャット申請を承認するのを待っています。承認されると返信が表示されます。",
+    "zh": "正在等待所有者批准你的对话请求。批准后即可收到回复。",
+    "zh-Hant": "正在等待擁有者核准你的對話請求。核准後即可收到回覆。"
+  },
+  "strangerSafetyMenuAction": {
+    "en": "Report or block",
+    "vi": "Báo cáo hoặc chặn",
+    "ja": "報告またはブロック",
+    "zh": "举报或屏蔽",
+    "zh-Hant": "檢舉或封鎖"
+  },
+  "strangerReportSheetTitle": {
+    "en": "Report, block, or leave",
+    "vi": "Báo cáo, chặn hoặc rời khỏi",
+    "ja": "報告・ブロック・退出",
+    "zh": "举报、屏蔽或退出",
+    "zh-Hant": "檢舉、封鎖或離開"
+  },
+  "strangerReportSheetSubtitle": {
+    "en": "Tell us if this chat feels abusive, spammy, or unsafe. You can also block or leave anytime.",
+    "vi": "Cho chúng tôi biết nếu cuộc trò chuyện này có dấu hiệu lạm dụng, rác hoặc không an toàn. Bạn cũng có thể chặn hoặc rời đi bất cứ lúc nào.",
+    "ja": "不正行為、スパム、または不安全な内容があればお知らせください。ブロックや退出もいつでも行えます。",
+    "zh": "如果此对话涉及滥用、垃圾信息或不安全内容，请告诉我们。你也可以随时屏蔽或退出。",
+    "zh-Hant": "如果此對話涉及濫用、垃圾訊息或不安全內容，請告訴我們。你也可以隨時封鎖或離開。"
+  },
+  "strangerReportReasonSpam": {
+    "en": "Spam or unwanted messages",
+    "vi": "Tin nhắn rác hoặc không mong muốn",
+    "ja": "スパムまたは不要なメッセージ",
+    "zh": "垃圾信息或骚扰消息",
+    "zh-Hant": "垃圾訊息或騷擾訊息"
+  },
+  "strangerReportReasonHarassment": {
+    "en": "Harassment or abuse",
+    "vi": "Quấy rối hoặc lạm dụng",
+    "ja": "ハラスメントまたは不正行為",
+    "zh": "骚扰或辱骂",
+    "zh-Hant": "騷擾或濫用"
+  },
+  "strangerReportReasonImpersonation": {
+    "en": "Impersonation or misleading identity",
+    "vi": "Mạo danh hoặc thông tin gây hiểu nhầm",
+    "ja": "なりすましまたは誤認を招く表現",
+    "zh": "冒充他人或误导身份",
+    "zh-Hant": "冒充他人或誤導身分"
+  },
+  "strangerReportReasonOther": {
+    "en": "Something else",
+    "vi": "Lý do khác",
+    "ja": "その他",
+    "zh": "其他原因",
+    "zh-Hant": "其他原因"
+  },
+  "strangerReportPrivacyNote": {
+    "en": "Atum doesn’t tell the other person when you report or block them.",
+    "vi": "Atum không thông báo cho người kia khi bạn báo cáo hoặc chặn họ.",
+    "ja": "報告やブロックを行っても、相手には通知されません。",
+    "zh": "当你举报或屏蔽对方时，Atum 不会通知对方。",
+    "zh-Hant": "當你檢舉或封鎖對方時，Atum 不會通知對方。"
+  },
+  "strangerReportSubmitAction": {
+    "en": "Send report",
+    "vi": "Gửi báo cáo",
+    "ja": "報告を送信",
+    "zh": "提交举报",
+    "zh-Hant": "送出檢舉"
+  },
+  "strangerReportAndLeaveAction": {
+    "en": "Report and leave chat",
+    "vi": "Báo cáo và rời cuộc trò chuyện",
+    "ja": "報告してチャットを退出",
+    "zh": "举报并退出对话",
+    "zh-Hant": "檢舉並離開對話"
+  },
+  "strangerReportAndBlockAction": {
+    "en": "Report, block, and leave",
+    "vi": "Báo cáo, chặn và rời đi",
+    "ja": "報告してブロック・退出",
+    "zh": "举报、屏蔽并退出",
+    "zh-Hant": "檢舉、封鎖並離開"
+  },
+  "strangerLeaveAction": {
+    "en": "Leave chat",
+    "vi": "Rời cuộc trò chuyện",
+    "ja": "チャットを退出",
+    "zh": "退出对话",
+    "zh-Hant": "離開對話"
+  },
+  "strangerReportSuccessToast": {
+    "en": "Report sent. Thank you for helping keep Atum safe.",
+    "vi": "Đã gửi báo cáo. Cảm ơn bạn đã góp phần giữ Atum an toàn.",
+    "ja": "報告を送信しました。Atum の安全維持へのご協力に感謝します。",
+    "zh": "举报已提交。感谢你帮助维护 Atum 的安全。",
+    "zh-Hant": "檢舉已送出。感謝你協助維護 Atum 的安全。"
+  },
+  "strangerReportError": {
+    "en": "Couldn’t send your report right now. Try again.",
+    "vi": "Hiện chưa gửi được báo cáo. Hãy thử lại.",
+    "ja": "現在報告を送信できませんでした。もう一度お試しください。",
+    "zh": "暂时无法提交举报，请重试。",
+    "zh-Hant": "暫時無法送出檢舉，請再試一次。"
+  },
+  "ownerEmergencyStopBannerTitle": {
+    "en": "Assistant messaging temporarily paused",
+    "vi": "Tạm dừng tin nhắn tới trợ lý",
+    "ja": "アシスタントへのメッセージを一時停止中",
+    "zh": "助手消息接收已暂时暂停",
+    "zh-Hant": "助理訊息接收已暫時暫停"
+  },
+  "ownerEmergencyStopBannerBody": {
+    "en": "New replies to contacts or outside visitors are paused right now for account or service protection. Your settings are saved, and you can still manage or block people anytime.",
+    "vi": "Câu trả lời mới cho liên hệ hoặc khách bên ngoài hiện đang tạm dừng để bảo vệ tài khoản hoặc dịch vụ. Cài đặt của bạn vẫn được lưu và bạn vẫn có thể quản lý hoặc chặn người khác bất cứ lúc nào.",
+    "ja": "アカウントまたはサービス保護のため、連絡先や外部訪問者への新規返信を一時停止しています。設定は保持されており、管理やブロックはいつでも行えます。",
+    "zh": "为保护账号或服务安全，目前已暂停向联系人或外部访客发送新回复。你的设置已保留，仍可随时管理或屏蔽他人。",
+    "zh-Hant": "為保護帳號或服務安全，目前已暫停向聯絡人或外部訪客傳送新回覆。你的設定已保留，仍可隨時管理或封鎖他人。"
+  },
+  "ownerPausedNoticeTitle": {
+    "en": "Assistant access is paused",
+    "vi": "Đang tạm dừng quyền truy cập trợ lý",
+    "ja": "アシスタントへのアクセスは一時停止中",
+    "zh": "助手访问已暂停",
+    "zh-Hant": "助理存取已暫停"
+  },
+  "ownerPausedNoticeBody": {
+    "en": "Your assistant isn’t accepting new messages from contacts or outside visitors right now. Turn access back on whenever you’re ready.",
+    "vi": "Trợ lý của bạn hiện không nhận tin nhắn mới từ liên hệ hoặc khách bên ngoài. Bạn có thể bật lại bất cứ khi nào sẵn sàng.",
+    "ja": "現在、連絡先や外部訪問者からの新しいメッセージは受け付けていません。準備ができたらアクセスを再びオンにしてください。",
+    "zh": "你的助手目前不接受来自联系人或外部访客的新消息。准备好后随时可以重新开启访问。",
+    "zh-Hant": "你的助理目前不接受來自聯絡人或外部訪客的新訊息。準備好後隨時可以重新開啟存取。"
+  },
+  "visitorPausedNotice": {
+    "en": "This conversation is paused and isn’t accepting new messages right now.",
+    "vi": "Cuộc trò chuyện này đang tạm dừng và hiện chưa nhận tin nhắn mới.",
+    "ja": "この会話は一時停止中のため、現在新しいメッセージを受け付けていません。",
+    "zh": "此对话已暂停，目前不接受新消息。",
+    "zh-Hant": "此對話已暫停，目前不接受新訊息。"
+  },
+  "visitorTemporarilyUnavailableNotice": {
+    "en": "This assistant is temporarily unable to reply. Try again later.",
+    "vi": "Trợ lý này tạm thời chưa thể trả lời. Hãy thử lại sau.",
+    "ja": "このアシスタントは一時的に返信できません。しばらくしてからもう一度お試しください。",
+    "zh": "此助手暂时无法回复，请稍后再试。",
+    "zh-Hant": "此助理暫時無法回覆，請稍後再試。"
+  }
+}
