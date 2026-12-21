@@ -138,10 +138,10 @@ final class CaptureIntakeClient {
 
     init(isCurrent: @escaping NativeDispatchGate,
          binding: @escaping @MainActor () async throws -> Binding,
-         transport: @escaping @MainActor (URLRequest) async throws -> (Data, Int) = { try await CaptureIntakeClient.perform($0) }) {
+         transport: (@MainActor (URLRequest) async throws -> (Data, Int))? = nil) {
         self.isCurrent = isCurrent
         self.binding = binding
-        self.transport = transport
+        self.transport = transport ?? { try await CaptureIntakeClient.perform($0, dispatchGate: isCurrent) }
     }
 
     convenience init(matrix: LiveMatrixSession, isCurrent: @escaping NativeDispatchGate,
@@ -252,6 +252,7 @@ final class CaptureIntakeClient {
     }
 
     static func perform(_ request: URLRequest,
+                        dispatchGate: NativeDispatchGate = { true },
                         resourceTimeout: TimeInterval = 15,
                         onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> (Data, Int) {
         let requestTimeout = request.timeoutInterval > 0 ? request.timeoutInterval : 15
@@ -262,7 +263,7 @@ final class CaptureIntakeClient {
             onSendProgress: onProgress
         )
         do {
-            let response = try await AtumHTTPTransport.send(request, policy: policy)
+            let response = try await AtumHTTPTransport.send(request, policy: policy, dispatchGate: dispatchGate)
             return (response.body, response.status)
         } catch let error as AtumHTTPTransportError {
             switch error {
@@ -271,6 +272,7 @@ final class CaptureIntakeClient {
             case .invalidResponse: throw NativeDomainClientFailure.invalidResponse
             case .invalidRequest: throw NativeDomainClientFailure.invalidRequest
             case .authenticationRefused: throw NativeDomainClientFailure.authenticationRefused
+            case .dispatchBlocked where !Task.isCancelled: throw NativeDispatchBlocked()
             case .cancelled, .dispatchBlocked: throw CancellationError()
             case .offline, .timedOut, .secureConnectionFailed, .transportUnavailable:
                 throw NativeDomainClientFailure.transportUnavailable

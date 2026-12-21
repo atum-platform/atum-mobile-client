@@ -41,9 +41,22 @@ public final class URLSessionCompanyWorkHTTPTransport: CompanyWorkHTTPTransport,
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request, delegate: AtumNoRedirectDelegate.shared)
+        let (bytes, response) = try await session.bytes(for: request, delegate: AtumNoRedirectDelegate.shared)
         guard let http = response as? HTTPURLResponse else {
             throw CompanyWorkClientError.unavailable
+        }
+        let limit = CompanyWorkContract.maximumResponseBytes
+        guard http.expectedContentLength <= limit else {
+            bytes.task.cancel()
+            throw CompanyWorkClientError.invalidContractResponse(.invalidValue)
+        }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else {
+                bytes.task.cancel()
+                throw CompanyWorkClientError.invalidContractResponse(.invalidValue)
+            }
+            data.append(byte)
         }
         return (data, http)
     }

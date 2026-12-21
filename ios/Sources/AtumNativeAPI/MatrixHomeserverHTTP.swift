@@ -39,17 +39,7 @@ public enum MatrixHomeserverHTTP {
         public var debugDescription: String { description }
     }
 
-    public struct Response: Sendable {
-        public let status: Int
-        public let headers: [String: String]
-        public let body: Data
-
-        public init(status: Int, headers: [String: String], body: Data) {
-            self.status = status
-            self.headers = headers
-            self.body = body
-        }
-    }
+    public typealias Response = AtumHTTPResponse
 
     /// Percent-encodes a single Matrix path segment (room IDs, user IDs, event types).
     public static func encodePathSegment(_ value: String) -> String? {
@@ -69,6 +59,7 @@ public enum MatrixHomeserverHTTP {
         }
         guard isAllowedMatrixPath(percentEncodedPath) else { throw Error.invalidPath }
         let base = components.percentEncodedPath
+        guard isSafePath(base) else { throw Error.invalidEndpoint }
         components.percentEncodedPath = (base.hasSuffix("/") ? String(base.dropLast()) : base) + percentEncodedPath
         if !queryItems.isEmpty {
             components.queryItems = queryItems
@@ -169,15 +160,14 @@ public enum MatrixHomeserverHTTP {
         if let acceptedStatuses, !acceptedStatuses.contains(response.status) {
             throw Error.unexpectedStatus(response.status)
         }
-        return Response(status: response.status, headers: response.headers, body: response.body)
+        return response
     }
 
     private static func validatedMatrixComponents(for url: URL) -> URLComponents? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme == "https", components.host?.isEmpty == false,
               components.user == nil, components.password == nil, components.fragment == nil,
-              !components.percentEncodedPath.contains("?"), !components.percentEncodedPath.contains("#"),
-              !hasDotSegment(components.percentEncodedPath),
+              isSafePath(components.percentEncodedPath),
               allowedPrefixes.contains(where: { components.percentEncodedPath.contains($0) }) else {
             return nil
         }
@@ -185,19 +175,17 @@ public enum MatrixHomeserverHTTP {
     }
 
     private static func isAllowedMatrixPath(_ path: String) -> Bool {
-        guard allowedPrefixes.contains(where: path.hasPrefix), !path.contains("?"), !path.contains("#"),
-              !path.unicodeScalars.contains(where: {
-                  CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
-              }) else {
-            return false
-        }
-        return !hasDotSegment(path)
+        // The percentEncodedPath setter traps on invalid escapes or path characters.
+        allowedPrefixes.contains(where: path.hasPrefix)
+            && URLComponents(string: path)?.percentEncodedPath == path
+            && isSafePath(path)
     }
 
-    private static func hasDotSegment(_ path: String) -> Bool {
-        path.split(separator: "/", omittingEmptySubsequences: false).contains { raw in
-            let decoded = String(raw).removingPercentEncoding ?? String(raw)
-            return decoded == "." || decoded == ".."
+    private static func isSafePath(_ path: String) -> Bool {
+        guard let decoded = path.removingPercentEncoding else { return false }
+        // A proxy may decode separators before normalizing the request path.
+        return !decoded.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains {
+            $0 == "." || $0 == ".."
         }
     }
 

@@ -16,6 +16,8 @@ final class AtumHTTPTransportTests: XCTestCase {
         let second = AtumHTTPTransport.sharedSession(requestTimeout: 30, resourceTimeout: 60)
         XCTAssertTrue(first === second, "Same timeout policy must reuse one pooled URLSession")
 
+        XCTAssertFalse(first === AtumHTTPTransport.sharedSession(refuseNonServerTrustChallenge: true))
+
         let config = AtumHTTPTransport.ephemeralConfiguration(requestTimeout: 15, resourceTimeout: 25)
         XCTAssertNil(config.httpCookieStorage)
         XCTAssertFalse(config.httpShouldSetCookies)
@@ -94,6 +96,55 @@ final class AtumHTTPTransportTests: XCTestCase {
         XCTAssertEqual(ok.body.count, 16)
     }
 
+    func testStreamEnforcesDeclaredAndActualLimits() async throws {
+        let request = URLRequest(url: URL(string: "https://api.atum.test/stream")!)
+        let policy = AtumHTTPRequestPolicy(maximumBodyBytes: 4, protocolClasses: [TransportTestProtocol.self])
+        for headers in [["Content-Length": "5"], [:]] {
+            TransportTestProtocol.state.handler = { _ in
+                .init(headers: headers, chunks: [Data(count: 3), Data(count: 2)])
+            }
+            do {
+                _ = try await AtumHTTPTransport.stream(request, policy: policy, onResponse: { _, _ in },
+                    onChunk: { _ in }, onComplete: { XCTFail("Oversized stream completed") })
+                XCTFail("Oversized stream accepted")
+            } catch let error as AtumHTTPTransportError {
+                XCTAssertEqual(error, .responseTooLarge)
+            }
+        }
+    }
+
+    func testCancellationDuringStreamSetupCleansUpAfterCallback() async throws {
+        let request = URLRequest(url: URL(string: "https://api.atum.test/stage")!)
+        let policy = AtumHTTPRequestPolicy(protocolClasses: [TransportTestProtocol.self])
+        let (events, signal) = AsyncStream<String>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        TransportTestProtocol.state.handler = { _ in .init(chunks: [Data(count: 1)]) }
+        let task = Task {
+            try await AtumHTTPTransport.stream(request, policy: policy, onResponse: { _, _ in
+                signal.yield("opening")
+                XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+                signal.yield("opened")
+            }, onChunk: { _ in XCTFail("Received data after cancellation") },
+            onComplete: { XCTFail("Cancelled stream completed") },
+            onFailure: { signal.yield("cleanup") })
+        }
+        var iterator = events.makeAsyncIterator()
+        let first = await iterator.next()
+        XCTAssertEqual(first, "opening")
+        task.cancel()
+        release.signal()
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled stream succeeded")
+        } catch let error as AtumHTTPTransportError {
+            XCTAssertEqual(error, .cancelled)
+        }
+        signal.finish()
+        var remaining: [String] = []
+        while let event = await iterator.next() { remaining.append(event) }
+        XCTAssertEqual(remaining, ["opened", "cleanup"])
+    }
+
     func testExpectedMediaTypeRejectsNonJSONAndAcceptsCharsetParameter() async throws {
         let policy = AtumHTTPRequestPolicy(
             expectedMediaType: "application/json",
@@ -165,6 +216,27 @@ final class AtumHTTPTransportTests: XCTestCase {
         XCTAssertEqual(TransportTestProtocol.state.requests.count, 1)
     }
 
+    func testOverlappingRejectedTokensKeepIndependentFlights() async throws {
+        let coordinator = AtumSingleFlightBearerRefresh()
+        var pending: CheckedContinuation<String, Never>?
+        let first = Task {
+            try await coordinator.refresh(rejecting: "a") { _ in
+                await withCheckedContinuation { pending = $0 }
+            }
+        }
+        while pending == nil { await Task.yield() }
+        let other = try await coordinator.refresh(rejecting: "b") { _ in "successor-b" }
+        XCTAssertEqual(other, "successor-b")
+        first.cancel()
+        Task { @MainActor in pending?.resume(returning: "successor-a") }
+        let successor = try await coordinator.refresh(rejecting: "a") { _ in
+            XCTFail("Another rejected token displaced the first flight")
+            return "wrong"
+        }
+        XCTAssertEqual(successor, "successor-a")
+        _ = await first.result
+    }
+
     func testSingleFlight401RefreshCoalescesConcurrentRequestsAndReportsRepeated401() async throws {
         let singleFlight = AtumSingleFlightBearerRefresh()
         let policy = AtumHTTPRequestPolicy(protocolClasses: [TransportTestProtocol.self])
@@ -182,6 +254,7 @@ final class AtumHTTPTransportTests: XCTestCase {
         let authorize: @MainActor @Sendable (MatrixBearerRejection?) async throws -> String = { rejected in
             guard rejected != nil else { return "stale-token" }
             refreshCount += 1
+            guard refreshCount == 1 else { return "fresh-token" }
             return try await withCheckedThrowingContinuation { continuation in
                 resumeRefresh = continuation
             }
@@ -288,7 +361,9 @@ final class AtumHTTPTransportTests: XCTestCase {
         }
 
         // Non-Matrix path & dot-segment traversal
-        for badPath in ["/api/v1/other", "/_matrix/client/v3/../../secret", "/_matrix/client/v3/%2e%2e/secret"] {
+        for badPath in ["/api/v1/other", "/_matrix/client/v3/../../secret", "/_matrix/client/v3/%2e%2e/secret",
+                        "/_matrix/client/v3/id%2F..%2Fsecret", "/_matrix/client/v3/%2E.%5csecret",
+                        "/_matrix/client/v3/%xx", "/_matrix/client/v3/["] {
             XCTAssertThrowsError(try MatrixHomeserverHTTP.makeRequest(
                 homeserver: "https://matrix.atum.test",
                 percentEncodedPath: badPath,

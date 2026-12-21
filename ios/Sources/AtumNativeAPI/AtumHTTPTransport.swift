@@ -73,12 +73,8 @@ public struct AtumHTTPRequestPolicy: Sendable {
 public final class AtumNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     public static let shared = AtumNoRedirectDelegate()
     private let refuseNonServerTrustChallenge: Bool
-    private let onSendProgress: (@Sendable (Int64, Int64) -> Void)?
-
-    public init(refuseNonServerTrustChallenge: Bool = false,
-                onSendProgress: (@Sendable (Int64, Int64) -> Void)? = nil) {
+    init(refuseNonServerTrustChallenge: Bool = false) {
         self.refuseNonServerTrustChallenge = refuseNonServerTrustChallenge
-        self.onSendProgress = onSendProgress
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -89,21 +85,6 @@ public final class AtumNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @un
 
     public func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                            completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        handleChallenge(challenge, completionHandler)
-    }
-
-    public func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-                           completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        handleChallenge(challenge, completionHandler)
-    }
-
-    public func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
-                           totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        onSendProgress?(totalBytesSent, totalBytesExpectedToSend)
-    }
-
-    private func handleChallenge(_ challenge: URLAuthenticationChallenge,
-                                 _ completionHandler: @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         if refuseNonServerTrustChallenge,
            challenge.protectionSpace.authenticationMethod != NSURLAuthenticationMethodServerTrust {
             completionHandler(.cancelAuthenticationChallenge, nil)
@@ -117,8 +98,7 @@ public final class AtumNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @un
 /// into a single flight so parallel callers never trigger redundant rotations.
 @MainActor
 public final class AtumSingleFlightBearerRefresh {
-    private var inFlight: (id: UInt64, rejectedToken: String, task: Task<String, any Error>)?
-    private var nextID: UInt64 = 0
+    private var flights: [(rejection: MatrixBearerRejection, flight: MobileSharedFlight<String>)] = []
 
     public init() {}
 
@@ -126,18 +106,18 @@ public final class AtumSingleFlightBearerRefresh {
         rejecting rejectedToken: String,
         perform: @escaping @MainActor @Sendable (MatrixBearerRejection) async throws -> String
     ) async throws -> String {
-        if let active = inFlight, active.rejectedToken == rejectedToken {
-            return try await active.task.value
+        try Task.checkCancellation()
+        if let active = flights.first(where: { $0.rejection.matches(rejectedToken) }),
+           let token = try await active.flight.joinIfRunning() {
+            return token
         }
-        nextID &+= 1
-        let id = nextID
         let rejection = MatrixBearerRejection(accessToken: rejectedToken)
-        let task = Task { @MainActor [weak self] () async throws -> String in
-            defer { if let self, self.inFlight?.id == id { self.inFlight = nil } }
+        let flight = MobileSharedFlight<String>()
+        flights.append((rejection, flight))
+        return try await flight.run {
+            defer { self.flights.removeAll { $0.flight === flight } }
             return try await perform(rejection)
         }
-        inFlight = (id, rejectedToken, task)
-        return try await task.value
     }
 }
 
@@ -145,9 +125,10 @@ public final class AtumSingleFlightBearerRefresh {
 /// refusal, bounded body reads, dispatch-gate checks, and 401 refresh retries.
 public enum AtumHTTPTransport {
     private struct PoolKey: Hashable {
-        let requestTimeoutMillis: Int
-        let resourceTimeoutMillis: Int
+        let requestTimeout: TimeInterval
+        let resourceTimeout: TimeInterval
         let waitsForConnectivity: Bool
+        let refuseNonServerTrustChallenge: Bool
     }
 
     private final class SessionPool: @unchecked Sendable {
@@ -155,22 +136,18 @@ public enum AtumHTTPTransport {
         private var sessions: [PoolKey: URLSession] = [:]
 
         func session(requestTimeout: TimeInterval, resourceTimeout: TimeInterval,
-                     waitsForConnectivity: Bool) -> URLSession {
-            let key = PoolKey(
-                requestTimeoutMillis: max(1, Int((requestTimeout * 1_000).rounded())),
-                resourceTimeoutMillis: max(1, Int((resourceTimeout * 1_000).rounded())),
-                waitsForConnectivity: waitsForConnectivity
-            )
+                     waitsForConnectivity: Bool, refuseNonServerTrustChallenge: Bool) -> URLSession {
+            let key = PoolKey(requestTimeout: requestTimeout, resourceTimeout: resourceTimeout,
+                              waitsForConnectivity: waitsForConnectivity,
+                              refuseNonServerTrustChallenge: refuseNonServerTrustChallenge)
             return lock.withLock {
                 if let existing = sessions[key] { return existing }
                 let config = AtumHTTPTransport.ephemeralConfiguration(
                     requestTimeout: requestTimeout, resourceTimeout: resourceTimeout,
                     waitsForConnectivity: waitsForConnectivity
                 )
-                let queue = OperationQueue()
-                queue.name = "com.atum.http.transport.pool"
-                queue.maxConcurrentOperationCount = 1
-                let created = URLSession(configuration: config, delegate: AtumNoRedirectDelegate.shared, delegateQueue: queue)
+                let delegate = AtumNoRedirectDelegate(refuseNonServerTrustChallenge: refuseNonServerTrustChallenge)
+                let created = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
                 sessions[key] = created
                 return created
             }
@@ -197,14 +174,14 @@ public enum AtumHTTPTransport {
         return config
     }
 
-    /// Returns a shared pooled ephemeral `URLSession` with `AtumNoRedirectDelegate.shared`
+    /// Returns a shared pooled ephemeral `URLSession` with redirect refusal
     /// so callers reuse HTTP/2 connections instead of opening per-client pools.
     public static func sharedSession(
         requestTimeout: TimeInterval = 30, resourceTimeout: TimeInterval = 60,
-        waitsForConnectivity: Bool = false
+        waitsForConnectivity: Bool = false, refuseNonServerTrustChallenge: Bool = false
     ) -> URLSession {
         pool.session(requestTimeout: requestTimeout, resourceTimeout: resourceTimeout,
-                     waitsForConnectivity: waitsForConnectivity)
+                     waitsForConnectivity: waitsForConnectivity, refuseNonServerTrustChallenge: refuseNonServerTrustChallenge)
     }
 
     /// Validates a bearer token against whitespace, control characters, and size caps.
@@ -321,7 +298,7 @@ public enum AtumHTTPTransport {
                     continuation.resume(throwing: AtumHTTPTransportError.cancelled)
                     return
                 }
-                operation.start(continuation)
+                operation.start(continuation, unsent: .cancelled)
             }
         } onCancel: { operation.cancel() }
     }
@@ -345,8 +322,8 @@ private final class BoundedOperation: NSObject, URLSessionDataDelegate, @uncheck
     private var status: Int?
     private var headers: [String: String] = [:]
     private var bytes = Data()
-    private var acceptedResponse = false
-    private var finished = false
+    private var received = 0
+    private var cancelled = false
 
     init(request: URLRequest, policy: AtumHTTPRequestPolicy, stream: StreamSink?) {
         self.request = request
@@ -354,9 +331,10 @@ private final class BoundedOperation: NSObject, URLSessionDataDelegate, @uncheck
         self.stream = stream
     }
 
-    func start(_ continuation: CheckedContinuation<AtumHTTPResponse, any Error>) {
+    func start(_ continuation: CheckedContinuation<AtumHTTPResponse, any Error>,
+               unsent: AtumHTTPTransportError = .dispatchBlocked) {
         let createdTask: URLSessionDataTask? = lock.withLock {
-            guard !finished else { return nil }
+            guard !cancelled else { return nil }
             self.continuation = continuation
             let session: URLSession
             if let protocolClasses = policy.protocolClasses {
@@ -364,15 +342,15 @@ private final class BoundedOperation: NSObject, URLSessionDataDelegate, @uncheck
                     requestTimeout: policy.requestTimeout, resourceTimeout: policy.resourceTimeout,
                     waitsForConnectivity: policy.waitsForConnectivity, protocolClasses: protocolClasses
                 )
-                let queue = OperationQueue()
-                queue.maxConcurrentOperationCount = 1
-                let isolated = URLSession(configuration: config, delegate: AtumNoRedirectDelegate.shared, delegateQueue: queue)
+                let delegate = AtumNoRedirectDelegate(refuseNonServerTrustChallenge: policy.refuseNonServerTrustChallenge)
+                let isolated = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
                 ownedSession = isolated
                 session = isolated
             } else {
                 session = AtumHTTPTransport.sharedSession(
                     requestTimeout: policy.requestTimeout, resourceTimeout: policy.resourceTimeout,
-                    waitsForConnectivity: policy.waitsForConnectivity
+                    waitsForConnectivity: policy.waitsForConnectivity,
+                    refuseNonServerTrustChallenge: policy.refuseNonServerTrustChallenge
                 )
             }
             var sanitized = request
@@ -384,31 +362,42 @@ private final class BoundedOperation: NSObject, URLSessionDataDelegate, @uncheck
             return dataTask
         }
         guard let createdTask else {
-            continuation.resume(throwing: AtumHTTPTransportError.dispatchBlocked)
+            continuation.resume(throwing: unsent)
             return
         }
         createdTask.resume()
     }
 
-    func cancel() { finish(.failure(AtumHTTPTransportError.cancelled)) }
+    func cancel() {
+        // Once started, the session's serial delegate queue owns all sink callbacks,
+        // including cleanup. Never race onFailure against a staging file being opened.
+        let active = lock.withLock {
+            cancelled = true
+            return task
+        }
+        active?.cancel()
+    }
 
+    // Only delegate callbacks finish an active task. Consume its continuation once,
+    // detach the task before calling user code, and invalidate only private sessions.
     private func finish(_ result: Result<AtumHTTPResponse, any Error>) {
-        let state: (CheckedContinuation<AtumHTTPResponse, any Error>?, URLSessionDataTask?, URLSession?)? = lock.withLock {
-            guard !finished else { return nil }
-            finished = true
-            let tuple = (continuation, task, ownedSession)
-            continuation = nil; task = nil; ownedSession = nil; status = nil
-            headers.removeAll(keepingCapacity: false)
-            bytes.removeAll(keepingCapacity: false)
-            return tuple
+        guard let continuation else { return }
+        self.continuation = nil
+        let (active, wasCancelled) = lock.withLock {
+            defer { task = nil }
+            return (task, cancelled)
         }
-        guard let state else { return }
-        if case .failure = result {
+        var outcome = wasCancelled ? .failure(AtumHTTPTransportError.cancelled) : result
+        if case .success = outcome {
+            do { try stream?.onComplete() } catch { outcome = .failure(error) }
+        }
+        if case .failure = outcome {
             stream?.onFailure()
-            state.1?.cancel()
+            active?.cancel()
         }
-        state.2?.invalidateAndCancel()
-        state.0?.resume(with: result)
+        ownedSession?.finishTasksAndInvalidate()
+        ownedSession = nil
+        continuation.resume(with: outcome)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -450,7 +439,7 @@ private final class BoundedOperation: NSObject, URLSessionDataDelegate, @uncheck
                 completionHandler(.cancel); finish(.failure(AtumHTTPTransportError.invalidResponse)); return
             }
         }
-        if stream == nil, let rawLength = http.value(forHTTPHeaderField: "Content-Length"),
+        if let rawLength = http.value(forHTTPHeaderField: "Content-Length"),
            let length = Int64(rawLength.trimmingCharacters(in: .whitespacesAndNewlines)),
            length > Int64(policy.maximumBodyBytes) {
             completionHandler(.cancel); finish(.failure(AtumHTTPTransportError.responseTooLarge)); return
@@ -459,41 +448,43 @@ private final class BoundedOperation: NSObject, URLSessionDataDelegate, @uncheck
             guard let key = entry.key as? String else { return }
             result[key] = String(describing: entry.value)
         }
+        guard continuation != nil, status == nil, !lock.withLock({ cancelled }) else {
+            completionHandler(.cancel); finish(.failure(AtumHTTPTransportError.invalidResponse)); return
+        }
         if let stream {
             do { try stream.onResponse(http.statusCode, responseHeaders) }
             catch { completionHandler(.cancel); finish(.failure(error)); return }
         }
-        lock.withLock {
-            guard !finished else { return }
-            status = http.statusCode; headers = responseHeaders; acceptedResponse = true
-        }
+        status = http.statusCode
+        headers = responseHeaders
         completionHandler(.allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard continuation != nil, !lock.withLock({ cancelled }) else { return }
+        guard status != nil else { finish(.failure(AtumHTTPTransportError.invalidResponse)); return }
+        guard data.count <= policy.maximumBodyBytes - received else {
+            finish(.failure(AtumHTTPTransportError.responseTooLarge)); return
+        }
+        received += data.count
         if let stream {
-            guard lock.withLock({ !finished }) else { return }
             do { try stream.onChunk(data) } catch { finish(.failure(error)) }
-            return
-        }
-        let oversized = lock.withLock { () -> Bool in
-            guard !finished else { return false }
-            guard data.count <= policy.maximumBodyBytes, bytes.count <= policy.maximumBodyBytes - data.count else { return true }
+        } else {
             bytes.append(data)
-            return false
         }
-        if oversized { finish(.failure(AtumHTTPTransportError.responseTooLarge)) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if let error { finish(.failure(AtumHTTPTransport.mapTransportError(error))); return }
-        if let stream {
-            do { try stream.onComplete() } catch { finish(.failure(error)); return }
+        guard continuation != nil else { return }
+        if let error {
+            if policy.refuseNonServerTrustChallenge, (error as? URLError)?.code == .userCancelledAuthentication {
+                finish(.failure(AtumHTTPTransportError.authenticationRefused))
+            } else {
+                finish(.failure(AtumHTTPTransport.mapTransportError(error)))
+            }
+            return
         }
-        let result: Result<AtumHTTPResponse, any Error> = lock.withLock {
-            guard acceptedResponse, let status else { return .failure(AtumHTTPTransportError.invalidResponse) }
-            return .success(AtumHTTPResponse(status: status, headers: headers, body: bytes))
-        }
-        finish(result)
+        guard let status else { finish(.failure(AtumHTTPTransportError.invalidResponse)); return }
+        finish(.success(AtumHTTPResponse(status: status, headers: headers, body: bytes)))
     }
 }

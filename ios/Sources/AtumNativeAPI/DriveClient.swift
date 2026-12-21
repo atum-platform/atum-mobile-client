@@ -181,10 +181,7 @@ public extension DriveWriting {
         try Self.validateServer(serverURL, permitsTestHost: false)
         self.serverURL = serverURL
         authorization = { rejected in
-            if rejected != nil {
-                return try await refresh.refresh(now: Date(), exchange: exchange)
-            }
-            return try await refresh.accessToken(now: Date(), exchange: exchange)
+            try await refresh.accessToken(now: Date(), rejecting: rejected, exchange: exchange)
         }
         onRepeatedRejection = { _ in }
         protocolClasses = nil
@@ -293,9 +290,7 @@ public extension DriveWriting {
         let response = try await downloadAttempt(item, to: destination, token: token, progress: progress)
         if response.status == 401 {
             try? FileManager.default.removeItem(at: destination)
-            let refreshed = try await refreshCoordinator.refresh(rejecting: token) { [self] rejected in
-                try await self.bearer(rejecting: rejected)
-            }
+            let refreshed = try await bearer(rejecting: token)
             let second = try await downloadAttempt(item, to: destination, token: refreshed, progress: progress)
             if second.status == 401 { onRepeatedRejection(refreshed) }
             try validateDownload(second, item: item, destination: destination)
@@ -406,32 +401,32 @@ public extension DriveWriting {
             return try await AtumHTTPTransport.sendAuthorized(
                 policy: policy,
                 singleFlight: refreshCoordinator,
-                authorize: { [self] rejected in try await self.bearer(rejecting: rejected) },
+                authorize: authorization,
                 onRepeatedUnauthorized: onRepeatedRejection
-            ) { token in
-                guard Self.isBearer(token) else { throw DriveFailure.invalidRequest }
+            ) { _ in
                 var request = URLRequest(url: url)
-                request.httpMethod = "GET"
-                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
                 request.setValue("application/json", forHTTPHeaderField: "Accept")
-                request.httpShouldHandleCookies = false
-                request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
                 return request
             }
-        } catch let failure as DriveFailure {
-            throw failure
         } catch let error as AtumHTTPTransportError {
             throw mapReadTransportError(error)
         } catch {
-            throw mapReadTransportError(AtumHTTPTransport.mapTransportError(error))
+            throw readAuthorizationFailure
         }
     }
 
-    private func bearer(rejecting rejected: MatrixBearerRejection? = nil) async throws -> String {
-        do { try Task.checkCancellation() }
-        catch { throw DriveFailure.cancelled }
-        do { return try await authorization(rejected) }
-        catch { throw usesAccountGrant ? DriveFailure.serviceUnavailable(retryAfter: nil) : DriveFailure.reauthenticationRequired }
+    private var readAuthorizationFailure: DriveFailure {
+        Task.isCancelled ? .cancelled : (usesAccountGrant ? .serviceUnavailable(retryAfter: nil) : .reauthenticationRequired)
+    }
+
+    private func bearer(rejecting token: String? = nil) async throws -> String {
+        guard !Task.isCancelled else { throw DriveFailure.cancelled }
+        do {
+            if let token {
+                return try await refreshCoordinator.refresh(rejecting: token, perform: authorization)
+            }
+            return try await authorization(nil)
+        } catch { throw readAuthorizationFailure }
     }
 
     private func downloadAttempt(_ item: DriveItem, to destination: URL,
@@ -453,7 +448,9 @@ public extension DriveWriting {
         let policy = AtumHTTPRequestPolicy(
             requestTimeout: 30,
             resourceTimeout: 300,
-            maximumBodyBytes: 0,
+            // A small file can have a larger error document (including a retryable 401).
+            // The sink still enforces the exact item size for successful responses.
+            maximumBodyBytes: max(Int(item.size), 1_048_576),
             protocolClasses: protocolClasses
         )
         do {
@@ -1311,7 +1308,7 @@ public extension DriveWriting {
                 policy: policy,
                 isCurrent: isCurrent,
                 singleFlight: refreshCoordinator,
-                authorize: { [self] rejected in try await self.writeBearer(rejecting: rejected) },
+                authorize: authorization,
                 onRepeatedUnauthorized: onRepeatedRejection
             ) { token in
                 let request = try buildRequest(token)
@@ -1320,25 +1317,10 @@ public extension DriveWriting {
             }
         } catch let failure as DriveWriteFailure {
             throw failure
-        } catch let failure as DriveFailure {
-            throw mapTransportFailure(failure)
+        } catch AtumHTTPTransportError.authenticationRefused {
+            throw DriveWriteFailure.unauthenticated
         } catch let error as AtumHTTPTransportError {
             throw mapTransportFailure(mapReadTransportError(error))
-        } catch is CancellationError {
-            throw DriveWriteFailure.cancelled
-        } catch {
-            throw DriveWriteFailure.serviceUnavailable(retryAfter: nil)
-        }
-    }
-
-    private func writeBearer(rejecting rejected: MatrixBearerRejection? = nil) async throws -> String {
-        if Task.isCancelled { throw DriveWriteFailure.cancelled }
-        do {
-            let token = try await authorization(rejected)
-            guard Self.isBearer(token) else { throw DriveWriteFailure.unauthenticated }
-            return token
-        } catch let failure as DriveWriteFailure {
-            throw failure
         } catch is CancellationError {
             throw DriveWriteFailure.cancelled
         } catch {
