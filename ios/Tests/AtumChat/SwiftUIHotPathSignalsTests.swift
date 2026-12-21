@@ -48,6 +48,9 @@ final class SwiftUIHotPathSignalsTests: XCTestCase {
         let splitB = HomeRosterOrderSignature(roomIDs: ["a", "bc"])
         XCTAssertNotEqual(splitA, splitB)
 
+        XCTAssertEqual(HomeRosterOrderSignature(roomIDs: ["!\u{00E9}"]),
+                       HomeRosterOrderSignature(roomIDs: ["!e\u{0301}"]))
+
         // Empty vs single empty string must differ.
         XCTAssertEqual(HomeRosterOrderSignature(roomIDs: []), .empty)
         XCTAssertNotEqual(HomeRosterOrderSignature.empty, HomeRosterOrderSignature(roomIDs: [""]))
@@ -130,6 +133,9 @@ final class SwiftUIHotPathSignalsTests: XCTestCase {
         let lostReady = PushValidationSignal(pushRoutingReady: false, classificationRevision: 1)
 
         XCTAssertTrue(ready.shouldPreparePushRoom(after: initial))
+        XCTAssertTrue(revisionBumpWhileReady.shouldPreparePushRoom(after: initial))
+        XCTAssertNotEqual(revisionBumpWhileReady, ready)
+        XCTAssertNotEqual(lostReady, initial)
         XCTAssertFalse(revisionBumpWhileReady.shouldPreparePushRoom(after: ready))
         XCTAssertFalse(lostReady.shouldPreparePushRoom(after: revisionBumpWhileReady))
     }
@@ -144,6 +150,11 @@ final class SwiftUIHotPathSignalsTests: XCTestCase {
         let starterBump = ComposerFocusSignal(replyTarget: nil, editTarget: nil, storeFocusRequest: 1, mediaFocusRequest: 0)
         let mediaBump = ComposerFocusSignal(replyTarget: nil, editTarget: nil, storeFocusRequest: 1, mediaFocusRequest: 1)
 
+        let otherReply = ComposerFocusSignal(replyTarget: "$e3", editTarget: nil, storeFocusRequest: 0, mediaFocusRequest: 0)
+        let otherEdit = ComposerFocusSignal(replyTarget: nil, editTarget: "$e4", storeFocusRequest: 0, mediaFocusRequest: 0)
+        XCTAssertTrue(otherReply.shouldFocus(after: replying))
+        XCTAssertTrue(otherEdit.shouldFocus(after: editing))
+        XCTAssertTrue(idle.shouldFocus(after: mediaBump))
         XCTAssertFalse(idle.shouldFocus(after: idle))
         XCTAssertTrue(replying.shouldFocus(after: idle))
         XCTAssertFalse(clearedReply.shouldFocus(after: replying))
@@ -154,6 +165,10 @@ final class SwiftUIHotPathSignalsTests: XCTestCase {
     }
 
     func testComposerWidgetFocusSignalRequiresActiveSceneAndAction() {
+        let waiting = ComposerWidgetFocusSignal(action: "focus", isSceneActive: false)
+        let active = ComposerWidgetFocusSignal(action: "focus", isSceneActive: true)
+        XCTAssertNotEqual(waiting, active)
+        XCTAssertNotEqual(active, ComposerWidgetFocusSignal(action: "next", isSceneActive: true))
         XCTAssertFalse(ComposerWidgetFocusSignal<String>(action: nil, isSceneActive: true).shouldAttemptFocus)
         XCTAssertFalse(ComposerWidgetFocusSignal<String>(action: "focus", isSceneActive: false).shouldAttemptFocus)
         XCTAssertTrue(ComposerWidgetFocusSignal<String>(action: "focus", isSceneActive: true).shouldAttemptFocus)
@@ -162,32 +177,39 @@ final class SwiftUIHotPathSignalsTests: XCTestCase {
     func testComposerModelLifecycleTransitionsPreserveScopeConsentAndVisibilitySemantics() {
         let mountedVisible = ComposerModelLifecycleInput(workHoldKey: "acct\u{0}agentA", isVisible: true, aiConsentAllowed: true)
         let mountEffects = ComposerModelLifecycleInput.transition(from: nil, to: mountedVisible)
-        XCTAssertEqual(mountEffects, .init(resetScope: false, revokeConsent: false, releaseRetryInterest: false, triggerRead: true))
+        XCTAssertEqual(mountEffects, .init(resetScope: false, revokeConsent: false, releaseRetryInterest: false))
 
         let mountedBlocked = ComposerModelLifecycleInput(workHoldKey: "acct\u{0}agentA", isVisible: true, aiConsentAllowed: false)
         let blockedEffects = ComposerModelLifecycleInput.transition(from: nil, to: mountedBlocked)
-        XCTAssertEqual(blockedEffects, .init(resetScope: false, revokeConsent: true, releaseRetryInterest: true, triggerRead: false))
+        XCTAssertEqual(blockedEffects, .init(resetScope: false, revokeConsent: true, releaseRetryInterest: true))
 
         let switchedScope = ComposerModelLifecycleInput(workHoldKey: "acct\u{0}agentB", isVisible: true, aiConsentAllowed: true)
         let switchEffects = ComposerModelLifecycleInput.transition(from: mountedVisible, to: switchedScope)
-        XCTAssertEqual(switchEffects, .init(resetScope: true, revokeConsent: false, releaseRetryInterest: true, triggerRead: true))
+        XCTAssertEqual(switchEffects, .init(resetScope: true, revokeConsent: false, releaseRetryInterest: true))
 
         let hidden = ComposerModelLifecycleInput(workHoldKey: "acct\u{0}agentB", isVisible: false, aiConsentAllowed: true)
         let hideEffects = ComposerModelLifecycleInput.transition(from: switchedScope, to: hidden)
-        XCTAssertEqual(hideEffects, .init(resetScope: false, revokeConsent: false, releaseRetryInterest: true, triggerRead: false))
+        XCTAssertEqual(hideEffects, .init(resetScope: false, revokeConsent: false, releaseRetryInterest: true))
 
         let reshown = ComposerModelLifecycleInput(workHoldKey: "acct\u{0}agentB", isVisible: true, aiConsentAllowed: true)
         let reshowEffects = ComposerModelLifecycleInput.transition(from: hidden, to: reshown)
-        XCTAssertEqual(reshowEffects, .init(resetScope: false, revokeConsent: false, releaseRetryInterest: false, triggerRead: false))
+        XCTAssertEqual(reshowEffects, .init(resetScope: false, revokeConsent: false, releaseRetryInterest: false))
 
         let consentRevoked = ComposerModelLifecycleInput(workHoldKey: "acct\u{0}agentB", isVisible: true, aiConsentAllowed: false)
         let revokeEffects = ComposerModelLifecycleInput.transition(from: reshown, to: consentRevoked)
-        XCTAssertEqual(revokeEffects, .init(resetScope: false, revokeConsent: true, releaseRetryInterest: true, triggerRead: false))
+        XCTAssertEqual(revokeEffects, .init(resetScope: false, revokeConsent: true, releaseRetryInterest: true))
+
+        // SwiftUI must re-run the read task on grant without a new grace
+        // deadline, even when the chip never left the foreground.
+        XCTAssertEqual(consentRevoked.workHoldKey, reshown.workHoldKey)
+        XCTAssertNotEqual(consentRevoked.readKey, reshown.readKey)
+        XCTAssertNotEqual(mountedVisible.readKey, switchedScope.readKey)
+        XCTAssertEqual(hidden.readKey, reshown.readKey)
 
         // Simultaneous account switch + consent revocation coalesces into one transition with no read.
         let switchAndRevoke = ComposerModelLifecycleInput(workHoldKey: "acct2\u{0}agentC", isVisible: true, aiConsentAllowed: false)
         let combinedEffects = ComposerModelLifecycleInput.transition(from: mountedVisible, to: switchAndRevoke)
-        XCTAssertEqual(combinedEffects, .init(resetScope: true, revokeConsent: true, releaseRetryInterest: true, triggerRead: false))
+        XCTAssertEqual(combinedEffects, .init(resetScope: true, revokeConsent: true, releaseRetryInterest: true))
     }
 
     func testComposerModelChipProbeSnapshotEmitsExactDiffLines() {
@@ -215,5 +237,11 @@ final class SwiftUIHotPathSignalsTests: XCTestCase {
             ComposerModelChipProbeSnapshot.diffLines(from: released, to: renamed),
             ["chip.name Sonnet 5.5"]
         )
+
+        let unnamed = ComposerModelChipProbeSnapshot(held: false, label: released.label, visibleName: nil)
+        XCTAssertEqual(ComposerModelChipProbeSnapshot.diffLines(from: renamed, to: unnamed), [])
+        XCTAssertEqual(ComposerModelChipProbeSnapshot.diffLines(from: unnamed, to: released), ["chip.name Sonnet"])
+        XCTAssertEqual(ComposerModelChipProbeSnapshot.diffLines(from: nil, to: released),
+                       ["chip.startup released", "chip.label Claude Sonnet", "chip.name Sonnet"])
     }
 }

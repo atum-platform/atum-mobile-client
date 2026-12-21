@@ -707,34 +707,11 @@ private struct ComposerModelChoiceButton: View {
     @State private var retryInterestToken: UUID?
     @State private var retryInterestPrincipal: NativeID?
     @State private var appliedLifecycle: ComposerModelLifecycleInput?
-    #if DEBUG
-    @State private var lastProbeSnapshot: ComposerModelChipProbeSnapshot?
-    #endif
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-
-    private struct BootstrapSyncKey: Equatable {
-        let epoch: UInt64
-        let loadedAt: ContinuousClock.Instant?
-        let offerRevision: Int64?
-        let destinationRevision: Int64?
-        let destinationState: PhoneModelPickerReadState
-        let isSettled: Bool
-        let hasWorkSelection: Bool
-
-        init(_ entry: LiveModelBootstrapStore.AgentEntry) {
-            self.epoch = entry.epoch
-            self.loadedAt = entry.loadedAt
-            self.offerRevision = entry.offer?.revision
-            self.destinationRevision = entry.destination?.revision
-            self.destinationState = entry.destinationState
-            self.isSettled = entry.isSettled
-            self.hasWorkSelection = entry.workSelection?.selection != nil
-        }
-    }
 
     private var bootstrapEntry: LiveModelBootstrapStore.AgentEntry? {
         guard let store = destinations?.bootstrapStore,
@@ -919,33 +896,26 @@ private struct ComposerModelChoiceButton: View {
         }
         #if DEBUG
         .onChange(of: ComposerModelChipProbeSnapshot(held: held, label: label, visibleName: visibleName),
-                  initial: true) { _, now in
-            for line in ComposerModelChipProbeSnapshot.diffLines(from: lastProbeSnapshot, to: now) {
+                  initial: true) { old, now in
+            // SwiftUI supplies identical values on each initial appearance.
+            for line in ComposerModelChipProbeSnapshot.diffLines(from: old == now ? nil : old, to: now) {
                 UITestProbe.append(line, to: "model-chip.txt")
             }
-            lastProbeSnapshot = now
         }
         #endif
+        // The grace deadline belongs to the scope. A consent change must
+        // neither restart the timer nor wait for it before retrying the read.
         .task(id: workHoldKey) {
-            applyLifecycleTransition(to: lifecycleInput)
             workReadLanded = WorkStartupReads.shared.hasLanded(workHoldKey) || bootstrapEntry?.isSettled == true
             workGraceOver = false
-            let needsGrace = !workReadLanded && rememberedFace == nil
-            let shouldRead = isVisible && aiConsentAllowed
-            if shouldRead, needsGrace {
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { @MainActor in await read() }
-                    group.addTask { @MainActor in
-                        try? await Task.sleep(for: WorkStartupHold.grace)
-                        if !Task.isCancelled { workGraceOver = true }
-                    }
-                }
-            } else if shouldRead {
-                await read()
-            } else if needsGrace {
-                try? await Task.sleep(for: WorkStartupHold.grace)
-                if !Task.isCancelled { workGraceOver = true }
-            }
+            guard !workReadLanded, rememberedFace == nil else { return }
+            try? await Task.sleep(for: WorkStartupHold.grace)
+            if !Task.isCancelled { workGraceOver = true }
+        }
+        .task(id: lifecycleInput.readKey) {
+            guard !Task.isCancelled else { return }
+            applyLifecycleTransition(to: lifecycleInput)
+            if isVisible && aiConsentAllowed { await read() }
         }
         .atumSheet(isPresented: $presented) {
             NavigationStack {
@@ -988,8 +958,9 @@ private struct ComposerModelChoiceButton: View {
                                          selectionRevision: revision, for: modelFaceKey)
             }
         }
-        .onChange(of: entry.map(BootstrapSyncKey.init)) { _, _ in
-            guard let entry = bootstrapEntry, aiConsentAllowed, destinations?.isCurrent() == true else { return }
+        // Retry state, names and Work data can change at the same revision.
+        .onChange(of: entry) { _, entry in
+            guard let entry, aiConsentAllowed, destinations?.isCurrent() == true else { return }
             if let offer = entry.offer { adopt(offer: offer) }
             if let dest = entry.destination { adopt(destination: dest) }
             destinationReadState = entry.destinationState

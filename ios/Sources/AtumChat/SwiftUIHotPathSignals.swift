@@ -1,66 +1,18 @@
 import Foundation
 
-/// Order-sensitive, allocation-free signature for Home's listed room IDs.
-/// Computed once when `HomePresentation` is built (or its rows change) so
-/// `HomeScreen.body` never allocates a fresh `[String]` via `rows.map(\.roomID)`
-/// on every SwiftUI body evaluation.
-public struct HomeRosterOrderSignature: Equatable, Hashable, Sendable {
-    public let count: Int
-    private let primaryHash: UInt64
-    private let secondaryHash: UInt64
-
+/// Preserve Swift String equality (including equivalent Unicode spellings).
+/// Home caches this array on mutation. Copies share storage between renders.
+public struct HomeRosterOrderSignature: Equatable, Sendable {
+    private let roomIDs: [String]
+    public var count: Int { roomIDs.count }
     public static let empty = HomeRosterOrderSignature(roomIDs: [])
 
     public init<C: Collection>(_ items: C, id: (C.Element) -> String) {
-        var count = 0
-        // Two independent 64-bit accumulators (FNV-1a + index-salted DJB2/XOR)
-        // with length framing and an invalid UTF-8 separator byte (`0xFF`) so
-        // element boundaries and ordering are preserved with zero heap allocation.
-        var h1: UInt64 = 0xcbf2_9ce4_8422_2325
-        var h2: UInt64 = 0x517c_c1b7_2722_0a95
-        for item in items {
-            let roomID = id(item)
-            let utf8 = roomID.utf8
-            let length = UInt64(utf8.count)
-            let ordinal = UInt64(count) &+ 1
-            h1 = (h1 ^ length) &* 0x0000_0100_0000_01b3
-            h2 = ((h2 << 5) &+ h2) ^ (length &* 0x9e37_79b9_7f4a_7c15 &+ ordinal)
-            for byte in utf8 {
-                let value = UInt64(byte)
-                h1 = (h1 ^ value) &* 0x0000_0100_0000_01b3
-                h2 = ((h2 << 5) &+ h2) ^ value
-            }
-            h1 = (h1 ^ 0xff) &* 0x0000_0100_0000_01b3
-            h2 = ((h2 << 5) &+ h2) ^ (0xff &+ ordinal)
-            count += 1
-        }
-        self.count = count
-        self.primaryHash = h1
-        self.secondaryHash = h2
+        roomIDs = items.map(id)
     }
 
-    public init<S: Sequence>(roomIDs: S) where S.Element == String {
-        var count = 0
-        var h1: UInt64 = 0xcbf2_9ce4_8422_2325
-        var h2: UInt64 = 0x517c_c1b7_2722_0a95
-        for roomID in roomIDs {
-            let utf8 = roomID.utf8
-            let length = UInt64(utf8.count)
-            let ordinal = UInt64(count) &+ 1
-            h1 = (h1 ^ length) &* 0x0000_0100_0000_01b3
-            h2 = ((h2 << 5) &+ h2) ^ (length &* 0x9e37_79b9_7f4a_7c15 &+ ordinal)
-            for byte in utf8 {
-                let value = UInt64(byte)
-                h1 = (h1 ^ value) &* 0x0000_0100_0000_01b3
-                h2 = ((h2 << 5) &+ h2) ^ value
-            }
-            h1 = (h1 ^ 0xff) &* 0x0000_0100_0000_01b3
-            h2 = ((h2 << 5) &+ h2) ^ (0xff &+ ordinal)
-            count += 1
-        }
-        self.count = count
-        self.primaryHash = h1
-        self.secondaryHash = h2
+    public init(roomIDs: [String]) {
+        self.roomIDs = roomIDs
     }
 }
 
@@ -165,21 +117,19 @@ extension ComposerWidgetFocusSignal: Sendable where Action: Sendable {}
 /// switching (`workHoldKey`), visibility, and AI provider consent changes into
 /// one deterministic transition.
 public struct ComposerModelLifecycleInput: Equatable, Hashable, Sendable {
-    public struct Effects: Equatable, Sendable {
-        public var resetScope: Bool
-        public var revokeConsent: Bool
-        public var releaseRetryInterest: Bool
-        public var triggerRead: Bool
+    /// Visibility refreshes are already owned by onModelPickerRefresh.
+    /// Consent grants must retry even if the scope and visibility stay fixed.
+    public struct ReadKey: Equatable, Sendable {
+        let scope: String?
+        let allowed: Bool
+    }
 
-        public init(resetScope: Bool = false,
-                    revokeConsent: Bool = false,
-                    releaseRetryInterest: Bool = false,
-                    triggerRead: Bool = false) {
-            self.resetScope = resetScope
-            self.revokeConsent = revokeConsent
-            self.releaseRetryInterest = releaseRetryInterest
-            self.triggerRead = triggerRead
-        }
+    public var readKey: ReadKey { ReadKey(scope: workHoldKey, allowed: aiConsentAllowed) }
+
+    public struct Effects: Equatable, Sendable {
+        public let resetScope: Bool
+        public let revokeConsent: Bool
+        public let releaseRetryInterest: Bool
     }
 
     public let workHoldKey: String?
@@ -193,23 +143,11 @@ public struct ComposerModelLifecycleInput: Equatable, Hashable, Sendable {
     }
 
     public static func transition(from previous: Self?, to current: Self) -> Effects {
-        var effects = Effects()
         let scopeChanged = previous != nil && previous?.workHoldKey != current.workHoldKey
-        if scopeChanged {
-            effects.resetScope = true
-            effects.releaseRetryInterest = true
-        }
-        if !current.aiConsentAllowed && (previous == nil || previous?.aiConsentAllowed == true || scopeChanged) {
-            effects.revokeConsent = true
-            effects.releaseRetryInterest = true
-        }
-        if previous?.isVisible == true, !current.isVisible {
-            effects.releaseRetryInterest = true
-        }
-        if (previous == nil || scopeChanged), current.isVisible, current.aiConsentAllowed {
-            effects.triggerRead = true
-        }
-        return effects
+        let revoked = !current.aiConsentAllowed && (previous?.aiConsentAllowed != false || scopeChanged)
+        let hidden = previous?.isVisible == true && !current.isVisible
+        return Effects(resetScope: scopeChanged, revokeConsent: revoked,
+                       releaseRetryInterest: scopeChanged || revoked || hidden)
     }
 }
 
