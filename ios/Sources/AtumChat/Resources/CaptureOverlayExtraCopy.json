@@ -1,0 +1,569 @@
+{
+  "overlay.starting": {
+    "en": "Starting…",
+    "vi": "Đang bắt đầu…",
+    "ja": "開始中…",
+    "zh": "正在开始…",
+    "zh-Hant": "正在開始…"
+  },
+  "overlay.actionButtonHint": {
+    "en": "or press and hold the Action Button again",
+    "vi": "hoặc nhấn giữ nút Tác vụ lần nữa",
+    "ja": "またはアクションボタンをもう一度長押し",
+    "zh": "或再次按住操作按钮",
+    "zh-Hant": "或再次按住動作按鈕"
+  },
+  "overlay.routingHint": {
+    "en": "“{agent}, …” · “Drive, …” · or speak for Inbox",
+    "vi": "“{agent}, …” · “Drive, …” · hoặc nói để lưu Inbox",
+    "ja": "「{agent}、…」·「Drive、…」· その他はInboxへ",
+    "zh": "“{agent}，…” · “Drive，…” · 或直接说存入 Inbox",
+    "zh-Hant": "「{agent}，…」·「Drive，…」· 或直接說存入 Inbox"
+  },
+  "overlay.routingHint.none": {
+    "en": "“Drive, …” · or speak for Inbox",
+    "vi": "“Drive, …” · hoặc nói để lưu Inbox",
+    "ja": "「Drive、…」· その他はInboxへ",
+    "zh": "“Drive，…” · 或直接说存入 Inbox",
+    "zh-Hant": "「Drive，…」· 或直接說存入 Inbox"
+  },
+  "overlay.discard": {
+    "en": "Discard",
+    "vi": "Hủy",
+    "ja": "破棄",
+    "zh": "丢弃",
+    "zh-Hant": "捨棄"
+  },
+  "overlay.discard.title": {
+    "en": "Discard recording?",
+    "vi": "Hủy bản ghi này?",
+    "ja": "録音を破棄しますか？",
+    "zh": "丢弃这条录音？",
+    "zh-Hant": "捨棄這則錄音？"
+  },
+  "overlay.discard.confirm": {
+    "en": "Discard",
+    "vi": "Hủy bản ghi",
+    "ja": "破棄",
+    "zh": "丢弃",
+    "zh-Hant": "捨棄"
+  },
+  "overlay.discard.keep": {
+    "en": "Keep recording",
+    "vi": "Tiếp tục ghi",
+    "ja": "録音を続ける",
+    "zh": "继续录音",
+    "zh-Hant": "繼續錄音"
+  },
+  "overlay.warning": {
+    "en": "Stops and sends at 30:00",
+    "vi": "Tự dừng và gửi ở 30:00",
+    "ja": "30:00で自動停止して送信します",
+    "zh": "将在 30:00 自动停止并发送",
+    "zh-Hant": "將在 30:00 自動停止並傳送"
+  },
+  "overlay.guide.agent.phrase": {
+    "en": "“{agent}, …”",
+    "vi": "“{agent}, …”",
+    "ja": "「{agent}、…」",
+    "zh": "“{agent}，…”",
+    "zh-Hant": "「{agent}，…」"
+  },
+  "overlay.guide.agent.dest": {
+    "en": "asks {agent}",
+    "vi": "hỏi {agent}",
+    "ja": "{agent}に依頼",
+    "zh": "发给 {agent}",
+    "zh-Hant": "交給 {agent}"
+  },
+  "overlay.guide.drive.phrase": {
+    "en": "“Drive, …”",
+    "vi": "“Drive, …”",
+    "ja": "「Drive、…」",
+    "zh": "“Drive，…”",
+    "zh-Hant": "「Drive，…」"
+  },
+  "overlay.guide.drive.dest": {
+    "en": "saves to Drive",
+    "vi": "lưu vào Drive",
+    "ja": "Driveに保存",
+    "zh": "保存到 Drive",
+    "zh-Hant": "儲存到 Drive"
+  },
+  "overlay.guide.inbox.phrase": {
+    "en": "Just talk",
+    "vi": "Chỉ cần nói",
+    "ja": "そのまま話す",
+    "zh": "直接开口说",
+    "zh-Hant": "直接開口說"
+  },
+  "overlay.guide.inbox.dest": {
+    "en": "Brain Inbox",
+    "vi": "Brain Inbox",
+    "ja": "Brain Inbox",
+    "zh": "Brain Inbox",
+    "zh-Hant": "Brain Inbox"
+  },
+  "overlay.setup.micPrompt": {
+    "en": "Atum needs the microphone to record.",
+    "vi": "Atum cần quyền micro để ghi âm.",
+    "ja": "録音するにはAtumのマイクへのアクセスが必要です。",
+    "zh": "Atum 需要麦克风权限才能录音。",
+    "zh-Hant": "Atum 需要麥克風權限才能錄音。"
+  },
+  "overlay.setup.allowAndStart": {
+    "en": "Allow and start",
+    "vi": "Cho phép và bắt đầu",
+    "ja": "許可して開始",
+    "zh": "允许并开始",
+    "zh-Hant": "允許並開始"
+  },
+  "overlay.setup.unified.title": {
+    "en": "Set up voice capture",
+    "vi": "Thiết lập ghi âm nhanh",
+    "ja": "音声キャプチャを設定",
+    "zh": "设置语音速记",
+    "zh-Hant": "設定語音速記"
+  },
+  "overlay.setup.unified.body": {
+    "en": "Record a voice note to your assistant with one tap. Your audio is transcribed and sent to your assistant so it can reply.",
+    "vi": "Ghi âm gửi trợ lý chỉ với một chạm. Giọng nói của bạn được chuyển thành văn bản và gửi đến trợ lý để phản hồi.",
+    "ja": "ワンタップでアシスタントに音声メモを録音できます。音声は文字起こしされ、返信のためにアシスタントへ送信されます。",
+    "zh": "轻点一下即可给助手录制语音速记。你的语音会被转成文字并发送给助手，以便为你回复。",
+    "zh-Hant": "輕點一下即可向助理錄製語音速記。你的語音會轉成文字並傳送給助理，以便為你回覆。"
+  },
+  "overlay.setup.unified.disclosure": {
+    "en": "Uses your microphone. Audio is transcribed via {provider} and shared with your assistant’s AI provider. You can change this anytime in Settings.",
+    "vi": "Cần quyền micro. Âm thanh được chuyển thành văn bản qua {provider} và gửi đến nhà cung cấp AI của trợ lý. Bạn có thể thay đổi bất cứ lúc nào trong Cài đặt.",
+    "ja": "マイクを使用します。音声は{provider}で文字起こしされ、アシスタントのAIプロバイダーに共有されます。設定からいつでも変更できます。",
+    "zh": "需要使用麦克风。语音会通过 {provider} 转成文字，并共享给助手的 AI 提供商。你可以随时在“设置”中更改。",
+    "zh-Hant": "需要使用麥克風。語音會透過 {provider} 轉成文字，並與助理的 AI 供應商共享。你可以隨時在「設定」中更改。"
+  },
+  "overlay.setup.unified.disclosure.generic": {
+    "en": "Uses your microphone. Audio is transcribed and shared with your assistant’s AI provider. You can change this anytime in Settings.",
+    "vi": "Cần quyền micro. Âm thanh được chuyển thành văn bản và gửi đến nhà cung cấp AI của trợ lý. Bạn có thể thay đổi bất cứ lúc nào trong Cài đặt.",
+    "ja": "マイクを使用します。音声は文字起こしされ、アシスタントのAIプロバイダーに共有されます。設定からいつでも変更できます。",
+    "zh": "需要使用麦克风。语音会被转成文字并共享给助手的 AI 提供商。你可以随时在“设置”中更改。",
+    "zh-Hant": "需要使用麥克風。語音會轉成文字並與助理的 AI 供應商共享。你可以隨時在「設定」中更改。"
+  },
+  "overlay.setup.unified.allowAndRecord": {
+    "en": "Allow and start recording",
+    "vi": "Cho phép và bắt đầu ghi âm",
+    "ja": "許可して録音を開始",
+    "zh": "允许并开始录音",
+    "zh-Hant": "允許並開始錄音"
+  },
+  "overlay.instruction.tapAnywhere": {
+    "en": "Tap anywhere to stop and send",
+    "vi": "Chạm bất kỳ đâu để dừng và gửi",
+    "ja": "画面のどこかをタップして停止・送信",
+    "zh": "轻点任意位置停止并发送",
+    "zh-Hant": "輕點任意位置停止並傳送"
+  },
+  "overlay.instruction.warning30": {
+    "en": "Stops and sends at 30:00",
+    "vi": "Tự động dừng và gửi ở 30:00",
+    "ja": "30:00で自動的に停止・送信されます",
+    "zh": "将在 30:00 自动停止并发送",
+    "zh-Hant": "將於 30:00 自動停止並傳送"
+  },
+  "overlay.setup.liveActivities": {
+    "en": "Turn on Live Activities to record from the Action button or Lock Screen.",
+    "vi": "Bật Hoạt động trực tiếp để ghi âm từ nút Tác vụ hoặc Màn hình khóa.",
+    "ja": "アクションボタンやロック画面から録音するにはライブアクティビティをオンにしてください。",
+    "zh": "开启实时活动后，即可通过操作按钮或锁定屏幕录音。",
+    "zh-Hant": "開啟即時動態後，即可透過動作按鈕或鎖定畫面錄音。"
+  },
+  "overlay.setup.recordNow": {
+    "en": "Record now",
+    "vi": "Ghi âm ngay",
+    "ja": "今すぐ録音",
+    "zh": "立即录音",
+    "zh-Hant": "立即錄音"
+  },
+  "overlay.setup.roomUnavailable": {
+    "en": "Voice capture isn’t available on this account yet.",
+    "vi": "Tính năng ghi âm nhanh chưa khả dụng trên tài khoản này.",
+    "ja": "このアカウントではまだクイック録音を利用できません。",
+    "zh": "此账号暂不可使用快速录音。",
+    "zh-Hant": "此帳號暫時無法使用快速錄音。"
+  },
+  "overlay.failed.start": {
+    "en": "Couldn’t start recording.",
+    "vi": "Không thể bắt đầu ghi âm.",
+    "ja": "録音を開始できませんでした。",
+    "zh": "无法开始录音。",
+    "zh-Hant": "無法開始錄音。"
+  },
+  "overlay.failed.kept": {
+    "en": "Saved on this iPhone.",
+    "vi": "Đã lưu trên iPhone này.",
+    "ja": "このiPhoneに保存されています。",
+    "zh": "已保存在这台 iPhone 上。",
+    "zh-Hant": "已儲存在這台 iPhone 上。"
+  },
+  "overlay.failed.openVoiceCapture": {
+    "en": "Open Voice capture",
+    "vi": "Mở Ghi âm nhanh",
+    "ja": "クイック録音を開く",
+    "zh": "打开快速录音",
+    "zh-Hant": "開啟快速錄音"
+  },
+  "overlay.tryAgain": {
+    "en": "Try again",
+    "vi": "Thử lại",
+    "ja": "もう一度試す",
+    "zh": "重试",
+    "zh-Hant": "再試一次"
+  },
+  "overlay.announcement.thirtySeconds": {
+    "en": "30 seconds left",
+    "vi": "Còn 30 giây",
+    "ja": "残り30秒",
+    "zh": "还剩 30 秒",
+    "zh-Hant": "還剩 30 秒"
+  },
+  "overlay.destination.goesTo": {
+    "en": "Goes to {agent}",
+    "vi": "Gửi tới {agent}",
+    "ja": "{agent}に送信",
+    "zh": "发送给 {agent}",
+    "zh-Hant": "傳送給 {agent}"
+  },
+  "overlay.sentTo": {
+    "en": "Sent to {agent}",
+    "vi": "Đã gửi tới {agent}",
+    "ja": "{agent}に送信しました",
+    "zh": "已发送给 {agent}",
+    "zh-Hant": "已傳送給 {agent}"
+  },
+  "overlay.sentToDetail": {
+    "en": "Replies appear in {agent}’s chat",
+    "vi": "Phản hồi hiện trong cuộc trò chuyện với {agent}",
+    "ja": "返信は{agent}のチャットに届きます",
+    "zh": "回复会显示在 {agent} 的聊天中",
+    "zh-Hant": "回覆會顯示在 {agent} 的聊天中"
+  },
+  "overlay.setup.transcriptionTitle": {
+    "en": "Allow voice transcription",
+    "vi": "Cho phép chép lời giọng nói",
+    "ja": "音声の文字起こしを許可",
+    "zh": "允许语音转文字",
+    "zh-Hant": "允許語音轉文字"
+  },
+  "overlay.setup.transcriptionBody": {
+    "en": "Voice captures are sent directly to your cloud assistant and transcribed so they can read and reply.",
+    "vi": "Bản ghi âm được gửi trực tiếp cho trợ lý đám mây của bạn và chuyển thành chữ để trợ lý đọc và trả lời.",
+    "ja": "録音はクラウドのアシスタントに直接送信され、内容を読んで返信できるよう文字起こしされます。",
+    "zh": "语音录音会直接发送给你的云端助手并转成文字，以便助手阅读和回复。",
+    "zh-Hant": "語音錄音會直接傳送給你的雲端助理並轉成文字，以便助理閱讀與回覆。"
+  },
+  "overlay.setup.noCloudAssistant": {
+    "en": "Voice capture needs an active cloud assistant on this account.",
+    "vi": "Ghi âm nhanh cần một trợ lý đám mây đang hoạt động trên tài khoản này.",
+    "ja": "クイック録音を使うには、このアカウントに有効なクラウドのアシスタントが必要です。",
+    "zh": "快速录音需要此账号上有一个启用中的云端助手。",
+    "zh-Hant": "快速錄音需要此帳號上有一個啟用中的雲端助理。"
+  },
+  "settings.hermes.intro": {
+    "en": "Hold the Action button or tap the mic to record up to 30 minutes. Tap anywhere to stop and send directly to {agent}.",
+    "vi": "Nhấn giữ nút Tác vụ hoặc chạm micrô để ghi âm tối đa 30 phút. Chạm bất kỳ đâu để dừng và gửi thẳng cho {agent}.",
+    "ja": "アクションボタンを長押しするかマイクをタップして最長30分まで録音できます。どこかをタップすると停止して{agent}に直接送信します。",
+    "zh": "按住操作按钮或轻点麦克风即可录音，最长 30 分钟。轻点任意位置即可停止并直接发送给 {agent}。",
+    "zh-Hant": "按住動作按鈕或輕點麥克風即可錄音，最長 30 分鐘。輕點任意位置即可停止並直接傳送給 {agent}。"
+  },
+  "settings.hermes.intro.none": {
+    "en": "Hold the Action button or tap the mic to record up to 30 minutes. Tap anywhere to stop and send directly to your cloud assistant.",
+    "vi": "Nhấn giữ nút Tác vụ hoặc chạm micrô để ghi âm tối đa 30 phút. Chạm bất kỳ đâu để dừng và gửi thẳng cho trợ lý đám mây của bạn.",
+    "ja": "アクションボタンを長押しするかマイクをタップして最長30分まで録音できます。どこかをタップすると停止してクラウドのアシスタントに直接送信します。",
+    "zh": "按住操作按钮或轻点麦克风即可录音，最长 30 分钟。轻点任意位置即可停止并直接发送给你的云端助手。",
+    "zh-Hant": "按住動作按鈕或輕點麥克風即可錄音，最長 30 分鐘。輕點任意位置即可停止並直接傳送給你的雲端助理。"
+  },
+  "settings.hermes.openChat": {
+    "en": "Open {agent} chat",
+    "vi": "Mở trò chuyện với {agent}",
+    "ja": "{agent}のチャットを開く",
+    "zh": "打开 {agent} 聊天",
+    "zh-Hant": "開啟 {agent} 聊天"
+  },
+  "settings.hermes.privacy": {
+    "en": "Voice captures are sent directly to your chosen cloud assistant’s private chat. Audio is transcribed only after you allow transcription for that assistant.",
+    "vi": "Bản ghi âm được gửi trực tiếp vào cuộc trò chuyện riêng với trợ lý đám mây bạn chọn. Âm thanh chỉ được chuyển thành chữ sau khi bạn cho phép với trợ lý đó.",
+    "ja": "録音は選択したクラウドのアシスタントとのプライベートチャットに直接送信されます。音声は、そのアシスタントの文字起こしを許可したあとにのみ文字起こしされます。",
+    "zh": "语音录音会直接发送到你选择的云端助手的私密聊天中。只有在你允许该助手进行转写后，音频才会被转成文字。",
+    "zh-Hant": "語音錄音會直接傳送到你選擇的雲端助理的私密聊天中。只有在你允許該助理進行轉寫後，音訊才會被轉成文字。"
+  },
+  "settings.hermes.heldConsent": {
+    "en": "Allow voice transcription to send this recording.",
+    "vi": "Cho phép chép lời giọng nói để gửi bản ghi này.",
+    "ja": "この録音を送信するには音声の文字起こしを許可してください。",
+    "zh": "允许语音转文字以发送这条录音。",
+    "zh-Hant": "允許語音轉文字以傳送這則錄音。"
+  },
+  "settings.hermes.allowTranscription": {
+    "en": "Allow transcription",
+    "vi": "Cho phép chép lời",
+    "ja": "文字起こしを許可",
+    "zh": "允许转写",
+    "zh-Hant": "允許轉寫"
+  },
+  "overlay.step.saved": {
+    "en": "Saved",
+    "vi": "Đã lưu",
+    "ja": "保存",
+    "zh": "已保存",
+    "zh-Hant": "已儲存"
+  },
+  "overlay.step.sending": {
+    "en": "Sending",
+    "vi": "Đang gửi",
+    "ja": "送信中",
+    "zh": "发送中",
+    "zh-Hant": "傳送中"
+  },
+  "overlay.step.sent": {
+    "en": "Sent",
+    "vi": "Đã gửi",
+    "ja": "送信済み",
+    "zh": "已发送",
+    "zh-Hant": "已傳送"
+  },
+  "overlay.step.paused": {
+    "en": "Paused",
+    "vi": "Tạm dừng",
+    "ja": "一時停止",
+    "zh": "已暂停",
+    "zh-Hant": "已暫停"
+  },
+  "overlay.sendingTo": {
+    "en": "Sending to {agent}…",
+    "vi": "Đang gửi tới {agent}…",
+    "ja": "{agent}に送信中…",
+    "zh": "正在发送给 {agent}…",
+    "zh-Hant": "正在傳送給 {agent}…"
+  },
+  "overlay.done": {
+    "en": "Done",
+    "vi": "Xong",
+    "ja": "完了",
+    "zh": "完成",
+    "zh-Hant": "完成"
+  },
+  "overlay.reviewAndSend": {
+    "en": "Review & send",
+    "vi": "Xem & gửi lại",
+    "ja": "確認して送信",
+    "zh": "查看并发送",
+    "zh-Hant": "查看並傳送"
+  },
+  "la.sending": {
+    "en": "Sending…",
+    "vi": "Đang gửi…",
+    "ja": "送信中…",
+    "zh": "正在发送…",
+    "zh-Hant": "正在傳送…"
+  },
+  "la.needsAction": {
+    "en": "Couldn’t send",
+    "vi": "Chưa gửi được",
+    "ja": "送信できませんでした",
+    "zh": "未能发送",
+    "zh-Hant": "未能傳送"
+  },
+  "settings.statusNeedsAction": {
+    "en": "Action needed · {count}",
+    "vi": "Cần xử lý · {count}",
+    "ja": "対応が必要 · {count}",
+    "zh": "需要处理 · {count}",
+    "zh-Hant": "需要處理 · {count}"
+  },
+  "recordings.title": {
+    "en": "Recordings",
+    "vi": "Bản ghi",
+    "ja": "録音",
+    "zh": "录音",
+    "zh-Hant": "錄音"
+  },
+  "recordings.saving": {
+    "en": "Saving…",
+    "vi": "Đang lưu…",
+    "ja": "保存中…",
+    "zh": "正在保存…",
+    "zh-Hant": "正在儲存…"
+  },
+  "recordings.onPhone": {
+    "en": "Waiting to send",
+    "vi": "Đang chờ gửi",
+    "ja": "送信待ち",
+    "zh": "等待发送",
+    "zh-Hant": "等待傳送"
+  },
+  "recordings.sending": {
+    "en": "Sending…",
+    "vi": "Đang gửi…",
+    "ja": "送信中…",
+    "zh": "正在发送…",
+    "zh-Hant": "正在傳送…"
+  },
+  "recordings.retrying": {
+    "en": "Retrying…",
+    "vi": "Đang thử lại…",
+    "ja": "再試行中…",
+    "zh": "正在重试…",
+    "zh-Hant": "正在重試…"
+  },
+  "recordings.checking": {
+    "en": "Confirming delivery…",
+    "vi": "Đang xác nhận…",
+    "ja": "送信を確認中…",
+    "zh": "正在确认送达…",
+    "zh-Hant": "正在確認送達…"
+  },
+  "recordings.delivered": {
+    "en": "Sent to {agent}",
+    "vi": "Đã gửi tới {agent}",
+    "ja": "{agent}に送信済み",
+    "zh": "已发送给 {agent}",
+    "zh-Hant": "已傳送給 {agent}"
+  },
+  "recordings.delivered.none": {
+    "en": "Sent",
+    "vi": "Đã gửi",
+    "ja": "送信済み",
+    "zh": "已发送",
+    "zh-Hant": "已傳送"
+  },
+  "recordings.processing": {
+    "en": "Processing…",
+    "vi": "Đang xử lý…",
+    "ja": "処理中…",
+    "zh": "正在处理…",
+    "zh-Hant": "正在處理…"
+  },
+  "recordings.processed": {
+    "en": "Processed",
+    "vi": "Đã xử lý",
+    "ja": "処理済み",
+    "zh": "已处理",
+    "zh-Hant": "已處理"
+  },
+  "recordings.processingFailed": {
+    "en": "Processing failed",
+    "vi": "Xử lý không thành công",
+    "ja": "処理できませんでした",
+    "zh": "处理失败",
+    "zh-Hant": "處理失敗"
+  },
+  "recordings.needsConfirmation": {
+    "en": "Needs your OK",
+    "vi": "Cần bạn xác nhận",
+    "ja": "確認待ち",
+    "zh": "待你确认",
+    "zh-Hant": "待你確認"
+  },
+  "settings.hermes.recovery.check": {
+    "en": "Check and send",
+    "vi": "Kiểm tra và gửi",
+    "ja": "確認して送信",
+    "zh": "检查并发送",
+    "zh-Hant": "檢查並傳送"
+  },
+  "settings.hermes.recovery.destination": {
+    "en": "Send this recording to {agent}?",
+    "vi": "Gửi bản ghi này cho {agent}?",
+    "ja": "この録音を{agent}に送信しますか？",
+    "zh": "将这条录音发送给 {agent}？",
+    "zh-Hant": "將這則錄音傳送給 {agent}？"
+  },
+  "settings.hermes.recovery.roomChanged": {
+    "en": "Your chat with {agent} changed after you recorded this. It will go to your current chat with {agent}.",
+    "vi": "Cuộc trò chuyện với {agent} đã thay đổi sau khi bạn ghi âm. Bản ghi sẽ được gửi vào cuộc trò chuyện hiện tại với {agent}.",
+    "ja": "録音後に{agent}とのチャットが変わりました。現在の{agent}とのチャットに送信されます。",
+    "zh": "录音后，你与 {agent} 的聊天已更换。录音将发送到你与 {agent} 的当前聊天。",
+    "zh-Hant": "錄音後，你與 {agent} 的聊天已更換。錄音將傳送到你與 {agent} 的目前聊天。"
+  },
+  "settings.hermes.recovery.notNow": {
+    "en": "Not now",
+    "vi": "Để sau",
+    "ja": "今はしない",
+    "zh": "暂不",
+    "zh-Hant": "暫不"
+  },
+  "settings.hermes.recovery.checking": {
+    "en": "Couldn’t check right now. Try again in a moment.",
+    "vi": "Chưa kiểm tra được lúc này. Hãy thử lại sau giây lát.",
+    "ja": "今は確認できませんでした。しばらくしてからもう一度お試しください。",
+    "zh": "暂时无法检查，请稍后再试。",
+    "zh-Hant": "暫時無法檢查，請稍後再試。"
+  },
+  "settings.hermes.recovery.assistantUnavailable": {
+    "en": "The assistant this was recorded for isn’t available. You can share or delete it.",
+    "vi": "Trợ lý nhận bản ghi này hiện không khả dụng. Bạn có thể chia sẻ hoặc xóa bản ghi.",
+    "ja": "この録音の送信先のアシスタントは利用できません。共有または削除できます。",
+    "zh": "这条录音对应的助手目前不可用。你可以分享或删除它。",
+    "zh-Hant": "這則錄音對應的助理目前無法使用。你可以分享或刪除它。"
+  },
+  "settings.hermes.recovery.ambiguous": {
+    "en": "Atum can’t confirm where this should go, so it won’t send it. You can share or delete it.",
+    "vi": "Atum không xác nhận được nơi cần gửi nên sẽ không gửi bản ghi này. Bạn có thể chia sẻ hoặc xóa bản ghi.",
+    "ja": "送信先を確認できないため、Atumはこの録音を送信しません。共有または削除できます。",
+    "zh": "Atum 无法确认这条录音应发送到哪里，因此不会发送。你可以分享或删除它。",
+    "zh-Hant": "Atum 無法確認這則錄音應傳送到哪裡，因此不會傳送。你可以分享或刪除它。"
+  },
+  "settings.hermes.recovery.aiConsent": {
+    "en": "Turn on AI features to send this recording.",
+    "vi": "Bật tính năng AI để gửi bản ghi này.",
+    "ja": "この録音を送信するには、AI機能をオンにしてください。",
+    "zh": "开启 AI 功能以发送这条录音。",
+    "zh-Hant": "開啟 AI 功能以傳送這則錄音。"
+  },
+  "settings.hermes.recovery.lastChecked": {
+    "en": "Last checked at {time}.",
+    "vi": "Kiểm tra lần cuối lúc {time}.",
+    "ja": "最終確認：{time}",
+    "zh": "上次检查时间：{time}",
+    "zh-Hant": "上次檢查時間：{time}"
+  },
+  "recordings.open": {
+    "en": "See recordings",
+    "vi": "Xem bản ghi",
+    "ja": "録音を見る",
+    "zh": "查看录音",
+    "zh-Hant": "查看錄音"
+  },
+  "recordings.locked": {
+    "en": "Recordings can’t be shown right now. Unlock your iPhone and make sure you’re signed in to Atum, then try again.",
+    "vi": "Hiện chưa thể hiển thị bản ghi. Hãy mở khóa iPhone và đảm bảo bạn đã đăng nhập Atum, rồi thử lại.",
+    "ja": "現在、録音を表示できません。iPhoneのロックを解除し、Atumにログインしていることを確認してから、もう一度お試しください。",
+    "zh": "暂时无法显示录音。请解锁 iPhone 并确认已登录 Atum，然后重试。",
+    "zh-Hant": "暫時無法顯示錄音。請解鎖 iPhone 並確認已登入 Atum，然後再試一次。"
+  },
+  "recordings.connecting": {
+    "en": "Showing recordings saved on this iPhone. Sending and setup continue once Atum finishes connecting.",
+    "vi": "Đang hiển thị các bản ghi lưu trên iPhone này. Việc gửi và thiết lập sẽ tiếp tục khi Atum kết nối xong.",
+    "ja": "このiPhoneに保存された録音を表示しています。Atumの接続が完了すると、送信と設定が再開されます。",
+    "zh": "正在显示保存在这台 iPhone 上的录音。Atum 连接完成后将继续发送和设置。",
+    "zh-Hant": "正在顯示儲存在這台 iPhone 上的錄音。Atum 連線完成後將繼續傳送和設定。"
+  },
+  "recordings.empty": {
+    "en": "No recordings on this iPhone.",
+    "vi": "Không có bản ghi nào trên iPhone này.",
+    "ja": "このiPhoneに録音はありません。",
+    "zh": "这台 iPhone 上没有录音。",
+    "zh-Hant": "這台 iPhone 上沒有錄音。"
+  },
+  "settings.statusConnecting": {
+    "en": "Connecting…",
+    "vi": "Đang kết nối…",
+    "ja": "接続中…",
+    "zh": "正在连接…",
+    "zh-Hant": "正在連線…"
+  },
+  "settings.statusUnavailable": {
+    "en": "Unavailable",
+    "vi": "Không khả dụng",
+    "ja": "利用できません",
+    "zh": "不可用",
+    "zh-Hant": "無法使用"
+  }
+}

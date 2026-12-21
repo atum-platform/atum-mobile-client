@@ -68,7 +68,7 @@ class CandidateAuthorityDispatchTests(unittest.TestCase):
             str(path.relative_to(ROOT))
             for path in MODULE.candidate_source_files([], ROOT / "ios/project.yml")
         }
-        for prefix in ("ios/Sources/AtumNativeAPI/", "ios/Sources/AtumChat/",
+        for prefix in ("ios/Sources/AtumExtensionCore/", "ios/Sources/AtumNativeAPI/", "ios/Sources/AtumChat/",
                        "ios/Sources/AtumDesign/", "ios/Vendor/AtumDesign/"):
             self.assertTrue(any(v.startswith(prefix) for v in values), prefix)
         self.assertFalse(any(v.startswith("ios/Sources/AtumPrototype/") for v in values),

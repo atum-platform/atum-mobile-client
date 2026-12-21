@@ -70,6 +70,71 @@ final class AtumCopyTableTests: XCTestCase {
         XCTAssertEqual(byKey.count, 2)
         XCTAssertEqual(byKey[.greeting]?["zh-Hant"], "哈囉 %1$@")
         XCTAssertEqual(byKey[.farewell]?["en"], "Goodbye")
+
+        let stringByLocale: [String: [String: String]] = table.byLocale()
+        XCTAssertEqual(stringByLocale["en"]?["greeting"], "Hello %1$@")
+        XCTAssertEqual(stringByLocale["en"]?["farewell"], "Goodbye")
+        XCTAssertEqual(stringByLocale["en"]?["unknown_extra_key"], "Ignored by typed enum")
+        XCTAssertEqual(stringByLocale["zh-Hant"]?["greeting"], "哈囉 %1$@")
+        XCTAssertNil(stringByLocale["ja"])
+    }
+
+    func testWave2AppCopyJSONTablesLoadCompleteAndValidFromAtumChatBundle() {
+        let fullFiveLocales = Set(["en", "vi", "ja", "zh", "zh-Hant"])
+        let expectedCounts: [(name: String, keys: Int, strings: Int, allFiveLocales: Bool)] = [
+            ("CapturePendingCopy", 83, 415, true),
+            ("CaptureOverlayExtraCopy", 81, 405, true),
+            ("TeamSpaceWave3PendingCopy", 76, 380, true),
+            ("TeamSpaceWave1PendingCopy", 61, 305, true),
+            ("TeamSpacePendingCopy", 54, 231, false),
+            ("ConversationPendingCopy", 30, 150, true),
+            ("TeamSpaceThreadsPendingCopy", 25, 125, true),
+            ("CompanyPendingCopy", 20, 100, true),
+            ("TeamSpaceWave1Round2Copy", 14, 70, true),
+        ]
+
+        var totalKeys = 0
+        var totalStrings = 0
+        for spec in expectedCounts {
+            let table = AtumCopyTable.load(named: spec.name, bundle: AtumCopyTable.resourceBundle)
+            XCTAssertEqual(table.entries.count, spec.keys, "\(spec.name) key count")
+            let stringCount = table.entries.values.reduce(0) { $0 + $1.count }
+            XCTAssertEqual(stringCount, spec.strings, "\(spec.name) localized string count")
+            totalKeys += table.entries.count
+            totalStrings += stringCount
+
+            for (key, row) in table.entries {
+                XCTAssertNotNil(row["en"], "\(spec.name).\(key) missing en")
+                if spec.allFiveLocales {
+                    XCTAssertEqual(Set(row.keys), fullFiveLocales, "\(spec.name).\(key) locales")
+                }
+                for (locale, value) in row {
+                    XCTAssertFalse(value.isEmpty, "\(spec.name).\(key).\(locale) empty")
+                }
+            }
+        }
+        XCTAssertEqual(totalKeys, 444)
+        XCTAssertEqual(totalStrings, 2181)
+
+        // Locale-first tables used by ConversationPendingCopy and CompanyPendingCopy.
+        for (name, expectedKeys) in [("ConversationPendingCopy", 30), ("CompanyPendingCopy", 20)] {
+            let byLocale: [String: [String: String]] = AtumCopyTable.load(
+                named: name, bundle: AtumCopyTable.resourceBundle
+            ).byLocale()
+            XCTAssertEqual(Set(byLocale.keys), fullFiveLocales, name)
+            for locale in fullFiveLocales {
+                XCTAssertEqual(byLocale[locale]?.count, expectedKeys, "\(name).\(locale)")
+            }
+        }
+
+        // Spot-check key prefixes & placeholders preserved verbatim.
+        let r2 = AtumCopyTable.load(named: "TeamSpaceWave1Round2Copy", bundle: AtumCopyTable.resourceBundle)
+        XCTAssertTrue(r2.entries.keys.allSatisfy { $0.hasPrefix("ios.team-space-w1r2.copy.") })
+        XCTAssertEqual(r2.text("ios.team-space-w1r2.copy.settingUp", locale: "vi"), "Đang thiết lập…")
+        let capture = AtumCopyTable.load(named: "CapturePendingCopy", bundle: AtumCopyTable.resourceBundle)
+        XCTAssertEqual(capture.text("overlay.limit", locale: "en"), "Recording · max 30:00")
+        let extra = AtumCopyTable.load(named: "CaptureOverlayExtraCopy", bundle: AtumCopyTable.resourceBundle)
+        XCTAssertEqual(extra.text("overlay.sendingTo", locale: "vi"), "Đang gửi tới {agent}…")
     }
 
     func testMissingOrMalformedResourceDegradesGracefully() {

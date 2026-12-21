@@ -1,4 +1,5 @@
 import AtumChat
+@testable import AtumExtensionCore
 @testable import AtumNativeAPI
 import CryptoKit
 @testable import AtumMobile

@@ -1,4 +1,4 @@
-import AtumNativeAPI
+import AtumExtensionCore
 import XCTest
 
 /// widgets.md §3.4: entities are scoped to the current generation, and suggestions need the

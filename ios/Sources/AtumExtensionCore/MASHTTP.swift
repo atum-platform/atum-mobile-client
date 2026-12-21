@@ -31,7 +31,7 @@ public final class MASHTTP: Sendable {
         case discovery, token, jwks, whoami, me, refresh, revoke, matrixBinding
     }
 
-    static let protocolContextKey = "AtumNativeAPI.MASHTTP.protocolContext"
+    package static let protocolContextKey = "AtumNativeAPI.MASHTTP.protocolContext"
     private let protocols: [URLProtocol.Type]?
     private let protocolContext: (NSObject & Sendable)?
     private let observe: (@Sendable (Phase, (any Error)?) -> Void)?
@@ -40,7 +40,7 @@ public final class MASHTTP: Sendable {
         protocolContext = nil
         self.observe = observe
     }
-    init(protocols: [URLProtocol.Type], protocolContext: (NSObject & Sendable)? = nil) {
+    package init(protocols: [URLProtocol.Type], protocolContext: (NSObject & Sendable)? = nil) {
         self.protocols = protocols
         self.protocolContext = protocolContext
         observe = nil
@@ -70,18 +70,17 @@ public final class MASHTTP: Sendable {
             authorizationCode: authorizationCode, accessToken: accessToken, metadata: metadata, now: Date())
     }
     @MainActor public func exchange(_ callback: OIDCAcceptedCallback, metadata: MASMetadata) async throws -> MASCodeDelivery {
-        try await exchange(callback, metadata: metadata, onIssued: nil)
+        try await exchangeCore(callback, metadata: metadata, onIssuedResponse: nil)
     }
-    @MainActor func exchange(_ callback: OIDCAcceptedCallback, metadata: MASMetadata,
-                             onIssued: ((OIDCRevocationGrant) -> Void)?) async throws -> MASCodeDelivery {
+    @MainActor package func exchangeCore(_ callback: OIDCAcceptedCallback, metadata: MASMetadata,
+                                         onIssuedResponse: ((OIDCTokenResponse) -> Void)?) async throws -> MASCodeDelivery {
         guard callback.flow.issuer == metadata.issuer, callback.flow.tokenEndpoint == metadata.tokenEndpoint else { throw MASHTTPFailure.invalidRequest }
         let started = Date()
         let response = try await observed(.token) {
             try OIDCTokenResponse.decode(await json(callback.tokenRequest(), tokenRequest: .authorizationCode))
         }
         let received = Date()
-        onIssued?(OIDCRevocationGrant(issuer: metadata.issuer, clientID: callback.flow.clientID,
-                                     refreshToken: response.refreshToken, accessToken: response.accessToken))
+        onIssuedResponse?(response)
         let keys = try await jwks(for: metadata)
         return MASCodeDelivery(grant: try callback.verifyGrant(response, jwks: keys, metadata: metadata, now: Date()),
                                requestStartedAt: started, responseReceivedAt: received)
@@ -102,7 +101,7 @@ public final class MASHTTP: Sendable {
             return OIDCRefreshReply(response: response, jwks: keys, verificationTime: Date())
         }
     }
-    func refreshForRevocation(_ request: URLRequest, metadata: MASMetadata) async throws -> OIDCTokenResponse {
+    package func refreshForRevocation(_ request: URLRequest, metadata: MASMetadata) async throws -> OIDCTokenResponse {
         guard request.url == metadata.tokenEndpoint, request.httpMethod == "POST", !Task.isCancelled else {
             throw OIDCRefreshFailure(.notSent)
         }
@@ -131,7 +130,7 @@ public final class MASHTTP: Sendable {
         var request = get(MatrixAuthenticatedDevice.whoamiURL)
         let authorization = "Bearer " + grant.response.accessToken
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
-        return try await observed(.whoami) {
+        return try await observed(.whoami) { [request] in
             let bytes = try await json(request, matrixAuthorization: authorization)
             return try MatrixAuthenticatedDevice.delivered(bytes, grant: grant, requested: requested)
         }
@@ -150,71 +149,56 @@ public final class MASHTTP: Sendable {
         }
     }
 
-    func verifySDKDevice(_ session: MatrixStoredSession) async throws {
+    package func verifySDKDevice(_ session: MatrixStoredSession) async throws {
         var request = get(MatrixAuthenticatedDevice.whoamiURL)
         let authorization = "Bearer " + session.accessToken
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
-        try await observed(.whoami) {
+        try await observed(.whoami) { [request] in
             let bytes = try await json(request, matrixAuthorization: authorization)
             try MatrixAuthenticatedDevice.verifySDKWhoami(bytes, session: session)
         }
     }
 
-    static let matrixBindingURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/auth/matrix-binding")!
+    package static let matrixBindingURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/auth/matrix-binding")!
 
-    func matrixBinding(domainAccessToken: String, matrixAccessToken: String? = nil) async throws -> MatrixSDKBinding {
+    package func matrixBinding(domainAccessToken: String, matrixAccessToken: String? = nil) async throws -> MatrixSDKBinding {
         let domainBearer = "Bearer " + domainAccessToken
         let matrixBearer = matrixAccessToken.map { "Bearer " + $0 }
         var request = URLRequest(url: Self.matrixBindingURL)
         request.httpMethod = "POST"
         request.setValue(domainBearer, forHTTPHeaderField: "Authorization")
         request.setValue(matrixBearer, forHTTPHeaderField: "X-Atum-Matrix-Authorization")
-        return try await observed(.matrixBinding) {
+        return try await observed(.matrixBinding) { [request] in
             try MatrixSDKBinding.decode(await json(request, matrixAuthorization: matrixBearer,
                                                    bearer: domainBearer, tokenRequest: .matrixBinding))
         }
     }
     /// The sole domain read allowed before account binding. Shell admits the
     /// domain grant or the pilot's combined bearer at this fixed endpoint.
-    static let domainMeURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/me")!
-    func domainMe(accessToken: String, combinedRestore: Bool = false) async throws -> OIDCMe {
+    package static let domainMeURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/me")!
+    package func domainMe(accessToken: String, combinedRestore: Bool = false) async throws -> OIDCMe {
         var request = get(Self.domainMeURL)
         let authorization = "Bearer " + accessToken
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
-        return try await observed(.me) {
+        return try await observed(.me) { [request] in
             try NativeAPI.decode(OIDCMe.self, from: await json(request, bearer: authorization,
                 tokenRequest: combinedRestore ? .combinedRestore : .other))
         }
     }
     /// RFC7009 acknowledges an unknown/already-revoked token with HTTP200 and
     /// does not require a JSON response. Each token POST is sent once.
-    func revokeDomain(_ record: OIDCStoredGrant, metadata: MASMetadata) async throws {
+    package func revokeDomain(_ record: OIDCStoredGrant, metadata: MASMetadata) async throws {
         try await observed(.revoke) {
             for request in try Self.domainRevocationRequests(record, metadata: metadata) {
                 _ = try await json(request, acknowledgementOnly: true)
             }
         }
     }
-    enum RevocationKind: String, CaseIterable {
+    package enum RevocationKind: String, CaseIterable {
         case refresh = "refresh_token"
         case access = "access_token"
     }
-    func revoke(_ grant: OIDCRevocationGrant, metadata: MASMetadata) async throws {
-        var failure: (any Error)?
-        for kind in RevocationKind.allCases {
-            guard let token = kind == .refresh ? grant.refreshToken : grant.accessToken else { continue }
-            do { try await revoke(token, kind: kind, grant: grant, metadata: metadata) }
-            catch { failure = error }
-        }
-        if let failure { throw failure }
-    }
-    func revoke(_ token: String, kind: RevocationKind, grant: OIDCRevocationGrant, metadata: MASMetadata) async throws {
-        try grant.validate()
-        guard grant.issuer == metadata.issuer,
-              grant.sdkRevocationEndpoint.map({ $0.absoluteString == metadata.revocationEndpoint.absoluteString }) ?? true else {
-            throw MASHTTPFailure.invalidRequest
-        }
-        let request = Self.revocationRequest(token, hint: kind.rawValue, clientID: grant.clientID, metadata: metadata)
+    package func sendAcknowledgement(_ request: URLRequest) async throws {
         _ = try await json(request, acknowledgementOnly: true)
     }
     public func revokeDrive(_ record: OIDCStoredGrant, metadata: MASMetadata) async throws {
@@ -223,13 +207,13 @@ public final class MASHTTP: Sendable {
         }
         try await revokeDomain(record, metadata: metadata)
     }
-    static func domainRevocationRequests(_ record: OIDCStoredGrant, metadata: MASMetadata) throws -> [URLRequest] {
+    package static func domainRevocationRequests(_ record: OIDCStoredGrant, metadata: MASMetadata) throws -> [URLRequest] {
         guard record.issuer == metadata.issuer else { throw MASHTTPFailure.invalidRequest }
         return [(record.refreshToken, "refresh_token"), (record.accessToken, "access_token")].map { token, hint in
             revocationRequest(token, hint: hint, clientID: record.clientID, metadata: metadata)
         }
     }
-    private func observed<T>(_ phase: Phase, operation: () async throws -> T) async throws -> T {
+    private func observed<T>(_ phase: Phase, operation: @Sendable () async throws -> T) async throws -> T {
         do {
             let value = try await operation()
             observe?(phase, nil)
@@ -240,7 +224,7 @@ public final class MASHTTP: Sendable {
         }
     }
 
-    static func retryAfterSeconds(_ value: String?, now: Date = Date()) -> Int {
+    package static func retryAfterSeconds(_ value: String?, now: Date = Date()) -> Int {
         let minimum = 1, maximum = 300, fallback = 30
         guard let value, value.utf8.count <= 64 else { return fallback }
         let text = value.trimmingCharacters(in: .whitespaces)
@@ -255,7 +239,7 @@ public final class MASHTTP: Sendable {
         return Int(min(max(ceil(date.timeIntervalSince(now)), Double(minimum)), Double(maximum)))
     }
 
-    private static func revocationRequest(_ token: String, hint: String, clientID: String,
+    package static func revocationRequest(_ token: String, hint: String, clientID: String,
                                           metadata: MASMetadata) -> URLRequest {
         var request = URLRequest(url: metadata.revocationEndpoint)
         request.httpMethod = "POST"
@@ -308,18 +292,18 @@ public final class MASHTTP: Sendable {
 
 /// A streamed upload may ask for its initial body and later a replay. Only the
 /// first stream is supplied; ambiguity is resolved by the grant coordinator.
-final class MASOneShotBody: @unchecked Sendable {
+package final class MASOneShotBody: @unchecked Sendable {
     private let lock = NSLock()
     private var data: Data?
-    init(_ data: Data?) { self.data = data }
-    func consume() -> InputStream? {
+    package init(_ data: Data?) { self.data = data }
+    package func consume() -> InputStream? {
         lock.withLock {
             guard let data else { return nil }
             self.data = nil
             return InputStream(data: data)
         }
     }
-    func clear() { lock.withLock { data = nil } }
+    package func clear() { lock.withLock { data = nil } }
 }
 
 // Delegate callbacks use a serial operation queue; cancellation/start can run

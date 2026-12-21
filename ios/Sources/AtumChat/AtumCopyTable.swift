@@ -10,7 +10,7 @@ public struct AtumCopyTable: Sendable, Equatable {
     public let entries: [String: [String: String]]
 
     private final class BundleFinder {}
-    static let resourceBundle = findBundle("AtumDesign_AtumChat")
+    public static let resourceBundle = findBundle("AtumDesign_AtumChat")
     package static let nativeAPIBundle = findBundle("AtumDesign_AtumNativeAPI")
 
     // SwiftPM's generated Bundle.module traps if the entire bundle is absent.
@@ -103,6 +103,17 @@ public struct AtumCopyTable: Sendable, Equatable {
             guard let key = Key(rawValue: rawKey) else { continue }
             for (locale, value) in locales {
                 result[locale, default: [:]][key] = value
+            }
+        }
+        return result
+    }
+
+    /// Projects the table into `[locale: [String: String]]` for string-keyed namespaces indexed by locale first.
+    public func byLocale() -> [String: [String: String]] {
+        var result: [String: [String: String]] = [:]
+        for (rawKey, locales) in entries {
+            for (locale, value) in locales {
+                result[locale, default: [:]][rawKey] = value
             }
         }
         return result

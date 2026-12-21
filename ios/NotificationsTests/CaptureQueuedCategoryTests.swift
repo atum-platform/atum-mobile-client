@@ -1,4 +1,4 @@
-import AtumChat
+import AtumExtensionCore
 import MatrixRustSDK
 import UserNotifications
 import XCTest

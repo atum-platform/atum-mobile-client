@@ -31,6 +31,15 @@ public struct MASMetadata: Sendable {
     public let issuer: String
     public let authorizationEndpoint, tokenEndpoint, jwksURI, revocationEndpoint: URL
     public let signingAlgorithms: Set<String>
+    package init(issuer: String, authorizationEndpoint: URL, tokenEndpoint: URL,
+                 jwksURI: URL, revocationEndpoint: URL, signingAlgorithms: Set<String>) {
+        self.issuer = issuer
+        self.authorizationEndpoint = authorizationEndpoint
+        self.tokenEndpoint = tokenEndpoint
+        self.jwksURI = jwksURI
+        self.revocationEndpoint = revocationEndpoint
+        self.signingAlgorithms = signingAlgorithms
+    }
     public static func decode(_ data: Data, expectedIssuer: String) throws -> Self {
         guard data.count <= 262_144 else { throw OIDCFailure.invalidConfiguration }
         do {
@@ -63,7 +72,7 @@ public struct MASMetadata: Sendable {
             guard methods.contains("S256") else { throw OIDCFailure.invalidConfiguration }
         }
     }
-    static func isHTTPS(_ url: URL) -> Bool {
+    package static func isHTTPS(_ url: URL) -> Bool {
         url.scheme == "https" && url.host?.isEmpty == false && url.user == nil && url.password == nil && url.fragment == nil
     }
 }
@@ -190,8 +199,8 @@ public struct OIDCAcceptedCallback: Sendable, CustomDebugStringConvertible {
     }
 }
 
-enum OIDCForm {
-    static func encode(_ fields: [(String, String)]) -> Data {
+package enum OIDCForm {
+    package static func encode(_ fields: [(String, String)]) -> Data {
         func escaped(_ value: String) -> String {
             value.utf8.map { byte in
                 if (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || [45, 46, 95, 126].contains(byte) { return String(UnicodeScalar(byte)) }
@@ -202,7 +211,7 @@ enum OIDCForm {
     }
 }
 
-extension Data {
+package extension Data {
     var base64URL: String { base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
     init?(base64URL string: String) {
         guard !string.isEmpty, string.utf8.count <= 349_528,

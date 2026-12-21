@@ -1,6 +1,6 @@
 import Foundation
 import Security
-@testable import AtumNativeAPI
+@testable import AtumExtensionCore
 
 final class FixtureSignOutKeychain: OIDCKeychainOperations, MatrixKeychainReading, @unchecked Sendable {
     private let lock = NSLock()

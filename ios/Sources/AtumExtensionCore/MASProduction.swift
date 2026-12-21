@@ -16,7 +16,7 @@ public enum SignInEntry: String, Equatable, Sendable, CaseIterable {
 public enum MASProduction {
     public static let issuer = "https://auth.atumplatform.com/"
     public static let discoveryURL = URL(string: issuer + ".well-known/openid-configuration")!
-    static let matrixClientID = "01M4AFFPZ5299GNAEJFKC5HAF8"
+    package static let matrixClientID = "01M4AFFPZ5299GNAEJFKC5HAF8"
     public static let combinedMatrixClientID = "01MDQW96M08CJ0D1ZS9C69PAMX"
     public static let combinedAccountScope = "urn:atum:account"
     public static let combinedAccountPrompt = "select_account"
@@ -87,7 +87,7 @@ public enum MASProduction {
         return parts.url ?? url
     }
 
-    static func isCombinedAuthorizationSecret(_ value: String) -> Bool {
+    package static func isCombinedAuthorizationSecret(_ value: String) -> Bool {
         guard (22...86).contains(value.utf8.count), let bytes = Data(base64URL: value) else { return false }
         return (16...64).contains(bytes.count)
     }

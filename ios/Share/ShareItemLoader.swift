@@ -1,6 +1,6 @@
 import Foundation
 import UniformTypeIdentifiers
-import AtumNativeAPI
+import AtumExtensionCore
 
 /// All providers are consumed sequentially. Copy inside the callback: its URL expires on return.
 @MainActor

@@ -105,6 +105,8 @@ targets:
         embed: true
       - package: AtumDesign
       - package: AtumDesign
+        product: AtumExtensionCore
+      - package: AtumDesign
         product: AtumNativeAPI
       # Matrix HTML for the chat (SwiftSoup); app only, never the extensions.
       - package: AtumDesign
@@ -176,9 +178,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: AtumDesign
-        product: AtumNativeAPI
-      - package: AtumDesign
-        product: AtumChat
+        product: AtumExtensionCore
       # Linked, not embedded: an app extension may not carry its own
       # Frameworks folder (App Store validation), and a second copy collides
       # with the app's. The extension loads the app's copy at run time.
@@ -227,9 +227,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: AtumDesign
-        product: AtumNativeAPI
-      - package: AtumDesign
-        product: AtumChat
+        product: AtumExtensionCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.atum.mobile.share
@@ -255,9 +253,7 @@ targets:
       - path: Shared/AtumIntents
     dependencies:
       - package: AtumDesign
-        product: AtumNativeAPI
-      - package: AtumDesign
-        product: AtumChat
+        product: AtumExtensionCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.atum.mobile.widgets
@@ -291,9 +287,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: AtumDesign
-        product: AtumNativeAPI
-      - package: AtumDesign
-        product: AtumChat
+        product: AtumExtensionCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.atum.mobile.widgets.tests
@@ -315,9 +309,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: AtumDesign
-        product: AtumNativeAPI
-      - package: AtumDesign
-        product: AtumChat
+        product: AtumExtensionCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.atum.mobile.share.tests
@@ -335,9 +327,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: AtumDesign
-        product: AtumNativeAPI
-      - package: AtumDesign
-        product: AtumChat
+        product: AtumExtensionCore
       - package: MatrixRustSDK
     settings:
       base:
@@ -371,6 +361,8 @@ targets:
       - Tests/Support/FixtureSignOutKeychain.swift
     dependencies:
       - target: AtumMobile
+      - package: AtumDesign
+        product: AtumExtensionCore
       - package: AtumDesign
         product: AtumChat
       - package: AtumDesign

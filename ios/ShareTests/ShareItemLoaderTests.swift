@@ -1,4 +1,4 @@
-import AtumNativeAPI
+import AtumExtensionCore
 import UniformTypeIdentifiers
 import XCTest
 

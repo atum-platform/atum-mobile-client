@@ -5,6 +5,7 @@ import MatrixRustSDK
 import Network
 import Security
 import XCTest
+@testable import AtumExtensionCore
 @testable import AtumMobile
 @testable import AtumNativeAPI
 

@@ -1,4 +1,4 @@
-import AtumNativeAPI
+import AtumExtensionCore
 import SwiftUI
 
 /// The share sheet: Cancel, the title with the selected count, and Send; then what is

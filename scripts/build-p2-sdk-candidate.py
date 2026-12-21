@@ -32,6 +32,7 @@ def candidate_source_files(study_sources, project_source):
         *(ROOT / "ios/App/PushLocalizations").glob("*.xcstrings"),
         *(ROOT / "ios/Notifications").glob("*"),
         ROOT / "ios/Package.swift",
+        *(ROOT / "ios/Sources/AtumExtensionCore").rglob("*.swift"),
         *(ROOT / "ios/Sources/AtumNativeAPI").glob("*.swift"),
         *(ROOT / "ios/Sources/AtumChat").rglob("*.swift"),
         *(ROOT / "ios/Sources/AtumDesign").rglob("*.swift"),
