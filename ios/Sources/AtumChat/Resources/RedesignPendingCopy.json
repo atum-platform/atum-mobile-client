@@ -1,0 +1,303 @@
+{
+  "screenPreferences": {
+    "en": "Preferences",
+    "vi": "Tùy chọn",
+    "ja": "環境設定",
+    "zh": "偏好设置",
+    "zh-Hant": "偏好設定"
+  },
+  "screenPreferencesNamed": {
+    "en": "{screen} preferences",
+    "vi": "Tùy chọn {screen}",
+    "ja": "{screen}の環境設定",
+    "zh": "{screen}偏好设置",
+    "zh-Hant": "{screen}偏好設定"
+  },
+  "voiceMarkMenuTitle": {
+    "en": "Send recording to",
+    "vi": "Gửi bản ghi tới",
+    "ja": "録音の送信先",
+    "zh": "录音发送至",
+    "zh-Hant": "錄音傳送至"
+  },
+  "voiceMarkChooseDestinationAction": {
+    "en": "Choose destination",
+    "vi": "Chọn nơi nhận",
+    "ja": "送信先を選択",
+    "zh": "选择发送目标",
+    "zh-Hant": "選擇傳送目標"
+  },
+  "voiceMarkHint": {
+    "en": "Starts a recording. Hold to choose where it goes.",
+    "vi": "Bắt đầu ghi âm. Nhấn giữ để chọn nơi nhận.",
+    "ja": "録音を開始します。長押しで送信先を選べます。",
+    "zh": "开始录音。长按可选择发送目标。",
+    "zh-Hant": "開始錄音。長按可選擇傳送目標。"
+  },
+  "voiceMarkHintSingle": {
+    "en": "Starts a recording.",
+    "vi": "Bắt đầu ghi âm.",
+    "ja": "録音を開始します。",
+    "zh": "开始录音。",
+    "zh-Hant": "開始錄音。"
+  },
+  "voiceMarkDestinationSelected": {
+    "en": "Destination: {destination}",
+    "vi": "Nơi nhận: {destination}",
+    "ja": "送信先：{destination}",
+    "zh": "发送目标：{destination}",
+    "zh-Hant": "傳送目標：{destination}"
+  },
+  "captureAccessorySendingOne": {
+    "en": "Sending 1 recording…",
+    "vi": "Đang gửi 1 bản ghi…",
+    "ja": "1件の録音を送信中…",
+    "zh": "正在发送 1 条录音…",
+    "zh-Hant": "正在傳送 1 則錄音…"
+  },
+  "captureAccessorySendingCount": {
+    "en": "Sending {count} recordings…",
+    "vi": "Đang gửi {count} bản ghi…",
+    "ja": "{count}件の録音を送信中…",
+    "zh": "正在发送 {count} 条录音…",
+    "zh-Hant": "正在傳送 {count} 則錄音…"
+  },
+  "captureAccessoryByteProgress": {
+    "en": "{sent} of {total}",
+    "vi": "{sent} / {total}",
+    "ja": "{sent} / {total}",
+    "zh": "{sent} / {total}",
+    "zh-Hant": "{sent} / {total}"
+  },
+  "captureAccessoryOfflineWaitingOne": {
+    "en": "Offline · 1 recording waiting",
+    "vi": "Ngoại tuyến · 1 bản ghi đang chờ",
+    "ja": "オフライン · 1件の録音が送信待ち",
+    "zh": "已离线 · 1 条录音等待发送",
+    "zh-Hant": "已離線 · 1 則錄音等待傳送"
+  },
+  "captureAccessoryOfflineWaitingCount": {
+    "en": "Offline · {count} recordings waiting",
+    "vi": "Ngoại tuyến · {count} bản ghi đang chờ",
+    "ja": "オフライン · {count}件の録音が送信待ち",
+    "zh": "已离线 · {count} 条录音等待发送",
+    "zh-Hant": "已離線 · {count} 則錄音等待傳送"
+  },
+  "captureAccessoryOfflineWaitingShort": {
+    "en": "Offline · will send when online",
+    "vi": "Ngoại tuyến · sẽ gửi khi có mạng",
+    "ja": "オフライン · 接続時に送信します",
+    "zh": "已离线 · 联网后自动发送",
+    "zh-Hant": "已離線 · 連線後自動傳送"
+  },
+  "captureAccessoryHeldOne": {
+    "en": "1 recording needs action",
+    "vi": "1 bản ghi cần xử lý",
+    "ja": "対応が必要な録音 1件",
+    "zh": "1 条录音需要处理",
+    "zh-Hant": "1 則錄音需要處理"
+  },
+  "captureAccessoryHeldCount": {
+    "en": "{count} recordings need action",
+    "vi": "{count} bản ghi cần xử lý",
+    "ja": "対応が必要な録音 {count}件",
+    "zh": "{count} 条录音需要处理",
+    "zh-Hant": "{count} 則錄音需要處理"
+  },
+  "captureAccessorySentTo": {
+    "en": "Sent to {destination}",
+    "vi": "Đã gửi tới {destination}",
+    "ja": "{destination}に送信しました",
+    "zh": "已发送至 {destination}",
+    "zh-Hant": "已傳送至 {destination}"
+  },
+  "captureAccessoryResultInChat": {
+    "en": "Result in chat",
+    "vi": "Kết quả trong cuộc trò chuyện",
+    "ja": "結果はチャットに表示",
+    "zh": "结果在聊天中",
+    "zh-Hant": "結果在聊天中"
+  },
+  "captureAccessoryOpenRecordingsHint": {
+    "en": "Opens Recordings.",
+    "vi": "Mở danh sách Bản ghi.",
+    "ja": "録音一覧を開きます。",
+    "zh": "打开录音列表。",
+    "zh-Hant": "開啟錄音清單。"
+  },
+  "captureTrackUpload": {
+    "en": "Upload",
+    "vi": "Tải lên",
+    "ja": "アップロード",
+    "zh": "上传",
+    "zh-Hant": "上傳"
+  },
+  "captureTrackProcessing": {
+    "en": "Processing",
+    "vi": "Xử lý",
+    "ja": "処理",
+    "zh": "处理",
+    "zh-Hant": "處理"
+  },
+  "captureProcessingNotStarted": {
+    "en": "Not started",
+    "vi": "Chưa bắt đầu",
+    "ja": "未開始",
+    "zh": "尚未开始",
+    "zh-Hant": "尚未開始"
+  },
+  "captureProcessingNotReported": {
+    "en": "Not reported here",
+    "vi": "Không hiển thị ở đây",
+    "ja": "ここには表示されません",
+    "zh": "此处不显示",
+    "zh-Hant": "此處不顯示"
+  },
+  "captureUploadNextTryInSeconds": {
+    "en": "Next try in {seconds} s",
+    "vi": "Thử lại sau {seconds} giây",
+    "ja": "{seconds}秒後に再試行",
+    "zh": "{seconds} 秒后重试",
+    "zh-Hant": "{seconds} 秒後重試"
+  },
+  "spaceSwitcherTitle": {
+    "en": "Switch space",
+    "vi": "Chuyển không gian",
+    "ja": "スペースを切り替え",
+    "zh": "切换空间",
+    "zh-Hant": "切換空間"
+  },
+  "spacePersonalSubtitle": {
+    "en": "Your chats, assistants, and Drive",
+    "vi": "Trò chuyện, trợ lý và Drive của bạn",
+    "ja": "チャット、アシスタント、Drive",
+    "zh": "你的对话、助手与 Drive",
+    "zh-Hant": "你的對話、助理與 Drive"
+  },
+  "spacePersonalSubtitleWithWork": {
+    "en": "Your chats, assistants, Work, and Drive",
+    "vi": "Trò chuyện, trợ lý, Work và Drive của bạn",
+    "ja": "チャット、アシスタント、Work、Drive",
+    "zh": "你的对话、助手、Work 与 Drive",
+    "zh-Hant": "你的對話、助理、Work 與 Drive"
+  },
+  "spaceTeamSpacesHeading": {
+    "en": "Team Spaces",
+    "vi": "Không gian nhóm",
+    "ja": "チームスペース",
+    "zh": "团队空间",
+    "zh-Hant": "團隊空間"
+  },
+  "spaceRoleEmployee": {
+    "en": "Employee",
+    "vi": "Nhân viên",
+    "ja": "社員",
+    "zh": "员工",
+    "zh-Hant": "員工"
+  },
+  "spaceConfirmedCompaniesFootnote": {
+    "en": "Only companies where your membership is confirmed appear here. Your personal chats stay private in Personal.",
+    "vi": "Chỉ các công ty đã xác nhận tư cách thành viên của bạn mới xuất hiện ở đây. Trò chuyện cá nhân luôn tách biệt trong Cá nhân.",
+    "ja": "メンバーとして承認済みの会社のみ表示されます。個人のチャットは「個人」に非公開で保たれます。",
+    "zh": "此处仅显示已确认成员身份的公司。你的个人对话始终独立保存在“个人”空间中。",
+    "zh-Hant": "此處僅顯示已確認成員身分的公司。你的個人對話始終獨立保存在「個人」空間中。"
+  },
+  "spaceSwitchedToCompany": {
+    "en": "Switched to {company}",
+    "vi": "Đã chuyển sang {company}",
+    "ja": "{company}に切り替えました",
+    "zh": "已切换至 {company}",
+    "zh-Hant": "已切換至 {company}"
+  },
+  "spacePersonalChatsHidden": {
+    "en": "Personal chats hidden",
+    "vi": "Đã ẩn trò chuyện cá nhân",
+    "ja": "個人チャットは非表示です",
+    "zh": "已隐藏个人对话",
+    "zh-Hant": "已隱藏個人對話"
+  },
+  "spaceBackInPersonal": {
+    "en": "Back in Personal",
+    "vi": "Đã quay lại Cá nhân",
+    "ja": "個人スペースに戻りました",
+    "zh": "已回到个人空间",
+    "zh-Hant": "已回到個人空間"
+  },
+  "spaceAvatarSwitchLabel": {
+    "en": "{name}, switch space",
+    "vi": "{name}, chuyển không gian",
+    "ja": "{name}、スペースを切り替え",
+    "zh": "{name}，切换空间",
+    "zh-Hant": "{name}，切換空間"
+  },
+  "spaceAppSettingsRowTitle": {
+    "en": "Atum Settings",
+    "vi": "Cài đặt Atum",
+    "ja": "Atumの設定",
+    "zh": "Atum 设置",
+    "zh-Hant": "Atum 設定"
+  },
+  "spaceSettingsRowSubtitle": {
+    "en": "Account, notifications, and app",
+    "vi": "Tài khoản, thông báo và ứng dụng",
+    "ja": "アカウント、通知、アプリ",
+    "zh": "账号、通知与应用",
+    "zh-Hant": "帳號、通知與應用程式"
+  },
+  "spaceMembershipRevokedNotice": {
+    "en": "Returned to Personal. You no longer have access to {company}.",
+    "vi": "Đã quay lại Cá nhân. Bạn không còn quyền truy cập {company}.",
+    "ja": "個人スペースに戻りました。{company}へのアクセス権がなくなりました。",
+    "zh": "已回到个人空间。你已不再拥有 {company} 的访问权限。",
+    "zh-Hant": "已回到個人空間。你已不再擁有 {company} 的存取權限。"
+  },
+  "spaceMembershipRevokedFallback": {
+    "en": "Returned to Personal. That Team Space is no longer available.",
+    "vi": "Đã quay lại Cá nhân. Không gian nhóm đó không còn khả dụng.",
+    "ja": "個人スペースに戻りました。そのチームスペースは利用できなくなりました。",
+    "zh": "已回到个人空间。该团队空间已不可用。",
+    "zh-Hant": "已回到個人空間。該團隊空間已無法使用。"
+  },
+  "spaceCreateNewTeam": {
+    "en": "Create new team",
+    "vi": "Tạo nhóm mới",
+    "ja": "新しいチームを作成",
+    "zh": "创建新团队",
+    "zh-Hant": "建立新團隊"
+  },
+  "spaceRowOpenSettingsLabel": {
+    "en": "Account settings",
+    "vi": "Cài đặt tài khoản",
+    "ja": "アカウント設定",
+    "zh": "账号设置",
+    "zh-Hant": "帳號設定"
+  },
+  "spaceCompanyOpenSettingsLabel": {
+    "en": "{company} settings",
+    "vi": "Cài đặt {company}",
+    "ja": "{company}の設定",
+    "zh": "{company} 设置",
+    "zh-Hant": "{company} 設定"
+  },
+  "captureHardwarePersonalDestination": {
+    "en": "Personal · {destination}",
+    "vi": "Cá nhân · {destination}",
+    "ja": "個人 · {destination}",
+    "zh": "个人 · {destination}",
+    "zh-Hant": "個人 · {destination}"
+  },
+  "captureHardwarePersonalOnly": {
+    "en": "Personal · Voice capture",
+    "vi": "Cá nhân · Ghi âm nhanh",
+    "ja": "個人 · クイック録音",
+    "zh": "个人 · 快速录音",
+    "zh-Hant": "個人 · 快速錄音"
+  },
+  "captureHardwareControlDescription": {
+    "en": "Records to your Personal space",
+    "vi": "Ghi âm vào không gian Cá nhân",
+    "ja": "個人スペースに録音します",
+    "zh": "录音保存至你的个人空间",
+    "zh-Hant": "錄音儲存至你的個人空間"
+  }
+}

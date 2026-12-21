@@ -7,12 +7,63 @@ enum WidgetSnapshotSource {
     static func live() -> (any WidgetSnapshotReading)? { try? WidgetSnapshotStore() }
 }
 
+/// Minimal synthetic gallery and placeholder entries required by WidgetKit (widgets.md §2.7).
+/// Never reads the user's snapshot; test-only scenarios and preview fixtures live in
+/// `WidgetFixtures.swift` (`#if DEBUG`, excluded from Release).
+enum WidgetGalleryPlaceholder {
+    private static let generation = WidgetSnapshot.generation(
+        for: UUID(uuidString: "00000000-0000-4000-8000-00000000a7a0")!
+    )
+    private static let total = 3
+
+    private static func read(now: Date) -> WidgetSnapshot.Read {
+        let rows: [(name: String, kind: WidgetSnapshot.Kind, mark: WidgetSnapshot.Mark)] = [
+            ("Atum", .atum, .none),
+            ("Lan", .person, .count(2)),
+            ("Minh", .person, .mention(1)),
+            ("Team", .group, .quietDot),
+        ]
+        var marks: [String: WidgetSnapshot.Mark] = [:]
+        var atumRoomKey: String?
+        var chats: [WidgetSnapshot.Identity.Chat] = []
+        chats.reserveCapacity(rows.count)
+        for (index, row) in rows.enumerated() {
+            let roomID = "!fixture-\(row.name):atum.invalid"
+            let key = WidgetSnapshot.roomKey(generation: generation, roomID: roomID)
+            let isAtum = row.kind == .atum
+            marks[key] = row.mark
+            if isAtum, atumRoomKey == nil { atumRoomKey = key }
+            chats.append(WidgetSnapshot.Identity.Chat(
+                id: key, roomID: roomID, kind: row.kind, name: row.name,
+                faceFile: nil, latestEventAt: now.addingTimeInterval(TimeInterval(-3_600 * index)),
+                isAtum: isAtum
+            ))
+        }
+        let counts = WidgetSnapshot.Counts(
+            state: .signedIn, generation: generation, observedAt: now, writtenAt: now,
+            appIconCount: total, marks: marks, atumRoomKey: atumRoomKey
+        )
+        return (counts, WidgetSnapshot.Identity(generation: generation, chats: chats))
+    }
+
+    static func chatsEntry(family: WidgetFamily, date: Date, isPlaceholder: Bool = false) -> ChatsEntry {
+        let built = WidgetTimelineBuilder.chatsEntries(read: read(now: date), family: family, now: date) { _, _, _ in nil }[0]
+        return ChatsEntry(date: date, counts: built.counts, roster: built.roster, isPlaceholder: isPlaceholder)
+    }
+
+    /// `family` matters: accessories never carry the chat's identity, even in the gallery.
+    static func chatEntry(family: WidgetFamily = .systemSmall, date: Date, isPlaceholder: Bool = false) -> ChatEntry {
+        let built = WidgetTimelineBuilder.chatEntries(read: read(now: date), family: family, configured: nil, now: date) { _, _, _ in nil }[0]
+        return ChatEntry(date: date, counts: built.counts, target: built.target, isPlaceholder: isPlaceholder)
+    }
+}
+
 struct ChatsTimelineProvider: TimelineProvider {
     var makeReader: @Sendable () -> (any WidgetSnapshotReading)? = { WidgetSnapshotSource.live() }
     var now: @Sendable () -> Date = { Date() }
 
     func placeholder(in context: Context) -> ChatsEntry {
-        WidgetFixtures.chatsEntry(family: context.family, date: now(), isPlaceholder: true)
+        WidgetGalleryPlaceholder.chatsEntry(family: context.family, date: now(), isPlaceholder: true)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (ChatsEntry) -> Void) {
@@ -24,11 +75,11 @@ struct ChatsTimelineProvider: TimelineProvider {
                             policy: WidgetTimelineBuilder.policy))
     }
 
-    /// The gallery always shows the synthetic fixture, even when signed in (widgets.md §2.7).
+    /// The gallery always shows the synthetic placeholder, even when signed in (widgets.md §2.7).
     /// Otherwise the snapshot is read exactly once per timeline.
     func entries(family: WidgetFamily, isPreview: Bool) -> [ChatsEntry] {
         let date = now()
-        if isPreview { return [WidgetFixtures.chatsEntry(family: family, date: date)] }
+        if isPreview { return [WidgetGalleryPlaceholder.chatsEntry(family: family, date: date)] }
         guard let reader = makeReader() else {
             return WidgetTimelineBuilder.chatsEntries(read: nil, family: family, now: date) { _, _, _ in nil }
         }
@@ -43,7 +94,7 @@ struct ChatTimelineProvider: AppIntentTimelineProvider {
     var now: @Sendable () -> Date = { Date() }
 
     func placeholder(in context: Context) -> ChatEntry {
-        WidgetFixtures.chatEntry(family: context.family, date: now(), isPlaceholder: true)
+        WidgetGalleryPlaceholder.chatEntry(family: context.family, date: now(), isPlaceholder: true)
     }
 
     func snapshot(for configuration: SelectChatIntent, in context: Context) async -> ChatEntry {
@@ -57,7 +108,7 @@ struct ChatTimelineProvider: AppIntentTimelineProvider {
 
     func entries(family: WidgetFamily, configured: ChatEntity?, isPreview: Bool) -> [ChatEntry] {
         let date = now()
-        if isPreview { return [WidgetFixtures.chatEntry(family: family, date: date)] }
+        if isPreview { return [WidgetGalleryPlaceholder.chatEntry(family: family, date: date)] }
         guard let reader = makeReader() else {
             return WidgetTimelineBuilder.chatEntries(read: nil, family: family, configured: configured, now: date) { _, _, _ in nil }
         }

@@ -153,3 +153,46 @@ struct AppleContextCard: View {
         .accessibilityIdentifier("chat.apple-consent")
     }
 }
+
+/// The in-chat OS-denied recovery card (`card.denied`, C0 section D): shown
+/// non-blockingly when a source switch is on in Atum but iOS permission is
+/// denied, giving one-tap access to iOS Settings.
+struct AppleDeniedCard: View {
+    let design: LiveDesign
+    let source: AppleSource
+    let openSettings: @MainActor () -> Void
+    let dismiss: @MainActor () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var kit: AtumKit { design.kit }
+
+    var body: some View {
+        VStack(spacing: kit.space(.s3)) {
+            Text(AppleSourcesText.denied(design, source))
+                .font(.footnote)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: openSettings) {
+                Text(AppleSourcesText.text(design, .actionOpenSettings))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(AtumPrimaryButtonStyle(atum: atum, scheme: scheme))
+            .accessibilityIdentifier("chat.apple-denied.open-settings")
+            Button(AppleSourcesText.text(design, .cardNotNow), action: dismiss)
+                .buttonStyle(AtumQuietButtonStyle(atum: atum, scheme: scheme))
+                .accessibilityIdentifier("chat.apple-denied.dismiss")
+        }
+        .padding(kit.space(.s4))
+        .frame(maxWidth: .infinity)
+        .background {
+            RoundedRectangle(cornerRadius: kit.phoneRadius(.lg), style: .continuous)
+                .fill(atum.color(.cell, scheme: scheme))
+        }
+        .padding(.horizontal, kit.space(.s3))
+        .padding(.vertical, kit.space(.s2))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.apple-denied")
+    }
+}

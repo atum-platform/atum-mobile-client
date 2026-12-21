@@ -201,6 +201,13 @@ final class ApplePromptQueue {
         finish(id, outcome)
     }
 
+    /// Updates an active contact picker's candidates in place (e.g., after the
+    /// person grants access to more contacts via iOS 18+ `ContactAccessButton`).
+    func updatePickCandidates(id: UUID, candidates: [AppleContactCandidate]) {
+        guard case let .pickContact(activeID, ownerEventID, query, _)? = active, activeID == id else { return }
+        active = .pickContact(id: activeID, ownerEventID: ownerEventID, query: query, candidates: candidates)
+    }
+
     func cancel(id: UUID) {
         finish(id, .cancelled)
     }

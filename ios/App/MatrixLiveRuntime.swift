@@ -27,7 +27,6 @@ struct CombinedSDKAuthorization {
         entry.map { MASProduction.withEntry(checked, $0) } ?? checked
     }
 
-    #if ATUM_MATRIX_SDK_COMBINED_OAUTH
     func makeAuthorization(on client: Client, metadata: MASMetadata) async throws -> OAuthAuthorizationData {
         let homeserver = client.homeserver()
         let config = OAuthConfiguration(clientName: "Atum", redirectUri: MASPublicClients.callback.absoluteString,
@@ -35,23 +34,16 @@ struct CombinedSDKAuthorization {
             staticRegistrations: [homeserver: clientID, metadata.issuer: clientID])
         return try await client.urlForCombinedOauth(oauthConfiguration: config, deviceId: deviceID)
     }
-    #endif
 }
 
 extension MatrixSDKExchangeStore.Pending {
     func exchangeForRecovery() throws -> OAuthPendingExchange {
-        let exchange = OAuthPendingExchange(attemptId: attemptID.uuidString, authorizationCode: authorizationCode,
+        var recovered = OAuthPendingExchange(attemptId: attemptID.uuidString, authorizationCode: authorizationCode,
             pkceVerifier: pkceVerifier, redirectUri: redirectURI, clientId: clientID,
             tokenEndpoint: tokenEndpoint, deviceId: deviceID, authorizationStartedAtMs: authorizationStartedAtMs,
             lastPreparedAtMs: lastPreparedAtMs)
-        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
-        var recovered = exchange
         recovered.cleanupOnly = requiresCleanupOnly
         return recovered
-        #else
-        guard !requiresCleanupOnly else { throw OAuthError.CustodyFailed }
-        return exchange
-        #endif
     }
 }
 
@@ -120,12 +112,8 @@ extension MatrixSDKExchangeStore.Pending {
                     throw OAuthError.CustodyFailed
                 }
                 let combined = clients.matrix == MASProduction.combinedMatrixClientID
-                #if ATUM_MATRIX_SDK_COMBINED_OAUTH
                 guard !combined || exchange.cleanupOnly else { throw OAuthError.CustodyFailed }
                 let cleanupOnly = exchange.cleanupOnly
-                #else
-                let cleanupOnly = combined
-                #endif
                 let pending = MatrixSDKExchangeStore.Pending(installation: installation, attemptID: attemptID,
                     authorizationCode: exchange.authorizationCode, pkceVerifier: exchange.pkceVerifier,
                     redirectURI: exchange.redirectUri, clientID: exchange.clientId, tokenEndpoint: exchange.tokenEndpoint,
@@ -188,7 +176,6 @@ extension MatrixSDKExchangeStore.Pending {
                                                           attemptId: attemptID.uuidString, custody: self, journal: self)
     }
 
-    #if ATUM_MATRIX_SDK_COMBINED_OAUTH
     func exchangeCombined(client: Client, callback: URL, nonce: String, transport: MASHTTP) async throws
         -> VerifiedCombinedSDKIdentity {
         guard case .active = owner, clients.matrix == MASProduction.combinedMatrixClientID else { throw OAuthError.CustodyFailed }
@@ -203,7 +190,6 @@ extension MatrixSDKExchangeStore.Pending {
         try requireCurrent(attemptID.uuidString)
         guard issuedPair?.access == accessToken else { throw OAuthError.CustodyFailed }
     }
-    #endif
 
     func recover(_ record: MatrixSDKExchangeStore.Pending) async throws -> OAuthExchangeRecovery {
         let pending = try record.exchangeForRecovery()
@@ -227,7 +213,6 @@ extension MatrixSDKExchangeStore.Pending {
     }
 }
 
-#if ATUM_MATRIX_SDK_COMBINED_OAUTH
 @MainActor private final class MatrixSDKCombinedVerifier: OAuthCombinedIdTokenVerifier {
     private let custody: MatrixSDKTokenCustody
     private let nonce: String
@@ -255,7 +240,6 @@ extension MatrixSDKExchangeStore.Pending {
         }
     }
 }
-#endif
 
 enum MatrixLiveRecoveryStatus: Equatable, Sendable {
     case unknown
@@ -389,7 +373,6 @@ final class MatrixLiveRuntime {
     typealias CombinedGrantPreparation = @MainActor (MatrixSDKGrant, VerifiedCombinedSDKIdentity, String) async throws
         -> (ticket: MatrixCustodyTicket, account: OIDCRestoredAccount, betaFeatures: Bool)
 
-    #if ATUM_MATRIX_SDK_COMBINED_OAUTH
     static func createFromSDK(request: CombinedSDKAuthorization, clients: MASPublicClients,
                               metadata: MASMetadata, transport: MASHTTP, presenter: MASWebAuthPresenter,
                               installation: OIDCInstallation, store: MatrixSessionKeychain,
@@ -491,7 +474,6 @@ final class MatrixLiveRuntime {
         let clientID: String
         enum CodingKeys: String, CodingKey { case clientID = "client_id" }
     }
-    #endif
 
     static func resume(ticket: MatrixCustodyTicket,
                        store: MatrixSessionKeychain,
@@ -1226,10 +1208,8 @@ final class MatrixLiveRuntime {
             throw MatrixLiveRuntimeFailure.invalidRecoveryKey
         }
 
-        #if !ATUM_SDK_CANDIDATE_STUDY
         // Stock SDK: the SDK validates the key, keeps the backup key in its own
-        // store and reports readiness. The phone-only key journal is a
-        // candidate-lane feature and is not written here.
+        // store and reports readiness.
         try requireSecurityCurrent()
         try await client.encryption().recover(recoveryKey: value)
         try requireSecurityCurrent()
@@ -1248,61 +1228,7 @@ final class MatrixLiveRuntime {
         }
         LiveFlowLog.recovery(.readiness, outcome: "timeout", code: lastStockSnapshot?.logCode)
         throw MatrixLiveRuntimeFailure.recoveryNotReady
-        #else
-        try requireSecurityCurrent()
-        let recovered = try await client.encryption().recoverWithDetails(
-            recoveryKey: value,
-            expectedKeyId: nil
-        )
-        try requireSecurityCurrent()
-        let input = try MatrixRecoveryInput(recoveryKey: recovered.recoveryKey,
-                                            keyID: recovered.keyId,
-                                            metadataJSON: recovered.metadataJson)
-        // 0.20: sign-in no longer prepares the phone-only key journal, so a
-        // missing journal must not undo a key the SDK already accepted.
-        do {
-            _ = try recoveryStore.replaceAfterVerifiedRecovery(
-                input,
-                session: ticket,
-                sessionStore: sessionStore,
-                marker: marker
-            )
-            LiveFlowLog.session(.recoveryJournal, outcome: "replaced")
-        } catch {
-            LiveFlowLog.session(.recoveryJournal, outcome: "skipped_" + LiveAuthDiagnostics.code(error))
-        }
-        var lastSnapshot: MatrixLiveRecoverySnapshot?
-        for _ in 0..<MobileOwnerRecoveryTiming.readinessPollCount {
-            try requireSecurityCurrent()
-            let snapshot = try await recoverySnapshot()
-            lastSnapshot = snapshot
-            if snapshot.recovery == .ready {
-                LiveFlowLog.recovery(.readiness, outcome: "ready", code: snapshot.logCode)
-                return snapshot
-            }
-            try await Task.sleep(
-                for: .seconds(MobileOwnerRecoveryTiming.readinessPollIntervalSeconds)
-            )
-        }
-        LiveFlowLog.recovery(.readiness, outcome: "timeout", code: lastSnapshot?.logCode)
-        throw MatrixLiveRuntimeFailure.recoveryNotReady
-        #endif
     }
-
-    #if ATUM_SDK_CANDIDATE_STUDY
-    static func prepareRecovery(session: MatrixCustodyTicket,
-                                store: MatrixSessionKeychain,
-                                marker: OIDCInstallationMarker) throws -> MatrixRecoveryTicket {
-        let journal = MatrixRecoveryKeychain()
-        return try journal.prepare(session: session, sessionStore: store, marker: marker) {
-            let value = try prepareRecoveryKey()
-            try validatePreparedRecoveryKey(input: value)
-            return try MatrixRecoveryInput(recoveryKey: value.recoveryKey,
-                                           keyID: value.keyId,
-                                           metadataJSON: value.metadataJson)
-        }
-    }
-    #endif
 
     private static func sdkSession(_ stored: MatrixStoredSession) throws -> Session {
         let oauth = try JSONSerialization.data(withJSONObject: ["client_id": stored.clientID],

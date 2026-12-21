@@ -1,7 +1,6 @@
 import importlib.util
 import json
 from pathlib import Path
-import re
 import unittest
 
 
@@ -95,10 +94,8 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         source = json.loads(MODULE.SOURCE.read_text())
         if MODULE.CAMERA_COPY_KEY not in source["strings"]:
             self.assertEqual(values, MODULE.CAMERA_PENDING)
-        swift = (ROOT / "ios/Sources/AtumNativeAPI/DriveCreatePendingCopy.swift").read_text()
-        tables = re.findall(r'"(en|vi|ja|zh|zh-Hant)": \[(.*?)\n        \]', swift, re.S)
-        swift_values = {locale: re.search(r'\.cameraUsage: "([^"]*)"', body)[1] for locale, body in tables}
-        self.assertEqual(swift_values, MODULE.CAMERA_PENDING)
+        table = json.loads((ROOT / "ios/Sources/AtumNativeAPI/Resources/DriveCreatePendingCopy.json").read_text())
+        self.assertEqual(table["cameraUsage"], MODULE.CAMERA_PENDING)
         plist = (ROOT / "ios/App/Info.plist").read_text()
         self.assertIn(f"<key>NSCameraUsageDescription</key>\n\t<string>{values['vi']}</string>", plist)
         self.assertIn(f"NSCameraUsageDescription: {values['vi']}", (ROOT / "ios/project.yml").read_text())

@@ -1,0 +1,44 @@
+{
+  "agentRetireTitle": {
+    "en": "Delete %1$@ permanently?",
+    "vi": "Xóa %1$@ vĩnh viễn?",
+    "ja": "%1$@ を完全に削除しますか？",
+    "zh": "永久删除 %1$@？",
+    "zh-Hant": "永久刪除 %1$@？"
+  },
+  "agentRetireBody": {
+    "en": "%1$@ stops answering for good and can't be brought back. Your private chats with %1$@ disappear from your chat list on all your devices, and you can't open them again. Group chats stay.",
+    "vi": "%1$@ sẽ ngừng trả lời và không thể khôi phục. Các cuộc trò chuyện riêng với %1$@ sẽ bị xóa khỏi danh sách trò chuyện trên mọi thiết bị của bạn và bạn sẽ không xem lại được. Các cuộc trò chuyện nhóm vẫn được giữ lại.",
+    "ja": "%1$@ は今後応答せず、元に戻せません。%1$@ との個別チャットは、すべてのデバイスのチャット一覧から消え、再び開くことはできません。グループチャットはそのまま残ります。",
+    "zh": "%1$@ 将不再回复，且无法恢复。你与 %1$@ 的单独对话会从你所有设备的对话列表中消失，之后无法再查看。群聊不受影响。",
+    "zh-Hant": "%1$@ 將不再回覆，且無法復原。你與 %1$@ 的單獨對話會從你所有裝置的對話清單中消失，之後無法再查看。群組對話不受影響。"
+  },
+  "agentRetireConfirm": {
+    "en": "Delete",
+    "vi": "Xóa",
+    "ja": "削除",
+    "zh": "删除",
+    "zh-Hant": "刪除"
+  },
+  "agentRetireFailed": {
+    "en": "Couldn't delete the assistant. Try again.",
+    "vi": "Chưa xóa được trợ lý. Hãy thử lại.",
+    "ja": "アシスタントを削除できませんでした。もう一度お試しください。",
+    "zh": "未能删除助手，请重试。",
+    "zh-Hant": "無法刪除助理，請再試一次。"
+  },
+  "agentCancel": {
+    "en": "Cancel",
+    "vi": "Hủy",
+    "ja": "キャンセル",
+    "zh": "取消",
+    "zh-Hant": "取消"
+  },
+  "agentNameRefused": {
+    "en": "That name can't be used. Try another one.",
+    "vi": "Không dùng được tên này. Hãy thử tên khác.",
+    "ja": "この名前は使えません。別の名前をお試しください。",
+    "zh": "此名称无法使用，请换一个。",
+    "zh-Hant": "此名稱無法使用，請換一個。"
+  }
+}

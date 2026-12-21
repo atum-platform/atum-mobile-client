@@ -1,0 +1,72 @@
+{
+  "messageAssistantAction": {
+    "en": "Message assistant",
+    "vi": "Nhắn tin cho trợ lý",
+    "ja": "アシスタントにメッセージ",
+    "zh": "给助手发消息",
+    "zh-Hant": "傳訊息給助理"
+  },
+  "messageContactAssistantAccessibility": {
+    "en": "Message %1$@’s assistant",
+    "vi": "Nhắn tin cho trợ lý của %1$@",
+    "ja": "%1$@のアシスタントにメッセージ",
+    "zh": "给%1$@的助手发消息",
+    "zh-Hant": "傳訊息給%1$@的助理"
+  },
+  "messageContactAssistantSubtitle": {
+    "en": "Start a chat with %1$@’s assistant",
+    "vi": "Bắt đầu trò chuyện với trợ lý của %1$@",
+    "ja": "%1$@のアシスタントとチャットを開始",
+    "zh": "与%1$@的助手开始对话",
+    "zh-Hant": "與%1$@的助理開始對話"
+  },
+  "openingAssistantChat": {
+    "en": "Opening assistant chat…",
+    "vi": "Đang mở cuộc trò chuyện với trợ lý…",
+    "ja": "アシスタントチャットを開いています…",
+    "zh": "正在打开助手对话…",
+    "zh-Hant": "正在開啟助理對話…"
+  },
+  "preparingAssistantChat": {
+    "en": "Getting this assistant chat ready…",
+    "vi": "Đang chuẩn bị cuộc trò chuyện với trợ lý…",
+    "ja": "アシスタントチャットを準備しています…",
+    "zh": "正在准备助手对话…",
+    "zh-Hant": "正在準備助理對話…"
+  },
+  "errorNotAllowed": {
+    "en": "This contact’s assistant isn’t open to messages right now.",
+    "vi": "Trợ lý của liên hệ này hiện chưa mở nhận tin nhắn.",
+    "ja": "この連絡先のアシスタントは現在メッセージを受け付けていません。",
+    "zh": "该联系人的助手目前暂不接受消息。",
+    "zh-Hant": "這位聯絡人的助理目前暫不接受訊息。"
+  },
+  "errorNoAssistantAvailable": {
+    "en": "This contact doesn’t have an assistant available to message.",
+    "vi": "Liên hệ này chưa có trợ lý khả dụng để nhắn tin.",
+    "ja": "この連絡先にはメッセージを送信できるアシスタントがいません。",
+    "zh": "该联系人暂无可发消息的助手。",
+    "zh-Hant": "這位聯絡人目前沒有可傳訊息的助理。"
+  },
+  "errorRateLimited": {
+    "en": "Too many requests right now. Try again in a little while.",
+    "vi": "Bạn đang gửi quá nhiều yêu cầu. Hãy thử lại sau một lúc.",
+    "ja": "リクエストが多すぎます。しばらくしてからもう一度お試しください。",
+    "zh": "当前请求过多，请稍后再试。",
+    "zh-Hant": "目前請求過多，請稍後再試。"
+  },
+  "errorUnavailable": {
+    "en": "Couldn’t open this assistant chat right now. Try again.",
+    "vi": "Hiện không thể mở cuộc trò chuyện với trợ lý này. Hãy thử lại.",
+    "ja": "現在このアシスタントチャットを開けません。もう一度お試しください。",
+    "zh": "暂时无法打开此助手对话，请重试。",
+    "zh-Hant": "暫時無法開啟此助理對話，請重試。"
+  },
+  "errorSignInRequired": {
+    "en": "Sign in again to open this assistant chat.",
+    "vi": "Đăng nhập lại để mở cuộc trò chuyện với trợ lý này.",
+    "ja": "このアシスタントチャットを開くには、もう一度サインインしてください。",
+    "zh": "请重新登录以打开此助手对话。",
+    "zh-Hant": "請重新登入以開啟此助理對話。"
+  }
+}

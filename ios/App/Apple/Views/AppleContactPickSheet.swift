@@ -21,6 +21,7 @@ struct AppleContactPickSheet: View {
     let isLimited: Bool
     let pick: @MainActor (_ contactID: String, _ valueID: String) -> Void
     let noneOfThese: @MainActor () -> Void
+    var onApproveContacts: @MainActor ([String]) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -37,7 +38,7 @@ struct AppleContactPickSheet: View {
                         .listRowBackground(Color.clear)
                         .accessibilityIdentifier("apple.picker.body")
                 }
-                ForEach(candidates) { candidate in
+                ForEach(AppleContactPickRows.displayCandidates(candidates)) { candidate in
                     Section {
                         group(candidate, values: candidate.phones, caption: .pickerChooseNumber)
                         group(candidate, values: candidate.emails, caption: .pickerChooseEmail)
@@ -54,8 +55,10 @@ struct AppleContactPickSheet: View {
                         VStack(alignment: .leading, spacing: kit.space(.s2)) {
                             Text(AppleSourcesText.text(design, .pickerLimitedFooter))
                                 .fixedSize(horizontal: false, vertical: true)
-                            ContactAccessButton(queryString: query)
-                                .accessibilityIdentifier("apple.picker.add-contacts")
+                            ContactAccessButton(queryString: query) { ids in
+                                onApproveContacts(ids)
+                            }
+                            .accessibilityIdentifier("apple.picker.add-contacts")
                         }
                         .accessibilityIdentifier("apple.picker.limited")
                     }
@@ -142,5 +145,11 @@ enum AppleContactPickRows {
     /// "Choose a phone number" / "Choose an email" only when a contact offers both kinds.
     static func showsCaptions(_ candidate: AppleContactCandidate) -> Bool {
         !candidate.phones.isEmpty && !candidate.emails.isEmpty
+    }
+
+    /// Filters out candidates that have neither phone numbers nor email
+    /// addresses so the picker never renders empty section headers.
+    static func displayCandidates(_ candidates: [AppleContactCandidate]) -> [AppleContactCandidate] {
+        candidates.filter { !$0.values.isEmpty }
     }
 }

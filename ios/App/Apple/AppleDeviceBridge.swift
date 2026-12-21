@@ -1,6 +1,7 @@
 import AtumChat
 import Foundation
 import MatrixRustSDK
+import Observation
 import os
 import OSLog
 import SwiftUI
@@ -9,8 +10,8 @@ import SwiftUI
 // to-device bridge (audit F4 §2.3 and §3.1, plan §7 Rev 2: P0-2, P0-3, P1-3,
 // P1-4, P1-5, OD-2, OD-4).
 //
-// Default OFF. `AppleSourcesFeatureFlag` is false in Release builds, so on
-// `main` this file has no runtime effect until S4u and the F4 live proof pass.
+// Default OFF. Release requires both the archive opt-in and the current
+// account's beta entitlement. Debug can opt in with the F4 launch argument.
 //
 // Flow, all on the main actor:
 //  1. Origin hint. The client send queue reports `sentEvent` (and the raw
@@ -52,18 +53,54 @@ import SwiftUI
 // Logging: closed codes and counts only. No titles, names, numbers,
 // addresses, queries or identifiers of Apple items.
 
-/// The bridge's launch flag. Release builds compile it to `false`; a
-/// founder's Debug build turns it on with the launch argument
-/// `-AtumAppleSourcesBridge YES` for the F4 live proof.
+/// The bridge's runtime feature gate.
+/// - In Debug builds: `-AtumAppleSourcesBridge YES` enables it directly for F4
+///   live proof and UI tests.
+/// - In Release builds: strictly `false` by default (frozen public App Store
+///   builds stay untouched); enabled only when BOTH Info.plist
+///   `AtumAppleSourcesInternal == YES` AND live account `betaFeatures == true`.
 enum AppleSourcesFeatureFlag {
     static let defaultsKey = "AtumAppleSourcesBridge"
+    static let internalInfoPlistKey = "AtumAppleSourcesInternal"
 
-    static var isEnabled: Bool {
+    static var isDebugBuild: Bool {
         #if DEBUG
-        UserDefaults.standard.bool(forKey: defaultsKey)
+        true
         #else
         false
         #endif
+    }
+
+    static var isInternalBuild: Bool {
+        AppleSourcesGatePolicy.parseInternalBuildFlag(
+            Bundle.main.object(forInfoDictionaryKey: internalInfoPlistKey)
+        )
+    }
+
+    /// Launch-time default (no account `betaFeatures` active). Strictly `false`
+    /// in Release builds and `false` by default in Debug unless
+    /// `-AtumAppleSourcesBridge YES` is set.
+    static var isEnabled: Bool {
+        isEnabled(betaFeatures: false)
+    }
+
+    static func isEnabled(
+        betaFeatures: Bool,
+        defaults: UserDefaults = .standard,
+        internalBuildFlag: Bool = isInternalBuild
+    ) -> Bool {
+        let debugLaunch: Bool
+        #if DEBUG
+        debugLaunch = defaults.bool(forKey: defaultsKey)
+        #else
+        debugLaunch = false
+        #endif
+        return AppleSourcesGatePolicy.isEnabled(
+            isDebugBuild: isDebugBuild,
+            debugLaunchEnabled: debugLaunch,
+            internalBuildFlag: internalBuildFlag,
+            betaFeaturesEnabled: betaFeatures
+        )
     }
 }
 
@@ -346,6 +383,22 @@ final class AppleRequestFence: Sendable {
     }
 }
 
+/// Room-scoped echo emitted after a committed EventKit save (`ledger.finish(.ok)`),
+/// driving `AppleAddedBanner` above the requesting chat's composer.
+struct AppleCommittedSaveEvent: Equatable, Sendable, Identifiable {
+    var id: UUID = UUID()
+    var roomID: String
+    var kind: AppleAddedBanner.Kind
+}
+
+/// Room-scoped non-blocking notice emitted when a source switch is on in Atum
+/// but iOS permission is denied (`.openSettings`), driving `AppleDeniedCard`.
+struct AppleDeniedSourceNotice: Equatable, Sendable, Identifiable {
+    var id: UUID = UUID()
+    var roomID: String
+    var source: AppleSource
+}
+
 // MARK: - Account-scoped engine
 
 /// Everything the bridge keeps per signed-in account: it outlives the
@@ -353,6 +406,7 @@ final class AppleRequestFence: Sendable {
 /// renewal can still be served) and is purged on sign-out. `LiveAppModel`
 /// owns one and hands it to each `LiveMatrixSession`.
 @MainActor
+@Observable
 final class AppleSourcesEngine {
     private static let log = Logger(subsystem: "com.atum.mobile", category: "apple-sources")
 
@@ -360,29 +414,35 @@ final class AppleSourcesEngine {
     /// relaunch finishes it (`resumePendingPurge`) before anything else.
     static let purgePendingKey = "AtumAppleSourcesPurgePending"
 
-    let isFeatureEnabled: Bool
-    let service: any AppleSourcesProviding
-    let state: AppleSourcesState
-    let prompts: ApplePromptQueue
+    private(set) var isFeatureEnabled: Bool
+    /// Most recent committed Calendar/Reminders write, scoped to its assistant room.
+    private(set) var lastCommittedSave: AppleCommittedSaveEvent?
+    /// Most recent OS-denied source prompt (`.openSettings`), scoped to its room.
+    private(set) var lastDeniedPrompt: AppleDeniedSourceNotice?
+
+    @ObservationIgnored let service: any AppleSourcesProviding
+    @ObservationIgnored let state: AppleSourcesState
+    @ObservationIgnored let prompts: ApplePromptQueue
     /// The lock-backed authorization snapshot the service reads before every
     /// save, and the in-flight request table (Sol R1 P1 #1, #3).
-    let fence = AppleRequestFence()
+    @ObservationIgnored let fence = AppleRequestFence()
     /// Own-send log and replay guard; cleared on sign-out.
-    var gate = AppleDeviceGate()
-    private(set) var ledger: AppleWriteLedgerStore?
-    private(set) var accountID: String?
-    private(set) var installGeneration: String?
-    private let directory: URL?
-    private let defaults: UserDefaults
+    @ObservationIgnored var gate = AppleDeviceGate()
+    @ObservationIgnored private(set) var ledger: AppleWriteLedgerStore?
+    @ObservationIgnored private(set) var accountID: String?
+    @ObservationIgnored private(set) var installGeneration: String?
+    @ObservationIgnored private let directory: URL?
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored fileprivate weak var pickerBridge: AppleDeviceBridge?
 
     /// The owner's own assistants (`agentsRead`), read per request.
-    var ownAssistantIDs: @MainActor () -> Set<String> = { [] }
+    @ObservationIgnored var ownAssistantIDs: @MainActor () -> Set<String> = { [] }
     /// The assistant a roster room belongs to, for the origin hint.
-    var assistantForRoom: @MainActor (_ roomID: String) -> String? = { _ in nil }
+    @ObservationIgnored var assistantForRoom: @MainActor (_ roomID: String) -> String? = { _ in nil }
     /// Third-party AI consent, read fresh on every request and before every
     /// release or save.
-    var aiConsentGranted: @MainActor () -> Bool = { false }
-    var now: @MainActor () -> Date = { Date() }
+    @ObservationIgnored var aiConsentGranted: @MainActor () -> Bool = { false }
+    @ObservationIgnored var now: @MainActor () -> Date = { Date() }
 
     init(service: any AppleSourcesProviding = LiveAppleSourcesService(), directory: URL? = nil,
          isFeatureEnabled: Bool = AppleSourcesFeatureFlag.isEnabled, prompts: ApplePromptQueue = ApplePromptQueue(),
@@ -394,6 +454,43 @@ final class AppleSourcesEngine {
         self.defaults = defaults
         state = AppleSourcesState(service: service, directory: directory, isFeatureEnabled: isFeatureEnabled,
                                   fence: fence)
+    }
+
+    /// Updates dynamic feature availability (e.g., when account `betaFeatures`
+    /// loads or is revoked on `Atum Internal` TestFlight builds). Turning it off
+    /// immediately fences in-flight requests and cancels active prompts.
+    func setFeatureEnabled(_ enabled: Bool) {
+        guard isFeatureEnabled != enabled else { return }
+        isFeatureEnabled = enabled
+        state.setFeatureEnabled(enabled)
+        if !enabled {
+            gate.clear()
+            fence.revokeAll()
+            prompts.cancelAllForSignOut()
+            lastCommittedSave = nil
+            lastDeniedPrompt = nil
+            pickerBridge = nil
+        }
+    }
+
+    func recordCommittedSave(roomID: String, kind: AppleAddedBanner.Kind) {
+        guard isFeatureEnabled, !roomID.isEmpty else { return }
+        lastCommittedSave = AppleCommittedSaveEvent(roomID: roomID, kind: kind)
+    }
+
+    func recordDeniedPrompt(roomID: String, source: AppleSource) {
+        guard isFeatureEnabled, !roomID.isEmpty else { return }
+        lastDeniedPrompt = AppleDeniedSourceNotice(roomID: roomID, source: source)
+    }
+
+    /// Re-queries Contacts locally on-device after the user grants access to
+    /// additional contacts via iOS 18+ `ContactAccessButton` inside an open
+    /// picker, updating both the open sheet and the bridge's lookup pool.
+    @discardableResult
+    func refreshPickContactCandidates(promptID: UUID, roomID: String,
+                                      approvedIDs: [String]) async -> [AppleContactCandidate] {
+        guard isFeatureEnabled, !approvedIDs.isEmpty else { return [] }
+        return await pickerBridge?.refreshPicker(promptID, roomID: roomID, approvedIDs: Set(approvedIDs)) ?? []
     }
 
     /// Binds the account (idempotent for the same account and generation:
@@ -444,8 +541,12 @@ final class AppleSourcesEngine {
     /// Sign-out started: no prompt may outlive it, and no request may save
     /// or release anything from now on.
     func beginSignOut() {
+        gate.clear()
         fence.revokeAll()
         prompts.cancelAllForSignOut()
+        lastCommittedSave = nil
+        lastDeniedPrompt = nil
+        pickerBridge = nil
     }
 
     /// Sign-out or account deletion: forget every own send and request,
@@ -463,6 +564,9 @@ final class AppleSourcesEngine {
         if present { defaults.set(true, forKey: Self.purgePendingKey) }
         fence.revokeAll()
         prompts.cancelAllForSignOut()
+        lastCommittedSave = nil
+        lastDeniedPrompt = nil
+        pickerBridge = nil
         gate.clear()
         state.purge()
         ledger?.markPurged()
@@ -493,9 +597,12 @@ final class AppleSourcesEngine {
 @MainActor
 final class AppleDeviceBridge {
     typealias ScenePhaseObservation = @MainActor (@escaping @MainActor (ScenePhase) -> Void) -> (@MainActor () -> Void)
+    typealias BackgroundAssertionFactory = @MainActor (_ name: String) -> (@MainActor () -> Void)
 
     private static let log = Logger(subsystem: "com.atum.mobile", category: "apple-bridge")
     static let inboundEventTypes = [AppleDeviceWire.EventType.request.rawValue, AppleDeviceWire.EventType.cancel.rawValue]
+    static let originRetryDelay = Duration.milliseconds(500)
+    static let backgroundPresenceTimeout = Duration.seconds(4)
 
     /// An admitted request; its cancel and background state live in the
     /// engine's `AppleRequestFence` so the service can read them off the
@@ -503,6 +610,9 @@ final class AppleDeviceBridge {
     private struct Pending {
         var admission: AppleDeviceAdmission
         var promptID: UUID?
+        var responding = false
+        var confirmingWrite = false
+        var pickerCandidates: [AppleContactCandidate]?
     }
 
     let engine: AppleSourcesEngine
@@ -510,6 +620,8 @@ final class AppleDeviceBridge {
     private let sessionIsCurrent: @MainActor () -> Bool
     private let roomProof: @MainActor (_ roomID: String, _ assistantID: String) async -> Bool
     private let observeScenePhase: ScenePhaseObservation
+    private let beginBackgroundAssertion: BackgroundAssertionFactory
+    private let retrySleep: @Sendable (Duration) async throws -> Void
     private(set) var isRunning = false
     private(set) var scenePhase: ScenePhase?
     private var started = false
@@ -517,6 +629,7 @@ final class AppleDeviceBridge {
     private var finished = false
     private var ownDeviceID: String?
     private var deviceSubscription: (any AppleToDeviceSubscription)?
+    private var attaching: Task<Void, Never>?
     private var sentSubscription: (any AppleToDeviceSubscription)?
     private var stopObservingScene: (@MainActor () -> Void)?
     private var pending: [String: Pending] = [:]
@@ -526,12 +639,16 @@ final class AppleDeviceBridge {
     init(transport: any AppleToDeviceTransport, engine: AppleSourcesEngine,
          sessionIsCurrent: @escaping @MainActor () -> Bool,
          roomProof: @escaping @MainActor (_ roomID: String, _ assistantID: String) async -> Bool,
-         observeScenePhase: @escaping ScenePhaseObservation = AppleDeviceBridge.observeLiveScenePhases) {
+         observeScenePhase: @escaping ScenePhaseObservation = AppleDeviceBridge.observeLiveScenePhases,
+         beginBackgroundAssertion: @escaping BackgroundAssertionFactory = AppleDeviceBridge.liveBackgroundAssertion,
+         retrySleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.transport = transport
         self.engine = engine
         self.sessionIsCurrent = sessionIsCurrent
         self.roomProof = roomProof
         self.observeScenePhase = observeScenePhase
+        self.beginBackgroundAssertion = beginBackgroundAssertion
+        self.retrySleep = retrySleep
     }
 
     static func observeLiveScenePhases(_ handler: @escaping @MainActor (ScenePhase) -> Void) -> (@MainActor () -> Void) {
@@ -540,27 +657,54 @@ final class AppleDeviceBridge {
         return { relay.remove(token) }
     }
 
+    static func liveBackgroundAssertion(name: String) -> (@MainActor () -> Void) {
+        let assertion = LiveBackgroundAssertion(name: name)
+        return { assertion.end() }
+    }
+
     var pendingRequestCount: Int { pending.count }
 
     // MARK: Lifecycle
 
-    func start() async {
-        guard !started, !finished else { return }
+    // A task group would wait for a cancellation-insensitive SDK call on exit.
+    // Finishing the stream also releases the waiter on parent cancellation.
+    private static func waitForCompletion(_ stream: AsyncStream<Void>, until timeout: Duration,
+                                          signal: AsyncStream<Void>.Continuation, count: Int = 1) async {
+        let timer = Task {
+            do { try await Task.sleep(for: timeout) } catch { return }
+            signal.finish()
+        }
+        defer { timer.cancel() }
+        for await _ in stream.prefix(count) {}
+    }
+
+    func start(timeout: Duration = .seconds(1)) async {
+        guard !started, !finished, engine.isFeatureEnabled, sessionIsCurrent() else { return }
         started = true
         isRunning = true
+        engine.pickerBridge = self
         ownDeviceID = transport.ownDeviceID()
         stopObservingScene = observeScenePhase { [weak self] phase in self?.scenePhaseChanged(phase) }
         deviceSubscription = transport.subscribeToDeviceMessages(eventTypes: Self.inboundEventTypes) { [weak self] message in
             Task { @MainActor in await self?.receive(message) }
         }
-        do {
-            let subscription = try await transport.subscribeToSentEvents { [weak self] roomID, eventID in
-                Task { @MainActor in await self?.recordOwnSend(roomID: roomID, eventID: eventID) }
+        let (stream, signal) = AsyncStream<Void>.makeStream()
+        // A slow subscription can still attach later, but only to this live epoch.
+        attaching = Task { @MainActor [weak self, transport] in
+            defer { signal.finish() }
+            guard !Task.isCancelled else { return }
+            do {
+                let subscription = try await transport.subscribeToSentEvents { [weak self] roomID, eventID in
+                    Task { @MainActor in await self?.recordOwnSend(roomID: roomID, eventID: eventID) }
+                }
+                guard let self, self.isRunning, self.sessionIsCurrent(), self.engine.isFeatureEnabled,
+                      !Task.isCancelled else { subscription.cancel(); return }
+                self.sentSubscription = subscription
+            } catch {
+                Self.log.error("Apple origin hints unavailable: send queue subscription failed")
             }
-            if isRunning { sentSubscription = subscription } else { subscription.cancel() }
-        } catch {
-            Self.log.error("Apple origin hints unavailable: send queue subscription failed")
         }
+        await Self.waitForCompletion(stream, until: timeout, signal: signal)
     }
 
     /// Epoch fence, session teardown or sign-out. Idempotent. Prompts this
@@ -568,17 +712,74 @@ final class AppleDeviceBridge {
     func stop() {
         finished = true
         guard started, isRunning else { return }
+        _ = tearDownActiveState()
+    }
+
+    /// Graceful teardown before a runtime replacement or explicit session stop:
+    /// fences immediately (so `respond()` never sends Apple data or double-replies
+    /// and no in-flight write can cross the save boundary), cancels active prompts,
+    /// and — while the transport is still current — sends a single status-only
+    /// terminal response for each pending request so the platform does not hang
+    /// waiting up to 90 s.
+    func stopGracefully(status: AppleDeviceStatus = .phoneNotOpen, timeout: Duration = .seconds(1)) async {
+        await beginGracefulStop(status: status, timeout: timeout)?.value
+    }
+
+    /// Detach synchronously, before the session changes epochs or yields.
+    func beginGracefulStop(status: AppleDeviceStatus = .phoneNotOpen,
+                           timeout: Duration = .seconds(1)) -> Task<Void, Never>? {
+        finished = true
+        guard started, isRunning else { return nil }
+        let canSend = sessionIsCurrent()
+        let drained = tearDownActiveState().filter { !$0.responding }
+        guard canSend, !drained.isEmpty else { return nil }
+        let fallback: AppleDeviceStatus = status == .outcomeUnknown ? .outcomeUnknown : .phoneNotOpen
+        let replies = drained.map { entry in
+            let admission = entry.admission
+            let request = admission.request
+            var terminal = recordedWriteRefusal(admission, fallback) ?? fallback
+            // Only a confirm sheet owns a pending ledger entry. A consent
+            // sheet may share an effect ID with a different request.
+            if entry.confirmingWrite, let effectID = request.effectID, let ledger = engine.ledger {
+                terminal = fallback
+                try? ledger.finish(effectID: effectID, outcome: AppleWriteOutcome(status: terminal), now: engine.now())
+            }
+            let body = AppleDeviceResponse(id: request.id, effectID: request.effectID, status: terminal).contentJSON
+            return ([admission.replyUserID: [admission.replyDeviceID]], body)
+        }
+        return Task { @MainActor [transport] in
+            let (stream, signal) = AsyncStream<Void>.makeStream()
+            let sends = replies.map { recipients, body in
+                Task { @MainActor in
+                    guard !Task.isCancelled else { return }
+                    _ = try? await transport.send(eventType: AppleDeviceWire.EventType.response.rawValue,
+                                                  recipients: recipients, content: body)
+                    signal.yield(())
+                }
+            }
+            await Self.waitForCompletion(stream, until: timeout, signal: signal, count: sends.count)
+            signal.finish()
+            for send in sends { send.cancel() }
+        }
+    }
+
+    private func tearDownActiveState() -> [Pending] {
         isRunning = false
+        if engine.pickerBridge === self { engine.pickerBridge = nil }
         deviceSubscription?.cancel()
         deviceSubscription = nil
+        attaching?.cancel()
+        attaching = nil
         sentSubscription?.cancel()
         sentSubscription = nil
         stopObservingScene?()
         stopObservingScene = nil
-        let prompts = pending.values.compactMap(\.promptID)
+        let drained = Array(pending.values)
+        let prompts = drained.compactMap(\.promptID)
         engine.fence.remove(requestIDs: Array(pending.keys))
         pending.removeAll()
         for id in prompts { engine.prompts.cancel(id: id) }
+        return drained
     }
 
     // MARK: Origin hint
@@ -590,7 +791,7 @@ final class AppleDeviceBridge {
     }
 
     func recordOwnSend(roomID: String, eventID: String) async {
-        guard isRunning, sessionIsCurrent(), !roomID.isEmpty, !eventID.isEmpty,
+        guard isRunning, engine.isFeatureEnabled, sessionIsCurrent(), !roomID.isEmpty, !eventID.isEmpty,
               let assistant = engine.assistantForRoom(roomID), engine.ownAssistantIDs().contains(assistant) else { return }
         let now = engine.now()
         // One hint per turn: a turn seen twice keeps its first nonce.
@@ -608,7 +809,7 @@ final class AppleDeviceBridge {
     // MARK: Inbound
 
     func receive(_ message: AppleInboundToDevice) async {
-        guard isRunning, sessionIsCurrent() else { return }
+        guard isRunning, engine.isFeatureEnabled, sessionIsCurrent() else { return }
         switch AppleDeviceWire.EventType(rawValue: message.eventType) {
         case .request?: await handleRequest(message)
         case .cancel?: handleCancel(message)
@@ -628,7 +829,7 @@ final class AppleDeviceBridge {
         }
         let sender = message.transport.attestedSenderID ?? ""
         let proven = await roomProof(request.roomID, sender)
-        guard isRunning, sessionIsCurrent() else { return }
+        guard isRunning, engine.isFeatureEnabled, sessionIsCurrent() else { return }
         let verdict = engine.gate.evaluate(content: message.content, transport: message.transport,
                                            context: contextFacts(provenRoomAssistantID: proven ? sender : nil))
         switch verdict {
@@ -658,7 +859,7 @@ final class AppleDeviceBridge {
     }
 
     private func release(_ admission: AppleDeviceAdmission) {
-        pending[admission.request.id] = nil
+        guard pending.removeValue(forKey: admission.request.id) != nil else { return }
         engine.fence.finish(requestID: admission.request.id)
     }
 
@@ -758,10 +959,11 @@ final class AppleDeviceBridge {
     }
 
     /// `io.atum.device.presence {state: "background"}` to the assistants this
-    /// phone sent a turn to in the last 10 minutes, inside the 8 s grace, so
-    /// the platform can answer `phone_not_open` before dispatch. It carries no
-    /// Apple data, so like the origin hint it addresses the assistant user.
-    func sendBackgroundPresence() async {
+    /// phone sent a turn to in the last 10 minutes, inside a bounded
+    /// `LiveBackgroundAssertion` so iOS does not suspend the process mid-send.
+    /// It carries no Apple data, so like the origin hint it addresses the
+    /// assistant user.
+    func sendBackgroundPresence(timeout: Duration = AppleDeviceBridge.backgroundPresenceTimeout) async {
         guard isRunning, let device = ownDeviceID else { return }
         let now = engine.now()
         let assistants = Set(engine.gate.ownSends.entries.values.filter {
@@ -769,8 +971,16 @@ final class AppleDeviceBridge {
             return age >= 0 && age < OwnSendLog.window
         }.map(\.assistantID))
         guard !assistants.isEmpty else { return }
+        let endAssertion = beginBackgroundAssertion("atum.apple-presence")
+        defer { endAssertion() }
         let recipients = Dictionary(uniqueKeysWithValues: assistants.map { ($0, ["*"]) })
-        _ = await send(.presence, to: recipients, content: AppleDevicePresence(deviceID: device).contentJSON)
+        let (stream, signal) = AsyncStream<Void>.makeStream()
+        let sending = Task { @MainActor [weak self] in
+            defer { signal.finish() }
+            _ = await self?.send(.presence, to: recipients, content: AppleDevicePresence(deviceID: device).contentJSON)
+        }
+        defer { sending.cancel() }
+        await Self.waitForCompletion(stream, until: timeout, signal: signal)
     }
 
     // MARK: Gate facts and re-checks
@@ -788,7 +998,14 @@ final class AppleDeviceBridge {
     /// passes (an OS dialog is on screen or just closed).
     private func liveBlock(_ admission: AppleDeviceAdmission) -> AppleDeviceStatus? {
         let request = admission.request
-        guard isRunning, sessionIsCurrent() else { return .phoneNotOpen }
+        guard isRunning, engine.isFeatureEnabled, sessionIsCurrent() else { return .phoneNotOpen }
+        if request.operation.source == .contacts {
+            let now = engine.now()
+            guard now < request.expiresAt,
+                  let sent = engine.gate.ownSends.entry(for: request.ownerEventID, now: now),
+                  sent.roomID == request.roomID, sent.assistantID == admission.replyUserID,
+                  engine.ownAssistantIDs().contains(admission.replyUserID) else { return .phoneNotOpen }
+        }
         if engine.prompts.isOwnerEventCancelled(request.ownerEventID) { return .cancelled }
         if let blocked = engine.fence.liveDecision(for: request.id) { return blocked }
         guard let scenePhase, scenePhase != .background else { return .phoneNotOpen }
@@ -873,7 +1090,10 @@ final class AppleDeviceBridge {
                                                    authorize: engine.fence.permissionAuthorizer(for: request.id))
             engine.state.refreshAuthorization()
             await execute(admission)
-        case .openSettings, .none:
+        case .openSettings:
+            engine.recordDeniedPrompt(roomID: request.roomID, source: source)
+            await respond(admission, status)
+        case .none:
             await respond(admission, status)
         }
     }
@@ -931,15 +1151,33 @@ final class AppleDeviceBridge {
         await respond(admission, .ok, result: encode(value))
     }
 
-    /// One unambiguous match (exactly one matching contact in the whole
-    /// address book, at most one number and one address) is answered
-    /// directly; otherwise the person picks one contact and one value
-    /// locally and only that value is transmitted (P1-5). The match count
-    /// is taken before any row limit, so `limit: 1` never auto-picks.
+    /// A delayed ContactsUI callback has no authority of its own. Reuse the
+    /// admitted query and limit only while the original picker remains live.
+    fileprivate func refreshPicker(_ promptID: UUID, roomID: String,
+                                   approvedIDs: Set<String>) async -> [AppleContactCandidate] {
+        guard let entry = pending.values.first(where: { $0.promptID == promptID }),
+              case let .contactsSearch(query, limit) = entry.admission.request.args else { return [] }
+        let admission = entry.admission
+        let request = admission.request
+        func authorized() -> Bool {
+            !Task.isCancelled && engine.pickerBridge === self && request.roomID == roomID
+                && engine.prompts.active(inRoom: roomID)?.id == promptID
+                && pending[request.id]?.promptID == promptID && releaseBlock(admission) == nil
+        }
+        guard authorized(), await roomProof(roomID, admission.replyUserID), authorized(),
+              let result = try? await engine.service.searchContacts(query: query, maxRows: limit,
+                                                                   preferredIDs: approvedIDs),
+              authorized(), await roomProof(roomID, admission.replyUserID), authorized() else { return [] }
+        pending[request.id]?.pickerCandidates = result.candidates
+        engine.prompts.updatePickCandidates(id: promptID, candidates: result.candidates)
+        return result.candidates
+    }
+
+    /// Count matches before limiting the list so limit: 1 never auto-picks.
     private func searchContacts(_ admission: AppleDeviceAdmission, query: String, limit: Int) async {
         let found: AppleContactsSearchResult
         do {
-            found = try await engine.service.searchContacts(query: query, maxRows: limit)
+            found = try await engine.service.searchContacts(query: query, maxRows: limit, preferredIDs: [])
         } catch let AppleSourcesServiceError.notSaved(status) {
             return await respond(admission, status)
         } catch {
@@ -954,12 +1192,17 @@ final class AppleDeviceBridge {
             return await respond(admission, .ok, result: AppleDeviceResults.contacts(matches, picked: false))
         }
         if let blocked = await announce(admission, .picker) { return await respond(admission, blocked) }
-        let outcome = await ask(admission, .pickContact(id: UUID(), ownerEventID: admission.request.ownerEventID,
+        let promptID = UUID()
+        let outcome = await ask(admission, .pickContact(id: promptID, ownerEventID: admission.request.ownerEventID,
                                                        query: query, candidates: matches))
+        let current = pending[admission.request.id]?.pickerCandidates ?? matches
         guard case let .picked(contactID, valueID) = outcome,
-              let contact = matches.first(where: { $0.id == contactID }),
+              let contact = current.first(where: { $0.id == contactID }),
               let value = contact.values.first(where: { $0.id == valueID }) else {
             return await respond(admission, .cancelled)
+        }
+        guard await roomProof(admission.request.roomID, admission.replyUserID) else {
+            return await respond(admission, .phoneNotOpen)
         }
         if let blocked = releaseBlock(admission) { return await respond(admission, blocked) }
         await respond(admission, .ok, result: AppleDeviceResults.contacts([AppleDeviceResults.only(value, of: contact)],
@@ -1055,9 +1298,24 @@ final class AppleDeviceBridge {
             }
             return await respond(admission, .outcomeUnknown)
         }
-        do { try ledger.finish(effectID: effectID, outcome: AppleWriteOutcome(status: .ok, result: result), now: engine.now()) }
-        catch { Self.log.error("Apple ledger not saved after a write") }
+        do {
+            try ledger.finish(effectID: effectID, outcome: AppleWriteOutcome(status: .ok, result: result), now: engine.now())
+            if engine.ledger === ledger, releaseBlock(admission) == nil,
+               ledger.ledger.record(effectID: effectID)?.outcome?.status == .ok,
+               let kind = Self.addedBannerKind(for: request.args) {
+                engine.recordCommittedSave(roomID: request.roomID, kind: kind)
+            }
+        } catch { Self.log.error("Apple ledger not saved after a write") }
         await respond(admission, .ok, result: result, committedWrite: true)
+    }
+
+    private static func addedBannerKind(for args: AppleDeviceArgs) -> AppleAddedBanner.Kind? {
+        switch args {
+        case .calendarCreate: .calendar
+        case .remindersCreate: .reminders
+        case .remindersComplete: .completedReminder
+        case .calendarEvents, .remindersList, .contactsSearch, .status: nil
+        }
     }
 
     /// A known outcome with nothing saved.
@@ -1076,10 +1334,12 @@ final class AppleDeviceBridge {
         // No suspension between this check and the enqueue below.
         guard var entry = pending[id], liveBlock(admission) == nil else { return .cancelled }
         entry.promptID = prompt.id
+        if case .confirm = prompt { entry.confirmingWrite = true }
         pending[id] = entry
         // Only the requesting assistant chat shows it (S4u Sol R1 P1 #3).
         let outcome = await engine.prompts.enqueue(prompt, roomID: admission.request.roomID)
         pending[id]?.promptID = nil
+        pending[id]?.confirmingWrite = false
         return outcome
     }
 
@@ -1103,8 +1363,9 @@ final class AppleDeviceBridge {
     ///   (spec §5.2) and no echo after a withdrawal. The ledger stays `done`.
     private func respond(_ admission: AppleDeviceAdmission, _ status: AppleDeviceStatus,
                          result: AppleDeviceJSON? = nil, committedWrite: Bool = false) async {
-        guard isRunning else { return }
         let request = admission.request
+        guard isRunning, pending[request.id]?.responding == false else { return }
+        pending[request.id]?.responding = true
         var sentStatus = status
         let delivered = await send(.response, to: [admission.replyUserID: [admission.replyDeviceID]]) { () -> String? in
             guard let result else {
@@ -1131,13 +1392,16 @@ final class AppleDeviceBridge {
     private func send(_ type: AppleDeviceWire.EventType, to recipients: [String: [String]],
                       content: () -> String?) async -> Bool {
         for attempt in 1...2 {
-            guard isRunning, let body = content() else { return false }
+            guard !Task.isCancelled, isRunning, engine.isFeatureEnabled, let body = content() else { return false }
             do {
                 let failures = try await transport.send(eventType: type.rawValue, recipients: recipients, content: body)
                 if failures.isEmpty { return true }
                 Self.log.notice("Apple to-device \(type.rawValue, privacy: .public) attempt \(attempt, privacy: .public) undelivered to \(failures.values.reduce(0) { $0 + $1.count }, privacy: .public) devices")
             } catch {
                 Self.log.notice("Apple to-device \(type.rawValue, privacy: .public) attempt \(attempt, privacy: .public) failed")
+            }
+            if attempt == 1, type == .origin {
+                try? await retrySleep(Self.originRetryDelay)
             }
         }
         return false

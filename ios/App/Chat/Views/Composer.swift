@@ -131,26 +131,27 @@ struct ChatComposer: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             store.handle(.keyboardWillShow)
         }
-        // "Trả lời" and "Sửa" bring the keyboard up on the pill.
-        .onChange(of: store.replyTarget) { _, target in
-            if target != nil { focused = true }
+        // "Trả lời", "Sửa", starter chips, and staged media bring the keyboard
+        // up on the pill through one coalesced focus signal.
+        .onChange(of: ComposerFocusSignal(
+            replyTarget: store.replyTarget,
+            editTarget: store.editTarget,
+            storeFocusRequest: store.composerFocusRequest,
+            mediaFocusRequest: mediaPresenter?.composerFocusRequest
+        )) { old, new in
+            if new.shouldFocus(after: old) { focused = true }
         }
-        // HC-4: a starter chip filled the draft.
-        .onChange(of: store.composerFocusRequest) { _, _ in focused = true }
-        .onChange(of: (store as? LiveConversationStore)?.pendingComposerAction, initial: true) { _, _ in
-            focusForWidget()
-        }
-        .onChange(of: store.editTarget) { _, target in
-            if target != nil { focused = true }
+        .onChange(of: ComposerWidgetFocusSignal(
+            action: store.pendingComposerAction,
+            isSceneActive: scenePhase == .active
+        ), initial: true) { _, signal in
+            if signal.shouldAttemptFocus { focusForWidget() }
         }
         // Slice 2: the chat's drop target takes no media while the ledge is up.
         .onChange(of: voiceNoteLedgeShown, initial: true) { _, shown in
             mediaPresenter?.voiceNoteLedgeShown = shown
         }
         .onDisappear { mediaPresenter?.voiceNoteLedgeShown = false }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { focusForWidget() }
-        }
         .background {
             // The phase reader must survive the switch from the pill to the ledge.
             // A Group background follows its active child and resets the phase on removal.
@@ -162,7 +163,6 @@ struct ChatComposer: View {
         // importer are the chat screen's (`ChatMediaPickers`), never this
         // view's: inside the screen's `.safeAreaBar` iOS 26 dropped them.
         // Once they stage something the keyboard comes back here.
-        .onChange(of: mediaPresenter?.composerFocusRequest) { _, _ in focused = true }
         .task { store.mediaComposer.setUploadLimit(await mediaAccess.uploadLimit()) }
         .onChange(of: store.mediaComposer.refusal) { _, refusal in
             guard let refusal else { return }
@@ -237,9 +237,9 @@ struct ChatComposer: View {
     }
 
     private func focusForWidget() {
-        guard scenePhase == .active, let conversation = store as? LiveConversationStore,
-              let action = conversation.pendingComposerAction,
-              conversation.consumeComposerAction(action) else { return }
+        guard scenePhase == .active,
+              let action = store.pendingComposerAction,
+              store.consumeComposerAction(action) else { return }
         focused = true
     }
 
@@ -706,6 +706,7 @@ private struct ComposerModelChoiceButton: View {
     @State private var showsWarning = false
     @State private var retryInterestToken: UUID?
     @State private var retryInterestPrincipal: NativeID?
+    @State private var appliedLifecycle: ComposerModelLifecycleInput?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -716,6 +717,14 @@ private struct ComposerModelChoiceButton: View {
         guard let store = destinations?.bootstrapStore,
               let principal = destinations?.agentPrincipal else { return nil }
         return store.entry(for: principal)
+    }
+
+    private var lifecycleInput: ComposerModelLifecycleInput {
+        ComposerModelLifecycleInput(
+            workHoldKey: workHoldKey,
+            isVisible: isVisible,
+            aiConsentAllowed: aiConsentAllowed
+        )
     }
 
     private var effectiveOffer: ManagedModelSnapshot? {
@@ -783,8 +792,11 @@ private struct ComposerModelChoiceButton: View {
         // Durable SWR chip face (provider mark + model name + reasoning effort)
         // renders immediately on frame 0 (< 50 ms) with 0 s startup hold.
         // True first-ever cold launch (no cached face) is capped at 4 s.
+        // Read `rememberedFace` and `ModelNameMemory.names` once per body pass.
         let cachedFace = rememberedFace
-        let known = self.shown
+        let cachedNames = ModelNameMemory.names(for: modelFaceKey)
+        let entry = bootstrapEntry
+        let known = shownFace(remembered: cachedFace, names: cachedNames)
         let held = holdsChip(hasCachedFace: cachedFace != nil) && known == nil
         let shown = held ? nil : known
         let coldFailed = isColdReadFailed(shown: shown)
@@ -794,7 +806,7 @@ private struct ComposerModelChoiceButton: View {
         let warning = held ? nil : PhoneModelPickerProjection.chipWarning(
             shown, greyed: chipGreyed(shown, hasCachedModel: cachedFace != nil || effectiveWork?.value?.snapshot != nil),
             lastFallback: lastFallback,
-            names: ManagedModelNames(offer: effectiveOffer, cached: ModelNameMemory.names(for: modelFaceKey).all)
+            names: ManagedModelNames(offer: effectiveOffer, cached: cachedNames.all)
         ).map { PhoneModelPickerCopy(design: design).chipWarning($0) }
         // T3 Code's closed chip (`ComposerModelControl.tsx:13-121`,
         // `ComposerToolbar.tsx:27-138`): the provider's mark, the model's name in
@@ -883,22 +895,27 @@ private struct ComposerModelChoiceButton: View {
             .accessibilityIdentifier(AccessibilityID.composerModel)
         }
         #if DEBUG
-        .onChange(of: held, initial: true) { _, now in
-            UITestProbe.append("chip.startup \(now ? "held" : "released")", to: "model-chip.txt")
-        }
-        .onChange(of: label, initial: true) { _, now in
-            UITestProbe.append("chip.label \(now)", to: "model-chip.txt")
-        }
-        .onChange(of: visibleName, initial: true) { _, now in
-            if let now { UITestProbe.append("chip.name \(now)", to: "model-chip.txt") }
+        .onChange(of: ComposerModelChipProbeSnapshot(held: held, label: label, visibleName: visibleName),
+                  initial: true) { old, now in
+            // SwiftUI supplies identical values on each initial appearance.
+            for line in ComposerModelChipProbeSnapshot.diffLines(from: old == now ? nil : old, to: now) {
+                UITestProbe.append(line, to: "model-chip.txt")
+            }
         }
         #endif
+        // The grace deadline belongs to the scope. A consent change must
+        // neither restart the timer nor wait for it before retrying the read.
         .task(id: workHoldKey) {
             workReadLanded = WorkStartupReads.shared.hasLanded(workHoldKey) || bootstrapEntry?.isSettled == true
             workGraceOver = false
             guard !workReadLanded, rememberedFace == nil else { return }
             try? await Task.sleep(for: WorkStartupHold.grace)
             if !Task.isCancelled { workGraceOver = true }
+        }
+        .task(id: lifecycleInput.readKey) {
+            guard !Task.isCancelled else { return }
+            applyLifecycleTransition(to: lifecycleInput)
+            if isVisible && aiConsentAllowed { await read() }
         }
         .atumSheet(isPresented: $presented) {
             NavigationStack {
@@ -941,7 +958,8 @@ private struct ComposerModelChoiceButton: View {
                                          selectionRevision: revision, for: modelFaceKey)
             }
         }
-        .onChange(of: bootstrapEntry) { _, entry in
+        // Retry state, names and Work data can change at the same revision.
+        .onChange(of: entry) { _, entry in
             guard let entry, aiConsentAllowed, destinations?.isCurrent() == true else { return }
             if let offer = entry.offer { adopt(offer: offer) }
             if let dest = entry.destination { adopt(destination: dest) }
@@ -952,35 +970,10 @@ private struct ComposerModelChoiceButton: View {
             }
             if entry.workSelection?.selection != nil { picked = nil }
         }
-        .onChange(of: workHoldKey) { _, _ in
-            releaseRetryInterest()
-            readLifetime.retire()
-            snapshot = nil
-            destination = nil
-            destinationReadState = .unavailable
-            picked = nil
-            readsSettled = false
-            work = nil
-            if isVisible { Task { await read() } }
+        .onChange(of: lifecycleInput, initial: true) { _, current in
+            applyLifecycleTransition(to: current)
         }
-        .onChange(of: isVisible) { _, visible in
-            if !visible {
-                releaseRetryInterest()
-            }
-        }
-        .task { if isVisible { await read() } }
         .onModelPickerRefresh(isVisible: isVisible && !presented) { await read() }
-        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
-            if !allowed {
-                presented = false
-                readLifetime.retire()
-                releaseRetryInterest()
-                if destinations?.bootstrapStore == nil {
-                    work?.retire()
-                }
-                work = nil
-            }
-        }
         .onDisappear {
             readLifetime.retire()
             releaseRetryInterest()
@@ -1172,25 +1165,50 @@ private struct ComposerModelChoiceButton: View {
     private static var cloud: ManagedModelDestinationID { try! ManagedModelDestinationID("cloud") }
     private var modelFaceKey: ModelNameMemory.Scope? { destinations?.faceKey ?? actions?.faceKey }
 
-    /// The chip's name and mark facts (`PhoneModelPickerProjection.chip`):
-    /// a pick still current, else the saved choice's, never a raw id.
-    private var face: PhoneModelPickerProjection.ChipFace? {
+    private func applyLifecycleTransition(to current: ComposerModelLifecycleInput) {
+        guard appliedLifecycle != current else { return }
+        let effects = ComposerModelLifecycleInput.transition(from: appliedLifecycle, to: current)
+        appliedLifecycle = current
+        if effects.releaseRetryInterest {
+            releaseRetryInterest()
+        }
+        if effects.resetScope {
+            readLifetime.retire()
+            snapshot = nil
+            destination = nil
+            destinationReadState = .unavailable
+            picked = nil
+            readsSettled = false
+            work = nil
+        }
+        if effects.revokeConsent {
+            presented = false
+            readLifetime.retire()
+            if destinations?.bootstrapStore == nil {
+                work?.retire()
+            }
+            work = nil
+        }
+    }
+
+    private func face(names: ManagedModelNames) -> PhoneModelPickerProjection.ChipFace? {
         PhoneModelPickerProjection.chip(pick: picked, destination: effectiveDestination,
                                         offer: effectiveOffer, account: effectiveAccountState.value,
-                                        names: ModelNameMemory.names(for: modelFaceKey))
+                                        names: names)
     }
 
     /// The face drawn now (`PhoneModelPickerProjection.shownChip`): never a
     /// guess while the reads are in flight. Its mark is the one the picker
     /// row draws, its connection label included.
-    private var shown: PhoneModelPickerProjection.ChipShown? {
+    private func shownFace(remembered: PhoneModelPickerProjection.ChipShown?,
+                           names: ManagedModelNames) -> PhoneModelPickerProjection.ChipShown? {
         let cloudConfirmed = PhoneModelPickerProjection.cloudFaceConfirmedForDisplay(
             work: effectiveWork?.value, expectsWork: destinations?.makeWorkSelection != nil
         )
         return PhoneModelPickerProjection.shownChip(
             settled: effectiveReadsSettled && cloudConfirmed, picked: picked != nil && cloudConfirmed,
-            work: workFace, cloud: face,
-            remembered: rememberedFace,
+            work: workFace, cloud: face(names: names),
+            remembered: remembered,
             destinationIsRemembered: effectiveDestination != nil && effectiveDestinationReadState == .unavailable)
     }
 

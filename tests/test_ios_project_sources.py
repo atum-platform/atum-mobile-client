@@ -165,6 +165,9 @@ class IOSProjectSourcesTests(unittest.TestCase):
         release = objects[release_id]
         self.assertIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS = ATUM_MATRIX_SDK_COMBINED_OAUTH;", release)
         self.assertNotIn("ATUM_IOS_COMBINED_SIGN_IN =", PROJECT.read_text())
+        self.assertNotIn("ATUM_IOS_APPLE_SOURCES_INTERNAL =", PROJECT.read_text())
+        app_info = plistlib.loads((APP / "Info.plist").read_bytes())
+        self.assertEqual(app_info.get("AtumAppleSourcesInternal"), "$(ATUM_IOS_APPLE_SOURCES_INTERNAL)")
         excluded = re.search(r"EXCLUDED_SOURCE_FILE_NAMES = \((.*?)\);", release, re.S)[1]
         patterns = [line.strip().rstrip(',').strip('"') for line in excluded.splitlines()]
         for path in [*APP.joinpath("Debug").glob("*.swift"),
@@ -185,6 +188,18 @@ class IOSProjectSourcesTests(unittest.TestCase):
         release_id = re.search(r"([0-9A-F]{24}) /\* Release \*/", objects[config_id])[1]
         self.assertRegex(objects[release_id],
                          r'EXCLUDED_SOURCE_FILE_NAMES = \(\s*"\$\(inherited\)",\s*"Scripted\*\.swift",\s*\);')
+
+    def test_widgets_release_excludes_widget_fixtures(self):
+        objects = self.objects()
+        target = next(value for value in objects.values()
+                      if "isa = PBXNativeTarget;" in value and "name = AtumWidgets;" in value)
+        config_id = re.search(r"buildConfigurationList = ([0-9A-F]{24})", target)[1]
+        release_id = re.search(r"([0-9A-F]{24}) /\* Release \*/", objects[config_id])[1]
+        self.assertRegex(objects[release_id],
+                         r'EXCLUDED_SOURCE_FILE_NAMES = \(\s*"\$\(inherited\)",\s*"?WidgetFixtures\.swift"?,\s*\);')
+        fixtures = (ROOT / "ios/Widgets/WidgetFixtures.swift").read_text().strip()
+        self.assertTrue(fixtures.startswith("#if DEBUG\n"))
+        self.assertTrue(fixtures.endswith("#endif"))
 
     def test_shared_scenarios_and_app_debug_sources_are_compile_time_debug_only(self):
         paths = [*APP.joinpath("Debug").glob("*.swift"),

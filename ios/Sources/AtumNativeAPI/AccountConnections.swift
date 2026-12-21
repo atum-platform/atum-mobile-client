@@ -9,9 +9,8 @@ import Foundation
 /// Shell derives the owner from the signed-in session; the body names nothing.
 ///
 /// Device-held plans are facts ("a Mac has Claude signed in, these model
-/// names"). No token, login or e-mail is ever part of it. Read as strictly as
-/// the desktop's zod schema (`shared/account-connections.ts`): an answer that
-/// does not parse is not shown, never partly shown.
+/// names"). No token, login or e-mail is ever part of it. Additive registry fields are ignored.
+/// NativeAPI rejects credentials throughout the response before typed decoding.
 public enum AccountConnectionsContract {
     public static let profile = "atum.account-connections/1"
     public static let operation = "account_connections_read"
@@ -77,8 +76,7 @@ public struct AccountConnectionModel: Equatable, Sendable, Decodable {
     }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
-        try c.closed(["id", "displayName"])
+        let c = try decoder.openFields()
         id = try c.string("id", minimum: 1, maximum: 200, pattern: "[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
         displayName = try AccountConnections.label(c.value("displayName"), maximum: 200)
     }
@@ -100,8 +98,7 @@ public struct AccountConnectionDevice: Equatable, Sendable, Decodable {
     }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
-        try c.closed(["deviceServiceId", "displayName", "status", "observedAt"])
+        let c = try decoder.openFields()
         deviceServiceID = try c.string("deviceServiceId", minimum: 36, maximum: 36,
                                        pattern: AccountConnections.uuidPattern)
         displayName = try AccountConnections.label(c.value("displayName"), maximum: 128)
@@ -121,10 +118,21 @@ public struct AccountConnectionDevice: Equatable, Sendable, Decodable {
 public struct AccountConnection: Equatable, Sendable, Decodable {
     public enum Kind: String, Sendable, Hashable, Decodable {
         case plan, apiKey, integration, tools, app
+        /// Forward-compatible fallback for additive server connection kinds.
+        case unknown
+
+        public init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            guard !raw.isEmpty, raw.utf8.count <= 64,
+                  raw.range(of: #"\A[A-Za-z][A-Za-z0-9_-]{0,63}\z"#, options: .regularExpression) != nil
+            else { throw ContractViolation.invalidValue }
+            self = Self(rawValue: raw) ?? .unknown
+        }
     }
 
     /// `codex`, `claude` (also `claude-plan`), `antigravity`, `opencode_go`, `google`, `owner_chats`,
-    /// `drive`, `home_hub:<name>` or `app:<slug>`; always equal to its provider.
+    /// `drive`, `home_hub:<name>`, `app:<slug>`, or future cloud integration IDs such as `gbrain`;
+    /// always equal to its provider (modulo the `claude`/`claude-plan` plan alias).
     public let id: String
     public let kind: Kind
     public let status: AccountConnectionStatus
@@ -145,14 +153,13 @@ public struct AccountConnection: Equatable, Sendable, Decodable {
     }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
+        let c = try decoder.openFields()
         id = try c.value("id")
         let provider: String = try c.value("provider")
         kind = try c.value("kind")
         status = try c.value("status")
         _ = try c.value("reach", as: Reach.self)
         if kind == .plan {
-            try c.closed(["id", "kind", "provider", "custody", "status", "devices", "models", "reach"])
             guard let plan = AccountPlan(registryID: id), try c.value("custody", as: String.self) == "device"
             else { throw ContractViolation.invalidValue }
             guard AccountPlan(registryID: provider) == plan else { throw ContractViolation.invariant }
@@ -160,9 +167,9 @@ public struct AccountConnection: Equatable, Sendable, Decodable {
             devices = try c.value("devices")
             models = try c.value("models")
         } else {
-            try c.closed(["id", "kind", "provider", "custody", "status", "models", "reach"])
             guard provider == id else { throw ContractViolation.invariant }
-            guard Self.isCloudID(id), try c.value("custody", as: String.self) == "cloud"
+            guard AccountPlan(registryID: id) == nil, !c.contains(Field("devices")),
+                  Self.isCloudID(id), try c.value("custody", as: String.self) == "cloud"
             else { throw ContractViolation.invalidValue }
             plan = nil
             devices = []
@@ -174,8 +181,7 @@ public struct AccountConnection: Equatable, Sendable, Decodable {
     /// `agents` is "all", and Work consent and live route checks stay in force.
     private struct Reach: Decodable {
         init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: Field.self)
-            try c.closed(["chat", "work", "agents"])
+            let c = try decoder.openFields()
             guard ["direct", "relay", "none"].contains(try c.value("chat", as: String.self)),
                   ["native", "none"].contains(try c.value("work", as: String.self)),
                   try c.value("agents", as: String.self) == "all"
@@ -183,10 +189,19 @@ public struct AccountConnection: Equatable, Sendable, Decodable {
         }
     }
 
+    /// Forward-compatible cloud/tool ID validator: preserves strict prefix rules
+    /// for `home_hub:` and `app:` while allowing additive cloud integrations
+    /// (such as `"gbrain"` or future lowercase identifiers) without rejecting
+    /// the entire `atum.account-connections/1` registry.
     private static func isCloudID(_ id: String) -> Bool {
-        if ["opencode_go", "google", "owner_chats", "drive"].contains(id) { return true }
-        if id.range(of: #"\Ahome_hub:[a-z0-9][a-z0-9-]{0,62}\z"#, options: .regularExpression) != nil { return true }
-        return id.range(of: #"\Aapp:[a-z0-9][a-z0-9-]{1,62}\z"#, options: .regularExpression) != nil
+        if id.hasPrefix("home_hub:") {
+            return id.range(of: #"\Ahome_hub:[a-z0-9][a-z0-9-]{0,62}\z"#, options: .regularExpression) != nil
+        }
+        if id.hasPrefix("app:") {
+            return id.range(of: #"\Aapp:[a-z0-9][a-z0-9-]{1,62}\z"#, options: .regularExpression) != nil
+        }
+        return id.range(of: #"\A[a-z][a-z0-9_-]{0,63}(?::[a-z0-9][a-z0-9_-]{0,62})?\z"#,
+                        options: .regularExpression) != nil
     }
 }
 
@@ -198,8 +213,7 @@ public struct AccountConnections: Equatable, Sendable, Decodable {
     }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
-        try c.closed(["profile", "connections"])
+        let c = try decoder.openFields()
         guard try c.value("profile", as: String.self) == AccountConnectionsContract.profile else {
             throw ContractViolation.invalidValue
         }

@@ -30,6 +30,10 @@ struct ChatLookActions {
     /// The app side panel's own ground and page treatment (app chats only).
     var panel: (@MainActor (LookAppearance) -> ResolvedAppPanelLook?)? = nil
     var warm: (@MainActor (ResolvedLookGround, Bool) async -> Void)? = nil
+    /// Tier 2 lazy refresh of the look gallery (and legacy app look workspaces) when the picker opens.
+    var refresh: (@MainActor (Bool) async -> Void)? = nil
+    var galleryLoading: (@MainActor () -> Bool)? = nil
+    var legacyVersions: (@MainActor () -> [String])? = nil
 }
 
 /// The chat's preview while the picker saves (`LookSelectionSession`), owned
@@ -532,6 +536,7 @@ struct ChatLookOptionsRow: View {
 /// room's private account data. The private note leads the list. A
 /// refused save shows the failure band. The system Back returns to the panel.
 struct ChatLookPickerPage: View {
+    @Environment(\.domainLoadRevision) private var domainLoadRevision
     let design: LiveDesign
     let look: ChatLookContext
     /// The window's own scheme: the picker is Atum's sheet, never the ground's.
@@ -557,6 +562,7 @@ struct ChatLookPickerPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: kit.space(.s4)) {
                 privateNote
+                if look.actions.galleryLoading?() == true { ProgressView() }
                 ForEach(LookPickerLayout.sections(tiles), id: \.self) { section in
                     VStack(alignment: .leading, spacing: kit.space(.s2)) {
                         if let header = header(section) {
@@ -594,6 +600,10 @@ struct ChatLookPickerPage: View {
                 AccessibilityNotification.Announcement(ChatCopy.text(design, .backgroundSaveFailed)).post()
             }
         }
+        .task(id: [String(domainLoadRevision)] + (look.actions.legacyVersions?() ?? [])) {
+            await look.actions.refresh?(false)
+        }
+        .refreshable { [refresh = look.actions.refresh] in await refresh?(true) }
         .onDisappear { look.model.pickerClosed() }
     }
 
@@ -747,6 +757,11 @@ extension LiveAppModel {
             panel: { [weak self] appearance in self?.appPanelLook(roomID: roomID, appearance: appearance) },
             warm: { [weak self] ground, reduceTransparency in
                 await self?.warmLookGround(ground, roomID: roomID, reduceTransparency: reduceTransparency)
-            })
+            },
+            refresh: { [weak self] force in
+                await self?.ensureLookGalleryLoaded(includeLegacyAppWorkspaces: true, force: force)
+            },
+            galleryLoading: { [weak self] in self?.lookGalleryLoading == true },
+            legacyVersions: { [weak self] in self?.legacyLookVersions ?? [] })
     }
 }

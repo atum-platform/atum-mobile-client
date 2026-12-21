@@ -31,9 +31,10 @@ final class AppleSourcesState {
     /// The OS grants as last read (`refreshAuthorization`).
     private(set) var authorizations: [AppleSource: AppleSourceAuthorization] = [:]
     private(set) var isBound = false
-    /// False in shipping builds until S4u and the F4 live proof land
-    /// (`AppleSourcesFeatureFlag`); S4u hides the section then.
-    let isFeatureEnabled: Bool
+    /// False by default in public Release builds; flips dynamically for
+    /// `Atum Internal` TestFlight accounts with `betaFeatures == true` (or in
+    /// Debug with `-AtumAppleSourcesBridge YES`).
+    private(set) var isFeatureEnabled: Bool
 
     @ObservationIgnored private(set) var policy: AppleSourcesPolicy?
     @ObservationIgnored private let service: any AppleSourcesProviding
@@ -60,6 +61,11 @@ final class AppleSourcesState {
         self.fence = fence
     }
 
+    func setFeatureEnabled(_ enabled: Bool) {
+        guard isFeatureEnabled != enabled else { return }
+        isFeatureEnabled = enabled
+    }
+
     func state(for source: AppleSource) -> AppleSourceUIState {
         rows[source] ?? .off
     }
@@ -75,7 +81,11 @@ final class AppleSourcesState {
     /// by another device ID of the same account starts fresh: switches are
     /// per account and per device.
     func bind(accountID: String, deviceID: String) {
-        guard policy?.accountID != accountID || policy?.deviceID != deviceID else { return }
+        guard policy?.accountID != accountID || policy?.deviceID != deviceID else {
+            syncFence()
+            refreshAuthorization()
+            return
+        }
         var loaded = AppleSourcesPolicy(accountID: accountID, deviceID: deviceID)
         if let root = try? directory ?? AppleProtectedFile.defaultDirectory() {
             let file = AppleWriteLedgerStore.folder(accountID: accountID, directory: root)
@@ -120,7 +130,7 @@ final class AppleSourcesState {
     @discardableResult
     func setSwitch(_ source: AppleSource, on: Bool,
                    authorize: @escaping AppleRequestAuthorization = AppleSourcesState.unfenced) async -> AppleSourceUIState {
-        guard isBound, policy != nil else { return .off }
+        guard isFeatureEnabled, isBound, policy != nil else { return .off }
         policy?.setSwitch(source, on: on)
         syncFence()
         persist()
@@ -142,13 +152,24 @@ final class AppleSourcesState {
 
     /// Re-reads the OS grants (never prompts). Call on foreground and before
     /// every gate decision: access can be revoked in iOS Settings at any time.
+    /// When EventKit authorization transitions into `.fullAccess`, resets the
+    /// underlying `EKEventStore` so newly granted calendars/reminders appear
+    /// immediately.
     func refreshAuthorization() {
+        let previous = authorizations
         let fresh = Dictionary(uniqueKeysWithValues: AppleSource.allCases.map {
             ($0, service.authorizationStatus(for: $0))
         })
+        let gainedEventKitGrant = [AppleSource.calendar, .reminders].contains { source in
+            fresh[source] == .fullAccess && previous[source] != nil && previous[source] != .fullAccess
+        }
         if fresh != authorizations { authorizations = fresh }
         let next = policy.map { $0.uiStates(authorizations: fresh) } ?? Self.allOff
         if next != rows { rows = next }
+        if gainedEventKitGrant {
+            let service = self.service
+            Task { await service.resetEventStore() }
+        }
     }
 
     // MARK: Bridge reads

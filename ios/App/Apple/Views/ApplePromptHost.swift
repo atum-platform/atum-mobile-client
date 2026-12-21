@@ -1,5 +1,6 @@
 import AtumChat
 import SwiftUI
+import UIKit
 
 // REQ-APPLE-INTEGRATIONS-01 Wave 3 (S4u): where an assistant chat shows the
 // engine's prompts (`ApplePromptQueue.active`, one at a time). The consent
@@ -22,7 +23,7 @@ struct ApplePromptCardSlot: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let notice = presenter.notice {
+            if let notice = presenter.visibleNotice(in: roomID, save: engine.lastCommittedSave) {
                 AppleAddedBanner(design: design, notice: notice)
                     .task(id: notice) {
                         do { try await Task.sleep(for: AppleAddedBanner.visibleFor) } catch { return }
@@ -34,6 +35,15 @@ struct ApplePromptCardSlot: View {
                                  allow: { presenter.disclosurePromptID = id },
                                  notNow: { presenter.answer(engine.prompts, room: roomID, id: id, .notNow) })
                     .id(id)
+            } else if let deniedSource = presenter.visibleDenial(in: roomID, denial: engine.lastDeniedPrompt),
+                      engine.state.state(for: deniedSource) == .needsPermission {
+                AppleDeniedCard(design: design, source: deniedSource,
+                                openSettings: {
+                                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                                    UIApplication.shared.open(url)
+                                },
+                                dismiss: { presenter.clearDeniedSource() })
+                    .id(deniedSource)
             }
         }
     }
@@ -57,8 +67,24 @@ struct ApplePromptSheets: ViewModifier {
                     sheet(prompt, engine: engine)
                         .onAppear { presenter.sheetPromptID = prompt.id }
                 }
+                .onDisappear { presenter.clearRoomState() }
+                .onChange(of: roomID) { _, _ in
+                    presenter.clearRoomState()
+                    presenter.observe(engine.prompts, room: roomID)
+                }
                 .onChange(of: presenter.prompt(engine.prompts, room: roomID)?.id, initial: true) { _, _ in
                     presenter.observe(engine.prompts, room: roomID)
+                }
+                .onChange(of: engine.lastCommittedSave?.id) { _, _ in
+                    presenter.observeCommittedSave(engine.lastCommittedSave, room: roomID)
+                }
+                .onChange(of: engine.lastDeniedPrompt?.id) { _, _ in
+                    presenter.observeDeniedPrompt(engine.lastDeniedPrompt, room: roomID)
+                }
+                .onChange(of: engine.state.rows) { _, _ in
+                    if let denied = presenter.deniedSource, engine.state.state(for: denied) != .needsPermission {
+                        presenter.clearDeniedSource()
+                    }
                 }
         } else {
             content
@@ -84,13 +110,25 @@ struct ApplePromptSheets: ViewModifier {
                               save: { presenter.answer(queue, room: room, id: id, .confirmed) },
                               cancel: { presenter.answer(queue, room: room, id: id, .dismissed) })
         case let .pickContact(id, _, query, candidates):
-            AppleContactPickSheet(design: design, query: query, candidates: candidates,
+            let liveCandidates: [AppleContactCandidate] = if case let .pickContact(activeID, _, _, activeCandidates)? = queue.active,
+                                                             activeID == id {
+                activeCandidates
+            } else {
+                candidates
+            }
+            AppleContactPickSheet(design: design, query: query, candidates: liveCandidates,
                                   isLimited: engine.state.authorizations[.contacts] == .limited,
                                   pick: { contactID, valueID in
                                       presenter.answer(queue, room: room, id: id,
                                                        .picked(contactID: contactID, valueID: valueID))
                                   },
-                                  noneOfThese: { presenter.answer(queue, room: room, id: id, .dismissed) })
+                                  noneOfThese: { presenter.answer(queue, room: room, id: id, .dismissed) },
+                                  onApproveContacts: { ids in
+                                      Task {
+                                          await engine.refreshPickContactCandidates(promptID: id, roomID: room,
+                                                                                    approvedIDs: ids)
+                                      }
+                                  })
         }
     }
 }

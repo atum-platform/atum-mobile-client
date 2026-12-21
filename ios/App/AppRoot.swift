@@ -1251,6 +1251,9 @@ struct AppRoot: View {
             // REQ-APPLE-INTEGRATIONS-01 Wave 3: the Apple rows, card and sheets
             // exist only while `AppleSourcesFeatureFlag` is on (never in Release).
             .environment(\.atumAppleSources, model.appleSources.isFeatureEnabled ? model.appleSources : nil)
+            // REQ-AGENT-CONTEXT-APPLE-GOOGLE-RELIABILITY-01 B-S2: Gmail / Calendar
+            // approval cards, beta accounts only until the surface ships to all.
+            .environment(\.atumGoogleProposals, model.betaFeatures ? model.googleProposalsStore : nil)
             // Never nil while signed in: before delivery attaches it reads the
             // owner's recordings from this iPhone, or says they are locked.
             .environment(\.voiceCaptureSettings, model.voiceCaptureHistory)
@@ -1269,12 +1272,7 @@ struct AppRoot: View {
                     model.openVoiceCaptureSettings()
                 }
             }
-            .onChange(of: router.widgetArrival) { _, _ in routePendingWidget() }
-            .onChange(of: scenePhase) { _, _ in routePendingWidget() }
-            .onChange(of: model.widgetGeneration) { _, _ in routePendingWidget() }
-            .onChange(of: model.widgetRosterReady) { _, _ in routePendingWidget() }
-            .onChange(of: model.chatListIsAuthoritative) { _, _ in routePendingWidget() }
-            .onChange(of: model.chatListHoldExpired) { _, _ in routePendingWidget() }
+            .onChange(of: widgetRouteInput) { _, _ in routePendingWidget() }
             .onChange(of: model.stage) { _, stage in
                 if case .signedOut = stage { router.cancelWidgetAction(reason: .signedOut) }
             }
@@ -1309,12 +1307,14 @@ struct AppRoot: View {
             .onChange(of: router.pushScreen, initial: true) { _, screen in
                 LiveRemoteNotificationRelay.shared.update(screen: screen)
             }
-            .onChange(of: model.pushRoutingReady) { _, ready in
-                if ready, let roomID = router.pendingDeepLinkRoomID {
+            .onChange(of: PushValidationSignal(
+                pushRoutingReady: model.pushRoutingReady,
+                classificationRevision: model.companyWorkspace.classificationRevision
+            )) { old, new in
+                if new.shouldPreparePushRoom(after: old), let roomID = router.pendingDeepLinkRoomID {
                     model.prepareForPushRoomIntent(roomID)
                 }
                 shell.validatePendingPush()
-                routePendingWidget()
             }
             .task(id: PushRosterHoldKey(roomID: router.pendingDeepLinkRoomID,
                                         intent: router.pushIntentGeneration, account: model.accountScopeID)) {
@@ -1342,10 +1342,6 @@ struct AppRoot: View {
             // notification is validated behind the boot screen, before the shell.
             // It reads the room list in its own body (S3), not in this one.
             .background { RoomClassificationObserver(shell: shell) }
-            .onChange(of: model.companyWorkspace.classificationRevision) { _, _ in
-                shell.validatePendingPush()
-                routePendingWidget()
-            }
             .onChange(of: CompanyMembershipReconciliationKey(
                 phase: model.companyWorkspace.phase,
                 confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs,
@@ -1643,6 +1639,19 @@ struct AppRoot: View {
         return await route(roomID)
     }
 
+    private var widgetRouteInput: WidgetRouteInput {
+        WidgetRouteInput(
+            widgetArrival: router.widgetArrival,
+            isSceneActive: scenePhase == .active,
+            widgetGeneration: model.widgetGeneration,
+            widgetRosterReady: model.widgetRosterReady,
+            chatListIsAuthoritative: model.chatListIsAuthoritative,
+            chatListHoldExpired: model.chatListHoldExpired,
+            pushRoutingReady: model.pushRoutingReady,
+            classificationRevision: model.companyWorkspace.classificationRevision
+        )
+    }
+
     private func routePendingWidget() {
         shell.routePendingWidget(scenePhase: scenePhase)
     }
@@ -1774,6 +1783,7 @@ private struct SignedInShell: View {
         RootTabsHost(shell: shell, account: account)
             .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
             .environment(\.protonTopUp, model.protonTopUp)
+            .environment(\.domainLoadRevision, model.domainLoadRevision)
             // W4-AK2: the place icon beside each assistant's name.
             .environment(\.assistantPlaces, model.assistantPlaceReads)
             .background { ShellRosterObserver(shell: shell) }
@@ -2154,6 +2164,11 @@ private struct CompanyBarObserver: View {
     }
 }
 
+private struct VoiceMarkDestinationState: Equatable {
+    let destinations: [CaptureDestination]
+    let selectedID: String?
+}
+
 private struct VoiceMarkDestinationObserver: View {
     let model: LiveAppModel
     let enabled: Bool
@@ -2161,13 +2176,17 @@ private struct VoiceMarkDestinationObserver: View {
     @Binding var selectedID: String?
 
     var body: some View {
-        let list = enabled ? model.captureDestinations(in: .personal) : []
-        let selected = enabled ? model.selectedCaptureDestination(in: .personal)?.id : nil
+        let next = VoiceMarkDestinationState(
+            destinations: enabled ? model.captureDestinations(in: .personal) : [],
+            selectedID: enabled ? model.selectedCaptureDestination(in: .personal)?.id : nil
+        )
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .onChange(of: list, initial: true) { _, value in destinations = value }
-            .onChange(of: selected, initial: true) { _, value in selectedID = value }
+            .onChange(of: next, initial: true) { _, value in
+                if destinations != value.destinations { destinations = value.destinations }
+                if selectedID != value.selectedID { selectedID = value.selectedID }
+            }
     }
 }
 
@@ -2454,7 +2473,7 @@ private struct StoreTabHost: View {
         StoreScreen(
             design: design,
             store: model.storePresentation(rooms: model.cachedProductRooms()),
-            onRefresh: { await model.refreshProduct() },
+            onRefresh: { await model.refreshStoreSurface() },
             onOpenRoom: { shell.routeFromRootDestination($0) },
             onStartApp: { shell.startAppChat($0) },
             commerce: model.storeCommerce,
@@ -2462,7 +2481,8 @@ private struct StoreTabHost: View {
             onShelfShown: { router.storeShelfShown() },
             onOpenPurchased: { router.openStorePurchased() },
             // RD-1b: Discover's Preferences, Settings › Discover.
-            onOpenPreferences: { router.presentSettings(entrance: .discover) }
+            onOpenPreferences: { router.presentSettings(entrance: .discover) },
+            onAppearLoad: { await model.ensureStoreAndWalletLoaded() }
         )
     }
 }
@@ -2769,7 +2789,9 @@ private struct AccountSheetHost: View {
                       actions: accountActions,
                       store: model.storePresentation(rooms: rooms),
                       storeCommerce: model.storeCommerce,
-                      refreshStore: { await model.refreshProduct() },
+                      refreshStore: { await model.refreshStoreSurface() },
+                      onLoadStore: { await model.ensureStoreAndWalletLoaded() },
+                      onLoadWallet: { force in await model.ensureWalletLoaded(force: force) },
                       openStoreRoom: { roomID in
                           router.dismissAccount()
                           shell.requestRoomOpen(roomID)
@@ -2928,6 +2950,7 @@ private struct AccountSheetHost: View {
             deviceSignOutURL: { await model.deviceSignOutURL(deviceID: $0) },
             phoneApprovals: model.phoneApprovals,
             accountConnections: model.accountConnectionsActions(),
+            googleConnection: model.betaFeatures ? model.googleConnectionStore : nil,
             security: shell.securityActions,
             signOutKeepingRecovery: { await model.signOutKeepingRecovery($0) },
             aiProviderConsent: AccountAIProviderConsent(

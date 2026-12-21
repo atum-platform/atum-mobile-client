@@ -119,6 +119,17 @@ public final class AppWorkspaceReads {
         await read(app, prefetch: false, fetch: fetch)
     }
 
+    /// Only the picker or a room with an unresolved pack needs legacy manifests.
+    /// Share the hourly budget with prefetch, leaving capacity for panel opens.
+    public func loadLegacyLooks(_ catalog: AppCatalogResponse, fetch: @escaping Fetch) async -> Bool {
+        var succeeded = true
+        for app in catalog.apps where app.hasSurface && !app.hasLookProjection {
+            guard !Task.isCancelled, !isBackingOff(at: now()) else { return false }
+            if await !read(app, prefetch: true, fetch: fetch) { succeeded = false }
+        }
+        return succeeded
+    }
+
     public func prefetch(_ catalog: AppCatalogResponse, fetch: @escaping Fetch) {
         prefetchTask?.cancel()
         prefetchTask = Task(priority: .background) { [weak self] in

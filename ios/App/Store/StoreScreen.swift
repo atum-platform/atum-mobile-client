@@ -42,7 +42,10 @@ struct StoreScreen: View {
     var isRoot = true
     /// RD-1b: Discover's Preferences, Settings › Discover; nil draws none.
     var onOpenPreferences: (() -> Void)? = nil
+    /// Tier 2 lazy domain load when Store/Discover enters view.
+    var onAppearLoad: (@MainActor () async -> Void)? = nil
 
+    @Environment(\.domainLoadRevision) private var domainLoadRevision
     @Environment(\.protonTopUp) private var topUp
     /// RD-5: the person's face leads the root header while space switching is on.
     @Environment(\.spaceSwitch) private var spaceSwitch
@@ -98,6 +101,9 @@ struct StoreScreen: View {
             switch destination {
             case .purchased: purchasedDestination
             }
+        }
+        .task(id: domainLoadRevision) {
+            await onAppearLoad?()
         }
         .task(id: commerce?.journalReady) {
             // Ownership and unfinished purchases for the rows and Purchased.
