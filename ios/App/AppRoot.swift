@@ -1269,12 +1269,7 @@ struct AppRoot: View {
                     model.openVoiceCaptureSettings()
                 }
             }
-            .onChange(of: router.widgetArrival) { _, _ in routePendingWidget() }
-            .onChange(of: scenePhase) { _, _ in routePendingWidget() }
-            .onChange(of: model.widgetGeneration) { _, _ in routePendingWidget() }
-            .onChange(of: model.widgetRosterReady) { _, _ in routePendingWidget() }
-            .onChange(of: model.chatListIsAuthoritative) { _, _ in routePendingWidget() }
-            .onChange(of: model.chatListHoldExpired) { _, _ in routePendingWidget() }
+            .onChange(of: widgetRouteInput) { _, _ in routePendingWidget() }
             .onChange(of: model.stage) { _, stage in
                 if case .signedOut = stage { router.cancelWidgetAction(reason: .signedOut) }
             }
@@ -1309,12 +1304,14 @@ struct AppRoot: View {
             .onChange(of: router.pushScreen, initial: true) { _, screen in
                 LiveRemoteNotificationRelay.shared.update(screen: screen)
             }
-            .onChange(of: model.pushRoutingReady) { _, ready in
-                if ready, let roomID = router.pendingDeepLinkRoomID {
+            .onChange(of: PushValidationSignal(
+                pushRoutingReady: model.pushRoutingReady,
+                classificationRevision: model.companyWorkspace.classificationRevision
+            )) { old, new in
+                if new.shouldPreparePushRoom(after: old), let roomID = router.pendingDeepLinkRoomID {
                     model.prepareForPushRoomIntent(roomID)
                 }
                 shell.validatePendingPush()
-                routePendingWidget()
             }
             .task(id: PushRosterHoldKey(roomID: router.pendingDeepLinkRoomID,
                                         intent: router.pushIntentGeneration, account: model.accountScopeID)) {
@@ -1342,10 +1339,6 @@ struct AppRoot: View {
             // notification is validated behind the boot screen, before the shell.
             // It reads the room list in its own body (S3), not in this one.
             .background { RoomClassificationObserver(shell: shell) }
-            .onChange(of: model.companyWorkspace.classificationRevision) { _, _ in
-                shell.validatePendingPush()
-                routePendingWidget()
-            }
             .onChange(of: CompanyMembershipReconciliationKey(
                 phase: model.companyWorkspace.phase,
                 confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs,
@@ -1641,6 +1634,19 @@ struct AppRoot: View {
         }
         guard await join(roomID, stillCurrent), stillCurrent() else { return false }
         return await route(roomID)
+    }
+
+    private var widgetRouteInput: WidgetRouteInput {
+        WidgetRouteInput(
+            widgetArrival: router.widgetArrival,
+            isSceneActive: scenePhase == .active,
+            widgetGeneration: model.widgetGeneration,
+            widgetRosterReady: model.widgetRosterReady,
+            chatListIsAuthoritative: model.chatListIsAuthoritative,
+            chatListHoldExpired: model.chatListHoldExpired,
+            pushRoutingReady: model.pushRoutingReady,
+            classificationRevision: model.companyWorkspace.classificationRevision
+        )
     }
 
     private func routePendingWidget() {
@@ -2146,6 +2152,11 @@ private struct CompanyBarObserver: View {
     }
 }
 
+private struct VoiceMarkDestinationState: Equatable {
+    let destinations: [CaptureDestination]
+    let selectedID: String?
+}
+
 private struct VoiceMarkDestinationObserver: View {
     let model: LiveAppModel
     let enabled: Bool
@@ -2153,13 +2164,17 @@ private struct VoiceMarkDestinationObserver: View {
     @Binding var selectedID: String?
 
     var body: some View {
-        let list = enabled ? model.captureDestinations(in: .personal) : []
-        let selected = enabled ? model.selectedCaptureDestination(in: .personal)?.id : nil
+        let next = VoiceMarkDestinationState(
+            destinations: enabled ? model.captureDestinations(in: .personal) : [],
+            selectedID: enabled ? model.selectedCaptureDestination(in: .personal)?.id : nil
+        )
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .onChange(of: list, initial: true) { _, value in destinations = value }
-            .onChange(of: selected, initial: true) { _, value in selectedID = value }
+            .onChange(of: next, initial: true) { _, value in
+                if destinations != value.destinations { destinations = value.destinations }
+                if selectedID != value.selectedID { selectedID = value.selectedID }
+            }
     }
 }
 
