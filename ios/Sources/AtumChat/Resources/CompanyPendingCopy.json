@@ -1,0 +1,142 @@
+{
+  "membersTitle": {
+    "en": "Members",
+    "vi": "Thành viên",
+    "ja": "メンバー",
+    "zh": "成员",
+    "zh-Hant": "成員"
+  },
+  "memberStateInvited": {
+    "en": "Invited",
+    "vi": "Đang mời",
+    "ja": "招待中",
+    "zh": "邀请中",
+    "zh-Hant": "邀請中"
+  },
+  "memberStateRevoking": {
+    "en": "Removing access",
+    "vi": "Đang gỡ quyền",
+    "ja": "アクセス解除中",
+    "zh": "正在移除权限",
+    "zh-Hant": "正在移除權限"
+  },
+  "memberStateRemoved": {
+    "en": "Removed",
+    "vi": "Đã gỡ",
+    "ja": "解除済み",
+    "zh": "已移除",
+    "zh-Hant": "已移除"
+  },
+  "joinAction": {
+    "en": "Join",
+    "vi": "Tham gia",
+    "ja": "参加",
+    "zh": "加入",
+    "zh-Hant": "加入"
+  },
+  "laterAction": {
+    "en": "Not now",
+    "vi": "Để sau",
+    "ja": "後で",
+    "zh": "稍后",
+    "zh-Hant": "稍後"
+  },
+  "notEncrypted": {
+    "en": "Company channels are not end-to-end encrypted",
+    "vi": "Kênh công ty không mã hóa đầu cuối",
+    "ja": "会社のチャンネルはエンドツーエンド暗号化されていません",
+    "zh": "公司频道未进行端到端加密",
+    "zh-Hant": "公司頻道未進行端對端加密"
+  },
+  "defaultChannelName": {
+    "en": "general",
+    "vi": "chung",
+    "ja": "general",
+    "zh": "general",
+    "zh-Hant": "general"
+  },
+  "convergeFailed": {
+    "en": "The channel is still being prepared. You can open it when it is ready.",
+    "vi": "Kênh đang được chuẩn bị. Bạn có thể mở khi kênh sẵn sàng.",
+    "ja": "チャンネルを準備しています。準備ができたら開けます。",
+    "zh": "频道仍在准备中。就绪后即可打开。",
+    "zh-Hant": "頻道仍在準備中。就緒後即可開啟。"
+  },
+  "leavePendingCopy": {
+    "en": "Finishing your departure…",
+    "vi": "Đang hoàn tất việc rời công ty…",
+    "ja": "退出を完了しています…",
+    "zh": "正在完成退出…",
+    "zh-Hant": "正在完成退出…"
+  },
+  "lastAdmin": {
+    "en": "Make another person an admin before you leave.",
+    "vi": "Hãy chuyển quyền quản trị cho người khác trước khi rời.",
+    "ja": "退出する前に他の人を管理者にしてください。",
+    "zh": "离开前请先将另一位成员设为管理员。",
+    "zh-Hant": "離開前請先將另一位成員設為管理員。"
+  },
+  "leaveAction": {
+    "en": "Leave company",
+    "vi": "Rời công ty",
+    "ja": "会社を退出",
+    "zh": "离开公司",
+    "zh-Hant": "離開公司"
+  },
+  "leaveTitle": {
+    "en": "Leave company?",
+    "vi": "Rời công ty?",
+    "ja": "会社を退出しますか？",
+    "zh": "离开公司？",
+    "zh-Hant": "離開公司？"
+  },
+  "leaveBody": {
+    "en": "You will not read new messages. Messages you already sent stay visible to everyone.",
+    "vi": "Bạn sẽ không đọc được tin mới. Tin nhắn đã gửi vẫn hiển thị với mọi người.",
+    "ja": "新しいメッセージは読めなくなります。すでに送信したメッセージは全員に表示されたままです。",
+    "zh": "你将无法阅读新消息。已发送的消息仍对所有人可见。",
+    "zh-Hant": "你將無法閱讀新訊息。已傳送的訊息仍對所有人可見。"
+  },
+  "leaveReturnBody": {
+    "en": "You will not read new messages. Messages you already sent stay visible to everyone. You will need an invite to come back.",
+    "vi": "Bạn sẽ không đọc được tin mới. Tin nhắn đã gửi vẫn hiển thị với mọi người. Bạn sẽ cần được mời lại để quay về.",
+    "ja": "新しいメッセージは読めなくなります。すでに送信したメッセージは全員に表示されたままです。戻るには、あらためて招待が必要です。",
+    "zh": "你将无法阅读新消息。已发送的消息仍对所有人可见。如需回来，需要再次收到邀请。",
+    "zh-Hant": "你將無法閱讀新訊息。已傳送的訊息仍對所有人可見。如需回來，需要再次收到邀請。"
+  },
+  "leaveConfirm": {
+    "en": "Leave company",
+    "vi": "Rời công ty",
+    "ja": "会社を退出",
+    "zh": "离开公司",
+    "zh-Hant": "離開公司"
+  },
+  "someone": {
+    "en": "Someone",
+    "vi": "Một người",
+    "ja": "誰か",
+    "zh": "某人",
+    "zh-Hant": "某人"
+  },
+  "emptyTitle": {
+    "en": "Create your company",
+    "vi": "Tạo công ty của bạn",
+    "ja": "会社を作成",
+    "zh": "创建你的公司",
+    "zh-Hant": "建立你的公司"
+  },
+  "emptyBody": {
+    "en": "Give your team one place to talk. You can add channels later.",
+    "vi": "Cho cả nhóm một nơi chung để trò chuyện. Bạn có thể thêm kênh sau.",
+    "ja": "チームが話せる場所を一つ用意します。チャンネルは後から追加できます。",
+    "zh": "给团队一个共同的交流空间。之后可以再添加频道。",
+    "zh-Hant": "給團隊一個共同的交流空間。之後可以再新增頻道。"
+  },
+  "creationClosed": {
+    "en": "Creating companies is not open yet.",
+    "vi": "Hiện chưa mở tạo công ty.",
+    "ja": "会社の作成はまだ利用できません。",
+    "zh": "暂未开放创建公司。",
+    "zh-Hant": "暫未開放建立公司。"
+  }
+}

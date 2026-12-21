@@ -191,9 +191,22 @@ PENDING = {
 
 # These fallback tables declare their keys separately from their guarded readers.
 PENDING_TABLE_READERS = {
-    ROOT / "ios/App/Company/TeamSpacePendingCopy.swift": ROOT / "ios/App/Company/TeamSpaceCopy.swift",
-    ROOT / "ios/App/Company/TeamSpaceThreadsPendingCopy.swift": ROOT / "ios/App/Company/CompanyThreadsCopy.swift",
-    ROOT / "ios/App/Company/TeamSpaceWave1PendingCopy.swift": ROOT / "ios/App/Company/TeamSpaceCopy.swift",
+    ROOT / "ios/Sources/AtumChat/Resources/TeamSpacePendingCopy.json": (
+        ROOT / "ios/App/Company/TeamSpaceCopy.swift",
+        "TeamSpacePendingCopy.tables[",
+    ),
+    ROOT / "ios/Sources/AtumChat/Resources/TeamSpaceThreadsPendingCopy.json": (
+        ROOT / "ios/App/Company/CompanyThreadsCopy.swift",
+        "TeamSpaceThreadsPendingCopy.tables[",
+    ),
+    ROOT / "ios/Sources/AtumChat/Resources/TeamSpaceWave1PendingCopy.json": (
+        ROOT / "ios/App/Company/TeamSpaceCopy.swift",
+        "TeamSpaceWave1PendingCopy.tables[",
+    ),
+    ROOT / "ios/Sources/AtumChat/Resources/TeamSpaceWave3PendingCopy.json": (
+        ROOT / "ios/App/Company/TeamSpaceCopy.swift",
+        "TeamSpaceWave3PendingCopy.tables[",
+    ),
 }
 
 
@@ -214,6 +227,11 @@ def key_literals():
             for number, line in enumerate(path.read_text().splitlines(), 1):
                 for match in KEY.finditer(line):
                     yield match.group(1), path, number
+    for path in sorted(PENDING_TABLE_READERS):
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        for key in entries:
+            if KEY.fullmatch(f'"{key}"'):
+                yield key, path, 1
 
 
 def missing(pinned, literals):
@@ -280,10 +298,11 @@ class CopyKeysInPinTests(unittest.TestCase):
         self.assertEqual(set(files), PENDING, "a PENDING key is no longer named in the app")
         for key, paths in files.items():
             for path in paths:
-                reader = PENDING_TABLE_READERS.get(path, path)
+                entry = PENDING_TABLE_READERS.get(path)
+                reader = entry[0] if entry else path
                 source = reader.read_text()
-                if reader != path:
-                    self.assertIn(f"{path.stem}.tables[", source,
+                if entry:
+                    self.assertIn(entry[1], source,
                                   f"{reader.relative_to(ROOT)} no longer uses {path.name}")
                 self.assertIn("copy.contains(", source,
                               f"{key} is pending but {reader.relative_to(ROOT)} never checks the pin")

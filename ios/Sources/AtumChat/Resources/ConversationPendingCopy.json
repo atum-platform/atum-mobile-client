@@ -1,0 +1,212 @@
+{
+  "directMessages": {
+    "en": "Direct messages",
+    "vi": "Tin nhắn trực tiếp",
+    "ja": "ダイレクトメッセージ",
+    "zh": "私信",
+    "zh-Hant": "私訊"
+  },
+  "newMessage": {
+    "en": "New message",
+    "vi": "Tin nhắn mới",
+    "ja": "新しいメッセージ",
+    "zh": "新消息",
+    "zh-Hant": "新訊息"
+  },
+  "newMessageHint": {
+    "en": "Pick one person for a direct message, or several for a group.",
+    "vi": "Chọn một người để nhắn riêng, hoặc nhiều người để tạo nhóm.",
+    "ja": "1人を選ぶとダイレクトメッセージ、複数人を選ぶとグループになります。",
+    "zh": "选择一个人发私信，选择多个人则组成群聊。",
+    "zh-Hant": "選擇一個人傳私訊，選擇多個人則組成群組。"
+  },
+  "newMessageNobody": {
+    "en": "No one else is in this company yet.",
+    "vi": "Chưa có ai khác trong công ty.",
+    "ja": "会社にほかのメンバーはまだいません。",
+    "zh": "公司里还没有其他成员。",
+    "zh-Hant": "公司裡還沒有其他成員。"
+  },
+  "peopleNoMatch": {
+    "en": "No one matches that.",
+    "vi": "Không có ai khớp.",
+    "ja": "一致する人がいません。",
+    "zh": "没有匹配的人。",
+    "zh-Hant": "沒有相符的人。"
+  },
+  "newMessageStart": {
+    "en": "Start conversation",
+    "vi": "Bắt đầu trò chuyện",
+    "ja": "会話を始める",
+    "zh": "开始对话",
+    "zh-Hant": "開始對話"
+  },
+  "newMessageLimit": {
+    "en": "A group can have up to 8 other people.",
+    "vi": "Một nhóm có tối đa 8 người khác.",
+    "ja": "グループには自分以外に最大8人まで入れられます。",
+    "zh": "群聊最多可包含 8 位其他成员。",
+    "zh-Hant": "群組最多可包含 8 位其他成員。"
+  },
+  "conversationNote": {
+    "en": "Only the people in this conversation can read it. Your company hosts it, and it isn’t end-to-end encrypted.",
+    "vi": "Chỉ những người trong cuộc trò chuyện này đọc được. Công ty bạn lưu trữ cuộc trò chuyện, và nó không mã hóa đầu cuối.",
+    "ja": "この会話を読めるのは参加者だけです。会社がホストしており、エンドツーエンド暗号化はされていません。",
+    "zh": "只有此对话中的人能阅读它。它由你的公司托管，没有端到端加密。",
+    "zh-Hant": "只有此對話中的人能閱讀。它由你的公司代管，沒有端對端加密。"
+  },
+  "conversationReadOnlyBanner": {
+    "en": "This conversation is read-only because someone in it is no longer in the company. You can still read it.",
+    "vi": "Cuộc trò chuyện này chỉ để đọc vì có người không còn trong công ty. Bạn vẫn đọc lại được.",
+    "ja": "参加者の1人が会社を離れたため、この会話は読み取り専用です。内容は引き続き読めます。",
+    "zh": "由于其中有人已不在公司，此对话为只读。你仍可阅读内容。",
+    "zh-Hant": "由於其中有人已不在公司，此對話為唯讀。你仍可閱讀內容。"
+  },
+  "conversationReadOnlyTag": {
+    "en": "Read-only",
+    "vi": "Chỉ đọc",
+    "ja": "読み取り専用",
+    "zh": "只读",
+    "zh-Hant": "唯讀"
+  },
+  "conversationSettingUp": {
+    "en": "Setting up…",
+    "vi": "Đang thiết lập…",
+    "ja": "準備中…",
+    "zh": "正在设置…",
+    "zh-Hant": "正在設定…"
+  },
+  "conversationHide": {
+    "en": "Hide conversation",
+    "vi": "Ẩn cuộc trò chuyện",
+    "ja": "会話を非表示",
+    "zh": "隐藏对话",
+    "zh-Hant": "隱藏對話"
+  },
+  "hiddenConversations": {
+    "en": "Hidden",
+    "vi": "Đã ẩn",
+    "ja": "非表示",
+    "zh": "已隐藏",
+    "zh-Hant": "已隱藏"
+  },
+  "conversationAddNote": {
+    "en": "This starts a new conversation with the larger group. The messages in this one aren’t carried over, and it stays as it is for the people already in it.",
+    "vi": "Thao tác này tạo một cuộc trò chuyện mới với nhóm lớn hơn. Tin nhắn ở đây không được chuyển sang, và cuộc trò chuyện này giữ nguyên với những người đang có trong đó.",
+    "ja": "人を追加すると、より大きなグループで新しい会話が始まります。この会話のメッセージは引き継がれず、いまの参加者にはこの会話がそのまま残ります。",
+    "zh": "添加成员会与更大的群组开始一个新对话。此对话中的消息不会带过去，对话中现有成员仍保留这个对话。",
+    "zh-Hant": "新增成員會與更大的群組開始一個新對話。此對話中的訊息不會帶過去，對話中現有成員仍保留這個對話。"
+  },
+  "conversationAddConfirm": {
+    "en": "Start new conversation",
+    "vi": "Tạo cuộc trò chuyện mới",
+    "ja": "新しい会話を始める",
+    "zh": "开始新对话",
+    "zh-Hant": "開始新對話"
+  },
+  "conversationsLoading": {
+    "en": "Loading conversations…",
+    "vi": "Đang tải cuộc trò chuyện…",
+    "ja": "会話を読み込んでいます…",
+    "zh": "正在加载对话…",
+    "zh-Hant": "正在載入對話…"
+  },
+  "conversationsFailed": {
+    "en": "Conversations couldn’t be loaded.",
+    "vi": "Không tải được các cuộc trò chuyện.",
+    "ja": "会話を読み込めませんでした。",
+    "zh": "无法加载对话。",
+    "zh-Hant": "無法載入對話。"
+  },
+  "conversationAttachments": {
+    "en": "Files can’t be attached in direct messages yet.",
+    "vi": "Chưa đính kèm tệp được trong tin nhắn trực tiếp.",
+    "ja": "ダイレクトメッセージには、まだファイルを添付できません。",
+    "zh": "私信暂时还不能附加文件。",
+    "zh-Hant": "私訊暫時還不能附加檔案。"
+  },
+  "conversationNotReady": {
+    "en": "The conversation is being set up. It will open in a moment.",
+    "vi": "Cuộc trò chuyện đang được thiết lập. Nó sẽ mở trong giây lát.",
+    "ja": "会話を準備しています。まもなく開きます。",
+    "zh": "对话正在设置，稍后即可打开。",
+    "zh-Hant": "對話正在設定，稍後即可開啟。"
+  },
+  "conversationOpenFailed": {
+    "en": "Couldn’t open this conversation. Try again in a moment.",
+    "vi": "Không mở được cuộc trò chuyện này. Hãy thử lại sau giây lát.",
+    "ja": "この会話を開けませんでした。少し待ってからもう一度お試しください。",
+    "zh": "无法打开此对话。请稍后再试。",
+    "zh-Hant": "無法開啟此對話。請稍後再試。"
+  },
+  "conversationMenu": {
+    "en": "Conversation options",
+    "vi": "Tùy chọn cuộc trò chuyện",
+    "ja": "会話のオプション",
+    "zh": "对话选项",
+    "zh-Hant": "對話選項"
+  },
+  "conversationNone": {
+    "en": "No direct messages yet.",
+    "vi": "Chưa có tin nhắn trực tiếp nào.",
+    "ja": "ダイレクトメッセージはまだありません。",
+    "zh": "还没有私信。",
+    "zh-Hant": "還沒有私訊。"
+  },
+  "addPeopleTitle": {
+    "en": "Add people",
+    "vi": "Thêm người",
+    "ja": "メンバーを追加",
+    "zh": "添加成员",
+    "zh-Hant": "新增成員"
+  },
+  "addPeopleSearch": {
+    "en": "Search people",
+    "vi": "Tìm người",
+    "ja": "メンバーを検索",
+    "zh": "搜索成员",
+    "zh-Hant": "搜尋成員"
+  },
+  "refusal.conversation_unavailable": {
+    "en": "This conversation isn’t available anymore.",
+    "vi": "Cuộc trò chuyện này không còn nữa.",
+    "ja": "この会話はもう利用できません。",
+    "zh": "此对话已不可用。",
+    "zh-Hant": "此對話已無法使用。"
+  },
+  "refusal.participant_unavailable": {
+    "en": "One of the people you picked isn’t available. Check the list and try again.",
+    "vi": "Một trong những người bạn chọn hiện không khả dụng. Hãy kiểm tra danh sách và thử lại.",
+    "ja": "選んだ人のうち1人が利用できません。リストを確認してもう一度お試しください。",
+    "zh": "你选择的其中一位成员目前不可用。请检查列表后重试。",
+    "zh-Hant": "你選擇的其中一位成員目前無法使用。請檢查清單後再試一次。"
+  },
+  "refusal.participant_limit": {
+    "en": "A group can have at most 9 people, including you.",
+    "vi": "Một nhóm có tối đa 9 người, tính cả bạn.",
+    "ja": "グループは自分を含めて最大9人までです。",
+    "zh": "群聊最多 9 人（包括你）。",
+    "zh-Hant": "群組最多 9 人（包括你）。"
+  },
+  "refusal.participant_set_conflict": {
+    "en": "This group changed while you were choosing. Try again.",
+    "vi": "Nhóm đã thay đổi trong lúc bạn chọn. Hãy thử lại.",
+    "ja": "選んでいる間にグループが変わりました。もう一度お試しください。",
+    "zh": "你选择期间群组发生了变化。请重试。",
+    "zh-Hant": "你選擇期間群組發生了變化。請再試一次。"
+  },
+  "refusal.admission_epoch_conflict": {
+    "en": "Someone’s membership changed while you were choosing. Try again.",
+    "vi": "Tư cách thành viên của ai đó đã thay đổi trong lúc bạn chọn. Hãy thử lại.",
+    "ja": "選んでいる間にメンバーの状態が変わりました。もう一度お試しください。",
+    "zh": "你选择期间有人的成员状态发生了变化。请重试。",
+    "zh-Hant": "你選擇期間有人的成員狀態發生了變化。請再試一次。"
+  },
+  "refusal.conversation_read_only": {
+    "en": "This conversation is read-only, so no one can be added.",
+    "vi": "Cuộc trò chuyện này chỉ để đọc nên không thể thêm người.",
+    "ja": "この会話は読み取り専用のため、人を追加できません。",
+    "zh": "此对话为只读，无法添加成员。",
+    "zh-Hant": "此對話為唯讀，無法新增成員。"
+  }
+}
